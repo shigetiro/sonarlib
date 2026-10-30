@@ -14,6 +14,7 @@ endif()
 sl_add_test(base_hash TIER unit SOURCES unit/base/hash_test.cpp unit/base/hash_c.c LIBRARIES sonar::base)
 sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)
 sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)
 
 find_package(Git QUIET)

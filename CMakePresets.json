@@ -33,6 +33,17 @@
       "condition": {"type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows"}
     },
     {
+      "name": "tsan",
+      "displayName": "Debug with ThreadSanitizer",
+      "inherits": "dev",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread"
+      },
+      "condition": {"type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
       "name": "ci-gcc",
       "displayName": "CI: GCC, warnings are errors",
       "inherits": "base",
@@ -71,6 +82,7 @@
     {"name": "dev", "configurePreset": "dev"},
     {"name": "release", "configurePreset": "release"},
     {"name": "asan", "configurePreset": "asan"},
+    {"name": "tsan", "configurePreset": "tsan"},
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
     {"name": "ci-msvc", "configurePreset": "ci-msvc"}
@@ -78,6 +90,7 @@
   "testPresets": [
     {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}},
     {"name": "release", "configurePreset": "release", "output": {"outputOnFailure": true}},
-    {"name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}}
+    {"name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}},
+    {"name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}}
   ]
 }

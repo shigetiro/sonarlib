@@ -1,0 +1,79 @@
+# M0 exit gate (roadmap.md): the library and its unit tests build warning-free and pass on Linux, Windows and
+# macOS with GCC, Clang and MSVC. check-tests is the pass/fail step: it fails if any registered test of an
+# enabled tier did not run and pass (validation.md).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Linux GCC, os: ubuntu-latest, preset: ci-gcc}
+          - {name: Linux Clang, os: ubuntu-latest, preset: ci-clang}
+          - {name: Windows MSVC, os: windows-latest, preset: ci-msvc}
+          - {name: macOS Apple Clang, os: macos-latest, preset: ci-clang}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Install Ninja (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ninja --no-progress -y
+      # Puts cl, link and the Windows SDK on PATH so Ninja builds with MSVC.
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Check tests
+        run: cmake --build --preset ${{ matrix.preset }} --target check-tests
+
+  sanitizers:
+    name: Linux ${{ matrix.preset }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [asan, tsan]
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      # Ubuntu 24.04 runners randomize mmap with 32 bits of entropy, which the distribution's ASan and TSan
+      # runtimes cannot map their shadow memory around.
+      - name: Reduce mmap randomization for sanitizers
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --no-tests=error

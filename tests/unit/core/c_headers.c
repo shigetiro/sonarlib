@@ -1,5 +1,6 @@
 /* Compiled as C11: every public header must be valid C, because C game code calls the API directly (D8). */
 #include <sonar/base/endian.h>
+#include <sonar/settings.h>
 #include <sonar/sonar.h>
 
 int sl_test_c_headers(void);
@@ -10,7 +11,8 @@ int sl_test_c_headers(void) {
         return 1;
     unsigned char bytes[4];
     sl_store_be32(bytes, 0x01020304u);
-    int ok = bytes[0] == 1 && sl_load_be32(bytes) == 0x01020304u && sl_is_initialized();
+    sl_setting missing = sl_settings_find("sonar.none.such");
+    int ok = missing.id == 0 && bytes[0] == 1 && sl_load_be32(bytes) == 0x01020304u && sl_is_initialized();
     sl_shutdown();
     return ok ? 0 : 2;
 }

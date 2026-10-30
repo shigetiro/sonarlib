@@ -4,7 +4,10 @@
 add_library(sonar_core STATIC
     os/retrace_clock.cpp
     runtime/init.cpp
+    runtime/settings.cpp
+    runtime/settings_api.cpp
     runtime/tick_clock.cpp
+    runtime/toml.cpp
 )
 add_library(sonar::core ALIAS sonar_core)
 target_include_directories(sonar_core

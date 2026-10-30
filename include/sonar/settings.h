@@ -1,0 +1,152 @@
+/* Settings (platform.md, Settings): typed values under dotted keys, kept in a TOML file under user:.
+
+   Namespaces. A key is two or more bare-key segments ([A-Za-z0-9_-]+) joined by '.', at most
+   SL_SETTINGS_MAX_KEY - 1 bytes, in one of four namespaces:
+     sonar.*        library settings: video, distance and detail, audio, input, interpolation, enhancements;
+     port.*         the game's own settings;
+     kit.*          kit options;
+     mod.<id>.*     each mod's settings (three segments or more).
+   A key is a leaf: once "sonar.video.vsync" exists, neither "sonar.video" nor "sonar.video.vsync.x" may.
+
+   Values. Each setting has a default, an optional stored value (from the file or a change), and an optional
+   override from the command line. The target value is the override, else the stored value, else the default.
+   Only stored values are written back, so changing a default in a new release reaches every player who never
+   changed that setting, and overrides last only for the session.
+
+   When a change takes effect (sl_setting_apply). A change to the target applies at once, at the next tick
+   boundary, or at the start of the next presented frame, by the setting's apply mode; until then the getters
+   return the value in effect. The runtime applies pending changes at those points.
+
+   Settings that the file holds before the code registering them runs, such as a disabled mod's, are kept as
+   they are and written back unchanged; registering the key later adopts the value.
+
+   Threads. Getters and setters may be called from any thread. Registration, loading and saving are for the main
+   thread. Watch callbacks run on the thread that applied the change, outside the settings lock, so they may call
+   the getters and setters. */
+#ifndef SONAR_SETTINGS_H
+#define SONAR_SETTINGS_H
+
+#include <sonar/sonar.h>
+
+SL_EXTERN_C_BEGIN
+
+/* Longest key, including the terminating NUL. */
+#define SL_SETTINGS_MAX_KEY 128
+/* Most choices a SL_SETTING_CHOICE may have. */
+#define SL_SETTINGS_MAX_CHOICES 64
+/* Most watch callbacks at once. */
+#define SL_SETTINGS_MAX_WATCHES 16
+
+typedef struct sl_setting {
+    uint32_t id;
+} sl_setting;
+
+typedef enum sl_setting_type {
+    SL_SETTING_BOOL = 1,
+    SL_SETTING_INT = 2,
+    SL_SETTING_FLOAT = 3,
+    SL_SETTING_STRING = 4,
+    SL_SETTING_CHOICE = 5 /* one of a fixed list of names, written to the file by name and read as an index */
+} sl_setting_type;
+
+typedef enum sl_setting_apply {
+    SL_SETTING_APPLY_NOW = 0,  /* at once */
+    SL_SETTING_APPLY_TICK = 1, /* at the next tick boundary: a setting that changes the simulation. Replays
+                                  record each change with its tick, and the overlay marks these settings. */
+    SL_SETTING_APPLY_FRAME = 2 /* at the start of the next presented frame, together with every other such change,
+                                  as one transaction: settings that need resources rebuilt, such as render scale */
+} sl_setting_apply;
+
+/* sl_setting_desc.flags */
+#define SL_SETTING_HIDDEN 0x1u    /* not shown in the overlay */
+#define SL_SETTING_TRANSIENT 0x2u /* never written to the file */
+
+/* A zeroed field means its documented default. */
+typedef struct sl_setting_desc {
+    const char* key;      /* required */
+    sl_setting_type type; /* required */
+    sl_setting_apply apply;
+    uint32_t flags;
+    const char* label; /* the overlay's name for it; NULL shows the key */
+    const char* help;  /* one line for the overlay; may be NULL */
+    /* BOOL: default_int is 0 or 1. CHOICE: default_int is the default's index. INT: the default, and an
+       inclusive range that min_int == max_int == 0 leaves unbounded. */
+    int64_t default_int;
+    int64_t min_int;
+    int64_t max_int;
+    /* FLOAT: the default, and an inclusive range that min_float == max_float == 0 leaves unbounded. NaN is never
+       a valid value. */
+    double default_float;
+    double min_float;
+    double max_float;
+    /* STRING: the default; NULL means "". */
+    const char* default_string;
+    /* CHOICE: the names as the file spells them, bare keys, 1 to SL_SETTINGS_MAX_CHOICES of them. */
+    const char* const* choices;
+    uint32_t choice_count;
+} sl_setting_desc;
+
+/* Registers a setting and adopts any value the file or the command line holds for it, logging a warning and
+   keeping the default when that value does not fit. SL_ERROR_INVALID_ARGUMENT for an invalid descriptor or a key
+   that is taken or collides with another as a leaf. Main thread. */
+SL_API sl_result sl_settings_register(const sl_setting_desc* desc, sl_setting* out);
+
+/* The registered setting with this key, or the zero handle. Any thread. */
+SL_API sl_setting sl_settings_find(const char* key);
+
+/* The value in effect. A wrong type or an invalid handle asserts in debug builds and returns zero. Any thread. */
+SL_API int sl_settings_get_bool(sl_setting setting);
+SL_API int64_t sl_settings_get_int(sl_setting setting);
+SL_API double sl_settings_get_float(sl_setting setting);
+SL_API uint32_t sl_settings_get_choice(sl_setting setting);
+/* Writes the string, NUL-terminated, into `buffer`. Its length without the NUL goes to *length when length is
+   not NULL, also when the buffer is too small (SL_ERROR_INVALID_ARGUMENT). Any thread. */
+SL_API sl_result sl_settings_get_string(sl_setting setting, char* buffer, size_t capacity, size_t* length);
+
+/* Stores a new value, which replaces any command-line override and is written by the next save.
+   SL_ERROR_INVALID_ARGUMENT for a wrong type or a value outside the setting's range. Any thread. */
+SL_API sl_result sl_settings_set_bool(sl_setting setting, int value);
+SL_API sl_result sl_settings_set_int(sl_setting setting, int64_t value);
+SL_API sl_result sl_settings_set_float(sl_setting setting, double value);
+SL_API sl_result sl_settings_set_choice(sl_setting setting, uint32_t index);
+SL_API sl_result sl_settings_set_string(sl_setting setting, const char* value);
+/* Parses `value` as the setting's type, as a TOML value ("true", "60", "1.5", "\"text\"") or, for strings and
+   choices, as bare text, then stores it like the setters. Any thread. */
+SL_API sl_result sl_settings_set_text(sl_setting setting, const char* value);
+/* Forgets the stored value and any override, so the default applies. Any thread. */
+SL_API sl_result sl_settings_reset(sl_setting setting);
+
+/* A command-line override, "key=value", with the value read as by sl_settings_set_text. It lasts for the session
+   and is never saved. A key no code has registered yet is kept and checked when it is registered.
+   SL_ERROR_INVALID_ARGUMENT for a malformed assignment or a value that does not fit. Main thread. */
+SL_API sl_result sl_settings_override(const char* assignment);
+/* Nonzero while a command-line override is in effect for the setting. Any thread. */
+SL_API int sl_settings_is_overridden(sl_setting setting);
+
+typedef struct sl_settings_error {
+    uint32_t line;       /* 1-based; 0 when the error has no place */
+    uint32_t column;     /* 1-based byte column */
+    const char* message; /* static English text, never NULL after a failure */
+} sl_settings_error;
+
+/* Replaces every stored value with the document's, which take effect at once whatever the settings' apply
+   modes: loading is for startup. A document that is not valid TOML, or that the subset rejects, changes nothing
+   and returns SL_ERROR_INVALID_ARGUMENT with the place in *error when error is not NULL. Values that do not fit
+   their setting are logged and skipped. Main thread. */
+SL_API sl_result sl_settings_load_text(const char* text, size_t size, sl_settings_error* error);
+/* Writes the stored values as a TOML document, NUL-terminated, into `buffer`; the document's length without the
+   NUL goes to *length when length is not NULL, also when the buffer is too small (SL_ERROR_INVALID_ARGUMENT).
+   Main thread. */
+SL_API sl_result sl_settings_save_text(char* buffer, size_t capacity, size_t* length);
+
+/* Runs after a setting's value in effect changes. */
+typedef void (*sl_settings_watch_fn)(void* user, sl_setting setting);
+/* SL_ERROR_BUSY when SL_SETTINGS_MAX_WATCHES are registered. Any thread. */
+SL_API sl_result sl_settings_add_watch(sl_settings_watch_fn fn, void* user);
+/* Removes the watch registered with exactly this fn and user. SL_ERROR_NOT_FOUND when there is none. Any
+   thread. */
+SL_API sl_result sl_settings_remove_watch(sl_settings_watch_fn fn, void* user);
+
+SL_EXTERN_C_END
+
+#endif

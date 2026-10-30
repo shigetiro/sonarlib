@@ -1,0 +1,463 @@
+#include "runtime/settings.hpp"
+
+#include "sl_test.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+namespace {
+
+// Starts the library for one case and stops it after, so every case begins with an empty store.
+struct Library {
+    Library() {
+        sl_init_desc desc{};
+        desc.log_level = SL_LOG_OFF;
+        REQUIRE_EQ(sl_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+};
+
+sl_setting add(sl_setting_desc desc) {
+    sl_setting setting{};
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+    REQUIRE(setting.id != 0);
+    return setting;
+}
+
+sl_setting add_bool(const char* key, int fallback, sl_setting_apply apply = SL_SETTING_APPLY_NOW) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_BOOL;
+    desc.apply = apply;
+    desc.default_int = fallback;
+    return add(desc);
+}
+
+sl_setting add_int(const char* key, int64_t fallback, int64_t min, int64_t max,
+                   sl_setting_apply apply = SL_SETTING_APPLY_NOW) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_INT;
+    desc.apply = apply;
+    desc.default_int = fallback;
+    desc.min_int = min;
+    desc.max_int = max;
+    return add(desc);
+}
+
+const char* const backends[] = {"vulkan", "metal", "d3d12", "gl"};
+
+sl_setting add_choice(const char* key, uint32_t fallback) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_CHOICE;
+    desc.choices = backends;
+    desc.choice_count = 4;
+    desc.default_int = fallback;
+    return add(desc);
+}
+
+std::string_view saved(char* buffer, size_t capacity) {
+    size_t length = 0;
+    REQUIRE_EQ(sl_settings_save_text(buffer, capacity, &length), SL_OK);
+    return {buffer, length};
+}
+
+sl_result load(const char* text, sl_settings_error* error = nullptr) {
+    return sl_settings_load_text(text, std::strlen(text), error);
+}
+
+struct Recorder {
+    uint32_t ids[16] = {};
+    uint32_t count = 0;
+    static void record(void* user, sl_setting setting) {
+        auto* self = static_cast<Recorder*>(user);
+        if (self->count < 16)
+            self->ids[self->count++] = setting.id;
+    }
+};
+
+} // namespace
+
+TEST_CASE("settings need the library") {
+    sl_setting_desc desc{};
+    desc.key = "sonar.x";
+    desc.type = SL_SETTING_BOOL;
+    sl_setting setting{};
+    CHECK_EQ(sl_settings_register(&desc, &setting), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_settings_find("sonar.x").id, 0u);
+    CHECK_EQ(sl_settings_get_bool(setting), 0);
+}
+
+TEST_CASE("registration validates keys, namespaces and descriptors") {
+    Library library;
+    const auto rejected = [](sl_setting_desc desc) {
+        sl_setting setting{};
+        return sl_settings_register(&desc, &setting) == SL_ERROR_INVALID_ARGUMENT && setting.id == 0;
+    };
+    sl_setting_desc desc{};
+    desc.type = SL_SETTING_BOOL;
+    for (const char* key : {"", "sonar", "video.vsync", "mod.only", "sonar..x", "sonar.a b", "sonar.x.", "port.é"}) {
+        desc.key = key;
+        CHECK(rejected(desc));
+    }
+    desc.key = "mod.my-mod.speed";
+    add(desc);
+    desc.key = "kit.jsys.x";
+    add(desc);
+
+    desc.key = "sonar.bad";
+    desc.default_int = 2;
+    CHECK(rejected(desc));
+    desc.default_int = 0;
+    desc.type = sl_setting_type{}; // no type
+    CHECK(rejected(desc));
+    desc.type = SL_SETTING_INT;
+    desc.min_int = 10;
+    desc.max_int = 5;
+    CHECK(rejected(desc));
+    desc.min_int = 1;
+    desc.max_int = 5;
+    CHECK(rejected(desc)); // the default 0 is outside 1..5
+    desc.type = SL_SETTING_FLOAT;
+    desc.default_float = std::nan("");
+    CHECK(rejected(desc));
+    desc.default_float = 0.0;
+    desc.type = SL_SETTING_CHOICE;
+    CHECK(rejected(desc)); // no choices
+    const char* const twice[] = {"a", "a"};
+    desc.choices = twice;
+    desc.choice_count = 2;
+    CHECK(rejected(desc));
+    const char* const spaced[] = {"a b"};
+    desc.choices = spaced;
+    desc.choice_count = 1;
+    CHECK(rejected(desc));
+    desc.type = SL_SETTING_BOOL;
+    desc.flags = 0x80;
+    CHECK(rejected(desc));
+}
+
+TEST_CASE("a key is taken once and is always a leaf") {
+    Library library;
+    const sl_setting vsync = add_bool("sonar.video.vsync", 1);
+    CHECK_EQ(sl_settings_find("sonar.video.vsync").id, vsync.id);
+    CHECK_EQ(sl_settings_find("sonar.video").id, 0u);
+    sl_setting_desc desc{};
+    desc.type = SL_SETTING_BOOL;
+    sl_setting out{};
+    desc.key = "sonar.video.vsync";
+    CHECK_EQ(sl_settings_register(&desc, &out), SL_ERROR_INVALID_ARGUMENT);
+    desc.key = "sonar.video";
+    CHECK_EQ(sl_settings_register(&desc, &out), SL_ERROR_INVALID_ARGUMENT);
+    desc.key = "sonar.video.vsync.mode";
+    CHECK_EQ(sl_settings_register(&desc, &out), SL_ERROR_INVALID_ARGUMENT);
+    desc.key = "sonar.video.vsync2";
+    CHECK_EQ(sl_settings_register(&desc, &out), SL_OK);
+}
+
+TEST_CASE("getters and setters check type and range") {
+    Library library;
+    const sl_setting vsync = add_bool("sonar.video.vsync", 1);
+    const sl_setting fps = add_int("sonar.video.fps_limit", 60, 0, 1000);
+    const sl_setting backend = add_choice("sonar.video.backend", 2);
+    sl_setting_desc desc{};
+    desc.key = "sonar.video.scale";
+    desc.type = SL_SETTING_FLOAT;
+    desc.default_float = 1.0;
+    desc.min_float = 0.25;
+    desc.max_float = 4.0;
+    const sl_setting scale = add(desc);
+    desc = {};
+    desc.key = "port.player.name";
+    desc.type = SL_SETTING_STRING;
+    desc.default_string = "Link";
+    const sl_setting name = add(desc);
+
+    CHECK_EQ(sl_settings_get_bool(vsync), 1);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{60});
+    CHECK_EQ(sl_settings_get_choice(backend), 2u);
+    CHECK_EQ(sl_settings_get_float(scale), 1.0);
+    char text[16];
+    size_t length = 0;
+    CHECK_EQ(sl_settings_get_string(name, text, sizeof text, &length), SL_OK);
+    CHECK_EQ(length, size_t{4});
+    CHECK(std::strcmp(text, "Link") == 0);
+    CHECK_EQ(sl_settings_get_string(name, text, 4, &length), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(length, size_t{4});
+
+    CHECK_EQ(sl_settings_set_bool(vsync, 0), SL_OK);
+    CHECK_EQ(sl_settings_get_bool(vsync), 0);
+    CHECK_EQ(sl_settings_set_int(fps, 1001), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_int(fps, 144), SL_OK);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{144});
+    CHECK_EQ(sl_settings_set_choice(backend, 4), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_choice(backend, 0), SL_OK);
+    CHECK_EQ(sl_settings_set_float(scale, 8.0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_float(scale, std::nan("")), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_float(scale, 2.5), SL_OK);
+    CHECK_EQ(sl_settings_get_float(scale), 2.5);
+    CHECK_EQ(sl_settings_set_string(name, "Zelda"), SL_OK);
+    CHECK_EQ(sl_settings_get_string(name, text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strcmp(text, "Zelda") == 0);
+
+    // The wrong type is refused.
+    CHECK_EQ(sl_settings_set_int(vsync, 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_bool(sl_setting{}, 1), SL_ERROR_INVALID_ARGUMENT);
+
+    // Text in each type's spelling.
+    CHECK_EQ(sl_settings_set_text(vsync, "true"), SL_OK);
+    CHECK_EQ(sl_settings_get_bool(vsync), 1);
+    CHECK_EQ(sl_settings_set_text(vsync, "yes"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_text(fps, "0x40"), SL_OK);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{64});
+    CHECK_EQ(sl_settings_set_text(scale, "3"), SL_OK);
+    CHECK_EQ(sl_settings_get_float(scale), 3.0);
+    CHECK_EQ(sl_settings_set_text(backend, "metal"), SL_OK);
+    CHECK_EQ(sl_settings_get_choice(backend), 1u);
+    CHECK_EQ(sl_settings_set_text(backend, "'gl'"), SL_OK);
+    CHECK_EQ(sl_settings_get_choice(backend), 3u);
+    CHECK_EQ(sl_settings_set_text(backend, "glide"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_text(name, "60"), SL_OK);
+    CHECK_EQ(sl_settings_get_string(name, text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strcmp(text, "60") == 0);
+    CHECK_EQ(sl_settings_set_text(name, "\"a\\tb\""), SL_OK);
+    CHECK_EQ(sl_settings_get_string(name, text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strcmp(text, "a\tb") == 0);
+
+    CHECK_EQ(sl_settings_reset(fps), SL_OK);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{60});
+}
+
+TEST_CASE("only stored values are saved, grouped by table") {
+    Library library;
+    const sl_setting vsync = add_bool("sonar.video.vsync", 1);
+    const sl_setting fps = add_int("sonar.video.fps_limit", 60, 0, 1000);
+    const sl_setting backend = add_choice("sonar.video.backend", 0);
+    const sl_setting width = add_int("sonar.video.window.width", 640, 0, 0);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+    add_bool("port.cheats", 0);
+    sl_setting_desc desc{};
+    desc.key = "port.session_token";
+    desc.type = SL_SETTING_STRING;
+    desc.flags = SL_SETTING_TRANSIENT;
+    const sl_setting token = add(desc);
+
+    char text[512];
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n");
+
+    REQUIRE_EQ(sl_settings_set_int(width, 1280), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(vsync, 1), SL_OK); // stored even though it equals the default
+    REQUIRE_EQ(sl_settings_set_choice(backend, 3), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(fps, 30), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 80), SL_OK);
+    REQUIRE_EQ(sl_settings_set_string(token, "secret"), SL_OK);
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n"
+                                      "\n[sonar.audio]\nvolume = 80\n"
+                                      "\n[sonar.video]\nbackend = \"gl\"\nfps_limit = 30\nvsync = true\n"
+                                      "\n[sonar.video.window]\nwidth = 1280\n");
+
+    size_t length = 0;
+    CHECK_EQ(sl_settings_save_text(text, 10, &length), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(length > 10);
+    CHECK_EQ(sl_settings_save_text(nullptr, 0, &length), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("load replaces stored values and keeps keys nothing has registered") {
+    Library library;
+    const sl_setting vsync = add_bool("sonar.video.vsync", 1);
+    const sl_setting fps = add_int("sonar.video.fps_limit", 60, 0, 1000);
+    REQUIRE_EQ(sl_settings_set_int(fps, 30), SL_OK);
+
+    const char* file = "[sonar.video]\n"
+                       "vsync = false\n"
+                       "[mod.speedrun]\n"
+                       "timer = true\n"
+                       "split = \"any%\"\n";
+    REQUIRE_EQ(load(file), SL_OK);
+    CHECK_EQ(sl_settings_get_bool(vsync), 0);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{60}); // absent from the file: back to the default
+
+    char text[512];
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n"
+                                      "\n[mod.speedrun]\nsplit = \"any%\"\ntimer = true\n"
+                                      "\n[sonar.video]\nvsync = false\n");
+
+    // The mod registers later and adopts its value.
+    const sl_setting timer = add_bool("mod.speedrun.timer", 0);
+    CHECK_EQ(sl_settings_get_bool(timer), 1);
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n"
+                                      "\n[mod.speedrun]\nsplit = \"any%\"\ntimer = true\n"
+                                      "\n[sonar.video]\nvsync = false\n");
+}
+
+TEST_CASE("values that do not fit are skipped; invalid documents change nothing") {
+    Library library;
+    const sl_setting vsync = add_bool("sonar.video.vsync", 1);
+    const sl_setting fps = add_int("sonar.video.fps_limit", 60, 0, 1000);
+    REQUIRE_EQ(load("sonar.video.vsync = 1\nsonar.video.fps_limit = 5000\nbogus.key = 1\n"), SL_OK);
+    CHECK_EQ(sl_settings_get_bool(vsync), 1);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{60});
+    char text[512];
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n");
+
+    REQUIRE_EQ(load("sonar.video.fps_limit = 30\n"), SL_OK);
+    sl_settings_error error{};
+    CHECK_EQ(load("sonar.video.fps_limit = 20\nsonar.video.fps_limit = 40\n", &error), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(error.line, 2u);
+    CHECK(std::strcmp(error.message, "a key is defined twice") == 0);
+    CHECK_EQ(load("sonar.a = 1\n[sonar.a]\nb = 2\n", &error), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(std::strcmp(error.message, "a key is both a value and a table") == 0);
+    CHECK_EQ(load("sonar.video.fps_limit = [1]\n", &error), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(error.line, 1u);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{30});
+
+    // A file key that a registered key holds as a table is dropped.
+    REQUIRE_EQ(load("sonar.video = 1\n"), SL_OK);
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n");
+}
+
+TEST_CASE("overrides win for the session and are never saved") {
+    Library library;
+    const sl_setting fps = add_int("sonar.video.fps_limit", 60, 0, 1000);
+    REQUIRE_EQ(load("sonar.video.fps_limit = 30\n"), SL_OK);
+    CHECK_EQ(sl_settings_override("sonar.video.fps_limit = 120"), SL_OK);
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{120});
+    CHECK(sl_settings_is_overridden(fps));
+    char text[512];
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n"
+                                      "\n[sonar.video]\nfps_limit = 30\n");
+
+    CHECK_EQ(sl_settings_override("sonar.video.fps_limit=5000"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_override("no equals sign"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_override("video=1"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_override("sonar.video=1"), SL_ERROR_INVALID_ARGUMENT); // a table of a registered key
+
+    // A setter replaces the override.
+    CHECK_EQ(sl_settings_set_int(fps, 90), SL_OK);
+    CHECK(!sl_settings_is_overridden(fps));
+    CHECK_EQ(sl_settings_get_int(fps), int64_t{90});
+
+    // Overrides for keys registered later, including bad ones.
+    CHECK_EQ(sl_settings_override("port.debug.level=3"), SL_OK);
+    CHECK_EQ(sl_settings_override("port.debug.name=bare words"), SL_OK);
+    CHECK_EQ(sl_settings_override("port.debug.on=maybe"), SL_OK);
+    const sl_setting level = add_int("port.debug.level", 0, 0, 5);
+    CHECK_EQ(sl_settings_get_int(level), int64_t{3});
+    CHECK(sl_settings_is_overridden(level));
+    sl_setting_desc desc{};
+    desc.key = "port.debug.name";
+    desc.type = SL_SETTING_STRING;
+    const sl_setting name = add(desc);
+    CHECK_EQ(sl_settings_get_string(name, text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strcmp(text, "bare words") == 0);
+    const sl_setting on = add_bool("port.debug.on", 1);
+    CHECK_EQ(sl_settings_get_bool(on), 1);
+    CHECK(!sl_settings_is_overridden(on));
+
+    // An override survives a load.
+    REQUIRE_EQ(load("port.debug.level = 1\n"), SL_OK);
+    CHECK_EQ(sl_settings_get_int(level), int64_t{3});
+}
+
+TEST_CASE("tick and frame settings change only when applied") {
+    Library library;
+    const sl_setting mode = add_int("port.game.difficulty", 1, 0, 3, SL_SETTING_APPLY_TICK);
+    const sl_setting scale = add_int("sonar.video.render_scale", 1, 1, 8, SL_SETTING_APPLY_FRAME);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+    Recorder recorder;
+    REQUIRE_EQ(sl_settings_add_watch(&Recorder::record, &recorder), SL_OK);
+
+    REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
+    REQUIRE_EQ(recorder.count, 1u);
+    CHECK_EQ(recorder.ids[0], volume.id);
+
+    REQUIRE_EQ(sl_settings_set_int(mode, 3), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(scale, 2), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(scale, 4), SL_OK);
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{1});
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{1});
+    CHECK_EQ(recorder.count, 1u);
+
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{4});
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{1});
+    REQUIRE_EQ(recorder.count, 2u);
+    CHECK_EQ(recorder.ids[1], scale.id);
+
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{3});
+    REQUIRE_EQ(recorder.count, 3u);
+    CHECK_EQ(recorder.ids[2], mode.id);
+
+    // A change and its reversal before the boundary change nothing.
+    REQUIRE_EQ(sl_settings_set_int(mode, 2), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(mode, 3), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK_EQ(recorder.count, 3u);
+
+    // Loading applies at once, whatever the mode.
+    REQUIRE_EQ(load("port.game.difficulty = 0\nsonar.video.render_scale = 8\n"), SL_OK);
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{0});
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{8});
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
+    CHECK_EQ(recorder.count, 6u);
+
+    CHECK_EQ(sl_settings_remove_watch(&Recorder::record, &recorder), SL_OK);
+    CHECK_EQ(sl_settings_remove_watch(&Recorder::record, &recorder), SL_ERROR_NOT_FOUND);
+}
+
+TEST_CASE("a watch may read and change settings") {
+    Library library;
+    const sl_setting a = add_int("port.a", 0, 0, 0);
+    const sl_setting b = add_int("port.b", 0, 0, 0);
+    struct Mirror {
+        sl_setting from, to;
+        static void copy(void* user, sl_setting setting) {
+            auto* self = static_cast<Mirror*>(user);
+            if (setting.id == self->from.id)
+                (void)sl_settings_set_int(self->to, sl_settings_get_int(self->from) * 2);
+        }
+    } mirror{a, b};
+    REQUIRE_EQ(sl_settings_add_watch(&Mirror::copy, &mirror), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(a, 21), SL_OK);
+    CHECK_EQ(sl_settings_get_int(b), int64_t{42});
+}
+
+TEST_CASE("watches are limited") {
+    Library library;
+    Recorder recorders[SL_SETTINGS_MAX_WATCHES + 1];
+    for (uint32_t i = 0; i < SL_SETTINGS_MAX_WATCHES; ++i)
+        CHECK_EQ(sl_settings_add_watch(&Recorder::record, &recorders[i]), SL_OK);
+    CHECK_EQ(sl_settings_add_watch(&Recorder::record, &recorders[SL_SETTINGS_MAX_WATCHES]), SL_ERROR_BUSY);
+    CHECK_EQ(sl_settings_add_watch(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("a saved document loads back to the same values") {
+    Library library;
+    sl_setting_desc desc{};
+    desc.key = "port.text";
+    desc.type = SL_SETTING_STRING;
+    const sl_setting text_setting = add(desc);
+    desc = {};
+    desc.key = "port.ratio";
+    desc.type = SL_SETTING_FLOAT;
+    const sl_setting ratio = add(desc);
+    const sl_setting count = add_int("port.count", 0, 0, 0);
+    REQUIRE_EQ(sl_settings_set_string(text_setting, "line\nbreak \"quoted\" \xe2\x9c\x93"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_float(ratio, 1.0 / 3.0), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(count, INT64_MIN), SL_OK);
+
+    char first[512];
+    const std::string_view document = saved(first, sizeof first);
+    REQUIRE_EQ(sl_settings_reset(text_setting), SL_OK);
+    REQUIRE_EQ(sl_settings_reset(ratio), SL_OK);
+    REQUIRE_EQ(sl_settings_reset(count), SL_OK);
+    REQUIRE_EQ(sl_settings_load_text(document.data(), document.size(), nullptr), SL_OK);
+    CHECK_EQ(sl_settings_get_float(ratio), 1.0 / 3.0);
+    CHECK_EQ(sl_settings_get_int(count), INT64_MIN);
+    char second[512];
+    CHECK(saved(second, sizeof second) == document);
+}

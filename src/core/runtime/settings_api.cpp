@@ -1,0 +1,292 @@
+// The C API over the library's one settings store: a lock around Settings, and the watches, which run after the
+// lock is released.
+#include "runtime/settings.hpp"
+
+#include <cstring>
+#include <mutex>
+
+namespace sonar {
+namespace {
+
+struct Watch {
+    sl_settings_watch_fn fn;
+    void* user;
+};
+
+struct State {
+    std::mutex mutex;
+    Settings settings;
+    Watch watches[SL_SETTINGS_MAX_WATCHES] = {};
+    uint32_t watch_count = 0;
+};
+
+State& state() {
+    static State instance;
+    return instance;
+}
+
+// Runs every watch for one setting, outside the lock. The watches are copied first, so one may add or remove
+// watches; a watch added meanwhile first runs for the next change.
+void notify(uint32_t id) {
+    Watch watches[SL_SETTINGS_MAX_WATCHES];
+    uint32_t count;
+    {
+        std::lock_guard lock(state().mutex);
+        count = state().watch_count;
+        std::memcpy(watches, state().watches, count * sizeof(Watch));
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        watches[i].fn(watches[i].user, to_handle<sl_setting>(id));
+}
+
+// Runs the watches for the first `count` settings of changed(mode). Each id is read under the lock, since
+// registration on another thread may move the list; a shutdown meanwhile ends the walk.
+void notify_changed(sl_setting_apply mode, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t id;
+        {
+            std::lock_guard lock(state().mutex);
+            const std::span<const uint32_t> changed = state().settings.changed(mode);
+            if (i >= changed.size())
+                return;
+            id = changed[i];
+        }
+        notify(id);
+    }
+}
+
+void notify_one(uint32_t id, bool changed) {
+    if (changed)
+        notify(id);
+}
+
+// A setter's common path: the change under the lock, then the watches.
+template <class Change>
+sl_result change(sl_setting setting, Change&& fn) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    bool changed = false;
+    sl_result result;
+    {
+        std::lock_guard lock(state().mutex);
+        result = fn(state().settings, changed);
+    }
+    notify_one(setting.id, changed);
+    return result;
+}
+
+sl_result set_value(sl_setting setting, sl_setting_type type, const Settings::Value& value) {
+    return change(setting, [&](Settings& settings, bool& changed) {
+        if (settings.type(setting.id) != type)
+            return SL_ERROR_INVALID_ARGUMENT;
+        return settings.set(setting.id, value, changed);
+    });
+}
+
+// The value in effect, or a zero value for a wrong type or an invalid handle.
+Settings::Value get_value(sl_setting setting, sl_setting_type type) {
+    Settings::Value value;
+    if (!sl_is_initialized())
+        return value;
+    std::lock_guard lock(state().mutex);
+    const bool fits = state().settings.type(setting.id) == type && state().settings.current(setting.id, value);
+    SL_ASSERT(fits);
+    if (!fits)
+        value = {};
+    value.s = {}; // never outlives the lock
+    return value;
+}
+
+} // namespace
+
+void settings_apply(sl_setting_apply mode) {
+    size_t count;
+    {
+        std::lock_guard lock(state().mutex);
+        count = state().settings.apply(mode);
+    }
+    notify_changed(mode, count);
+}
+
+void settings_shutdown() {
+    std::lock_guard lock(state().mutex);
+    state().settings = Settings{};
+    state().watch_count = 0;
+}
+
+} // namespace sonar
+
+using namespace sonar;
+
+extern "C" {
+
+sl_result sl_settings_register(const sl_setting_desc* desc, sl_setting* out) {
+    if (out)
+        *out = {};
+    if (!desc || !out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    uint32_t id = 0;
+    const sl_result result = state().settings.declare(*desc, id);
+    out->id = id;
+    return result;
+}
+
+sl_setting sl_settings_find(const char* key) {
+    if (!key || !sl_is_initialized())
+        return {};
+    std::lock_guard lock(state().mutex);
+    return to_handle<sl_setting>(state().settings.find(key));
+}
+
+int sl_settings_get_bool(sl_setting setting) { return get_value(setting, SL_SETTING_BOOL).i != 0; }
+int64_t sl_settings_get_int(sl_setting setting) { return get_value(setting, SL_SETTING_INT).i; }
+double sl_settings_get_float(sl_setting setting) { return get_value(setting, SL_SETTING_FLOAT).f; }
+uint32_t sl_settings_get_choice(sl_setting setting) {
+    return static_cast<uint32_t>(get_value(setting, SL_SETTING_CHOICE).i);
+}
+
+sl_result sl_settings_get_string(sl_setting setting, char* buffer, size_t capacity, size_t* length) {
+    if (length)
+        *length = 0;
+    if (!buffer && capacity)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    Settings::Value value;
+    if (state().settings.type(setting.id) != SL_SETTING_STRING || !state().settings.current(setting.id, value))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (length)
+        *length = value.s.size();
+    if (value.s.size() >= capacity)
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::memcpy(buffer, value.s.data(), value.s.size());
+    buffer[value.s.size()] = '\0';
+    return SL_OK;
+}
+
+sl_result sl_settings_set_bool(sl_setting setting, int value) {
+    return set_value(setting, SL_SETTING_BOOL, {value ? 1 : 0, 0.0, {}});
+}
+sl_result sl_settings_set_int(sl_setting setting, int64_t value) {
+    return set_value(setting, SL_SETTING_INT, {value, 0.0, {}});
+}
+sl_result sl_settings_set_float(sl_setting setting, double value) {
+    return set_value(setting, SL_SETTING_FLOAT, {0, value, {}});
+}
+sl_result sl_settings_set_choice(sl_setting setting, uint32_t index) {
+    return set_value(setting, SL_SETTING_CHOICE, {index, 0.0, {}});
+}
+sl_result sl_settings_set_string(sl_setting setting, const char* value) {
+    if (!value)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return set_value(setting, SL_SETTING_STRING, {0, 0.0, value});
+}
+
+sl_result sl_settings_set_text(sl_setting setting, const char* value) {
+    if (!value)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return change(setting,
+                  [&](Settings& settings, bool& changed) { return settings.set_text(setting.id, value, changed); });
+}
+
+sl_result sl_settings_reset(sl_setting setting) {
+    return change(setting, [&](Settings& settings, bool& changed) { return settings.reset(setting.id, changed); });
+}
+
+sl_result sl_settings_override(const char* assignment) {
+    if (!assignment)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    uint32_t id = 0;
+    bool changed = false;
+    sl_result result;
+    {
+        std::lock_guard lock(state().mutex);
+        result = state().settings.override_assignment(assignment, id, changed);
+    }
+    notify_one(id, changed);
+    return result;
+}
+
+int sl_settings_is_overridden(sl_setting setting) {
+    if (!sl_is_initialized())
+        return 0;
+    std::lock_guard lock(state().mutex);
+    return state().settings.overridden(setting.id) ? 1 : 0;
+}
+
+sl_result sl_settings_load_text(const char* text, size_t size, sl_settings_error* error) {
+    if (error)
+        *error = {};
+    if (!text && size)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    toml::Error parse_error;
+    sl_result result;
+    size_t count;
+    {
+        std::lock_guard lock(state().mutex);
+        result = state().settings.load(std::string_view(text ? text : "", size), parse_error);
+        count = state().settings.changed(SL_SETTING_APPLY_NOW).size();
+    }
+    if (error && result != SL_OK)
+        *error = {parse_error.line, parse_error.column, parse_error.message};
+    notify_changed(SL_SETTING_APPLY_NOW, count);
+    return result;
+}
+
+sl_result sl_settings_save_text(char* buffer, size_t capacity, size_t* length) {
+    if (length)
+        *length = 0;
+    if (!buffer && capacity)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    String text;
+    {
+        std::lock_guard lock(state().mutex);
+        if (const sl_result result = state().settings.save(text); result != SL_OK)
+            return result;
+    }
+    if (length)
+        *length = text.size();
+    if (text.size() >= capacity)
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::memcpy(buffer, text.c_str(), text.size() + 1);
+    return SL_OK;
+}
+
+sl_result sl_settings_add_watch(sl_settings_watch_fn fn, void* user) {
+    if (!fn)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    if (state().watch_count == SL_SETTINGS_MAX_WATCHES)
+        return SL_ERROR_BUSY;
+    state().watches[state().watch_count++] = {fn, user};
+    return SL_OK;
+}
+
+sl_result sl_settings_remove_watch(sl_settings_watch_fn fn, void* user) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    State& s = state();
+    for (uint32_t i = 0; i < s.watch_count; ++i) {
+        if (s.watches[i].fn == fn && s.watches[i].user == user) {
+            std::memmove(&s.watches[i], &s.watches[i + 1], (s.watch_count - i - 1) * sizeof(Watch));
+            --s.watch_count;
+            return SL_OK;
+        }
+    }
+    return SL_ERROR_NOT_FOUND;
+}
+
+} // extern "C"

@@ -3,6 +3,8 @@
 add_library(sonar_base STATIC
     alloc.cpp
     log.cpp
+    math.cpp
+    rate.cpp
 )
 add_library(sonar::base ALIAS sonar_base)
 target_include_directories(sonar_base

@@ -1,0 +1,28 @@
+/* Compiled as C11: base's public headers must be valid C, because C game code calls the API directly (D8). */
+#include <sonar/base/math.h>
+#include <sonar/base/rate.h>
+
+int sl_test_base_c_headers(void);
+
+int sl_test_base_c_headers(void) {
+    sl_mat34 m = sl_mat34_identity();
+    m.m[0][3] = 5.0f;
+    const sl_mat44 p = sl_mat44_identity();
+    const sl_quat q = sl_quat_identity();
+    const sl_vec3 v = {1.0f, 2.0f, 3.0f};
+    const sl_vec2 uv = {0.5f, 0.25f};
+    const sl_vec4 color = {1.0f, 1.0f, 1.0f, 0.5f};
+    if (m.m[0][0] != 1.0f || m.m[0][3] != 5.0f || p.m[3][3] != 1.0f || q.w != 1.0f || v.z != 3.0f || uv.y != 0.25f ||
+        color.w != 0.5f)
+        return 1;
+
+    const sl_rate ntsc = {60000, 1001};
+    const sl_rate gameplay = sl_rate_divide(ntsc, 3);
+    if (!sl_rate_is_valid(gameplay) || gameplay.num != 20000 || !sl_rate_equal(gameplay, (sl_rate){40000, 2002}))
+        return 2;
+    if (sl_rate_time_ns(ntsc, 60000) != UINT64_C(1001) * SL_NS_PER_SECOND || sl_rate_count_at_ns(ntsc, 0) != 0)
+        return 3;
+    if (sl_rate_convert(3, gameplay, ntsc) != 9 || sl_muldiv_u64(UINT64_MAX, 2, 4) != UINT64_MAX / 2)
+        return 4;
+    return 0;
+}

@@ -16,7 +16,7 @@ Simulation runs only on ticks. Presentation only samples the two latest frames. 
 
 Decompiled games own their main loops, and they wait for vertical blank in many places: the main loop, load screens, error screens, memory-card prompts. sonarlib supports two ways to hand control to the runtime.
 
-**Game-thread mode** is the default for source ports. The game's own `main` runs on the game thread unchanged. The port replaces the wait that ends the game's frame, in the video kit (`JFWDisplay`, HSD's video code) or the game's own loop, with `sl_tick_wait`. That call does three things:
+**Game-thread mode** is the default for source ports. The game's own `main` runs on the game thread unchanged. The port replaces the wait that ends the game's frame, in the kit that owns the frame wait (`JFWDisplay` in `kits/jsys`, HSD's video code in `kits/hsd`) or the game's own loop, with `sl_tick_wait`. That call does three things:
 
 1. submits the frame recorded so far;
 2. blocks until the next tick is due;
@@ -156,7 +156,7 @@ Presentation cost is per presented frame: blend transforms on the GPU, encode, s
 
 These change only on ticks:
 
-- discrete game outputs: text, flipbook texture frames, animation keyframe choices made by game code;
+- discrete game outputs: text, flipbook texture frames, animation keyframe and level-of-detail choices made by game code;
 - audio.
 
 Frame drops that happened on real hardware under heavy load are not reproduced. Simulation always runs at the nominal rate.

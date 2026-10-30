@@ -17,7 +17,7 @@ The counts below were measured on each decompilation's main branch and drift as 
 | Audio | JAudio2 on custom DSP microcode. Seam: `JASDsp::TChannel` and about 34 functions. AX is not linked. |
 | Loop | `main01` in `m_Do_main.cpp`. Process management runs peek-Z, painter (drawing the previous tick's lists), create and delete, execute, then draw. Gameplay at 30 Hz. |
 | Assets | BMD and BDL models with raw display lists; BDL's `MDL3` block holds precompiled register display lists. Loading goes through `dRes_info_c::loadResource` and `J3DModelLoader`. |
-| Hazards | About 80 inline assembly blocks without a C fallback (`JMath`, `J3DTransform`, the movie player). 295 `JSUConvertOffsetToPtr` sites. `u32` pointer fields in stage and collision data. 72 resource types parsed in place. |
+| Hazards | About 80 inline assembly blocks without a C fallback (`JMath`, `J3DTransform`, the movie player). 295 `JSUConvertOffsetToPtr` sites. `u32` pointer fields in stage and collision data. Resource and stage data parsed in place: 23 file types in `dRes_info_c::loadResource`, and about 34 stage chunk types. |
 | Existing PC port | Dusklight, described below |
 
 ### Dusklight, the existing Twilight Princess port
@@ -28,11 +28,11 @@ Dusklight ([TwilitRealm/dusklight](https://github.com/TwilitRealm/dusklight)) is
 |---|---|
 | Base | aurora (WebGPU through Dawn) and borealis, an application framework. 64-bit builds for Windows, Linux, macOS, iOS, tvOS and Android. |
 | Size | About 75,600 lines of port code in its own directory. Decompilation files are edited in place, about 1,660 in all: `TARGET_PC` blocks in 497 of them, and `DUSK_*` macros in about 1,500. |
-| Time | Fixed 30 Hz simulation with one tick of presentation latency. Catch-up runs at most 64 ticks per presented frame (4 at its 16× maximum time scale). A gap over 250 ms skips the backlog and resets history. |
-| Interpolation | Draw lists are recorded once per tick. On presented frames between ticks, the painter runs again and re-emits GX calls, with J3D matrices substituted from a map keyed by address. Seven processes (sky, environment, HUD, menus and others) still run their draw code every presented frame. |
+| Time | Fixed 30 Hz simulation with one tick of presentation latency. Catch-up runs at most 64 ticks per presented frame (4 times its 16× maximum time scale). A gap over 250 ms skips the backlog and resets history. |
+| Interpolation | Draw lists are recorded once per tick. On presented frames between ticks, the painter runs again and re-emits GX calls, with J3D matrices substituted from a map keyed by address. Seven processes set a flag (`draw_interp_frame`) and still run their draw code every presented frame: environment, stage background, HUD, menus, game over, title and name entry. |
 | Per-system work | Separate interpolation handlers for the camera, JPA particles, material animation, CPU-deformed vertices, 3D lines, 2D and menus, and per-owner sample histories for chains, the hookshot, rain and the map. 108 files reference them. |
 | Cuts | No distance-based teleport detection. Cuts are flagged by hand at 40 sites in 11 files, mostly camera and event code. |
-| Endianness and pointers | Swap-on-read fields: about 950 in 83 headers. Resource pointers are 32-bit self-relative offsets, relocated in place (249 uses). Bulk arrays are swapped at load. |
+| Endianness and pointers | Swap-on-read fields: about 950 in 83 headers. Resource pointer fields stay 32-bit: about 50 self-relative `OffsetPtr` fields relocated in place, and about 190 base-relative offsets in JSystem animation data, resolved at load. Bulk arrays are swapped at load. |
 | Readbacks | `GXPeekZ` calls are unchanged. aurora answers them from an asynchronous depth snapshot, a frame or more late. aurora's main branch replaces `GXPeekZ` with `AuroraReadback*` functions. |
 | Audio | JAudio2 is kept, with edits in 22 files. The DSP is replaced by a custom high-level renderer (about 950 lines), with Freeverb for reverb. |
 | Enhancements | Render scale, widescreen, bloom, depth of field, shadow resolution, texture replacement, HUD scale; ambient occlusion and dynamic shadows as mods |
@@ -104,12 +104,12 @@ sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Code may be ada
 
 | Project | What it is | License | What sonarlib takes |
 |---|---|---|---|
-| [aurora](https://github.com/encounter/aurora) | GameCube and Wii SDK compatibility layer on WebGPU (Dawn) | MIT | Texture decoders, TEV-to-shader key design, vertex pulling, framebuffer copy format conversion, pipeline cache with a shippable initial database, logical viewport mapping |
+| [aurora](https://github.com/encounter/aurora) | GameCube and Wii SDK compatibility layer on WebGPU (Dawn) | MIT | Texture decoders, TEV-to-shader key design, vertex pulling, framebuffer copy format conversion, pipeline cache warmed from an initial database, which sonarlib builds on the player's machine, logical viewport mapping |
 | [Dusklight](https://github.com/TwilitRealm/dusklight) | Twilight Princess port on aurora and borealis | CC0 | Fixed tick with one tick of presentation latency; its list of camera-cut sites; history reset after a long gap; J3D capture points; the per-system interpolation cases, as a checklist for `kits/jsys` |
 | [libultraship](https://github.com/Kenix3/libultraship) | N64 display-list runtime used by Ship of Harkinian | MIT | Replaying a retained frame per presented frame; the last subframe is exact; `Gfx` widening |
 | [Ship of Harkinian](https://github.com/HarbourMasters/Shipwright) | Ocarina of Time port; matrix-operation recording for interpolation | No license detected | Ideas only: label and ordinal matching, blending in actor space, angle-jump snapping |
 | [RT64](https://github.com/rt64/rt64) | N64 renderer with high-frame-rate interpolation | MIT | Matrix groups with IDs and per-component modes, HUD alignment flags, velocity in vertices |
-| [Zelda64Recomp](https://github.com/Zelda64Recomp/Zelda64Recomp) | Majora's Mask recompilation with tagging patches | GPL-3.0 | ID ranges per subsystem, widened culling for widescreen |
+| [Zelda64Recomp](https://github.com/Zelda64Recomp/Zelda64Recomp) | Majora's Mask recompilation with tagging patches | GPL-3.0 | ID ranges per subsystem; culling patched for widescreen, which sonarlib splits into a game result and a drawing result ([decisions.md](decisions.md) D40) |
 | Sonic Adventure 2 Battle Recompiled | GameCube static recompilation on aurora | PolyForm Noncommercial | Ideas only: tagging by drawing task and ordinal, camera-cut detection |
 | [sms-pc-port](https://github.com/chasem-dev/sms-pc-port) | Super Mario Sunshine port | MIT | Higher simulation rate through the game's own movement subticks; an audit of animation timing |
 | [ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port), Open-Nectar (Pikmin) | Ports with custom GX-to-OpenGL layers | Not checked | Reference only |
@@ -154,8 +154,8 @@ What sonarlib takes:
 
 pso-rewritten showed that decoupled time, high-frame-rate presentation and modern effects work on GameCube content. It also showed what to do differently in a library:
 
-- **Blend on the GPU.** It blended vertices on the CPU and uploaded about 880 KB per presented frame. sonarlib uploads both ticks once and blends in the vertex shader.
-- **Do not copy whole game state every tick.** Presentation state should be the recorded frame, not an 86-field snapshot.
+- **Blend on the GPU.** It blended vertices on the CPU and uploaded them every presented frame. sonarlib uploads both ticks once and blends in the vertex shader.
+- **Do not copy whole game state every tick.** Presentation state should be the recorded frame, not a snapshot of game fields.
 - **Clamp catch-up.** Its clock had no catch-up limit.
 - **Keep more than one backend and shader target from the start.** Code written for one backend and one shader format resists a second.
 - **Keep the renderer game-agnostic.** Its renderer was shaped by Ginja's material fields. sonarlib's materials are shaped by the hardware's capabilities, and middleware meaning lives in kits.

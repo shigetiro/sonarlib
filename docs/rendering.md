@@ -11,7 +11,7 @@ Every library feature declares a fidelity tier: rendering, and also audio, time 
 | Liberty | Changes the look on purpose | Bloom, ambient occlusion, new shadows and reflections, texture replacement |
 | Platform | Exists only on the host | Window modes, HDR output, present modes |
 
-The library's Presentation and Liberty features are off by default. Each one has a setting and a capability flag. A port's own Changes ([decisions.md](decisions.md) D34) are Liberty, and the port chooses whether each is on by default.
+Each Presentation and Liberty feature has a setting and a capability flag. A port may turn Presentation features on by default, such as interpolation ([time-and-interpolation.md](time-and-interpolation.md)); otherwise they are off, and the library's Liberty features always start off. A port's own Changes ([decisions.md](decisions.md) D34) are Liberty, and the port chooses whether each is on by default.
 
 ## GPU layer
 
@@ -217,7 +217,7 @@ Views are recorded in *logical* coordinates: the console's framebuffer space, fo
 
 1. **Wider logical space.** The main 3D view gets a wider logical width, and its projection widens horizontally. Vertical field of view is unchanged.
 2. **Anchored 2D.** Each 2D layer item carries an anchor (left, center, right, stretch) and an aspect mode. Kits set these for each middleware's 2D system, and ports override them per element where a game draws HUD elements through 3D views.
-3. **Wider culling.** A culling hook stops the game from culling objects at the new edges, without changing what game code sees ([Distance and detail](#distance-and-detail)). This needs a port edit, of the Enhancement kind.
+3. **Wider culling.** A culling hook draws objects at the new edges that the game culls, without changing what game code sees ([Distance and detail](#distance-and-detail)). This needs a port edit, of the Enhancement kind.
 
 **The 2D layer composites after upscaling**, at output resolution. HUD text and icons are never blurred by the upscaler or by temporal anti-aliasing.
 
@@ -235,12 +235,12 @@ On the console, draw distance and detail were fixed. The game culls objects by d
 | Texture detail | Mip LOD bias and anisotropy | None: samplers | Presentation |
 | Shadow distance and resolution | Shadow maps from extra views | None | Liberty |
 
-**Drawing and updating.** In many games one check decides both what is drawn and what is simulated. Animal Crossing computes each actor's cull flag in its draw pass from the projection matrix. The update pass then skips culled actors that do not move while culled, and culled villagers outside the player's map block are deleted. Widening that check, for draw distance or for widescreen, would change simulation. A culling hook therefore returns two results ([decisions.md](decisions.md) D40):
+**Drawing and updating.** In many games one check decides both what is drawn and what is simulated. Animal Crossing computes each actor's cull flag in its draw pass from the projection matrix. The next update pass skips culled actors unless they are flagged to keep moving or are NPCs. Culled actors with a field id, such as villagers and placed structures, are deleted when they are outside the player's current map block. Widening that check, for draw distance or for widescreen, would change simulation. A culling or detail hook therefore returns two results ([decisions.md](decisions.md) D40):
 
 - **The game's result**, computed with the original camera and distances. Game code keeps reading this one.
 - **The drawing result**, computed with the options applied. Only drawing reads it.
 
-A draw distance option has two modes. In **draw-only** mode, simulation is unchanged. Objects shown only because of the option can stand still, because the game does not update them, and some appear only once the game would have created them. In **draw-and-update** mode, game code reads the widened result too: distant objects move, and the run is no longer Exact. A port offers it only where it has checked the effect on gameplay, and replays record the mode, like the mod set.
+A draw distance option has two modes. In **draw-only** mode, simulation is unchanged. Game draw code that runs only because of the drawing result must not write state that simulation reads. The sweep checks this ([validation.md](validation.md)), and a port lists any draw function that does; its objects keep the game's result. Objects shown only because of the option can stand still, because the game does not update them, and objects the game deletes or has not created yet cannot be shown. In **draw-and-update** mode, game code reads the widened result too: distant objects move, and the run is no longer Exact. A port offers it only where it has checked the effect on gameplay, and replays record the mode, like the mod set.
 
 Detail choices made by game code stay at tick rate, like other discrete outputs ([time-and-interpolation.md](time-and-interpolation.md)). A port whose game has a distance or detail decision outside these hooks, such as grass density or animation detail for distant actors, adds an option for it under `port.*`.
 

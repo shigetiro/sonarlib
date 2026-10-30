@@ -8,12 +8,12 @@
    game adapter: the game's seam files, loop hookup, asset importer
         │
  kits/            middleware adapters, shared across games
-   hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · sead · mldev · card
+   hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · ultra · sead · mldev · card
         │
- gx-frontend      transitional GX front end, linked only by ports with listed seam files (D20)
+ gx-frontend      transitional GX front end, linked only by ports with listed seam files, and by tests (D20)
         │
  formats/         console data formats, no runtime state of their own
-   gx (texture, display-list and material decoders, FIFO logs) · dsp (DSP channel model) · thp (video)
+   gx (texture, display-list and material decoders, FIFO logs) · thp (video)
    disc (GCM/ISO/RVZ reader) · card (original save files)
         │
  core             the native API games and kits call
@@ -48,7 +48,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 2. `core` depends on `base` and the backends. It never includes `formats/` or `kits/`.
 3. A format module depends on `base`. It may depend on `core` only to build core objects (meshes, textures, materials) through the public API.
 4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other. `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
-5. Only a port links `gx-frontend`. Core, formats and kits never depend on it.
+5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
 7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types.
 

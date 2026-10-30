@@ -75,9 +75,11 @@ For any scene, from synthetic tests up to a port's replay, the sweep runs the sa
 - uncapped;
 - with interpolation off.
 
+It also runs each enhancement on and off at one rate, and those runs check requirement 1 only. Draw-and-update mode is the one exception ([rendering.md](rendering.md#distance-and-detail)).
+
 Requirements:
 
-1. **Simulation state is identical at every rate.** Game state hashes per tick, or the port's own state dump, must match.
+1. **Simulation state is identical at every rate.** Game state hashes per tick, or state dumps ([decisions.md](decisions.md) D31), must match.
 2. **At alpha = 1 the presented frame is bit-identical** to the frame rendered without interpolation.
 3. **Presented frames are monotonic.** No tagged transform moves backward in time between consecutive presented frames, except at recorded snaps.
 4. **Every snap has a recorded cause**: cut, teleport, no match, threshold, scene load, or history gap.
@@ -123,7 +125,7 @@ The helpers that reproduce the console CPU's floating-point behavior ([porting-m
 
 ## Performance budgets
 
-Budgets are checked in CI on a reference machine profile. They fail the build when exceeded.
+Budgets are checked in CI on a reference machine profile. They fail the build when exceeded. Rows that need a port replay are checked on private runners, and synthetic rows in public CI.
 
 | Budget | Target |
 |---|---|

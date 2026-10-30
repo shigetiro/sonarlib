@@ -57,7 +57,7 @@ A translation layer sees GX register writes and matrices already multiplied by t
 | Saves in a modern store that import and export original files | Shared | — | Conversion at the card buffer, or a replaced save seam | M1, M6, M7 |
 | Mods: data, scripts and native code, with services, events and function hooks | Shared | Liberty | Game services and events | M8 |
 | Mods that run on every port | Shared | Liberty | None | M8 |
-| Draw distance, level of detail, effect distance, fog | Shared | Presentation; Liberty for draw-and-update | Culling and detail hooks | M8 |
+| Draw distance, level of detail, effect distance, fog | Shared | Presentation; Liberty for fog and draw-and-update | Culling and detail hooks | M8 |
 | Camera and field-of-view changes | Structural | Liberty | Fixes per game | Not scheduled |
 
 ## Performance
@@ -94,7 +94,7 @@ audio          mix on the device thread; middleware on the audio frame thread
 
 ### No format work for imported data
 
-- **Textures** convert at import. CMPR becomes BC1 without re-encoding, so the GPU samples the original compressed data. Textures the game writes at runtime decode once, cached by content hash.
+- **Textures** convert at import. CMPR becomes BC1 without re-encoding, so the GPU samples the original compressed data. Textures the game writes at runtime decode once, cached by content hash. So do textures a kit reads at runtime, such as those linked into Animal Crossing's executable, which emu64 reaches through display lists.
 - **Meshes** convert at import into native vertex layouts and triangle lists.
 - **Materials** become pipelines baked at import. Shaders compile offline, and the ubershader covers anything not baked, so no pipeline compile ever blocks a frame.
 - **Draw commands.** Outside display lists the game builds itself, no game code encodes a GPU command stream, and nothing decodes one. A kit's draw is a few handles. Game-built display lists decode once, cached by content hash.
@@ -172,7 +172,7 @@ A recorded frame can be rendered again from another camera, within the same tick
 
 This works because a view carries its camera, and kits record world transforms ([decisions.md](decisions.md) D30). GX receives matrices already multiplied by the camera, so a translation layer has no camera to replace without knowing each game.
 
-**Limit.** The game culls objects against its own camera. Another camera can show holes where culled objects should be. Culling-widen hooks in kits and ports cover this, and extra views are limited to the angles those hooks cover ([decisions.md](decisions.md) R19).
+**Limit.** The game culls objects against its own camera. Another camera can show holes where culled objects should be. Culling hooks in kits and ports cover this, and extra views are limited to the angles those hooks cover ([decisions.md](decisions.md) R19).
 
 ### Scene understanding
 
@@ -270,9 +270,9 @@ What it gives up is parity with the original for what it changed. Dolphin traces
 
 - **Logic tick rate.** Raising the game's own tick rate is never generic. Movement, physics and timers are tuned per tick.
 - **Culling.** Extra views, camera changes and draw distance need culling hooks (R19). Where one check gates both drawing and simulation, draw distance either draws objects the game does not update, or changes gameplay ([rendering.md](rendering.md)).
-- **Pop-in.** Objects the game has not created yet cannot be drawn, whatever the draw distance.
+- **Pop-in.** Objects the game has not created yet, or has deleted, cannot be drawn, whatever the draw distance.
 - **Gameplay readbacks.** `GXPeekZ` answers arrive a fixed number of ticks late (one by default), or synchronously at 1x.
-- **Discrete outputs** stay at tick rate: text, flipbook frames, animation choices made by game code.
+- **Discrete outputs** stay at tick rate: text, flipbook frames, animation and level-of-detail choices made by game code.
 - **Transitional front end.** Draws through the GX front end ([decisions.md](decisions.md) D20) carry camera-multiplied matrices and no kit class. They get analysis and rule-file classes only, and extra views skip them until the seam is converted.
 - **Same build.** Online play and replays shared between machines need identical builds that pass the hash matrix on every host involved.
 - **Native mods** are tied to the port build they were compiled against ([decisions.md](decisions.md) R20). Script and data mods are not. Platforms that forbid loading code, such as iOS and consoles, run script and data mods only.

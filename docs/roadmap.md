@@ -108,6 +108,7 @@ Work:
 - **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, import and the shader bake. `foresta.rel` linked statically.
 - **`kits/emu64`:** a native backend for emu64's F3DEX2 interpreter, including materials built at runtime from combine modes.
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
+- **`kits/ultra`:** Animal Crossing's libultra layer on core `os`, the retrace clock and `input`. Direct SDK calls in about 30 game files become Portability edits ([porting-model.md](porting-model.md)).
 - **Interpolation:** owner tagging at `Actor_draw`, plus matrix-stack identity.
 - **Tick rate:** follows `SetGameFrame`.
 - **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).
@@ -170,10 +171,10 @@ Work:
 **Exit:**
 
 - Each enhancement has a golden at its declared tier.
-- The frame-rate sweep's identity requirement shows that no enhancement changes simulation. Draw-and-update mode is the one declared exception.
-- In both ports, shadows and reflections work with rule files and culling-widen hooks only ([decisions.md](decisions.md) R19). No other game code is edited for them.
+- The frame-rate sweep, run with each enhancement on and off, shows that no enhancement changes simulation. Draw-and-update mode is the one declared exception.
+- In both ports, shadows and reflections work with rule files and culling hooks only ([decisions.md](decisions.md) R19). No other game code is edited for them.
 - One example mod of each kind runs in both ports. A mod that uses only sonarlib and kit services runs unchanged in both.
-- A replay recorded with mods on replays identically on every CI host.
+- A replay recorded with mods on replays identically on every private CI host.
 
 ## M9: Wii
 

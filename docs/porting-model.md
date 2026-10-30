@@ -27,7 +27,7 @@ Edits to the decompilation's own files fall into five declared kinds. The seam a
 | Seam call site | A GX state block in a game file becomes a material created at init | Port file substitutes the whole file, or a guarded block |
 | Portability | Widening a `u32` pointer field, a C fallback for inline assembly, byte-swapping on load | Portable code that still compiles to the same match, or a guard |
 | Interpolation hook | Marking an object's draw boundary, or snapping on a teleport | A one-line call through a kit macro, which expands to nothing in the matching build |
-| Enhancement | Widening a culling frustum for widescreen | Guarded and off by default |
+| Enhancement | A culling hook that returns a wider drawing result for widescreen ([decisions.md](decisions.md) D40) | Guarded and off by default |
 | Change | A new item, a rebalanced rule, a hook for new content ([decisions.md](decisions.md) D34) | Guarded by the port build, so the matching build is unchanged. On or off by default, as the port chooses. |
 
 File-level substitution is preferred to `#ifdef` blocks. When most of a file is seam, `port/CMakeLists.txt` compiles `port/seam/foo.cpp` instead of `src/foo.cpp`, and the original file stays untouched.
@@ -65,6 +65,20 @@ The measured counts in [reference-projects.md](reference-projects.md) set expect
 | Animal Crossing | A handful |
 | Melee | Dozens; about a third of them debug drawing |
 | Twilight Princess | Forty to sixty |
+
+Calls outside GX are counted the same way. Most are short, and a port replaces them with core calls in Portability edits that keep the original call in the matching build:
+
+| Console call | In the port |
+|---|---|
+| `OSReport` | Logging |
+| `OSDisableInterrupts`, `OSRestoreInterrupts` | `sl_os_irq_disable`, `sl_os_irq_restore` |
+| Data and instruction cache operations | Removed |
+| Locked cache used as scratch memory, as in Twilight Princess's movie player | A host buffer; the DMA calls become copies |
+| `OSGetTime`, `OSGetTick` | The time base |
+| `VIWaitForRetrace` | `sl_retrace_wait` |
+| `PADControlMotor` | Rumble through `input` |
+
+Animal Crossing makes such calls from about 30 files. Most of its OS use goes through its own N64-style OS layer instead: libultra, reimplemented on Dolphin OS, with threads, message queues, timers, retrace events and controller reads. That layer is middleware like any other. `kits/ultra` replaces its backend with core `os`, the retrace clock and `input`, and its math and formatting code stays as the decompilation has it.
 
 ### 3. Platform glue
 
@@ -118,6 +132,8 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 | Bitfields and byte views of integers. Bitfield order follows byte order, and a union that views a `u32` as four bytes sees them reversed. | Harmless in memory the game both writes and reads. A problem only where such a structure crosses a data boundary, so the converters handle bitfields, and the seam audit flags byte views in units that read raw data. |
 | `u32` fields that hold pointers | Widen the field in the port. Where a field is part of an on-disc layout, the importer widens the layout. Arena guards and sanitizer replays find the fields that were missed. |
 | Display lists that hold pointers (N64 `Gfx` words in Animal Crossing) | Widen `Gfx` to hold a full pointer, as libultraship does. |
+| Segment bases built by masking a pointer: emu64 sets each one to `0x80000000 + (addr & 0x0FFFFFFF)` | Segment tables hold host pointers. The five sites that mask become Portability edits that keep the pointer whole and resolve a segmented address as base plus offset. |
+| Undefined behavior the original compiler did not exploit: signed overflow, type punning through pointers, null checks after a dereference | Game code builds in the `exact-sim` profile with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks` on GCC and Clang. MSVC does no type-based alias analysis and has no documented switch for wrapping signed arithmetic, so the replay hash matrix compares its build with the others, and sanitizer replays list signed overflow sites ([decisions.md](decisions.md) R18). |
 
 The seam audit lists the remaining patterns per unit: casts between pointers and 32-bit integers, `long` in edited code, size assertions, and byte views of integers. The zkit source-port variant (D24) would report the same per function in `zkit port-plan`, which marks only readiness and the call tree. The 64-bit work is then visible before the port boots.
 
@@ -212,13 +228,15 @@ The import framework (`tools/import`) provides:
 - incremental rebuilds;
 - package writing.
 
-The format modules do the decoding. Imported packages carry a version, and the runtime refuses packages from an incompatible importer.
+The format modules do the decoding. Imported packages carry a version, and the runtime refuses packages from an incompatible importer. When the importer's version changes, the build imports again from the verified disc, so players never handle packages by hand.
 
 Some data cannot be imported ahead of time. The game may generate it at runtime: display lists built with GD calls, textures written by the CPU, render-to-texture copies. That data goes through the same format modules at runtime, cached by content hash.
 
 ### Statically linked modules
 
 GameCube and Wii games load relocatable modules (RELs) for actors and scenes. A port links them statically. The adapter calls each module's prolog and epilog at the points where the original loaded and unloaded it, so module setup and teardown run in the original order. Static constructors that allocate from a game heap before the heap exists become Portability edits.
+
+On the console, a module unloaded and loaded again started with fresh `.data` and `.bss`. Each module's data is linked into its own section, and the adapter keeps a copy of its initial contents. Before calling a prolog again, it restores the data and clears the `.bss`, so the module starts as it did on the console.
 
 The game's global `operator new` and `delete` are wrapped. Allocations from threads the game does not own, or before the game's heaps exist, go to the host allocator; `delete` picks the allocator by address range.
 

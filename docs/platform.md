@@ -39,7 +39,7 @@ Competitive and timing-sensitive play depends on how stick values reach the game
 - **Text input.** Uses SDL3's text input and on-screen keyboard where available, for games with name entry.
 - **Accessibility.** Any profile input can be bound to any device input or combination, and a hold can become a toggle. The post-processing chain has color-vision filters ([rendering.md](rendering.md)). Changes that need game code, such as subtitles or slower timing windows, are port Changes.
 
-Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and Animal Crossing's `padmgr`. On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
+Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and the libultra controller calls behind Animal Crossing's `padmgr` (`kits/ultra`). On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
 
 ## Files
 
@@ -47,7 +47,7 @@ Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and Animal 
 
 | Mount | Contents |
 |---|---|
-| `game:` | Imported native packages for the running port |
+| `game:` | Imported native packages for the running port, written by the build's import step |
 | `disc:` | The user's disc image or extracted disc files, read by the importer and by ports that load some data directly |
 | `user:` | Settings, saves, caches, logs. Lives in SDL's per-user preference directory. |
 | `mods:` | Files from enabled mods, layered over `game:` in load order ([Mods](#mods)) |
@@ -96,7 +96,7 @@ The game's data section can stay in the console's layout and byte order, convert
 
 The save manager in the overlay, and a command-line tool, import from and export to these formats. A save file dropped on the game window is imported.
 
-Some games bind a save to the card that holds it through the card's serial number, among them Phantasy Star Online and F-Zero GX. Importing such a save needs the game's rule for binding it again, which the port registers with `formats/card`.
+Some games bind a save to the card that holds it through the card's serial number, among them Phantasy Star Online and F-Zero GX. Importing such a save needs the game's rule for binding it again, which the port passes to `formats/card` with each import.
 
 ### Two ways to port save code
 
@@ -163,7 +163,7 @@ Port builds that allow hooks compile with patchable function entries and keep id
 
 - **Drawing.** Mod content drawn through kits or the sonarlib API is recorded like the game's, so interpolation, render scale, classes and extra views apply to it.
 - **Threads.** Event and hook handlers run on the game thread under the CPU token, in a fixed order: dependencies first, then priority, then mod id.
-- **Determinism.** Replays, online play, state dumps and saves record the mod set, with ids, versions and content hashes. Online play compares every player's mod set before a session starts. Data that reaches game state from outside, such as a multiworld randomizer's network messages, enters as recorded input per tick, like controller input, so replays still reproduce the game.
+- **Determinism.** Replays, online play, state dumps and saves record the mod set, with ids, versions and content hashes. Online play compares every player's mod set and simulation settings before a session starts. Data that reaches game state from outside, such as a multiworld randomizer's network messages, enters as recorded input per tick, like controller input, so replays still reproduce the game.
 - **Saves.** Each mod has its own sections in the save store.
 - **Trust.** Native mods run with the game's full rights, and the mod manager says so. Scripts are sandboxed: access to files outside the mod, or to the network, needs a permission named in the manifest and shown when the mod is installed.
 - **Distribution.** sonarlib loads mods from the mods folder and nothing more: no store, hosting or signing.
@@ -183,7 +183,7 @@ sonarlib's `os` module runs GameCube and Wii game threads under a single **CPU t
 - Only the thread holding the token runs game code.
 - Threads hand the token over where the console would switch threads: sleeping, yielding, waiting on a message queue or a mutex, waking a higher-priority thread, and returning from interrupt context.
 - **Interrupt context** includes the audio frame callback, alarms, disc completions and retrace callbacks. It takes the token ahead of any thread. `sl_os_irq_disable` and `sl_os_irq_restore` keep interrupt context out, exactly where the game disabled interrupts.
-- Message queues, mutexes, condition variables, alarms and a console-rate time base are provided under neutral names. Kits map the middleware's thread wrappers to them: `JKRThread`, HSD's task code, Animal Crossing's thread manager.
+- Message queues, mutexes, condition variables, alarms and a console-rate time base are provided under neutral names. Kits map the middleware's thread wrappers to them: `JKRThread`, HSD's task code, and Animal Crossing's libultra threads and message queues (`kits/ultra`).
 
 This removes data races that the original code never had to guard against, at the cost of running game code on one core at a time. Work that is safe to run in parallel moves off the token explicitly: asset decoding, render-list preparation, audio mixing.
 
@@ -204,6 +204,8 @@ Rules:
 
 - **Stacks.** sonarlib sizes every game thread's stack and ignores the memory the game passes to `OSCreateThread`. Native code needs more stack than the PowerPC original, especially under sanitizers, and some games give a thread 4 KB.
 - **Blocking host calls.** A game thread that blocks in the host, for example on a file read, gives up the token first, so other game threads keep running.
+- **Handoff points.** The token changes hands only at handoff points: the switch points above, and every other `os` call. sonarlib never suspends a thread that holds the token, because it may hold a host lock. Interrupt context waits for the next handoff point, and in deterministic mode the fixed points in the table below are handoff points. Audio is mixed off the token, so a late audio callback delays the game's sound changes, not the output already queued.
+- **Spin loops.** A loop that spins on a hardware register, or on a flag that interrupt context sets, never reaches a handoff point. It becomes a Portability edit that calls `sl_os_yield`. Debug builds report a thread that holds the token for longer than one retrace.
 
 ### Deterministic mode
 
@@ -230,7 +232,7 @@ Presentation, audio output and input sampling stay on real time. Only what the g
 
 GameCube and Wii time counts from 2000-01-01 in local time, and the calendar functions convert it. sonarlib starts the time base from the host's local date and time, so games that follow the real calendar, such as Animal Crossing, see the player's date. A game that sets the clock changes an offset kept in settings, never the host clock.
 
-The console kept system settings in battery-backed memory, and games read them at boot. Each has a sonarlib setting: language, which also picks the language of a PAL disc; sound mode; progressive scan; and the component-cable status that games check before offering progressive scan.
+The console kept system settings in battery-backed memory, and games read them at boot. Each has a sonarlib setting: language, which also picks the language of a PAL disc; sound mode; progressive scan; the component-cable status that games check before offering progressive scan; and the PAL 60 Hz mode (EuRGB60). The font encoding, ANSI or Shift JIS, follows the disc's region.
 
 ### Reset
 
@@ -253,13 +255,14 @@ A debug option fills freed memory and guards arena edges, which catches widening
 
 ## Settings
 
-Settings live in a TOML file under `user:` with three namespaces:
+Settings live in a TOML file under `user:` with four namespaces:
 
 - `sonar.*` for library settings: video, distance and detail, audio, input, interpolation, enhancements;
 - `port.*` for game-specific settings;
-- `kit.*` for kit options.
+- `kit.*` for kit options;
+- `mod.<id>.*` for each mod's settings.
 
-The overlay is the settings UI ([decisions.md](decisions.md) D39). sonarlib provides pages for its own settings, and ports add pages for theirs. Settings that change simulation, such as draw-and-update mode or a port's Changes, are marked in the overlay, and replays record them.
+The overlay is the settings UI ([decisions.md](decisions.md) D39). sonarlib provides pages for its own settings, and ports add pages for theirs. Settings that change simulation, such as draw-and-update mode or a port's Changes, are marked in the overlay. They take effect at a tick boundary, and replays record each change with its tick.
 
 Command-line flags override any setting. Changes that need resources rebuilt, such as render scale or MSAA, apply as one transaction at the start of the next presented frame.
 

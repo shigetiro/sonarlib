@@ -56,7 +56,7 @@ Core sonarlib never includes any of them. The materials model can express everyt
 
 ## Principles
 
-1. **Native API, console formats at the edges.** Console encodings appear only in `formats/`, `kits/`, the transitional GX front end, and the test oracle.
+1. **Native API, console formats at the edges.** Console encodings appear only in `formats/`, `kits/`, the transitional GX front end, the ADPCM decoders in `base`, and the test oracle.
 2. **The seam is the middleware.** Ports replace the backends of the middleware layer (JSystem, HSD, emu64, MusyX, sead, `ml::Dev*`) and a short, audited list of game files. They do not replace every SDK call site. The seam audit measures this.
 3. **The runtime owns time.** Simulation runs on ticks. Presentation samples the two latest ticks. Simulation results never depend on the display rate.
 4. **Exact when asked.** With enhancements off and render scale at 1x, sonarlib reproduces the original's output within the tolerances in [docs/validation.md](docs/validation.md). Every library enhancement is opt-in. How far a port departs from the original game is the port's choice.

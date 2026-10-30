@@ -1,0 +1,111 @@
+/* The runtime loop (time-and-interpolation.md): the tick clock that paces the game's frames and the retrace clock
+   beside it, in game-thread mode.
+
+   Ticks. The game's frame loop ends each tick with sl_tick_wait, which blocks until the next tick is due, begins
+   it and runs the tick boundary's work: pending settings changes that apply per tick (settings.h), then file
+   reads completing at the boundary (fs.h). A fixed-rate game steps by the rate; a variable-rate game steps by
+   sl_tick_info.elapsed_ns. After a stall at most catch_up_limit ticks are due back to back; the rest are dropped,
+   so simulation time slows instead of spiraling.
+
+   Retraces. The console's vertical retraces fall at the video rate, and a tick at video_rate / n
+   (sl_clock_set_retraces_per_tick) holds exactly n of them, the first on the tick's deadline. Code that waited
+   for retraces outside the frame loop, such as a pad manager's loop, calls sl_retrace_wait. A retrace fires while
+   some thread waits in sl_tick_wait or sl_retrace_wait; one that falls while every thread is busy fires at the
+   next wait, so the count per tick never changes. Retraces never run ahead of the ticks: a thread waiting past
+   the current tick's retraces waits for the next tick.
+
+   The tick thread. The thread that last called sl_tick_wait, or sl_runtime_start, owns the ticks. When it waits
+   for a retrace past the last one of its tick, the wait begins the next tick as sl_tick_wait would, so a loop
+   that waits only for retraces, such as a load screen's, keeps time moving.
+
+   Deterministic mode (decisions.md D29). Time is virtual and starts at 0: a wait moves it to its deadline at
+   once, so ticks and retraces depend only on the waits the game makes, never on the host.
+
+   Game threads (os.h). A game thread blocked in a wait gives up the CPU token, so the game's other threads run,
+   and takes it back before returning. */
+#ifndef SONAR_RUNTIME_H
+#define SONAR_RUNTIME_H
+
+#include <sonar/base/rate.h>
+#include <sonar/sonar.h>
+
+SL_EXTERN_C_BEGIN
+
+typedef enum sl_tick_mode {
+    SL_TICK_FIXED = 0,   /* simulation time advances by exactly one period per tick */
+    SL_TICK_VARIABLE = 1 /* by the real time between tick starts, clamped */
+} sl_tick_mode;
+
+typedef struct sl_runtime_desc {
+    /* Ticks per second; zero means the video rate. */
+    sl_rate tick_rate;
+    /* Retraces per second; zero means 60000/1001 (NTSC). sl_rate{50, 1} for PAL. */
+    sl_rate video_rate;
+    sl_tick_mode tick_mode;
+    /* Most ticks due back to back after a stall; 0 means 4. Fixed mode. */
+    uint32_t catch_up_limit;
+    /* Nonzero: virtual time (deterministic mode). */
+    int32_t deterministic;
+} sl_runtime_desc;
+
+typedef struct sl_tick_info {
+    uint64_t index;       /* counting from 0 */
+    uint64_t sim_time_ns; /* the tick's start in simulation time, which excludes paused and dropped time */
+    uint64_t elapsed_ns;  /* simulation time since the previous tick's start; 0 for tick 0 */
+    uint64_t deadline_ns; /* the tick's scheduled start on the runtime's clock: its input deadline */
+    sl_rate rate;         /* the rate this tick runs at */
+    uint32_t dropped;     /* ticks dropped just before this one by the catch-up limit */
+} sl_tick_info;
+
+/* Starts the clocks and begins tick 0 on the calling thread, which becomes the tick thread. NULL means every
+   default. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when running,
+   SL_ERROR_INVALID_ARGUMENT for an invalid rate or mode. Main thread. */
+SL_API sl_result sl_runtime_start(const sl_runtime_desc* desc);
+/* Stops the clocks. Every wait returns SL_ERROR_NOT_INITIALIZED, and this returns once none is left; retrace
+   callbacks are forgotten. sl_shutdown stops the runtime too. Main thread. */
+SL_API void sl_runtime_stop(void);
+SL_API int sl_runtime_is_running(void);
+/* The runtime's clock in nanoseconds: host time, or virtual time in deterministic mode. 0 when stopped. Any
+   thread. */
+SL_API uint64_t sl_runtime_time_ns(void);
+
+/* Waits until the next tick is due, begins it and runs the tick boundary's work, then fills *info when not NULL.
+   SL_ERROR_BUSY while another thread is beginning ticks, SL_ERROR_UNSUPPORTED from a retrace callback or interrupt
+   context, SL_ERROR_NOT_INITIALIZED when stopped (also when stopped during the wait). The game's frame thread. */
+SL_API sl_result sl_tick_wait(sl_tick_info* info);
+/* Ticks begun, tick 0 included. Any thread. */
+SL_API uint64_t sl_tick_count(void);
+
+/* Waits for the next retrace, then writes the retrace count to *count when not NULL. SL_ERROR_UNSUPPORTED from a
+   retrace callback or interrupt context, SL_ERROR_NOT_INITIALIZED when stopped. Any thread. */
+SL_API sl_result sl_retrace_wait(uint64_t* count);
+/* Retraces fired: the console's retrace counter. Any thread, retrace callbacks included. */
+SL_API uint64_t sl_retrace_count(void);
+
+/* Runs on every retrace with its index, counting from 0; sl_retrace_count already includes it. It runs like an
+   interrupt, on whichever thread fires the retrace, with the runtime locked: it may read the counters and the
+   time, and call nothing else in this header. */
+typedef void (*sl_retrace_fn)(void* user, uint64_t retrace);
+/* SL_ERROR_BUSY when 15 callbacks are registered, SL_ERROR_NOT_INITIALIZED when stopped. Any thread. */
+SL_API sl_result sl_retrace_add_callback(sl_retrace_fn fn, void* user);
+/* Removes the callback registered with exactly this fn and user. SL_ERROR_NOT_FOUND when there is none. Any
+   thread. */
+SL_API sl_result sl_retrace_remove_callback(sl_retrace_fn fn, void* user);
+
+/* Sets the tick rate from the next tick on. The tick in progress keeps its end, so interpolation across the change
+   stays exact. SL_ERROR_INVALID_ARGUMENT for an invalid rate. Any thread. */
+SL_API sl_result sl_clock_set_rate(sl_rate rate);
+/* sl_clock_set_rate(video rate / retraces), such as 3 for Animal Crossing's 20 Hz gameplay. Any thread. */
+SL_API sl_result sl_clock_set_retraces_per_tick(uint32_t retraces);
+/* The rate of the next tick; zero when stopped. Any thread. */
+SL_API sl_rate sl_clock_rate(void);
+SL_API sl_rate sl_clock_video_rate(void);
+/* While paused nothing is due and simulation time stands still, so a wait for the next tick blocks until another
+   thread calls sl_clock_resume. For focus loss: the port decides whether to pause. Any thread. */
+SL_API void sl_clock_pause(void);
+SL_API void sl_clock_resume(void);
+SL_API int sl_clock_is_paused(void);
+
+SL_EXTERN_C_END
+
+#endif

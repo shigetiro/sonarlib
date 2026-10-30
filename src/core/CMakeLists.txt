@@ -19,6 +19,8 @@ add_library(sonar_core STATIC
     os/thread.cpp
     os/time.cpp
     runtime/init.cpp
+    runtime/runtime.cpp
+    runtime/runtime_api.cpp
     runtime/settings.cpp
     runtime/settings_api.cpp
     runtime/tick_clock.cpp

@@ -1,0 +1,264 @@
+#include "runtime/runtime.hpp"
+
+#include <sonar/base/config.h>
+
+#include <algorithm>
+
+namespace sonar {
+namespace {
+
+// What the calling thread is running on the runtime's behalf, so a call that would deadlock fails instead.
+enum class Inside : uint8_t { nothing, retrace_callback, tick_hook };
+
+thread_local Inside t_inside = Inside::nothing;
+
+class InsideScope {
+  public:
+    explicit InsideScope(Inside inside) : saved_(t_inside) { t_inside = inside; }
+    ~InsideScope() { t_inside = saved_; }
+    InsideScope(const InsideScope&) = delete;
+    InsideScope& operator=(const InsideScope&) = delete;
+
+  private:
+    Inside saved_;
+};
+
+bool is_zero(sl_rate rate) { return rate.num == 0 && rate.den == 0; }
+
+} // namespace
+
+void Runtime::count_retrace(void* self, uint64_t retrace) {
+    static_cast<Runtime*>(self)->retraces_.store(retrace + 1, std::memory_order_release);
+}
+
+sl_result Runtime::start(const Desc& desc) {
+    if (t_inside != Inside::nothing)
+        return SL_ERROR_UNSUPPORTED;
+    const sl_rate video = is_zero(desc.video_rate) ? RetraceClock::ntsc : desc.video_rate;
+    TickClock::Desc tick = desc.tick;
+    if (is_zero(tick.rate))
+        tick.rate = video;
+    if (!sl_rate_is_valid(video) || !sl_rate_is_valid(tick.rate) || !desc.clock.time.now_ns || !desc.clock.sleep_until)
+        return SL_ERROR_INVALID_ARGUMENT;
+
+    Lock lock(mutex_);
+    if (running())
+        return SL_ERROR_ALREADY_INITIALIZED;
+    // Waits still leaving a stopped run would otherwise see this one.
+    idle_.wait(lock, [&] { return inside_ == 0; });
+    clock_ = desc.clock;
+    hooks_ = desc.hooks;
+    const uint64_t now = clock_.now();
+    tick_clock_ = TickClock(tick, now);
+    retrace_clock_ = RetraceClock(video, RetraceClock::Mode::real_time);
+    // First, so the counter includes each retrace by the time the game's callbacks run.
+    (void)retrace_clock_.add_callback(count_retrace, this);
+    ticks_.store(0, std::memory_order_release);
+    retraces_.store(0, std::memory_order_release);
+    tick_thread_ = std::this_thread::get_id();
+    running_.store(true, std::memory_order_release);
+
+    ++inside_;
+    driving_ = true;
+    (void)begin_tick(lock, now);
+    driving_ = false;
+    const bool still_running = running();
+    if (--inside_ == 0)
+        idle_.notify_all();
+    return still_running ? SL_OK : SL_ERROR_NOT_INITIALIZED;
+}
+
+void Runtime::stop() {
+    SL_ASSERT(t_inside == Inside::nothing);
+    if (t_inside != Inside::nothing)
+        return;
+    Lock lock(mutex_);
+    if (running()) {
+        running_.store(false, std::memory_order_release);
+        notify();
+    }
+    idle_.wait(lock, [&] { return inside_ == 0; });
+}
+
+template <class Done>
+sl_result Runtime::wait(Lock& lock, bool drive, Done done) {
+    for (;;) {
+        if (!running())
+            return SL_ERROR_NOT_INITIALIZED;
+        const uint64_t now = clock_.now();
+        poll(now);
+        if (done())
+            return SL_OK;
+        if (drive && begin_tick(lock, now))
+            continue;
+        uint64_t deadline = retrace_clock_.next_deadline();
+        if (drive)
+            deadline = std::min(deadline, tick_clock_.next_deadline());
+        block(lock, deadline, drive);
+    }
+}
+
+bool Runtime::begin_tick(Lock& lock, uint64_t now) {
+    Tick tick;
+    {
+        InsideScope scope(Inside::retrace_callback);
+        if (!tick_clock_.begin_tick(now, &tick))
+            return false;
+        retrace_clock_.begin_tick(retrace_span(tick));
+        retrace_clock_.poll(now);
+    }
+    ticks_.store(tick_clock_.tick_count(), std::memory_order_release);
+    notify();
+    if (hooks_.tick) {
+        const Hooks hooks = hooks_;
+        lock.unlock();
+        {
+            InsideScope scope(Inside::tick_hook);
+            hooks.tick(hooks.user, tick);
+        }
+        lock.lock();
+    }
+    return true;
+}
+
+void Runtime::poll(uint64_t now) {
+    uint32_t fired;
+    {
+        InsideScope scope(Inside::retrace_callback);
+        fired = retrace_clock_.poll(now);
+    }
+    if (fired)
+        notify();
+}
+
+void Runtime::block(Lock& lock, uint64_t deadline, bool drive) {
+    // Virtual time: the thread driving ticks moves time to the deadline at once; every other thread waits for it.
+    if (clock_.is_virtual && drive && deadline != UINT64_MAX) {
+        clock_.sleep_until(clock_.sleep_user, deadline);
+        return;
+    }
+    const Hooks hooks = hooks_;
+    const Clock clock = clock_;
+    const bool sleep = deadline != UINT64_MAX && !clock.is_virtual;
+    const uint64_t seen = epoch_;
+    lock.unlock();
+    const bool released = hooks.block_begin && hooks.block_begin(hooks.user);
+    if (sleep)
+        clock.sleep_until(clock.sleep_user, deadline);
+    lock.lock();
+    if (!sleep)
+        changed_.wait(lock, [&] { return epoch_ != seen; });
+    if (released) {
+        lock.unlock();
+        hooks.block_end(hooks.user);
+        lock.lock();
+    }
+}
+
+sl_result Runtime::wait_tick(Tick* out) {
+    if (t_inside != Inside::nothing)
+        return SL_ERROR_UNSUPPORTED;
+    Lock lock(mutex_);
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (driving_)
+        return SL_ERROR_BUSY;
+    driving_ = true;
+    ++inside_;
+    tick_thread_ = std::this_thread::get_id();
+    const uint64_t target = tick_clock_.tick_count() + 1;
+    const sl_result result = wait(lock, true, [&] { return tick_clock_.tick_count() >= target; });
+    if (result == SL_OK && out)
+        *out = tick_clock_.current();
+    driving_ = false;
+    if (--inside_ == 0)
+        idle_.notify_all();
+    return result;
+}
+
+sl_result Runtime::wait_retrace(uint64_t* count) {
+    if (t_inside != Inside::nothing)
+        return SL_ERROR_UNSUPPORTED;
+    Lock lock(mutex_);
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    const bool drive = !driving_ && tick_thread_ == std::this_thread::get_id();
+    if (drive)
+        driving_ = true;
+    ++inside_;
+    const uint64_t target = retrace_clock_.count() + 1;
+    const sl_result result = wait(lock, drive, [&] { return retrace_clock_.count() >= target; });
+    if (result == SL_OK && count)
+        *count = retrace_clock_.count();
+    if (drive)
+        driving_ = false;
+    if (--inside_ == 0)
+        idle_.notify_all();
+    return result;
+}
+
+bool Runtime::set_rate(sl_rate rate) {
+    if (t_inside == Inside::retrace_callback)
+        return false;
+    std::lock_guard lock(mutex_);
+    return running() && tick_clock_.set_rate(rate);
+}
+
+sl_rate Runtime::rate() const {
+    std::lock_guard lock(mutex_);
+    return running() ? tick_clock_.rate() : sl_rate{0, 0};
+}
+
+sl_rate Runtime::video_rate() const {
+    std::lock_guard lock(mutex_);
+    return running() ? retrace_clock_.video_rate() : sl_rate{0, 0};
+}
+
+void Runtime::pause() {
+    if (t_inside == Inside::retrace_callback)
+        return;
+    std::lock_guard lock(mutex_);
+    if (running())
+        tick_clock_.pause(clock_.now());
+}
+
+void Runtime::resume() {
+    if (t_inside == Inside::retrace_callback)
+        return;
+    std::lock_guard lock(mutex_);
+    if (!running() || !tick_clock_.paused())
+        return;
+    tick_clock_.resume(clock_.now());
+    notify();
+}
+
+bool Runtime::paused() const {
+    std::lock_guard lock(mutex_);
+    return running() && tick_clock_.paused();
+}
+
+bool Runtime::add_retrace_callback(RetraceClock::Callback fn, void* user) {
+    if (t_inside == Inside::retrace_callback)
+        return false;
+    std::lock_guard lock(mutex_);
+    return running() && retrace_clock_.add_callback(fn, user);
+}
+
+bool Runtime::remove_retrace_callback(RetraceClock::Callback fn, void* user) {
+    if (t_inside == Inside::retrace_callback || fn == count_retrace)
+        return false;
+    std::lock_guard lock(mutex_);
+    return running() && retrace_clock_.remove_callback(fn, user);
+}
+
+Runtime::Tick Runtime::current_tick() const {
+    std::lock_guard lock(mutex_);
+    return tick_clock_.current();
+}
+
+double Runtime::alpha(uint64_t present_ns) const {
+    std::lock_guard lock(mutex_);
+    return tick_clock_.alpha(present_ns);
+}
+
+} // namespace sonar

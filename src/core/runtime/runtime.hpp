@@ -1,0 +1,181 @@
+// The game-thread loop (time-and-interpolation.md, Loop modes): sl_tick_wait and sl_retrace_wait over the tick
+// clock and the retrace clock, on one clock that is either the host's or virtual time.
+//
+// The game's frame thread ends each tick with wait_tick(), which sleeps until the next tick is due, begins it and
+// runs the tick boundary's work. Retraces fire at their wall deadlines while anyone waits: the frame thread
+// inside wait_tick(), or another thread inside wait_retrace(), such as a pad manager's loop. A retrace that falls
+// while every thread is busy fires at the next wait or tick boundary, so the count per tick never changes.
+//
+// The tick thread. The thread that last called wait_tick() (or start()) owns the ticks. When it waits for a
+// retrace past the last one its tick holds, the wait begins the next tick as wait_tick() would, so a loop that
+// waits only for retraces, such as a load screen's, keeps time moving. Any other thread waiting past the
+// current tick's retraces waits for the tick thread to begin the next tick: retraces never run ahead of the
+// ticks. One thread at a time drives ticks; a second wait_tick() meanwhile fails with SL_ERROR_BUSY.
+//
+// Virtual time (deterministic mode, decisions.md D29). With a virtual clock a wait moves time forward to its
+// deadline at once, so ticks and retraces depend only on the waits made, never on the host. Only the thread
+// driving ticks moves time; other threads wait for it.
+//
+// Thread-safe: a mutex guards the clocks. Retrace callbacks run under it, like interrupts; the tick boundary's
+// work and the blocking hooks run outside it. Never allocates.
+#pragma once
+
+#include "os/retrace_clock.hpp"
+#include "os/time_source.hpp"
+#include "runtime/tick_clock.hpp"
+
+#include <sonar/sonar.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+
+namespace sonar {
+
+// The time the runtime reads and waits for.
+struct Clock {
+    TimeSource time;
+    // Returns once time has reached deadline_ns.
+    void (*sleep_until)(void* user, uint64_t deadline_ns) = host_sleep_until;
+    void* sleep_user = nullptr;
+    // True when sleep_until moves time itself, at once, instead of waiting for it.
+    bool is_virtual = false;
+
+    uint64_t now() const { return time.now(); }
+    static void host_sleep_until(void*, uint64_t deadline_ns) { sl_time_sleep_until_ns(deadline_ns); }
+};
+
+// Time that only waits move: deterministic mode, and tests. Readable from any thread.
+class VirtualTime {
+  public:
+    explicit VirtualTime(uint64_t start_ns = 0) : ns_(start_ns) {}
+
+    uint64_t now() const { return ns_.load(std::memory_order_acquire); }
+    // Moves time forward to ns; never backward.
+    void advance_to(uint64_t ns) {
+        uint64_t seen = ns_.load(std::memory_order_relaxed);
+        while (seen < ns && !ns_.compare_exchange_weak(seen, ns, std::memory_order_acq_rel)) {}
+    }
+    void set(uint64_t ns) { ns_.store(ns, std::memory_order_release); }
+    Clock clock() { return {{read, this}, jump, this, true}; }
+
+  private:
+    static uint64_t read(void* self) { return static_cast<VirtualTime*>(self)->now(); }
+    static void jump(void* self, uint64_t ns) { static_cast<VirtualTime*>(self)->advance_to(ns); }
+    std::atomic<uint64_t> ns_;
+};
+
+class Runtime {
+  public:
+    using Tick = TickClock::Tick;
+
+    struct Hooks {
+        // The tick boundary's work, on the thread that began the tick, outside the lock. The tick's first
+        // retrace has fired by then. It must not stop the runtime.
+        void (*tick)(void* user, const Tick& tick) = nullptr;
+        // Around every block of a waiting thread, outside the lock: a game thread gives up the CPU token.
+        // block_end runs only when block_begin returned true.
+        bool (*block_begin)(void* user) = nullptr;
+        void (*block_end)(void* user) = nullptr;
+        void* user = nullptr;
+    };
+
+    struct Desc {
+        TickClock::Desc tick;        // a zero rate means the video rate
+        sl_rate video_rate = {0, 0}; // zero: 60000/1001
+        Clock clock;
+        Hooks hooks;
+    };
+
+    Runtime() = default;
+    Runtime(const Runtime&) = delete;
+    Runtime& operator=(const Runtime&) = delete;
+    ~Runtime() { stop(); }
+
+    // Starts the clocks and begins tick 0, running the tick hook, on the calling thread, which becomes the tick
+    // thread. Fails with SL_ERROR_ALREADY_INITIALIZED when running and SL_ERROR_INVALID_ARGUMENT for an invalid
+    // rate. Any thread.
+    sl_result start(const Desc& desc);
+    // Wakes every wait, which returns SL_ERROR_NOT_INITIALIZED, and returns once none is left. Forgets the retrace
+    // callbacks. Any thread, not from a retrace callback or the tick hook.
+    void stop();
+    bool running() const { return running_.load(std::memory_order_acquire); }
+
+    // Waits until the next tick is due and begins it. With ticks already due after a stall it returns at once,
+    // up to the catch-up limit per stall. The calling thread becomes the tick thread. Fails with SL_ERROR_BUSY
+    // while another thread drives ticks, SL_ERROR_UNSUPPORTED from a retrace callback.
+    sl_result wait_tick(Tick* out = nullptr);
+    // Waits for the next retrace and returns the retrace count after it. Any thread; SL_ERROR_UNSUPPORTED from a
+    // retrace callback.
+    sl_result wait_retrace(uint64_t* count = nullptr);
+
+    // From the next tick on. False for an invalid rate, when stopped, or from a retrace callback. Any thread.
+    bool set_rate(sl_rate rate);
+    // The rate of the next tick; zero when stopped. Any thread.
+    sl_rate rate() const;
+    sl_rate video_rate() const;
+    // Nothing is due while paused; paused time is excluded from simulation time. No-ops when stopped or from a
+    // retrace callback. Any thread.
+    void pause();
+    void resume();
+    bool paused() const;
+
+    // Callbacks run on every retrace, in registration order, under the runtime's lock, on whichever thread fires
+    // the retrace. They may read the counters and the clock, and must not call anything else here. False when
+    // stopped, full, for a null fn, or from a callback. Any thread.
+    bool add_retrace_callback(RetraceClock::Callback fn, void* user);
+    bool remove_retrace_callback(RetraceClock::Callback fn, void* user);
+
+    // Lock-free. Any thread, retrace callbacks included; now() only while running, since start() replaces the
+    // clock.
+    uint64_t tick_count() const { return ticks_.load(std::memory_order_acquire); }
+    uint64_t retrace_count() const { return retraces_.load(std::memory_order_acquire); }
+    uint64_t now() const { return clock_.now(); }
+
+    // The latest tick begun, and where a frame presented at present_ns sits between it and the one before
+    // (TickClock::alpha). Any thread.
+    Tick current_tick() const;
+    double alpha(uint64_t present_ns) const;
+
+  private:
+    using Lock = std::unique_lock<std::mutex>;
+
+    // Waits until done() holds, firing retraces and, when drive is set, beginning ticks. The lock is held on
+    // entry and on return.
+    template <class Done>
+    sl_result wait(Lock& lock, bool drive, Done done);
+    // Begins the next tick if one is due at now, then runs the tick hook outside the lock. True when one began.
+    bool begin_tick(Lock& lock, uint64_t now);
+    // Fires the retraces due at now and wakes the waiters when any fired.
+    void poll(uint64_t now);
+    // Sleeps until deadline or, for UINT64_MAX or a virtual clock on a thread not driving ticks, until the state
+    // changes.
+    void block(Lock& lock, uint64_t deadline, bool drive);
+    void notify() {
+        ++epoch_;
+        changed_.notify_all();
+    }
+    static void count_retrace(void* self, uint64_t retrace);
+
+    mutable std::mutex mutex_;
+    std::condition_variable changed_; // epoch_ moved: a tick began, a retrace fired, resume, or stop
+    std::condition_variable idle_;    // a wait ended, for stop()
+    TickClock tick_clock_;
+    RetraceClock retrace_clock_;
+    Clock clock_;
+    Hooks hooks_;
+    std::thread::id tick_thread_;
+    uint64_t epoch_ = 0;
+    uint32_t inside_ = 0;  // threads inside a wait or the tick hook
+    bool driving_ = false; // a thread is beginning ticks: inside wait_tick, or a tick thread's wait_retrace
+    std::atomic<bool> running_{false};
+    std::atomic<uint64_t> ticks_{0};
+    std::atomic<uint64_t> retraces_{0};
+};
+
+// Stops the library's runtime, for sl_shutdown.
+void runtime_shutdown();
+
+} // namespace sonar

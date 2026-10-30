@@ -34,6 +34,7 @@ sl_add_test(core_os_thread TIER unit SOURCES unit/core/os_thread_test.cpp LIBRAR
 sl_add_test(core_os_queue TIER unit SOURCES unit/core/os_queue_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_os_alarm TIER unit SOURCES unit/core/os_alarm_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_os_time TIER unit SOURCES unit/core/os_time_test.cpp unit/core/os_c.c LIBRARIES sonar_core_internal)
+sl_add_test(core_runtime TIER unit SOURCES unit/core/runtime_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_mem_arena TIER unit SOURCES unit/core/mem_arena_test.cpp LIBRARIES sonar_core_internal)
 
 find_package(Git QUIET)

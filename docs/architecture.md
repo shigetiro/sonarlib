@@ -1,0 +1,114 @@
+# Architecture
+
+## Layers
+
+```
+ port (one per game, in the game's own repository)
+   game code from the decompilation, compiled natively
+   game adapter: the game's seam files, loop hookup, asset importer
+        │
+ kits/            middleware adapters, shared across games
+   hsd · jsys (j3d, j2d, jpa, jut, jkr) · jaudio · musyx · emu64 · sead · mldev
+        │
+ formats/         console data formats, no runtime state of their own
+   gx (textures, display lists, materials, FIFO logs) · n64 (F3DEX2 Gfx) · dsp (ADPCM, AX effects)
+   thp (video) · disc (GCM/ISO/RVZ reader) · maxwell (Switch shader translation, later)
+        │
+ core             the native API games and kits call
+   runtime (loop, clock, presentation, pacing) · render · audio · input · fs · os · ui
+        │
+ backends
+   gpu/sdlgpu (Vulkan, D3D12, Metal) · gpu/gl (GL 3.3+, GLES 3.0+) · SDL3 platform and audio
+```
+
+Every module also has a home in the repository:
+
+```
+include/sonar/      public C headers: one header per core module, plus kit and format headers
+src/core/           runtime, render, audio, input, fs, os, ui
+src/gpu/            the render hardware interface (RHI), with sdlgpu/ and gl/
+src/base/           allocators, containers, hashing, math, endian, logging, job system
+formats/<name>/     each format module: include/, src/, tests/
+kits/<name>/        each kit: include/, src/, tests/
+shaders/            HLSL sources, compiled offline for every backend
+tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter
+tests/              unit, integration, golden and sweep tests
+examples/           small programs that exercise the API
+docs/
+```
+
+## Dependency rules
+
+The build enforces these rules: each module's `target_link_libraries` and include directories list only what the rules allow.
+
+1. `base` depends on nothing but the C and C++ standard libraries.
+2. `core` depends on `base` and the backends. It never includes `formats/` or `kits/`.
+3. A format module depends on `base`. It may depend on `core` only to build core objects (meshes, textures, materials) through the public API.
+4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other, except where one declares a shared kit: `jsys` common code is used by `j3d`, `j2d` and `jpa`.
+5. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
+6. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types.
+
+## Module responsibilities
+
+| Module | Owns | Does not own |
+|---|---|---|
+| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff | Game state |
+| `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing | Console formats |
+| `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
+| `input` | Devices, bindings, virtual controller profiles, per-tick input partitioning, recording and replay | Game-specific button meanings |
+| `fs` | Virtual file system mounts, async reads, packages, user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |
+| `os` | Threads, the console CPU model, message queues, alarms, fibers, the time base | |
+| `ui` | Optional overlay: settings, statistics, debug views | |
+| `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
+| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls | The middleware's own logic, which stays as the decompilation wrote it |
+
+## Public API conventions
+
+The public API is C, so C games such as Melee and the Zelda64-engine code in Animal Crossing call it directly. A header-only C++ wrapper adds RAII and spans for C++ games.
+
+- **Prefixes.** Functions are `sl_<module>_<verb>`, types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`.
+- **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds.
+- **Descriptors.** Creation takes a descriptor struct suited to C99 designated initializers. A zeroed field means the documented default, so new fields never break old callers.
+- **Errors.** Functions return `sl_result` or a handle. Nothing throws across the API. Programming errors assert in debug builds and log in release builds.
+- **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread.
+- **Memory.** The game can supply an allocator through `sl_init`. The library never allocates per presented frame; see [validation.md](validation.md).
+- **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0. Before 1.0 the API can change in any release.
+
+Example of the style. These names are illustrative and settle when the code exists.
+
+```c
+sl_texture tex = sl_texture_create(&(sl_texture_desc){
+    .width = 256, .height = 256, .format = SL_FMT_BC1, .mip_count = 9,
+    .data = pixels, .debug_name = "link_body",
+});
+```
+
+## Threads
+
+| Thread | Runs | Notes |
+|---|---|---|
+| Main | SDL events, presentation, GPU submission, pacing | SDL requires events and windows on the main thread on macOS |
+| Game | The game's ticks: input, simulation, frame recording | GameCube games may run several game threads under the console CPU model in [platform.md](platform.md) |
+| Audio device | SDL audio stream callback: mixing | Never takes a lock the game thread holds for long |
+| Audio frame | Middleware sequencers, on the console's audio frame cadence | Runs in *interrupt context*, which excludes game threads the way the console did |
+| Workers | Asset loading, texture transcoding, pipeline compilation, frame preparation | Job system from `base` |
+
+The game thread and the main thread meet at one point: frame submission. The game ends a tick by submitting its recorded frame. The presenter keeps the two latest frames and renders as many presented frames from them as the display needs. Neither thread waits on the other, except when the presenter has no new frame and interpolation is off.
+
+## Build and dependencies
+
+- **Toolchain.** CMake 3.25 or newer with presets. C11 and C++20. Clang, GCC and MSVC.
+- **Platforms.** Windows x64 and arm64, Linux x64 and arm64, macOS arm64 and x64. Android and iOS are possible later because SDL3 and the GLES path cover them.
+- **Runtime dependencies:**
+  - SDL3 3.4 or newer, from the system or vendored
+  - xxHash
+  - a GL loader generated from the Khronos registry
+  - Dear ImGui, optional, for the overlay
+- **Build-time tools:**
+  - DXC or glslang (HLSL to SPIR-V)
+  - SDL_shadercross (SPIR-V to DXIL and MSL)
+  - SPIRV-Cross (SPIR-V to GLSL and ESSL)
+  - The build fetches or vendors them at pinned versions, so a contributor needs only CMake and a compiler.
+- **Licenses.** Every dependency is under a permissive license (zlib, MIT, BSD, or Apache 2.0). [decisions.md](decisions.md) records the library's own license.
+
+Ports consume sonarlib in one of two ways: as a CMake package (`find_package(sonarlib)`), or as a subdirectory or submodule. Kits and format modules are separate targets (`sonar::kit_hsd`, `sonar::fmt_gx`), so a port links only what it uses.

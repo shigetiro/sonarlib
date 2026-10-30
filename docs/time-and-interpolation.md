@@ -1,0 +1,156 @@
+# Time and interpolation
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Tick | One step of game simulation, at the game's own rate |
+| Frame | What the game records during a tick: views, draws, transforms ([rendering.md](rendering.md)) |
+| Presented frame | One image shown on the display. There can be zero, one or many per tick. |
+| Tick rate | Ticks per second, as a rational number: 60000/1001 for NTSC 59.94 Hz, 30000/1001, 50/1, and so on |
+| Alpha | Where a presented frame sits between the previous and current tick, from 0 to 1 |
+
+Simulation runs only on ticks. Presentation only samples the two latest frames. Nothing the simulation computes depends on the display rate.
+
+## Loop modes
+
+Decompiled games own their main loops, and they wait for vertical blank in many places: the main loop, load screens, error screens, memory-card prompts. sonarlib supports two ways to hand control to the runtime.
+
+**Game-thread mode** is the default for source ports. The game's own `main` runs on the game thread unchanged. The port replaces the wait for vertical blank in the video kit (`JUTVideo`/`JFWDisplay`, HSD's video code, `VIWaitForRetrace` sites) with `sl_tick_wait()`. That call does three things:
+
+1. submits the frame recorded so far;
+2. blocks until the next tick is due;
+3. starts the next tick's input partition.
+
+Every nested wait loop in the game works without change.
+
+**Callback mode** suits games and rewrites whose loop is easy to invert. The runtime owns the loop and calls `tick()` and, optionally, `present(alpha)` callbacks.
+
+## The tick clock
+
+`sl_clock` is a fixed-rate accumulator over a rational tick rate. It holds exact integer time, so no error builds up over long sessions.
+
+- **Rate changes at runtime.** Animal Crossing runs gameplay at 20 Hz (`SetGameFrame(3)` in `m_play.c`) and menus at 60 Hz. The game calls `sl_clock_set_rate` at a tick boundary. The change takes effect on the next tick, and interpolation across the change uses tick timestamps, so it stays correct.
+- **Variable-rate games.** Games that measure elapsed time each tick run in variable mode. The clock reports real elapsed time, clamped, and frames carry their own timestamps.
+- **Catch-up limit.** After a stall, the runtime runs at most N ticks back to back (default 4). Beyond that, simulation time slows rather than spiraling.
+- **Pause.** On focus loss, the port chooses whether to pause; the console never had to. Paused time is excluded from simulation time.
+- **Console rate.** In the Exact tier, ports use the console's video rate (59.94 Hz, or 50 Hz for PAL). That keeps audio-synchronized content, such as streamed music cues and video, aligned. A port may offer a 60 Hz option at the Liberty tier.
+
+## Input timing
+
+The `input` module timestamps every device event on the main thread. Each tick has a deadline: its scheduled start time. Input partitioning works as follows:
+
+- Events up to the deadline belong to that tick. Later events wait for the next tick.
+- Polled state, as when a game reads its pad once per tick, is sampled as of the deadline.
+
+As a result, the same physical input sequence produces the same ticks at any display rate. The frame-rate sweep tests check this.
+
+## Presentation and pacing
+
+The presenter runs on the main thread. For each presented frame it:
+
+1. picks a presentation time;
+2. computes alpha from the timestamps of the two latest frames;
+3. renders.
+
+| Mode | Shows | Added latency | Use |
+|---|---|---|---|
+| Off | The latest frame, presented when it arrives | None | Default. Native-rate play, and latency-sensitive games such as competitive Melee |
+| Interpolated | A blend of the previous and current frames | Up to one tick, half a tick on average | Any display rate above the tick rate |
+| Capped | Interpolated, limited to a target rate | As above | Battery and thermal limits |
+
+| Pacing | Behavior |
+|---|---|
+| VSync | FIFO present |
+| Mailbox | Low-latency vsync. Falls back to FIFO plus the limiter where the driver lacks it. |
+| Immediate | Present without waiting, with tearing allowed |
+| Limiter | Sleep, then a short spin, to a target interval. Works with variable refresh rate displays. |
+
+The runtime records each presented frame's CPU time, GPU time, present interval and alpha. The overlay and the tests both read these records.
+
+## Interpolation
+
+### Model
+
+Each tick's frame keeps the identity of everything that moves. When rendering a presented frame, the renderer matches items between the previous and current frames by identity, then blends them at alpha:
+
+| Item | Blend |
+|---|---|
+| Object transforms | Decomposed. Rotation is slerped, scale and translation are lerped. Decomposition avoids the flattening ("paper") artifact that component-wise matrix lerp causes under large rotations. A transform may request component lerp instead. |
+| Cameras | View decomposed as above. Projection parameters are lerped. |
+| Per-draw parameters | Colors, fog, light parameters lerped. Texture-matrix translation lerped by the shortest path modulo the wrap period, so scrolling textures do not run backward when they wrap. |
+| Immediate and CPU-deformed vertices | Both streams are uploaded once per tick. The vertex shader lerps positions when identity and vertex count match. |
+| Particles | Per-particle identity from the particle kit (emitter plus particle index). Unmatched particles appear without blending. |
+| 2D layer items | Position, scale and color, when the item has an identity |
+
+At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. A test enforces this.
+
+### Identity
+
+Identity is a 64-bit key made of an owner and an ordinal. It comes from three sources, in order of precision.
+
+1. **Explicit, from kits.** A kit knows the persistent objects in its middleware:
+   - J3D: model and joint index;
+   - HSD: JObj;
+   - JPA: emitter and particle index;
+   - camera objects.
+
+   The kit tags transforms with them. This is the main path, and it is game-agnostic.
+2. **Owner and ordinal, from one hook per game.** The port marks object draw boundaries where the game dispatches drawing:
+   - Twilight Princess: the actor draw iterator;
+   - Melee: the GObj render loop;
+   - Animal Crossing: `Actor_draw`.
+
+   Everything drawn inside a boundary takes the owner's identity plus its ordinal within that owner's draws. This covers game seam files and transitional GX front-end draws. Animal Crossing uses the Zelda64 engine's matrix stack and display-list macros (`Matrix_push`, `OPEN_DISP`), so this is the same scheme Ship of Harkinian and Zelda64Recomp use.
+3. **Heuristic matching**, off by default. Draws without identity are matched by material, mesh and nearby position. Automatic matching produces artifacts (RT64's documentation calls its version experimental), so it is a last resort, shown in the overlay.
+
+A draw with no identity is drawn at its current-tick state, without blending.
+
+### Snapping
+
+| Cause | Rule |
+|---|---|
+| No match in the previous frame | Show the current state |
+| A tagged object jumps further than its threshold (relative to its scale), or rotates more than 90° in one tick | Snap that object |
+| `sl_xform_snap(id)` | Snap an object. Ports call it on teleports, respawns and warps. |
+| `sl_camera_cut(view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
+| Tick-rate change, scene load, history gap longer than 250 ms | Snap everything |
+
+**Identity reuse.** Kits call `sl_xform_forget(owner)` when an object is destroyed, so a new object at a reused address is not blended with the old one. Keys also carry a generation number when the kit has one.
+
+### Hierarchies
+
+For skinned or jointed models, blending final world matrices can bend limbs during fast whole-body rotation. Ship of Harkinian solves this by blending in actor space, with the actor's own rotation and translation factored out. A kit that knows hierarchy can tag joints as model-relative to their root. The renderer then blends root and joints separately and composes the results.
+
+### State-sampling presentation
+
+Some programs build each presented frame from interpolated game state: a full rewrite, or a port whose renderer is its own code. For them the runtime calls `present(alpha)`, and the program records a frame directly from its previous and current state. pso-rewritten uses this model. Recorded-frame interpolation and state sampling can be mixed: a port can present its main scene by state sampling and its middleware-drawn effects by recorded frames.
+
+## What stays at tick rate
+
+These change only on ticks:
+
+- discrete game outputs: text, flipbook texture frames, animation keyframe choices made by game code;
+- audio.
+
+Frame drops that happened on real hardware under heavy load are not reproduced. Simulation always runs at the nominal rate.
+
+## API sketch
+
+Illustrative. The names settle with the code.
+
+```c
+sl_clock_set_rate(rt, (sl_rate){ 30000, 1001 });
+
+/* game thread, game-thread mode */
+for (;;) {
+    game_tick();                 /* reads input via the kits, simulates, records the frame */
+    sl_tick_wait(rt);            /* submit, wait for the next tick, partition input */
+}
+
+/* inside kits or seam files */
+sl_xform x = sl_xform_set(f, SL_ID(jobj, 0), &mtx, SL_XF_DECOMPOSE);
+sl_owner_begin(f, actor);  /* ... draws ... */  sl_owner_end(f);
+sl_xform_snap(f, SL_ID(player, 0));
+sl_camera_cut(f, view);
+```

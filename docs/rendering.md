@@ -1,0 +1,265 @@
+# Rendering
+
+## Fidelity tiers
+
+Every rendering feature declares a fidelity tier.
+
+| Tier | Meaning | Examples |
+|---|---|---|
+| Exact | At 1x render scale with enhancements off, output matches the original within the tolerances in [validation.md](validation.md) | Combiner math, blending, fog, copies, depth behavior |
+| Presentation | Changes how frames are shown, not what the game computes | Interpolation, render scale, widescreen, upscaling, anti-aliasing |
+| Liberty | Changes the look on purpose | Bloom, ambient occlusion, new shadows and reflections, texture replacement |
+| Platform | Exists only on the host | Window modes, HDR output, present modes |
+
+Presentation and Liberty features are off by default. Each one has a setting and a capability flag.
+
+## GPU layer
+
+`src/gpu` is a thin render hardware interface (RHI) shaped like SDL_GPU:
+
+- explicit render, compute and copy passes;
+- immutable pipelines;
+- uniform slots per stage;
+- buffers and textures with declared usage.
+
+It is shaped this way because OpenGL can emulate that model easily, and the reverse is not true.
+
+| Backend | APIs | Role |
+|---|---|---|
+| `sdlgpu` | Vulkan, D3D12, Metal, through SDL_GPU | Primary. Every feature is available. |
+| `gl` | OpenGL 3.3 core and GLES 3.0, with 4.x extensions used when present | Full backend for reach: older desktops, single-board computers, drivers without Vulkan. Features it cannot do are reported through capability flags, never by silent fallback. |
+
+SDL_GPU has no OpenGL backend, so `gl` is sonarlib's own.
+
+### SDL_GPU gaps and the workarounds
+
+| Gap | Workaround |
+|---|---|
+| No logic-op blending | Kits turn known logic-op uses into named passes, such as Twilight Princess's OR shadow packing. Any remaining use goes through a copy-and-combine pass that reads the destination as a texture. `gl` uses `glLogicOp` on desktop GL; GLES has no logic ops either. |
+| Mip LOD bias is ignored on Metal | Every backend applies LOD bias in the shader. |
+| No geometry shaders | Wide lines and sized points expand to quads in the vertex shader through vertex pulling. GX line width and point size are used by debug drawing and some particle systems. |
+| No GPU timestamp queries | Dynamic resolution measures GPU time with fence intervals. |
+| No sampling of multisampled depth | Effects that need scene depth use a resolved or separate depth target. |
+| Fence and file-descriptor exhaustion during bulk texture creation (seen with SDL 3.4) | Uploads are batched into a bounded number of copy passes per frame. |
+| Mailbox present mode missing on some drivers | Pacing falls back to FIFO with a frame limiter; see [time-and-interpolation.md](time-and-interpolation.md). |
+
+### Minimum hardware
+
+- **`sdlgpu`:**
+  - Vulkan 1.1 or newer
+  - D3D12 feature level 11_1
+  - Metal on macOS 10.14 or newer
+- **`gl`:**
+  - OpenGL 3.3
+  - GLES 3.0
+
+## Shaders
+
+All shaders are written once in HLSL under `shaders/`. The build compiles them offline:
+
+```
+HLSL ──DXC or glslang──▶ SPIR-V ──▶ Vulkan
+                            ├──SDL_shadercross──▶ DXIL (D3D12), MSL (Metal)
+                            └──SPIRV-Cross──────▶ GLSL 330, ESSL 300 (gl)
+```
+
+Classic materials (below) need many shader variants. Three mechanisms cover them without runtime stutter.
+
+1. **Specialized variants baked at import.** Materials are known at load time, so a port's importer enumerates every combiner configuration its assets use. The build compiles one specialized shader per configuration and ships them in a shader package.
+2. **A combiner ubershader.** One shader per backend interprets any combiner configuration from a material descriptor buffer, the way Dolphin's ubershaders do. It draws any configuration not in the baked set, so nothing is skipped or stalls. Each miss is logged, and the next import bake picks it up.
+3. **Runtime specialization**, where it is cheap:
+   - **`gl`:** GLSL is generated and compiled on a worker thread. The draw switches from the ubershader once the specialized program is ready.
+   - **`sdlgpu`:** runtime specialization is optional. It links SDL_shadercross and its compilers, which are large, so the default is baked variants plus the ubershader.
+
+Pipelines bake blend, depth, rasterizer, vertex layout and target formats. The pipeline cache:
+
+- keys pipelines by a hash of those states;
+- compiles them on workers;
+- stores them on disk;
+- precompiles the baked set on load screens.
+
+A draw whose specialized pipeline is still compiling uses the ubershader pipeline for the same fixed-function state. Those pipelines are few, so they are created first.
+
+## Frames
+
+The renderer is retained. During a tick, the game, through kits, records a **frame**. A frame contains:
+
+- **Views.** A view is a render target, viewport, scissor, camera, and an ordered list of draws.
+- **Draws.** A draw is a mesh range, a material, per-draw parameters, and transform handles.
+- **Copies.** A copy is a region of a target copied into a texture, with an optional format conversion and clear.
+- **Queries.** Depth reads and occlusion tests whose results come back later.
+- **2D layer items.** Screen-space draws with anchors.
+
+```c
+sl_frame* f = sl_frame_begin(rt);
+sl_view v = sl_frame_view(f, &(sl_view_desc){ .target = SL_TARGET_MAIN, .camera = cam, .viewport = vp });
+sl_xform x = sl_xform_set(f, SL_ID(model, joint), &world_mtx, 0);
+sl_draw(f, v, &(sl_draw_desc){ .mesh = mesh, .range = r, .material = mat, .xforms = &x, .xform_count = 1 });
+sl_frame_submit(f);
+```
+
+The presenter renders submitted frames as many times as the display needs, blending transforms and parameters between the two latest frames ([time-and-interpolation.md](time-and-interpolation.md)). Recording happens once per tick, so game draw code runs at the simulation rate and never per presented frame.
+
+**Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
+
+**Cost.** At frame submission, a worker resolves pipelines, bindings and buffer offsets into a compact render list. Each presented frame then only uploads the blended transform buffer and encodes the list. The budget is in [validation.md](validation.md).
+
+## Resources
+
+**Meshes.** Vertex and index buffers in native formats. They support:
+
+- per-vertex matrix-palette indices: GX position-matrix indices, J3D envelopes, HSD envelopes;
+- multiple UV sets and colors.
+
+The importer turns GX quads and fans into triangle lists. Separately indexed GX attributes are de-indexed into unified vertices.
+
+**Immediate geometry.** Vertices written during recording, for game code that builds geometry every tick: particles, trails, weather, debug drawing. Immediate geometry carries an identity like a transform, so positions can be blended between ticks on the GPU.
+
+**Textures.** The importer decodes GX formats into GPU formats once:
+
+| GX format | Native format |
+|---|---|
+| CMPR | BC1, transcoded losslessly |
+| I4, I8 | R8, with a channel swizzle |
+| IA4, IA8 | RG8, with a channel swizzle |
+| RGB565 | RGB565 where supported, otherwise RGBA8 |
+| RGB5A3, RGBA8 | RGBA8 |
+| CI4, CI8, CI14X2 with a static palette | Expanded to RGBA8 |
+| CI4, CI8, CI14X2 with a palette that changes at runtime | Index texture plus a palette texture, looked up in the shader |
+
+Textures written by the CPU at runtime go through the same decoders, cached by content hash.
+
+**Samplers.** Sampler descriptions cover all GX sampler behavior:
+
+- wrap modes, including mirror;
+- min and max LOD;
+- LOD bias, applied in the shader;
+- edge LOD;
+- anisotropy, Presentation tier.
+
+## Materials
+
+### Classic materials
+
+A classic material can express everything the GameCube's TEV pipeline can. It is an immutable object created from a description, usually by a format module from GX register data in an asset, or by the GX front end from state it has seen.
+
+The description covers:
+
+- **Combiner.** Up to 16 stages, each with color and alpha inputs, operation, bias, scale, clamp, output register, constant selection, swap tables, and texture and rasterized-color sources.
+- **Indirect texturing.** Up to 4 indirect stages, 3 matrices with scale exponents, bias, wrap, bump alpha, and coordinate accumulation.
+- **Texture coordinate generation.** Up to 8 generators: source, matrix, normalization, post-transform matrix, emboss.
+- **Lighting channels.** Two color and two alpha channels: material and ambient sources, up to 8 lights, diffuse function, attenuation (spot and specular).
+- **Alpha test.** Two comparisons and a logic combination; early or late depth relative to the test.
+- **Fog.** Linear, exponential, squared exponential and their reverse forms, with range adjustment.
+- **Blend.** Blend factors, subtract, logic operations, color and alpha write masks, destination alpha.
+- **Depth.** Compare function, write, depth from texture.
+- **Cull mode.**
+
+Values that change per draw live outside the material, in per-draw parameters, which can be interpolated:
+
+- constant colors;
+- combiner register colors;
+- texture matrices;
+- light parameters;
+- fog color and range;
+- material and ambient colors.
+
+**Integer precision.** In the Exact tier, the combiner reproduces the original's integer precision: 8-bit inputs, signed 10-bit registers, and the original rounding and clamping. It also reproduces the 6-bit color quantization of the RGB6 and RGBA6 framebuffer formats when the kit declares one. A Liberty-tier setting switches to floating-point math for HDR enhancements.
+
+### Programmable materials
+
+A programmable material is a set of precompiled shader modules plus reflection data (resource bindings and constant buffer layout). Uses:
+
+- enhancement passes;
+- native content a port adds;
+- Switch games, whose materials are compiled shaders with game code filling constant buffers by offset.
+
+## Copies, render targets and readbacks
+
+GameCube games copy framebuffer regions into textures for:
+
+- reflections, refraction and heat haze;
+- blur and bloom;
+- shadows, by packing depth into color;
+- motion blur and screen transitions.
+
+A copy operation has:
+
+- a source view region;
+- a destination texture;
+- a conversion: color formats, intensity conversion, depth as Z8/Z16/Z24 reinterpreted as color, as in Twilight Princess's depth copy read back as IA8;
+- an optional 2x box downsample;
+- an optional clear.
+
+Copies stay on the GPU. They scale with render scale by default. A kit can mark a copy *native size* when the game samples it at fixed texel positions.
+
+**Display copies.** The copy of the final image to the video output becomes presentation. Its vertical filter and gamma are applied in the Exact tier and are optional otherwise.
+
+**Readbacks.** The CPU reading pixels back can affect gameplay. Twilight Princess uses `GXPeekZ` for visibility checks. sonarlib offers:
+
+- **`sl_query_depth`.** Results arrive one or two ticks later. The kit or port adapts the caller to the delay.
+- **`sl_query_occlusion`.** For "is this point visible" checks, the more common reason for a depth read.
+- **Synchronous reads.** Allowed only at 1x without interpolation, as an Exact-tier fallback for validation. They stall the GPU.
+
+## Logical coordinates, resolution and widescreen
+
+Views are recorded in *logical* coordinates: the console's framebuffer space, for example 640×480 or 640×528. The renderer maps logical space to:
+
+- the **render resolution**: logical size × render scale, or set by dynamic resolution;
+- the **output resolution**: the window's drawable size.
+
+**Widescreen** is a Presentation-tier feature with three parts:
+
+1. **Wider logical space.** The main 3D view gets a wider logical width, and its projection widens horizontally. Vertical field of view is unchanged.
+2. **Anchored 2D.** Each 2D layer item carries an anchor (left, center, right, stretch) and an aspect mode. Kits set these for each middleware's 2D system, and ports override them per element where a game draws HUD elements through 3D views.
+3. **Wider culling.** A hook widens game-side frustum culling so objects at the new edges are not culled. This needs a port edit, of the Enhancement kind.
+
+**The 2D layer composites after upscaling**, at output resolution. HUD text and icons are never blurred by the upscaler or by temporal anti-aliasing.
+
+## Post-processing and upscaling
+
+The post chain runs between the 3D scene and the 2D layer. Every stage is optional and ordered by the chain description.
+
+| Stage | Options | Tier | Backends |
+|---|---|---|---|
+| Upscale | Point, bilinear, area, bicubic, sharp bilinear, FSR 1 (EASU), NVIDIA Image Scaling | Presentation | All |
+| Sharpen | RCAS, CAS | Presentation | All |
+| Anti-aliasing | MSAA on scene targets, SMAA, FXAA | Presentation | All |
+| Temporal (later) | TAA, temporal upscaling (FSR 2 sources, Snapdragon GSR 2) | Presentation | `sdlgpu` first |
+| Color | Tone mapping, color grading lookup tables, gamma | Liberty | All |
+| Effects | Bloom, ambient occlusion, depth of field, screen-space reflections | Liberty | All; some `sdlgpu` only |
+| Output | SDR, HDR10, extended linear | Platform | `sdlgpu` |
+
+**Motion vectors.** The interpolation system already keeps previous and current transforms for every tagged draw. The vertex shader can write per-pixel motion vectors from them at small cost. This is what makes temporal upscaling feasible without per-game work. The 2D layer stays outside it, and so does content without identity, which is marked reactive.
+
+**Dynamic resolution.** A controller adjusts render scale within configured bounds to meet a GPU frame-time target, measured with fences. An upscaler is required when it is on.
+
+**Licensing.** Upscalers and filters are included only from sources under MIT, BSD or similar licenses. AMD's FidelityFX SDK is mixed: most of it ships binary-only by default, and only listed source files are MIT. Vendor upscalers (DLSS, XeSS, FSR 4) would need optional plugins outside the library.
+
+## Scene-aware enhancements
+
+Shadows, reflections, dynamic lights and fog volumes need to know what is in the scene: which draws are terrain, which are characters, which lights exist, which surfaces are water. Original GameCube frames do not contain that information. The pso-rewritten experiment showed these effects work well with it.
+
+sonarlib provides the passes:
+
+- shadow maps for tagged casters and lights;
+- planar, probe and screen-space reflections for tagged surfaces;
+- clustered dynamic lights;
+- volumetric fog.
+
+Kits and ports supply the tags. A kit can tag what its middleware knows; J3D, for example, knows which joint hierarchy belongs to which model. A port tags game-level meaning. With no tags these passes do nothing, so they are safe to ship off by default.
+
+## Texture replacement
+
+- **Replacement packs** use Dolphin's naming scheme and hashing, so existing packs work. A replacement may be a different size; render-to-texture copies are never replaced.
+- **Custom mip chains.** Some textures hold hand-made mip levels that create distance effects, such as fog cards and water. The importer flags them in asset metadata instead of detecting them at runtime. At higher render scales, the shader adds a log2(render scale) LOD bias for flagged textures so their look holds.
+
+## Debugging
+
+- Every view, pass and resource carries a debug name for RenderDoc and other GPU debuggers.
+- The overlay shows:
+  - draw, pipeline and copy counts;
+  - ubershader fallbacks;
+  - pipelines compiling;
+  - render scale;
+  - a heat map of interpolation snaps.

@@ -26,7 +26,7 @@ typedef struct sl_log_record {
     const char* message; /* formatted, no trailing newline */
     const char* file;
     int line;
-    uint64_t time_ns;    /* monotonic, since the first log call */
+    uint64_t time_ns; /* monotonic, since the first log call */
     uint64_t thread_id;
 } sl_log_record;
 
@@ -50,17 +50,17 @@ SL_API void sl_log_remove_sink(int index);
 SL_API void sl_log_console(int enabled);
 
 /* Any thread. */
-SL_API void sl_log_write(sl_log_level level, const char* module, const char* file, int line, const char* format,
-                         ...) SL_PRINTF_LIKE(5, 6);
+SL_API void sl_log_write(sl_log_level level, const char* module, const char* file, int line, const char* format, ...)
+    SL_PRINTF_LIKE(5, 6);
 SL_API void sl_log_writev(sl_log_level level, const char* module, const char* file, int line, const char* format,
                           va_list args);
 
 SL_EXTERN_C_END
 
-#define SL_LOG(level, module, ...)                                         \
-    do {                                                                   \
-        if (sl_log_enabled((module), (level)))                             \
-            sl_log_write((level), (module), __FILE__, __LINE__, __VA_ARGS__); \
+#define SL_LOG(level, module, ...)                                                                                     \
+    do {                                                                                                               \
+        if (sl_log_enabled((module), (level)))                                                                         \
+            sl_log_write((level), (module), __FILE__, __LINE__, __VA_ARGS__);                                          \
     } while (0)
 
 #define SL_TRACE(module, ...) SL_LOG(SL_LOG_TRACE, module, __VA_ARGS__)

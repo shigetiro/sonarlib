@@ -6,3 +6,9 @@ sl_add_test(base_alloc TIER unit SOURCES unit/base/alloc_test.cpp LIBRARIES sona
 sl_add_test(base_log TIER unit SOURCES unit/base/log_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_endian TIER unit SOURCES unit/base/endian_test.cpp LIBRARIES sonar::base)
 sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)
+
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}
+                -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/hygiene.cmake")
+endif()

@@ -74,9 +74,7 @@ void console_sink(const sl_log_record& r) {
                  r.module ? r.module : "-", r.message);
 }
 
-uint64_t thread_id() {
-    return static_cast<uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-}
+uint64_t thread_id() { return static_cast<uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id())); }
 
 } // namespace
 
@@ -159,9 +157,10 @@ void sl_log_writev(sl_log_level level, const char* module, const char* file, int
 
     LogState& s = state();
     const auto now = std::chrono::steady_clock::now() - s.start;
-    const sl_log_record record{level, module, message, file, line,
-                               static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()),
-                               thread_id()};
+    const sl_log_record record{
+        level,      module, message,
+        file,       line,   static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()),
+        thread_id()};
     std::lock_guard lock(s.mutex);
     if (s.console)
         console_sink(record);

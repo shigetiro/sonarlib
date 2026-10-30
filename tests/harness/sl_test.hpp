@@ -76,17 +76,18 @@ bool check_near(double a, double b, double tolerance, const char* expr_a, const 
 #define SL_TEST_CONCAT2(a, b) a##b
 #define SL_TEST_CONCAT(a, b) SL_TEST_CONCAT2(a, b)
 
-#define TEST_CASE(name)                                                                                          \
-    static void SL_TEST_CONCAT(sl_test_fn_, __LINE__)();                                                         \
-    static ::sonar::test::Case SL_TEST_CONCAT(sl_test_case_, __LINE__){name, __FILE__, __LINE__,                 \
-                                                                        &SL_TEST_CONCAT(sl_test_fn_, __LINE__),   \
-                                                                        nullptr};                               \
-    static ::sonar::test::Registrar SL_TEST_CONCAT(sl_test_reg_, __LINE__){&SL_TEST_CONCAT(sl_test_case_, __LINE__)}; \
+#define TEST_CASE(name)                                                                                                \
+    static void SL_TEST_CONCAT(sl_test_fn_, __LINE__)();                                                               \
+    static ::sonar::test::Case SL_TEST_CONCAT(sl_test_case_, __LINE__){                                                \
+        name, __FILE__, __LINE__, &SL_TEST_CONCAT(sl_test_fn_, __LINE__), nullptr};                                    \
+    static ::sonar::test::Registrar SL_TEST_CONCAT(sl_test_reg_, __LINE__){&SL_TEST_CONCAT(sl_test_case_, __LINE__)};  \
     static void SL_TEST_CONCAT(sl_test_fn_, __LINE__)()
 
 #define CHECK(expr) ((expr) ? (void)0 : ::sonar::test::fail(__FILE__, __LINE__, #expr))
 #define REQUIRE(expr) ((expr) ? (void)0 : (::sonar::test::fail(__FILE__, __LINE__, #expr), ::sonar::test::abort_case()))
 #define CHECK_EQ(a, b) ((void)::sonar::test::check_eq((a), (b), #a, #b, __FILE__, __LINE__))
-#define REQUIRE_EQ(a, b) (::sonar::test::check_eq((a), (b), #a, #b, __FILE__, __LINE__) ? (void)0 : ::sonar::test::abort_case())
-#define CHECK_NEAR(a, b, tolerance) \
-    ((void)::sonar::test::check_near(static_cast<double>(a), static_cast<double>(b), (tolerance), #a, #b, __FILE__, __LINE__))
+#define REQUIRE_EQ(a, b)                                                                                               \
+    (::sonar::test::check_eq((a), (b), #a, #b, __FILE__, __LINE__) ? (void)0 : ::sonar::test::abort_case())
+#define CHECK_NEAR(a, b, tolerance)                                                                                    \
+    ((void)::sonar::test::check_near(static_cast<double>(a), static_cast<double>(b), (tolerance), #a, #b, __FILE__,    \
+                                     __LINE__))

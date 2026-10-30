@@ -4,9 +4,7 @@
 
 extern "C" int sl_test_c_headers(void);
 
-TEST_CASE("public headers compile and work as C") {
-    CHECK_EQ(sl_test_c_headers(), 0);
-}
+TEST_CASE("public headers compile and work as C") { CHECK_EQ(sl_test_c_headers(), 0); }
 
 TEST_CASE("init with defaults, once, then shutdown") {
     CHECK(!sl_is_initialized());

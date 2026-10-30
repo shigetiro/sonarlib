@@ -39,13 +39,9 @@ void sl_shutdown(void) {
     sl_mem_set_allocator(nullptr);
 }
 
-int sl_is_initialized(void) {
-    return initialized.load() ? 1 : 0;
-}
+int sl_is_initialized(void) { return initialized.load() ? 1 : 0; }
 
-uint32_t sl_api_version(void) {
-    return SL_API_VERSION;
-}
+uint32_t sl_api_version(void) { return SL_API_VERSION; }
 
 const char* sl_result_string(sl_result result) {
     switch (result) {

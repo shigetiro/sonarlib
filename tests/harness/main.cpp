@@ -27,13 +27,9 @@ void fail(const char* file, int line, const char* message) {
     std::fprintf(stderr, "  %s:%d: check failed: %s\n", file, line, message);
 }
 
-void abort_case() {
-    throw AbortCase{};
-}
+void abort_case() { throw AbortCase{}; }
 
-bool case_failed() {
-    return failures_in_case != 0;
-}
+bool case_failed() { return failures_in_case != 0; }
 
 void print_string(char* out, size_t size, const char* value) {
     std::snprintf(out, size, value ? "\"%s\"" : "%s", value ? value : "(null)");
@@ -44,8 +40,8 @@ bool check_near(double a, double b, double tolerance, const char* expr_a, const 
     if (std::fabs(a - b) <= tolerance)
         return true;
     char message[512];
-    std::snprintf(message, sizeof message, "%s ~= %s (within %g)\n      left:  %.9g\n      right: %.9g", expr_a,
-                  expr_b, tolerance, a, b);
+    std::snprintf(message, sizeof message, "%s ~= %s (within %g)\n      left:  %.9g\n      right: %.9g", expr_a, expr_b,
+                  tolerance, a, b);
     fail(file, line, message);
     return false;
 }
@@ -66,9 +62,7 @@ int main(int argc, char** argv) {
         try {
             c->fn();
         } catch (const AbortCase&) {
-        } catch (const std::exception& e) {
-            fail(c->file, c->line, e.what());
-        } catch (...) {
+        } catch (const std::exception& e) { fail(c->file, c->line, e.what()); } catch (...) {
             fail(c->file, c->line, "unknown exception");
         }
         if (failures_in_case) {

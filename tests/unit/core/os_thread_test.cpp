@@ -463,6 +463,78 @@ void count_raise(void* user) {
 
 } // namespace
 
+namespace {
+
+struct Waiter {
+    Log* log;
+    sl_os_queue queue;
+    int before; // 0: nothing
+    int after;
+};
+
+void* wait_for_message(void* arg) {
+    auto* w = static_cast<Waiter*>(arg);
+    if (w->before)
+        w->log->add(w->before);
+    void* message = nullptr;
+    sl_os_queue_receive(w->queue, &message, SL_OS_BLOCK);
+    w->log->add(w->after);
+    return nullptr;
+}
+
+struct WakeBoth {
+    Log* log;
+    sl_os_queue low;
+    sl_os_queue high;
+};
+
+void wake_both(void* user) {
+    auto* w = static_cast<WakeBoth*>(user);
+    w->log->add(30);
+    sl_os_queue_send(w->low, as_message(1), SL_OS_NOBLOCK);
+    sl_os_queue_send(w->high, as_message(1), SL_OS_NOBLOCK);
+}
+
+} // namespace
+
+TEST_CASE("deterministic mode: a game thread holds the CPU at a fixed point and is ready before the token passes") {
+    sl_os_desc desc{};
+    desc.deterministic = 1;
+    Os os(&desc);
+    REQUIRE(os.started);
+    Log log;
+    {
+        Attach main_thread(5);
+        Waiter low{&log, sl_os_queue_create(nullptr), 10, 11};
+        Waiter high{&log, sl_os_queue_create(nullptr), 0, 20};
+        WakeBoth wake{&log, low.queue, high.queue};
+        sl_os_irq_desc id{};
+        id.fn = wake_both;
+        id.user = &wake;
+        const sl_os_irq irq = sl_os_irq_create(&id);
+        const sl_os_thread low_thread = make_thread(wait_for_message, &low, 1);
+        const sl_os_thread high_thread = make_thread(wait_for_message, &high, 9);
+        sl_os_thread_start(low_thread);
+        sl_os_thread_start(high_thread); // runs now and blocks
+        log.add(100);
+        // The lower-priority thread runs until it blocks; then nothing is ready and the CPU is held.
+        sl_os_hold_begin();
+        log.add(101);
+        CHECK_EQ(sl_os_irq_raise(irq), SL_OK);
+        CHECK_EQ(sl_os_irq_dispatch(), SL_OK);
+        log.add(102);
+        // Both woken threads and this one are ready together, so they run by priority alone.
+        sl_os_hold_end();
+        log.add(103);
+        finish(low_thread);
+        finish(high_thread);
+        CHECK(log.equals({100, 10, 101, 30, 102, 20, 103, 11}));
+        sl_os_irq_destroy(irq);
+        sl_os_queue_destroy(low.queue);
+        sl_os_queue_destroy(high.queue);
+    }
+}
+
 TEST_CASE("normal mode: os delivers a raise when idle, or at the holder's next handoff point") {
     Os os;
     Raised raised;

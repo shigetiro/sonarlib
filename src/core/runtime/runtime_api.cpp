@@ -1,5 +1,7 @@
-// The C API over the library's one runtime: host or virtual time, the tick boundary's work, and the CPU token
-// handoff for game threads that block in a wait.
+// The C API over the library's one runtime: host or virtual time, the tick boundary's work, the game's retrace
+// callbacks, and the CPU token for game threads (os.h). With os started, retraces raise an interrupt that runs the
+// callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic
+// mode the thread driving ticks delivers it at a fixed point with the CPU held.
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -7,12 +9,79 @@
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 
+#include <atomic>
+#include <mutex>
+
 namespace sonar {
 namespace {
 
+thread_local bool t_in_callbacks = false;
+
+// The game's retrace callbacks, in the order added.
+class RetraceCallbacks {
+  public:
+    static constexpr uint32_t capacity = 16;
+
+    // False when full, or from inside a callback.
+    bool add(sl_retrace_fn fn, void* user) {
+        if (t_in_callbacks)
+            return false;
+        std::lock_guard lock(mutex_);
+        if (count_ == capacity)
+            return false;
+        entries_[count_++] = {fn, user};
+        return true;
+    }
+    // False when not found, or from inside a callback. Once it returns the callback is not running and never runs
+    // again.
+    bool remove(sl_retrace_fn fn, void* user) {
+        if (t_in_callbacks)
+            return false;
+        std::lock_guard lock(mutex_);
+        for (uint32_t i = 0; i < count_; ++i) {
+            if (entries_[i].fn == fn && entries_[i].user == user) {
+                for (--count_; i < count_; ++i)
+                    entries_[i] = entries_[i + 1];
+                return true;
+            }
+        }
+        return false;
+    }
+    void run(uint64_t retrace) {
+        std::lock_guard lock(mutex_);
+        t_in_callbacks = true;
+        for (uint32_t i = 0; i < count_; ++i)
+            entries_[i].fn(entries_[i].user, retrace);
+        t_in_callbacks = false;
+    }
+    void clear() {
+        std::lock_guard lock(mutex_);
+        count_ = 0;
+    }
+
+  private:
+    struct Entry {
+        sl_retrace_fn fn;
+        void* user;
+    };
+    std::mutex mutex_;
+    Entry entries_[capacity] = {};
+    uint32_t count_ = 0;
+};
+
 struct State {
     Runtime runtime;
-    VirtualTime virtual_time;
+    RetraceCallbacks callbacks;
+    // os was started when the runtime started. Written only by start and stop, while no wait runs.
+    std::atomic<bool> os{false};
+    bool deterministic = false;
+    // With os: the retrace interrupt, and the condition game threads wait on for it. Retraces whose interrupt has
+    // run, and whether waits may block, change only with the CPU token or the CPU held.
+    sl_os_irq retrace_irq{};
+    sl_os_mutex wait_mutex{};
+    sl_os_cond wait_cond{};
+    std::atomic<uint64_t> delivered{0};
+    bool waits_open = false;
 };
 
 State& state() {
@@ -23,15 +92,52 @@ State& state() {
 // A wait from interrupt context would block the thread it interrupted.
 bool in_interrupt() { return sl_os_is_started() && sl_os_irq_active(); }
 
+bool on_game_thread() { return sl_os_is_started() && sl_os_thread_current().id != 0; }
+
 // A game thread holding the CPU token gives it up while it blocks, so the game's other threads run.
 bool release_token(void*) {
-    if (!sl_os_is_started() || sl_os_thread_current().id == 0)
+    if (!on_game_thread())
         return false;
     sl_os_token_release();
     return true;
 }
 
 void acquire_token(void*) { sl_os_token_acquire(); }
+
+// Deterministic mode: nothing runs while virtual time moves and what it raises is delivered.
+bool hold_cpu(void* user) {
+    if (!static_cast<State*>(user)->os.load(std::memory_order_acquire))
+        return false;
+    sl_os_hold_begin();
+    return true;
+}
+
+void release_cpu(void*) { sl_os_hold_end(); }
+
+// Delivers the retrace interrupts raised so far before the driving thread moves on. A thread outside the game
+// leaves that to os's service thread in normal mode, rather than wait for the game's threads to block.
+void deliver_interrupts(void* user) {
+    const State& s = *static_cast<State*>(user);
+    if (s.os.load(std::memory_order_acquire) && (s.deterministic || on_game_thread()))
+        (void)sl_os_irq_dispatch();
+}
+
+void on_retrace(void* user, uint64_t retrace, uint64_t) {
+    State& s = *static_cast<State*>(user);
+    if (s.os.load(std::memory_order_acquire))
+        (void)sl_os_irq_raise(s.retrace_irq);
+    else
+        s.callbacks.run(retrace);
+}
+
+// The retrace interrupt, in interrupt context: one run per retrace, in order.
+void retrace_interrupt(void* user) {
+    State& s = *static_cast<State*>(user);
+    const uint64_t retrace = s.delivered.load(std::memory_order_relaxed);
+    s.delivered.store(retrace + 1, std::memory_order_release);
+    s.callbacks.run(retrace);
+    sl_os_cond_broadcast(s.wait_cond);
+}
 
 void run_tick_boundary(void*, const Runtime::Tick&) {
     settings_apply(SL_SETTING_APPLY_TICK);
@@ -42,9 +148,70 @@ sl_tick_info to_info(const Runtime::Tick& tick) {
     return {tick.index, tick.sim_ns, tick.elapsed_ns, tick.wall_ns, tick.rate, tick.dropped};
 }
 
+bool open_os_objects(State& s) {
+    sl_os_irq_desc irq{};
+    irq.fn = retrace_interrupt;
+    irq.user = &s;
+    irq.name = "retrace";
+    sl_os_mutex_desc mutex{};
+    mutex.name = "retrace-wait";
+    sl_os_cond_desc cond{};
+    cond.name = "retrace-wait";
+    s.retrace_irq = sl_os_irq_create(&irq);
+    s.wait_mutex = sl_os_mutex_create(&mutex);
+    s.wait_cond = sl_os_cond_create(&cond);
+    s.delivered.store(0, std::memory_order_release);
+    s.waits_open = true;
+    return s.retrace_irq.id && s.wait_mutex.id && s.wait_cond.id;
+}
+
+// Wakes the game threads waiting for a retrace, then destroys what they waited on. The CPU is held meanwhile, so
+// no game thread is between checking waits_open and blocking.
+void close_os_objects(State& s) {
+    sl_os_hold_begin();
+    s.waits_open = false;
+    sl_os_cond_broadcast(s.wait_cond);
+    sl_os_irq_destroy(s.retrace_irq);
+    sl_os_cond_destroy(s.wait_cond);
+    sl_os_mutex_destroy(s.wait_mutex);
+    sl_os_hold_end();
+    s.retrace_irq = {};
+    s.wait_cond = {};
+    s.wait_mutex = {};
+}
+
+// A game thread other than the tick thread waits on the retrace interrupt, as on the console, so in deterministic
+// mode it is ready exactly when the interrupt runs.
+sl_result wait_retrace_interrupt(State& s, uint64_t* count) {
+    const sl_os_mutex mutex = s.wait_mutex;
+    const sl_os_cond cond = s.wait_cond;
+    if (sl_os_mutex_lock(mutex) != SL_OK)
+        return SL_ERROR_NOT_INITIALIZED;
+    const uint64_t target = s.delivered.load(std::memory_order_relaxed) + 1;
+    while (s.waits_open && s.delivered.load(std::memory_order_relaxed) < target)
+        (void)sl_os_cond_wait(cond, mutex);
+    const uint64_t delivered = s.delivered.load(std::memory_order_relaxed);
+    (void)sl_os_mutex_unlock(mutex);
+    if (delivered < target)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (count)
+        *count = delivered;
+    return SL_OK;
+}
+
+void stop(State& s) {
+    s.runtime.stop();
+    if (s.os.load(std::memory_order_acquire)) {
+        if (sl_os_is_started())
+            close_os_objects(s);
+        s.os.store(false, std::memory_order_release);
+    }
+    s.callbacks.clear();
+}
+
 } // namespace
 
-void runtime_shutdown() { state().runtime.stop(); }
+void runtime_shutdown() { stop(state()); }
 
 } // namespace sonar
 
@@ -58,27 +225,48 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
         desc = &defaults;
     if (!sl_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
+    State& s = state();
+    if (s.runtime.running())
+        return SL_ERROR_ALREADY_INITIALIZED;
+    const bool os = sl_os_is_started() != 0;
+    const bool deterministic = desc->deterministic != 0;
     if (desc->tick_mode != SL_TICK_FIXED && desc->tick_mode != SL_TICK_VARIABLE)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (os && (sl_os_is_deterministic() != 0) != deterministic)
         return SL_ERROR_INVALID_ARGUMENT;
     Runtime::Desc rd;
     rd.tick.rate = desc->tick_rate;
     rd.tick.mode = desc->tick_mode == SL_TICK_VARIABLE ? TickClock::Mode::variable : TickClock::Mode::fixed;
     rd.tick.catch_up_limit = desc->catch_up_limit;
     rd.video_rate = desc->video_rate;
-    if (desc->deterministic) {
-        // Only while stopped, so no wait still reads the old time.
-        if (state().runtime.running())
-            return SL_ERROR_ALREADY_INITIALIZED;
-        state().virtual_time.set(0);
-        rd.clock = state().virtual_time.clock();
+    if (deterministic) {
+        // os already reads this time, and it never goes backward; otherwise each run starts from 0.
+        if (!os)
+            deterministic_time().set(0);
+        rd.clock = virtual_clock(deterministic_time());
     }
     rd.hooks.tick = run_tick_boundary;
+    rd.hooks.retrace = on_retrace;
     rd.hooks.block_begin = release_token;
     rd.hooks.block_end = acquire_token;
-    return state().runtime.start(rd);
+    rd.hooks.hold_begin = hold_cpu;
+    rd.hooks.hold_end = release_cpu;
+    rd.hooks.fixed_point = deliver_interrupts;
+    rd.hooks.user = &s;
+
+    s.deterministic = deterministic;
+    if (os && !open_os_objects(s)) {
+        close_os_objects(s);
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    s.os.store(os, std::memory_order_release);
+    const sl_result result = s.runtime.start(rd);
+    if (result != SL_OK)
+        stop(s);
+    return result;
 }
 
-void sl_runtime_stop(void) { state().runtime.stop(); }
+void sl_runtime_stop(void) { stop(state()); }
 
 int sl_runtime_is_running(void) { return state().runtime.running() ? 1 : 0; }
 
@@ -99,23 +287,33 @@ uint64_t sl_tick_count(void) { return state().runtime.tick_count(); }
 sl_result sl_retrace_wait(uint64_t* count) {
     if (in_interrupt())
         return SL_ERROR_UNSUPPORTED;
-    return state().runtime.wait_retrace(count);
+    State& s = state();
+    if (s.os.load(std::memory_order_acquire) && on_game_thread() && !s.runtime.is_tick_thread())
+        return wait_retrace_interrupt(s, count);
+    const sl_result result = s.runtime.wait_retrace(nullptr);
+    if (result == SL_OK && count)
+        *count = sl_retrace_count();
+    return result;
 }
 
-uint64_t sl_retrace_count(void) { return state().runtime.retrace_count(); }
+uint64_t sl_retrace_count(void) {
+    const State& s = state();
+    return s.os.load(std::memory_order_acquire) ? s.delivered.load(std::memory_order_acquire)
+                                                : s.runtime.retrace_count();
+}
 
 sl_result sl_retrace_add_callback(sl_retrace_fn fn, void* user) {
     if (!fn)
         return SL_ERROR_INVALID_ARGUMENT;
     if (!state().runtime.running())
         return SL_ERROR_NOT_INITIALIZED;
-    return state().runtime.add_retrace_callback(fn, user) ? SL_OK : SL_ERROR_BUSY;
+    return state().callbacks.add(fn, user) ? SL_OK : SL_ERROR_BUSY;
 }
 
 sl_result sl_retrace_remove_callback(sl_retrace_fn fn, void* user) {
     if (!state().runtime.running())
         return SL_ERROR_NOT_INITIALIZED;
-    return state().runtime.remove_retrace_callback(fn, user) ? SL_OK : SL_ERROR_NOT_FOUND;
+    return state().callbacks.remove(fn, user) ? SL_OK : SL_ERROR_NOT_FOUND;
 }
 
 sl_result sl_clock_set_rate(sl_rate rate) {

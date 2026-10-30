@@ -216,3 +216,12 @@ sl_result sl_os_settings_set(const sl_os_settings* settings) {
 }
 
 } // extern "C"
+
+namespace sonar {
+
+VirtualTime& deterministic_time() {
+    static VirtualTime time;
+    return time;
+}
+
+} // namespace sonar

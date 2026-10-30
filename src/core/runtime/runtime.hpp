@@ -47,25 +47,8 @@ struct Clock {
     static void host_sleep_until(void*, uint64_t deadline_ns) { sl_time_sleep_until_ns(deadline_ns); }
 };
 
-// Time that only waits move: deterministic mode, and tests. Readable from any thread.
-class VirtualTime {
-  public:
-    explicit VirtualTime(uint64_t start_ns = 0) : ns_(start_ns) {}
-
-    uint64_t now() const { return ns_.load(std::memory_order_acquire); }
-    // Moves time forward to ns; never backward.
-    void advance_to(uint64_t ns) {
-        uint64_t seen = ns_.load(std::memory_order_relaxed);
-        while (seen < ns && !ns_.compare_exchange_weak(seen, ns, std::memory_order_acq_rel)) {}
-    }
-    void set(uint64_t ns) { ns_.store(ns, std::memory_order_release); }
-    Clock clock() { return {{read, this}, jump, this, true}; }
-
-  private:
-    static uint64_t read(void* self) { return static_cast<VirtualTime*>(self)->now(); }
-    static void jump(void* self, uint64_t ns) { static_cast<VirtualTime*>(self)->advance_to(ns); }
-    std::atomic<uint64_t> ns_;
-};
+// Virtual time as a runtime clock: waits jump it to their deadlines instead of sleeping.
+inline Clock virtual_clock(VirtualTime& time) { return {time.source(), VirtualTime::jump, &time, true}; }
 
 class Runtime {
   public:
@@ -85,6 +68,13 @@ class Runtime {
         // block_end runs only when block_begin returned true.
         bool (*block_begin)(void* user) = nullptr;
         void (*block_end)(void* user) = nullptr;
+        // The fixed points of the thread driving ticks, outside the lock. With a virtual clock, hold_begin runs
+        // before time jumps, to stop every other thread that could observe it; hold_end runs only when it returned
+        // true. fixed_point delivers what the retraces and ticks fired since the last one raised: before the tick
+        // hook, before hold_end, before the thread blocks, and before its wait returns.
+        bool (*hold_begin)(void* user) = nullptr;
+        void (*hold_end)(void* user) = nullptr;
+        void (*fixed_point)(void* user) = nullptr;
         void* user = nullptr;
     };
 
@@ -108,6 +98,8 @@ class Runtime {
     // callbacks. Any thread, not from a retrace callback or the tick hook.
     void stop();
     bool running() const { return running_.load(std::memory_order_acquire); }
+    // True on the thread that owns the ticks: the last to call start or wait_tick.
+    bool is_tick_thread() const;
 
     // Waits until the next tick is due and begins it. With ticks already due after a stall it returns at once,
     // up to the catch-up limit per stall. The calling thread becomes the tick thread. Fails with SL_ERROR_BUSY
@@ -156,9 +148,15 @@ class Runtime {
     bool begin_tick(Lock& lock, uint64_t now);
     // Fires the retraces due at now and wakes the waiters when any fired.
     void poll(uint64_t now);
-    // Sleeps until deadline or, for UINT64_MAX or a virtual clock on a thread not driving ticks, until the state
-    // changes.
-    void block(Lock& lock, uint64_t deadline, bool drive);
+    // Sleeps until deadline or, for UINT64_MAX or a virtual clock, until the state changes. A thread driving
+    // ticks on a virtual clock jumps time instead, at a fixed point.
+    void block(Lock& lock, uint64_t deadline);
+    // Waits until no thread is inside a wait or the tick hook, giving the CPU token up meanwhile.
+    void wait_idle(Lock& lock);
+    // Opens a fixed point on the driving thread: holds the CPU before virtual time moves.
+    void begin_fixed_point(Lock& lock);
+    // Ends the open fixed point, if any: delivers what fired, then releases the CPU.
+    void end_fixed_point(Lock& lock);
     void notify() {
         ++epoch_;
         changed_.notify_all();
@@ -176,6 +174,12 @@ class Runtime {
     uint64_t epoch_ = 0;
     uint32_t inside_ = 0;  // threads inside a wait or the tick hook
     bool driving_ = false; // a thread is beginning ticks: inside wait_tick, or a tick thread's wait_retrace
+    // The driving thread's fixed point: none, opened (the CPU held, the deadline not yet reached), or reached
+    // (time jumped, what fell due not yet delivered).
+    enum class Fixed : uint8_t { none, opened, reached };
+    Fixed fixed_ = Fixed::none;
+    bool held_ = false;  // hold_begin returned true for the open fixed point
+    bool fired_ = false; // retraces fired or a tick began since the last fixed point
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> ticks_{0};
     std::atomic<uint64_t> retraces_{0};

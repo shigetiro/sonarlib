@@ -30,6 +30,7 @@ bool is_zero(sl_rate rate) { return rate.num == 0 && rate.den == 0; }
 void Runtime::count_retrace(void* self, uint64_t retrace) {
     Runtime& runtime = *static_cast<Runtime*>(self);
     runtime.retraces_.store(retrace + 1, std::memory_order_release);
+    runtime.fired_ = true;
     if (runtime.hooks_.retrace)
         runtime.hooks_.retrace(runtime.hooks_.user, retrace, runtime.retrace_clock_.deadline(retrace));
 }
@@ -48,7 +49,7 @@ sl_result Runtime::start(const Desc& desc) {
     if (running())
         return SL_ERROR_ALREADY_INITIALIZED;
     // Waits still leaving a stopped run would otherwise see this one.
-    idle_.wait(lock, [&] { return inside_ == 0; });
+    wait_idle(lock);
     clock_ = desc.clock;
     hooks_ = desc.hooks;
     const uint64_t now = clock_.now();
@@ -58,6 +59,7 @@ sl_result Runtime::start(const Desc& desc) {
     (void)retrace_clock_.add_callback(count_retrace, this);
     ticks_.store(0, std::memory_order_release);
     retraces_.store(0, std::memory_order_release);
+    fired_ = false;
     tick_thread_ = std::this_thread::get_id();
     running_.store(true, std::memory_order_release);
 
@@ -80,25 +82,88 @@ void Runtime::stop() {
         running_.store(false, std::memory_order_release);
         notify();
     }
+    wait_idle(lock);
+}
+
+void Runtime::wait_idle(Lock& lock) {
+    if (inside_ == 0)
+        return;
+    // A driving thread may be holding the CPU for a fixed point, waiting for this thread to give its token up.
+    const Hooks hooks = hooks_;
+    lock.unlock();
+    const bool released = hooks.block_begin && hooks.block_begin(hooks.user);
+    lock.lock();
     idle_.wait(lock, [&] { return inside_ == 0; });
+    if (released) {
+        lock.unlock();
+        hooks.block_end(hooks.user);
+        lock.lock();
+    }
 }
 
 template <class Done>
 sl_result Runtime::wait(Lock& lock, bool drive, Done done) {
-    for (;;) {
-        if (!running())
-            return SL_ERROR_NOT_INITIALIZED;
+    sl_result result = SL_ERROR_NOT_INITIALIZED;
+    while (running()) {
         const uint64_t now = clock_.now();
         poll(now);
-        if (done())
-            return SL_OK;
+        if (done()) {
+            result = SL_OK;
+            break;
+        }
         if (drive && begin_tick(lock, now))
             continue;
         uint64_t deadline = retrace_clock_.next_deadline();
         if (drive)
             deadline = std::min(deadline, tick_clock_.next_deadline());
-        block(lock, deadline, drive);
+        if (drive && clock_.is_virtual && deadline != UINT64_MAX) {
+            // Virtual time moves only inside a fixed point, one per deadline. Holding the CPU let other threads run
+            // first, and they may have changed the clocks, so the deadline is computed again once held.
+            if (fixed_ == Fixed::reached)
+                end_fixed_point(lock);
+            else if (fixed_ == Fixed::none)
+                begin_fixed_point(lock);
+            else {
+                clock_.sleep_until(clock_.sleep_user, deadline);
+                fixed_ = Fixed::reached;
+            }
+            continue;
+        }
+        if (drive)
+            end_fixed_point(lock);
+        block(lock, deadline);
     }
+    if (drive)
+        end_fixed_point(lock);
+    return result;
+}
+
+void Runtime::begin_fixed_point(Lock& lock) {
+    const Hooks hooks = hooks_;
+    fixed_ = Fixed::opened;
+    if (!hooks.hold_begin)
+        return;
+    lock.unlock();
+    const bool held = hooks.hold_begin(hooks.user);
+    lock.lock();
+    held_ = held;
+}
+
+void Runtime::end_fixed_point(Lock& lock) {
+    if (!fired_ && fixed_ == Fixed::none)
+        return;
+    const Hooks hooks = hooks_;
+    const bool held = held_;
+    fixed_ = Fixed::none;
+    fired_ = held_ = false;
+    if (!hooks.fixed_point && !held)
+        return;
+    lock.unlock();
+    if (hooks.fixed_point)
+        hooks.fixed_point(hooks.user);
+    if (held)
+        hooks.hold_end(hooks.user);
+    lock.lock();
 }
 
 bool Runtime::begin_tick(Lock& lock, uint64_t now) {
@@ -114,6 +179,8 @@ bool Runtime::begin_tick(Lock& lock, uint64_t now) {
     }
     ticks_.store(tick_clock_.tick_count(), std::memory_order_release);
     notify();
+    fired_ = true;
+    end_fixed_point(lock);
     if (hooks_.tick) {
         const Hooks hooks = hooks_;
         lock.unlock();
@@ -136,14 +203,10 @@ void Runtime::poll(uint64_t now) {
         notify();
 }
 
-void Runtime::block(Lock& lock, uint64_t deadline, bool drive) {
-    // Virtual time: the thread driving ticks moves time to the deadline at once; every other thread waits for it.
-    if (clock_.is_virtual && drive && deadline != UINT64_MAX) {
-        clock_.sleep_until(clock_.sleep_user, deadline);
-        return;
-    }
+void Runtime::block(Lock& lock, uint64_t deadline) {
     const Hooks hooks = hooks_;
     const Clock clock = clock_;
+    // Virtual time moves only when the driving thread jumps it, so every other thread waits for the change.
     const bool sleep = deadline != UINT64_MAX && !clock.is_virtual;
     const uint64_t seen = epoch_;
     lock.unlock();
@@ -254,6 +317,11 @@ bool Runtime::remove_retrace_callback(RetraceClock::Callback fn, void* user) {
         return false;
     std::lock_guard lock(mutex_);
     return running() && retrace_clock_.remove_callback(fn, user);
+}
+
+bool Runtime::is_tick_thread() const {
+    std::lock_guard lock(mutex_);
+    return tick_thread_ == std::this_thread::get_id();
 }
 
 Runtime::Tick Runtime::current_tick() const {

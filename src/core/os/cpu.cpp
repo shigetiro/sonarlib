@@ -423,6 +423,8 @@ sl_result sl_os_start(const sl_os_desc* desc) {
     c->deterministic = desc->deterministic != 0;
     if (desc->time_fn)
         c->time = TimeSource{desc->time_fn, desc->time_user};
+    else if (c->deterministic)
+        c->time = deterministic_time().source();
     c->epoch_ns = c->time.now();
     c->start_ticks = calendar_start_ticks(desc->start_calendar, c->hz);
     c->stack_size = desc->stack_size ? desc->stack_size : host_thread_default_stack();
@@ -509,6 +511,11 @@ void sl_os_stop(void) {
 }
 
 int sl_os_is_started(void) { return cpu() ? 1 : 0; }
+
+int sl_os_is_deterministic(void) {
+    const Cpu* c = cpu();
+    return c && c->deterministic ? 1 : 0;
+}
 
 // ---- Interrupts -------------------------------------------------------------------------------------------
 
@@ -637,12 +644,12 @@ sl_result sl_os_irq_dispatch(void) {
         return SL_OK;
     case Context::Outside: break;
     }
-    if (tls_thread)
-        return SL_ERROR_UNSUPPORTED; // a game thread that gave the token up
     if (tls_holding) {
         dispatch(lock, *c);
         return SL_OK;
     }
+    if (tls_thread)
+        return SL_ERROR_UNSUPPORTED; // a game thread that gave the token up
     while (!idle(*c))
         c->idle_cv.wait(lock);
     dispatch(lock, *c);
@@ -652,9 +659,19 @@ sl_result sl_os_irq_dispatch(void) {
 
 void sl_os_hold_begin(void) {
     Cpu* c = cpu();
-    if (!c || tls_thread || tls_holding)
+    if (!c || tls_holding || tls_irq)
         return;
     Lock lock(c->m);
+    if (Thread* thread = tls_thread) {
+        if (context(*c) != Context::Game) {
+            SL_ASSERT(!"sl_os_hold_begin from a game thread without the token");
+            return;
+        }
+        // Gives the token up as sl_os_token_release does; the other threads run until none is ready.
+        thread->state = ThreadState::Host;
+        c->running = nullptr;
+        pass_token(lock, *c);
+    }
     while (!idle(*c))
         c->idle_cv.wait(lock);
     c->held = true;
@@ -668,7 +685,18 @@ void sl_os_hold_end(void) {
     Lock lock(c->m);
     c->held = false;
     tls_holding = false;
+    Thread* thread = tls_thread;
+    if (!thread) {
+        pass_token(lock, *c);
+        return;
+    }
+    // Ready before the token passes, so which thread runs next never depends on host timing.
+    if (thread->cancelled)
+        abandon(lock, *c, thread);
+    make_ready(*c, thread);
     pass_token(lock, *c);
+    wait_token(lock, *c, thread);
+    handoff(lock, *c, thread);
 }
 
 // ---- Alarms -----------------------------------------------------------------------------------------------

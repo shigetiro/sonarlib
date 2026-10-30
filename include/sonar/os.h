@@ -82,9 +82,9 @@ typedef struct sl_os_desc {
     uint32_t time_base_hz;
     /* Nonzero selects deterministic mode: interrupts and alarms are delivered only by sl_os_irq_dispatch. */
     int32_t deterministic;
-    /* Now, in nanoseconds, on a clock that never goes backward; NULL means the host's monotonic clock.
-       Deterministic mode passes virtual time derived from the tick counter. Called with os's internal lock held,
-       from game threads, interrupt context and os's own service thread. */
+    /* Now, in nanoseconds, on a clock that never goes backward. NULL means the host's monotonic clock, or in
+       deterministic mode the runtime's virtual time, which moves only as the runtime's ticks and retraces do.
+       Called with os's internal lock held, from game threads, interrupt context and os's own service thread. */
     uint64_t (*time_fn)(void* user);
     void* time_user;
     /* The local date and time the time base starts from. NULL means the host's local date and time at
@@ -105,6 +105,8 @@ SL_API void sl_os_stop(void);
 
 /* Nonzero between sl_os_start and sl_os_stop. Any thread. */
 SL_API int sl_os_is_started(void);
+/* Nonzero when started in deterministic mode. Any thread. */
+SL_API int sl_os_is_deterministic(void);
 
 /* ---- Game threads ---------------------------------------------------------------------------------------- */
 
@@ -211,7 +213,10 @@ SL_API void sl_os_token_acquire(void);
 
 /* Waits until no game thread holds the token or is ready, and keeps every game thread from taking it until
    sl_os_hold_end. The runtime holds the CPU at a deterministic fixed point to move virtual time and dispatch
-   interrupts with nothing running. Holds do not nest. Any thread that is not a game thread. */
+   interrupts with nothing running. A game thread gives its token up first, and at sl_os_hold_end is ready again
+   before the token passes, then returns holding it. The other threads run until each blocks, so one that spins
+   without blocking delays the hold for good. Holds do not nest. Game thread, or any thread that is not a game
+   thread. */
 SL_API void sl_os_hold_begin(void);
 SL_API void sl_os_hold_end(void);
 
@@ -252,9 +257,10 @@ SL_API int sl_os_irq_active(void);
 /* A fixed point: runs, in interrupt context on the calling thread, every alarm due at the current time in order of
    due time then alarm creation, then every pending raise. A game thread is interrupted where it calls this, and
    gives the token to a higher-priority thread the interrupts readied; it gets SL_ERROR_BUSY with interrupts
-   disabled. Any other thread waits until no game thread holds the token or is ready, unless it holds the CPU
-   (sl_os_hold_begin). The only way interrupts are delivered in deterministic mode; optional in normal mode.
-   Game thread, or any thread that is not a game thread; no-op in interrupt context. */
+   disabled. A thread that holds the CPU (sl_os_hold_begin) dispatches at once. Any other thread waits until no
+   game thread holds the token or is ready; a game thread that gave its token up gets SL_ERROR_UNSUPPORTED. The only way
+   interrupts are delivered in deterministic mode; optional in normal mode. Game thread, or any thread that is not a
+   game thread; no-op in interrupt context. */
 SL_API sl_result sl_os_irq_dispatch(void);
 
 /* ---- Message queues -------------------------------------------------------------------------------------- */

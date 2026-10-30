@@ -48,7 +48,7 @@ struct Hooks {
 Runtime::Desc virtual_desc(VirtualTime& time, sl_rate tick_rate = {0, 0}) {
     Runtime::Desc desc;
     desc.tick.rate = tick_rate;
-    desc.clock = time.clock();
+    desc.clock = sonar::virtual_clock(time);
     return desc;
 }
 

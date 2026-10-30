@@ -28,7 +28,10 @@ bool is_zero(sl_rate rate) { return rate.num == 0 && rate.den == 0; }
 } // namespace
 
 void Runtime::count_retrace(void* self, uint64_t retrace) {
-    static_cast<Runtime*>(self)->retraces_.store(retrace + 1, std::memory_order_release);
+    Runtime& runtime = *static_cast<Runtime*>(self);
+    runtime.retraces_.store(retrace + 1, std::memory_order_release);
+    if (runtime.hooks_.retrace)
+        runtime.hooks_.retrace(runtime.hooks_.user, retrace, runtime.retrace_clock_.deadline(retrace));
 }
 
 sl_result Runtime::start(const Desc& desc) {
@@ -105,6 +108,8 @@ bool Runtime::begin_tick(Lock& lock, uint64_t now) {
         if (!tick_clock_.begin_tick(now, &tick))
             return false;
         retrace_clock_.begin_tick(retrace_span(tick));
+        if (hooks_.tick_locked)
+            hooks_.tick_locked(hooks_.user, tick);
         retrace_clock_.poll(now);
     }
     ticks_.store(tick_clock_.tick_count(), std::memory_order_release);

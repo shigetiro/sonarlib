@@ -75,6 +75,12 @@ class Runtime {
         // The tick boundary's work, on the thread that began the tick, outside the lock. The tick's first
         // retrace has fired by then. It must not stop the runtime.
         void (*tick)(void* user, const Tick& tick) = nullptr;
+        // Input partitions, under the lock, so they interleave with retraces exactly: tick_locked runs when a
+        // tick begins, after the previous tick's last retrace and before the tick's first; retrace runs on every
+        // retrace, before the game's callbacks, with the retrace's wall deadline. Neither may block or call the
+        // runtime.
+        void (*tick_locked)(void* user, const Tick& tick) = nullptr;
+        void (*retrace)(void* user, uint64_t retrace, uint64_t deadline_ns) = nullptr;
         // Around every block of a waiting thread, outside the lock: a game thread gives up the CPU token.
         // block_end runs only when block_begin returned true.
         bool (*block_begin)(void* user) = nullptr;

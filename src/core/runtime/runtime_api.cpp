@@ -72,7 +72,9 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
         state().virtual_time.set(0);
         rd.clock = state().virtual_time.clock();
     }
-    rd.hooks = {run_tick_boundary, release_token, acquire_token, nullptr};
+    rd.hooks.tick = run_tick_boundary;
+    rd.hooks.block_begin = release_token;
+    rd.hooks.block_end = acquire_token;
     return state().runtime.start(rd);
 }
 

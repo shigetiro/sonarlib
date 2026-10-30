@@ -60,7 +60,8 @@ TEST_CASE("ticks are paced on the rate's exact grid in virtual time") {
     Hooks hooks;
     hooks.runtime = &runtime;
     Runtime::Desc desc = virtual_desc(time);
-    desc.hooks = {Hooks::tick, nullptr, nullptr, &hooks};
+    desc.hooks.tick = Hooks::tick;
+    desc.hooks.user = &hooks;
     REQUIRE_EQ(runtime.start(desc), SL_OK);
     CHECK(runtime.running());
     CHECK_EQ(runtime.tick_count(), uint64_t{1});
@@ -312,6 +313,53 @@ TEST_CASE("retrace callbacks run on every retrace, after the counter moves") {
     CHECK_EQ(callbacks.size, 3);
 }
 
+namespace {
+
+// The partition points in order: a tick as -1 - index, a retrace as its index, each with its deadline.
+struct Partitions {
+    int64_t points[32] = {};
+    uint64_t deadlines[32] = {};
+    int size = 0;
+
+    void add(int64_t point, uint64_t deadline) {
+        if (size < 32) {
+            points[size] = point;
+            deadlines[size] = deadline;
+            ++size;
+        }
+    }
+    static void tick(void* user, const Runtime::Tick& tick) {
+        static_cast<Partitions*>(user)->add(-1 - static_cast<int64_t>(tick.index), tick.wall_ns);
+    }
+    static void retrace(void* user, uint64_t retrace, uint64_t deadline) {
+        static_cast<Partitions*>(user)->add(static_cast<int64_t>(retrace), deadline);
+    }
+};
+
+} // namespace
+
+TEST_CASE("input partitions interleave ticks and retraces in order") {
+    VirtualTime time;
+    Runtime runtime;
+    Partitions partitions;
+    Runtime::Desc desc = virtual_desc(time, ntsc_20hz);
+    desc.hooks.tick_locked = Partitions::tick;
+    desc.hooks.retrace = Partitions::retrace;
+    desc.hooks.user = &partitions;
+    REQUIRE_EQ(runtime.start(desc), SL_OK);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    const int64_t expected[] = {-1, 0, 1, 2, -2, 3, 4, 5, -3, 6};
+    REQUIRE_EQ(partitions.size, 10);
+    for (int i = 0; i < 10; ++i) {
+        CHECK_EQ(partitions.points[i], expected[i]);
+        // A tick's deadline is its first retrace's.
+        const uint64_t retrace =
+            expected[i] < 0 ? static_cast<uint64_t>(-1 - expected[i]) * 3 : static_cast<uint64_t>(expected[i]);
+        CHECK_EQ(partitions.deadlines[i], sl_rate_time_ns(ntsc, retrace));
+    }
+}
+
 TEST_CASE("host time paces ticks and blocks around every sleep") {
     Runtime runtime;
     Hooks hooks;
@@ -319,7 +367,10 @@ TEST_CASE("host time paces ticks and blocks around every sleep") {
     Runtime::Desc desc;
     desc.tick.rate = {500, 1};
     desc.video_rate = {1000, 1};
-    desc.hooks = {Hooks::tick, Hooks::block_begin, Hooks::block_end, &hooks};
+    desc.hooks.tick = Hooks::tick;
+    desc.hooks.block_begin = Hooks::block_begin;
+    desc.hooks.block_end = Hooks::block_end;
+    desc.hooks.user = &hooks;
     REQUIRE_EQ(runtime.start(desc), SL_OK);
     for (int i = 0; i < 5; ++i) {
         Runtime::Tick tick;

@@ -2,6 +2,7 @@
 # libraries only (architecture.md rule 1); xxHash is vendored and private.
 add_library(sonar_base STATIC
     alloc.cpp
+    hash.cpp
     log.cpp
     math.cpp
     rate.cpp

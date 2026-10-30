@@ -11,6 +11,9 @@ if(TARGET base_rate)
     # The rate test also checks base's portable 128-bit path (src/base/uint128.hpp), which this host may not use.
     target_include_directories(base_rate PRIVATE "${PROJECT_SOURCE_DIR}/src/base")
 endif()
+sl_add_test(base_hash TIER unit SOURCES unit/base/hash_test.cpp unit/base/hash_c.c LIBRARIES sonar::base)
+sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
 sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)
 
 find_package(Git QUIET)

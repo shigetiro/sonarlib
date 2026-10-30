@@ -54,6 +54,13 @@
 #define SL_PRINTF_LIKE(fmt, args) __attribute__((format(printf, fmt, args)))
 #endif
 
+/* Alignment of a struct member, in both languages. */
+#ifdef __cplusplus
+#define SL_ALIGNAS(n) alignas(n)
+#else
+#define SL_ALIGNAS(n) _Alignas(n)
+#endif
+
 #ifdef NDEBUG
 #define SL_DEBUG 0
 #else

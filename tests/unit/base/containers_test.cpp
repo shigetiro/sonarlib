@@ -1,4 +1,5 @@
 #include <sonar/base/alloc.h>
+#include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/hash_map.hpp>
 #include <sonar/base/ring_buffer.hpp>
@@ -6,9 +7,11 @@
 
 #include "sl_test.hpp"
 
+#include <cstdint>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -625,4 +628,39 @@ TEST_CASE("HashMap out of memory fails and leaves the map unchanged") {
     CHECK_EQ(map.size(), size_t{key});
     CHECK(map.find(key) == nullptr);
     CHECK(map.insert(key, 0).value != nullptr);
+}
+
+TEST_CASE("ByteBuffer grows aligned, zero-fills and moves") {
+    sonar::ByteBuffer bytes;
+    CHECK(bytes.empty());
+    REQUIRE(bytes.assign("abc", 3));
+    REQUIRE(bytes.resize(1000));
+    CHECK_EQ(reinterpret_cast<uintptr_t>(bytes.data()) % sonar::ByteBuffer::alignment, uintptr_t{0});
+    CHECK_EQ(bytes.data()[2], uint8_t{'c'});
+    CHECK_EQ(bytes.data()[3], uint8_t{0});
+    CHECK_EQ(bytes.data()[999], uint8_t{0});
+    REQUIRE(bytes.resize(2));
+    REQUIRE(bytes.append("z", 1));
+    CHECK_EQ(bytes.size(), size_t{3});
+    CHECK_EQ(bytes.data()[2], uint8_t{'z'});
+    sonar::ByteBuffer moved(std::move(bytes));
+    CHECK(bytes.empty()); // NOLINT(bugprone-use-after-move)
+    CHECK_EQ(moved.size(), size_t{3});
+    moved.reset();
+    CHECK(moved.empty());
+}
+
+TEST_CASE("mem_new and mem_delete construct and destroy one object") {
+    struct Counted {
+        int* live;
+        explicit Counted(int* counter) : live(counter) { ++*live; }
+        ~Counted() { --*live; }
+    };
+    int live = 0;
+    Counted* object = sonar::mem_new<Counted>(&live);
+    REQUIRE(object != nullptr);
+    CHECK_EQ(live, 1);
+    sonar::mem_delete(object);
+    CHECK_EQ(live, 0);
+    sonar::mem_delete<Counted>(nullptr);
 }

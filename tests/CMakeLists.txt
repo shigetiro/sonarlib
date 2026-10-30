@@ -22,6 +22,14 @@ sl_add_test(core_tick_clock TIER unit SOURCES unit/core/tick_clock_test.cpp LIBR
 sl_add_test(core_retrace_clock TIER unit SOURCES unit/core/retrace_clock_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_toml TIER unit SOURCES unit/core/toml_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_settings TIER unit SOURCES unit/core/settings_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_fs TIER unit SOURCES unit/core/fs_test.cpp unit/core/fs_c.c LIBRARIES sonar_core_internal)
+sl_add_test(core_save TIER unit SOURCES unit/core/save_test.cpp LIBRARIES sonar_core_internal)
+# The file system and save tests write only below the build directory.
+foreach(test core_fs core_save)
+    if(TARGET ${test})
+        target_compile_definitions(${test} PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/${test}")
+    endif()
+endforeach()
 
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")

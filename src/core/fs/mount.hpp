@@ -1,0 +1,45 @@
+// What a mount is made of. A backend answers paths inside one mount: a host directory today; packages and disc
+// images (formats/disc) are further backends behind the same interface. The file system calls a backend from any
+// thread, so backends are thread-safe. Paths reaching a backend are normalized (parse_virtual_path): no leading
+// or trailing '/', no "." or "..", "" for the root.
+#pragma once
+
+#include "fs/path.hpp"
+
+namespace sonar::fs {
+
+// An open file of some backend. read_at may run on several threads at once; the rest one thread at a time.
+class BackendFile {
+  public:
+    virtual ~BackendFile() = default;
+    virtual sl_result read_at(uint64_t offset, void* buffer, size_t size, size_t* bytes_read) = 0;
+    virtual sl_result write_at(uint64_t offset, const void* data, size_t size) = 0;
+    virtual sl_result size(uint64_t* size) = 0;
+    // Closes the file and frees it.
+    virtual void destroy() = 0;
+};
+
+using BackendListFn = bool (*)(void* user, const char* name, bool is_directory);
+
+class MountBackend {
+  public:
+    virtual ~MountBackend() = default;
+    // SL_OPEN_* flags. SL_ERROR_NOT_FOUND when the file does not exist and is not being created.
+    virtual sl_result open(const char* path, uint32_t flags, BackendFile** out) = 0;
+    virtual sl_result stat(const char* path, sl_file_info* info) = 0;
+    virtual sl_result list(const char* path, BackendListFn fn, void* user) = 0;
+    virtual sl_result remove(const char* path) = 0;
+    virtual sl_result create_directory(const char* path) = 0;
+    virtual sl_result write_atomic(const char* path, const void* data, size_t size) = 0;
+    // The host path of `path`, for code that needs the host's own operations (the save store's renames).
+    // SL_ERROR_UNSUPPORTED for backends that are not host directories.
+    virtual sl_result host_path(const char* path, PathBuf& out) = 0;
+    // Frees the backend.
+    virtual void destroy() = 0;
+};
+
+// A host directory. Case-insensitive lookup matches each component under ASCII folding and caches the result.
+// SL_ERROR_NOT_FOUND when the directory is missing and `create` is false.
+sl_result create_host_backend(const char* root, bool case_insensitive, bool create, MountBackend** out);
+
+} // namespace sonar::fs

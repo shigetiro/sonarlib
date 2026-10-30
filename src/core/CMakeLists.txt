@@ -2,6 +2,14 @@
 # Public headers live in include/sonar/; each module's internal headers live beside its sources in
 # src/core/<module>/ and are included as "<module>/<name>.hpp".
 add_library(sonar_core STATIC
+    fs/file_system.cpp
+    fs/fs_api.cpp
+    fs/host_io.cpp
+    fs/host_mount.cpp
+    fs/path.cpp
+    fs/save_format.cpp
+    fs/save_store.cpp
+    fs/user_dirs.cpp
     os/retrace_clock.cpp
     runtime/init.cpp
     runtime/settings.cpp
@@ -14,6 +22,10 @@ target_include_directories(sonar_core
     PUBLIC "${PROJECT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_core PUBLIC sonar::base)
+if(WIN32)
+    # fs/user_dirs.cpp: SHGetKnownFolderPath (shell32), CoTaskMemFree (ole32), the FOLDERID GUIDs (uuid).
+    target_link_libraries(sonar_core PRIVATE shell32 ole32 uuid)
+endif()
 sl_target_defaults(sonar_core)
 
 # For unit tests of core internals only; ports link sonar::core.

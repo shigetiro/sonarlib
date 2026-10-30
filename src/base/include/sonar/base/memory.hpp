@@ -32,6 +32,21 @@ void mem_free_array(T* ptr, size_t count) {
         sl_mem_free(ptr, count * sizeof(T), alignof(T));
 }
 
+// One object through sl_mem; nullptr when out of memory. Any thread.
+template <class T, class... Args>
+T* mem_new(Args&&... args) {
+    void* block = sl_mem_alloc(sizeof(T), alignof(T));
+    return block ? ::new (block) T(std::forward<Args>(args)...) : nullptr;
+}
+// Destroys and frees an object from mem_new; T must be its dynamic type. Any thread.
+template <class T>
+void mem_delete(T* object) {
+    if (object) {
+        object->~T();
+        sl_mem_free(object, sizeof(T), alignof(T));
+    }
+}
+
 // Moves `count` objects from `from` into uninitialized `to` and destroys the originals. The ranges don't overlap.
 template <class T>
 void relocate(T* to, T* from, size_t count) {

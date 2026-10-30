@@ -44,7 +44,7 @@ A voice reads a source, resamples it, applies volume and filters, and sends to b
 
 **Mixing domain.** In the Exact tier, voices mix at 32 kHz like the DSP, and the result is resampled once to the device rate. Otherwise they mix at the device rate directly.
 
-**Surround.** Middleware that encoded Dolby Pro Logic II downmixes to stereo by default. Decoding to 5.1 is a Liberty-tier option.
+**Surround.** Voices arrive with their surround levels before any matrix encoding. Middleware that encoded Dolby Pro Logic II downmixes to stereo by default. Discrete 4.0 or 5.1 output from the per-voice levels is a Liberty-tier option, and needs no decoding of a matrixed signal.
 
 ## Effects
 

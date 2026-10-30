@@ -64,7 +64,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 
 ## Public API conventions
 
-The public API is C, so C games such as Melee and the Zelda64-engine code in Animal Crossing call it directly. A header-only C++ wrapper adds RAII and spans for C++ games.
+The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, calls it directly. A header-only C++ wrapper adds RAII and spans for C++ games.
 
 - **Prefixes.** Functions are `sl_<module>_<verb>`, types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`.
 - **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds.
@@ -88,7 +88,7 @@ sl_texture tex = sl_texture_create(&(sl_texture_desc){
 | Thread | Runs | Notes |
 |---|---|---|
 | Main | SDL events, presentation, GPU submission, pacing | SDL requires events and windows on the main thread on macOS |
-| Game | The game's ticks: input, simulation, frame recording | GameCube games may run several game threads under the console CPU model in [platform.md](platform.md) |
+| Game | The game's ticks: input, simulation, frame recording. Nothing that scales with display rate ([decisions.md](decisions.md) D32). | GameCube and Wii games may run several game threads under the console CPU model in [platform.md](platform.md), as host threads (D33) |
 | Audio device | SDL audio stream callback: mixing | Never takes a lock the game thread holds for long |
 | Audio frame | Middleware sequencers, on the console's audio frame cadence | Runs in *interrupt context*, which excludes game threads the way the console did |
 | Workers | Asset loading, texture transcoding, pipeline compilation, frame preparation | Job system from `base` |
@@ -109,6 +109,6 @@ The game thread and the main thread meet at one point: frame submission. The gam
   - SDL_shadercross (SPIR-V to DXIL and MSL)
   - SPIRV-Cross (SPIR-V to GLSL and ESSL)
   - The build fetches or vendors them at pinned versions, so a contributor needs only CMake and a compiler.
-- **Licenses.** Every dependency is under a permissive license (zlib, MIT, BSD, or Apache 2.0). [decisions.md](decisions.md) records the library's own license.
+- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those listed here are under zlib, MIT, BSD or Apache 2.0. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
 
 Ports consume sonarlib in one of two ways: as a CMake package (`find_package(sonarlib)`), or as a subdirectory or submodule. Kits and format modules are separate targets (`sonar::kit_hsd`, `sonar::fmt_gx`), so a port links only what it uses.

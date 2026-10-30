@@ -126,6 +126,20 @@ For skinned or jointed models, blending final world matrices can bend limbs duri
 
 Some programs build each presented frame from interpolated game state: a full rewrite, or a port whose renderer is its own code. For them the runtime calls `present(alpha)`, and the program records a frame directly from its previous and current state. pso-rewritten uses this model. Recorded-frame interpolation and state sampling can be mixed: a port can present its main scene by state sampling and its middleware-drawn effects by recorded frames.
 
+### Any rate, for any game
+
+pso-rewritten presents at 300 Hz and above while its simulation keeps the original's 30 Hz ticks, and every game system behaves as on the console because nothing in the simulation sees the display rate. sonarlib makes that generic. It interpolates the recorded frame, not game state, so a port needs no presenter of its own.
+
+| Part | Supplied by | Work per game |
+|---|---|---|
+| Identity for middleware-drawn objects | The kit | None. Shared by every game on that middleware. |
+| Hierarchy tags | The kit | None |
+| Owner hook at the game's draw dispatcher | The port | One edit |
+| Snap calls at camera cuts, teleports, respawns and warps | The port, or the kit where the middleware owns the camera | Edits at the game's cut and warp sites. Automatic detection covers some, not all: Dusklight flags 40 sites in Twilight Princess by hand. The overlay reports every unexplained snap. |
+| Blending, snapping rules, motion vectors, pacing | sonarlib | None |
+
+Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.
+
 ## What stays at tick rate
 
 These change only on ticks:

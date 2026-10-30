@@ -20,7 +20,7 @@ A port is a branch of the decompilation's repository, or of a fork of it, with o
 
 The matching build keeps working from the same tree. That keeps upstream decompilation fixes mergeable, and lets the matching build check that edits to shared files did not change code generation.
 
-Edits to the decompilation's own files fall into four declared kinds. The seam audit tags and counts each one:
+Edits to the decompilation's own files fall into five declared kinds. The seam audit tags and counts each one:
 
 | Kind | Example | Form |
 |---|---|---|
@@ -28,6 +28,7 @@ Edits to the decompilation's own files fall into four declared kinds. The seam a
 | Portability | Widening a `u32` pointer field, a C fallback for inline assembly, byte-swapping on load | Portable code that still compiles to the same match, or a guard |
 | Interpolation hook | Marking an object's draw boundary, or snapping on a teleport | A one-line call through a kit macro, which expands to nothing in the matching build |
 | Enhancement | Widening a culling frustum for widescreen | Guarded and off by default |
+| Change | A new item, a rebalanced rule, a hook for new content ([decisions.md](decisions.md) D34) | Guarded by the port build, so the matching build is unchanged. On or off by default, as the port chooses. |
 
 File-level substitution is preferred to `#ifdef` blocks. When most of a file is seam, `port/CMakeLists.txt` compiles `port/seam/foo.cpp` instead of `src/foo.cpp`, and the original file stays untouched.
 
@@ -95,7 +96,7 @@ A port may also link it to compile seam files unchanged while they are being con
 - `seam-policy.toml` lists every game file that calls it. The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when the list is empty.
 - Interpolation still works for front-end draws through owner tagging (see [time-and-interpolation.md](time-and-interpolation.md)), but it is less precise than explicit identities.
 
-Whether ports may use the front end at all is open question Q1 in [decisions.md](decisions.md).
+[decisions.md](decisions.md) D20 records this rule.
 
 ## 64-bit and endianness
 
@@ -121,19 +122,47 @@ GameCube code uses PowerPC inline assembly and paired-single math, mainly in mat
 `base` provides `sonar/legacy_math.h`:
 
 - The console matrix and vector operations in C (`MTXConcat` and its relatives), under neutral names.
-- Paired-single helpers that reproduce the console's rounding where a port needs exactness: fused multiply-add, and single-precision intermediates.
+- Paired-single operations in C, with the console's rounding from `sonar/legacy_fp.h` (below).
 
 Ports call these from their C fallbacks. A port may disable a feature whose assembly is not yet converted, such as the NES emulator, and report it as unsupported.
 
 ## Floating-point determinism
 
-Gameplay that must match the original to the bit needs the same floating-point results. Examples are Melee replays and any game whose physics drives event triggers. The PowerPC compiler used fused multiply-add where it chose to. Host compilers make different choices.
+Gameplay that must match the original to the bit needs the same floating-point results. Replays, online play, and any game whose physics drives event triggers need it. A port that claims Exact-tier simulation ([decisions.md](decisions.md) D26) follows the rules here, and [validation.md](validation.md) tests them.
 
-- Ports compile game code with `-ffp-contract=off` (or the MSVC equivalent) and SSE2 math, never x87.
-- Where the original used a fused operation, the C fallback calls `fmaf`.
-- [validation.md](validation.md) describes determinism tests that run scripted inputs and compare simulation state against a Dolphin trace.
+### Where results can differ
 
-Determinism is the Exact tier for simulation. A port declares whether it claims it.
+| Source | Console | Host, by default |
+|---|---|---|
+| Fused multiply-add | The original compiler fused `a * b + c` into one instruction, rounding once, in every unit built with `-fp_contract on`. That covers the game code of Animal Crossing, Twilight Princess and Melee; some runtime units were built with it off. | Where the target has the instruction, GCC in its default mode fuses across statements and Clang within an expression. Recent MSVC fuses only with `/fp:contract` or `/fp:fast`. |
+| Reciprocal estimates | `fres` and `frsqrte` return table-based estimates, used through the `__fres` and `__frsqrte` intrinsics (Melee has about 50 uses) | No equivalent; the closest host instructions give different bits |
+| Float-to-integer conversion | `fctiwz` saturates out-of-range values | An out-of-range cast is undefined in C; x86 returns `0x80000000` for both directions |
+| Single-precision multiply | When the second factor still holds an unrounded double, the hardware first rounds it to a 25-bit significand | Correct IEEE rounding |
+| Denormals | A game may set the non-IEEE bit in `FPSCR`, which flushes denormals to zero | Denormals kept |
+| Math library | The game links the decompilation's own MSL math (`sin`, `cos`, `sqrt` and others) | Each platform's libm returns different last bits |
+
+Single and double operations whose inputs are already correctly rounded give the same results on both, so only the cases above need work.
+
+### Rules
+
+- **No contraction.** Game code builds in the `exact-sim` profile: `-ffp-contract=off` on GCC and Clang, `/fp:precise` without `/fp:contract` on MSVC, SSE2 or NEON math, never x87, and no fast-math flags.
+- **Explicit fusion.** Where the original fused, the source says so with `SL_FMADD(a, b, c)` and its `FMSUB`, `FNMADD` and `FNMSUB` siblings. In the matching build each macro expands to the plain expression, which the original compiler fuses as before, so matching is unchanged. In the port each expands to `fmaf` or `fma`. Hosts with hardware fused multiply-add (x86-64-v3, ARM64) run it at full speed; others fall back to a correct, slower software version.
+- **Console operations through `sonar/legacy_fp.h`:**
+  - `fres` and `frsqrte`, from the hardware's estimate tables;
+  - saturating float-to-integer conversion;
+  - 25-bit operand rounding for single-precision multiplies, for the rare sites that need it;
+  - the `FPSCR` non-IEEE bit, mapped to the host's flush-to-zero and denormals-are-zero modes.
+  
+  The port's intrinsics header maps `__fres` and `__frsqrte` to these helpers, which is one edit.
+- **The decompilation's math library.** The port compiles the game's own MSL math sources and never calls host libm from game code. A link check rejects host libm symbols in game objects.
+
+### Finding the sites
+
+Exactness is checked by tools, not by reading code:
+
+- **Contraction audit.** For every function in a unit built with `-fp_contract on`, zkit counts the fused instructions in the original binary and the explicit fused calls in the port's build of the same function. Any function where the counts differ is reported, with its fused instructions listed. The count drops to zero as `SL_FMADD` edits land.
+- **Cast overflow.** UndefinedBehaviorSanitizer's float-cast-overflow check runs during replays and reports every cast that relied on `fctiwz` saturation.
+- **Replay divergence.** The determinism tests in [validation.md](validation.md) report the first tick and variable that differ, which locates whatever the audits miss, such as a 25-bit rounding site.
 
 ## Assets and the importer
 
@@ -176,11 +205,19 @@ zkit already reads a decompilation's symbols, splits, units and objdiff report. 
 - An SDK inventory command (proposed) lists every console API the game uses, by category and file: the measured seam before any work starts.
 - A seam gate (proposed) runs the seam audit as part of `zkit gate`.
 
-zkit's current port contract assumes rewrite ports, where the decompilation is a behavioral source for new code. Source ports need a contract variant. Its main points:
+zkit's port contract is written for rewrite ports, where the decompilation is the behavioral source for new code. Source ports use a contract variant ([decisions.md](decisions.md) D24), with these terms:
 
-- game code is the decompilation's own source;
-- edits are limited to the four declared kinds;
-- transitional front-end use is tracked, not forbidden;
-- the matching build must still build.
+| Contract area | In the source-port variant |
+|---|---|
+| Behavior authority | Kept for what the port keeps from the original. The game code compiled into the port is the matched decompilation itself. A function that exists only as assembly cannot be compiled for the host, so it is an unsupported boundary until it is matched. |
+| Architecture of its own | Applies to sonarlib, kits and the port's own code. Game code keeps the original's structure, because changing it would break the matching build and upstream merges. |
+| SDK and GPU shims | Replaced. The transitional GX front end may run listed seam files at runtime while they are converted. The seam audit counts every use, and *seam complete* means zero. |
+| Fidelity tiers, markers, registry | Kept unchanged. sonarlib's tiers are the contract's tiers. |
+| Original sharing first | Kept. A seam replaces the shared middleware owner, never single call sites ([decisions.md](decisions.md) D14). |
+| Simulation never depends on presentation | Kept. Game code sees ticks only; sonarlib gives it no frame time. |
+| Time | Kept. sonarlib's retained frames are the one shared presentation mechanism, and the frame-rate sweep is the required check. |
+| Content | Kept. Original formats are read only by the importer, and the game loads converted packages. |
+| Edits | New. Every edit to a decompilation file is one of the five declared kinds, and the matching build still builds and matches. |
+| Changes to the game | New. A port may change rules, add content and systems, and replace parts ([decisions.md](decisions.md) D34). Changes are Change edits or the port's own code, marked Liberty, and parity tests skip what they change. |
 
-This is open question Q6 in [decisions.md](decisions.md).
+The variant is still being written. The terms above are what sonarlib relies on.

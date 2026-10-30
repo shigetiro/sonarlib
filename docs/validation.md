@@ -25,7 +25,7 @@ Dolphin can replay a log through its software renderer, which models the hardwar
 
 sonarlib's oracle test:
 
-1. reads a `.dff` with a clean-room reader in `formats/gx`;
+1. reads a `.dff` with the reader in `formats/gx`, adapted from Dolphin's;
 2. feeds it to the GX front end, which builds native frames;
 3. renders them at 1x with every enhancement off;
 4. compares each frame with Dolphin's software-renderer output for the same log.
@@ -84,7 +84,33 @@ Requirements:
 
 ## Determinism
 
-A port that claims Exact-tier simulation runs a determinism test. It replays scripted input and compares per-tick game state with a trace from Dolphin: positions, RNG state, and key variables chosen per game. A trace is read through Dolphin's debugger interface at the same ticks. The first differing tick and variable are reported, which makes floating-point and timing differences quick to find.
+A port that claims Exact-tier simulation ([decisions.md](decisions.md) D26) passes two levels of test:
+
+1. **Native determinism.** The same inputs give the same per-tick state on every host, compiler, optimization level and presentation rate.
+2. **Parity with the original.** That state matches what the original game computed on its hardware.
+
+Both run in deterministic mode ([platform.md](platform.md)), where every time source the game can observe follows the tick counter. Level 1 is cheap and runs in public CI. Level 2 needs captures from Dolphin and runs on the private corpus. Neither proves the absence of divergence. What a port can claim is "no divergence over N hours of corpus", with N published.
+
+### Native determinism
+
+- **Replay hash matrix.** Each CI host replays the port's scripted inputs and writes a hash of the game's state per tick. The hashes from Clang, GCC and MSVC, at debug and release, on x86-64 and ARM64, must all agree. A mismatch reports the first differing tick.
+- **Frame-rate sweep.** Requirement 1 of the sweep above.
+- **Sanitizers.** The replays also run under AddressSanitizer, UndefinedBehaviorSanitizer and, on Clang, MemorySanitizer. Decompiled code can read uninitialized memory or read past an array into the next variable, which the console tolerated and which 64-bit layouts change ([decisions.md](decisions.md) R18).
+
+The state hash covers what the port registers with one call per structure: typically the actor or object pool, the random-number seed, and the game's own clocks. Pointers and padding are excluded.
+
+### Parity with the original
+
+- **Dolphin traces.** `tools/capture` replays an input movie in Dolphin and reads chosen variables through the debugger interface at chosen ticks: positions, RNG state, and others picked per game. The port replays the same movie and compares. The first differing tick and variable are reported, which makes floating-point and timing differences quick to find.
+
+Input movies replayed in Dolphin are the parity corpus for every port that claims Exact-tier simulation. No game gets a harness of its own. A port that changes gameplay ([decisions.md](decisions.md) D34) keeps native determinism, which is all that replays and online play need, and drops parity for what it changed. Dolphin's interrupt timing is not the port's virtual timing, so a game whose state depends on when interrupts fire can differ at those points. Each such difference is listed and explained.
+
+### Floating-point helpers
+
+The helpers that reproduce the console CPU's floating-point behavior ([porting-model.md](porting-model.md)) have differential tests. Each helper runs over large sets of inputs, including denormals, infinities, NaNs and ties, and its results must equal a reference bit for bit:
+
+- Dolphin's interpreter, for every helper;
+- a homebrew test program run on a real GameCube or Wii, where one is available.
 
 ## Audio
 

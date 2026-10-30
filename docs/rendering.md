@@ -84,8 +84,9 @@ A draw whose specialized pipeline is still compiling uses the ubershader pipelin
 
 The renderer is retained. During a tick, the game, through kits, records a **frame**. A frame contains:
 
-- **Views.** A view is a render target, viewport, scissor, camera, and an ordered list of draws.
-- **Draws.** A draw is a mesh range, a material, per-draw parameters, and transform handles.
+- **Views.** A view is a render target, viewport, scissor, camera, and an ordered list of draws. The camera is stored separately from object transforms, so the frame can be rendered again from another camera.
+- **Draws.** A draw is a mesh range, a material, per-draw parameters, transform handles in world space, and a class with flags (see [Scene understanding](#scene-understanding)).
+- **Lights.** The lights the game loaded, as objects with identity. Draws reference them.
 - **Copies.** A copy is a region of a target copied into a texture, with an optional format conversion and clear.
 - **Queries.** Depth reads and occlusion tests whose results come back later.
 - **2D layer items.** Screen-space draws with anchors.
@@ -102,7 +103,7 @@ The presenter renders submitted frames as many times as the display needs, blend
 
 **Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
 
-**Cost.** At frame submission, a worker resolves pipelines, bindings and buffer offsets into a compact render list. Each presented frame then only uploads the blended transform buffer and encodes the list. The budget is in [validation.md](validation.md).
+**Cost.** At frame submission, a worker resolves pipelines, bindings and buffer offsets into a compact render list. Each tick's transforms are uploaded once. Each presented frame then sets the blend factor and encodes the list, and the vertex shader blends. Draws a kit marks order-independent are batched by pipeline into instanced and indirect draws. Views encode into separate command buffers on workers. The budget is in [validation.md](validation.md), and [decisions.md](decisions.md) D32 states the performance model.
 
 ## Resources
 
@@ -160,7 +161,7 @@ Values that change per draw live outside the material, in per-draw parameters, w
 - constant colors;
 - combiner register colors;
 - texture matrices;
-- light parameters;
+- references to the frame's lights;
 - fog color and range;
 - material and ambient colors.
 
@@ -234,20 +235,28 @@ The post chain runs between the 3D scene and the 2D layer. Every stage is option
 
 **Dynamic resolution.** A controller adjusts render scale within configured bounds to meet a GPU frame-time target, measured with fences. An upscaler is required when it is on.
 
-**Licensing.** Upscalers and filters are included only from sources under MIT, BSD or similar licenses. AMD's FidelityFX SDK is mixed: most of it ships binary-only by default, and only listed source files are MIT. Vendor upscalers (DLSS, XeSS, FSR 4) would need optional plugins outside the library.
+**Licensing.** Upscalers and filters are included only from source under GPLv3-compatible licenses: FSR 1, CAS, NIS, SMAA and Snapdragon GSR qualify. AMD's FidelityFX SDK is mixed: most of it ships binary-only by default, and only listed source files are MIT. Vendor upscalers that ship only as proprietary binaries (DLSS, XeSS, FSR 4) load as plugins through the upscaler interface, under the license permission in [decisions.md](decisions.md) D28. They are never linked into the library.
 
-## Scene-aware enhancements
+## Scene understanding
 
-Shadows, reflections, dynamic lights and fog volumes need to know what is in the scene: which draws are terrain, which are characters, which lights exist, which surfaces are water. Original GameCube frames do not contain that information. The pso-rewritten experiment showed these effects work well with it.
+Shadows, reflections, dynamic lights and fog volumes need to know what is in the scene: which draws are terrain, which are characters, which lights exist, which surfaces are water. pso-rewritten showed these effects work well on GameCube content once surfaces are tagged, but its tags were placed by hand. sonarlib builds the same knowledge without per-game code ([decisions.md](decisions.md) D30), from four sources:
 
-sonarlib provides the passes:
+1. **The hardware model.** The frame already states the lights and which materials they light, fog, blend and depth modes, indirect texturing, and the copy graph: which copies feed which later draws.
+2. **Kits.** The middleware knows model kinds (map, character, effect), skinning, particle systems, 2D and cameras.
+3. **Analysis.** At import, static geometry, normals and texture statistics. At runtime, across ticks: objects that never move, meshes that follow the camera (sky), multiply-blended quads under characters (blob shadows).
+4. **Rule files.** Data that assigns or corrects classes by asset, material or texture. An analysis tool proposes rules, and the overlay shows each draw's class and edits rules live. Rules ship like texture packs.
 
-- shadow maps for tagged casters and lights;
-- planar, probe and screen-space reflections for tagged surfaces;
+Each draw ends with a class, such as world, character, sky, water, effect, blob shadow or HUD, and flags: static, lit, casts shadows, receives shadows, reflective.
+
+sonarlib provides the passes that read them:
+
+- shadow maps, rendered from the frame's own lights;
+- planar, probe and screen-space reflections for reflective classes;
+- per-pixel lighting from the game's own light parameters;
 - clustered dynamic lights;
 - volumetric fog.
 
-Kits and ports supply the tags. A kit can tag what its middleware knows; J3D, for example, knows which joint hierarchy belongs to which model. A port tags game-level meaning. With no tags these passes do nothing, so they are safe to ship off by default.
+All of them are Liberty tier and off by default. With replacement shadows on, the game's blob shadows can be hidden by class. [capabilities.md](capabilities.md) covers extra views of a recorded frame, which shadow maps and planar reflections use, and their limits.
 
 ## Texture replacement
 

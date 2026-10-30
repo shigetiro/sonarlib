@@ -22,6 +22,7 @@ Games see a *virtual controller profile*, never a device. Bindings map device in
 | Profile | Inputs |
 |---|---|
 | GameCube | A, B, X, Y, Z, Start, D-pad, main stick, C-stick, analog L and R with digital clicks, rumble |
+| Wii | Wii Remote (buttons, pointer, motion), Nunchuk, Classic Controller, and the GameCube profile for games that accept it. The pointer maps from the mouse or a gyro. |
 | Switch | Pro Controller layout, with Joy-Con pairs as one controller; motion later |
 
 ### GameCube stick fidelity
@@ -69,7 +70,7 @@ Console memory-card code is replaced at its seam, for example `m_Do_MemCard` in 
 
 ## Console CPU model
 
-GameCube code was written for one CPU core:
+GameCube and Wii code was written for one CPU core:
 
 - threads with priority-based preemption;
 - interrupts that could be disabled around critical sections;
@@ -77,7 +78,7 @@ GameCube code was written for one CPU core:
 
 Much decompiled code is only correct under those rules.
 
-sonarlib's `os` module runs GameCube game threads as real host threads under a single **CPU token**:
+sonarlib's `os` module runs GameCube and Wii game threads under a single **CPU token**:
 
 - Only the thread holding the token runs game code.
 - Threads hand the token over where the console would switch threads: sleeping, yielding, waiting on a message queue or a mutex, waking a higher-priority thread, and returning from interrupt context.
@@ -86,11 +87,43 @@ sonarlib's `os` module runs GameCube game threads as real host threads under a s
 
 This removes data races that the original code never had to guard against, at the cost of running game code on one core at a time. Work that is safe to run in parallel moves off the token explicitly: asset decoding, render-list preparation, audio mixing.
 
+### Game thread backends
+
+GameCube and Wii game threads are host threads that wait for the token ([decisions.md](decisions.md) D33). Debuggers, profilers, sanitizers and third-party libraries see ordinary threads. The thread interface hides the backend, so kits and ports would not change if a fiber backend were added.
+
+| | Host threads | Fibers (not built) |
+|---|---|---|
+| A game thread is | An operating system thread that waits for the token | A stack and saved registers, switched by sonarlib on one host thread |
+| Switch cost | A kernel wake-up: microseconds. At a few hundred to a few thousand switches per second, a small part of one core. | A register swap: tens of nanoseconds |
+| Stacks | Outside the arena | Inside the arena, so snapshots could restore them |
+| Debuggers, profilers and crash dumps | Show every game thread | Show one host thread, unless each tool is taught about fibers |
+| Host locks and thread-local storage | Work as usual | A lock held across a switch belongs to the wrong game thread. Thread-local storage is shared by every game thread. |
+| Platform code | None | A context switch per ABI |
+
+Rules:
+
+- **Stacks.** sonarlib sizes every game thread's stack and ignores the memory the game passes to `OSCreateThread`. Native code needs more stack than the PowerPC original, especially under sanitizers, and some games give a thread 4 KB.
+- **Blocking host calls.** A game thread that blocks in the host, for example on a file read, gives up the token first, so other game threads keep running.
+
+### Deterministic mode
+
+In normal play, interrupt context follows real time: the audio device's clock, the display's retrace, the disk. Game code can observe that timing, for example when an audio callback advances music-synced logic, or when the game seeds random numbers from the time base. Replays, online play and determinism tests need the same state from the same inputs, so deterministic mode ([decisions.md](decisions.md) D29) moves every observable time source onto virtual time derived from the tick counter:
+
+| Source | In deterministic mode |
+|---|---|
+| `sl_os_ticks` | Advances by exactly one tick's worth of console time per tick, from a fixed start value |
+| Alarms | Fire at their virtual time, at fixed points within the tick |
+| Audio frame callback | A fixed, rational number of audio frames per tick. The mixer output is resampled to the device, so the game never sees device timing. |
+| Retrace callbacks | At fixed points within the tick |
+| Read completions | At the next tick boundary |
+
+Presentation, audio output and input sampling stay on real time. Only what the game can observe moves.
+
 **Switch.** Switch games are written for several cores, with real synchronization. They use real threads and fibers directly; Xenoblade 2's job system uses fibers. The token model does not apply to them.
 
 ### Time base
 
-`sl_os_ticks` returns time in the console's timer units, so game code that measures intervals in console ticks keeps working: 40.5 MHz for the GameCube, 19.2 MHz for the Switch system tick.
+`sl_os_ticks` returns time in the console's timer units, so game code that measures intervals in console ticks keeps working: 40.5 MHz for the GameCube, 60.75 MHz for the Wii, 19.2 MHz for the Switch system tick.
 
 ## Memory
 
@@ -99,6 +132,7 @@ Console games manage their own heaps: `JKRHeap`, HSD's heaps, `zelda_malloc` in 
 | Arena | Size |
 |---|---|
 | GameCube | 24 MB main memory |
+| Wii | MEM1 (24 MB) and MEM2 (64 MB), as two arenas, because game heaps are placed in a specific one |
 | Switch | 4 GB, with title-dependent limits |
 
 64-bit pointers make some structures bigger, so arenas are sized with headroom. A debug option fills freed memory and guards arena edges, which catches widening mistakes early.

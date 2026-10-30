@@ -18,7 +18,24 @@ The counts below were measured on each decompilation's main branch and drift as 
 | Loop | `main01` in `m_Do_main.cpp`. Process management runs peek-Z, painter (drawing the previous tick's lists), create and delete, execute, then draw. Gameplay at 30 Hz. |
 | Assets | BMD and BDL models with raw display lists; BDL's `MDL3` block holds precompiled register display lists. Loading goes through `dRes_info_c::loadResource` and `J3DModelLoader`. |
 | Hazards | About 60 inline assembly blocks without a C fallback (`JMath`, `J3DTransform`, the movie player). 295 `JSUConvertOffsetToPtr` sites. `u32` pointer fields in stage and collision data. 72 resource types parsed in place. |
-| Existing PC port | Dusklight: aurora plus borealis, fixed 30 Hz simulation, interpolation by capturing J3D matrices keyed by address |
+| Existing PC port | Dusklight, described below |
+
+### Dusklight, the existing Twilight Princess port
+
+Dusklight ([TwilitRealm/dusklight](https://github.com/TwilitRealm/dusklight)) is the largest port built on aurora, and the closest comparison for sonarlib.
+
+| Area | Finding |
+|---|---|
+| Base | aurora (WebGPU through Dawn) and borealis, an application framework. 64-bit builds for Windows, Linux, macOS, iOS, tvOS and Android. |
+| Size | About 75,600 lines of port code in its own directory. Decompilation files are edited in place: `TARGET_PC` blocks in 497 files, and other port macros in 171 files. |
+| Time | Fixed 30 Hz simulation with one tick of presentation latency. Catch-up is capped at 4 ticks. History resets after a gap over 250 ms. |
+| Interpolation | Draw lists are recorded once per tick. On presented frames between ticks, the painter runs again and re-emits GX calls, with J3D matrices substituted from a map keyed by address. Seven processes (sky, environment, HUD, menus and others) still run their draw code every presented frame. |
+| Per-system work | Separate interpolation handlers for the camera, JPA particles, material animation, CPU-deformed vertices, 3D lines, 2D and menus, and per-owner sample histories for chains, the hookshot, rain and the map. 108 files reference them. |
+| Cuts | No distance-based teleport detection. Cuts are flagged by hand at 40 sites in 11 files, mostly camera and event code. |
+| Endianness and pointers | Swap-on-read fields: about 950 in 83 headers. Resource pointers are 32-bit self-relative offsets, relocated in place (249 uses). Bulk arrays are swapped at load. |
+| Readbacks | `GXPeekZ` calls are unchanged. aurora answers them from an asynchronous depth snapshot, a frame or more late. |
+| Audio | JAudio2 is kept, with edits in 22 files. The DSP is replaced by a custom high-level renderer (about 950 lines), with Freeverb for reverb. |
+| Enhancements | Render scale, widescreen, bloom, depth of field, shadow resolution, texture replacement, HUD scale; ambient occlusion and dynamic shadows as mods |
 
 ### Melee ([doldecomp/melee](https://github.com/doldecomp/melee))
 
@@ -83,23 +100,23 @@ Audio is MusyX (about 14,000 lines) over a hardware layer of about 40 functions.
 
 ## Prior art
 
-Licenses decide what may be reused. Code may be adapted only from permissive sources, with attribution. GPL and noncommercial sources contribute ideas only.
+sonarlib is GPL-3.0 ([decisions.md](decisions.md) D18). Code may be adapted from permissive and GPL-compatible sources, keeping their notices. Sources with no license, or noncommercial terms, contribute ideas only.
 
 | Project | What it is | License | What sonarlib takes |
 |---|---|---|---|
 | [aurora](https://github.com/encounter/aurora) | GameCube and Wii SDK compatibility layer on WebGPU (Dawn) | MIT | Texture decoders, TEV-to-shader key design, vertex pulling, framebuffer copy format conversion, pipeline cache with a shippable initial database, logical viewport mapping |
-| [Dusklight](https://github.com/TwilitRealm/dusklight) | Twilight Princess port on aurora and borealis | CC0 | Fixed tick with one tick of presentation latency; sync on camera cuts; history reset after a long gap; J3D capture points |
+| [Dusklight](https://github.com/TwilitRealm/dusklight) | Twilight Princess port on aurora and borealis | CC0 | Fixed tick with one tick of presentation latency; its list of camera-cut sites; history reset after a long gap; J3D capture points; the per-system interpolation cases, as a checklist for `kits/jsys` |
 | [libultraship](https://github.com/Kenix3/libultraship) | N64 display-list runtime used by Ship of Harkinian | MIT | Replaying a retained frame per presented frame; the last subframe is exact; `Gfx` widening |
 | [Ship of Harkinian](https://github.com/HarbourMasters/Shipwright) | Ocarina of Time port; matrix-operation recording for interpolation | No license detected | Ideas only: label and ordinal matching, blending in actor space, angle-jump snapping |
 | [RT64](https://github.com/rt64/rt64) | N64 renderer with high-frame-rate interpolation | MIT | Matrix groups with IDs and per-component modes, HUD alignment flags, velocity in vertices |
-| [Zelda64Recomp](https://github.com/Zelda64Recomp/Zelda64Recomp) | Majora's Mask recompilation with tagging patches | GPL-3.0 | Ideas only: ID ranges per subsystem, widened culling for widescreen |
+| [Zelda64Recomp](https://github.com/Zelda64Recomp/Zelda64Recomp) | Majora's Mask recompilation with tagging patches | GPL-3.0 | ID ranges per subsystem, widened culling for widescreen |
 | Sonic Adventure 2 Battle Recompiled | GameCube static recompilation on aurora | PolyForm Noncommercial | Ideas only: tagging by drawing task and ordinal, camera-cut detection |
 | [sms-pc-port](https://github.com/chasem-dev/sms-pc-port) | Super Mario Sunshine port | MIT | Higher simulation rate through the game's own movement subticks; an audit of animation timing |
 | [ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port), Open-Nectar (Pikmin) | Ports with custom GX-to-OpenGL layers | Not checked | Reference only |
-| [Dolphin](https://github.com/dolphin-emu/dolphin) | GameCube and Wii emulator | GPL-2.0-or-later | Ideas only: ubershaders and hybrid compilation, framebuffer copy handling, custom-mip detection. The `.dff` format is reimplemented clean-room. |
+| [Dolphin](https://github.com/dolphin-emu/dolphin) | GameCube and Wii emulator | GPL-2.0-or-later | The `.dff` reader, ubershaders and hybrid compilation, framebuffer copy handling, custom-mip detection, and the Gekko floating-point helpers (reciprocal estimate tables, rounding of single-precision multiplies) |
 | [FifoCI](https://github.com/dolphin-emu/fifoci) | Dolphin's GPU regression testing | BSD-2-Clause | The oracle pattern |
-| Switch static recompilations | NVN on Vulkan, Maxwell shaders translated offline with the Ryujinx translator | Various | The shader translation approach for Q5 |
-| pso-rewritten | The maintainer's PSO rewrite | GPLv3, maintainer's own | See below |
+| Switch static recompilations | NVN on Vulkan, Maxwell shaders translated offline with the Ryujinx translator | Various | The shader translation approach for [decisions.md](decisions.md) D23 |
+| pso-rewritten | The maintainer's PSO rewrite | GPL-3.0, maintainer's own | See below |
 | [SDL3](https://github.com/libsdl-org/SDL) and [SDL_shadercross](https://github.com/libsdl-org/SDL_shadercross) | Platform, GPU and audio; shader cross-compilation | zlib | Backend and toolchain |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | SPIR-V to GLSL, ESSL and MSL | Apache-2.0 | Toolchain |
 | FSR 1, CAS, NVIDIA Image Scaling, SMAA, Snapdragon GSR | Spatial upscalers, sharpening, anti-aliasing | MIT, BSD | Post-processing chain |
@@ -113,10 +130,11 @@ pso-rewritten showed that decoupled time, high-frame-rate presentation and moder
 - **Clamp catch-up.** Its clock had no catch-up limit.
 - **Keep more than one backend and shader target from the start.** Code written for one backend and one shader format resists a second.
 - **Keep the renderer game-agnostic.** Its renderer was shaped by Ginja's material fields. sonarlib's materials are shaped by the hardware's capabilities, and middleware meaning lives in kits.
+- **Derive surface tags, do not place them.** Tagging surfaces for dynamic lighting, shadows and reflections worked, but every tag was placed by hand. sonarlib derives draw classes from the hardware model, kits, analysis and rule files ([decisions.md](decisions.md) D30).
 - **Make bindings and audio configurable.** Fixed input bindings and a game-shaped audio API become per-kit configuration.
 - **Keep documentation describing how things are.** Progress journals drift from the code.
 
-Parts worth relicensing into sonarlib, if Q3 allows:
+Parts to bring over, adapted to the library's API:
 
 - the rational fixed-rate clock;
 - input partitioning by tick deadline;

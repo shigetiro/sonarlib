@@ -123,8 +123,13 @@ sl_result FileSystem::start(const sl_fs_desc* desc) {
             const sl_mount_desc mount_desc{"user", user_dirs_.data.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
             result = mount(&mount_desc, &user);
         }
+        sl_mount config{};
+        if (result == SL_OK) {
+            const sl_mount_desc mount_desc{"config", user_dirs_.config.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
+            result = mount(&mount_desc, &config);
+        }
         if (result != SL_OK) {
-            SL_ERROR("fs", "cannot create or mount the user directory: %s", sl_result_string(result));
+            SL_ERROR("fs", "cannot create or mount the user directories: %s", sl_result_string(result));
             stop();
             return result;
         }

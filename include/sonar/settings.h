@@ -139,6 +139,19 @@ SL_API sl_result sl_settings_load_text(const char* text, size_t size, sl_setting
    Main thread. */
 SL_API sl_result sl_settings_save_text(char* buffer, size_t capacity, size_t* length);
 
+/* Where the settings file lives unless the port names another path: the config directory (fs.h). */
+#define SL_SETTINGS_DEFAULT_PATH "config:settings.toml"
+/* Longest settings file sl_settings_load_file reads. */
+#define SL_SETTINGS_MAX_FILE_SIZE (4u << 20)
+
+/* Reads the file at a virtual path, NULL meaning SL_SETTINGS_DEFAULT_PATH, and loads it as sl_settings_load_text
+   does. SL_ERROR_NOT_FOUND when there is no file, as on a first run, which changes nothing. A file larger than
+   SL_SETTINGS_MAX_FILE_SIZE is SL_ERROR_INVALID_ARGUMENT. Needs sl_fs_init. Main thread. */
+SL_API sl_result sl_settings_load_file(const char* path, sl_settings_error* error);
+/* Writes the stored values to the file at a virtual path, NULL meaning SL_SETTINGS_DEFAULT_PATH, replacing it
+   atomically (sl_fs_write_atomic). Needs sl_fs_init. Main thread. */
+SL_API sl_result sl_settings_save_file(const char* path);
+
 /* Runs after a setting's value in effect changes. */
 typedef void (*sl_settings_watch_fn)(void* user, sl_setting setting);
 /* SL_ERROR_BUSY when SL_SETTINGS_MAX_WATCHES are registered. Any thread. */

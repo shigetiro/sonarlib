@@ -49,7 +49,8 @@ Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and the lib
 |---|---|
 | `game:` | Imported native packages for the running port, written by the build's import step |
 | `disc:` | The user's disc image or extracted disc files, read by the importer and by ports that load some data directly |
-| `user:` | Settings, saves, caches, logs. Lives in SDL's per-user preference directory. |
+| `user:` | Saves, caches, logs. Lives in the platform's per-user data directory. |
+| `config:` | The settings file. The platform's per-user config directory (`$XDG_CONFIG_HOME` on Linux); elsewhere the same directory as `user:`. |
 | `mods:` | Files from enabled mods, layered over `game:` in load order ([Mods](#mods)) |
 
 ### Reads
@@ -255,7 +256,7 @@ A debug option fills freed memory and guards arena edges, which catches widening
 
 ## Settings
 
-Settings live in a TOML file under `user:` with four namespaces:
+Settings live in a TOML file, `config:settings.toml`, with four namespaces:
 
 - `sonar.*` for library settings: video, distance and detail, audio, input, interpolation, enhancements;
 - `port.*` for game-specific settings;

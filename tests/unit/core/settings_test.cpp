@@ -1,5 +1,8 @@
 #include "runtime/settings.hpp"
 
+#include <sonar/fs.h>
+
+#include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
 #include <cmath>
@@ -460,4 +463,43 @@ TEST_CASE("a saved document loads back to the same values") {
     CHECK_EQ(sl_settings_get_int(count), INT64_MIN);
     char second[512];
     CHECK(saved(second, sizeof second) == document);
+}
+
+TEST_CASE("settings load from and save to the settings file") {
+    sonar::test::TempDir tmp("settings_file");
+    Library library;
+    const std::string root = tmp.str();
+    sl_fs_desc fs{};
+    fs.user_root = root.c_str();
+    fs.io_threads = 1;
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+
+    // A first run has no file.
+    CHECK_EQ(sl_settings_load_file(nullptr, nullptr), SL_ERROR_NOT_FOUND);
+    REQUIRE_EQ(sl_settings_set_int(volume, 40), SL_OK);
+    REQUIRE_EQ(sl_settings_save_file(nullptr), SL_OK);
+    char dir[SL_FS_MAX_PATH];
+    REQUIRE_EQ(sl_fs_user_dir(SL_USER_DIR_CONFIG, dir, sizeof dir, nullptr), SL_OK);
+    CHECK(std::filesystem::exists(std::filesystem::path(dir) / "settings.toml"));
+
+    REQUIRE_EQ(sl_settings_reset(volume), SL_OK);
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
+    REQUIRE_EQ(sl_settings_load_file(SL_SETTINGS_DEFAULT_PATH, nullptr), SL_OK);
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{40});
+
+    // A broken file reports its place and changes nothing.
+    static const char broken[] = "[sonar.audio]\nvolume = \n";
+    REQUIRE_EQ(sl_fs_write_atomic("config:settings.toml", broken, sizeof broken - 1), SL_OK);
+    sl_settings_error error{};
+    CHECK_EQ(sl_settings_load_file(nullptr, &error), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(error.line, 2u);
+    CHECK(error.message != nullptr);
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{40});
+
+    // Any virtual path; an empty file stores nothing.
+    REQUIRE_EQ(sl_fs_write_atomic("user:empty.toml", "", 0), SL_OK);
+    REQUIRE_EQ(sl_settings_load_file("user:empty.toml", nullptr), SL_OK);
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
+    sl_fs_shutdown();
 }

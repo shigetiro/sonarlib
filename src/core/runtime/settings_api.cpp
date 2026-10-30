@@ -2,6 +2,9 @@
 // lock is released.
 #include "runtime/settings.hpp"
 
+#include <sonar/base/byte_buffer.hpp>
+#include <sonar/fs.h>
+
 #include <cstring>
 #include <mutex>
 
@@ -260,6 +263,45 @@ sl_result sl_settings_save_text(char* buffer, size_t capacity, size_t* length) {
         return SL_ERROR_INVALID_ARGUMENT;
     std::memcpy(buffer, text.c_str(), text.size() + 1);
     return SL_OK;
+}
+
+sl_result sl_settings_load_file(const char* path, sl_settings_error* error) {
+    if (error)
+        *error = {};
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_file file{};
+    if (const sl_result result = sl_fs_open(path ? path : SL_SETTINGS_DEFAULT_PATH, 0, &file); result != SL_OK)
+        return result;
+    ByteBuffer data;
+    uint64_t size = 0;
+    size_t read = 0;
+    sl_result result = sl_fs_size(file, &size);
+    if (result == SL_OK && size > SL_SETTINGS_MAX_FILE_SIZE) {
+        if (error)
+            *error = {0, 0, "the settings file is too large"};
+        result = SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (result == SL_OK && !data.resize(static_cast<size_t>(size)))
+        result = SL_ERROR_OUT_OF_MEMORY;
+    if (result == SL_OK && data.size() > 0)
+        result = sl_fs_read(file, 0, data.data(), data.size(), &read);
+    (void)sl_fs_close(file);
+    if (result != SL_OK)
+        return result;
+    return sl_settings_load_text(reinterpret_cast<const char*>(data.data()), read, error);
+}
+
+sl_result sl_settings_save_file(const char* path) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    String text;
+    {
+        std::lock_guard lock(state().mutex);
+        if (const sl_result result = state().settings.save(text); result != SL_OK)
+            return result;
+    }
+    return sl_fs_write_atomic(path ? path : SL_SETTINGS_DEFAULT_PATH, text.c_str(), text.size());
 }
 
 sl_result sl_settings_add_watch(sl_settings_watch_fn fn, void* user) {

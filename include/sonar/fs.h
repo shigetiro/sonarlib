@@ -51,7 +51,7 @@ typedef struct sl_read {
 /* ---- Lifetime ---- */
 
 /* sl_fs_desc.flags */
-#define SL_FS_INIT_NO_USER_MOUNT 0x1u /* do not create the user directories or mount user: */
+#define SL_FS_INIT_NO_USER_MOUNT 0x1u /* do not create the user directories or mount user: and config: */
 
 typedef struct sl_fs_desc {
     /* Directory names for the user directories (sl_fs_user_dir). org_name NULL means none: the app's directory
@@ -69,7 +69,8 @@ typedef struct sl_fs_desc {
 } sl_fs_desc;
 
 /* Starts the file system: I/O threads, and unless SL_FS_INIT_NO_USER_MOUNT, the user directories, created if
-   missing, with user: mounted writable at the data directory. NULL means every default. Main thread. */
+   missing, with user: mounted writable at the data directory and config: at the config directory. NULL means
+   every default. Main thread. */
 SL_API sl_result sl_fs_init(const sl_fs_desc* desc);
 /* Stops the file system. Reads already running finish; completions not yet delivered are dropped. Files still
    open are closed and every mount is removed. Main thread. */
@@ -81,7 +82,8 @@ typedef enum sl_user_dir {
     SL_USER_DIR_DATA = 0,   /* user: (Linux $XDG_DATA_HOME/<org>/<app>; Windows %APPDATA%\<org>\<app>;
                                macOS ~/Library/Application Support/<org>/<app>) */
     SL_USER_DIR_SAVES = 1,  /* user:saves, the save store's directory */
-    SL_USER_DIR_CONFIG = 2, /* settings (Linux $XDG_CONFIG_HOME/<org>/<app>; elsewhere the data directory) */
+    SL_USER_DIR_CONFIG = 2, /* config:, the settings file (Linux $XDG_CONFIG_HOME/<org>/<app>; elsewhere the
+                               data directory) */
     SL_USER_DIR_CACHE = 3   /* caches that may be deleted (Linux $XDG_CACHE_HOME/<org>/<app>; Windows
                                %LOCALAPPDATA%\<org>\<app>\cache; macOS ~/Library/Caches/<org>/<app>) */
 } sl_user_dir;

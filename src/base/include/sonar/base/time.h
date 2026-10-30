@@ -10,6 +10,13 @@ SL_EXTERN_C_BEGIN
 /* Nanoseconds on the host's monotonic clock, from an unspecified start. Never goes backward. Any thread. */
 SL_API uint64_t sl_time_now_ns(void);
 
+/* Blocks until sl_time_now_ns() >= deadline_ns: the frame limiter's wait (time-and-interpolation.md, Presentation
+   and pacing). Sleeps most of the way with the OS's high-resolution sleep (nanosleep on POSIX, a high-resolution
+   waitable timer on Windows, else Sleep), then spins the last stretch, which is a fraction of a millisecond with
+   a high-resolution sleep, so it never returns early and usually returns within microseconds of the deadline.
+   Returns at once for a deadline already past. Any thread. */
+SL_API void sl_time_sleep_until_ns(uint64_t deadline_ns);
+
 SL_EXTERN_C_END
 
 #endif

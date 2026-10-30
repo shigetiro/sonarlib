@@ -2,7 +2,9 @@
 # Public headers live in include/sonar/; each module's internal headers live beside its sources in
 # src/core/<module>/ and are included as "<module>/<name>.hpp".
 add_library(sonar_core STATIC
+    os/retrace_clock.cpp
     runtime/init.cpp
+    runtime/tick_clock.cpp
 )
 add_library(sonar::core ALIAS sonar_core)
 target_include_directories(sonar_core

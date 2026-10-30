@@ -15,8 +15,11 @@ sl_add_test(base_hash TIER unit SOURCES unit/base/hash_test.cpp unit/base/hash_c
 sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_time TIER unit SOURCES unit/base/time_test.cpp LIBRARIES sonar::base)
 sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)
 sl_add_test(core_time_source TIER unit SOURCES unit/core/time_source_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_tick_clock TIER unit SOURCES unit/core/tick_clock_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_retrace_clock TIER unit SOURCES unit/core/retrace_clock_test.cpp LIBRARIES sonar_core_internal)
 
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")

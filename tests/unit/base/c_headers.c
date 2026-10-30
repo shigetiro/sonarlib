@@ -1,6 +1,7 @@
 /* Compiled as C11: base's public headers must be valid C, because C game code calls the API directly (D8). */
 #include <sonar/base/math.h>
 #include <sonar/base/rate.h>
+#include <sonar/base/time.h>
 
 int sl_test_base_c_headers(void);
 
@@ -24,5 +25,9 @@ int sl_test_base_c_headers(void) {
         return 3;
     if (sl_rate_convert(3, gameplay, ntsc) != 9 || sl_muldiv_u64(UINT64_MAX, 2, 4) != UINT64_MAX / 2)
         return 4;
+    const uint64_t now = sl_time_now_ns();
+    sl_time_sleep_until_ns(now);
+    if (sl_time_now_ns() < now)
+        return 5;
     return 0;
 }

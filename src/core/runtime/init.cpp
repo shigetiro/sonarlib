@@ -1,0 +1,66 @@
+#include <sonar/sonar.h>
+
+#include <atomic>
+
+namespace {
+
+std::atomic<bool> initialized{false};
+
+} // namespace
+
+extern "C" {
+
+sl_result sl_init(const sl_init_desc* desc) {
+    const sl_init_desc defaults{};
+    if (!desc)
+        desc = &defaults;
+    if (desc->api_version) {
+        const uint32_t major = desc->api_version >> 22;
+        const uint32_t minor = (desc->api_version >> 12) & 0x3ff;
+        // Before 1.0 any minor release may change the API (architecture.md, Versioning).
+        if (major != SL_API_VERSION_MAJOR || (major == 0 && minor != SL_API_VERSION_MINOR))
+            return SL_ERROR_VERSION_MISMATCH;
+    }
+    bool expected = false;
+    if (!initialized.compare_exchange_strong(expected, true))
+        return SL_ERROR_ALREADY_INITIALIZED;
+
+    sl_mem_set_allocator(desc->allocator);
+    sl_log_set_level(nullptr, desc->log_level);
+    SL_INFO("sonar", "sonarlib %d.%d.%d starting for %s", SL_API_VERSION_MAJOR, SL_API_VERSION_MINOR,
+            SL_API_VERSION_PATCH, desc->app_name ? desc->app_name : "sonarlib");
+    return SL_OK;
+}
+
+void sl_shutdown(void) {
+    if (!initialized.exchange(false))
+        return;
+    SL_INFO("sonar", "sonarlib stopped");
+    sl_mem_set_allocator(nullptr);
+}
+
+int sl_is_initialized(void) {
+    return initialized.load() ? 1 : 0;
+}
+
+uint32_t sl_api_version(void) {
+    return SL_API_VERSION;
+}
+
+const char* sl_result_string(sl_result result) {
+    switch (result) {
+    case SL_OK: return "ok";
+    case SL_ERROR_INVALID_ARGUMENT: return "invalid argument";
+    case SL_ERROR_OUT_OF_MEMORY: return "out of memory";
+    case SL_ERROR_UNSUPPORTED: return "unsupported";
+    case SL_ERROR_NOT_FOUND: return "not found";
+    case SL_ERROR_IO: return "input/output error";
+    case SL_ERROR_BUSY: return "busy";
+    case SL_ERROR_ALREADY_INITIALIZED: return "already initialized";
+    case SL_ERROR_NOT_INITIALIZED: return "not initialized";
+    case SL_ERROR_VERSION_MISMATCH: return "API version mismatch";
+    }
+    return "unknown result";
+}
+
+} // extern "C"

@@ -1,0 +1,77 @@
+/* Compiler and platform detection, and the macros every sonarlib header uses. Valid C11 and C++20. */
+#ifndef SONAR_BASE_CONFIG_H
+#define SONAR_BASE_CONFIG_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define SL_COMPILER_MSVC 1
+#elif defined(__clang__)
+#define SL_COMPILER_CLANG 1
+#elif defined(__GNUC__)
+#define SL_COMPILER_GCC 1
+#endif
+
+#if defined(_WIN32)
+#define SL_PLATFORM_WINDOWS 1
+#elif defined(__APPLE__)
+#define SL_PLATFORM_MACOS 1
+#elif defined(__linux__)
+#define SL_PLATFORM_LINUX 1
+#endif
+
+#ifdef __cplusplus
+#define SL_EXTERN_C_BEGIN extern "C" {
+#define SL_EXTERN_C_END }
+#else
+#define SL_EXTERN_C_BEGIN
+#define SL_EXTERN_C_END
+#endif
+
+/* Static library today; a shared build defines SONAR_SHARED and SONAR_BUILDING. */
+#if defined(SONAR_SHARED) && defined(SL_PLATFORM_WINDOWS)
+#ifdef SONAR_BUILDING
+#define SL_API __declspec(dllexport)
+#else
+#define SL_API __declspec(dllimport)
+#endif
+#elif defined(SONAR_SHARED)
+#define SL_API __attribute__((visibility("default")))
+#else
+#define SL_API
+#endif
+
+#if defined(SL_COMPILER_MSVC)
+#define SL_FORCE_INLINE __forceinline
+#define SL_NOINLINE __declspec(noinline)
+#define SL_UNREACHABLE() __assume(0)
+#define SL_PRINTF_LIKE(fmt, args)
+#else
+#define SL_FORCE_INLINE inline __attribute__((always_inline))
+#define SL_NOINLINE __attribute__((noinline))
+#define SL_UNREACHABLE() __builtin_unreachable()
+#define SL_PRINTF_LIKE(fmt, args) __attribute__((format(printf, fmt, args)))
+#endif
+
+#ifdef NDEBUG
+#define SL_DEBUG 0
+#else
+#define SL_DEBUG 1
+#endif
+
+SL_EXTERN_C_BEGIN
+
+/* Logs a failed assertion and aborts. SL_ASSERT checks programming errors in debug builds (architecture.md);
+   release builds log them where they are detected instead. */
+SL_API void sl_assert_failed(const char* expression, const char* file, int line);
+
+SL_EXTERN_C_END
+
+#if SL_DEBUG
+#define SL_ASSERT(expr) ((expr) ? (void)0 : sl_assert_failed(#expr, __FILE__, __LINE__))
+#else
+#define SL_ASSERT(expr) ((void)0)
+#endif
+
+#endif

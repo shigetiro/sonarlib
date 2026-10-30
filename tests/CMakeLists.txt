@@ -1,0 +1,8 @@
+add_library(sonar_test_harness STATIC harness/main.cpp)
+target_include_directories(sonar_test_harness PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/harness")
+sl_target_defaults(sonar_test_harness)
+
+sl_add_test(base_alloc TIER unit SOURCES unit/base/alloc_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_log TIER unit SOURCES unit/base/log_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_endian TIER unit SOURCES unit/base/endian_test.cpp LIBRARIES sonar::base)
+sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)

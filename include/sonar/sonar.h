@@ -1,0 +1,56 @@
+/* sonarlib: the native runtime for source ports of decompiled console games. Library lifetime, versions and
+   results; each core module has its own header beside this one. */
+#ifndef SONAR_SONAR_H
+#define SONAR_SONAR_H
+
+#include <sonar/base/alloc.h>
+#include <sonar/base/config.h>
+#include <sonar/base/log.h>
+
+#define SL_API_VERSION_MAJOR 0
+#define SL_API_VERSION_MINOR 1
+#define SL_API_VERSION_PATCH 0
+#define SL_API_VERSION ((SL_API_VERSION_MAJOR << 22) | (SL_API_VERSION_MINOR << 12) | SL_API_VERSION_PATCH)
+
+SL_EXTERN_C_BEGIN
+
+typedef enum sl_result {
+    SL_OK = 0,
+    SL_ERROR_INVALID_ARGUMENT = -1,
+    SL_ERROR_OUT_OF_MEMORY = -2,
+    SL_ERROR_UNSUPPORTED = -3,
+    SL_ERROR_NOT_FOUND = -4,
+    SL_ERROR_IO = -5,
+    SL_ERROR_BUSY = -6,
+    SL_ERROR_ALREADY_INITIALIZED = -7,
+    SL_ERROR_NOT_INITIALIZED = -8,
+    SL_ERROR_VERSION_MISMATCH = -9
+} sl_result;
+
+/* A zeroed field means its documented default. */
+typedef struct sl_init_desc {
+    /* SL_API_VERSION of the headers the caller compiled against; 0 skips the check. */
+    uint32_t api_version;
+    /* The allocator for every library allocation; NULL uses the system allocator. */
+    const sl_allocator* allocator;
+    /* Shown in logs and used for the user directory; NULL means "sonarlib". */
+    const char* app_name;
+    /* Level for every log module without one of its own; SL_LOG_DEFAULT means SL_LOG_INFO. */
+    sl_log_level log_level;
+} sl_init_desc;
+
+/* Starts the library. NULL means every default. Main thread. */
+SL_API sl_result sl_init(const sl_init_desc* desc);
+/* Stops the library; every object must have been released. Main thread. */
+SL_API void sl_shutdown(void);
+/* Nonzero between sl_init and sl_shutdown. Any thread. */
+SL_API int sl_is_initialized(void);
+
+/* SL_API_VERSION of the compiled library. Any thread. */
+SL_API uint32_t sl_api_version(void);
+/* A short English description, never NULL. Any thread. */
+SL_API const char* sl_result_string(sl_result result);
+
+SL_EXTERN_C_END
+
+#endif

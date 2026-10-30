@@ -1,0 +1,144 @@
+#include "os/host_thread.hpp"
+
+#include <sonar/base/config.h>
+
+#include <chrono>
+#include <cstring>
+#include <thread>
+
+#if defined(SL_PLATFORM_WINDOWS)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <limits.h>
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define SL_OS_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define SL_OS_SANITIZED 1
+#endif
+#endif
+#ifndef SL_OS_SANITIZED
+#define SL_OS_SANITIZED 0
+#endif
+
+namespace sonar::os {
+
+namespace {
+
+#if defined(SL_PLATFORM_WINDOWS)
+DWORD WINAPI host_entry(LPVOID param) {
+    auto* thread = static_cast<HostThread*>(param);
+    thread->fn(thread->arg);
+    return 0;
+}
+#else
+pthread_t native_handle(const HostThread& thread) {
+    pthread_t handle;
+    std::memcpy(&handle, &thread.native, sizeof handle);
+    return handle;
+}
+
+void* host_entry(void* param) {
+    auto* thread = static_cast<HostThread*>(param);
+    thread->fn(thread->arg);
+    return nullptr;
+}
+#endif
+
+} // namespace
+
+size_t host_thread_default_stack() { return SL_OS_SANITIZED ? size_t{4} << 20 : size_t{1} << 20; }
+
+bool host_thread_start(HostThread& thread, void (*fn)(void* arg), void* arg, size_t stack_size) {
+    thread.fn = fn;
+    thread.arg = arg;
+#if defined(SL_PLATFORM_WINDOWS)
+    // The size is a reservation, committed as the stack grows.
+    HANDLE handle = CreateThread(nullptr, stack_size, host_entry, &thread, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    if (!handle)
+        return false;
+    thread.native = reinterpret_cast<uintptr_t>(handle);
+#else
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0)
+        return false;
+    if (stack_size) {
+        const long page = sysconf(_SC_PAGESIZE);
+        const size_t page_size = page > 0 ? static_cast<size_t>(page) : 4096;
+        size_t size = (stack_size + page_size - 1) / page_size * page_size;
+        if (size < static_cast<size_t>(PTHREAD_STACK_MIN))
+            size = static_cast<size_t>(PTHREAD_STACK_MIN);
+        (void)pthread_attr_setstacksize(&attr, size);
+    }
+    pthread_t handle;
+    const int error = pthread_create(&handle, &attr, host_entry, &thread);
+    pthread_attr_destroy(&attr);
+    if (error != 0)
+        return false;
+    static_assert(sizeof handle <= sizeof thread.native, "pthread_t must fit in HostThread::native");
+    std::memcpy(&thread.native, &handle, sizeof handle);
+#endif
+    thread.joinable = true;
+    return true;
+}
+
+void host_thread_join(HostThread& thread) {
+    if (!thread.joinable)
+        return;
+#if defined(SL_PLATFORM_WINDOWS)
+    HANDLE handle = reinterpret_cast<HANDLE>(thread.native);
+    WaitForSingleObject(handle, INFINITE);
+    CloseHandle(handle);
+#else
+    pthread_join(native_handle(thread), nullptr);
+#endif
+    thread.joinable = false;
+}
+
+void host_thread_detach(HostThread& thread) {
+    if (!thread.joinable)
+        return;
+#if defined(SL_PLATFORM_WINDOWS)
+    CloseHandle(reinterpret_cast<HANDLE>(thread.native));
+#else
+    pthread_detach(native_handle(thread));
+#endif
+    thread.joinable = false;
+}
+
+void host_thread_set_name(const char* name) {
+    if (!name || !*name)
+        return;
+#if defined(SL_PLATFORM_LINUX)
+    char short_name[16];
+    std::strncpy(short_name, name, sizeof short_name - 1);
+    short_name[sizeof short_name - 1] = 0;
+    pthread_setname_np(pthread_self(), short_name);
+#elif defined(SL_PLATFORM_MACOS)
+    pthread_setname_np(name);
+#elif defined(SL_PLATFORM_WINDOWS)
+    wchar_t wide[64];
+    size_t i = 0;
+    for (; name[i] && i + 1 < sizeof wide / sizeof wide[0]; ++i)
+        wide[i] = static_cast<wchar_t>(static_cast<unsigned char>(name[i]));
+    wide[i] = 0;
+    SetThreadDescription(GetCurrentThread(), wide);
+#endif
+}
+
+void host_thread_park_forever() {
+    for (;;)
+        std::this_thread::sleep_for(std::chrono::hours(24));
+}
+
+} // namespace sonar::os

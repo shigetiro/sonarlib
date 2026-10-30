@@ -1,0 +1,233 @@
+// The time base's conversions, the calendar, system settings and reset state.
+#include "os/time_source.hpp"
+#include "os_test_util.hpp"
+
+#include <sonar/base/rate.h>
+
+#include <cstring>
+
+using namespace os_test;
+
+extern "C" int sl_test_os_c(void);
+
+TEST_CASE("os.h compiles and works as C") { CHECK_EQ(sl_test_os_c(), 0); }
+
+TEST_CASE("time base conversions are exact at the GameCube and Wii rates") {
+    CHECK_EQ(sl_os_time_base_hz(), SL_OS_TIME_BASE_GAMECUBE); // before start
+    for (uint32_t hz : {SL_OS_TIME_BASE_GAMECUBE, SL_OS_TIME_BASE_WII}) {
+        sl_os_desc desc{};
+        desc.time_base_hz = hz;
+        desc.deterministic = 1;
+        Os os(&desc);
+        REQUIRE(os.started);
+        CHECK_EQ(sl_os_time_base_hz(), hz);
+        CHECK_EQ(sl_os_ns_to_ticks(1'000'000'000), uint64_t{hz});
+        CHECK_EQ(sl_os_ticks_to_ns(hz), uint64_t{1'000'000'000});
+        CHECK_EQ(sl_os_ticks_to_ns(0), uint64_t{0});
+        // One tick is a fraction of a nanosecond over a whole number: rounded down one way, up the other.
+        const uint64_t one = sl_os_ticks_to_ns(1);
+        CHECK_EQ(sl_os_ns_to_ticks(one), uint64_t{1});
+        CHECK_EQ(sl_os_ns_to_ticks(one - 1), uint64_t{0});
+        // A day of ticks, thirty years, and values near the most nanoseconds 64 bits hold (about 584 years), with
+        // no overflow in between.
+        const uint64_t top = UINT64_MAX / SL_NS_PER_SECOND * hz - 5000;
+        uint64_t mismatches = 0;
+        for (uint64_t t : {uint64_t{1}, uint64_t{7}, uint64_t{hz} - 1, uint64_t{hz} * 86400 + 12345,
+                           uint64_t{hz} * 86400 * 366 * 30 + 999, uint64_t{1} << 58, top})
+            for (uint64_t k = 0; k < 2000; ++k)
+                mismatches += sl_os_ns_to_ticks(sl_os_ticks_to_ns(t + k)) == t + k ? 0 : 1;
+        CHECK_EQ(mismatches, uint64_t{0});
+        CHECK(sl_os_ticks_to_ns(top) < UINT64_MAX);
+        // floor(ns * hz / 1e9) for every ns in a window around a second boundary.
+        for (uint64_t ns = 999'999'000; ns < 1'000'001'000; ++ns)
+            mismatches +=
+                sl_os_ns_to_ticks(ns) == (ns / 1'000'000'000) * hz + (ns % 1'000'000'000) * hz / 1'000'000'000 ? 0 : 1;
+        CHECK_EQ(mismatches, uint64_t{0});
+        CHECK_EQ(sl_os_ticks_to_ns(UINT64_MAX), UINT64_MAX);
+        CHECK_EQ(sl_os_ns_to_ticks(UINT64_MAX),
+                 UINT64_MAX / 1'000'000'000 * hz + (UINT64_MAX % 1'000'000'000) * hz / 1'000'000'000);
+    }
+}
+
+TEST_CASE("the time base starts at the given local date and counts virtual time") {
+    sonar::ManualTime time(5'000'000'000);
+    const sonar::TimeSource source = time.source();
+    sl_os_calendar start{};
+    start.year = 2004;
+    start.month = 6;
+    start.day = 15;
+    start.hour = 12;
+    start.minute = 34;
+    start.second = 56;
+    start.millisecond = 789;
+    start.microsecond = 12;
+    sl_os_desc desc{};
+    desc.deterministic = 1;
+    desc.time_fn = source.now_ns;
+    desc.time_user = source.user;
+    desc.start_calendar = &start;
+    Os os(&desc);
+    uint64_t expected = 0;
+    CHECK_EQ(sl_os_calendar_to_ticks(&start, &expected), SL_OK);
+    CHECK_EQ(sl_os_ticks(), expected);
+    sl_os_calendar now{};
+    sl_os_ticks_to_calendar(sl_os_ticks(), &now);
+    CHECK_EQ(now.year, 2004);
+    CHECK_EQ(now.month, 6);
+    CHECK_EQ(now.day, 15);
+    CHECK_EQ(now.hour, 12);
+    CHECK_EQ(now.minute, 34);
+    CHECK_EQ(now.second, 56);
+    CHECK_EQ(now.millisecond, 789);
+    CHECK_EQ(now.microsecond, 12);
+    CHECK_EQ(now.weekday, 2); // a Tuesday
+    CHECK_EQ(now.year_day, 166);
+    time.advance(1'000'000'000);
+    CHECK_EQ(sl_os_ticks(), expected + SL_OS_TIME_BASE_GAMECUBE);
+}
+
+TEST_CASE("calendar conversion round-trips and rejects dates it cannot name") {
+    struct Date {
+        int32_t year, month, day, hour, minute, second, ms, us, weekday, year_day;
+    };
+    const Date dates[] = {
+        {2000, 1, 1, 0, 0, 0, 0, 0, 6, 0},        {2000, 2, 29, 23, 59, 59, 999, 999, 2, 59},
+        {2000, 12, 31, 12, 0, 0, 500, 0, 0, 365}, {2001, 9, 9, 1, 46, 40, 0, 1, 0, 251},
+        {2038, 1, 19, 3, 14, 8, 0, 0, 2, 18},     {2100, 3, 1, 0, 0, 0, 0, 0, 1, 59},
+        {2400, 2, 29, 6, 7, 8, 9, 10, 2, 59},
+    };
+    sl_os_desc desc{};
+    desc.deterministic = 1;
+    for (uint32_t hz : {SL_OS_TIME_BASE_GAMECUBE, SL_OS_TIME_BASE_WII}) {
+        desc.time_base_hz = hz;
+        Os os(&desc);
+        for (const Date& d : dates) {
+            const sl_os_calendar in{d.year, d.month, d.day, d.hour, d.minute, d.second, d.ms, d.us, 0, 0};
+            uint64_t ticks = 0;
+            CHECK_EQ(sl_os_calendar_to_ticks(&in, &ticks), SL_OK);
+            sl_os_calendar out{};
+            sl_os_ticks_to_calendar(ticks, &out);
+            CHECK_EQ(out.year, d.year);
+            CHECK_EQ(out.month, d.month);
+            CHECK_EQ(out.day, d.day);
+            CHECK_EQ(out.hour, d.hour);
+            CHECK_EQ(out.minute, d.minute);
+            CHECK_EQ(out.second, d.second);
+            CHECK_EQ(out.millisecond, d.ms);
+            CHECK_EQ(out.microsecond, d.us);
+            CHECK_EQ(out.weekday, d.weekday);
+            CHECK_EQ(out.year_day, d.year_day);
+            // The tick before belongs to the previous microsecond.
+            if (ticks) {
+                sl_os_ticks_to_calendar(ticks - 1, &out);
+                CHECK(out.microsecond != d.us || out.millisecond != d.ms || out.second != d.second);
+            }
+        }
+        sl_os_calendar day{2000, 1, 2, 0, 0, 0, 0, 0, 0, 0};
+        uint64_t ticks = 0;
+        sl_os_calendar_to_ticks(&day, &ticks);
+        CHECK_EQ(ticks, uint64_t{86400} * hz);
+        const sl_os_calendar bad[] = {
+            {1999, 12, 31, 23, 59, 59, 0, 0, 0, 0}, {2001, 2, 29, 0, 0, 0, 0, 0, 0, 0},
+            {2000, 13, 1, 0, 0, 0, 0, 0, 0, 0},     {2000, 4, 31, 0, 0, 0, 0, 0, 0, 0},
+            {2000, 1, 1, 24, 0, 0, 0, 0, 0, 0},     {2000, 1, 1, 0, 0, 60, 0, 0, 0, 0},
+            {2000, 1, 1, 0, 0, 0, 1000, 0, 0, 0},   {2000, 1, 1, 0, 0, 0, 0, -1, 0, 0},
+            {99999, 1, 1, 0, 0, 0, 0, 0, 0, 0},
+        };
+        for (const sl_os_calendar& b : bad)
+            CHECK_EQ(sl_os_calendar_to_ticks(&b, &ticks), SL_ERROR_INVALID_ARGUMENT);
+    }
+}
+
+TEST_CASE("system settings resolve defaults, validate, and outlive the CPU model") {
+    sl_os_settings settings{};
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.language, SL_OS_LANGUAGE_ENGLISH);
+    CHECK_EQ(settings.sound_mode, SL_OS_SOUND_STEREO);
+    CHECK_EQ(settings.progressive_scan, SL_OS_TOGGLE_OFF);
+    CHECK_EQ(settings.component_cable, SL_OS_TOGGLE_ON);
+    CHECK_EQ(settings.pal60, SL_OS_TOGGLE_OFF);
+    CHECK_EQ(settings.font_encoding, SL_OS_FONT_ANSI);
+    CHECK_EQ(settings.clock_offset_ticks, int64_t{0});
+
+    sl_os_settings changed{};
+    changed.language = SL_OS_LANGUAGE_GERMAN;
+    changed.sound_mode = SL_OS_SOUND_MONO;
+    changed.progressive_scan = SL_OS_TOGGLE_ON;
+    CHECK_EQ(sl_os_settings_set(&changed), SL_OK);
+    {
+        Os os;
+        sl_os_settings_get(&settings);
+        CHECK_EQ(settings.language, SL_OS_LANGUAGE_GERMAN);
+    }
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.sound_mode, SL_OS_SOUND_MONO);
+    CHECK_EQ(settings.progressive_scan, SL_OS_TOGGLE_ON);
+    CHECK_EQ(settings.component_cable, SL_OS_TOGGLE_ON);
+
+    sl_os_settings invalid{};
+    const int out_of_range = 99; // as a C caller could pass
+    std::memcpy(&invalid.language, &out_of_range, sizeof out_of_range);
+    CHECK_EQ(sl_os_settings_set(&invalid), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_os_settings_set(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    const sl_os_settings defaults{};
+    CHECK_EQ(sl_os_settings_set(&defaults), SL_OK);
+}
+
+namespace {
+
+struct Captured {
+    unsigned char state[128];
+    size_t size = 0;
+    int calls = 0;
+};
+
+sl_result capture_reset(void* user, const void* state, size_t size) {
+    auto* c = static_cast<Captured*>(user);
+    ++c->calls;
+    if (size > sizeof c->state)
+        return SL_ERROR_OUT_OF_MEMORY;
+    std::memcpy(c->state, state, size);
+    c->size = size;
+    return SL_ERROR_UNSUPPORTED; // a handler that returns did not reset
+}
+
+} // namespace
+
+TEST_CASE("reset carries a code and a region to the next boot") {
+    CHECK_EQ(sl_os_boot_reset(nullptr, nullptr, 0, nullptr), 0);
+    Captured captured;
+    sl_os_set_reset_handler(capture_reset, &captured);
+    const char region[] = "kept across reset";
+    sl_os_reset_desc desc{};
+    desc.code = 0x80000001u;
+    desc.region = region;
+    desc.region_size = sizeof region;
+    CHECK_EQ(sl_os_reset(&desc), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(captured.calls, 1);
+    sl_os_set_reset_handler(nullptr, nullptr);
+
+    CHECK_EQ(sl_os_reset_state_parse(captured.state, captured.size - 1), SL_ERROR_INVALID_ARGUMENT);
+    unsigned char damaged[128];
+    std::memcpy(damaged, captured.state, captured.size);
+    damaged[0] ^= 0xFF;
+    CHECK_EQ(sl_os_reset_state_parse(damaged, captured.size), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_os_boot_reset(nullptr, nullptr, 0, nullptr), 0);
+
+    CHECK_EQ(sl_os_reset_state_parse(captured.state, captured.size), SL_OK);
+    uint32_t code = 0;
+    char kept[64] = {};
+    size_t kept_size = 0;
+    CHECK_EQ(sl_os_boot_reset(&code, kept, sizeof kept, &kept_size), 1);
+    CHECK_EQ(code, 0x80000001u);
+    CHECK_EQ(kept_size, sizeof region);
+    CHECK_EQ(static_cast<const char*>(kept), static_cast<const char*>(region));
+    char small[4] = {};
+    CHECK_EQ(sl_os_boot_reset(nullptr, small, sizeof small, &kept_size), 1);
+    CHECK(std::memcmp(small, region, sizeof small) == 0);
+
+    sl_os_reset_desc too_big{};
+    too_big.region = region;
+    too_big.region_size = SL_OS_RESET_REGION_MAX + 1;
+    CHECK_EQ(sl_os_reset(&too_big), SL_ERROR_INVALID_ARGUMENT);
+}

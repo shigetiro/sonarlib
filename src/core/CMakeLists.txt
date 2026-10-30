@@ -10,7 +10,14 @@ add_library(sonar_core STATIC
     fs/save_format.cpp
     fs/save_store.cpp
     fs/user_dirs.cpp
+    mem/arena.cpp
+    os/cpu.cpp
+    os/host_thread.cpp
+    os/queue.cpp
+    os/reset.cpp
     os/retrace_clock.cpp
+    os/thread.cpp
+    os/time.cpp
     runtime/init.cpp
     runtime/settings.cpp
     runtime/settings_api.cpp

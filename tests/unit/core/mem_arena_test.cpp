@@ -1,0 +1,190 @@
+// Arenas: guards, fill patterns, the state-dump directory, heap high-water marks and guard corruption, and scale
+// factors.
+#include <sonar/mem.h>
+
+#include "sl_test.hpp"
+
+#include <cstdint>
+#include <cstring>
+
+namespace {
+
+bool all_bytes(const unsigned char* p, size_t size, unsigned char value) {
+    for (size_t i = 0; i < size; ++i)
+        if (p[i] != value)
+            return false;
+    return true;
+}
+
+const sl_mem_directory_entry* directory_entry(sl_mem_arena arena) {
+    for (uint32_t i = 0; i < sl_mem_arena_directory.count; ++i)
+        if (sl_mem_arena_directory.entries[i].id == arena.id)
+            return &sl_mem_arena_directory.entries[i];
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("an arena is aligned, filled, guarded and listed in the directory") {
+    sl_mem_arena_desc desc{};
+    desc.size = 24 * 1024 * 1024 + 8; // not a multiple of the alignment
+    desc.kind = SL_MEM_ARENA_MAIN;
+    desc.guard_size = 100;
+    desc.fill = 1;
+    desc.name = "main memory";
+    const sl_mem_arena arena = sl_mem_arena_create(&desc);
+    REQUIRE(arena.id != 0);
+    sl_mem_arena_info info{};
+    REQUIRE(sl_mem_arena_get_info(arena, &info) == SL_OK);
+    auto* base = static_cast<unsigned char*>(info.base);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(base) % 64, uintptr_t{0});
+    CHECK_EQ(info.size, desc.size);
+    CHECK_EQ(info.guard_size, size_t{128});
+    CHECK_EQ(info.kind, SL_MEM_ARENA_MAIN);
+    CHECK_EQ(info.heap_count, 0u);
+    CHECK(std::strcmp(info.name, "main memory") == 0);
+    CHECK(all_bytes(base, info.size, 0xCD));
+    CHECK(all_bytes(base - 128, 128, 0xFD));
+    CHECK(all_bytes(base + info.size, 128, 0xFD));
+
+    CHECK_EQ(sl_mem_arena_find(base).id, arena.id);
+    CHECK_EQ(sl_mem_arena_find(base + info.size - 1).id, arena.id);
+    CHECK_EQ(sl_mem_arena_find(base + info.size).id, 0u);
+    CHECK_EQ(sl_mem_arena_find(base - 1).id, 0u);
+
+    CHECK_EQ(sl_mem_arena_directory.magic, SL_MEM_DIRECTORY_MAGIC);
+    CHECK_EQ(sl_mem_arena_directory.version, 1u);
+    const sl_mem_directory_entry* entry = directory_entry(arena);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->base == info.base);
+    CHECK_EQ(entry->size, uint64_t{desc.size});
+    CHECK_EQ(entry->kind, uint32_t{SL_MEM_ARENA_MAIN});
+    CHECK(std::strcmp(entry->name, "main memory") == 0);
+
+    std::memset(base + 64, 0x11, 32);
+    sl_mem_arena_note_free(arena, base + 64, 16);
+    CHECK(all_bytes(base + 64, 16, 0xDD));
+    CHECK(all_bytes(base + 80, 16, 0x11));
+    sl_mem_arena_note_free(arena, base + info.size - 8, 16); // runs past the end: ignored
+    CHECK(all_bytes(base + info.size - 8, 8, 0xCD));
+
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+    base[info.size] = 0; // one byte past the end
+    CHECK_EQ(sl_mem_arena_check(arena), SL_ERROR_IO);
+    base[info.size] = 0xFD;
+    base[-1] = 0x42; // one byte before
+    CHECK_EQ(sl_mem_arena_check(arena), SL_ERROR_IO);
+    base[-1] = 0xFD;
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+
+    const uint32_t count = sl_mem_arena_directory.count;
+    sl_mem_arena_destroy(arena);
+    CHECK_EQ(sl_mem_arena_directory.count, count - 1);
+    CHECK(directory_entry(arena) == nullptr);
+    CHECK_EQ(sl_mem_arena_get_info(arena, &info), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_mem_arena_check(arena), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_mem_arena_find(base).id, 0u);
+}
+
+TEST_CASE("an arena without guards or fill") {
+    sl_mem_arena_desc desc{};
+    desc.size = 4096;
+    const sl_mem_arena arena = sl_mem_arena_create(&desc);
+    REQUIRE(arena.id != 0);
+    sl_mem_arena_info info{};
+    sl_mem_arena_get_info(arena, &info);
+    CHECK_EQ(info.guard_size, size_t{0});
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+    auto* base = static_cast<unsigned char*>(info.base);
+    base[0] = 7;
+    sl_mem_arena_note_free(arena, base, 1); // no fill: left alone
+    CHECK_EQ(base[0], static_cast<unsigned char>(7));
+    sl_mem_arena_destroy(arena);
+    sl_mem_arena_desc empty{};
+    CHECK_EQ(sl_mem_arena_create(&empty).id, 0u);
+    CHECK_EQ(sl_mem_arena_create(nullptr).id, 0u);
+}
+
+TEST_CASE("heaps keep high-water marks and their guards catch overruns") {
+    sl_mem_arena_desc desc{};
+    desc.size = 1 << 20;
+    desc.guard_size = 64;
+    desc.name = "arena";
+    const sl_mem_arena arena = sl_mem_arena_create(&desc);
+    REQUIRE(arena.id != 0);
+    sl_mem_arena_info info{};
+    sl_mem_arena_get_info(arena, &info);
+    auto* base = static_cast<unsigned char*>(info.base);
+
+    sl_mem_heap_desc hd{};
+    hd.base = base + 4096;
+    hd.size = 64 * 1024;
+    hd.original_size = 40 * 1024;
+    hd.guard_size = 32;
+    hd.name = "game heap";
+    const sl_mem_heap heap = sl_mem_heap_register(arena, &hd);
+    REQUIRE(heap.id != 0);
+    sl_mem_arena_get_info(arena, &info);
+    CHECK_EQ(info.heap_count, 1u);
+
+    sl_mem_heap_note_used(heap, 1000);
+    sl_mem_heap_note_used(heap, 50'000);
+    sl_mem_heap_note_used(heap, 20'000);
+    sl_mem_heap_stats stats{};
+    REQUIRE(sl_mem_heap_get_stats(heap, &stats) == SL_OK);
+    CHECK(stats.base == hd.base);
+    CHECK_EQ(stats.size, hd.size);
+    CHECK_EQ(stats.original_size, hd.original_size);
+    CHECK_EQ(stats.used, size_t{20'000});
+    CHECK_EQ(stats.high_water, size_t{50'000});
+    CHECK(std::strcmp(stats.name, "game heap") == 0);
+
+    char message[256];
+    const int length = sl_mem_heap_describe_failure(heap, 70'000, message, sizeof message);
+    CHECK(length > 0);
+    CHECK(std::strstr(message, "game heap") != nullptr);
+    CHECK(std::strstr(message, "70000") != nullptr);
+    CHECK(std::strstr(message, "50000") != nullptr);
+    CHECK(std::strstr(message, "40960") != nullptr);
+
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+    unsigned char* end = base + 4096 + hd.size;
+    end[31] = 0; // the last guard byte
+    CHECK_EQ(sl_mem_arena_check(arena), SL_ERROR_IO);
+    end[31] = 0xFD;
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+
+    // Heaps must fit, guard included.
+    sl_mem_heap_desc outside = hd;
+    outside.base = base + info.size - hd.size - 16; // the guard would run past the arena
+    CHECK_EQ(sl_mem_heap_register(arena, &outside).id, 0u);
+    outside.base = base - 64;
+    CHECK_EQ(sl_mem_heap_register(arena, &outside).id, 0u);
+    outside.base = base + info.size - hd.size - 32; // just fits
+    const sl_mem_heap last = sl_mem_heap_register(arena, &outside);
+    CHECK(last.id != 0);
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+
+    sl_mem_heap_unregister(heap);
+    CHECK_EQ(sl_mem_heap_get_stats(heap, &stats), SL_ERROR_NOT_FOUND);
+    sl_mem_arena_get_info(arena, &info);
+    CHECK_EQ(info.heap_count, 1u);
+    sl_mem_arena_destroy(arena); // takes the last heap with it
+    CHECK_EQ(sl_mem_heap_get_stats(last, &stats), SL_ERROR_NOT_FOUND);
+}
+
+TEST_CASE("scale factors round up to 32 bytes and saturate") {
+    CHECK_EQ(sl_mem_scale_size(0, 2, 1), size_t{0});
+    CHECK_EQ(sl_mem_scale_size(1, 1, 1), size_t{32});
+    CHECK_EQ(sl_mem_scale_size(0x10000, 2, 1), size_t{0x20000});
+    CHECK_EQ(sl_mem_scale_size(0x10000, 3, 2), size_t{0x18000});
+    CHECK_EQ(sl_mem_scale_size(100, 3, 2), size_t{160});  // 150 rounds up to 160
+    CHECK_EQ(sl_mem_scale_size(33, 1, 0), size_t{64});    // den 0 means 1
+    CHECK_EQ(sl_mem_scale_size(1000, 1, 3), size_t{352}); // ceil(333.3) = 334, then 352
+    CHECK_EQ(sl_mem_scale_size(SIZE_MAX, 2, 1), SIZE_MAX);
+    CHECK_EQ(sl_mem_scale_size(SIZE_MAX - 5, 1, 1), SIZE_MAX);
+    // (2^62 - 1) * 3 / 2 = 3 * 2^61 - 1.5: no overflow in between, then up to 32.
+    if (sizeof(size_t) == 8)
+        CHECK_EQ(static_cast<uint64_t>(sl_mem_scale_size(static_cast<size_t>((uint64_t{1} << 62) - 1), 3, 2)),
+                 uint64_t{3} << 61);
+}

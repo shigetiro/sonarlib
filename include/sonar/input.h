@@ -24,8 +24,8 @@
      game side    begins partitions, reads states, records and replays. Once the runtime runs, it begins the
                   partitions itself, under its lock, before the game's retrace callbacks: at each tick boundary the
                   retraces the previous tick still held, then the tick (its wall_ns), then the new tick's first
-                  retrace; every later retrace as it fires, on whichever thread fires it. Otherwise, as in
-                  callback mode, the caller begins them with sl_input_begin_tick and sl_input_begin_retrace.
+                  retrace; every later retrace as it fires, on whichever thread fires it. Otherwise the caller
+                  begins them with sl_input_begin_tick and sl_input_begin_retrace.
    Profile events go from the main side to the game side through a lock-free single-producer single-consumer
    queue; rumble commands go back through per-port atomics. Nothing allocates per event, tick or retrace.
 
@@ -42,9 +42,11 @@
    In callback mode the main thread is both sides and every call is safe.
 
    Delivery. An event reaches its partition only if the main side reported it before the game side began that
-   partition. The main loop reports what its backend has before it waits for the next tick, so this holds for
-   events the platform delivered by then; an event that arrives after its partition began joins the next one. Recordings
-   capture the partitions as they happened, so replays are exact either way. */
+   partition. In callback mode the runtime calls the loop's pump (sl_loop_desc) before anything due by then
+   begins, so every event the platform delivered by a deadline is in that deadline's partition, at any
+   presentation rate. A game-thread main loop reports what its backend has before it waits for the next tick, so
+   the same holds for events the platform delivered by then; an event that arrives after its partition began
+   joins the next one. Recordings capture the partitions as they happened, so replays are exact either way. */
 #ifndef SONAR_INPUT_H
 #define SONAR_INPUT_H
 
@@ -394,8 +396,8 @@ SL_API float sl_input_port_rumble_strength(uint32_t port);
    the tick view. The retrace view never falls behind it. A deadline earlier than the previous tick's counts as
    equal to it. Game side.
 
-   The runtime begins every tick and retrace itself (Threads, above). These two are for loops it does not drive,
-   such as callback mode's, and for tests; with the runtime running, calling them begins extra partitions. */
+   The runtime begins every tick and retrace itself (Threads, above). These two are for loops it does not drive and
+   for tests; with the runtime running, calling them begins extra partitions. */
 SL_API void sl_input_begin_tick(uint64_t deadline_ns);
 /* Begins a retrace whose deadline is deadline_ns (RetraceClock::deadline): every event at or before it now
    belongs to the retrace view. Once per retrace, before the game's retrace callbacks. Game side. */

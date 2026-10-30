@@ -15,6 +15,7 @@ include(SonarTargets)
 
 option(SONAR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (the CI presets enable this)" OFF)
 option(SONAR_BUILD_TESTS "Build sonarlib's tests" ${PROJECT_IS_TOP_LEVEL})
+option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL})
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers this build runs (unit, synthetic, corpus, port); check-tests fails if any of their tests did not run")
 
@@ -22,6 +23,10 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(src/base)
 add_subdirectory(src/core)
+# The tests run the examples' game code, so it builds with either.
+if(SONAR_BUILD_EXAMPLES OR SONAR_BUILD_TESTS)
+    add_subdirectory(examples)
+endif()
 
 if(SONAR_BUILD_TESTS)
     enable_testing()

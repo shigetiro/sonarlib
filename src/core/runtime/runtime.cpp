@@ -102,12 +102,18 @@ void Runtime::wait_idle(Lock& lock) {
 }
 
 template <class Done>
-sl_result Runtime::wait(Lock& lock, bool drive, Done done) {
+sl_result Runtime::wait(Lock& lock, bool drive, uint64_t until, Done done) {
     sl_result result = SL_ERROR_NOT_INITIALIZED;
     while (running()) {
         const uint64_t now = clock_.now();
+        if (drive && pump_.fn) {
+            const Pump pump = pump_;
+            lock.unlock();
+            pump.fn(pump.user, now);
+            lock.lock();
+        }
         poll(now);
-        if (done()) {
+        if (done(now)) {
             result = SL_OK;
             break;
         }
@@ -115,7 +121,7 @@ sl_result Runtime::wait(Lock& lock, bool drive, Done done) {
             continue;
         uint64_t deadline = retrace_clock_.next_deadline();
         if (drive)
-            deadline = std::min(deadline, tick_clock_.next_deadline());
+            deadline = std::min({deadline, tick_clock_.next_deadline(), until});
         if (drive && clock_.is_virtual && deadline != UINT64_MAX) {
             // Virtual time moves only inside a fixed point, one per deadline. Holding the CPU let other threads run
             // first, and they may have changed the clocks, so the deadline is computed again once held.
@@ -235,9 +241,37 @@ sl_result Runtime::wait_tick(Tick* out) {
     ++inside_;
     tick_thread_ = std::this_thread::get_id();
     const uint64_t target = tick_clock_.tick_count() + 1;
-    const sl_result result = wait(lock, true, [&] { return tick_clock_.tick_count() >= target; });
+    const sl_result result = wait(lock, true, UINT64_MAX, [&](uint64_t) { return tick_clock_.tick_count() >= target; });
     if (result == SL_OK && out)
         *out = tick_clock_.current();
+    driving_ = false;
+    if (--inside_ == 0)
+        idle_.notify_all();
+    return result;
+}
+
+sl_result Runtime::wait_event(uint64_t until, Pump pump, Tick* out, bool* began) {
+    *began = false;
+    if (t_inside != Inside::nothing)
+        return SL_ERROR_UNSUPPORTED;
+    Lock lock(mutex_);
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (driving_)
+        return SL_ERROR_BUSY;
+    driving_ = true;
+    ++inside_;
+    tick_thread_ = std::this_thread::get_id();
+    pump_ = pump;
+    const uint64_t start = tick_clock_.tick_count();
+    const sl_result result = wait(lock, true, until, [&](uint64_t now) {
+        return tick_clock_.tick_count() > start || (now >= until && tick_clock_.next_deadline() > now);
+    });
+    if (result == SL_OK && tick_clock_.tick_count() > start) {
+        *began = true;
+        *out = tick_clock_.current();
+    }
+    pump_ = {};
     driving_ = false;
     if (--inside_ == 0)
         idle_.notify_all();
@@ -255,7 +289,7 @@ sl_result Runtime::wait_retrace(uint64_t* count) {
         driving_ = true;
     ++inside_;
     const uint64_t target = retrace_clock_.count() + 1;
-    const sl_result result = wait(lock, drive, [&] { return retrace_clock_.count() >= target; });
+    const sl_result result = wait(lock, drive, UINT64_MAX, [&](uint64_t) { return retrace_clock_.count() >= target; });
     if (result == SL_OK && count)
         *count = retrace_clock_.count();
     if (drive)
@@ -332,6 +366,11 @@ Runtime::Tick Runtime::current_tick() const {
 double Runtime::alpha(uint64_t present_ns) const {
     std::lock_guard lock(mutex_);
     return tick_clock_.alpha(present_ns);
+}
+
+uint64_t Runtime::next_tick_deadline() const {
+    std::lock_guard lock(mutex_);
+    return running() ? tick_clock_.next_deadline() : UINT64_MAX;
 }
 
 } // namespace sonar

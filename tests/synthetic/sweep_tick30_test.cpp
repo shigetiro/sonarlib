@@ -1,0 +1,117 @@
+// The frame-rate sweep (validation.md) on the tick30 example: the same input sequence at every presentation rate
+// gives the same simulation state per tick (requirement 1), live and replayed, and presented images never step
+// back in simulation time. Deterministic mode runs the rates in virtual time; one uncapped run uses the host's.
+#include "scene.h"
+
+#include "sl_test.hpp"
+
+#include <cstdio>
+#include <memory>
+
+namespace {
+
+constexpr uint32_t ticks = 120; // four seconds of simulation, four turns of the input script
+
+struct Rate {
+    const char* name;
+    sl_rate rate;
+};
+
+constexpr Rate rates[] = {
+    {"30 Hz", {30, 1}},   {"60 Hz", {60, 1}},   {"90 Hz", {90, 1}},   {"120 Hz", {120, 1}},
+    {"144 Hz", {144, 1}}, {"240 Hz", {240, 1}}, {"360 Hz", {360, 1}}, {"interpolation off", {0, 0}},
+};
+
+std::unique_ptr<tick30_result> run(sl_rate rate, const tick30_result* replay = nullptr, int record = 0) {
+    tick30_options options{};
+    options.ticks = ticks;
+    options.present_rate = rate;
+    options.deterministic = 1;
+    options.record = record;
+    if (replay) {
+        options.replay = replay->recording;
+        options.replay_size = replay->recording_size;
+    }
+    auto result = std::make_unique<tick30_result>();
+    CHECK_EQ(tick30_run(&options, result.get()), SL_OK);
+    return result;
+}
+
+// The first tick whose hash differs, or tick_count when none does.
+uint32_t first_difference(const tick30_result& a, const tick30_result& b, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (a.hashes[i] != b.hashes[i])
+            return i;
+    return count;
+}
+
+void check_presentation(const Rate& r, const tick30_result& result) {
+    CHECK_EQ(result.backward, 0u);
+    CHECK(result.alpha_min >= 0.0);
+    CHECK(result.alpha_max <= 1.0);
+    if (r.rate.num == 0) {
+        // Interpolation off: one image per tick, each the current tick's state.
+        CHECK_EQ(result.presents, ticks);
+        CHECK_EQ(result.alpha_min, 1.0);
+        return;
+    }
+    // The simulated span is ticks / (30000 / 1001) seconds; each rate presents that many seconds' images, give or
+    // take the one on either end.
+    const double expected = ticks * 1001.0 / 30000.0 * r.rate.num / r.rate.den;
+    CHECK(result.presents + 2 >= static_cast<uint32_t>(expected));
+    CHECK(result.presents <= static_cast<uint32_t>(expected) + 2);
+    if (r.rate.num > 30)
+        CHECK(result.alpha_min < 0.5); // images between ticks really are interpolated
+}
+
+} // namespace
+
+TEST_CASE("the same input gives the same simulation at every presentation rate") {
+    const auto reference = run(rates[1].rate, nullptr, 1);
+    REQUIRE_EQ(reference->tick_count, ticks + 1);
+    CHECK_EQ(reference->dropped, 0u);
+    // The script's presses all count: one tap inside a single retrace, a press on a tick's deadline, a hold, a
+    // tap of 1 ms, per turn.
+    CHECK_EQ(reference->presses, 4u * 4u);
+    CHECK(reference->recording_size > 0);
+    check_presentation(rates[1], *reference);
+
+    for (const Rate& r : rates) {
+        const auto live = run(r.rate);
+        const uint32_t differs = first_difference(*reference, *live, ticks + 1);
+        if (differs <= ticks)
+            std::printf("  %s: live input first differs at tick %u\n", r.name, differs);
+        CHECK_EQ(live->tick_count, ticks + 1);
+        CHECK_EQ(differs, ticks + 1);
+        CHECK_EQ(live->presses, reference->presses);
+        check_presentation(r, *live);
+
+        const auto replayed = run(r.rate, reference.get());
+        const uint32_t replay_differs = first_difference(*reference, *replayed, ticks + 1);
+        if (replay_differs <= ticks)
+            std::printf("  %s: the replay first differs at tick %u\n", r.name, replay_differs);
+        CHECK_EQ(replay_differs, ticks + 1);
+    }
+}
+
+TEST_CASE("uncapped presentation in real time simulates the same ticks") {
+    constexpr uint32_t real_ticks = 20;
+    const auto reference = run(rates[1].rate);
+    tick30_options options{};
+    options.ticks = real_ticks;
+    options.uncapped = 1;
+    auto result = std::make_unique<tick30_result>();
+    REQUIRE_EQ(tick30_run(&options, result.get()), SL_OK);
+    CHECK(result->presents > real_ticks);
+    CHECK_EQ(result->backward, 0u);
+    if (result->dropped) {
+        // The host stalled past the catch-up limit, so simulation slowed and the deadlines moved: nothing to compare.
+        std::printf("  uncapped: the host dropped %u ticks; skipped the comparison\n", result->dropped);
+        return;
+    }
+    CHECK_EQ(first_difference(*reference, *result, real_ticks + 1), real_ticks + 1);
+
+    // Virtual time moves only to deadlines, and an uncapped loop has none.
+    options.deterministic = 1;
+    CHECK_EQ(tick30_run(&options, result.get()), SL_ERROR_INVALID_ARGUMENT);
+}

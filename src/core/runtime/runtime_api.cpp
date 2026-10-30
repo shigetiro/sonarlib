@@ -17,6 +17,8 @@ namespace sonar {
 namespace {
 
 thread_local bool t_in_callbacks = false;
+// Inside one of sl_runtime_run's callbacks, where waiting for a tick or retrace would break the loop's order.
+thread_local bool t_in_loop = false;
 
 // The game's retrace callbacks, in the order added.
 class RetraceCallbacks {
@@ -83,6 +85,9 @@ struct State {
     sl_os_cond wait_cond{};
     std::atomic<uint64_t> delivered{0};
     bool waits_open = false;
+    // Callback mode: a loop runs, and sl_runtime_quit asked it to return.
+    std::atomic<bool> looping{false};
+    std::atomic<bool> quit{false};
 };
 
 State& state() {
@@ -204,6 +209,58 @@ sl_result wait_retrace_interrupt(State& s, uint64_t* count) {
     return SL_OK;
 }
 
+class LoopScope {
+  public:
+    LoopScope() { t_in_loop = true; }
+    ~LoopScope() { t_in_loop = false; }
+    LoopScope(const LoopScope&) = delete;
+    LoopScope& operator=(const LoopScope&) = delete;
+};
+
+void pump_loop(void* user, uint64_t now) {
+    const auto& desc = *static_cast<const sl_loop_desc*>(user);
+    LoopScope scope;
+    desc.pump(desc.user, now);
+}
+
+// The first of present_rate's event times after now, counting from base.
+uint64_t next_present(sl_rate rate, uint64_t base, uint64_t now) {
+    const uint64_t index = now < base ? 0 : sl_rate_count_at_ns(rate, now - base) + 1;
+    return base + sl_rate_time_ns(rate, index);
+}
+
+sl_result run_loop(State& s, const sl_loop_desc& desc) {
+    const bool paced = desc.present && !desc.uncapped && sl_rate_is_valid(desc.present_rate);
+    const Runtime::Pump pump = desc.pump ? Runtime::Pump{pump_loop, const_cast<sl_loop_desc*>(&desc)} : Runtime::Pump{};
+    const uint64_t base = s.runtime.now();
+    uint64_t present_at = base;
+    while (!s.quit.load(std::memory_order_acquire)) {
+        uint64_t until = UINT64_MAX;
+        if (desc.present && desc.uncapped)
+            until = 0;
+        else if (paced)
+            until = present_at;
+        Runtime::Tick tick;
+        bool began = false;
+        const sl_result result = s.runtime.wait_event(until, pump, &tick, &began);
+        if (result != SL_OK)
+            return result;
+        LoopScope scope;
+        if (began) {
+            const sl_tick_info info = to_info(tick);
+            desc.tick(desc.user, &info);
+            if (desc.present && !paced && !desc.uncapped)
+                desc.present(desc.user, 1.0, s.runtime.now());
+            continue;
+        }
+        const uint64_t now = s.runtime.now();
+        desc.present(desc.user, s.runtime.alpha(now), now);
+        if (paced)
+            present_at = next_present(desc.present_rate, base, now);
+    }
+    return SL_OK;
+}
+
 void stop(State& s) {
     s.runtime.stop();
     if (s.os.load(std::memory_order_acquire)) {
@@ -279,7 +336,7 @@ int sl_runtime_is_running(void) { return state().runtime.running() ? 1 : 0; }
 uint64_t sl_runtime_time_ns(void) { return state().runtime.running() ? state().runtime.now() : 0; }
 
 sl_result sl_tick_wait(sl_tick_info* info) {
-    if (in_interrupt())
+    if (in_interrupt() || t_in_loop)
         return SL_ERROR_UNSUPPORTED;
     Runtime::Tick tick;
     const sl_result result = state().runtime.wait_tick(&tick);
@@ -291,7 +348,7 @@ sl_result sl_tick_wait(sl_tick_info* info) {
 uint64_t sl_tick_count(void) { return state().runtime.tick_count(); }
 
 sl_result sl_retrace_wait(uint64_t* count) {
-    if (in_interrupt())
+    if (in_interrupt() || t_in_loop)
         return SL_ERROR_UNSUPPORTED;
     State& s = state();
     if (s.os.load(std::memory_order_acquire) && on_game_thread() && !s.runtime.is_tick_thread())
@@ -346,5 +403,36 @@ void sl_clock_pause(void) { state().runtime.pause(); }
 void sl_clock_resume(void) { state().runtime.resume(); }
 
 int sl_clock_is_paused(void) { return state().runtime.paused() ? 1 : 0; }
+
+double sl_clock_alpha(uint64_t present_ns) {
+    const Runtime& runtime = state().runtime;
+    return runtime.running() ? runtime.alpha(present_ns) : 1.0;
+}
+
+uint64_t sl_tick_next_deadline_ns(void) { return state().runtime.next_tick_deadline(); }
+
+sl_result sl_runtime_run(const sl_loop_desc* desc) {
+    if (in_interrupt() || t_in_loop)
+        return SL_ERROR_UNSUPPORTED;
+    State& s = state();
+    if (!s.runtime.running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!desc || !desc->tick)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (desc->present && !desc->uncapped && !(desc->present_rate.num == 0 && desc->present_rate.den == 0) &&
+        !sl_rate_is_valid(desc->present_rate))
+        return SL_ERROR_INVALID_ARGUMENT;
+    // Virtual time moves only to a deadline, and an uncapped loop has none to give it.
+    if (desc->present && desc->uncapped && s.deterministic)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (s.looping.exchange(true))
+        return SL_ERROR_BUSY;
+    s.quit.store(false, std::memory_order_release);
+    const sl_result result = run_loop(s, *desc);
+    s.looping.store(false, std::memory_order_release);
+    return result;
+}
+
+void sl_runtime_quit(void) { state().quit.store(true, std::memory_order_release); }
 
 } // extern "C"

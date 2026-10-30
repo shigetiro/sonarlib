@@ -1,5 +1,5 @@
 /* The runtime loop (time-and-interpolation.md): the tick clock that paces the game's frames and the retrace clock
-   beside it, in game-thread mode.
+   beside it, in game-thread mode or callback mode.
 
    Ticks. The game's frame loop ends each tick with sl_tick_wait, which blocks until the next tick is due, begins
    it and runs the tick boundary's work: pending settings changes that apply per tick (settings.h), then file
@@ -28,7 +28,12 @@
    retraces raised before its wait returns. In deterministic mode, os's time base and alarms run on the runtime's
    virtual time, which moves only at fixed points, one per retrace: the tick thread holds the CPU until every other
    game thread has blocked, moves time to the retrace, then delivers the alarms due and the retrace's interrupt.
-   So a game thread that spins without blocking stops time. */
+   So a game thread that spins without blocking stops time.
+
+   Callback mode. sl_runtime_run owns the loop instead: it calls tick for every tick it begins and present at the
+   presentation rate, with the alpha of the presented time, for programs that build each image from their previous
+   and current state. Before anything due fires or begins, it calls pump with the time it is due by, so the events
+   pump reports reach the partitions their timestamps fall in at any presentation rate. */
 #ifndef SONAR_RUNTIME_H
 #define SONAR_RUNTIME_H
 
@@ -116,6 +121,41 @@ SL_API sl_rate sl_clock_video_rate(void);
 SL_API void sl_clock_pause(void);
 SL_API void sl_clock_resume(void);
 SL_API int sl_clock_is_paused(void);
+/* Where an image presented at present_ns sits between the previous tick and the current one, from 0 (the previous
+   tick's state) to 1 (the current tick's, reached at the next tick's deadline). It never extrapolates, and holds
+   still while paused. 1 when stopped and before the second tick. Any thread. */
+SL_API double sl_clock_alpha(uint64_t present_ns);
+/* When the next tick is due on the runtime's clock; UINT64_MAX while paused or stopped. Any thread. */
+SL_API uint64_t sl_tick_next_deadline_ns(void);
+
+/* ---- Callback mode ------------------------------------------------------------------------------------------- */
+
+typedef struct sl_loop_desc {
+    /* One tick of simulation; info is the tick just begun, its boundary's work done. Required. */
+    void (*tick)(void* user, const sl_tick_info* info);
+    /* One image at present_ns, between the previous and current tick at alpha. NULL: nothing is presented. */
+    void (*present)(void* user, double alpha, uint64_t present_ns);
+    /* Reports the platform's events up to now_ns to input and the rest of the main side. Called before any retrace
+       or tick due by now_ns fires or begins, and at least once per pass of the loop. NULL: nothing to pump. */
+    void (*pump)(void* user, uint64_t now_ns);
+    /* Images per second, at present_rate's event times from the loop's start; one that the loop falls behind is
+       skipped. Zero: one image after each tick, at alpha 1, which is presentation with interpolation off. */
+    sl_rate present_rate;
+    /* Nonzero: an image every pass of the loop, as often as it can, instead of at present_rate. Real time only. */
+    int32_t uncapped;
+    void* user;
+} sl_loop_desc;
+
+/* Runs the loop on the calling thread, which becomes the tick thread, until sl_runtime_quit or the runtime stops.
+   The callbacks run on this thread and must not wait for ticks or retraces (those calls fail with
+   SL_ERROR_UNSUPPORTED); stopping the runtime from one ends the loop. SL_OK after sl_runtime_quit,
+   SL_ERROR_NOT_INITIALIZED when the runtime is or becomes stopped, SL_ERROR_INVALID_ARGUMENT for a missing tick, an
+   invalid present_rate or uncapped in deterministic mode, SL_ERROR_BUSY while another thread drives ticks or a
+   loop runs, SL_ERROR_UNSUPPORTED from a retrace callback or interrupt. The thread that started the runtime. */
+SL_API sl_result sl_runtime_run(const sl_loop_desc* desc);
+/* Asks the running loop to return once its callback or wait in progress ends, within one tick or image. Any
+   thread. */
+SL_API void sl_runtime_quit(void);
 
 SL_EXTERN_C_END
 

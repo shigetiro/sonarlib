@@ -105,6 +105,16 @@ class Runtime {
     // up to the catch-up limit per stall. The calling thread becomes the tick thread. Fails with SL_ERROR_BUSY
     // while another thread drives ticks, SL_ERROR_UNSUPPORTED from a retrace callback.
     sl_result wait_tick(Tick* out = nullptr);
+    // What callback mode runs before anything due fires or begins: the platform's events up to now_ns.
+    struct Pump {
+        void (*fn)(void* user, uint64_t now_ns) = nullptr;
+        void* user = nullptr;
+    };
+    // Callback mode's wait (sl_runtime_run): drives ticks as wait_tick() does, until a tick begins (*began is
+    // true and *out is the tick) or time reaches until, whichever comes first; a tick due at until begins first.
+    // Every pass calls pump, outside the lock, with the time it is about to fire retraces and begin ticks for, so
+    // the events it reports are in their partitions. Fails as wait_tick() does.
+    sl_result wait_event(uint64_t until, Pump pump, Tick* out, bool* began);
     // Waits for the next retrace and returns the retrace count after it. Any thread; SL_ERROR_UNSUPPORTED from a
     // retrace callback.
     sl_result wait_retrace(uint64_t* count = nullptr);
@@ -136,14 +146,16 @@ class Runtime {
     // (TickClock::alpha). Any thread.
     Tick current_tick() const;
     double alpha(uint64_t present_ns) const;
+    // When the next tick is due on the runtime's clock; UINT64_MAX while paused or stopped. Any thread.
+    uint64_t next_tick_deadline() const;
 
   private:
     using Lock = std::unique_lock<std::mutex>;
 
-    // Waits until done() holds, firing retraces and, when drive is set, beginning ticks. The lock is held on
-    // entry and on return.
+    // Waits until done(now) holds, firing retraces and, when drive is set, beginning ticks and waking by until.
+    // The lock is held on entry and on return.
     template <class Done>
-    sl_result wait(Lock& lock, bool drive, Done done);
+    sl_result wait(Lock& lock, bool drive, uint64_t until, Done done);
     // Begins the next tick if one is due at now, then runs the tick hook outside the lock. True when one began.
     bool begin_tick(Lock& lock, uint64_t now);
     // Fires the retraces due at now and wakes the waiters when any fired.
@@ -180,6 +192,7 @@ class Runtime {
     Fixed fixed_ = Fixed::none;
     bool held_ = false;  // hold_begin returned true for the open fixed point
     bool fired_ = false; // retraces fired or a tick began since the last fixed point
+    Pump pump_;          // the driving thread's, inside wait_event
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> ticks_{0};
     std::atomic<uint64_t> retraces_{0};

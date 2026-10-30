@@ -17,6 +17,9 @@ In exchange, every port gets features the original hardware never had:
 - built-in upscaling, anti-aliasing and post-processing;
 - widescreen with anchored HUDs;
 - deterministic replays and headless runs;
+- 64-bit little-endian builds, with the type, compiler-flag and byte-order work that is the same in every game done once;
+- saves in a modern store that still import and export original card files;
+- one mod system for every port: data, script and native mods, with services, events and function hooks;
 - a validation harness against the original game running in Dolphin.
 
 The library owns the clock, threads, memory and the frame, so it also sees what each frame contains: objects, cameras, lights and passes. [docs/capabilities.md](docs/capabilities.md) covers what that enables beyond porting: performance that scales on the GPU and across cores, shadows and reflections without hand tagging, and tools for decompilation projects.
@@ -33,29 +36,31 @@ sonarlib answers a different question. It asks what a modern runtime for decompi
 |---|---|---|
 | What the game calls | The console SDK: GX, VI, PAD, DVD, CARD, OS | The sonarlib API, reached through middleware kits at a few seams per game |
 | GPU work model | Global GX state changed per draw and decoded from an emulated FIFO | Retained frames: immutable meshes and materials, plus transforms tagged with stable identities |
-| Console data formats | Decoded at runtime on each use | Converted at import or load time; runtime decoding only for data the game builds itself |
+| Console data formats | Decoded at runtime on each use | Converted when the player's build imports the game; runtime decoding only for data the game builds itself, cached |
 | Time | The game's own vsync loop | The runtime owns the simulation clock and presentation: fixed or variable tick, any display rate, interpolation |
 | Resolution and post-processing | Internal resolution scale | Render resolution separate from output, dynamic resolution, upscalers, a post-processing chain, HUD anchoring |
 | Audio, threads, OS semantics | Not provided | A voice engine with console-equivalent effects, and a console CPU model for threads and interrupts |
 | Platforms | GameCube and Wii SDKs | GameCube, then Wii on the same GPU path, then Switch; the API is not shaped like any one console's SDK |
 | Validation | Not provided | Dolphin FIFO-log oracle, golden frames, frame-rate sweeps |
+| Mods | Built by each port (Dusklight's mod system is about 23,000 lines) | Library feature: loader, services, events and function hooks. Ports add game services. |
 
-Ports built on aurora add these features one game at a time. Dusklight, the Twilight Princess port, adds simulation decoupled from presentation, interpolation, render scale, bloom and texture replacement. That takes about 75,000 lines of its own code, edits in about 500 decompilation files, and interpolation handlers per subsystem ([reference-projects.md](docs/reference-projects.md)). sonarlib's bet is that most of that work belongs in a library, shared by every game that uses the same middleware.
+Ports built on aurora add these features one game at a time. Dusklight, the Twilight Princess port, adds simulation decoupled from presentation, interpolation, render scale, bloom and texture replacement. That takes about 75,000 lines of its own code, edits in about 1,660 decompilation files, and interpolation handlers per subsystem ([reference-projects.md](docs/reference-projects.md)). sonarlib's bet is that most of that work belongs in a library, shared by every game that uses the same middleware.
 
 GameCube knowledge does not disappear. It has a fixed home:
 
-- **`formats/`** holds the GX texture, display-list and material decoders, the N64 display-list interpreter and the audio codecs.
+- **`formats/`** holds the GX texture, display-list and material decoders, THP video, disc images and original save files.
 - **`kits/`** holds the middleware adapters.
+- **`gx-frontend`** is the transitional GX front end, which ports may link while they convert seam files.
 
-Core sonarlib never includes either. The materials model can express everything the GameCube's TEV pipeline can, because the content was authored for TEV. That expressiveness lives in an immutable material object created at load time, not in a per-draw global state machine.
+Core sonarlib never includes any of them. The materials model can express everything the GameCube's TEV pipeline can, because the content was authored for TEV. That expressiveness lives in an immutable material object created at load time, not in a per-draw global state machine.
 
 ## Principles
 
-1. **Native API, console formats at the edges.** Console encodings appear only in `formats/` and `kits/`, and in the test oracle.
+1. **Native API, console formats at the edges.** Console encodings appear only in `formats/`, `kits/`, the transitional GX front end, and the test oracle.
 2. **The seam is the middleware.** Ports replace the backends of the middleware layer (JSystem, HSD, emu64, MusyX, sead, `ml::Dev*`) and a short, audited list of game files. They do not replace every SDK call site. The seam audit measures this.
 3. **The runtime owns time.** Simulation runs on ticks. Presentation samples the two latest ticks. Simulation results never depend on the display rate.
 4. **Exact when asked.** With enhancements off and render scale at 1x, sonarlib reproduces the original's output within the tolerances in [docs/validation.md](docs/validation.md). Every library enhancement is opt-in. How far a port departs from the original game is the port's choice.
-5. **No console code in the library.** Decompiled SDK code is a behavioral reference only; sonarlib contains no Nintendo code or data.
+5. **No console code in the library, no game in the port.** Decompiled SDK code is a behavioral reference only; sonarlib contains no Nintendo code or data. Ports ship as source, and each player builds one from their own copy of the game ([decisions.md](docs/decisions.md) D38).
 6. **OpenGL never limits the design.** SDL_GPU (Vulkan, D3D12, Metal) is the primary backend. OpenGL is a full backend for reach. A feature that needs SDL_GPU says so in its capability flags.
 7. **Defaults, not a mold.** A port does not have to be a copy of the original game. It may change rules, add content and add systems. Every library service is a default that a port can extend or bypass: programmable materials for its own content and passes, state-sampled presentation for its own renderer, worker threads off the CPU token, its own settings. A feature that needs rules from port code binds only the ports that claim it, the way a port claims the Exact tier by passing its tests.
 
@@ -73,7 +78,7 @@ Core sonarlib never includes either. The materials model can express everything 
 | [capabilities.md](docs/capabilities.md) | What the library's layer enables beyond porting: performance, rendering, time, audio, simulation, tools, limits |
 | [roadmap.md](docs/roadmap.md) | Milestones and exit criteria |
 | [decisions.md](docs/decisions.md) | Decision records, open questions, known risks |
-| [reference-projects.md](docs/reference-projects.md) | Measured seams of target decompilations, and prior art with licenses |
+| [reference-projects.md](docs/reference-projects.md) | Measured seams of target decompilations, prior art with licenses, and mods and saves in other ports |
 
 ## License
 

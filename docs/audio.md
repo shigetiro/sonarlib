@@ -39,7 +39,7 @@ A voice reads a source, resamples it, applies volume and filters, and sends to b
 | Resampling | Exact: the console's interpolation, matched to the DSP's taps. Liberty: high-quality windowed sinc. |
 | Volume | Per-frame ramps (start and delta), as the hardware did |
 | Mix | Main left, right and surround, plus aux A and aux B sends with their own volumes |
-| Filters | One-pole low-pass and biquad, for middleware that used them |
+| Filters | One-pole low-pass and biquad, and the IIR, 8-tap FIR and distortion stages of JAudio's DSP channels, for middleware that used them |
 | Priority | Voice pools with priority and stealing, sized per kit to match the middleware's own pool (MusyX in PSO uses 48 voices) |
 
 **Mixing domain.** In the Exact tier, voices mix at 32 kHz like the DSP, and the result is resampled once to the device rate. Otherwise they mix at the device rate directly.
@@ -58,11 +58,12 @@ They are reimplemented from documented behavior and checked against reference re
 
 ## Codecs
 
-`formats/dsp` contains:
+The ADPCM decoders live in `base`, so voices, the importer and format modules share one copy:
 
 - the DSP-ADPCM decoder, bit-exact;
-- the disc-streaming ADPCM decoder used for CD-quality music tracks;
-- helpers for reading ADPCM coefficient tables from middleware sound banks.
+- the disc-streaming ADPCM decoder used for CD-quality music tracks.
+
+Kits read ADPCM coefficient tables from their middleware's sound banks.
 
 `formats/thp` decodes the console's THP video format: motion JPEG with ADPCM audio.
 
@@ -71,9 +72,11 @@ They are reimplemented from documented behavior and checked against reference re
 | Kit | Games | Seam |
 |---|---|---|
 | `musyx` | PSO, plus many third-party GameCube games | MusyX's hardware layer: about 40 functions (voice start and stop, pitch, volume, ADSR, sample-rate conversion type, studio and aux routing, streams) mapped to voices and buses |
-| `jaudio` | Twilight Princess and other JAudio2 games | The DSP channel interface: `JASDsp::TChannel` parameter blocks and about 34 functions. The custom DSP microcode's per-channel work becomes voice parameters. |
-| AX-style mapping | Melee (`synth.c` and `axdriver.c`) | AX voice parameter blocks mapped to voices. A port replaces the two files that call AX. |
-| PCM stream | Animal Crossing's `jaudio_NES`, and any middleware that already mixes in software | The middleware's own software synthesis runs as decompiled. Its output feeds a streamed voice. |
+| `jaudio` | Twilight Princess and other JAudio2 games; Animal Crossing's earlier JAudio (`jaudio_NES`) | The DSP channel interface. In JAudio2: `JASDsp::TChannel` parameter blocks and about 34 functions. In Animal Crossing: the 27 `DSP_*` functions of `dspinterface.c`. The custom DSP microcode's per-channel work, filters included, becomes voice parameters. |
+| `ax` | Melee (`synth.c` and `axdriver.c`) | AX voice parameter blocks mapped to voices. A port replaces the two files that call AX. |
+| Stream voice (no kit) | Middleware that mixes in software | The middleware's own software synthesis runs as decompiled, and its output feeds a streamed voice. |
+
+Animal Crossing uses both of the last paths. Its sequenced music and sounds play on DSP channels through `jaudio`. It also mixes on the CPU: an N64-style synthesizer (`rspsim.c`) and the NES emulator's sound (`emusound.c`). Those mixes run as decompiled and feed stream voices.
 
 ARAM transfers become copies into host memory. Kits keep the middleware's ARAM addresses as offsets into a host buffer.
 

@@ -8,14 +8,16 @@
    game adapter: the game's seam files, loop hookup, asset importer
         │
  kits/            middleware adapters, shared across games
-   hsd · jsys (j3d, j2d, jpa, jut, jkr) · jaudio · musyx · emu64 · sead · mldev
+   hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · sead · mldev · card
+        │
+ gx-frontend      transitional GX front end, linked only by ports with listed seam files (D20)
         │
  formats/         console data formats, no runtime state of their own
-   gx (textures, display lists, materials, FIFO logs) · n64 (F3DEX2 Gfx) · dsp (ADPCM, AX effects)
-   thp (video) · disc (GCM/ISO/RVZ reader) · maxwell (Switch shader translation, later)
+   gx (texture, display-list and material decoders, FIFO logs) · dsp (DSP channel model) · thp (video)
+   disc (GCM/ISO/RVZ reader) · card (original save files)
         │
  core             the native API games and kits call
-   runtime (loop, clock, presentation, pacing) · render · audio · input · fs · os · ui
+   runtime (loop, clock, presentation, pacing) · render · audio · input · fs · os · mod · ui
         │
  backends
    gpu/sdlgpu (Vulkan, D3D12, Metal) · gpu/gl (GL 3.3+, GLES 3.0+) · SDL3 platform and audio
@@ -25,13 +27,14 @@ Every module also has a home in the repository:
 
 ```
 include/sonar/      public C headers: one header per core module, plus kit and format headers
-src/core/           runtime, render, audio, input, fs, os, ui
+src/core/           runtime, render, audio, input, fs, os, mod, ui
 src/gpu/            the render hardware interface (RHI), with sdlgpu/ and gl/
-src/base/           allocators, containers, hashing, math, endian, logging, job system
+src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
 formats/<name>/     each format module: include/, src/, tests/
 kits/<name>/        each kit: include/, src/, tests/
 shaders/            HLSL sources, compiled offline for every backend
-tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter
+tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest,
+                    state-dump compare, save converter, draw-class rule analysis, Maxwell shader translation (later)
 tests/              unit, integration, golden and sweep tests
 examples/           small programs that exercise the API
 docs/
@@ -44,30 +47,32 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 1. `base` depends on nothing but the C and C++ standard libraries.
 2. `core` depends on `base` and the backends. It never includes `formats/` or `kits/`.
 3. A format module depends on `base`. It may depend on `core` only to build core objects (meshes, textures, materials) through the public API.
-4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other, except where one declares a shared kit: `jsys` common code is used by `j3d`, `j2d` and `jpa`.
-5. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
-6. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types.
+4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other. `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
+5. Only a port links `gx-frontend`. Core, formats and kits never depend on it.
+6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
+7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types.
 
 ## Module responsibilities
 
 | Module | Owns | Does not own |
 |---|---|---|
-| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff | Game state |
+| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage | Game state |
 | `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing | Console formats |
 | `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
-| `input` | Devices, bindings, virtual controller profiles, per-tick input partitioning, recording and replay | Game-specific button meanings |
+| `input` | Devices, bindings, virtual controller profiles, per-tick and per-retrace input partitioning, rumble, recording and replay | Game-specific button meanings |
 | `fs` | Virtual file system mounts, async reads, packages, user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |
-| `os` | Threads, the console CPU model, message queues, alarms, fibers, the time base | |
-| `ui` | Optional overlay: settings, statistics, debug views | |
+| `os` | Threads, the console CPU model, message queues, alarms, fibers, the time base, the virtual retrace clock, the console calendar and system settings, reset, the arenas that hold the game's heaps and ARAM | The game's own heap managers, which run inside the arenas |
+| `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
+| `ui` | Optional overlay: settings, statistics, debug views, the save and mod managers | |
 | `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
-| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls | The middleware's own logic, which stays as the decompilation wrote it |
+| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card. | The middleware's own logic, which stays as the decompilation wrote it |
 
 ## Public API conventions
 
 The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, calls it directly. A header-only C++ wrapper adds RAII and spans for C++ games.
 
 - **Prefixes.** Functions are `sl_<module>_<verb>`, types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`.
-- **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds.
+- **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds. Releasing a handle is deferred until no queued or presented frame refers to it, so the game may release objects at any point in a tick.
 - **Descriptors.** Creation takes a descriptor struct suited to C99 designated initializers. A zeroed field means the documented default, so new fields never break old callers.
 - **Errors.** Functions return `sl_result` or a handle. Nothing throws across the API. Programming errors assert in debug builds and log in release builds.
 - **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread.
@@ -104,11 +109,12 @@ The game thread and the main thread meet at one point: frame submission. The gam
   - xxHash
   - a GL loader generated from the Khronos registry
   - Dear ImGui, optional, for the overlay
+  - a function-hooking library and a script runtime, optional, for mods (D37, Q16)
 - **Build-time tools:**
   - DXC or glslang (HLSL to SPIR-V)
   - SDL_shadercross (SPIR-V to DXIL and MSL)
   - SPIRV-Cross (SPIR-V to GLSL and ESSL)
   - The build fetches or vendors them at pinned versions, so a contributor needs only CMake and a compiler.
-- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those listed here are under zlib, MIT, BSD or Apache 2.0. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
+- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those named here are under zlib, MIT, BSD or Apache 2.0. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
 
-Ports consume sonarlib in one of two ways: as a CMake package (`find_package(sonarlib)`), or as a subdirectory or submodule. Kits and format modules are separate targets (`sonar::kit_hsd`, `sonar::fmt_gx`), so a port links only what it uses.
+Ports consume sonarlib in one of two ways: as a CMake package (`find_package(sonarlib)`), or as a subdirectory or submodule. Kits, format modules and the front end are separate targets (`sonar::kit_hsd`, `sonar::fmt_gx`, `sonar::gx_frontend`), so a port links only what it uses.

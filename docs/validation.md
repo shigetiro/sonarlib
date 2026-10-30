@@ -1,6 +1,6 @@
 # Validation
 
-sonarlib must show that it renders and sounds like the original before ports can rely on it, and ports must show that they behave like the original. Every claim of fidelity in these documents is checked by a test listed here.
+sonarlib must show that it renders and sounds like the original before ports can rely on it, and ports that claim the Exact tier must show that they behave like the original. Every claim of fidelity in these documents is checked by a test listed here.
 
 ## Test tiers
 
@@ -9,7 +9,7 @@ sonarlib must show that it renders and sounds like the original before ports can
 | Unit | Nothing | CI, every platform |
 | Synthetic | Generated test scenes and sounds, no game data | CI, every platform and backend, headless |
 | Corpus | FIFO logs and audio captures from games the developer owns | Local and private CI only. Game data is never committed. |
-| Port | An imported game | The port's own CI or local runs |
+| Port | The developer's own copy of the game, built and imported as a player would ([porting-model.md](porting-model.md)) | Private CI and local runs only. Public CI runs the Unit and Synthetic tiers. |
 
 A test target registered with a tier that is not actually run fails the build. This keeps "test exists" from being mistaken for "test passes".
 
@@ -80,7 +80,7 @@ Requirements:
 1. **Simulation state is identical at every rate.** Game state hashes per tick, or the port's own state dump, must match.
 2. **At alpha = 1 the presented frame is bit-identical** to the frame rendered without interpolation.
 3. **Presented frames are monotonic.** No tagged transform moves backward in time between consecutive presented frames, except at recorded snaps.
-4. **Every snap has a recorded cause**: cut, teleport, no match, threshold, or rate change.
+4. **Every snap has a recorded cause**: cut, teleport, no match, threshold, scene load, or history gap.
 
 ## Determinism
 
@@ -89,11 +89,11 @@ A port that claims Exact-tier simulation ([decisions.md](decisions.md) D26) pass
 1. **Native determinism.** The same inputs give the same per-tick state on every host, compiler, optimization level and presentation rate.
 2. **Parity with the original.** That state matches what the original game computed on its hardware.
 
-Both run in deterministic mode ([platform.md](platform.md)), where every time source the game can observe follows the tick counter. Level 1 is cheap and runs in public CI. Level 2 needs captures from Dolphin and runs on the private corpus. Neither proves the absence of divergence. What a port can claim is "no divergence over N hours of corpus", with N published.
+Both run in deterministic mode ([platform.md](platform.md)), where every time source the game can observe follows the tick counter. Level 1 is cheap. The library's own determinism tests on synthetic programs run in public CI; port replays need the game, so they run on private runners. Level 2 needs captures from Dolphin and runs on the private corpus. Neither proves the absence of divergence. What a port can claim is "no divergence over N hours of corpus", with N published.
 
 ### Native determinism
 
-- **Replay hash matrix.** Each CI host replays the port's scripted inputs and writes a hash of the game's state per tick. The hashes from Clang, GCC and MSVC, at debug and release, on x86-64 and ARM64, must all agree. A mismatch reports the first differing tick.
+- **Replay hash matrix.** Each private CI host replays the port's scripted inputs and writes a hash of the game's state per tick. The hashes from Clang, GCC and MSVC, at debug and release, on x86-64 and ARM64, must all agree. A mismatch reports the first differing tick.
 - **Frame-rate sweep.** Requirement 1 of the sweep above.
 - **Sanitizers.** The replays also run under AddressSanitizer, UndefinedBehaviorSanitizer and, on Clang, MemorySanitizer. Decompiled code can read uninitialized memory or read past an array into the next variable, which the console tolerated and which 64-bit layouts change ([decisions.md](decisions.md) R18).
 
@@ -136,7 +136,7 @@ Budgets are checked in CI on a reference machine profile. They fail the build wh
 
 ## Seam audit
 
-[porting-model.md](porting-model.md) defines the seam audit. It runs as a test in each port, so a rise in seam counts fails CI exactly like a failing frame.
+[porting-model.md](porting-model.md) defines the seam audit. It runs as a test in each port, so a rise in seam counts fails the port's CI exactly like a failing frame. It reads only source and build files, so it can run in public CI.
 
 ## Captures
 

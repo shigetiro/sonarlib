@@ -2,7 +2,7 @@
 
 ## Fidelity tiers
 
-Every rendering feature declares a fidelity tier.
+Every library feature declares a fidelity tier: rendering, and also audio, time and input features. The tiers are defined here because most features are rendering.
 
 | Tier | Meaning | Examples |
 |---|---|---|
@@ -11,7 +11,7 @@ Every rendering feature declares a fidelity tier.
 | Liberty | Changes the look on purpose | Bloom, ambient occlusion, new shadows and reflections, texture replacement |
 | Platform | Exists only on the host | Window modes, HDR output, present modes |
 
-Presentation and Liberty features are off by default. Each one has a setting and a capability flag.
+The library's Presentation and Liberty features are off by default. Each one has a setting and a capability flag. A port's own Changes ([decisions.md](decisions.md) D34) are Liberty, and the port chooses whether each is on by default.
 
 ## GPU layer
 
@@ -65,11 +65,13 @@ HLSL ──DXC or glslang──▶ SPIR-V ──▶ Vulkan
 
 Classic materials (below) need many shader variants. Three mechanisms cover them without runtime stutter.
 
-1. **Specialized variants baked at import.** Materials are known at load time, so a port's importer enumerates every combiner configuration its assets use. The build compiles one specialized shader per configuration and ships them in a shader package.
+1. **Specialized variants baked at import.** Materials are known at load time, so a port's importer enumerates every combiner configuration its assets use. The bake compiles one specialized shader per configuration into a shader package. It runs as part of the player's build of the port, because the configurations come from the player's copy of the game ([porting-model.md](porting-model.md)).
 2. **A combiner ubershader.** One shader per backend interprets any combiner configuration from a material descriptor buffer, the way Dolphin's ubershaders do. It draws any configuration not in the baked set, so nothing is skipped or stalls. Each miss is logged, and the next import bake picks it up.
 3. **Runtime specialization**, where it is cheap:
    - **`gl`:** GLSL is generated and compiled on a worker thread. The draw switches from the ubershader once the specialized program is ready.
    - **`sdlgpu`:** runtime specialization is optional. It links SDL_shadercross and its compilers, which are large, so the default is baked variants plus the ubershader.
+
+Some games build materials at runtime. Animal Crossing's emu64 makes a GX material from each N64 combine mode and render mode it meets. Such materials are keyed by the state that produced them. The bake covers them from the importer's scan of the game's static display lists and from the misses logged on the player's machine; the ubershader draws the rest.
 
 Pipelines bake blend, depth, rasterizer, vertex layout and target formats. The pipeline cache:
 
@@ -100,6 +102,8 @@ sl_frame_submit(f);
 ```
 
 The presenter renders submitted frames as many times as the display needs, blending transforms and parameters between the two latest frames ([time-and-interpolation.md](time-and-interpolation.md)). Recording happens once per tick, so game draw code runs at the simulation rate and never per presented frame.
+
+**Null render sink.** Headless runs and tests submit frames to a null render sink. It creates no GPU device, checks each frame's handles and structure, and can write a hash per frame. Recording costs the same as with a GPU, so simulation timing is unchanged.
 
 **Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
 
@@ -142,7 +146,7 @@ Textures written by the CPU at runtime go through the same decoders, cached by c
 
 ### Classic materials
 
-A classic material can express everything the GameCube's TEV pipeline can. It is an immutable object created from a description, usually by a format module from GX register data in an asset, or by the GX front end from state it has seen.
+A classic material can express everything the GameCube's TEV pipeline can. It is an immutable object created from a description, usually by a format module from GX register data in an asset, by a kit at runtime, or by the transitional GX front end from state it has seen.
 
 The description covers:
 
@@ -198,7 +202,7 @@ Copies stay on the GPU. They scale with render scale by default. A kit can mark 
 
 **Readbacks.** The CPU reading pixels back can affect gameplay. Twilight Princess uses `GXPeekZ` for visibility checks. sonarlib offers:
 
-- **`sl_query_depth`.** Results arrive one or two ticks later. The kit or port adapts the caller to the delay.
+- **`sl_query_depth`.** Results arrive a fixed number of ticks later, set per port (one by default). The kit or port adapts the caller to the delay. The delay never depends on GPU load: when the GPU is behind, the tick that receives the result waits for it, so behavior driven by queries is the same on every host.
 - **`sl_query_occlusion`.** For "is this point visible" checks, the more common reason for a depth read.
 - **Synchronous reads.** Allowed only at 1x without interpolation, as an Exact-tier fallback for validation. They stall the GPU.
 
@@ -213,9 +217,32 @@ Views are recorded in *logical* coordinates: the console's framebuffer space, fo
 
 1. **Wider logical space.** The main 3D view gets a wider logical width, and its projection widens horizontally. Vertical field of view is unchanged.
 2. **Anchored 2D.** Each 2D layer item carries an anchor (left, center, right, stretch) and an aspect mode. Kits set these for each middleware's 2D system, and ports override them per element where a game draws HUD elements through 3D views.
-3. **Wider culling.** A hook widens game-side frustum culling so objects at the new edges are not culled. This needs a port edit, of the Enhancement kind.
+3. **Wider culling.** A culling hook stops the game from culling objects at the new edges, without changing what game code sees ([Distance and detail](#distance-and-detail)). This needs a port edit, of the Enhancement kind.
 
 **The 2D layer composites after upscaling**, at output resolution. HUD text and icons are never blurred by the upscaler or by temporal anti-aliasing.
+
+## Distance and detail
+
+On the console, draw distance and detail were fixed. The game culls objects by distance and screen bounds, picks a level of detail, and hides the edge with fog. Players expect to change these, and the library provides the settings, the overlay page and the hooks.
+
+| Option | Changes | Hook | Tier |
+|---|---|---|---|
+| Object draw distance | Scales the game's distance and screen-bounds culling | The game's cull check (port), or the middleware's (kit) | Presentation in draw-only mode; Liberty in draw-and-update mode |
+| Far plane | Moves each view's far clip plane out | None: views carry the camera ([decisions.md](decisions.md) D30) | Presentation |
+| Level of detail | Biases model detail choices toward the detailed model | Where the game or middleware picks a model | Presentation |
+| Effect distance | Scales particle and effect culling | The particle kit (JPA, HSD particles) | Presentation |
+| Fog | Moves fog start and end with draw distance, or turns fog off | None: fog is a per-draw parameter | Liberty |
+| Texture detail | Mip LOD bias and anisotropy | None: samplers | Presentation |
+| Shadow distance and resolution | Shadow maps from extra views | None | Liberty |
+
+**Drawing and updating.** In many games one check decides both what is drawn and what is simulated. Animal Crossing computes each actor's cull flag in its draw pass from the projection matrix. The update pass then skips culled actors that do not move while culled, and culled villagers outside the player's map block are deleted. Widening that check, for draw distance or for widescreen, would change simulation. A culling hook therefore returns two results ([decisions.md](decisions.md) D40):
+
+- **The game's result**, computed with the original camera and distances. Game code keeps reading this one.
+- **The drawing result**, computed with the options applied. Only drawing reads it.
+
+A draw distance option has two modes. In **draw-only** mode, simulation is unchanged. Objects shown only because of the option can stand still, because the game does not update them, and some appear only once the game would have created them. In **draw-and-update** mode, game code reads the widened result too: distant objects move, and the run is no longer Exact. A port offers it only where it has checked the effect on gameplay, and replays record the mode, like the mod set.
+
+Detail choices made by game code stay at tick rate, like other discrete outputs ([time-and-interpolation.md](time-and-interpolation.md)). A port whose game has a distance or detail decision outside these hooks, such as grass density or animation detail for distant actors, adds an option for it under `port.*`.
 
 ## Post-processing and upscaling
 
@@ -227,7 +254,7 @@ The post chain runs between the 3D scene and the 2D layer. Every stage is option
 | Sharpen | RCAS, CAS | Presentation | All |
 | Anti-aliasing | MSAA on scene targets, SMAA, FXAA | Presentation | All |
 | Temporal (later) | TAA, temporal upscaling (FSR 2 sources, Snapdragon GSR 2) | Presentation | `sdlgpu` first |
-| Color | Tone mapping, color grading lookup tables, gamma | Liberty | All |
+| Color | Tone mapping, color grading lookup tables, gamma, color-vision filters | Liberty | All |
 | Effects | Bloom, ambient occlusion, depth of field, screen-space reflections | Liberty | All; some `sdlgpu` only |
 | Output | SDR, HDR10, extended linear | Platform | `sdlgpu` |
 

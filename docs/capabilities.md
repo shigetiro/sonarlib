@@ -40,19 +40,24 @@ A translation layer sees GX register writes and matrices already multiplied by t
 | Presentation at any rate, with the original tick rate | Structural | Presentation | Owner hook, snap sites | M4 |
 | Small, fixed CPU cost per presented frame | Structural | — | None | M4 |
 | Simulation, preparation, presentation and GPU work in parallel | Structural | — | None | M1, M4 |
-| No runtime format decoding, no shader stutter | Shared | — | None | M3 |
+| No format decoding for imported data, no shader stutter | Shared | — | None | M3 |
 | Draw-only middleware work on the GPU | Shared | — | None | M6, M7 |
 | Render scale, dynamic resolution, upscaling | Shared | Presentation | None | M4, M8 |
 | Temporal anti-aliasing and upscaling | Structural | Presentation | None | M8 |
 | Extra views: shadow maps, reflections, photo mode | Structural | Liberty | Culling hooks | M8 |
 | Draw classes without hand tagging | Structural | Liberty | Rule files only | M8 |
 | Per-pixel lighting from the game's own lights | Structural | Liberty | None | M8 |
-| Deterministic replays and headless runs | Structural | — | None | M1 |
+| Deterministic replays and headless runs | Structural | — | One registration call per structure in the state hash | M1, M5 |
 | State dumps that name the first diverging variable | Structural | — | None | M1 |
 | Snapshots: rewind, run-ahead, rollback | Structural | Liberty | The port keeps all game-visible state in the arena | Not planned; a port can opt in |
 | Discrete surround and spatial audio | Shared | Liberty | None | Not scheduled |
 | Sanitizer replays for decompilations | Native | — | None | M6 |
+| Online play for local multiplayer games | Structural | Liberty | Session setup in the port | Not scheduled |
 | Asset tools that render like the game | Shared | — | None | M3 |
+| Saves in a modern store that import and export original files | Shared | — | Conversion at the card buffer, or a replaced save seam | M1, M6, M7 |
+| Mods: data, scripts and native code, with services, events and function hooks | Shared | Liberty | Game services and events | M8 |
+| Mods that run on every port | Shared | Liberty | None | M8 |
+| Draw distance, level of detail, effect distance, fog | Shared | Presentation; Liberty for draw-and-update | Culling and detail hooks | M8 |
 | Camera and field-of-view changes | Structural | Liberty | Fixes per game | Not scheduled |
 
 ## Performance
@@ -87,12 +92,12 @@ GPU            render presented frames
 audio          mix on the device thread; middleware on the audio frame thread
 ```
 
-### No runtime format work
+### No format work for imported data
 
 - **Textures** convert at import. CMPR becomes BC1 without re-encoding, so the GPU samples the original compressed data. Textures the game writes at runtime decode once, cached by content hash.
 - **Meshes** convert at import into native vertex layouts and triangle lists.
 - **Materials** become pipelines baked at import. Shaders compile offline, and the ubershader covers anything not baked, so no pipeline compile ever blocks a frame.
-- **Draw commands.** No game code encodes a GPU command stream, and nothing decodes one. A kit's draw is a few handles.
+- **Draw commands.** Outside display lists the game builds itself, no game code encodes a GPU command stream, and nothing decodes one. A kit's draw is a few handles. Game-built display lists decode once, cached by content hash.
 
 ### Middleware work on the GPU
 
@@ -109,7 +114,7 @@ This applies only to results the game never reads back. Joint matrices that game
 - **Batching.** Draws that a kit marks order-independent, such as opaque geometry with depth writes, are sorted by pipeline, instanced, and submitted as indirect draws. Draws whose order matters keep their recorded order, because GameCube content depends on it.
 - **Culling for extra views.** Shadow cascades and reflection views cull the recorded draws in a compute pass that writes indirect arguments.
 - **Pixels.** Render scale, dynamic resolution and temporal upscaling put pixel cost under the GPU budget. Dynamic resolution holds a frame-time target measured with fences.
-- **Copies and readbacks.** Copies stay on the GPU. Readbacks are asynchronous queries answered one tick later. Synchronous readback is kept only for validation at 1x.
+- **Copies and readbacks.** Copies stay on the GPU. Readbacks are asynchronous queries answered a fixed number of ticks later, one by default. Synchronous readback is kept only for validation at 1x.
 
 ### Workers
 
@@ -206,7 +211,7 @@ Deterministic mode ([decisions.md](decisions.md) D29) puts every time source the
 
 - **Replays and input movies.**
 - **Delay-based online play** for local multiplayer games, by exchanging inputs per tick. All players need the same build.
-- **Headless runs.** With frames recorded to the null sink, no GPU, and the null audio sink, simulation runs as fast as the CPU allows. Uses include the replay corpus in CI, bots, tool-assisted runs, and search.
+- **Headless runs.** With frames recorded to the null render sink, no GPU, and the null audio sink, simulation runs as fast as the CPU allows. Uses include the replay corpus in CI, bots, tool-assisted runs, and search.
 
 Emulators also offer input movies and netplay. The native difference is speed, and access to named game state.
 
@@ -234,7 +239,11 @@ The last two are permanent costs. Every library object added later needs save, r
 
 ## Modding and tools
 
-- **Data mods in one format.** The same formats for every game: texture packs, asset replacement, rule files and audio packs, through the virtual file system.
+- **One mod system for every port.** The loader, manifests, sandboxed scripts, services, events, function hooks, hot reload and the mod manager are library code ([platform.md](platform.md)). A port adds only its game services and events. Dusklight's mod system is about 23,000 lines, of which about four fifths name no game type; with sonarlib, each port writes only the last fifth.
+- **Mods across games.** A mod that uses only sonarlib and kit services, such as a photo mode, a free camera, an input display or a speedrun timer, runs on every port built on them.
+- **Mods get the library's features.** Mod content drawn through kits or the API interpolates, scales and gets classes like the game's. Mods are recorded with replays and saves, and network input to a mod is recorded per tick, so replays and online play keep working with mods on.
+- **Data mods in one format.** The same formats for every game: texture packs, asset replacement, rule files and audio packs, through the virtual file system. Files in the disc's formats are imported when the mod is installed, so mods made for the original game work.
+- **Saves.** A save manager imports and exports original card files and card images, so saves move between the port, Dolphin and a console.
 - **Semantic frame inspector.** Each draw shows its owner object, middleware object name, class, material as combiner stages, textures, and tick. A GPU debugger sees only API calls.
 - **Profiling.** Per-tick and per-frame timings, and heap views of the game's own heaps, which kits know how to read.
 
@@ -260,11 +269,14 @@ What it gives up is parity with the original for what it changed. Dolphin traces
 ## Limits
 
 - **Logic tick rate.** Raising the game's own tick rate is never generic. Movement, physics and timers are tuned per tick.
-- **Culling.** Extra views and camera changes need culling hooks (R19).
-- **Gameplay readbacks.** `GXPeekZ` answers arrive a tick late, or synchronously at 1x.
+- **Culling.** Extra views, camera changes and draw distance need culling hooks (R19). Where one check gates both drawing and simulation, draw distance either draws objects the game does not update, or changes gameplay ([rendering.md](rendering.md)).
+- **Pop-in.** Objects the game has not created yet cannot be drawn, whatever the draw distance.
+- **Gameplay readbacks.** `GXPeekZ` answers arrive a fixed number of ticks late (one by default), or synchronously at 1x.
 - **Discrete outputs** stay at tick rate: text, flipbook frames, animation choices made by game code.
 - **Transitional front end.** Draws through the GX front end ([decisions.md](decisions.md) D20) carry camera-multiplied matrices and no kit class. They get analysis and rule-file classes only, and extra views skip them until the seam is converted.
 - **Same build.** Online play and replays shared between machines need identical builds that pass the hash matrix on every host involved.
+- **Native mods** are tied to the port build they were compiled against ([decisions.md](decisions.md) R20). Script and data mods are not. Platforms that forbid loading code, such as iOS and consoles, run script and data mods only.
+- **Cheat codes.** Gecko and Action Replay codes write to console addresses. Emulators honor them, and so can static recompilations, which keep console memory. A source port's data has host addresses and native layout, so the codes do nothing; their effects come back as script mods or settings.
 
 ## Design constraints
 
@@ -282,4 +294,6 @@ These must hold from the start, or the capabilities above become rewrites later.
 | Handles with generations, release deferred while queued frames use them | Asynchronous preparation, blending between ticks | [architecture.md](architecture.md) |
 | The thread interface hides the backend | A fiber backend later, for a port that wants snapshots | D33 |
 | Upscaler plugin interface | Vendor upscalers | D28 |
-| Culling-widen hooks | Widescreen, extra views | R19, [rendering.md](rendering.md) |
+| Events as one-line macros at seams; port builds with patchable function entries; the mod set recorded with replays | Mods that survive port updates, function hooks on every desktop platform, replays with mods on | D37, [platform.md](platform.md) |
+| Save data kept in the console's layout, with additions in sections of their own | Export to original files, saves independent of host and pointer size | D36 |
+| Culling hooks return the game's result and the drawing result separately | Widescreen, extra views and draw distance, without changing simulation | D40, R19, [rendering.md](rendering.md) |

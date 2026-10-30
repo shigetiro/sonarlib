@@ -16,13 +16,13 @@ Simulation runs only on ticks. Presentation only samples the two latest frames. 
 
 Decompiled games own their main loops, and they wait for vertical blank in many places: the main loop, load screens, error screens, memory-card prompts. sonarlib supports two ways to hand control to the runtime.
 
-**Game-thread mode** is the default for source ports. The game's own `main` runs on the game thread unchanged. The port replaces the wait for vertical blank in the video kit (`JUTVideo`/`JFWDisplay`, HSD's video code, `VIWaitForRetrace` sites) with `sl_tick_wait()`. That call does three things:
+**Game-thread mode** is the default for source ports. The game's own `main` runs on the game thread unchanged. The port replaces the wait that ends the game's frame, in the video kit (`JFWDisplay`, HSD's video code) or the game's own loop, with `sl_tick_wait`. That call does three things:
 
 1. submits the frame recorded so far;
 2. blocks until the next tick is due;
 3. starts the next tick's input partition.
 
-Every nested wait loop in the game works without change.
+Every nested wait loop in the game works without change. Other waits for vertical blank wait on the retrace clock instead (below).
 
 **Callback mode** suits games and rewrites whose loop is easy to invert. The runtime owns the loop and calls `tick()` and, optionally, `present(alpha)` callbacks.
 
@@ -30,11 +30,19 @@ Every nested wait loop in the game works without change.
 
 `sl_clock` is a fixed-rate accumulator over a rational tick rate. It holds exact integer time, so no error builds up over long sessions.
 
-- **Rate changes at runtime.** Animal Crossing runs gameplay at 20 Hz (`SetGameFrame(3)` in `m_play.c`) and menus at 60 Hz. The game calls `sl_clock_set_rate` at a tick boundary. The change takes effect on the next tick, and interpolation across the change uses tick timestamps, so it stays correct.
+- **Rate changes at runtime.** Animal Crossing runs gameplay at 20 Hz (`SetGameFrame(3)` in `m_play.c`) and menus at 60 Hz. The port turns the game's call into `sl_clock_set_rate` at a tick boundary, as a whole number of retraces per tick. The change takes effect on the next tick, and interpolation across the change uses tick timestamps, so it stays correct.
 - **Variable-rate games.** Games that measure elapsed time each tick run in variable mode. The clock reports real elapsed time, clamped, and frames carry their own timestamps.
 - **Catch-up limit.** After a stall, the runtime runs at most N ticks back to back (default 4). Beyond that, simulation time slows rather than spiraling.
 - **Pause.** On focus loss, the port chooses whether to pause; the console never had to. Paused time is excluded from simulation time.
 - **Console rate.** In the Exact tier, ports use the console's video rate (59.94 Hz, or 50 Hz for PAL). That keeps audio-synchronized content, such as streamed music cues and video, aligned. A port may offer a 60 Hz option at the Liberty tier.
+
+## The retrace clock
+
+The console raised a retrace interrupt at the video rate, and games run code on it apart from their frame loop. Animal Crossing's pad manager runs its own loop on `VIWaitForRetrace`: it reads the pads every retrace, accumulates button edges between game frames, and counts rumble per retrace. sonarlib keeps a virtual retrace clock beside the tick clock:
+
+- Retraces fall at the console video rate. A tick spans a whole number of them: three in Animal Crossing's 20 Hz gameplay, one in its menus.
+- Only the frame wait maps to `sl_tick_wait`. Other `VIWaitForRetrace` sites call `sl_retrace_wait`, and retrace callbacks run on retraces.
+- In deterministic mode, retraces are virtual: exactly as many per tick as the rate says, independent of wall time.
 
 ## Input timing
 
@@ -42,6 +50,8 @@ The `input` module timestamps every device event on the main thread. Each tick h
 
 - Events up to the deadline belong to that tick. Later events wait for the next tick.
 - Polled state, as when a game reads its pad once per tick, is sampled as of the deadline.
+
+- Retraces have deadlines too. Code that reads the pads every retrace sees each event in the retrace it fell in, so edges between game frames are kept.
 
 As a result, the same physical input sequence produces the same ticks at any display rate. The frame-rate sweep tests check this.
 
@@ -55,9 +65,11 @@ The presenter runs on the main thread. For each presented frame it:
 
 | Mode | Shows | Added latency | Use |
 |---|---|---|---|
-| Off | The latest frame, presented when it arrives | None | Default. Native-rate play, and latency-sensitive games such as competitive Melee |
+| Off | The latest frame, presented when it arrives | None | Native-rate play, and latency-sensitive games such as competitive Melee |
 | Interpolated | A blend of the previous and current frames | Up to one tick, half a tick on average | Any display rate above the tick rate |
 | Capped | Interpolated, limited to a target rate | As above | Battery and thermal limits |
+
+Each port chooses its default mode. One tick of latency is 17 ms at 60 Hz, 33 ms at 30 Hz, and 50 ms in Animal Crossing's 20 Hz gameplay, so a port weighs smoothness against response for its own game.
 
 | Pacing | Behavior |
 |---|---|
@@ -112,9 +124,9 @@ A draw with no identity is drawn at its current-tick state, without blending.
 |---|---|
 | No match in the previous frame | Show the current state |
 | A tagged object jumps further than its threshold (relative to its scale), or rotates more than 90° in one tick | Snap that object |
-| `sl_xform_snap(id)` | Snap an object. Ports call it on teleports, respawns and warps. |
-| `sl_camera_cut(view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
-| Tick-rate change, scene load, history gap longer than 250 ms | Snap everything |
+| `sl_xform_snap(frame, id)` | Snap an object. Ports call it on teleports, respawns and warps. |
+| `sl_camera_cut(frame, view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
+| Scene load, or a history gap longer than 250 ms | Snap everything |
 
 **Identity reuse.** Kits call `sl_xform_forget(owner)` when an object is destroyed, so a new object at a reused address is not blended with the old one. Keys also carry a generation number when the kit has one.
 
@@ -161,6 +173,9 @@ for (;;) {
     game_tick();                 /* reads input via the kits, simulates, records the frame */
     sl_tick_wait(rt);            /* submit, wait for the next tick, partition input */
 }
+
+/* a retrace loop that is not the frame loop, such as a pad manager */
+sl_retrace_wait(rt);
 
 /* inside kits or seam files */
 sl_xform x = sl_xform_set(f, SL_ID(jobj, 0), &mtx, SL_XF_DECOMPOSE);

@@ -1,6 +1,6 @@
 # Roadmap
 
-Each milestone has exit criteria that a test or a measurement can check. A milestone is done when its criteria pass in CI, not when its code exists. M1 and M2 can proceed in parallel; M3 depends on M2.
+Each milestone has exit criteria that a test or a measurement can check. A milestone is done when its criteria pass in CI, not when its code exists. Criteria that need a game run on private runners, with the developer's own copy built and imported as a player would ([porting-model.md](porting-model.md)); public CI runs the library's unit and synthetic tests. M1 and M2 can proceed in parallel; M3 depends on M2.
 
 ## Order of risk
 
@@ -22,11 +22,16 @@ The order puts the riskiest unknowns first:
 ## M1: Runtime and platform
 
 - Window and display handling.
-- The tick clock: rational rates, rate changes, catch-up limit.
+- The tick clock: rational rates, rate changes, catch-up limit. The retrace clock.
 - Pacing modes.
-- Input: devices, profiles, per-tick partitioning, recording and replay.
+- Input: devices, profiles, per-tick and per-retrace partitioning, removal, rumble, recording and replay.
 - Virtual file system, settings and logging.
+- The save store ([decisions.md](decisions.md) D36): sections, atomic writes, backups, migrations, and the in-memory store for deterministic mode.
 - The console CPU model: token, interrupt context, message queues, alarms.
+- Calendar, system settings and reset ([platform.md](platform.md)).
+- Arenas with heap high-water marks and guards.
+- The null render sink.
+- The overlay: settings, statistics, the save manager.
 - Deterministic mode: virtual time for the time base, alarms, interrupts and read completions.
 - Game threads as host threads under the token ([decisions.md](decisions.md) D33).
 - State dumps ([decisions.md](decisions.md) D31): the game's global data and arena written at a chosen tick, and a tool that compares two dumps by symbol.
@@ -57,8 +62,9 @@ The order puts the riskiest unknowns first:
   - texture decoders and transcoders, for every format and palette mode;
   - display-list decoding and de-indexing;
   - materials from register state;
-  - the GX front end;
   - the `.dff` reader.
+- `gx-frontend`, the transitional GX front end.
+- `tools/capture` for FIFO logs; `tools/import`, the import framework; the shader bake.
 - Classic materials: specialized variants and the ubershader.
 - The FIFO-log oracle and the synthetic scene suite.
 
@@ -75,6 +81,7 @@ The order puts the riskiest unknowns first:
 - The 2D layer with anchors, and widescreen.
 - Upscalers, sharpening and anti-aliasing.
 - Motion vectors.
+- Render-list preparation on workers, and batching of order-independent draws ([decisions.md](decisions.md) D32).
 
 **Exit:**
 
@@ -88,7 +95,7 @@ The order puts the riskiest unknowns first:
 - ADPCM and stream codecs.
 - Effects.
 - The audio frame callback in interrupt context.
-- The null sink.
+- The null audio sink.
 
 **Exit:** the audio tests in [validation.md](validation.md) pass, with effects within tolerance of Dolphin's low-level DSP emulation.
 
@@ -98,15 +105,19 @@ Animal Crossing is the first test platform ([decisions.md](decisions.md) D21). A
 
 Work:
 
-- **`kits/emu64`:** a native backend for emu64's F3DEX2 interpreter.
+- **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, import and the shader bake. `foresta.rel` linked statically.
+- **`kits/emu64`:** a native backend for emu64's F3DEX2 interpreter, including materials built at runtime from combine modes.
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
 - **Interpolation:** owner tagging at `Actor_draw`, plus matrix-stack identity.
 - **Tick rate:** follows `SetGameFrame`.
-- **Pointers:** `Gfx` widening.
-- **Audio:** `jaudio_NES` through a PCM stream voice.
-- **Platform:** pad, saves, and the loop hookup.
+- **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).
+- **Audio:** `kits/jaudio`, first part: the DSP channel interface of `jaudio_NES`. The CPU mixes (`rspsim.c`, `emusound.c`) through stream voices.
+- **Platform:** the loop hookup; `padmgr`'s retrace loop on the retrace clock, with rumble; the real calendar; reset through `sl_os_reset`; heap scale factors.
+- **Saves:** `kits/card` and `formats/card`. The game's card code is kept and converts its structures at the card buffer, so saves import from and export to Dolphin.
 - **Seam files:** the EFB copy sites in `m_play.c`.
-- **Scope:** the NES emulator is out of scope until its assembly is converted.
+- **Culling hook:** in `Actor_info_draw_actor`'s cull check, returning the game's result and the drawing result ([decisions.md](decisions.md) D40), so widescreen leaves simulation unchanged.
+- **Tools:** `tools/seam-audit`, `tools/schema`, the contraction audit, sanitizer replays, Dolphin traces, the save converter.
+- **Scope:** the NES emulator is out of scope until its assembly is converted. Until then the NES furniture stays in the game, and using one shows a message from the port instead of starting the emulator, as a Change. No Game Boy Advance is ever connected, so the game takes its own path for a missing one; island and e-Reader features are unavailable unless the port adds another way in, as a Change.
 
 The port may start as a 32-bit build and then move to 64-bit.
 
@@ -114,10 +125,11 @@ The port may start as a 32-bit build and then move to 64-bit.
 
 - Town gameplay runs on Windows, Linux and macOS (64-bit), simulates at 20 Hz and presents smoothly at 144 Hz and 360 Hz.
 - Port goldens match Dolphin for at least 20 scenes.
-- The replay hash matrix agrees on every CI host for 36,000 ticks (30 minutes at 20 Hz) of scripted play.
+- The replay hash matrix agrees on every private CI host for 36,000 ticks (30 minutes at 20 Hz) of scripted play.
 - Dolphin traces match for the same replays, or each divergence is explained.
 - The floating-point helpers pass their differential tests.
 - Interpolation shows zero unexplained snaps.
+- A town saved in Dolphin loads in the port, and a town saved in the port loads in Dolphin, including as the visited town in the second slot.
 - Seam audit counts are published.
 
 ## M7: JSystem and Twilight Princess
@@ -126,11 +138,14 @@ Twilight Princess is the second test platform. It completes `kits/jsys`, the kit
 
 Work:
 
-- **Kits:** the rest of `kits/jsys` (J3D, JPA) and `kits/jaudio`.
+- **Kits:** the rest of `kits/jsys` (J3D, JPA, JFW) and of `kits/jaudio` (JAudio2).
 - **Port:**
   - Twilight Princess's game seam files: weather, the draw list, `m_Do_graphic`, `m_Do_ext`;
   - the depth query adapted for `GXPeekZ` callers;
-  - copy-based effects as named passes.
+  - copy-based effects as named passes;
+  - the save seam: `m_Do_MemCard` replaced by `sl_save`, with export to original files;
+  - Twilight Princess's RELs linked statically;
+  - movies through `formats/thp`.
 
 **Exit:**
 
@@ -139,20 +154,26 @@ Work:
 - Seam audit counts are published.
 - A comparison with Dusklight is published: lines of port code, decompilation files edited, CPU time per presented frame at 144 Hz and 360 Hz, and snaps per hour of replay.
 
-## M8: Enhancements and scene understanding
+## M8: Enhancements, scene understanding and mods
 
 - Temporal anti-aliasing and upscaling.
 - Dynamic resolution.
 - HDR output.
+- Post-processing Color and Effects stages ([rendering.md](rendering.md)).
+- Distance and detail options: draw distance in both modes, far plane, level of detail, effect distance, fog ([rendering.md](rendering.md)).
+- Draw-class rule analysis and the symbol manifest for function hooks.
 - Draw classes from the hardware model, kits, analysis and rule files ([capabilities.md](capabilities.md)).
 - Extra views of a recorded frame: shadow maps, planar reflections, photo mode.
 - Shadows, reflections and lights driven by draw classes.
+- Mods ([decisions.md](decisions.md) D37): the loader and mod manager; data, script and native mods; sonarlib and kit services, events, and function hooks on every desktop platform.
 
 **Exit:**
 
-- Each enhancement has a Liberty-tier golden.
-- The frame-rate sweep's identity requirement shows that no enhancement changes simulation.
-- In both ports, shadows and reflections work with rule files only, and no game code edited for them.
+- Each enhancement has a golden at its declared tier.
+- The frame-rate sweep's identity requirement shows that no enhancement changes simulation. Draw-and-update mode is the one declared exception.
+- In both ports, shadows and reflections work with rule files and culling-widen hooks only ([decisions.md](decisions.md) R19). No other game code is edited for them.
+- One example mod of each kind runs in both ports. A mod that uses only sonarlib and kit services runs unchanged in both.
+- A replay recorded with mods on replays identically on every CI host.
 
 ## M9: Wii
 

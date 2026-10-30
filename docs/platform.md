@@ -15,6 +15,9 @@ SDL3 provides windows and display information. sonarlib adds:
 
 SDL3 gamepads, keyboard, mouse and touch. Devices can be plugged in and removed at any time; ports are assigned automatically, and the player can reassign them.
 
+- **Removal.** A controller removed during play is reported to the game as disconnected, as the console reported a pulled cable, so the game's own handling runs. Reconnecting restores it to the same port.
+- **Rumble.** The game's motor commands (start, stop, hard stop) drive the device's rumble, scaled by a strength setting that can be zero. Devices without rumble ignore them.
+
 ### Virtual controllers
 
 Games see a *virtual controller profile*, never a device. Bindings map device inputs onto profile inputs, and the player can rebind them.
@@ -31,11 +34,12 @@ Competitive and timing-sensitive play depends on how stick values reach the game
 
 ### Timing, recording and text
 
-- **Timing.** Events carry timestamps and are partitioned per tick, as described in [time-and-interpolation.md](time-and-interpolation.md).
+- **Timing.** Events carry timestamps and are partitioned per tick and per retrace, as described in [time-and-interpolation.md](time-and-interpolation.md).
 - **Recording and replay.** The input stream per tick can be recorded and replayed. Tests use this for goldens and determinism checks, and players can use it for replays where the game is deterministic.
 - **Text input.** Uses SDL3's text input and on-screen keyboard where available, for games with name entry.
+- **Accessibility.** Any profile input can be bound to any device input or combination, and a hold can become a toggle. The post-processing chain has color-vision filters ([rendering.md](rendering.md)). Changes that need game code, such as subtitles or slower timing windows, are port Changes.
 
-Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and Animal Crossing's `padmgr`. On the GameCube, games often read pads from a vertical-blank or alarm callback. Under game-thread mode, the kit samples at the tick deadline instead. That gives the same per-tick values the original saw.
+Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and Animal Crossing's `padmgr`. On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
 
 ## Files
 
@@ -46,7 +50,7 @@ Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and Animal 
 | `game:` | Imported native packages for the running port |
 | `disc:` | The user's disc image or extracted disc files, read by the importer and by ports that load some data directly |
 | `user:` | Settings, saves, caches, logs. Lives in SDL's per-user preference directory. |
-| `mods:` | Optional overrides and texture replacement packs, layered over `game:` |
+| `mods:` | Files from enabled mods, layered over `game:` in load order ([Mods](#mods)) |
 
 ### Reads
 
@@ -63,10 +67,106 @@ The optional `formats/disc` module reads GCM/ISO and RVZ images, so the importer
 
 ## Saves
 
-Console memory-card code is replaced at its seam, for example `m_Do_MemCard` in Twilight Princess or the HSD save code in Melee. The replacement uses `sl_save`: named save slots stored as files under `user:`, written atomically with a backup copy. An optional tool imports and exports Dolphin GCI files, so players can move existing saves. Memory-card prompts and error screens the game shows for missing or full cards are handled by:
+Ports store saves in a modern store, and can still read and write the original formats ([decisions.md](decisions.md) D36).
+
+### The save store
+
+`sl_save` keeps each save as one file under `user:saves`:
+
+- **Sections.** The game's data, the port's additions, and one section per mod, each with its own version. A port that changes the game (D34) keeps its additions in sections of its own, so the original data keeps its original shape.
+- **Metadata.** The port and its build, the mod list, play time, the time of the last save, and an image for the save manager.
+- **Atomic writes.** A save is written to a temporary file, flushed, and renamed over the old one. Earlier versions are kept as rolling backups, and a damaged file falls back to the newest good copy.
+- **Migrations.** A port registers one function per section version step, so saves from older builds of the port keep loading.
+- **Deterministic mode.** Replays and tests use an in-memory store that starts from the save recorded with the replay, so they never read or change the player's saves.
+- **Cloud sync.** One file per save, written only when the game saves, suits Steam Cloud and similar services.
+
+The game's data section can stay in the console's layout and byte order, converted at the copy by schema-generated converters ([porting-model.md](porting-model.md)). That layout does not depend on host or pointer size, and it exports to an original save file without loss.
+
+### Original formats
+
+`formats/card` reads and writes original save files:
+
+| Format | Use |
+|---|---|
+| GameCube card files (GCI): one file's directory entry and its 8 KB blocks | Dolphin's GCI folders, and the save tools that move saves to and from a console |
+| GameCube card images | Dolphin's card images and dumps of real cards: the card header, directory and block table, each with its backup copy and checksums |
+| Banners, icons and comments | Shown in the save manager, written on export |
+| Wii save files (later) | The plain files a Wii game keeps on its internal storage, in Dolphin's folder layout (`title/<high>/<low>/data`). The console's own export file is encrypted and signed with console keys. sonarlib ships no keys, so that export works only with keys the player supplies. |
+| Switch save data (later) | The plain directory tree of a game's save mount, as emulators and save managers such as JKSV and Checkpoint store it |
+
+The save manager in the overlay, and a command-line tool, import from and export to these formats. A save file dropped on the game window is imported.
+
+Some games bind a save to the card that holds it through the card's serial number, among them Phantasy Star Online and F-Zero GX. Importing such a save needs the game's rule for binding it again, which the port registers with `formats/card`.
+
+### Two ways to port save code
+
+**Keep the game's card code.** `kits/card` provides a virtual memory card with the semantics of the console's card library: two slots, block allocation, free-block counts, file names and permissions, error codes, and completions in interrupt context. The port maps the game's card calls to it in its platform glue. Each card file is kept in the save store in its original layout, so exporting it is a copy. Animal Crossing takes this path: its card code is 7,280 lines with about 160 card-library calls, and it reads another player's town from the second slot.
+
+Each card operation that changes the card (write, create, rename, delete) is written atomically to the save store before its completion reaches the game. A crash or power loss leaves the card as it was before or after the operation, never a state the console could not have had.
+
+The game reads and writes card buffers as its own structures, and computes its checksums over them. In a 64-bit little-endian build those bytes are in native layout. To keep files that Dolphin and the console accept, the port converts at the copy between the structure and the card buffer and computes the game's checksum over the converted bytes. This is a Portability edit at a few sites.
+
+**Replace the save seam.** The port's save code calls `sl_save` directly, for example in place of `m_Do_MemCard` in Twilight Princess. It writes the game's data in the original layout and adds its own sections. Original files are made on export by `formats/card`.
+
+Prompts and error screens for missing or full cards are handled by:
 
 - an always-present virtual card; or
 - the port's own messages.
+
+## Mods
+
+sonarlib owns the parts of a mod system that are the same in every game, and ports add the parts that are not ([decisions.md](decisions.md) D37). Dusklight shows the split: about four fifths of its 23,000-line mod system names no game type. [reference-projects.md](reference-projects.md) compares how other projects support mods.
+
+### Kinds
+
+| Kind | Contains | Can do | Runs on |
+|---|---|---|---|
+| Data | Files layered over the game's, texture packs, rule files, audio packs | Replace assets and their look | Every platform |
+| Script | Scripts and data | Call services and handle events, sandboxed | Every platform |
+| Native | A library built per platform, plus scripts and data | Everything above, hooks on any game function, and direct access to game state | Platforms that allow loading code |
+
+A mod is one package with a manifest that gives:
+
+- an id and version;
+- the port and port versions it supports;
+- dependencies, with version ranges;
+- the permissions it asks for;
+- its entry points.
+
+Mods are enabled, disabled and reloaded while the game runs, and every change applies at a tick boundary.
+
+The package format and the script language are settled at [roadmap.md](roadmap.md) M8 ([decisions.md](decisions.md) Q16). Nothing before M8 depends on them.
+
+Files in a data mod can be in the disc's formats, so mods made for the original game keep working: the importer converts them when the mod is installed and caches the result. Files already in native form are used directly.
+
+### Services and events
+
+- **Services** are versioned C function tables:
+  - sonarlib provides logging, settings, files, save sections ([Saves](#saves)), input, drawing (frames, the 2D layer, overlay pages) and audio;
+  - kits add middleware services, such as loading a J3D model;
+  - ports add game services, such as spawning an actor or giving an item;
+  - mods can export services to other mods.
+- **Events** are named points declared by sonarlib, kits and ports: tick start and end, frame recorded, save loaded and written, and the port's own, such as actor created or item received. An event either notifies, or asks a question whose default answer is the original behavior, so a mod can change one decision without replacing a function; Ship of Harkinian's `REGISTER_VB_SHOULD` works this way. Handlers run in order, and a handler can stop the event so later handlers do not see it. In the port, an event is one line through a macro that expands to nothing in the matching build.
+
+Events and services are the stable interface, and they survive port updates. A mod that uses only sonarlib and kit services runs on every port built on them: a photo mode, an input display, a speedrun timer, a free camera.
+
+### Function hooks
+
+Native mods can hook any function of the port by name, to run before it, after it, or in its place with the original still callable. Any number of mods can run before and after one function. Only one can replace it: the loader refuses a second replacement and names both mods, unless one of them declares that it yields. Names resolve through a symbol manifest generated when the port links. A hook is installed in one of two ways:
+
+- by patching the function's entry, where the platform allows code to be written (Windows, Linux);
+- through a gateway compiled into each function entry, where it does not (macOS on ARM64).
+
+Port builds that allow hooks compile with patchable function entries and keep identical-code folding off, so every function has its own entry. A function the compiler inlined everywhere cannot be hooked, and the manifest lists those. A native mod is tied to the port build it was compiled against, and the loader refuses it on any other build. On macOS, a port that loads native mods is signed with library validation off, as Zelda64Recomp is. Function hooks are the escape hatch for what no event covers.
+
+### Mods and the rest of sonarlib
+
+- **Drawing.** Mod content drawn through kits or the sonarlib API is recorded like the game's, so interpolation, render scale, classes and extra views apply to it.
+- **Threads.** Event and hook handlers run on the game thread under the CPU token, in a fixed order: dependencies first, then priority, then mod id.
+- **Determinism.** Replays, online play, state dumps and saves record the mod set, with ids, versions and content hashes. Online play compares every player's mod set before a session starts. Data that reaches game state from outside, such as a multiworld randomizer's network messages, enters as recorded input per tick, like controller input, so replays still reproduce the game.
+- **Saves.** Each mod has its own sections in the save store.
+- **Trust.** Native mods run with the game's full rights, and the mod manager says so. Scripts are sandboxed: access to files outside the mod, or to the network, needs a permission named in the manifest and shown when the mod is installed.
+- **Distribution.** sonarlib loads mods from the mods folder and nothing more: no store, hosting or signing.
 
 ## Console CPU model
 
@@ -111,11 +211,12 @@ In normal play, interrupt context follows real time: the audio device's clock, t
 
 | Source | In deterministic mode |
 |---|---|
-| `sl_os_ticks` | Advances by exactly one tick's worth of console time per tick, from a fixed start value |
+| `sl_os_ticks` and the calendar | Advance by exactly one tick's worth of console time per tick, from the date and time recorded with the replay |
 | Alarms | Fire at their virtual time, at fixed points within the tick |
 | Audio frame callback | A fixed, rational number of audio frames per tick. The mixer output is resampled to the device, so the game never sees device timing. |
 | Retrace callbacks | At fixed points within the tick |
-| Read completions | At the next tick boundary |
+| Read and card completions | At the next tick boundary |
+| Depth and occlusion query results | After the port's fixed delay in ticks ([rendering.md](rendering.md)) |
 
 Presentation, audio output and input sampling stay on real time. Only what the game can observe moves.
 
@@ -125,6 +226,16 @@ Presentation, audio output and input sampling stay on real time. Only what the g
 
 `sl_os_ticks` returns time in the console's timer units, so game code that measures intervals in console ticks keeps working: 40.5 MHz for the GameCube, 60.75 MHz for the Wii, 19.2 MHz for the Switch system tick.
 
+### Calendar and system settings
+
+GameCube and Wii time counts from 2000-01-01 in local time, and the calendar functions convert it. sonarlib starts the time base from the host's local date and time, so games that follow the real calendar, such as Animal Crossing, see the player's date. A game that sets the clock changes an offset kept in settings, never the host clock.
+
+The console kept system settings in battery-backed memory, and games read them at boot. Each has a sonarlib setting: language, which also picks the language of a PAL disc; sound mode; progressive scan; and the component-cable status that games check before offering progressive scan.
+
+### Reset
+
+Games reset by calling `OSResetSystem` with a reset code. A hot reset keeps a save region of memory, and the game reads the code and region back at boot: Animal Crossing keeps its emulated N64 reset buffer there. `sl_os_reset` re-launches the process and passes the code and the region's contents to the new one, so the game boots fresh with what the console would have kept. Replays record a reset as an input event. Where a platform cannot re-launch a process, a port handles reset as a Change, such as a return to the title screen.
+
 ## Memory
 
 Console games manage their own heaps: `JKRHeap`, HSD's heaps, `zelda_malloc` in the Zelda64 engine. They carve those heaps from a fixed arena. A port gives the game one large arena from `sl_mem_arena_create`, and the game's heap code runs unchanged inside it.
@@ -132,18 +243,23 @@ Console games manage their own heaps: `JKRHeap`, HSD's heaps, `zelda_malloc` in 
 | Arena | Size |
 |---|---|
 | GameCube | 24 MB main memory |
+| GameCube ARAM | 16 MB, as its own arena. Kits keep the middleware's ARAM addresses as offsets into it. |
 | Wii | MEM1 (24 MB) and MEM2 (64 MB), as two arenas, because game heaps are placed in a specific one |
 | Switch | 4 GB, with title-dependent limits |
 
-64-bit pointers make some structures bigger, so arenas are sized with headroom. A debug option fills freed memory and guards arena edges, which catches widening mistakes early.
+64-bit pointers make some structures bigger, and the original heap sizes were exact. A port therefore scales each heap the game creates by a factor of its own, as a Portability edit, and arenas are sized to match; Dusklight scales some of Twilight Princess's heaps twentyfold. sonarlib records each heap's high-water mark, and the overlay shows them. Running out of a heap stops the game with an error that names the heap, its size and its high-water mark, through the heap manager's own error handler where it has one.
+
+A debug option fills freed memory and guards arena edges, which catches widening mistakes early.
 
 ## Settings
 
 Settings live in a TOML file under `user:` with three namespaces:
 
-- `sonar.*` for library settings: video, audio, input, interpolation, enhancements;
+- `sonar.*` for library settings: video, distance and detail, audio, input, interpolation, enhancements;
 - `port.*` for game-specific settings;
 - `kit.*` for kit options.
+
+The overlay is the settings UI ([decisions.md](decisions.md) D39). sonarlib provides pages for its own settings, and ports add pages for theirs. Settings that change simulation, such as draw-and-update mode or a port's Changes, are marked in the overlay, and replays record them.
 
 Command-line flags override any setting. Changes that need resources rebuilt, such as render scale or MSAA, apply as one transaction at the start of the next presented frame.
 

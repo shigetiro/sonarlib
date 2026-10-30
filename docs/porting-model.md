@@ -38,7 +38,7 @@ File-level substitution is preferred to `#ifdef` blocks. When most of a file is 
 
 Most console API use in a GameCube game sits inside a middleware library that the decompilation includes as source: JSystem, HSD (sysdolphin), emu64, MusyX, JAudio, or the Nintendo SDK wrappers each engine has. A kit replaces that library's hardware-facing functions and leaves its logic alone.
 
-For example, `kits/j3d` replaces the backend functions of JSystem's 3D library:
+For example, the J3D part of `kits/jsys` replaces the backend functions of JSystem's 3D library:
 
 - `J3DShape::draw` records a draw.
 - `J3DMaterial::load` binds a material created at model load.
@@ -79,45 +79,61 @@ These are usually one small file each.
 
 ## The transitional GX front end
 
-`formats/gx` contains a GX front end. It accepts GX-shaped calls, or GX command bytes from game-built display lists and FIFO logs, and turns them into native frames:
+GX knowledge is split into two parts with different rules:
 
-- state blocks become cached immutable materials;
-- immediate vertices become transient meshes;
-- copies become copy operations.
+- **The display-list decoder** in `formats/gx` keeps no state of its own: the caller passes in the state a list starts from. It turns GX command bytes, with the register writes they carry, into native meshes and materials. Kits use it at runtime for display lists the game builds itself (GD calls, `GXCallDisplayList` on CPU-built lists), cached by content hash.
+- **The GX front end** (`gx-frontend`) is a separate, stateful library on top of the decoder. It accepts GX-shaped calls and turns them into native frames: state blocks become cached immutable materials, immediate vertices become transient meshes, and copies become copy operations. The Dolphin FIFO-log oracle in [validation.md](validation.md) feeds FIFO logs through it.
 
-The front end exists for two reasons that do not depend on porting policy:
+A port may link the front end to compile seam files unchanged while they are being converted. That gives a booting port early, with these rules:
 
-- The Dolphin FIFO-log oracle in [validation.md](validation.md) needs it.
-- Game-built display lists need it at runtime.
-
-A port may also link it to compile seam files unchanged while they are being converted. That gives a booting port early, with these rules:
-
-- The front end is a separate library. Core and kits never use it.
-- `seam-policy.toml` lists every game file that calls it. The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when the list is empty.
+- Core and kits never use the front end.
+- `seam-policy.toml` lists every game file that calls it. The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when the list is empty. Kit use of the stateless decoder for game-built lists does not count against it.
 - Interpolation still works for front-end draws through owner tagging (see [time-and-interpolation.md](time-and-interpolation.md)), but it is less precise than explicit identities.
 
 [decisions.md](decisions.md) D20 records this rule.
 
 ## 64-bit and endianness
 
-GameCube code assumes 32-bit pointers and big-endian data loaded in place. This is usually the largest single body of port work, larger than graphics.
+Ports target 64-bit little-endian hosts ([decisions.md](decisions.md) D35). GameCube and Wii code assumes 32-bit pointers, big-endian data loaded in place, and its compiler's type rules. This is usually the largest single body of port work, larger than graphics.
+
+No library can make game code 64-bit clean on its own: the fields that hold pointers and the structures read from files are in the game. sonarlib does the parts that are the same in every game, and finds the rest.
+
+### Types and compiler rules
+
+| Problem | Approach |
+|---|---|
+| The console integer typedefs are `long`: `s32` and `u32` in Animal Crossing's `types.h` and `PR/ultratypes.h`, and in the Dolphin and Revolution `types.h` of Twilight Princess. `long` is 64-bit on Linux and macOS, so every `s32` in the game changes size, not only those in edited code. Animal Crossing also defines `size_t` as `unsigned long`, which is 32-bit on 64-bit Windows. | `sonar/legacy_types.h` defines the console typedefs at fixed width and takes `size_t` from the host. The port guards each typedef header so that port builds include it. The matching build keeps `long`, because the original compiler's name mangling encodes it. |
+| Signedness of plain `char` is a per-unit compiler flag in the decompilations. Animal Crossing builds its game code with unsigned `char`, and its SDK and several other libraries with signed. Twilight Princess builds its SDK unsigned, except for about 20 units (11 GameCube SDK, 9 Revolution SDK). Hosts differ too: signed on x86-64 and on Apple and Windows ARM64, unsigned on ARM64 Linux. | The CMake helper reads each unit's semantic flags from the decompilation's build configuration and applies the host equivalent per unit for `char` signedness. The original's floating-point contraction flag is read too, but only to select the units that the contraction audit checks and that need `SL_FMADD` ([below](#floating-point-determinism)); host contraction is always off. Flags that only affect code generation are ignored. |
+| Decompiled code puns types through pointer casts | Game units build with strict aliasing off. |
+| Size assertions such as `static_assert(sizeof(X) == 0x...)` fail once pointers widen | Guarded to the matching build |
+| Switch code that assumes LP64 `long` | The inverse problem on Windows. The same typedef header fixes it. |
+
+### Data
 
 | Problem | Approach |
 |---|---|
 | Big-endian assets read in place | The importer converts assets to native layout once, at import time. A schema describes each structure; it comes from DWARF data where the decompilation has it, or from headers. `tools/schema` generates swap-and-widen converters from it. |
 | Offsets relocated to pointers in place (`JSUConvertOffsetToPtr`, HSD `.dat` relocation) | Native-layout packages store 64-bit pointers or offsets widened at import. The relocation code becomes a no-op or reads the widened table. |
-| `u32` fields that hold pointers | Widen the field in the port. Where a field is part of an on-disc layout, the importer widens the layout. |
+| Big-endian data that arrives at run time: save files, link-cable data, e-Reader cards | Converted where the game copies it in or out. `tools/schema` generates converters in both directions for whole structures, and `sonar/legacy_endian.h` has big-endian load and store helpers for single fields. Saves are covered in [platform.md](platform.md). |
+| Bitfields and byte views of integers. Bitfield order follows byte order, and a union that views a `u32` as four bytes sees them reversed. | Harmless in memory the game both writes and reads. A problem only where such a structure crosses a data boundary, so the converters handle bitfields, and the seam audit flags byte views in units that read raw data. |
+| `u32` fields that hold pointers | Widen the field in the port. Where a field is part of an on-disc layout, the importer widens the layout. Arena guards and sanitizer replays find the fields that were missed. |
 | Display lists that hold pointers (N64 `Gfx` words in Animal Crossing) | Widen `Gfx` to hold a full pointer, as libultraship does. |
-| `long` is 32-bit on the console | It is 32-bit on Windows LP64 too, but 64-bit on Linux and macOS. Use fixed-width types in edited code; the seam audit flags `long` in edited files. |
-| Switch code that assumes LP64 `long` | The inverse problem on Windows. Same fix. |
 
-**32-bit host builds as a transitional step.** A port may build for 32-bit x86 on Linux and Windows to boot before pointer widening is done. Melee's existing native build does this. sonarlib supports 32-bit x86 hosts for that reason. macOS has no 32-bit target, so 64-bit cleanup is still required before a port is complete.
+The seam audit lists the remaining patterns per unit: casts between pointers and 32-bit integers, `long` in edited code, size assertions, and byte views of integers. The zkit source-port variant (D24) would report the same per function in `zkit port-plan`, which marks only readiness and the call tree. The 64-bit work is then visible before the port boots.
+
+**32-bit host builds as a transitional step.** A port may build for 32-bit x86 on Linux and Windows to boot before pointer widening is done. Melee's existing native build does this. sonarlib supports 32-bit x86 hosts for that reason. A port is complete only as a 64-bit build:
+
+- macOS and ARM64 hosts have no 32-bit target;
+- Switch code is 64-bit;
+- a 32-bit process runs out of address space with large texture packs and high render scales.
+
+Big-endian hosts are not supported.
 
 **Not portable: allocating below 4 GB.** A 64-bit process can try to keep allocations under 4 GB. That fails on macOS, which reserves the low 4 GB, and it is fragile elsewhere. sonarlib does not offer it.
 
 ## Inline assembly and paired singles
 
-GameCube code uses PowerPC inline assembly and paired-single math, mainly in matrix libraries, fast copies, and hand-tuned decoders. Each block needs a C equivalent. Twilight Princess has about 60 such blocks without a C fallback; Animal Crossing's NES emulator has about 4,400 lines of assembly.
+GameCube code uses PowerPC inline assembly and paired-single math, mainly in matrix libraries, fast copies, and hand-tuned decoders. Each block needs a C equivalent. Twilight Princess has about 80 such blocks without a C fallback; Animal Crossing's NES emulator has about 4,400 lines of assembly.
 
 `base` provides `sonar/legacy_math.h`:
 
@@ -134,7 +150,7 @@ Gameplay that must match the original to the bit needs the same floating-point r
 
 | Source | Console | Host, by default |
 |---|---|---|
-| Fused multiply-add | The original compiler fused `a * b + c` into one instruction, rounding once, in every unit built with `-fp_contract on`. That covers the game code of Animal Crossing, Twilight Princess and Melee; some runtime units were built with it off. | Where the target has the instruction, GCC in its default mode fuses across statements and Clang within an expression. Recent MSVC fuses only with `/fp:contract` or `/fp:fast`. |
+| Fused multiply-add | The original compiler fused `a * b + c` into one instruction, rounding once, in every unit built with `-fp_contract on`. That covers the game code of Twilight Princess and Melee. Animal Crossing builds its game code with it off and its audio and runtime libraries with it on. | Where the target has the instruction, GCC in its default mode fuses across statements and Clang within an expression. Recent MSVC fuses only with `/fp:contract` or `/fp:fast`. |
 | Reciprocal estimates | `fres` and `frsqrte` return table-based estimates, used through the `__fres` and `__frsqrte` intrinsics (Melee has about 50 uses) | No equivalent; the closest host instructions give different bits |
 | Float-to-integer conversion | `fctiwz` saturates out-of-range values | An out-of-range cast is undefined in C; x86 returns `0x80000000` for both directions |
 | Single-precision multiply | When the second factor still holds an unrounded double, the hardware first rounds it to a 25-bit significand | Correct IEEE rounding |
@@ -166,7 +182,21 @@ Exactness is checked by tools, not by reading code:
 
 ## Assets and the importer
 
-sonarlib never ships game data. Each port has an importer that reads the user's own disc image or extracted files, then writes native packages:
+### Bring your own game
+
+A port is distributed as source only, like other decompilation ports. Nothing compiled from the game and nothing derived from its data is distributed: no game executables, no packages, no baked shaders. The player builds the port from their own copy of the game:
+
+1. **Verify.** The build hashes the player's disc image and checks it against the disc IDs and revisions the port declares. Each revision the port supports has its own build configuration, as in the decompilation; an unknown image stops the build with its ID and hash.
+2. **Extract.** Data linked into the original executable is extracted from the player's disc into the build tree. Animal Crossing links about 16,000 data blobs into its executable; the decompilation's build already extracts them for the matching build, and the port build reuses that step.
+3. **Compile.** Game code compiles natively, as above.
+4. **Import.** The importer writes native packages from the disc (below).
+5. **Bake.** The shader bake runs on the player's machine ([rendering.md](rendering.md)).
+
+A PAL disc selects the game's language the way the console did, from the system language setting ([platform.md](platform.md)). Steps 1 to 5 run on private machines in the port's own testing too; public CI covers the library and synthetic tests only ([validation.md](validation.md)).
+
+### Import
+
+Each port has an importer that reads the user's own disc image or extracted files, then writes native packages:
 
 - textures transcoded to GPU formats;
 - meshes de-indexed and converted;
@@ -186,6 +216,12 @@ The format modules do the decoding. Imported packages carry a version, and the r
 
 Some data cannot be imported ahead of time. The game may generate it at runtime: display lists built with GD calls, textures written by the CPU, render-to-texture copies. That data goes through the same format modules at runtime, cached by content hash.
 
+### Statically linked modules
+
+GameCube and Wii games load relocatable modules (RELs) for actors and scenes. A port links them statically. The adapter calls each module's prolog and epilog at the points where the original loaded and unloaded it, so module setup and teardown run in the original order. Static constructors that allocate from a game heap before the heap exists become Portability edits.
+
+The game's global `operator new` and `delete` are wrapped. Allocations from threads the game does not own, or before the game's heaps exist, go to the host allocator; `delete` picks the allocator by address range.
+
 ## Seam audit
 
 `tools/seam-audit` reads the port's `compile_commands.json` and `seam-policy.toml`, then reports:
@@ -193,6 +229,7 @@ Some data cannot be imported ahead of time. The game may generate it at runtime:
 - every console SDK header included outside allowed files;
 - every console SDK symbol referenced outside allowed files, by category: GX, VI, PAD, AI/AX/DSP, DVD, CARD, OS, MTX;
 - every transitional GX front-end call site;
+- portability patterns ([64-bit and endianness](#64-bit-and-endianness)): casts between pointers and 32-bit integers, `long` in edited code, size assertions, byte views of integers in units that read raw data;
 - every declared edit, by kind.
 
 It runs in CI and fails when a count rises without a policy change. Its output is the burn-down metric for each port.
@@ -215,8 +252,8 @@ zkit's port contract is written for rewrite ports, where the decompilation is th
 | Fidelity tiers, markers, registry | Kept unchanged. sonarlib's tiers are the contract's tiers. |
 | Original sharing first | Kept. A seam replaces the shared middleware owner, never single call sites ([decisions.md](decisions.md) D14). |
 | Simulation never depends on presentation | Kept. Game code sees ticks only; sonarlib gives it no frame time. |
-| Time | Kept. sonarlib's retained frames are the one shared presentation mechanism, and the frame-rate sweep is the required check. |
-| Content | Kept. Original formats are read only by the importer, and the game loads converted packages. |
+| Time | Kept. sonarlib's retained frames are the default shared presentation mechanism; a port with its own renderer uses state sampling instead. The frame-rate sweep is the required check either way. |
+| Content | Kept. Original formats on disc are read only by the importer, and the game loads converted packages. Data the game builds at runtime goes through the format modules ([Import](#import)). |
 | Edits | New. Every edit to a decompilation file is one of the five declared kinds, and the matching build still builds and matches. |
 | Changes to the game | New. A port may change rules, add content and systems, and replace parts ([decisions.md](decisions.md) D34). Changes are Change edits or the port's own code, marked Liberty, and parity tests skip what they change. |
 

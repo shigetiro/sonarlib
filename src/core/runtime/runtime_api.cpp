@@ -2,6 +2,7 @@
 // callbacks, and the CPU token for game threads (os.h). With os started, retraces raise an interrupt that runs the
 // callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic
 // mode the thread driving ticks delivers it at a fixed point with the CPU held.
+#include "input/input.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -122,8 +123,12 @@ void deliver_interrupts(void* user) {
         (void)sl_os_irq_dispatch();
 }
 
-void on_retrace(void* user, uint64_t retrace, uint64_t) {
+// Input's partitions begin here, under the runtime's lock, before anything the game runs for the tick or retrace.
+void begin_input_tick(void*, const Runtime::Tick& tick) { input_begin_tick(tick.wall_ns); }
+
+void on_retrace(void* user, uint64_t retrace, uint64_t deadline_ns) {
     State& s = *static_cast<State*>(user);
+    input_begin_retrace(deadline_ns);
     if (s.os.load(std::memory_order_acquire))
         (void)sl_os_irq_raise(s.retrace_irq);
     else
@@ -246,6 +251,7 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
         rd.clock = virtual_clock(deterministic_time());
     }
     rd.hooks.tick = run_tick_boundary;
+    rd.hooks.tick_locked = begin_input_tick;
     rd.hooks.retrace = on_retrace;
     rd.hooks.block_begin = release_token;
     rd.hooks.block_end = acquire_token;

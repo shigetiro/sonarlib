@@ -10,6 +10,12 @@ add_library(sonar_core STATIC
     fs/save_format.cpp
     fs/save_store.cpp
     fs/user_dirs.cpp
+    input/bindings.cpp
+    input/input.cpp
+    input/input_api.cpp
+    input/profile.cpp
+    input/replay.cpp
+    input/synthetic_backend.cpp
     mem/arena.cpp
     os/cpu.cpp
     os/host_thread.cpp

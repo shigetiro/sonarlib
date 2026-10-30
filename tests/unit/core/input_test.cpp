@@ -1,0 +1,1101 @@
+// The input module, driven by the synthetic backend (input/synthetic_backend.hpp): partitioning against tick and
+// retrace deadlines, display-rate independence, bindings, ports, rumble, recording and replay, the main-to-game
+// handoff across threads, and steady-state allocation, on Input directly; and the C API over the library's instance:
+// its lifetime, and the runtime's hooks.
+#include "input/synthetic_backend.hpp"
+#include "os/retrace_clock.hpp"
+#include "runtime/tick_clock.hpp"
+
+#include <sonar/base/vector.hpp>
+#include <sonar/input.h>
+#include <sonar/runtime.h>
+
+#include "sl_test.hpp"
+
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <initializer_list>
+#include <thread>
+
+using namespace sonar;
+using namespace sonar::input;
+
+extern "C" int sl_test_input_c(void);
+
+namespace {
+
+constexpr uint64_t ms = 1000000;
+constexpr uint64_t gc_a = SL_GC_BUTTON_A;
+constexpr uint64_t gc_b = SL_GC_BUTTON_B;
+
+bool same(const sl_input_state& a, const sl_input_state& b) {
+    if (a.connected != b.connected || a.profile != b.profile || a.axis_count != b.axis_count ||
+        a.buttons != b.buttons || a.pressed != b.pressed || a.released != b.released)
+        return false;
+    for (uint32_t i = 0; i < SL_INPUT_MAX_AXES; ++i)
+        if (a.axes[i] != b.axes[i])
+            return false;
+    return true;
+}
+
+struct Rig {
+    SyntheticBackend backend;
+    Input in;
+
+    explicit Rig(sl_input_desc desc = {}) {
+        desc.backend = backend.backend();
+        REQUIRE_EQ(in.init(&desc), SL_OK);
+    }
+    Rig(const Rig&) = delete;
+    Rig& operator=(const Rig&) = delete;
+
+    sl_input_device add(uint64_t t, sl_input_device_kind kind = SL_INPUT_DEVICE_GAMEPAD, uint64_t persistent_id = 0,
+                        uint32_t caps = 0) {
+        sl_input_device_desc desc{};
+        desc.kind = kind;
+        desc.caps = caps;
+        desc.backend_id = persistent_id + 500;
+        desc.persistent_id = persistent_id;
+        const sl_input_device d = in.device_add(&desc, t);
+        REQUIRE(d.id != 0);
+        return d;
+    }
+    void raw(sl_input_device d, uint64_t t, sl_input_event_type type, uint16_t code, int32_t value) {
+        const sl_input_event e{t, static_cast<uint16_t>(type), code, value};
+        REQUIRE_EQ(in.device_event(d, &e), SL_OK);
+    }
+    void button(sl_input_device d, uint64_t t, uint16_t code, bool down) {
+        raw(d, t, SL_INPUT_EVENT_GAMEPAD_BUTTON, code, down ? 1 : 0);
+    }
+    void axis(sl_input_device d, uint64_t t, uint16_t code, int32_t value) {
+        raw(d, t, SL_INPUT_EVENT_GAMEPAD_AXIS, code, value);
+    }
+    void key(sl_input_device d, uint64_t t, uint16_t code, bool down) {
+        raw(d, t, SL_INPUT_EVENT_KEY, code, down ? 1 : 0);
+    }
+    sl_input_state read(uint32_t port, sl_input_view view) const {
+        sl_input_state s{};
+        CHECK_EQ(in.read(port, view, &s), SL_OK);
+        return s;
+    }
+    sl_input_state tick(uint32_t port = 0) const { return read(port, SL_INPUT_VIEW_TICK); }
+    sl_input_state retrace(uint32_t port = 0) const { return read(port, SL_INPUT_VIEW_RETRACE); }
+    sl_input_gc_pad pad(uint32_t port = 0, sl_input_view view = SL_INPUT_VIEW_TICK) const {
+        sl_input_gc_pad p{};
+        CHECK_EQ(in.gc_read(port, view, &p), SL_OK);
+        return p;
+    }
+};
+
+// ---- A runtime loop: tick clock, retrace clock, input, synthetic backend --------------------------------------
+
+struct Snapshots {
+    Vector<sl_input_state> ticks;    // port 0 tick view after each tick began
+    Vector<sl_input_state> retraces; // port 0 retrace view after each retrace began
+    Vector<uint8_t> order;           // 0 tick, 1 retrace, in call order
+};
+
+struct Loop {
+    Input* in;
+    SyntheticBackend* backend;
+    TickClock ticks;
+    RetraceClock retraces;
+    Snapshots* out;
+    // Starts recording from inside this retrace's callback (UINT64_MAX: never).
+    uint64_t record_at_retrace = UINT64_MAX;
+    sl_input_record_desc record = {};
+
+    Loop(Input* input, SyntheticBackend* b, sl_rate tick_rate, Snapshots* snapshots)
+        : in(input), backend(b), ticks(TickClock::Desc{tick_rate, TickClock::Mode::fixed, 1000, 0}, 0),
+          retraces(RetraceClock::ntsc, RetraceClock::Mode::real_time), out(snapshots) {
+        REQUIRE(retraces.add_callback(&Loop::on_retrace, this));
+    }
+
+    static void on_retrace(void* user, uint64_t retrace) {
+        auto* self = static_cast<Loop*>(user);
+        self->in->begin_retrace(self->retraces.deadline(retrace));
+        sl_input_state s{};
+        (void)self->in->read(0, SL_INPUT_VIEW_RETRACE, &s);
+        if (self->out) {
+            CHECK(self->out->retraces.push_back(s));
+            CHECK(self->out->order.push_back(1));
+        }
+        if (retrace == self->record_at_retrace)
+            CHECK_EQ(self->in->record_start(&self->record), SL_OK);
+    }
+
+    // One iteration of the main loop at wall time `now`.
+    void step(uint64_t now) {
+        if (backend)
+            backend->pump(*in, now);
+        TickClock::Tick tick;
+        while (ticks.begin_tick(now, &tick)) {
+            retraces.begin_tick(retrace_span(tick));
+            in->begin_tick(tick.wall_ns);
+            sl_input_state s{};
+            (void)in->read(0, SL_INPUT_VIEW_TICK, &s);
+            if (out) {
+                CHECK(out->ticks.push_back(s));
+                CHECK(out->order.push_back(0));
+            }
+        }
+        retraces.poll(now);
+    }
+};
+
+// A deterministic script: one gamepad, button taps (some shorter than a retrace), stick sweeps and trigger pulls
+// at times unrelated to any frame grid.
+void build_script(SyntheticBackend& b, uint64_t end) {
+    REQUIRE(b.add(3 * ms + 17, 0, SL_INPUT_DEVICE_GAMEPAD, 0, 42));
+    uint64_t t = 7 * ms + 123;
+    uint32_t seed = 12345;
+    auto next = [&](uint32_t mod) {
+        seed = seed * 1103515245u + 12345u;
+        return (seed >> 8) % mod;
+    };
+    while (t < end) {
+        const uint32_t what = next(5);
+        const uint16_t code = static_cast<uint16_t>(next(4)); // south, east, west, north
+        if (what == 0) {
+            REQUIRE(b.button(t, 0, code, true));
+            t += 1 + next(3 * ms); // often within one retrace
+            REQUIRE(b.button(t, 0, code, false));
+        } else if (what == 1) {
+            REQUIRE(b.button(t, 0, code, true));
+        } else if (what == 2) {
+            REQUIRE(b.button(t, 0, code, false));
+        } else if (what == 3) {
+            REQUIRE(b.axis(t, 0, SL_INPUT_GAMEPAD_LEFT_X, static_cast<int32_t>(next(65535)) - 32767));
+            REQUIRE(b.axis(t + 1, 0, SL_INPUT_GAMEPAD_LEFT_Y, static_cast<int32_t>(next(65535)) - 32767));
+            t += 1;
+        } else {
+            REQUIRE(b.axis(t, 0, SL_INPUT_GAMEPAD_RIGHT_TRIGGER, static_cast<int32_t>(next(32768))));
+        }
+        t += 1 + next(25 * ms);
+    }
+}
+
+// Runs the script with the given present cadence: `interval(i)` is the wall time between iterations.
+template <class Interval>
+void run(sl_rate tick_rate, uint64_t end, Interval interval, Snapshots& out) {
+    Rig rig;
+    build_script(rig.backend, end);
+    Loop loop(&rig.in, &rig.backend, tick_rate, &out);
+    uint64_t now = 0;
+    for (uint32_t i = 0; now <= end; ++i) {
+        loop.step(now);
+        now += interval(i);
+    }
+    loop.step(end + 200 * ms);
+}
+
+} // namespace
+
+TEST_CASE("input headers compile and work as C") { CHECK_EQ(sl_test_input_c(), 0); }
+
+TEST_CASE("init validates its descriptor") {
+    sl_input_desc desc{};
+    desc.port_count = 9;
+    CHECK_EQ(Input{}.init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc = {};
+    desc.keyboard_port = 4;
+    CHECK_EQ(Input{}.init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc = {};
+    desc.event_capacity = (1u << 20) + 1;
+    CHECK_EQ(Input{}.init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    // An unknown profile (a value C can store, but C++ cannot) is checked in input_c.c.
+
+    // Before init, nothing reads or begins.
+    Input in;
+    sl_input_state s{};
+    CHECK_EQ(in.read(0, SL_INPUT_VIEW_TICK, &s), SL_ERROR_INVALID_ARGUMENT);
+    in.begin_tick(10);
+    in.begin_retrace(10);
+    REQUIRE_EQ(in.init(nullptr), SL_OK);
+    CHECK_EQ(in.init(nullptr), SL_ERROR_ALREADY_INITIALIZED);
+    CHECK_EQ(in.port_count(), 4u);
+    CHECK_EQ(in.read(3, SL_INPUT_VIEW_TICK, &s), SL_OK);
+    CHECK_EQ(s.connected, uint8_t{0});
+    CHECK_EQ(s.profile, uint8_t{SL_INPUT_PROFILE_GAMECUBE});
+    CHECK_EQ(s.axis_count, uint8_t{SL_GC_AXIS_COUNT});
+    CHECK_EQ(in.read(4, SL_INPUT_VIEW_TICK, &s), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown") {
+    // Stopped: calls fail or return nothing, and the runtime's hooks do nothing.
+    sl_input_desc desc{};
+    CHECK_EQ(sl_input_init(&desc), SL_ERROR_NOT_INITIALIZED);
+    CHECK(!sl_input_is_initialized());
+    sl_input_state s{};
+    s.connected = 1;
+    CHECK_EQ(sl_input_read(0, SL_INPUT_VIEW_TICK, &s), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(s.connected, uint8_t{0});
+    const sl_input_device_desc gamepad{SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 77, 0};
+    CHECK_EQ(sl_input_device_add(&gamepad, 0).id, 0u);
+    CHECK_EQ(sl_input_device_port(sl_input_device{1}), SL_INPUT_PORT_NONE);
+    CHECK_EQ(sl_input_port_count(), 0u);
+    CHECK_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_input_record_stop(), SL_ERROR_NOT_INITIALIZED);
+    CHECK(!sl_input_replay_active());
+    CHECK(sl_input_default_bindings(SL_INPUT_PROFILE_GAMECUBE, nullptr, 0) > 0); // data: no module needed
+    sl_input_update();
+    sl_input_begin_tick(1);
+    input_begin_tick(1);
+    input_begin_retrace(1);
+    input_shutdown();
+
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    desc.port_count = 9;
+    CHECK_EQ(sl_input_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(!sl_input_is_initialized());
+    SyntheticBackend backend;
+    desc.port_count = 2;
+    desc.backend = backend.backend();
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    CHECK_EQ(sl_input_init(&desc), SL_ERROR_ALREADY_INITIALIZED);
+    CHECK(sl_input_is_initialized());
+    CHECK_EQ(sl_input_port_count(), 2u);
+
+    // The synthetic backend through the C API; the runtime's hooks begin partitions.
+    REQUIRE(backend.add(1, 0, SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 5));
+    REQUIRE(backend.button(4, 0, SL_INPUT_GAMEPAD_SOUTH, true));
+    REQUIRE(backend.button(12, 0, SL_INPUT_GAMEPAD_WEST, true));
+    CHECK_EQ(backend.pump(20), 3u);
+    input_begin_retrace(5);
+    input_begin_tick(10);
+    input_begin_retrace(10);
+    sl_input_gc_pad pad{};
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.pressed, uint16_t{0}); // the retrace at 5 published the press
+    sl_input_begin_retrace(12);
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_B});
+    CHECK(sl_input_port_connected(0, SL_INPUT_VIEW_TICK));
+    CHECK(!sl_input_port_connected(1, SL_INPUT_VIEW_TICK));
+
+    // Rumble runs until shutdown, which stops it.
+    CHECK_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
+    sl_input_update();
+    REQUIRE_EQ(backend.rumble_call_count(), 1u);
+    CHECK_EQ(backend.rumble_calls()[0].intensity, 1.0f);
+    sl_shutdown();
+    CHECK(!sl_input_is_initialized());
+    REQUIRE_EQ(backend.rumble_call_count(), 2u);
+    CHECK_EQ(backend.rumble_calls()[1].intensity, 0.0f);
+    CHECK_EQ(backend.rumble_calls()[1].backend_id, uint64_t{1000});
+    CHECK_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_input_device_remove(backend.device(0), 30), SL_ERROR_NOT_INITIALIZED);
+
+    // It starts again, fresh, and stops on its own.
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_input_port_count(), 4u);
+    CHECK(!sl_input_port_connected(0, SL_INPUT_VIEW_TICK));
+    sl_input_shutdown();
+    sl_input_shutdown();
+    CHECK(!sl_input_is_initialized());
+    sl_shutdown();
+}
+
+TEST_CASE("shutdown waits for calls on other threads") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const sl_input_device_desc keyboard{SL_INPUT_DEVICE_KEYBOARD, 0, 1, 0};
+    const sl_input_device kb = sl_input_device_add(&keyboard, 0);
+    REQUIRE(kb.id != 0);
+    std::atomic<uint64_t> reads{0};
+    std::thread game([&] {
+        // A game thread whose retraces fire while the main thread shuts the library down.
+        for (uint64_t t = 1;; ++t) {
+            input_begin_retrace(t);
+            if ((t & 7) == 0)
+                input_begin_tick(t);
+            sl_input_state s{};
+            if (sl_input_read(0, SL_INPUT_VIEW_RETRACE, &s) != SL_OK)
+                return;
+            reads.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    for (uint16_t i = 0; reads.load(std::memory_order_relaxed) < 2000; ++i) {
+        const sl_input_event e{i, SL_INPUT_EVENT_KEY, SL_INPUT_KEY_SPACE, i & 1};
+        (void)sl_input_device_event(kb, &e);
+        sl_input_update();
+    }
+    sl_shutdown();
+    game.join();
+    CHECK(!sl_input_is_initialized());
+    CHECK(reads.load() >= 2000);
+}
+
+namespace {
+
+struct RetraceSeen {
+    uint64_t held_from = UINT64_MAX; // the first retrace whose view had A held
+    int wrong = 0;
+};
+
+void see_retrace(void* user, uint64_t retrace) {
+    auto* seen = static_cast<RetraceSeen*>(user);
+    sl_input_gc_pad pad{};
+    if (sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad) != SL_OK)
+        ++seen->wrong;
+    else if ((pad.buttons & SL_GC_BUTTON_A) && seen->held_from == UINT64_MAX)
+        seen->held_from = retrace;
+}
+
+} // namespace
+
+TEST_CASE("the runtime begins input's partitions at its ticks and retraces") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    SyntheticBackend backend;
+    sl_input_desc desc{};
+    desc.backend = backend.backend();
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    sl_runtime_desc rd{};
+    rd.deterministic = 1; // virtual time from 0: tick 0 and retrace 0 begin at 0 inside sl_runtime_start
+    rd.tick_rate = sl_rate_divide(sl_rate{60000, 1001}, 3);
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    RetraceSeen seen;
+    REQUIRE_EQ(sl_retrace_add_callback(see_retrace, &seen), SL_OK);
+
+    // A press reported after tick 0 began: retrace 1 (16.7 ms) is its first partition, and tick 1 (50 ms) its
+    // first tick.
+    REQUIRE(backend.add(0, 0, SL_INPUT_DEVICE_GAMEPAD));
+    REQUIRE(backend.button(ms, 0, SL_INPUT_GAMEPAD_SOUTH, true));
+    CHECK_EQ(backend.pump(ms), 2u);
+    sl_input_gc_pad pad{};
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{0});
+    sl_tick_info info{};
+    REQUIRE_EQ(sl_tick_wait(&info), SL_OK);
+    CHECK_EQ(info.index, uint64_t{1});
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.pressed, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(seen.held_from, uint64_t{1});
+    CHECK_EQ(seen.wrong, 0);
+    sl_runtime_stop();
+    sl_shutdown();
+}
+
+TEST_CASE("events up to a tick's deadline belong to it, the deadline included") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0);
+    rig.button(pad, 1000, SL_INPUT_GAMEPAD_SOUTH, true); // exactly at the deadline
+    rig.button(pad, 1001, SL_INPUT_GAMEPAD_WEST, true);  // just after it
+
+    CHECK(!rig.tick().connected); // nothing before the first tick
+    rig.in.begin_tick(1000);
+    sl_input_state s = rig.tick();
+    CHECK(s.connected);
+    CHECK_EQ(s.buttons, gc_a);
+    CHECK_EQ(s.pressed, gc_a);
+
+    rig.in.begin_tick(1500); // B still waits: 1001 is before 1500, so it belongs here
+    s = rig.tick();
+    CHECK_EQ(s.buttons, gc_a | gc_b);
+    CHECK_EQ(s.pressed, gc_b);
+
+    // Reported after the tick at 1500 began: it joins the next tick, whose earlier deadline counts as 1500.
+    rig.button(pad, 1500, SL_INPUT_GAMEPAD_SOUTH, false);
+    rig.button(pad, 1501, SL_INPUT_GAMEPAD_NORTH, true);
+    rig.in.begin_tick(1400);
+    s = rig.tick();
+    CHECK_EQ(s.buttons, gc_b);
+    CHECK_EQ(s.pressed, uint64_t{0});
+    CHECK_EQ(s.released, gc_a);
+    rig.in.begin_tick(1501);
+    s = rig.tick();
+    CHECK_EQ(s.buttons, gc_b | uint64_t{SL_GC_BUTTON_Y});
+    CHECK_EQ(s.released, uint64_t{0});
+}
+
+TEST_CASE("events up to a retrace's deadline belong to it, the deadline included") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0);
+    rig.button(pad, 100, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.button(pad, 1600, SL_INPUT_GAMEPAD_WEST, true);
+    rig.button(pad, 1601, SL_INPUT_GAMEPAD_SOUTH, false);
+
+    rig.in.begin_tick(0);
+    CHECK(rig.tick().connected);     // the device arrived at time 0
+    CHECK(!rig.retrace().connected); // taken by the retrace view too, but not published before its retrace
+    rig.in.begin_retrace(0);
+    CHECK(rig.retrace().connected);
+    rig.in.begin_retrace(1000);
+    CHECK_EQ(rig.retrace().buttons, gc_a);
+    rig.in.begin_retrace(1600);
+    sl_input_state s = rig.retrace();
+    CHECK_EQ(s.buttons, gc_a | gc_b);
+    CHECK_EQ(s.pressed, gc_b);
+    // The tick view has not moved.
+    CHECK_EQ(rig.tick().buttons, uint64_t{0});
+    rig.in.begin_tick(1600);
+    s = rig.tick();
+    CHECK_EQ(s.buttons, gc_a | gc_b);
+    CHECK_EQ(s.pressed, gc_a | gc_b);
+    // The release at 1601 is for the next partitions of both kinds.
+    rig.in.begin_retrace(2000);
+    CHECK_EQ(rig.retrace().released, gc_a);
+}
+
+TEST_CASE("the retrace view never falls behind the tick view") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0);
+    rig.button(pad, 500, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.button(pad, 600, SL_INPUT_GAMEPAD_SOUTH, false);
+    rig.in.begin_tick(1000);
+    CHECK_EQ(rig.tick().pressed, gc_a);
+    // The retrace sharing the tick's deadline publishes what the tick took, edges included.
+    rig.in.begin_retrace(1000);
+    const sl_input_state s = rig.retrace();
+    CHECK(s.connected);
+    CHECK_EQ(s.pressed, gc_a);
+    CHECK_EQ(s.released, gc_a);
+    CHECK_EQ(s.buttons, uint64_t{0});
+}
+
+TEST_CASE("a tap between two game frames keeps its edges per retrace") {
+    // A 20 Hz game on an NTSC display: three retraces per 50.05 ms tick, at 0, 16.68 and 33.37 ms into it.
+    Rig rig;
+    const sl_input_device pad = rig.add(0);
+    rig.in.begin_tick(0);
+    rig.in.begin_retrace(0);
+    rig.button(pad, 20 * ms, SL_INPUT_GAMEPAD_SOUTH, true);  // during retrace 2
+    rig.button(pad, 22 * ms, SL_INPUT_GAMEPAD_SOUTH, false); // released before retrace 2's deadline
+    rig.button(pad, 40 * ms, SL_INPUT_GAMEPAD_WEST, true);   // during retrace 3...
+    rig.button(pad, 51 * ms, SL_INPUT_GAMEPAD_WEST, false);  // ...released after the next tick's deadline
+
+    rig.in.begin_retrace(16683333);
+    CHECK_EQ(rig.retrace().pressed, uint64_t{0});
+    rig.in.begin_retrace(33366666);
+    sl_input_state s = rig.retrace();
+    CHECK_EQ(s.buttons, uint64_t{0});
+    CHECK_EQ(s.pressed, gc_a);
+    CHECK_EQ(s.released, gc_a);
+    rig.in.begin_tick(50050000);
+    s = rig.tick();
+    CHECK_EQ(s.buttons, gc_b);
+    CHECK_EQ(s.pressed, gc_a | gc_b); // the tick saw the whole tap too
+    CHECK_EQ(s.released, gc_a);
+    // The next tick's first retrace shares its deadline: the tick already pulled B into the retrace view.
+    rig.in.begin_retrace(50050000);
+    s = rig.retrace();
+    CHECK_EQ(s.buttons, gc_b);
+    CHECK_EQ(s.pressed, gc_b);
+    CHECK_EQ(s.released, uint64_t{0});
+    rig.in.begin_retrace(66733333);
+    CHECK_EQ(rig.retrace().released, gc_b);
+}
+
+TEST_CASE("per-tick and per-retrace snapshots do not depend on the display rate") {
+    const uint64_t end = 1500 * ms;
+    const sl_rate ntsc = RetraceClock::ntsc;
+    for (uint32_t divisor : {3u, 1u}) {
+        const sl_rate tick_rate = sl_rate_divide(ntsc, divisor);
+        Snapshots reference;
+        run(tick_rate, end, [](uint32_t) { return uint64_t{1000000000} / 60; }, reference);
+        REQUIRE(reference.ticks.size() > 20);
+        REQUIRE_EQ(reference.retraces.size(), reference.ticks.size() * divisor);
+        uint32_t with_edges = 0, with_stick = 0;
+        for (size_t i = 0; i < reference.retraces.size(); ++i) {
+            with_edges += reference.retraces[i].pressed != 0 ? 1u : 0u;
+            with_stick += reference.retraces[i].axes[SL_GC_AXIS_STICK_X] != 0 ? 1u : 0u;
+        }
+        CHECK(with_edges > 10);
+        CHECK(with_stick > 10);
+
+        const uint64_t cadences[] = {1000000000 / 30, 1000000000 / 144, 1000000000 / 240, 1000000000 / 360, 7 * ms};
+        for (uint64_t period : cadences) {
+            Snapshots other;
+            run(tick_rate, end, [period](uint32_t) { return period; }, other);
+            REQUIRE(other.ticks.size() >= reference.ticks.size());
+            for (size_t i = 0; i < reference.ticks.size(); ++i)
+                CHECK(same(other.ticks[i], reference.ticks[i]));
+            for (size_t i = 0; i < reference.retraces.size(); ++i)
+                CHECK(same(other.retraces[i], reference.retraces[i]));
+        }
+        // Irregular presents, including stalls longer than a tick.
+        Snapshots irregular;
+        run(
+            tick_rate, end,
+            [](uint32_t i) {
+                const uint64_t pattern[] = {3 * ms, 41 * ms, 1 * ms, 120 * ms, 9 * ms, 16 * ms, 2 * ms, 70 * ms};
+                return pattern[i % 8];
+            },
+            irregular);
+        REQUIRE(irregular.ticks.size() >= reference.ticks.size());
+        for (size_t i = 0; i < reference.ticks.size(); ++i)
+            CHECK(same(irregular.ticks[i], reference.ticks[i]));
+        for (size_t i = 0; i < reference.retraces.size(); ++i)
+            CHECK(same(irregular.retraces[i], reference.retraces[i]));
+    }
+}
+
+TEST_CASE("gamepad sticks and triggers reach the GameCube pad quantized") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0);
+    rig.axis(pad, 1, SL_INPUT_GAMEPAD_LEFT_X, 32767);
+    rig.axis(pad, 2, SL_INPUT_GAMEPAD_RIGHT_Y, 32767); // C-stick down
+    rig.axis(pad, 3, SL_INPUT_GAMEPAD_LEFT_TRIGGER, 32767);
+    rig.axis(pad, 4, SL_INPUT_GAMEPAD_RIGHT_TRIGGER, 16384);
+    rig.in.begin_tick(10);
+    sl_input_gc_pad p = rig.pad();
+    CHECK_EQ(p.connected, uint8_t{1});
+    CHECK_EQ(p.stick_x, int8_t{101});
+    CHECK_EQ(p.stick_y, int8_t{0});
+    CHECK_EQ(p.substick_x, int8_t{0});
+    CHECK_EQ(p.substick_y, int8_t{-92});
+    CHECK_EQ(p.trigger_l, uint8_t{255});
+    CHECK_EQ(p.trigger_r, uint8_t{130});
+    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_L}); // a full pull clicks; half does not
+
+    // Deadzone in device space: 0.09 of travel is one count, 0.05 none.
+    rig.axis(pad, 11, SL_INPUT_GAMEPAD_LEFT_X, 2949);
+    rig.in.begin_tick(20);
+    CHECK_EQ(rig.pad().stick_x, int8_t{1});
+    rig.axis(pad, 21, SL_INPUT_GAMEPAD_LEFT_X, 1638);
+    rig.in.begin_tick(30);
+    CHECK_EQ(rig.pad().stick_x, int8_t{0});
+
+    // The octagonal gate, then a click threshold, through the settings calls.
+    sl_input_stick_settings stick{};
+    REQUIRE_EQ(rig.in.port_stick(0, SL_GC_STICK_MAIN, &stick), SL_OK);
+    CHECK_NEAR(stick.deadzone, 0.08, 1e-6);
+    stick.octagonal_gate = 1;
+    REQUIRE_EQ(rig.in.port_set_stick(0, SL_GC_STICK_MAIN, &stick, 31), SL_OK);
+    rig.axis(pad, 32, SL_INPUT_GAMEPAD_LEFT_X, 30273); // 22.5 degrees up-right at full deflection
+    rig.axis(pad, 33, SL_INPUT_GAMEPAD_LEFT_Y, -12539);
+    sl_input_trigger_settings trigger{};
+    REQUIRE_EQ(rig.in.port_trigger(0, SL_GC_TRIGGER_R, &trigger), SL_OK);
+    trigger.click = 0.5f;
+    REQUIRE_EQ(rig.in.port_set_trigger(0, SL_GC_TRIGGER_R, &trigger, 34), SL_OK);
+    rig.in.begin_tick(40);
+    p = rig.pad();
+    CHECK_EQ(p.stick_x, int8_t{86});
+    CHECK_EQ(p.stick_y, int8_t{36});
+    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_L | SL_GC_BUTTON_R});
+
+    stick.deadzone = 0.9f;
+    stick.saturation = 0.5f;
+    CHECK_EQ(rig.in.port_set_stick(0, SL_GC_STICK_MAIN, &stick, 41), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.port_set_stick(0, 2, &stick, 41), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("default keyboard bindings drive the pad on the keyboard port") {
+    Rig rig;
+    const sl_input_device kb = rig.add(0, SL_INPUT_DEVICE_KEYBOARD);
+    CHECK_EQ(rig.in.device_port(kb), 0u);
+    rig.key(kb, 1, SL_INPUT_KEY_W, true);
+    rig.key(kb, 2, SL_INPUT_KEY_D, true);
+    rig.key(kb, 3, SL_INPUT_KEY_SPACE, true);
+    rig.key(kb, 4, SL_INPUT_KEY_1, true);
+    rig.in.begin_tick(10);
+    sl_input_gc_pad p = rig.pad();
+    CHECK_EQ(p.stick_x, int8_t{71});
+    CHECK_EQ(p.stick_y, int8_t{71});
+    CHECK_EQ(p.trigger_l, uint8_t{255});
+    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_L});
+    // Opposite directions cancel.
+    rig.key(kb, 11, SL_INPUT_KEY_A, true);
+    rig.in.begin_tick(20);
+    p = rig.pad();
+    CHECK_EQ(p.stick_x, int8_t{0});
+    CHECK_EQ(p.stick_y, int8_t{101});
+
+    // A gamepad joins the keyboard's port while it has no gamepad; the two combine.
+    const sl_input_device pad = rig.add(21);
+    CHECK_EQ(rig.in.device_port(pad), 0u);
+    CHECK_EQ(rig.in.port_device_count(0), 2u);
+    rig.button(pad, 22, SL_INPUT_GAMEPAD_WEST, true);
+    rig.in.begin_tick(30);
+    CHECK_EQ(rig.pad().buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_B | SL_GC_BUTTON_L});
+
+    // An event its kind cannot produce is refused.
+    const sl_input_event wrong{31, SL_INPUT_EVENT_KEY, SL_INPUT_KEY_W, 1};
+    CHECK_EQ(rig.in.device_event(pad, &wrong), SL_ERROR_INVALID_ARGUMENT);
+    const sl_input_event big{31, SL_INPUT_EVENT_GAMEPAD_AXIS, 9, 1};
+    CHECK_EQ(rig.in.device_event(pad, &big), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("bindings: combinations, toggles and axes as buttons") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0);
+    sl_input_binding b[3] = {};
+    b[0].control = SL_INPUT_CONTROL_BUTTON(SL_GC_BIT_Z);
+    b[0].sources[0] = {SL_INPUT_SOURCE_GAMEPAD_BUTTON, 0, SL_INPUT_GAMEPAD_LEFT_SHOULDER};
+    b[0].sources[1] = {SL_INPUT_SOURCE_GAMEPAD_BUTTON, 0, SL_INPUT_GAMEPAD_RIGHT_SHOULDER};
+    b[1].control = SL_INPUT_CONTROL_BUTTON(SL_GC_BIT_A);
+    b[1].flags = SL_INPUT_BINDING_TOGGLE;
+    b[1].sources[0] = {SL_INPUT_SOURCE_GAMEPAD_BUTTON, 0, SL_INPUT_GAMEPAD_SOUTH};
+    b[2].control = SL_INPUT_CONTROL_BUTTON(SL_GC_BIT_X);
+    b[2].sources[0] = {SL_INPUT_SOURCE_GAMEPAD_AXIS, -1, SL_INPUT_GAMEPAD_LEFT_X};
+    REQUIRE_EQ(rig.in.port_set_bindings(0, b, 3, 1), SL_OK);
+    sl_input_binding back[4] = {};
+    CHECK_EQ(rig.in.port_bindings(0, back, 4), 3u);
+    CHECK_EQ(back[1].flags, uint16_t{SL_INPUT_BINDING_TOGGLE});
+
+    uint64_t t = 10;
+    auto buttons = [&]() {
+        rig.in.begin_tick(t++);
+        return rig.pad().buttons;
+    };
+    rig.button(pad, t, SL_INPUT_GAMEPAD_LEFT_SHOULDER, true);
+    CHECK_EQ(buttons(), uint16_t{0});
+    rig.button(pad, t, SL_INPUT_GAMEPAD_RIGHT_SHOULDER, true);
+    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_Z});
+    rig.button(pad, t, SL_INPUT_GAMEPAD_LEFT_SHOULDER, false);
+    CHECK_EQ(buttons(), uint16_t{0});
+
+    rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_A});
+    rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, false);
+    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_A}); // toggled on
+    rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(buttons(), uint16_t{0});
+    rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, false);
+    CHECK_EQ(buttons(), uint16_t{0});
+
+    rig.axis(pad, t, SL_INPUT_GAMEPAD_LEFT_X, -16000); // under halfway left
+    CHECK_EQ(buttons(), uint16_t{0});
+    rig.axis(pad, t, SL_INPUT_GAMEPAD_LEFT_X, -20000);
+    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_X});
+    rig.axis(pad, t, SL_INPUT_GAMEPAD_LEFT_X, 32767); // the other way
+    CHECK_EQ(buttons(), uint16_t{0});
+
+    // A hold that began before the bindings changed does not flip a new toggle.
+    rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_A});
+    REQUIRE_EQ(rig.in.port_set_bindings(0, b, 3, t), SL_OK);
+    CHECK_EQ(buttons(), uint16_t{0});
+
+    // Invalid bindings are refused whole.
+    sl_input_binding bad = b[0];
+    bad.control = SL_INPUT_CONTROL_BUTTON(7); // not a GameCube button
+    CHECK_EQ(rig.in.port_set_bindings(0, &bad, 1, t), SL_ERROR_INVALID_ARGUMENT);
+    bad = b[0];
+    bad.sources[0].kind = 9;
+    CHECK_EQ(rig.in.port_set_bindings(0, &bad, 1, t), SL_ERROR_INVALID_ARGUMENT);
+    bad = b[0];
+    bad.control = SL_INPUT_CONTROL_STICK(SL_GC_STICK_MAIN); // a stick needs two axes
+    CHECK_EQ(rig.in.port_set_bindings(0, &bad, 1, t), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.port_bindings(0, nullptr, 0), 3u);
+
+    const uint32_t defaults = sl_input_default_bindings(SL_INPUT_PROFILE_GAMECUBE, nullptr, 0);
+    CHECK(defaults > 20);
+    CHECK_EQ(sl_input_default_bindings(SL_INPUT_PROFILE_NONE, nullptr, 0), 0u);
+}
+
+TEST_CASE("ports: automatic assignment, removal, reconnection and reassignment") {
+    Rig rig;
+    const sl_input_device a = rig.add(0, SL_INPUT_DEVICE_GAMEPAD, 111);
+    const sl_input_device b = rig.add(0, SL_INPUT_DEVICE_GAMEPAD, 222);
+    CHECK_EQ(rig.in.device_port(a), 0u);
+    CHECK_EQ(rig.in.device_port(b), 1u);
+    rig.button(a, 5, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.in.begin_tick(10);
+    CHECK(rig.in.port_connected(0, SL_INPUT_VIEW_TICK));
+    CHECK(rig.in.port_connected(1, SL_INPUT_VIEW_TICK));
+    CHECK(!rig.in.port_connected(2, SL_INPUT_VIEW_TICK));
+
+    // Removal disconnects the port and releases what was held.
+    CHECK_EQ(rig.in.device_remove(a, 20), SL_OK);
+    CHECK_EQ(rig.in.device_remove(a, 20), SL_ERROR_INVALID_ARGUMENT);
+    rig.in.begin_tick(30);
+    sl_input_state s = rig.tick(0);
+    CHECK(!s.connected);
+    CHECK_EQ(s.buttons, uint64_t{0});
+    CHECK_EQ(s.released, gc_a);
+    sl_input_gc_pad p = rig.pad(0);
+    CHECK_EQ(p.connected, uint8_t{0});
+
+    // A new controller does not take the port its owner left.
+    const sl_input_device c = rig.add(31, SL_INPUT_DEVICE_GAMEPAD, 333);
+    CHECK_EQ(rig.in.device_port(c), 2u);
+    // The owner returns to it.
+    const sl_input_device a2 = rig.add(32, SL_INPUT_DEVICE_GAMEPAD, 111);
+    CHECK_EQ(rig.in.device_port(a2), 0u);
+    rig.in.begin_tick(40);
+    CHECK(rig.tick(0).connected);
+
+    // The player moves controller b to port 3.
+    CHECK_EQ(rig.in.device_set_port(b, 3, 41), SL_OK);
+    rig.in.begin_tick(50);
+    CHECK(!rig.tick(1).connected);
+    CHECK(rig.tick(3).connected);
+    CHECK_EQ(rig.in.device_set_port(b, 4, 51), SL_ERROR_INVALID_ARGUMENT);
+
+    // Port 1 is free again (b moved), and nobody waits for it.
+    const sl_input_device d = rig.add(52, SL_INPUT_DEVICE_GAMEPAD, 444);
+    CHECK_EQ(rig.in.device_port(d), 1u);
+    // A full house: a fifth controller gets no port.
+    const sl_input_device e = rig.add(53, SL_INPUT_DEVICE_GAMEPAD, 555);
+    CHECK_EQ(rig.in.device_port(e), SL_INPUT_PORT_NONE);
+    // Port 2 waits for 333; with no other free port, a new controller takes it anyway.
+    CHECK_EQ(rig.in.device_remove(c, 54), SL_OK);
+    const sl_input_device f = rig.add(55, SL_INPUT_DEVICE_GAMEPAD, 666);
+    CHECK_EQ(rig.in.device_port(f), 2u);
+    const sl_input_device c2 = rig.add(56, SL_INPUT_DEVICE_GAMEPAD, 333);
+    CHECK_EQ(rig.in.device_port(c2), SL_INPUT_PORT_NONE);
+    // The player puts the two on one port, then takes one out.
+    CHECK_EQ(rig.in.device_set_port(c2, 2, 57), SL_OK);
+    CHECK_EQ(rig.in.port_device_count(2), 2u);
+    CHECK_EQ(rig.in.device_set_port(f, SL_INPUT_PORT_NONE, 58), SL_OK);
+    CHECK_EQ(rig.in.port_device_count(2), 1u);
+    rig.in.begin_tick(60);
+    CHECK(rig.tick(2).connected);
+
+    // A profile change reconnects the port in the new profile.
+    CHECK_EQ(rig.in.port_set_profile(3, SL_INPUT_PROFILE_NONE, 61), SL_OK);
+    rig.in.begin_tick(70);
+    s = rig.tick(3);
+    CHECK(!s.connected);
+    CHECK_EQ(s.profile, uint8_t{SL_INPUT_PROFILE_NONE});
+    CHECK_EQ(rig.in.gc_read(3, SL_INPUT_VIEW_TICK, &p), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(rig.in.port_set_profile(3, SL_INPUT_PROFILE_GAMECUBE, 71), SL_OK);
+    rig.in.begin_tick(80);
+    CHECK(rig.tick(3).connected);
+}
+
+TEST_CASE("rumble reaches rumbling devices, scaled by the port's strength") {
+    Rig rig;
+    const sl_input_device a = rig.add(0, SL_INPUT_DEVICE_GAMEPAD, 1, SL_INPUT_DEVICE_CAN_RUMBLE);
+    const sl_input_device b = rig.add(0, SL_INPUT_DEVICE_GAMEPAD, 2); // no motor
+    rig.add(0, SL_INPUT_DEVICE_KEYBOARD);                             // port 0, no motor
+    SyntheticBackend& backend = rig.backend;
+    CHECK_EQ(rig.in.device_port(b), 1u);
+
+    CHECK_EQ(rig.in.rumble(1, SL_INPUT_RUMBLE_START), SL_OK);
+    rig.in.update();
+    CHECK_EQ(backend.rumble_call_count(), 0u); // port 1's device cannot rumble
+
+    CHECK_EQ(rig.in.rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
+    rig.in.update();
+    REQUIRE_EQ(backend.rumble_call_count(), 1u);
+    CHECK_EQ(backend.rumble_calls()[0].device.id, a.id);
+    CHECK_EQ(backend.rumble_calls()[0].backend_id, uint64_t{501});
+    CHECK_EQ(backend.rumble_calls()[0].intensity, 1.0f);
+    CHECK_EQ(backend.rumble_calls()[0].hard_stop, 0);
+    rig.in.update();
+    CHECK_EQ(backend.rumble_call_count(), 1u); // unchanged: nothing sent
+
+    CHECK_EQ(rig.in.port_set_rumble_strength(0, 0.25f), SL_OK);
+    rig.in.update();
+    REQUIRE_EQ(backend.rumble_call_count(), 2u);
+    CHECK_EQ(backend.rumble_calls()[1].intensity, 0.25f);
+
+    CHECK_EQ(rig.in.rumble(0, SL_INPUT_RUMBLE_HARD_STOP), SL_OK);
+    rig.in.update();
+    REQUIRE_EQ(backend.rumble_call_count(), 3u);
+    CHECK_EQ(backend.rumble_calls()[2].intensity, 0.0f);
+    CHECK_EQ(backend.rumble_calls()[2].hard_stop, 1);
+
+    // Strength 0: the game's rumble goes nowhere, and a running motor stops.
+    CHECK_EQ(rig.in.rumble(0, SL_INPUT_RUMBLE_STOP), SL_OK);
+    rig.in.update();
+    REQUIRE_EQ(backend.rumble_call_count(), 4u);
+    CHECK_EQ(backend.rumble_calls()[3].hard_stop, 0);
+    CHECK_EQ(rig.in.port_set_rumble_strength(0, 0.0f), SL_OK);
+    CHECK_EQ(rig.in.rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
+    rig.in.update();
+    CHECK_EQ(backend.rumble_call_count(), 4u);
+    CHECK_EQ(rig.in.port_set_rumble_strength(0, 0.5f), SL_OK);
+    rig.in.update();
+    REQUIRE_EQ(backend.rumble_call_count(), 5u);
+    CHECK_EQ(backend.rumble_calls()[4].intensity, 0.5f);
+    CHECK_EQ(rig.in.port_set_rumble_strength(0, 0.0f), SL_OK);
+    rig.in.update();
+    REQUIRE_EQ(backend.rumble_call_count(), 6u);
+    CHECK_EQ(backend.rumble_calls()[5].intensity, 0.0f);
+
+    // Strength is clamped; commands and ports are checked.
+    CHECK_EQ(rig.in.port_set_rumble_strength(0, 7.0f), SL_OK);
+    CHECK_EQ(rig.in.port_rumble_strength(0), 1.0f);
+    CHECK_EQ(rig.in.port_set_rumble_strength(0, NAN), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.rumble(4, SL_INPUT_RUMBLE_START), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.rumble(0, static_cast<sl_input_rumble_command>(3)), SL_ERROR_INVALID_ARGUMENT);
+}
+
+// ---- Recording and replay -------------------------------------------------------------------------------------
+
+namespace {
+
+struct Sink {
+    Vector<uint8_t> bytes;
+    bool fail = false;
+    static int write(void* user, const void* data, size_t size) {
+        auto* self = static_cast<Sink*>(user);
+        if (self->fail)
+            return 0;
+        const auto* p = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < size; ++i)
+            if (!self->bytes.push_back(p[i]))
+                return 0;
+        return 1;
+    }
+    sl_input_record_desc desc() { return {&Sink::write, this}; }
+};
+
+} // namespace
+
+TEST_CASE("a recording's bytes follow the documented format") {
+    sl_input_desc desc{};
+    desc.port_count = 1;
+    Rig rig(desc);
+    Sink sink;
+    const sl_input_record_desc record = sink.desc();
+    REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
+    CHECK_EQ(rig.in.record_start(&record), SL_ERROR_BUSY);
+    const sl_input_device pad = rig.add(10);
+    rig.button(pad, 20, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.axis(pad, 30, SL_INPUT_GAMEPAD_LEFT_X, -32767);
+    rig.in.begin_tick(100);
+    REQUIRE_EQ(rig.in.record_stop(), SL_OK);
+    CHECK_EQ(rig.in.record_stop(), SL_ERROR_NOT_FOUND);
+
+    const uint8_t expected[] = {
+        'S',  'L', 'I',  'R',  1, 0, 1, 0,       // magic, version 1, one port, reserved
+        0,    1,   6,    0,    0, 0, 0, 0, 0, 0, // tick view port 0: disconnected GameCube, 6 axes at rest
+        0,    1,   6,    0,    0, 0, 0, 0, 0, 0, // retrace view port 0
+        0,    0,                                 // retrace edges pending
+        0,                                       // lead
+        0xC8, 1,                                 // CONNECTION port 0 connected, GameCube
+        0x48, 8,                                 // BUTTON port 0 down, bit 8 (A)
+        0x80, 0,   0xC9, 0x01,                   // AXIS port 0, axis 0, zigzag(-101) = 201
+        0x01, 3,                                 // TICK after 3 events
+        0x00,                                    // END
+    };
+    REQUIRE_EQ(sink.bytes.size(), sizeof expected);
+    CHECK(std::memcmp(sink.bytes.data(), expected, sizeof expected) == 0);
+}
+
+TEST_CASE("replay reproduces every recorded snapshot") {
+    const uint64_t end = 1200 * ms;
+    const sl_rate tick_rate = sl_rate_divide(RetraceClock::ntsc, 3);
+
+    // Record a live run from the middle of a tick (so the retrace view is ahead of the tick view).
+    Sink sink;
+    Snapshots live;
+    {
+        Rig rig;
+        build_script(rig.backend, end);
+        Loop loop(&rig.in, &rig.backend, tick_rate, &live);
+        loop.record = sink.desc();
+        loop.record_at_retrace = 31; // the second retrace of tick 10
+        uint64_t now = 0;
+        while (now <= end) {
+            loop.step(now);
+            now += 1000000000 / 60;
+        }
+        REQUIRE_EQ(rig.in.record_stop(), SL_OK);
+    }
+    REQUIRE(sink.bytes.size() > 100);
+
+    // Replay it into a module whose own device does something else, at another display rate.
+    Snapshots replayed;
+    {
+        Rig rig;
+        REQUIRE(rig.backend.add(0, 0, SL_INPUT_DEVICE_GAMEPAD));
+        REQUIRE(rig.backend.button(5 * ms, 0, SL_INPUT_GAMEPAD_EAST, true));
+        Loop loop(&rig.in, &rig.backend, tick_rate, nullptr);
+        uint64_t now = 0;
+        // Run up to the recording point live, then replay.
+        while (loop.retraces.count() < 32) {
+            loop.step(now);
+            now += 1000000000 / 144;
+        }
+        REQUIRE_EQ(rig.in.replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
+        CHECK(rig.in.replay_active());
+        Sink other;
+        const sl_input_record_desc busy = other.desc();
+        CHECK_EQ(rig.in.record_start(&busy), SL_ERROR_BUSY);
+        CHECK_EQ(rig.in.replay_start(sink.bytes.data(), sink.bytes.size()), SL_ERROR_BUSY);
+        loop.out = &replayed;
+        while (rig.in.replay_active()) {
+            loop.step(now);
+            now += 1000000000 / 144;
+        }
+        // Live input again: the device's own button.
+        CHECK_EQ(rig.pad().buttons, uint16_t{SL_GC_BUTTON_X});
+    }
+
+    // Retraces 32.. and ticks 11.. were recorded; the replay ended at the first tick past the last recorded one.
+    const size_t first_tick = 11, first_retrace = 32;
+    REQUIRE(live.ticks.size() > first_tick);
+    REQUIRE(replayed.ticks.size() >= 1);
+    const size_t tick_count = replayed.ticks.size() - 1;
+    REQUIRE_EQ(tick_count, live.ticks.size() - first_tick);
+    for (size_t i = 0; i < tick_count; ++i)
+        CHECK(same(replayed.ticks[i], live.ticks[first_tick + i]));
+    REQUIRE(replayed.retraces.size() >= live.retraces.size() - first_retrace);
+    for (size_t i = 0; i < live.retraces.size() - first_retrace; ++i)
+        CHECK(same(replayed.retraces[i], live.retraces[first_retrace + i]));
+}
+
+TEST_CASE("replay refuses data that is not a valid recording") {
+    sl_input_desc desc{};
+    desc.port_count = 2;
+    Rig rig(desc);
+    Sink sink;
+    const sl_input_record_desc record = sink.desc();
+    REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
+    const sl_input_device pad = rig.add(10);
+    rig.axis(pad, 20, SL_INPUT_GAMEPAD_LEFT_Y, 30000);
+    rig.in.begin_retrace(50);
+    rig.in.begin_tick(100);
+    REQUIRE_EQ(rig.in.record_stop(), SL_OK);
+    const size_t size = sink.bytes.size();
+
+    // Every proper prefix is refused.
+    for (size_t n = 0; n < size; ++n)
+        CHECK_EQ(rig.in.replay_start(sink.bytes.data(), n), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.replay_start(nullptr, size), SL_ERROR_INVALID_ARGUMENT);
+
+    Vector<uint8_t> copy;
+    REQUIRE(copy.assign(sink.bytes.data(), size));
+    copy[0] = 'X';
+    CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_INVALID_ARGUMENT);
+    copy[0] = 'S';
+    copy[4] = 2;
+    CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_UNSUPPORTED);
+    copy[4] = 1;
+    copy[6] = 3;
+    CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_UNSUPPORTED);
+    copy[6] = 2;
+    REQUIRE(copy.push_back(0));
+    CHECK_EQ(rig.in.replay_start(copy.data(), size + 1), SL_ERROR_INVALID_ARGUMENT); // after END
+    // A marker past the events before it.
+    copy[size - 2] = 9;
+    CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_INVALID_ARGUMENT);
+
+    CHECK_EQ(rig.in.replay_start(sink.bytes.data(), size), SL_OK);
+    rig.in.begin_retrace(0);
+    // 30000 / 32767 = 0.9156 down: (0.9156 - 0.08) / 0.87 * 100.80 = 96.8 counts.
+    CHECK_EQ(rig.retrace(0).axes[SL_GC_AXIS_STICK_Y], -97);
+    rig.in.begin_tick(0);
+    CHECK(rig.in.replay_active());
+    rig.in.begin_tick(0);
+    CHECK(!rig.in.replay_active());
+    rig.in.replay_stop();
+}
+
+TEST_CASE("a failed write fails the recording") {
+    Rig rig;
+    Sink sink;
+    sink.fail = true;
+    const sl_input_record_desc record = sink.desc();
+    REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
+    rig.in.begin_tick(0);
+    CHECK_EQ(rig.in.record_stop(), SL_ERROR_IO);
+    const sl_input_record_desc none{};
+    CHECK_EQ(rig.in.record_start(&none), SL_ERROR_INVALID_ARGUMENT);
+}
+
+// ---- Overflow, threads and allocation -------------------------------------------------------------------------
+
+TEST_CASE("a full queue delays changes, keeping the latest state") {
+    sl_input_desc desc{};
+    desc.event_capacity = 4;
+    Rig rig(desc);
+    const sl_input_device pad = rig.add(0); // connection: 1 event
+    for (int32_t i = 0; i < 40; ++i)
+        rig.axis(pad, 10 + static_cast<uint64_t>(i), SL_INPUT_GAMEPAD_LEFT_X, i * 800);
+    rig.button(pad, 60, SL_INPUT_GAMEPAD_SOUTH, true);
+    for (int i = 0; i < 20; ++i) {
+        rig.in.begin_tick(1000);
+        rig.in.update();
+    }
+    const sl_input_gc_pad p = rig.pad();
+    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(p.stick_x, int8_t{101}); // 39 * 800 = 31200, past the saturation
+}
+
+TEST_CASE("the main side and the game side run on different threads") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0, SL_INPUT_DEVICE_GAMEPAD, 9, SL_INPUT_DEVICE_CAN_RUMBLE);
+    constexpr uint64_t events = 20000;
+    std::atomic<uint64_t> produced{0};
+    std::atomic<bool> done{false};
+    uint64_t pressed = 0;
+
+    std::thread game([&] {
+        while (!done.load(std::memory_order_acquire)) {
+            const uint64_t now = produced.load(std::memory_order_acquire);
+            rig.in.begin_retrace(now);
+            rig.in.begin_tick(now);
+            sl_input_state s{};
+            (void)rig.in.read(0, SL_INPUT_VIEW_TICK, &s);
+            pressed += s.pressed ? 1 : 0;
+            (void)rig.in.rumble(0, (now & 1) ? SL_INPUT_RUMBLE_START : SL_INPUT_RUMBLE_STOP);
+        }
+    });
+    for (uint64_t i = 1; i <= events; ++i) {
+        rig.button(pad, i, SL_INPUT_GAMEPAD_SOUTH, (i & 1) != 0);
+        rig.axis(pad, i, SL_INPUT_GAMEPAD_LEFT_X, static_cast<int32_t>(i % 32768));
+        produced.store(i, std::memory_order_release);
+        if (i % 64 == 0)
+            rig.in.update();
+    }
+    done.store(true, std::memory_order_release);
+    game.join();
+    CHECK(pressed > 0);
+
+    // Everything sent arrives.
+    for (int i = 0; i < 8; ++i) {
+        rig.in.update();
+        rig.in.begin_tick(events);
+    }
+    const sl_input_gc_pad p = rig.pad();
+    CHECK_EQ(p.buttons, uint16_t{0}); // the last event released it
+    CHECK_EQ(p.stick_x, int8_t{61});  // 20000 / 32767 = 0.6104: (0.6104 - 0.08) / 0.87 * 100.80 = 61.45
+}
+
+TEST_CASE("steady state does not allocate") {
+    Rig rig;
+    const sl_input_device pad = rig.add(0, SL_INPUT_DEVICE_GAMEPAD, 0, SL_INPUT_DEVICE_CAN_RUMBLE);
+    const sl_input_device kb = rig.add(0, SL_INPUT_DEVICE_KEYBOARD);
+    static uint8_t buffer[1 << 16];
+    static size_t used = 0;
+    const sl_input_record_desc record{[](void*, const void* data, size_t size) {
+                                          if (used + size > sizeof buffer)
+                                              return 0;
+                                          std::memcpy(buffer + used, data, size);
+                                          used += size;
+                                          return 1;
+                                      },
+                                      nullptr};
+    sl_mem_thread_reset();
+    REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
+    for (uint64_t i = 0; i < 2000; ++i) {
+        rig.button(pad, i * 10, static_cast<uint16_t>(i % 4), (i & 2) != 0);
+        rig.axis(pad, i * 10 + 1, SL_INPUT_GAMEPAD_LEFT_Y, static_cast<int32_t>(i * 13 % 65535) - 32767);
+        rig.key(kb, i * 10 + 2, SL_INPUT_KEY_SPACE, (i & 4) != 0);
+        if (i % 3 == 0)
+            rig.in.begin_retrace(i * 10);
+        if (i % 9 == 0) {
+            rig.in.begin_tick(i * 10);
+            (void)rig.in.rumble(0, (i & 8) ? SL_INPUT_RUMBLE_START : SL_INPUT_RUMBLE_STOP);
+        }
+        rig.in.update();
+    }
+    REQUIRE_EQ(rig.in.record_stop(), SL_OK);
+    CHECK_EQ(sl_mem_thread_allocations(), uint64_t{0});
+    CHECK(used > 1000);
+    REQUIRE_EQ(rig.in.replay_start(buffer, used), SL_OK);
+    for (int i = 0; i < 300; ++i) {
+        rig.in.begin_retrace(0);
+        rig.in.begin_tick(0);
+    }
+    CHECK_EQ(sl_mem_thread_allocations(), uint64_t{0});
+}

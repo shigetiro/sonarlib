@@ -1,3 +1,4 @@
+#include "input/input.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -38,6 +39,7 @@ sl_result sl_init(const sl_init_desc* desc) {
 void sl_shutdown(void) {
     if (!initialized.exchange(false))
         return;
+    sonar::input_shutdown();
     sonar::runtime_shutdown();
     sonar::settings_shutdown();
     SL_INFO("sonar", "sonarlib stopped");

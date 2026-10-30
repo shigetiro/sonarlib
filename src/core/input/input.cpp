@@ -1,0 +1,583 @@
+// The input module's state and logic (input.hpp). The C API over the library's instance is input_api.cpp.
+#include "input/input.hpp"
+
+#include "input/profile.hpp"
+
+#include <cmath>
+#include <cstring>
+
+namespace sonar::input {
+
+namespace {
+
+constexpr uint32_t default_port_count = 4;
+constexpr uint32_t default_event_capacity = 4096;
+constexpr uint32_t max_event_capacity = 1u << 20;
+constexpr uint8_t port_none = SL_INPUT_PORT_NONE;
+
+bool valid_float_range(float lo, float hi, float v) { return v >= lo && v <= hi; }
+
+} // namespace
+
+// ---- Lifetime ---------------------------------------------------------------------------------------------------
+
+sl_result Input::init(const sl_input_desc* desc) {
+    if (port_count_ != 0)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    const sl_input_desc d = desc ? *desc : sl_input_desc{};
+    const uint32_t port_count = d.port_count ? d.port_count : default_port_count;
+    const uint32_t capacity = d.event_capacity ? d.event_capacity : default_event_capacity;
+    // Read as an integer: a C caller may store any value in the enum field, which C++ may not load as the enum.
+    uint32_t requested_profile;
+    static_assert(sizeof d.profile == sizeof requested_profile);
+    std::memcpy(&requested_profile, &d.profile, sizeof requested_profile);
+    const uint32_t profile_id =
+        requested_profile ? requested_profile : static_cast<uint32_t>(SL_INPUT_PROFILE_GAMECUBE);
+    const ProfileDesc* profile = find_profile(profile_id);
+    if (port_count > SL_INPUT_MAX_PORTS || capacity > max_event_capacity || !profile ||
+        (d.keyboard_port != SL_INPUT_PORT_NONE && d.keyboard_port >= port_count))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!queue_.init(capacity) || !staging_.init(queue_.capacity()) || !recorder_.init())
+        return SL_ERROR_OUT_OF_MEMORY;
+
+    port_count_ = port_count;
+    backend_ = d.backend;
+    keyboard_port_ = static_cast<uint8_t>(d.keyboard_port);
+    uint8_t profiles[SL_INPUT_MAX_PORTS] = {};
+    for (uint32_t p = 0; p < port_count; ++p) {
+        MainPort& port = ports_[p];
+        port.settings.reset(profile);
+        port.profile = static_cast<uint8_t>(profile_id);
+        port.current = port.sent = PortState::rest(false, port.profile);
+        profiles[p] = port.profile;
+    }
+    tick_view_.reset(port_count, profiles);
+    retrace_view_.reset(port_count, profiles);
+    return SL_OK;
+}
+
+// ---- Main side: internals ---------------------------------------------------------------------------------------
+
+bool Input::push(MainPort& port, uint8_t port_index, uint64_t time, EventKind kind, uint8_t index, int32_t value) {
+    if (time < sent_time_)
+        time = sent_time_;
+    Event e;
+    e.time_ns = time;
+    e.value = value;
+    e.port = port_index;
+    e.kind = kind;
+    e.index = index;
+    if (!queue_.try_push(e)) {
+        if (!port.pending) {
+            port.pending = true;
+            port.pending_time = time;
+        }
+        any_pending_ = true;
+        return false;
+    }
+    sent_time_ = time;
+    return true;
+}
+
+// Sends the difference between what the game side has and the port's state.
+void Input::send(uint8_t p, uint64_t time) {
+    MainPort& port = ports_[p];
+    PortState& sent = port.sent;
+    const PortState& now = port.current;
+    if (sent.connected != now.connected || sent.profile != now.profile) {
+        if (!push(port, p, time, event_connection, now.connected, now.profile))
+            return;
+        sent = PortState::rest(now.connected != 0, now.profile);
+    }
+    for (uint64_t diff = sent.buttons ^ now.buttons; diff != 0; diff &= diff - 1) {
+        uint8_t bit = 0;
+        while (!((diff >> bit) & 1u))
+            ++bit;
+        const uint64_t mask = uint64_t{1} << bit;
+        if (!push(port, p, time, event_button, bit, (now.buttons & mask) ? 1 : 0))
+            return;
+        sent.buttons ^= mask;
+    }
+    for (uint8_t a = 0; a < now.axis_count; ++a) {
+        if (sent.axes[a] == now.axes[a])
+            continue;
+        if (!push(port, p, time, event_axis, a, now.axes[a]))
+            return;
+        sent.axes[a] = now.axes[a];
+    }
+    port.pending = false;
+}
+
+// Retries ports that the full queue held back, oldest changes first.
+void Input::send_pending() {
+    if (!any_pending_)
+        return;
+    any_pending_ = false;
+    for (uint8_t p = 0; p < port_count_; ++p) {
+        if (!ports_[p].pending)
+            continue;
+        ports_[p].pending = false;
+        send(p, ports_[p].pending_time);
+    }
+}
+
+// Recomputes a port's profile state from its devices' cached contributions and sends the difference.
+void Input::refresh(uint8_t p, uint64_t time) {
+    MainPort& port = ports_[p];
+    Contribution all;
+    devices_.for_each([&](uint32_t, Device& d) {
+        if (d.port == p)
+            combine(all, d.contribution);
+    });
+    const bool connected = port.devices > 0 && port.settings.profile != nullptr;
+    port.current = PortState::rest(connected, port.profile);
+    if (connected)
+        resolve(port.settings, all, port.current.buttons, port.current.axes);
+    send(p, time);
+}
+
+void Input::evaluate_device(Device& d) {
+    if (d.port == port_none)
+        return;
+    evaluate(ports_[d.port].settings, d.kind, d.raw, d.toggles, d.contribution);
+}
+
+// Re-evaluates every device on the port, after its settings changed.
+void Input::reevaluate_port(uint8_t p, bool reset) {
+    devices_.for_each([&](uint32_t, Device& d) {
+        if (d.port != p)
+            return;
+        if (reset)
+            reset_toggles(ports_[p].settings, d.kind, d.raw, d.toggles);
+        evaluate_device(d);
+    });
+}
+
+void Input::attach(Device& d, uint8_t p) {
+    d.port = p;
+    if (p == port_none)
+        return;
+    MainPort& port = ports_[p];
+    ++port.devices;
+    if (d.kind == SL_INPUT_DEVICE_GAMEPAD)
+        ++port.gamepads;
+    reset_toggles(port.settings, d.kind, d.raw, d.toggles);
+    evaluate_device(d);
+}
+
+void Input::detach(Device& d) {
+    if (d.port == port_none)
+        return;
+    MainPort& port = ports_[d.port];
+    --port.devices;
+    if (d.kind == SL_INPUT_DEVICE_GAMEPAD)
+        --port.gamepads;
+    d.port = port_none;
+    d.contribution = Contribution{};
+    d.toggles = ToggleState{};
+}
+
+uint8_t Input::choose_port(const sl_input_device_desc& desc) const {
+    if (desc.kind != SL_INPUT_DEVICE_GAMEPAD)
+        return keyboard_port_;
+    if (desc.persistent_id != 0)
+        for (uint8_t p = 0; p < port_count_; ++p)
+            if (ports_[p].waiting_for == desc.persistent_id && ports_[p].gamepads == 0)
+                return p;
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (ports_[p].gamepads == 0 && ports_[p].waiting_for == 0)
+            return p;
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (ports_[p].gamepads == 0)
+            return p;
+    return port_none;
+}
+
+// ---- Main side: the backend -------------------------------------------------------------------------------------
+
+sl_input_device Input::device_add(const sl_input_device_desc* desc, uint64_t time_ns) {
+    if (!desc || desc->kind < SL_INPUT_DEVICE_GAMEPAD || desc->kind > SL_INPUT_DEVICE_MOUSE)
+        return sl_input_device{0};
+    send_pending();
+    const uint32_t id = devices_.create();
+    Device* d = devices_.get(id);
+    if (!d)
+        return sl_input_device{0};
+    d->kind = desc->kind;
+    d->caps = desc->caps;
+    d->backend_id = desc->backend_id;
+    d->persistent_id = desc->persistent_id;
+    const uint8_t p = choose_port(*desc);
+    if (p != port_none && desc->kind == SL_INPUT_DEVICE_GAMEPAD)
+        ports_[p].waiting_for = 0;
+    attach(*d, p);
+    if (p != port_none)
+        refresh(p, time_ns);
+    return sl_input_device{id};
+}
+
+sl_result Input::device_remove(sl_input_device device, uint64_t time_ns) {
+    Device* d = devices_.get(device);
+    if (!d)
+        return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    const uint8_t p = d->port;
+    const bool gamepad = d->kind == SL_INPUT_DEVICE_GAMEPAD;
+    const uint64_t persistent_id = d->persistent_id;
+    detach(*d);
+    (void)devices_.destroy(device);
+    if (p != port_none) {
+        if (gamepad && persistent_id != 0 && ports_[p].gamepads == 0)
+            ports_[p].waiting_for = persistent_id;
+        refresh(p, time_ns);
+    }
+    return SL_OK;
+}
+
+sl_result Input::device_event(sl_input_device device, const sl_input_event* event) {
+    Device* d = devices_.get(device);
+    if (!d || !event)
+        return SL_ERROR_INVALID_ARGUMENT;
+    DeviceRaw& raw = d->raw;
+    const bool down = event->value != 0;
+    switch (event->type) {
+    case SL_INPUT_EVENT_GAMEPAD_BUTTON: {
+        if (d->kind != SL_INPUT_DEVICE_GAMEPAD || event->code >= SL_INPUT_GAMEPAD_BUTTON_COUNT)
+            return SL_ERROR_INVALID_ARGUMENT;
+        const uint32_t bit = 1u << event->code;
+        raw.buttons = down ? raw.buttons | bit : raw.buttons & ~bit;
+        break;
+    }
+    case SL_INPUT_EVENT_GAMEPAD_AXIS:
+        if (d->kind != SL_INPUT_DEVICE_GAMEPAD || event->code >= SL_INPUT_GAMEPAD_AXIS_COUNT)
+            return SL_ERROR_INVALID_ARGUMENT;
+        raw.axes[event->code] = event->value;
+        break;
+    case SL_INPUT_EVENT_KEY: {
+        if (d->kind != SL_INPUT_DEVICE_KEYBOARD || event->code >= SL_INPUT_KEY_COUNT)
+            return SL_ERROR_INVALID_ARGUMENT;
+        const uint64_t bit = uint64_t{1} << (event->code % 64);
+        uint64_t& word = raw.keys[event->code / 64];
+        word = down ? word | bit : word & ~bit;
+        break;
+    }
+    case SL_INPUT_EVENT_MOUSE_BUTTON: {
+        if (d->kind != SL_INPUT_DEVICE_MOUSE || event->code >= 32)
+            return SL_ERROR_INVALID_ARGUMENT;
+        const uint32_t bit = 1u << event->code;
+        raw.mouse = down ? raw.mouse | bit : raw.mouse & ~bit;
+        break;
+    }
+    default: return SL_ERROR_INVALID_ARGUMENT;
+    }
+    send_pending();
+    if (d->port != port_none) {
+        evaluate_device(*d);
+        refresh(d->port, event->time_ns);
+    }
+    return SL_OK;
+}
+
+void Input::update() {
+    send_pending();
+    if (!backend_.rumble)
+        return;
+    devices_.for_each([&](uint32_t id, Device& d) {
+        if (!(d.caps & SL_INPUT_DEVICE_CAN_RUMBLE))
+            return;
+        uint8_t command = SL_INPUT_RUMBLE_STOP;
+        float strength = 0.0f;
+        if (d.port != port_none) {
+            command = rumble_command_[d.port].load(std::memory_order_acquire);
+            strength = ports_[d.port].rumble_strength;
+        }
+        const float intensity = command == SL_INPUT_RUMBLE_START ? strength : 0.0f;
+        const bool hard = command == SL_INPUT_RUMBLE_HARD_STOP;
+        if (intensity == d.rumble_intensity && hard == d.rumble_hard)
+            return;
+        d.rumble_intensity = intensity;
+        d.rumble_hard = hard;
+        backend_.rumble(backend_.user, sl_input_device{id}, d.backend_id, intensity, hard ? 1 : 0);
+    });
+}
+
+void Input::stop_rumble() {
+    for (std::atomic<uint8_t>& command : rumble_command_)
+        command.store(SL_INPUT_RUMBLE_STOP, std::memory_order_relaxed);
+    update();
+}
+
+// ---- Main side: ports and settings ------------------------------------------------------------------------------
+
+sl_result Input::device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns) {
+    Device* d = devices_.get(device);
+    if (!d || (port != SL_INPUT_PORT_NONE && port >= port_count_))
+        return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    const uint8_t from = d->port;
+    const uint8_t to = static_cast<uint8_t>(port);
+    if (from == to)
+        return SL_OK;
+    detach(*d);
+    if (to != port_none && d->kind == SL_INPUT_DEVICE_GAMEPAD)
+        ports_[to].waiting_for = 0;
+    attach(*d, to);
+    if (from != port_none)
+        refresh(from, time_ns);
+    if (to != port_none)
+        refresh(to, time_ns);
+    return SL_OK;
+}
+
+uint32_t Input::device_port(sl_input_device device) const {
+    const Device* d = devices_.get(device);
+    return d ? d->port : SL_INPUT_PORT_NONE;
+}
+
+uint32_t Input::port_device_count(uint32_t port) const {
+    const MainPort* p = port_at(port);
+    return p ? p->devices : 0;
+}
+
+sl_result Input::port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns) {
+    MainPort* p = port_at(port);
+    const ProfileDesc* desc = find_profile(static_cast<uint32_t>(profile));
+    if (!p || (!desc && profile != SL_INPUT_PROFILE_NONE))
+        return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    p->settings.reset(desc);
+    p->profile = static_cast<uint8_t>(profile);
+    const uint8_t index = static_cast<uint8_t>(port);
+    reevaluate_port(index, true);
+    refresh(index, time_ns);
+    return SL_OK;
+}
+
+sl_result Input::port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count, uint64_t time_ns) {
+    MainPort* p = port_at(port);
+    if (!p || count > SL_INPUT_MAX_BINDINGS || (count > 0 && !bindings))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!p->settings.profile)
+        return count == 0 ? SL_OK : SL_ERROR_UNSUPPORTED;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!binding_valid(*p->settings.profile, bindings[i]))
+            return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    for (uint32_t i = 0; i < count; ++i)
+        p->settings.bindings[i] = bindings[i];
+    p->settings.binding_count = count;
+    const uint8_t index = static_cast<uint8_t>(port);
+    reevaluate_port(index, true);
+    refresh(index, time_ns);
+    return SL_OK;
+}
+
+uint32_t Input::port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) const {
+    const MainPort* p = port_at(port);
+    if (!p)
+        return 0;
+    for (uint32_t i = 0; out && i < capacity && i < p->settings.binding_count; ++i)
+        out[i] = p->settings.bindings[i];
+    return p->settings.binding_count;
+}
+
+sl_result Input::port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
+                                uint64_t time_ns) {
+    MainPort* p = port_at(port);
+    if (!p || !settings || !p->settings.profile || stick >= p->settings.profile->stick_count ||
+        !valid_float_range(0.0f, 1.0f, settings->deadzone) || !valid_float_range(0.0f, 1.0f, settings->saturation) ||
+        !(settings->saturation > settings->deadzone))
+        return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    p->settings.sticks[stick] = *settings;
+    p->settings.sticks[stick].reserved = 0;
+    const uint8_t index = static_cast<uint8_t>(port);
+    reevaluate_port(index, false);
+    refresh(index, time_ns);
+    return SL_OK;
+}
+
+sl_result Input::port_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out) const {
+    const MainPort* p = port_at(port);
+    if (!p || !out || !p->settings.profile || stick >= p->settings.profile->stick_count)
+        return SL_ERROR_INVALID_ARGUMENT;
+    *out = p->settings.sticks[stick];
+    return SL_OK;
+}
+
+sl_result Input::port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
+                                  uint64_t time_ns) {
+    MainPort* p = port_at(port);
+    if (!p || !settings || !p->settings.profile || trigger >= p->settings.profile->trigger_count ||
+        !valid_float_range(0.0f, 1.0f, settings->deadzone) || !valid_float_range(0.0f, 1.0f, settings->saturation) ||
+        !(settings->saturation > settings->deadzone) || !valid_float_range(0.0f, 1.0f, settings->click))
+        return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    p->settings.triggers[trigger] = *settings;
+    const uint8_t index = static_cast<uint8_t>(port);
+    reevaluate_port(index, false);
+    refresh(index, time_ns);
+    return SL_OK;
+}
+
+sl_result Input::port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out) const {
+    const MainPort* p = port_at(port);
+    if (!p || !out || !p->settings.profile || trigger >= p->settings.profile->trigger_count)
+        return SL_ERROR_INVALID_ARGUMENT;
+    *out = p->settings.triggers[trigger];
+    return SL_OK;
+}
+
+sl_result Input::port_set_rumble_strength(uint32_t port, float strength) {
+    MainPort* p = port_at(port);
+    if (!p || std::isnan(strength))
+        return SL_ERROR_INVALID_ARGUMENT;
+    p->rumble_strength = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength);
+    return SL_OK;
+}
+
+float Input::port_rumble_strength(uint32_t port) const {
+    const MainPort* p = port_at(port);
+    return p ? p->rumble_strength : 0.0f;
+}
+
+// ---- Game side: partitions and reads ----------------------------------------------------------------------------
+
+// The staged event `offset` places after the tick cursor, staging it from the queue if needed.
+const Event* Input::staged(uint64_t offset) {
+    while (staging_.size() <= offset) {
+        Event* e = queue_.front();
+        if (!e || !staging_.push(*e))
+            return nullptr;
+        queue_.pop();
+    }
+    return &staging_[static_cast<size_t>(offset)];
+}
+
+void Input::retrace_take(const Event& e) {
+    retrace_view_.apply(e);
+    ++retrace_events_;
+    if (recorder_.active())
+        recorder_.event(e);
+}
+
+const View& Input::view(sl_input_view v) const {
+    const bool replay = player_.active();
+    if (v == SL_INPUT_VIEW_RETRACE)
+        return replay ? player_.retrace_view : retrace_view_;
+    return replay ? player_.tick_view : tick_view_;
+}
+
+void Input::begin_tick(uint64_t deadline_ns) {
+    if (port_count_ == 0)
+        return;
+    if (deadline_ns < tick_deadline_)
+        deadline_ns = tick_deadline_;
+    tick_deadline_ = deadline_ns;
+    while (const Event* e = staged(0)) {
+        if (e->time_ns > deadline_ns)
+            break;
+        if (retrace_events_ == tick_events_)
+            retrace_take(*e);
+        tick_view_.apply(*e);
+        staging_.pop();
+        ++tick_events_;
+    }
+    tick_view_.publish(port_count_);
+    if (recorder_.active())
+        recorder_.marker(tag_tick, tick_events_ - record_base_);
+    if (player_.active())
+        (void)player_.tick();
+}
+
+void Input::begin_retrace(uint64_t deadline_ns) {
+    if (port_count_ == 0)
+        return;
+    while (const Event* e = staged(retrace_events_ - tick_events_)) {
+        if (e->time_ns > deadline_ns)
+            break;
+        retrace_take(*e);
+    }
+    retrace_view_.publish(port_count_);
+    if (recorder_.active())
+        recorder_.marker(tag_retrace, retrace_events_ - record_base_);
+    if (player_.active())
+        player_.retrace();
+}
+
+sl_result Input::read(uint32_t port, sl_input_view view_kind, sl_input_state* out) const {
+    if (!out || port >= port_count_ || (view_kind != SL_INPUT_VIEW_TICK && view_kind != SL_INPUT_VIEW_RETRACE))
+        return SL_ERROR_INVALID_ARGUMENT;
+    *out = view(view_kind).published[port];
+    return SL_OK;
+}
+
+sl_result Input::gc_read(uint32_t port, sl_input_view view_kind, sl_input_gc_pad* out) const {
+    if (!out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    *out = sl_input_gc_pad{};
+    sl_input_state s;
+    const sl_result r = read(port, view_kind, &s);
+    if (r != SL_OK)
+        return r;
+    if (s.profile != SL_INPUT_PROFILE_GAMECUBE)
+        return SL_ERROR_UNSUPPORTED;
+    if (!s.connected)
+        return SL_OK;
+    out->buttons = static_cast<uint16_t>(s.buttons);
+    out->pressed = static_cast<uint16_t>(s.pressed);
+    out->released = static_cast<uint16_t>(s.released);
+    out->stick_x = static_cast<int8_t>(s.axes[SL_GC_AXIS_STICK_X]);
+    out->stick_y = static_cast<int8_t>(s.axes[SL_GC_AXIS_STICK_Y]);
+    out->substick_x = static_cast<int8_t>(s.axes[SL_GC_AXIS_SUBSTICK_X]);
+    out->substick_y = static_cast<int8_t>(s.axes[SL_GC_AXIS_SUBSTICK_Y]);
+    out->trigger_l = static_cast<uint8_t>(s.axes[SL_GC_AXIS_TRIGGER_L]);
+    out->trigger_r = static_cast<uint8_t>(s.axes[SL_GC_AXIS_TRIGGER_R]);
+    out->connected = 1;
+    return SL_OK;
+}
+
+bool Input::port_connected(uint32_t port, sl_input_view view_kind) const {
+    sl_input_state s;
+    return read(port, view_kind, &s) == SL_OK && s.connected;
+}
+
+// ---- Game side: rumble ------------------------------------------------------------------------------------------
+
+sl_result Input::rumble(uint32_t port, sl_input_rumble_command command) {
+    if (port >= port_count_ || command < SL_INPUT_RUMBLE_STOP || command > SL_INPUT_RUMBLE_HARD_STOP)
+        return SL_ERROR_INVALID_ARGUMENT;
+    rumble_command_[port].store(static_cast<uint8_t>(command), std::memory_order_release);
+    return SL_OK;
+}
+
+// ---- Game side: recording and replay ----------------------------------------------------------------------------
+
+sl_result Input::record_start(const sl_input_record_desc* desc) {
+    if (!desc || !desc->write || port_count_ == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (recorder_.active() || player_.active())
+        return SL_ERROR_BUSY;
+    const uint64_t lead = retrace_events_ - tick_events_;
+    record_base_ = tick_events_;
+    recorder_.start(*desc, port_count_, tick_view_, retrace_view_, lead);
+    for (uint64_t i = 0; i < lead; ++i)
+        recorder_.event(staging_[static_cast<size_t>(i)]);
+    return SL_OK;
+}
+
+sl_result Input::record_stop() {
+    if (!recorder_.active())
+        return SL_ERROR_NOT_FOUND;
+    return recorder_.finish() ? SL_OK : SL_ERROR_IO;
+}
+
+sl_result Input::replay_start(const void* data, size_t size) {
+    if (port_count_ == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (recorder_.active() || player_.active())
+        return SL_ERROR_BUSY;
+    return player_.start(data, size, port_count_);
+}
+
+} // namespace sonar::input

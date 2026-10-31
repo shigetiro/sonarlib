@@ -106,6 +106,42 @@ void sl_gx_dff_vertex_state(const sl_gx_dff* dff, sl_gx_vertex_state* state) {
     }
 }
 
+void sl_gx_dff_register_state(const sl_gx_dff* dff, sl_gx_register_state* state) {
+    if (!state)
+        return;
+    sl_gx_register_state_init(state);
+    // Dolphin's FifoPlayer::ShouldLoadBP and ShouldLoadXF.
+    const auto loads_bp = [](uint32_t reg) {
+        switch (reg) {
+        case 0x45: // draw done
+        case 0x47: // PE token
+        case 0x48: // PE token, with an interrupt
+        case 0x52: // EFB copy
+        case 0x63: // TMEM preload
+        case 0x65: // TLUT load
+        case 0x67: // performance counter
+            return false;
+        default: return true;
+        }
+    };
+    const auto loads_xf = [](uint32_t reg) {
+        return reg != 0x07 && !(reg >= 0x13 && reg <= 0x17) && !(reg >= 0x27 && reg <= 0x3E) &&
+               !(reg >= 0x48 && reg <= 0x4F);
+    };
+    for (uint32_t reg = 0; reg < SL_GX_BP_REGISTER_COUNT; ++reg) {
+        if (loads_bp(reg))
+            sl_gx_register_bp_write(state, reg << 24 | (sl_gx_dff_register(dff, SL_GX_DFF_BP, reg) & 0xFFFFFF));
+    }
+    for (uint32_t reg = 0; reg < SL_GX_XF_REGISTER_COUNT; ++reg) {
+        if (!loads_xf(reg))
+            continue;
+        const uint32_t v = sl_gx_dff_register(dff, SL_GX_DFF_XF_REGS, reg);
+        const unsigned char be[4] = {static_cast<unsigned char>(v >> 24), static_cast<unsigned char>(v >> 16),
+                                     static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)};
+        sl_gx_register_xf_write(state, 0x1000 + reg, be, 1);
+    }
+}
+
 sl_gx_dff_result sl_gx_dff_frame_get(const sl_gx_dff* dff, uint32_t index, sl_gx_dff_frame* frame) {
     if (!dff || !dff->data || !frame || index >= dff->frame_count)
         return SL_GX_DFF_INVALID_ARGUMENT;

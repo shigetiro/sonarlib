@@ -35,7 +35,7 @@ sonarlib's oracle test:
 3. renders them at 1x with every enhancement off;
 4. compares each frame with Dolphin's software-renderer output for the same log.
 
-The reader (`sonar/gx/dff.h`) follows the layout of Dolphin's `FifoDataFile` and reads any log a version 6 reader can. It reads a log already in memory, without copying it, and checks every range the log names against the log's size. Each frame's command bytes have their display lists inlined, so the display-list decoder reads them. A frame's memory updates are applied, in order, before the command byte each one names.
+The reader (`sonar/gx/dff.h`) follows the layout of Dolphin's `FifoDataFile` and reads any log a version 6 reader can. It reads a log already in memory, without copying it, and checks every range the log names against the log's size. Each frame's command bytes have their display lists inlined, so the display-list decoder reads them. A frame's memory updates are applied, in order, before the command byte each one names. The reader loads a log's starting registers into the material decoder's register state as Dolphin's FIFO player loads them, writing the BP bank in address order with its masks and skipping the registers that start GPU work.
 
 The oracle checks combiner math, blending, fog, indirect texturing, copies and depth behavior against real game content. It needs no port of the game, so sonarlib's rendering is validated before any port boots. Dolphin's own FifoCI uses the same pattern to catch regressions.
 

@@ -3,7 +3,7 @@
 
    The register state is plain data. sl_gx_register_bp_write() and sl_gx_register_xf_write() apply writes as the
    GPU does, BP masks included, and take values as sl_gx_dl_callbacks delivers them, so a decode's callbacks can
-   feed them directly. A FIFO log's starting state is its BP bank written register by register, as Dolphin's FIFO
+   feed them directly. sl_gx_dff_register_state() (dff.h) loads a FIFO log's starting state, as Dolphin's FIFO
    player loads it.
 
    sl_gx_material_decode() turns the state into a material: the combiner and its indirect lookups, fog, the pixel

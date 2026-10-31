@@ -167,6 +167,64 @@ TEST_CASE("gx dff: a version 6 log opens with its header, banks and texture memo
     CHECK_EQ(state.array_stride[15], 0x010000BFu);
 }
 
+TEST_CASE("gx dff: the register state loads as Dolphin's FIFO player loads it") {
+    Log log;
+    log.banks[0][0xE3] = 0x00800123; // a konst color
+    log.banks[0][0x45] = 0x00FFFFFF; // draw done, which is not loaded
+    log.banks[3][0x3F] = 3;          // three texture coordinate generators
+    log.banks[0][0x10] = 0xAB000010; // a top byte the GPU's registers do not hold
+    const std::vector<uint8_t> bytes = log.bytes();
+    sl_gx_dff dff;
+    REQUIRE_EQ(sl_gx_dff_open(bytes.data(), bytes.size(), &dff), SL_GX_DFF_OK);
+    sl_gx_register_state state;
+    std::memset(&state, 0xCD, sizeof state);
+    sl_gx_dff_register_state(&dff, &state);
+
+    // Each BP register holds its address, the bank's top byte dropped.
+    CHECK_EQ(state.bp[0x00], 0x00u);
+    CHECK_EQ(state.bp[0x44], 0x44u);
+    CHECK_EQ(state.bp[0xF6], 0xF6u);
+    CHECK_EQ(state.bp[0x10], 0x10u);
+    CHECK_EQ(state.bp[0xBB], 0xBBu);
+    for (uint32_t reg : {0x45u, 0x47u, 0x48u, 0x52u, 0x63u, 0x65u, 0x67u})
+        CHECK_EQ(state.bp[reg], 0u);
+    CHECK_EQ(state.bp[0x46], 0x46u);
+    CHECK_EQ(state.bp[0x64], 0x64u);
+    // The mask the bank holds limits the write after it, then clears.
+    CHECK_EQ(state.bp[0xFF], 0xFEu);
+    CHECK_EQ(state.bp[0xFE], 0xFFFFFFu);
+    CHECK_EQ(state.tev_color[2], 0xE2u);
+    CHECK_EQ(state.tev_color[3], 0u);
+    CHECK_EQ(state.konst_color[3], 0x800123u);
+    CHECK_EQ(state.konst_color[2], 0u);
+
+    CHECK_EQ(state.xf[0x00], 0x03000000u);
+    CHECK_EQ(state.xf[0x06], 0x03000006u);
+    CHECK_EQ(state.xf[0x08], 0x03000008u);
+    CHECK_EQ(state.xf[0x18], 0x03000018u);
+    CHECK_EQ(state.xf[0x40], 0x03000040u);
+    CHECK_EQ(state.xf[0x57], 0x03000057u);
+    for (uint32_t reg = 0; reg < SL_GX_XF_REGISTER_COUNT; ++reg) {
+        const bool unused =
+            reg == 0x07 || (reg >= 0x13 && reg <= 0x17) || (reg >= 0x27 && reg <= 0x3E) || (reg >= 0x48 && reg <= 0x4F);
+        if (unused)
+            CHECK_EQ(state.xf[reg], 0u);
+        else if (reg != 0x3F)
+            CHECK_EQ(state.xf[reg], 0x03000000u | reg);
+    }
+    CHECK_EQ(state.xf[0x3F], 3u);
+    sl_gx_material material;
+    sl_gx_material_decode(&state, &material);
+    CHECK_EQ(material.xf_texgen_count, 3);
+
+    // A log without banks loads the starting state.
+    sl_gx_register_state fresh;
+    sl_gx_register_state_init(&fresh);
+    sl_gx_dff_register_state(nullptr, &state);
+    CHECK(std::memcmp(&state, &fresh, sizeof state) == 0);
+    sl_gx_dff_register_state(&dff, nullptr);
+}
+
 TEST_CASE("gx dff: older versions read with the defaults of their time") {
     Log log;
     log.version = 3;

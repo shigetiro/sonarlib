@@ -18,6 +18,7 @@
 
 #include <sonar/base/config.h>
 #include <sonar/gx/display_list.h>
+#include <sonar/gx/material.h>
 
 SL_EXTERN_C_BEGIN
 
@@ -93,6 +94,11 @@ SL_API uint32_t sl_gx_dff_register(const sl_gx_dff* dff, sl_gx_dff_bank bank, ui
 
 /* The vertex state the recording started from, from its CP registers. */
 SL_API void sl_gx_dff_vertex_state(const sl_gx_dff* dff, sl_gx_vertex_state* state);
+
+/* The register state the recording started from, loaded as Dolphin's FIFO player loads it: the BP bank written in
+   address order, masks included, except the registers that start GPU work (draw done, the PE tokens, the EFB copy,
+   TLUT and TMEM preloads and a performance counter), then the XF registers, except the addresses XF does not use. */
+SL_API void sl_gx_dff_register_state(const sl_gx_dff* dff, sl_gx_register_state* state);
 
 SL_API sl_gx_dff_result sl_gx_dff_frame_get(const sl_gx_dff* dff, uint32_t index, sl_gx_dff_frame* frame);
 

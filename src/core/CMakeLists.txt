@@ -43,6 +43,7 @@ add_library(sonar_core STATIC
     runtime/runtime_api.cpp
     runtime/settings.cpp
     runtime/settings_api.cpp
+    runtime/swapchain_target.cpp
     runtime/tick_clock.cpp
     runtime/toml.cpp
     runtime/window.cpp
@@ -52,7 +53,7 @@ add_library(sonar::core ALIAS sonar_core)
 target_include_directories(sonar_core
     PUBLIC "${PROJECT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform)
+target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
 if(WIN32)
     # fs/user_dirs.cpp: SHGetKnownFolderPath (shell32), CoTaskMemFree (ole32), the FOLDERID GUIDs (uuid).
     # log/crash.cpp: MiniDumpWriteDump and the stack walk (dbghelp).

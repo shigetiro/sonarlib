@@ -322,6 +322,8 @@ void destroy_window(uint32_t window) {
         SDL_DestroyWindow(w);
 }
 
+void* native_window(uint32_t window) { return window_of(window); }
+
 sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display) {
     SDL_Window* w = window_of(window);
     if (!w)
@@ -498,6 +500,21 @@ bool surface_present(uint32_t window) {
         SDL_SetPointerProperty(props, surface_property, surface);
     }
     return SDL_UpdateWindowSurface(w);
+}
+
+bool surface_release(uint32_t window) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return false;
+    if (SDL_WindowHasSurface(w)) {
+        SDL_ClearProperty(SDL_GetWindowProperties(w), surface_property);
+        SDL_DestroyWindowSurface(w);
+    }
+    // SDL backs the surface with an OpenGL renderer where it can. On Wayland the window keeps that renderer's EGL
+    // surface until it is destroyed, and a Vulkan swapchain on the same window can fail with a protocol error that
+    // ends the display connection (NVIDIA: a second wp_fifo for the surface).
+    const char* driver = SDL_GetCurrentVideoDriver();
+    return !(driver && std::strcmp(driver, "wayland") == 0 && (SDL_GetWindowFlags(w) & SDL_WINDOW_OPENGL));
 }
 
 } // namespace sonar::platform

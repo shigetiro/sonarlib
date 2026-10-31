@@ -6,15 +6,16 @@
 // moved onto the runtime's clock, and turns input's rumble requests back into platform calls. When input starts
 // after the devices appeared, or starts again, the next pump adds every device anew (input_generation()).
 //
-// Presentation. Each window has a Pacer and a PresentTarget: the window's software surface until the render module
-// (M2) gives windows swapchains. Its plan is rebuilt whenever the pacing, the window's display or that display's
-// refresh rate changes.
+// Presentation. Each window has a Pacer and a PresentTarget: the window's software surface by default, or a GPU
+// swapchain when the window has a GPU device (set_default_gpu_device, set_gpu_device). Its plan is rebuilt whenever
+// the pacing, the target, the window's display or that display's refresh rate changes.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules: the
 // main thread only. Nothing allocates after init() and the first create().
 #pragma once
 
 #include "runtime/pacer.hpp"
+#include "runtime/swapchain_target.hpp"
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/input.h>
@@ -51,6 +52,19 @@ class WindowSystem {
     sl_result present(sl_window window, float alpha);
     uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const;
 
+    // GPU presentation. A window presents through a swapchain on a device once it has one, else through its
+    // software surface. The device must outlive the windows that use it, or be replaced in them first.
+    //
+    // Windows created from now on get a swapchain on the device from the start, never making a surface; null
+    // stops that. Prefer this to set_gpu_device: on Wayland a window that made a surface cannot take a swapchain.
+    void set_default_gpu_device(gpu::Device* device) { default_gpu_ = device; }
+    // Moves the window to a swapchain on the device, or, with null, back to its software surface, and replans its
+    // pacing for the new target's swap modes. When the device cannot present to the window, it keeps its surface
+    // and the device's error is returned.
+    sl_result set_gpu_device(sl_window window, gpu::Device* device);
+    // The device the window presents through; null while it presents through its surface or is stale.
+    gpu::Device* gpu_device(sl_window window) const;
+
     // Input's rumble request for one of the devices: ignored unless the handle and backend id are a device this
     // system added, so a stale or foreign handle never reaches a pad.
     void rumble(sl_input_device device, uint64_t backend_id, float intensity);
@@ -58,20 +72,27 @@ class WindowSystem {
   private:
     class SurfaceTarget final : public PresentTarget {
       public:
-        explicit SurfaceTarget(uint32_t window);
+        // Makes no surface until reset().
+        explicit SurfaceTarget(uint32_t window) : window_(window) {}
+        // Makes the surface, if the window has none, and reads its swap modes.
+        void reset();
         uint32_t swap_modes() const override { return modes_; }
         bool set_swap(uint32_t swap) override;
         bool present() override;
 
       private:
         uint32_t window_;
-        uint32_t modes_;
+        uint32_t modes_ = 0;
     };
 
     struct Window {
-        explicit Window(uint32_t platform_window) : id(platform_window), target(platform_window) {}
-        uint32_t id; // the platform's
-        SurfaceTarget target;
+        explicit Window(uint32_t platform_window) : id(platform_window), surface(platform_window) {}
+        PresentTarget& target() {
+            return swapchain.attached() ? static_cast<PresentTarget&>(swapchain) : static_cast<PresentTarget&>(surface);
+        }
+        uint32_t id;               // the platform's
+        SurfaceTarget surface;     // the target while no swapchain is attached
+        SwapchainTarget swapchain; // set_gpu_device's
         Pacer pacer;
         uint32_t swap = 0; // set on the target; 0 before the first plan
         sl_pacing pacing = SL_PACING_VSYNC;
@@ -106,8 +127,11 @@ class WindowSystem {
     uint64_t input_generation_ = 0;
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
+    gpu::Device* default_gpu_ = nullptr;
 };
 
+// The library's window system; null while sl_window_init has not run. For core's internals and tests.
+WindowSystem* window_system();
 // The library's window system, for sl_shutdown: shuts it down after input, so input's last rumble stop still
 // reaches the pads.
 void window_shutdown();

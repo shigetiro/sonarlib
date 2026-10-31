@@ -74,8 +74,7 @@ struct TimeMap {
 
 // ---- The surface target ---------------------------------------------------------------------------------------------
 
-WindowSystem::SurfaceTarget::SurfaceTarget(uint32_t window)
-    : window_(window), modes_(platform::surface_swap_modes(window)) {}
+void WindowSystem::SurfaceTarget::reset() { modes_ = platform::surface_swap_modes(window_); }
 
 bool WindowSystem::SurfaceTarget::set_swap(uint32_t swap) { return platform::surface_set_swap(window_, swap); }
 
@@ -103,9 +102,13 @@ void WindowSystem::shutdown() {
             sl_input_device_remove(d.input, now);
         d = Device{};
     }
-    windows_.for_each([](uint32_t, Window& w) { platform::destroy_window(w.id); });
+    windows_.for_each([](uint32_t, Window& w) {
+        w.swapchain.detach();
+        platform::destroy_window(w.id);
+    });
     windows_.clear();
     platform::shutdown();
+    default_gpu_ = nullptr;
     initialized_ = false;
 }
 
@@ -177,6 +180,10 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         platform::destroy_window(platform_id);
         return {0};
     }
+    if (default_gpu_ && w->swapchain.attach(*default_gpu_, platform::native_window(platform_id)) != SL_OK)
+        SL_WARN(log_module, "window %u: no swapchain, it presents through its surface", platform_id);
+    if (!w->swapchain.attached())
+        w->surface.reset();
     w->pacing = desc.pacing;
     w->frame_limit = desc.frame_limit;
     refresh_display(*w, true);
@@ -185,6 +192,7 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
 
 void WindowSystem::destroy(sl_window window) {
     if (Window* w = windows_.get(window)) {
+        w->swapchain.detach();
         platform::destroy_window(w->id);
         windows_.destroy(window);
     }
@@ -255,9 +263,9 @@ void WindowSystem::refresh_display(Window& w, bool force) {
 }
 
 void WindowSystem::replan(Window& w) {
-    const Pacer::Plan plan = Pacer::plan(w.pacing, w.target.swap_modes(), w.frame_limit, w.refresh);
+    const Pacer::Plan plan = Pacer::plan(w.pacing, w.target().swap_modes(), w.frame_limit, w.refresh);
     if (plan.swap != w.swap) {
-        if (!w.target.set_swap(plan.swap))
+        if (!w.target().set_swap(plan.swap))
             SL_WARN(log_module, "window %u: the target refused swap mode %u", w.id, plan.swap);
         w.swap = plan.swap;
     }
@@ -391,7 +399,7 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
     if (!w)
         return SL_ERROR_INVALID_ARGUMENT;
     const uint64_t submit = w->pacer.clock().now();
-    const bool ok = w->target.present();
+    const bool ok = w->target().present();
     w->pacer.presented(submit, w->pacer.clock().now(), alpha);
     return ok ? SL_OK : SL_ERROR_IO;
 }
@@ -399,6 +407,31 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
 uint32_t WindowSystem::frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const {
     const Window* w = windows_.get(window);
     return w ? w->pacer.records(out, capacity) : 0;
+}
+
+gpu::Device* WindowSystem::gpu_device(sl_window window) const {
+    const Window* w = windows_.get(window);
+    return w ? w->swapchain.device() : nullptr;
+}
+
+sl_result WindowSystem::set_gpu_device(sl_window window, gpu::Device* device) {
+    Window* w = windows_.get(window);
+    if (!w)
+        return SL_ERROR_INVALID_ARGUMENT;
+    w->swapchain.detach();
+    sl_result result = SL_OK;
+    if (device) {
+        // A window presents through one of the two: the surface goes before the swapchain claims the window.
+        result = platform::surface_release(w->id) ? w->swapchain.attach(*device, platform::native_window(w->id))
+                                                  : SL_ERROR_UNSUPPORTED;
+        if (result != SL_OK)
+            SL_WARN(log_module, "window %u: no swapchain, it keeps its surface", w->id);
+    }
+    if (!w->swapchain.attached())
+        w->surface.reset();
+    w->swap = 0; // the new target has no swap mode set
+    replan(*w);
+    return result;
 }
 
 } // namespace sonar

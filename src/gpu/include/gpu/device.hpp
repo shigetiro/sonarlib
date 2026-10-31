@@ -1,0 +1,229 @@
+// The GPU layer's device (rendering.md, GPU layer): resources, command buffers, render and copy passes, fences
+// and window swapchains, over one backend.
+//
+// Shape. The calls follow SDL_GPU one for one, so the sdlgpu backend is thin and the gl backend has one model to
+// emulate. Work is recorded into a command buffer as passes: a render pass draws into up to four color targets
+// and a depth target; a copy pass moves data between transfer buffers, buffers and textures. Submitting the
+// command buffer sends it to the GPU; a fence tells when it finished. Data reaches the GPU only through upload
+// transfer buffers and comes back only through download transfer buffers.
+//
+// Validation. The creation calls, the copies and the passes' attachments are checked here, once for every backend:
+// a bad descriptor or region is logged and fails (null or false), and never reaches the backend. Draw-time calls
+// are not checked; the backend's debug mode covers them.
+//
+// Memory. Creating an object allocates its record; recording, submitting and presenting allocate nothing on
+// sonarlib's side, so a frame that creates no objects allocates nothing.
+//
+// Threads. Objects may be created, used and released on any thread. A command buffer is recorded by one thread at a
+// time, and its passes by the same thread. Windows, swapchains and the device's creation and destruction belong to
+// the main thread.
+#pragma once
+
+#include "gpu/types.hpp"
+
+#include <sonar/base/shader_blob.h>
+#include <sonar/sonar.h>
+
+#include <atomic>
+#include <cstdint>
+
+namespace sonar::gpu {
+
+class Device {
+  public:
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
+
+    // Waits for the GPU, releases the windows still claimed and frees the device. Every object it created must
+    // be released first; those still alive are logged.
+    virtual void destroy() = 0;
+
+    const Caps& caps() const { return caps_; }
+    // Whether textures of the format, type and usage bits can be created.
+    virtual bool supports_format(Format format, TextureType type, uint32_t usage) const = 0;
+    // Objects created and not yet released: buffers, transfer buffers, textures, samplers, shaders, pipelines,
+    // fences.
+    uint32_t live_objects() const { return live_.load(std::memory_order_relaxed); }
+
+    // ---- Resources --------------------------------------------------------------------------------------------------
+
+    Buffer* create_buffer(const BufferDesc& desc);
+    TransferBuffer* create_transfer_buffer(const TransferBufferDesc& desc);
+    Texture* create_texture(const TextureDesc& desc);
+    Sampler* create_sampler(const SamplerDesc& desc);
+    // From bytecode in a format the device takes (Caps::shader_formats).
+    Shader* create_shader(const ShaderDesc& desc);
+    GraphicsPipeline* create_pipeline(const GraphicsPipelineDesc& desc);
+
+    // Releases an object. The GPU may still be using it: the backend frees it once the work it is in finishes.
+    // Null is ignored.
+    void release(Buffer* buffer);
+    void release(TransferBuffer* transfer);
+    void release(Texture* texture);
+    void release(Sampler* sampler);
+    void release(Shader* shader);
+    void release(GraphicsPipeline* pipeline);
+
+    // The descriptor an object was created with, debug name cleared. A swapchain texture reports its image.
+    virtual const TextureDesc& texture_desc(const Texture* texture) const = 0;
+    virtual const BufferDesc& buffer_desc(const Buffer* buffer) const = 0;
+    virtual const TransferBufferDesc& transfer_desc(const TransferBuffer* transfer) const = 0;
+
+    // Maps a transfer buffer for the CPU. cycle: when the GPU still uses the buffer, map fresh memory instead of
+    // waiting (SDL_GPU cycling). Null on failure. Unmap before a copy pass uses it.
+    virtual void* map(TransferBuffer* transfer, bool cycle) = 0;
+    virtual void unmap(TransferBuffer* transfer) = 0;
+
+    // ---- Command buffers and fences ---------------------------------------------------------------------------------
+
+    // Null on failure. Submit or cancel every command buffer acquired.
+    virtual CommandBuffer* acquire_command_buffer() = 0;
+    // Uniform data for the stage's slot, used by the draws that follow in this command buffer.
+    virtual void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data,
+                               uint32_t size) = 0;
+    // Sends the work to the GPU and presents any swapchain image it acquired. False on failure.
+    virtual bool submit(CommandBuffer* cmd) = 0;
+    // submit(), with a fence that signals when the GPU finished the work. Null on failure; release the fence.
+    virtual Fence* submit_with_fence(CommandBuffer* cmd) = 0;
+    // Drops the recorded work. Not after a swapchain image was acquired into it.
+    virtual void cancel(CommandBuffer* cmd) = 0;
+    // Waits until all fences (or any, when all is false) signal. False on failure.
+    virtual bool wait(Fence* const* fences, uint32_t count, bool all) = 0;
+    bool wait(Fence* fence) { return wait(&fence, 1, true); }
+    virtual bool signaled(Fence* fence) = 0;
+    void release(Fence* fence);
+    // Waits until the GPU finished everything submitted.
+    virtual bool wait_idle() = 0;
+
+    // ---- Render passes ----------------------------------------------------------------------------------------------
+
+    // Null when the descriptor is invalid. End the pass before beginning another in the same command buffer.
+    RenderPass* begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& desc);
+    virtual void bind_pipeline(RenderPass* pass, GraphicsPipeline* pipeline) = 0;
+    virtual void set_viewport(RenderPass* pass, const Viewport& viewport) = 0;
+    virtual void set_scissor(RenderPass* pass, const Rect& scissor) = 0;
+    virtual void set_blend_constants(RenderPass* pass, Color color) = 0;
+    virtual void set_stencil_reference(RenderPass* pass, uint8_t reference) = 0;
+    virtual void bind_vertex_buffers(RenderPass* pass, uint32_t first_slot, const BufferBinding* bindings,
+                                     uint32_t count) = 0;
+    virtual void bind_index_buffer(RenderPass* pass, const BufferBinding& binding, IndexSize size) = 0;
+    virtual void bind_samplers(RenderPass* pass, ShaderStage stage, uint32_t first_slot,
+                               const TextureSamplerBinding* bindings, uint32_t count) = 0;
+    virtual void bind_storage_buffers(RenderPass* pass, ShaderStage stage, uint32_t first_slot, Buffer* const* buffers,
+                                      uint32_t count) = 0;
+    virtual void draw(RenderPass* pass, uint32_t vertices, uint32_t instances, uint32_t first_vertex,
+                      uint32_t first_instance) = 0;
+    virtual void draw_indexed(RenderPass* pass, uint32_t indices, uint32_t instances, uint32_t first_index,
+                              int32_t vertex_offset, uint32_t first_instance) = 0;
+    virtual void end_render_pass(RenderPass* pass) = 0;
+
+    // Copies a region between textures, scaling and converting formats, outside any pass. False when invalid.
+    bool blit(CommandBuffer* cmd, const BlitDesc& desc);
+
+    // ---- Copy passes ------------------------------------------------------------------------------------------------
+
+    virtual CopyPass* begin_copy_pass(CommandBuffer* cmd) = 0;
+    // Each copy is false, and records nothing, when a region falls outside its object or the usages are wrong.
+    // cycle: when the GPU still uses the destination, write fresh memory instead of waiting.
+    bool upload(CopyPass* pass, const TextureTransfer& source, const TextureRegion& destination, bool cycle);
+    bool upload(CopyPass* pass, TransferBuffer* source, uint32_t source_offset, const BufferRegion& destination,
+                bool cycle);
+    // A region to the same size at a location in another texture of a format with the same texel size.
+    bool copy(CopyPass* pass, const TextureRegion& source, const TextureLocation& destination, bool cycle);
+    bool copy(CopyPass* pass, const BufferRegion& source, Buffer* destination, uint32_t destination_offset, bool cycle);
+    bool download(CopyPass* pass, const TextureRegion& source, const TextureTransfer& destination);
+    bool download(CopyPass* pass, const BufferRegion& source, TransferBuffer* destination, uint32_t destination_offset);
+    virtual void end_copy_pass(CopyPass* pass) = 0;
+
+    // ---- Windows ----------------------------------------------------------------------------------------------------
+    //
+    // A window is the platform's native window (platform::native_window). Main thread.
+
+    // Gives the window a swapchain on this device: SL_ERROR_UNSUPPORTED when the device cannot present to it,
+    // SL_ERROR_BUSY when max_windows are claimed. Its present mode starts at present_vsync.
+    virtual sl_result claim_window(void* window) = 0;
+    // Waits for the window's images and drops its swapchain. Before the window is destroyed.
+    virtual void release_window(void* window) = 0;
+    // The present_* bits the window's swapchain supports; 0 for a window not claimed.
+    virtual uint32_t present_modes(void* window) const = 0;
+    // One present_* bit of present_modes(). False when refused.
+    virtual bool set_present_mode(void* window, uint32_t mode) = 0;
+    virtual Format swapchain_format(void* window) const = 0;
+    // The window's next image, valid until cmd is submitted, which presents it. wait: block while the swapchain
+    // has no free image (frames in flight), else return no image. *out is null, with true, when there is no image
+    // to draw: the window is minimized, or wait was false and none is free. False on failure.
+    virtual bool acquire_swapchain_texture(CommandBuffer* cmd, void* window, bool wait, Texture** out, uint32_t* width,
+                                           uint32_t* height) = 0;
+    // Images the CPU may queue ahead of the GPU, 1 to 3; 2 by default.
+    virtual bool set_frames_in_flight(uint32_t frames) = 0;
+
+  protected:
+    Device() = default;
+    virtual ~Device() = default;
+
+    // The backend's creation and release, called with descriptors already checked.
+    virtual Buffer* do_create_buffer(const BufferDesc& desc) = 0;
+    virtual TransferBuffer* do_create_transfer_buffer(const TransferBufferDesc& desc) = 0;
+    virtual Texture* do_create_texture(const TextureDesc& desc) = 0;
+    virtual Sampler* do_create_sampler(const SamplerDesc& desc) = 0;
+    virtual Shader* do_create_shader(const ShaderDesc& desc) = 0;
+    virtual ShaderStage shader_stage(const Shader* shader) const = 0;
+    virtual GraphicsPipeline* do_create_pipeline(const GraphicsPipelineDesc& desc) = 0;
+    virtual void do_release(Buffer* buffer) = 0;
+    virtual void do_release(TransferBuffer* transfer) = 0;
+    virtual void do_release(Texture* texture) = 0;
+    virtual void do_release(Sampler* sampler) = 0;
+    virtual void do_release(Shader* shader) = 0;
+    virtual void do_release(GraphicsPipeline* pipeline) = 0;
+    virtual void do_release(Fence* fence) = 0;
+    // A swapchain image belongs to its window: it is never released.
+    virtual bool is_swapchain(const Texture* texture) const = 0;
+
+    // The checked operations, with every region resolved: no zero sizes or rows remain.
+    virtual RenderPass* do_begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& desc) = 0;
+    virtual void do_blit(CommandBuffer* cmd, const BlitDesc& desc) = 0;
+    virtual void do_upload(CopyPass* pass, const TextureTransfer& source, const TextureRegion& destination,
+                           bool cycle) = 0;
+    virtual void do_upload(CopyPass* pass, TransferBuffer* source, uint32_t source_offset,
+                           const BufferRegion& destination, bool cycle) = 0;
+    virtual void do_copy(CopyPass* pass, const TextureRegion& source, const TextureLocation& destination,
+                         bool cycle) = 0;
+    virtual void do_copy(CopyPass* pass, const BufferRegion& source, Buffer* destination, uint32_t destination_offset,
+                         bool cycle) = 0;
+    virtual void do_download(CopyPass* pass, const TextureRegion& source, const TextureTransfer& destination) = 0;
+    virtual void do_download(CopyPass* pass, const BufferRegion& source, TransferBuffer* destination,
+                             uint32_t destination_offset) = 0;
+
+    // For backends: counts fences their submits create.
+    void count_created() { live_.fetch_add(1, std::memory_order_relaxed); }
+
+    Caps caps_{};
+
+  private:
+    template <class T>
+    T* counted(T* object) {
+        if (object)
+            count_created();
+        return object;
+    }
+    void count_released() { live_.fetch_sub(1, std::memory_order_relaxed); }
+
+    std::atomic<uint32_t> live_{0};
+};
+
+// Creates a device on the chosen backend. SL_ERROR_UNSUPPORTED when the backend is not built or no GPU it can use
+// is present; SL_ERROR_INVALID_ARGUMENT for a bad descriptor. Main thread.
+sl_result create_device(const DeviceDesc& desc, Device** out);
+
+// A shader from a compiled shader's set (<sonar/base/shader_blob.h>, rendering.md, Shaders): the set's stage, its
+// resource counts and its blob in the first format the device takes, named after the set. Null, logged, when the
+// set has no blob the device takes. Release it like any shader.
+Shader* create_shader(Device& device, const sl_shader_blob_set& set);
+
+// Reads a texture region back to CPU memory, row by row at out_row_bytes apart (0: tightly packed), waiting for
+// the GPU with a fence. Stalls: for tests and Exact-tier synchronous reads (rendering.md, Readbacks).
+sl_result read_texture(Device& device, const TextureRegion& region, void* out, uint32_t out_row_bytes);
+// Reads a buffer region back to CPU memory the same way.
+sl_result read_buffer(Device& device, const BufferRegion& region, void* out);
+
+} // namespace sonar::gpu

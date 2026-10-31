@@ -29,7 +29,8 @@ Every module also has a home in the repository:
 include/sonar/      public C headers: one header per core module, plus kit and format headers
 src/core/           runtime, render (frame recording, blending, the null render sink), audio, input, fs, os, mod, ui
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
-src/gpu/            the render hardware interface (RHI), with sdlgpu/ and gl/
+src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
+                    built yet)
 src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
 formats/<name>/     each format module: include/, src/, tests/
 kits/<name>/        each kit: include/, src/, tests/
@@ -52,7 +53,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other. `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
 5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
-7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events; core makes the input calls.
+7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events; core makes the input calls. The GPU layer links only `base` and SDL3, and its headers name no backend type: a window reaches it as an opaque native handle.
 
 ## Module responsibilities
 

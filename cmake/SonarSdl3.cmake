@@ -1,5 +1,5 @@
-# SDL3 for the platform backend: an installed SDL 3.4 or later, else a pinned release built from source as a static
-# library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link.
+# SDL3 for the platform and GPU backends: an installed SDL 3.4 or later, else a pinned release built from source as
+# a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link.
 
 set(SONAR_SDL3_VERSION 3.4.18)
 set(SONAR_SDL3_SHA256 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3)
@@ -23,8 +23,8 @@ endif()
 
 message(STATUS "sonarlib: building SDL ${SONAR_SDL3_VERSION} from source")
 include(FetchContent)
-# Only the static library, and only the subsystems the platform backend uses: video, rendering (which backs the
-# window surface's vsync), joysticks and gamepads. Audio comes with the audio module.
+# Only the static library, and only the subsystems the backends use: video, rendering (which backs the window
+# surface's vsync), GPU (src/gpu's sdlgpu backend), joysticks and gamepads. Audio comes with the audio module.
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
@@ -33,7 +33,7 @@ set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
 set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
-set(SDL_GPU OFF CACHE BOOL "" FORCE)
+set(SDL_GPU ON CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
 set(SDL_TRAY OFF CACHE BOOL "" FORCE)

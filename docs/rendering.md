@@ -31,6 +31,32 @@ It is shaped this way because OpenGL can emulate that model easily, and the reve
 
 SDL_GPU has no OpenGL backend, so `gl` is sonarlib's own.
 
+### The interface
+
+`src/gpu/include/gpu/device.hpp` is the RHI. It is private C++ in `sonar::gpu`. Only core and the gpu tests use it.
+
+- `create_device` picks a backend. A device runs headless, or presents to windows.
+- Objects are pointers to opaque types, not handles. The render module's generational handles already catch stale use above this layer. The GPU layer's objects are immutable, so a pointer cannot change under its owner. A pointer needs no lookup, and a handle pool would need a lock for objects made on other threads.
+- Creation, copies and pass attachments are checked once, in shared code, for every backend. A bad descriptor is logged and fails. Draw-time calls are not checked; the backend's debug mode covers them.
+- Data reaches the GPU only through upload transfer buffers. It comes back only through download transfer buffers. `read_texture` and `read_buffer` read back, then wait on a fence. They are for tests and Exact-tier synchronous reads.
+- Shaders come from a compiled shader's set (see Shaders below). `create_shader(device, set)` takes the set's stage and resource counts, and its blob in the first format the device takes. A set with no such blob is refused.
+- Creating an object allocates a small record. Recording, submitting and presenting allocate nothing on sonarlib's side.
+- `Caps` reports what the device lacks. A missing feature is refused when an object is created, never emulated. The sdlgpu device reports no logic ops, geometry shaders, timestamp queries or multisampled depth sampling, and no LOD bias on Metal. It reports which optional formats it has. Depth clamping is required.
+- Compute passes are not built yet.
+- Without SDL3 (`SONAR_WITH_SDL3=OFF`), `create_device` returns `SL_ERROR_UNSUPPORTED`. So does the `gl` backend, which is not built yet.
+
+### Devices and video
+
+SDL_GPU loads Vulkan through SDL's video subsystem, even for a headless device. A device created while the window system runs shares its video driver. A device created before it starts video on SDL's offscreen driver, and windows created while that device lives get the offscreen driver too. Start the window system first.
+
+### Windows
+
+- A window presents through its software surface by default. The window system can give it a GPU swapchain instead: `WindowSystem::set_default_gpu_device` for new windows, `set_gpu_device` for an existing one.
+- The swapchain is a present target, like the surface. Its present modes map to the pacer's swap modes: vsync to FIFO, mailbox to mailbox, immediate to immediate. Pacing works the same on either target.
+- Until the render module draws into it, each present clears the image to black.
+- The platform hands the GPU layer a window as an opaque handle (`platform::native_window`).
+- On Wayland, a window that has made a software surface cannot take a swapchain. The surface's OpenGL state stays with the window, and NVIDIA's Vulkan driver then fails with a protocol error that ends the display connection. `set_gpu_device` refuses such a window, which keeps its surface. Create windows meant for the GPU with a default device.
+
 ### SDL_GPU gaps and the workarounds
 
 | Gap | Workaround |

@@ -74,6 +74,8 @@ void destroy_window(uint32_t window);
 // Fullscreen on another display moves the window there first. SL_ERROR_UNSUPPORTED when the platform refuses.
 sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display);
 bool window_state(uint32_t window, WindowState* out);
+// The window's native handle for the GPU layer (src/gpu), opaque above the platform; null for no such window.
+void* native_window(uint32_t window);
 
 // ---- Events -------------------------------------------------------------------------------------------------------
 
@@ -123,5 +125,8 @@ uint32_t surface_swap_modes(uint32_t window);
 bool surface_set_swap(uint32_t window, uint32_t swap);
 // Presents the surface, black. False when the platform failed.
 bool surface_present(uint32_t window);
+// Drops the window's surface, so a GPU swapchain can take the window; surface_swap_modes makes a new one. False
+// when no swapchain may take the window after its surface, which then must not be tried.
+bool surface_release(uint32_t window);
 
 } // namespace sonar::platform

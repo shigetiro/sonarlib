@@ -1,0 +1,936 @@
+// The GPU backend on SDL_GPU (SDL 3.4): Vulkan, Direct3D 12 or Metal, as SDL chooses.
+//
+// Objects. Samplers, pipelines, command buffers, passes and fences are SDL's own pointers, cast. Buffers, transfer
+// buffers, textures and shaders are small records holding SDL's pointer and their descriptor, allocated when they
+// are created, so validation can read them and nothing allocates while recording.
+//
+// Video. SDL_GPU needs SDL's video subsystem even without a window: Vulkan is loaded through it. A device created
+// while the window system runs shares its video driver. One created before starts video on the offscreen driver,
+// which needs no display; windows created while that device lives get the offscreen driver too, so create the
+// window system first.
+#include "backend.hpp"
+
+#include <sonar/base/log.h>
+#include <sonar/base/memory.hpp>
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+
+namespace sonar::gpu {
+namespace {
+
+constexpr const char* log_module = "gpu";
+
+// Fences one wait() takes, and storage buffers one bind takes.
+constexpr uint32_t max_wait_fences = 16;
+constexpr uint32_t max_storage_bindings = 8;
+
+struct SdlBuffer {
+    SDL_GPUBuffer* buffer;
+    BufferDesc desc;
+};
+
+struct SdlTransfer {
+    SDL_GPUTransferBuffer* buffer;
+    TransferBufferDesc desc;
+};
+
+struct SdlTexture {
+    SDL_GPUTexture* texture;
+    TextureDesc desc;
+    bool swapchain;
+};
+
+struct SdlShader {
+    SDL_GPUShader* shader;
+    ShaderStage stage;
+};
+
+// ---- Conversions ----------------------------------------------------------------------------------------------------
+
+constexpr SDL_GPUTextureFormat texture_formats[] = {
+    SDL_GPU_TEXTUREFORMAT_INVALID,
+    SDL_GPU_TEXTUREFORMAT_R8_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R8G8_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
+    SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+    SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB,
+    SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R16_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R16_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R32_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R32_UINT,
+    SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM,
+    SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM,
+    SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM,
+    SDL_GPU_TEXTUREFORMAT_D16_UNORM,
+    SDL_GPU_TEXTUREFORMAT_D24_UNORM,
+    SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
+    SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT,
+};
+static_assert(sizeof(texture_formats) / sizeof(texture_formats[0]) == static_cast<size_t>(Format::count));
+
+SDL_GPUTextureFormat to_sdl(Format format) { return texture_formats[static_cast<size_t>(format)]; }
+
+Format from_sdl(SDL_GPUTextureFormat format) {
+    for (size_t i = 1; i < static_cast<size_t>(Format::count); ++i)
+        if (texture_formats[i] == format)
+            return static_cast<Format>(i);
+    return Format::invalid;
+}
+
+SDL_GPUTextureType to_sdl(TextureType type) {
+    switch (type) {
+    case TextureType::tex2d_array: return SDL_GPU_TEXTURETYPE_2D_ARRAY;
+    case TextureType::cube: return SDL_GPU_TEXTURETYPE_CUBE;
+    case TextureType::tex3d: return SDL_GPU_TEXTURETYPE_3D;
+    case TextureType::tex2d: break;
+    }
+    return SDL_GPU_TEXTURETYPE_2D;
+}
+
+SDL_GPUTextureUsageFlags texture_usage(uint32_t usage) {
+    SDL_GPUTextureUsageFlags flags = 0;
+    if (usage & texture_sampler)
+        flags |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    if (usage & texture_color_target)
+        flags |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    if (usage & texture_depth_target)
+        flags |= SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    return flags;
+}
+
+SDL_GPUSampleCount sample_count(uint32_t samples) {
+    switch (samples) {
+    case 2: return SDL_GPU_SAMPLECOUNT_2;
+    case 4: return SDL_GPU_SAMPLECOUNT_4;
+    case 8: return SDL_GPU_SAMPLECOUNT_8;
+    default: return SDL_GPU_SAMPLECOUNT_1;
+    }
+}
+
+SDL_GPUVertexElementFormat to_sdl(VertexFormat format) {
+    switch (format) {
+    case VertexFormat::float1: return SDL_GPU_VERTEXELEMENTFORMAT_FLOAT;
+    case VertexFormat::float2: return SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    case VertexFormat::float3: return SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3;
+    case VertexFormat::float4: return SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4;
+    case VertexFormat::ubyte4_norm: return SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM;
+    case VertexFormat::byte4_norm: return SDL_GPU_VERTEXELEMENTFORMAT_BYTE4_NORM;
+    case VertexFormat::ushort2_norm: return SDL_GPU_VERTEXELEMENTFORMAT_USHORT2_NORM;
+    case VertexFormat::short2_norm: return SDL_GPU_VERTEXELEMENTFORMAT_SHORT2_NORM;
+    case VertexFormat::short4_norm: return SDL_GPU_VERTEXELEMENTFORMAT_SHORT4_NORM;
+    case VertexFormat::half2: return SDL_GPU_VERTEXELEMENTFORMAT_HALF2;
+    case VertexFormat::half4: return SDL_GPU_VERTEXELEMENTFORMAT_HALF4;
+    case VertexFormat::uint1: return SDL_GPU_VERTEXELEMENTFORMAT_UINT;
+    case VertexFormat::ubyte4: return SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4;
+    case VertexFormat::invalid: break;
+    }
+    return SDL_GPU_VERTEXELEMENTFORMAT_INVALID;
+}
+
+// The enums SDL numbers in the same order, after an INVALID where SDL has one.
+template <class To, class From>
+To same_order(From value, int offset = 0) {
+    return static_cast<To>(static_cast<int>(value) + offset);
+}
+static_assert(SDL_GPU_COMPAREOP_ALWAYS == static_cast<int>(CompareOp::always) + 1);
+static_assert(SDL_GPU_STENCILOP_DECREMENT_AND_WRAP == static_cast<int>(StencilOp::decrement_wrap) + 1);
+static_assert(SDL_GPU_BLENDOP_MAX == static_cast<int>(BlendOp::max) + 1);
+static_assert(SDL_GPU_BLENDFACTOR_SRC_ALPHA_SATURATE == static_cast<int>(BlendFactor::src_alpha_saturate) + 1);
+static_assert(SDL_GPU_PRIMITIVETYPE_POINTLIST == static_cast<int>(Primitive::point_list));
+static_assert(SDL_GPU_LOADOP_DONT_CARE == static_cast<int>(LoadOp::dont_care));
+static_assert(SDL_GPU_STOREOP_RESOLVE_AND_STORE == static_cast<int>(StoreOp::resolve_and_store));
+static_assert(SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE == static_cast<int>(AddressMode::clamp_to_edge));
+static_assert(SDL_GPU_FILTER_LINEAR == static_cast<int>(Filter::linear));
+static_assert(SDL_GPU_SAMPLERMIPMAPMODE_LINEAR == static_cast<int>(MipmapMode::linear));
+static_assert(SDL_GPU_CULLMODE_BACK == static_cast<int>(CullMode::back));
+static_assert(SDL_GPU_FILLMODE_LINE == static_cast<int>(FillMode::line));
+static_assert(SDL_GPU_FRONTFACE_CLOCKWISE == static_cast<int>(FrontFace::clockwise));
+static_assert(SDL_GPU_SHADERSTAGE_FRAGMENT == static_cast<int>(ShaderStage::fragment));
+static_assert(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD == static_cast<int>(TransferUsage::download));
+static_assert(SDL_GPU_INDEXELEMENTSIZE_32BIT == static_cast<int>(IndexSize::u32));
+
+SDL_GPUCompareOp to_sdl(CompareOp op) { return same_order<SDL_GPUCompareOp>(op, 1); }
+SDL_GPUStencilOp to_sdl(StencilOp op) { return same_order<SDL_GPUStencilOp>(op, 1); }
+SDL_GPUBlendOp to_sdl(BlendOp op) { return same_order<SDL_GPUBlendOp>(op, 1); }
+SDL_GPUBlendFactor to_sdl(BlendFactor factor) { return same_order<SDL_GPUBlendFactor>(factor, 1); }
+SDL_GPULoadOp to_sdl(LoadOp op) { return same_order<SDL_GPULoadOp>(op); }
+SDL_GPUStoreOp to_sdl(StoreOp op) { return same_order<SDL_GPUStoreOp>(op); }
+SDL_GPUFilter to_sdl(Filter filter) { return same_order<SDL_GPUFilter>(filter); }
+
+SDL_GPUStencilOpState to_sdl(const StencilFace& face) {
+    return {to_sdl(face.fail), to_sdl(face.pass), to_sdl(face.depth_fail), to_sdl(face.compare)};
+}
+
+SDL_FColor to_sdl(Color c) { return {c.r, c.g, c.b, c.a}; }
+
+SDL_GPUShaderFormat shader_formats_to_sdl(uint32_t formats) {
+    SDL_GPUShaderFormat flags = SDL_GPU_SHADERFORMAT_INVALID;
+    if (formats & shader_spirv)
+        flags |= SDL_GPU_SHADERFORMAT_SPIRV;
+    if (formats & shader_dxil)
+        flags |= SDL_GPU_SHADERFORMAT_DXIL;
+    if (formats & shader_msl)
+        flags |= SDL_GPU_SHADERFORMAT_MSL;
+    return flags;
+}
+
+uint32_t shader_formats_from_sdl(SDL_GPUShaderFormat flags) {
+    uint32_t formats = 0;
+    if (flags & SDL_GPU_SHADERFORMAT_SPIRV)
+        formats |= shader_spirv;
+    if (flags & SDL_GPU_SHADERFORMAT_DXIL)
+        formats |= shader_dxil;
+    if (flags & SDL_GPU_SHADERFORMAT_MSL)
+        formats |= shader_msl;
+    return formats;
+}
+
+SDL_GPUTextureRegion to_sdl(const TextureRegion& r) {
+    return {reinterpret_cast<SdlTexture*>(r.texture)->texture,
+            r.mip_level,
+            r.layer,
+            r.x,
+            r.y,
+            r.z,
+            r.width,
+            r.height,
+            r.depth};
+}
+
+SDL_GPUBufferRegion to_sdl(const BufferRegion& r) {
+    return {reinterpret_cast<SdlBuffer*>(r.buffer)->buffer, r.offset, r.size};
+}
+
+SDL_GPUTextureTransferInfo to_sdl(const TextureTransfer& t) {
+    return {reinterpret_cast<SdlTransfer*>(t.transfer)->buffer, t.offset, t.row_texels, t.layer_rows};
+}
+
+SDL_GPUBlitRegion blit_region(const TextureRegion& r) {
+    const SdlTexture* t = reinterpret_cast<SdlTexture*>(r.texture);
+    return {t->texture, r.mip_level, t->desc.type == TextureType::tex3d ? r.z : r.layer, r.x, r.y, r.width, r.height};
+}
+
+// Properties naming an object for debuggers; 0 without a name. The caller destroys them.
+SDL_PropertiesID name_props(const char* key, const char* name) {
+    if (!name || !*name)
+        return 0;
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (props)
+        SDL_SetStringProperty(props, key, name);
+    return props;
+}
+
+// ---- Video ----------------------------------------------------------------------------------------------------------
+
+bool acquire_video() {
+    if (SDL_WasInit(SDL_INIT_VIDEO))
+        return SDL_InitSubSystem(SDL_INIT_VIDEO);
+    // No window system: the offscreen driver, which loads Vulkan without a display. Then whatever the environment
+    // names, for a platform whose offscreen driver has no GPU support.
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
+    bool started = SDL_InitSubSystem(SDL_INIT_VIDEO);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    if (!started)
+        started = SDL_InitSubSystem(SDL_INIT_VIDEO);
+    if (!started)
+        SL_ERROR(log_module, "cannot start SDL video: %s", SDL_GetError());
+    return started;
+}
+
+void release_video() {
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    if (SDL_WasInit(0) == 0)
+        SDL_Quit();
+}
+
+// ---- The device -----------------------------------------------------------------------------------------------------
+
+class SdlDevice final : public Device {
+  public:
+    explicit SdlDevice(SDL_GPUDevice* gpu) : gpu_(gpu) {}
+    ~SdlDevice() override = default;
+
+    void init_caps(uint32_t requested_formats) {
+        caps_.backend = Backend::sdlgpu;
+        const char* driver = SDL_GetGPUDeviceDriver(gpu_);
+        SDL_strlcpy(caps_.driver, driver ? driver : "", sizeof(caps_.driver));
+        const char* name =
+            SDL_GetStringProperty(SDL_GetGPUDeviceProperties(gpu_), SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr);
+        SDL_strlcpy(caps_.device_name, name ? name : "", sizeof(caps_.device_name));
+        caps_.shader_formats = shader_formats_from_sdl(SDL_GetGPUShaderFormats(gpu_)) & requested_formats;
+        // SDL_GPU has no logic ops, geometry shaders or timestamp queries, and cannot sample multisampled depth
+        // (rendering.md, SDL_GPU gaps). Metal has no sampler LOD bias. Depth clamping is required at creation.
+        caps_.logic_ops = false;
+        caps_.geometry_shaders = false;
+        caps_.timestamp_queries = false;
+        caps_.sample_msaa_depth = false;
+        caps_.sampler_lod_bias = std::strcmp(caps_.driver, "metal") != 0;
+        caps_.depth_clamp = true;
+        caps_.texture_bc = supports_format(Format::bc1_unorm, TextureType::tex2d, texture_sampler) &&
+                           supports_format(Format::bc2_unorm, TextureType::tex2d, texture_sampler) &&
+                           supports_format(Format::bc3_unorm, TextureType::tex2d, texture_sampler);
+        caps_.texture_b5g6r5 = supports_format(Format::b5g6r5_unorm, TextureType::tex2d, texture_sampler);
+        caps_.depth24_stencil8 = supports_format(Format::d24_unorm_s8_uint, TextureType::tex2d, texture_depth_target);
+    }
+
+    void destroy() override {
+        SDL_WaitForGPUIdle(gpu_);
+        for (Window& w : windows_)
+            if (w.window) {
+                SL_WARN(log_module, "destroy: a window is still claimed");
+                SDL_ReleaseWindowFromGPUDevice(gpu_, w.window);
+                w = {};
+            }
+        if (live_objects())
+            SL_WARN(log_module, "destroy: %u objects were never released", live_objects());
+        SDL_DestroyGPUDevice(gpu_);
+        release_video();
+        mem_delete(this);
+    }
+
+    bool supports_format(Format format, TextureType type, uint32_t usage) const override {
+        if (format == Format::invalid || static_cast<size_t>(format) >= static_cast<size_t>(Format::count))
+            return false;
+        return SDL_GPUTextureSupportsFormat(gpu_, to_sdl(format), to_sdl(type), texture_usage(usage));
+    }
+
+    const TextureDesc& texture_desc(const Texture* texture) const override {
+        return reinterpret_cast<const SdlTexture*>(texture)->desc;
+    }
+    const BufferDesc& buffer_desc(const Buffer* buffer) const override {
+        return reinterpret_cast<const SdlBuffer*>(buffer)->desc;
+    }
+    const TransferBufferDesc& transfer_desc(const TransferBuffer* transfer) const override {
+        return reinterpret_cast<const SdlTransfer*>(transfer)->desc;
+    }
+
+    void* map(TransferBuffer* transfer, bool cycle) override {
+        if (!transfer)
+            return nullptr;
+        void* data = SDL_MapGPUTransferBuffer(gpu_, reinterpret_cast<SdlTransfer*>(transfer)->buffer, cycle);
+        if (!data)
+            SL_ERROR(log_module, "map: %s", SDL_GetError());
+        return data;
+    }
+    void unmap(TransferBuffer* transfer) override {
+        if (transfer)
+            SDL_UnmapGPUTransferBuffer(gpu_, reinterpret_cast<SdlTransfer*>(transfer)->buffer);
+    }
+
+    // ---- Command buffers and fences ----
+
+    CommandBuffer* acquire_command_buffer() override {
+        SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu_);
+        if (!cmd)
+            SL_ERROR(log_module, "acquire_command_buffer: %s", SDL_GetError());
+        return reinterpret_cast<CommandBuffer*>(cmd);
+    }
+    void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data, uint32_t size) override {
+        if (stage == ShaderStage::vertex)
+            SDL_PushGPUVertexUniformData(sdl(cmd), slot, data, size);
+        else
+            SDL_PushGPUFragmentUniformData(sdl(cmd), slot, data, size);
+    }
+    bool submit(CommandBuffer* cmd) override {
+        if (SDL_SubmitGPUCommandBuffer(sdl(cmd)))
+            return true;
+        SL_ERROR(log_module, "submit: %s", SDL_GetError());
+        return false;
+    }
+    Fence* submit_with_fence(CommandBuffer* cmd) override {
+        SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(sdl(cmd));
+        if (!fence) {
+            SL_ERROR(log_module, "submit_with_fence: %s", SDL_GetError());
+            return nullptr;
+        }
+        count_created();
+        return reinterpret_cast<Fence*>(fence);
+    }
+    void cancel(CommandBuffer* cmd) override {
+        if (!SDL_CancelGPUCommandBuffer(sdl(cmd)))
+            SL_ERROR(log_module, "cancel: %s", SDL_GetError());
+    }
+    bool wait(Fence* const* fences, uint32_t count, bool all) override {
+        if (count == 0 || count > max_wait_fences) {
+            SL_ERROR(log_module, "wait: 1 to %u fences", max_wait_fences);
+            return false;
+        }
+        SDL_GPUFence* sdl_fences[max_wait_fences];
+        for (uint32_t i = 0; i < count; ++i)
+            sdl_fences[i] = reinterpret_cast<SDL_GPUFence*>(fences[i]);
+        if (SDL_WaitForGPUFences(gpu_, all, sdl_fences, count))
+            return true;
+        SL_ERROR(log_module, "wait: %s", SDL_GetError());
+        return false;
+    }
+    bool signaled(Fence* fence) override { return SDL_QueryGPUFence(gpu_, reinterpret_cast<SDL_GPUFence*>(fence)); }
+    bool wait_idle() override { return SDL_WaitForGPUIdle(gpu_); }
+
+    // ---- Render passes ----
+
+    void bind_pipeline(RenderPass* pass, GraphicsPipeline* pipeline) override {
+        SDL_BindGPUGraphicsPipeline(sdl(pass), reinterpret_cast<SDL_GPUGraphicsPipeline*>(pipeline));
+    }
+    void set_viewport(RenderPass* pass, const Viewport& v) override {
+        const SDL_GPUViewport viewport = {v.x, v.y, v.width, v.height, v.min_depth, v.max_depth};
+        SDL_SetGPUViewport(sdl(pass), &viewport);
+    }
+    void set_scissor(RenderPass* pass, const Rect& r) override {
+        const SDL_Rect rect = {r.x, r.y, r.width, r.height};
+        SDL_SetGPUScissor(sdl(pass), &rect);
+    }
+    void set_blend_constants(RenderPass* pass, Color color) override {
+        SDL_SetGPUBlendConstants(sdl(pass), to_sdl(color));
+    }
+    void set_stencil_reference(RenderPass* pass, uint8_t reference) override {
+        SDL_SetGPUStencilReference(sdl(pass), reference);
+    }
+    void bind_vertex_buffers(RenderPass* pass, uint32_t first_slot, const BufferBinding* bindings,
+                             uint32_t count) override {
+        SDL_GPUBufferBinding sdl_bindings[max_vertex_buffers];
+        count = std::min(count, max_vertex_buffers);
+        for (uint32_t i = 0; i < count; ++i)
+            sdl_bindings[i] = {reinterpret_cast<SdlBuffer*>(bindings[i].buffer)->buffer, bindings[i].offset};
+        SDL_BindGPUVertexBuffers(sdl(pass), first_slot, sdl_bindings, count);
+    }
+    void bind_index_buffer(RenderPass* pass, const BufferBinding& binding, IndexSize size) override {
+        const SDL_GPUBufferBinding sdl_binding = {reinterpret_cast<SdlBuffer*>(binding.buffer)->buffer, binding.offset};
+        SDL_BindGPUIndexBuffer(sdl(pass), &sdl_binding, same_order<SDL_GPUIndexElementSize>(size));
+    }
+    void bind_samplers(RenderPass* pass, ShaderStage stage, uint32_t first_slot, const TextureSamplerBinding* bindings,
+                       uint32_t count) override {
+        SDL_GPUTextureSamplerBinding sdl_bindings[max_sampler_bindings];
+        count = std::min(count, max_sampler_bindings);
+        for (uint32_t i = 0; i < count; ++i)
+            sdl_bindings[i] = {reinterpret_cast<SdlTexture*>(bindings[i].texture)->texture,
+                               reinterpret_cast<SDL_GPUSampler*>(bindings[i].sampler)};
+        if (stage == ShaderStage::vertex)
+            SDL_BindGPUVertexSamplers(sdl(pass), first_slot, sdl_bindings, count);
+        else
+            SDL_BindGPUFragmentSamplers(sdl(pass), first_slot, sdl_bindings, count);
+    }
+    void bind_storage_buffers(RenderPass* pass, ShaderStage stage, uint32_t first_slot, Buffer* const* buffers,
+                              uint32_t count) override {
+        SDL_GPUBuffer* sdl_buffers[max_storage_bindings];
+        count = std::min(count, max_storage_bindings);
+        for (uint32_t i = 0; i < count; ++i)
+            sdl_buffers[i] = reinterpret_cast<SdlBuffer*>(buffers[i])->buffer;
+        if (stage == ShaderStage::vertex)
+            SDL_BindGPUVertexStorageBuffers(sdl(pass), first_slot, sdl_buffers, count);
+        else
+            SDL_BindGPUFragmentStorageBuffers(sdl(pass), first_slot, sdl_buffers, count);
+    }
+    void draw(RenderPass* pass, uint32_t vertices, uint32_t instances, uint32_t first_vertex,
+              uint32_t first_instance) override {
+        SDL_DrawGPUPrimitives(sdl(pass), vertices, instances, first_vertex, first_instance);
+    }
+    void draw_indexed(RenderPass* pass, uint32_t indices, uint32_t instances, uint32_t first_index,
+                      int32_t vertex_offset, uint32_t first_instance) override {
+        SDL_DrawGPUIndexedPrimitives(sdl(pass), indices, instances, first_index, vertex_offset, first_instance);
+    }
+    void end_render_pass(RenderPass* pass) override { SDL_EndGPURenderPass(sdl(pass)); }
+
+    // ---- Copy passes ----
+
+    CopyPass* begin_copy_pass(CommandBuffer* cmd) override {
+        SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(sdl(cmd));
+        if (!pass)
+            SL_ERROR(log_module, "begin_copy_pass: %s", SDL_GetError());
+        return reinterpret_cast<CopyPass*>(pass);
+    }
+    void end_copy_pass(CopyPass* pass) override { SDL_EndGPUCopyPass(sdl(pass)); }
+
+    // ---- Windows ----
+
+    sl_result claim_window(void* native) override {
+        auto* window = static_cast<SDL_Window*>(native);
+        if (!window)
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (find(window)) {
+            SL_ERROR(log_module, "claim_window: already claimed");
+            return SL_ERROR_INVALID_ARGUMENT;
+        }
+        Window* slot = find(nullptr);
+        if (!slot) {
+            SL_ERROR(log_module, "claim_window: %u windows are claimed", max_windows);
+            return SL_ERROR_BUSY;
+        }
+        if (!SDL_ClaimWindowForGPUDevice(gpu_, window)) {
+            SL_ERROR(log_module, "claim_window: %s", SDL_GetError());
+            return SL_ERROR_UNSUPPORTED;
+        }
+        *slot = {};
+        slot->window = window;
+        slot->modes = present_vsync;
+        if (SDL_WindowSupportsGPUPresentMode(gpu_, window, SDL_GPU_PRESENTMODE_MAILBOX))
+            slot->modes |= present_mailbox;
+        if (SDL_WindowSupportsGPUPresentMode(gpu_, window, SDL_GPU_PRESENTMODE_IMMEDIATE))
+            slot->modes |= present_immediate;
+        slot->image.swapchain = true;
+        slot->image.desc.type = TextureType::tex2d;
+        slot->image.desc.format = from_sdl(SDL_GetGPUSwapchainTextureFormat(gpu_, window));
+        slot->image.desc.usage = texture_color_target;
+        slot->image.desc.depth_or_layers = 1;
+        slot->image.desc.mip_levels = 1;
+        slot->image.desc.samples = 1;
+        return SL_OK;
+    }
+    void release_window(void* native) override {
+        if (Window* w = find(static_cast<SDL_Window*>(native))) {
+            SDL_ReleaseWindowFromGPUDevice(gpu_, w->window);
+            *w = {};
+        }
+    }
+    uint32_t present_modes(void* native) const override {
+        const Window* w = find(static_cast<SDL_Window*>(native));
+        return w ? w->modes : 0;
+    }
+    bool set_present_mode(void* native, uint32_t mode) override {
+        Window* w = find(static_cast<SDL_Window*>(native));
+        if (!w || !(mode & w->modes) || (mode & (mode - 1)))
+            return false;
+        const SDL_GPUPresentMode present = mode == present_mailbox     ? SDL_GPU_PRESENTMODE_MAILBOX
+                                           : mode == present_immediate ? SDL_GPU_PRESENTMODE_IMMEDIATE
+                                                                       : SDL_GPU_PRESENTMODE_VSYNC;
+        if (SDL_SetGPUSwapchainParameters(gpu_, w->window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, present))
+            return true;
+        SL_ERROR(log_module, "set_present_mode: %s", SDL_GetError());
+        return false;
+    }
+    Format swapchain_format(void* native) const override {
+        const Window* w = find(static_cast<SDL_Window*>(native));
+        return w ? w->image.desc.format : Format::invalid;
+    }
+    bool acquire_swapchain_texture(CommandBuffer* cmd, void* native, bool wait, Texture** out, uint32_t* width,
+                                   uint32_t* height) override {
+        *out = nullptr;
+        Window* w = find(static_cast<SDL_Window*>(native));
+        if (!w || !cmd)
+            return false;
+        SDL_GPUTexture* texture = nullptr;
+        Uint32 w_px = 0, h_px = 0;
+        const bool acquired = wait ? SDL_WaitAndAcquireGPUSwapchainTexture(sdl(cmd), w->window, &texture, &w_px, &h_px)
+                                   : SDL_AcquireGPUSwapchainTexture(sdl(cmd), w->window, &texture, &w_px, &h_px);
+        if (!acquired) {
+            SL_ERROR(log_module, "acquire_swapchain_texture: %s", SDL_GetError());
+            return false;
+        }
+        if (width)
+            *width = texture ? w_px : 0;
+        if (height)
+            *height = texture ? h_px : 0;
+        if (texture) {
+            w->image.texture = texture;
+            w->image.desc.width = w_px;
+            w->image.desc.height = h_px;
+            *out = reinterpret_cast<Texture*>(&w->image);
+        }
+        return true;
+    }
+    bool set_frames_in_flight(uint32_t frames) override {
+        if (frames < 1 || frames > 3)
+            return false;
+        return SDL_SetGPUAllowedFramesInFlight(gpu_, frames);
+    }
+
+  protected:
+    // ---- Creation and release ----
+
+    Buffer* do_create_buffer(const BufferDesc& desc) override {
+        SDL_GPUBufferUsageFlags usage = 0;
+        if (desc.usage & buffer_vertex)
+            usage |= SDL_GPU_BUFFERUSAGE_VERTEX;
+        if (desc.usage & buffer_index)
+            usage |= SDL_GPU_BUFFERUSAGE_INDEX;
+        if (desc.usage & buffer_indirect)
+            usage |= SDL_GPU_BUFFERUSAGE_INDIRECT;
+        if (desc.usage & buffer_graphics_storage)
+            usage |= SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
+        auto* record = mem_new<SdlBuffer>();
+        if (!record)
+            return nullptr;
+        const SDL_PropertiesID props = name_props(SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, desc.debug_name);
+        const SDL_GPUBufferCreateInfo info = {usage, desc.size, props};
+        record->buffer = SDL_CreateGPUBuffer(gpu_, &info);
+        SDL_DestroyProperties(props);
+        if (!record->buffer)
+            return failed(record, "create_buffer", desc.debug_name);
+        record->desc = desc;
+        record->desc.debug_name = nullptr;
+        return reinterpret_cast<Buffer*>(record);
+    }
+
+    TransferBuffer* do_create_transfer_buffer(const TransferBufferDesc& desc) override {
+        auto* record = mem_new<SdlTransfer>();
+        if (!record)
+            return nullptr;
+        const SDL_PropertiesID props = name_props(SDL_PROP_GPU_TRANSFERBUFFER_CREATE_NAME_STRING, desc.debug_name);
+        const SDL_GPUTransferBufferCreateInfo info = {same_order<SDL_GPUTransferBufferUsage>(desc.usage), desc.size,
+                                                      props};
+        record->buffer = SDL_CreateGPUTransferBuffer(gpu_, &info);
+        SDL_DestroyProperties(props);
+        if (!record->buffer)
+            return failed(record, "create_transfer_buffer", desc.debug_name);
+        record->desc = desc;
+        record->desc.debug_name = nullptr;
+        return reinterpret_cast<TransferBuffer*>(record);
+    }
+
+    Texture* do_create_texture(const TextureDesc& desc) override {
+        const SDL_GPUSampleCount samples = sample_count(desc.samples);
+        if (desc.samples > 1 && !SDL_GPUTextureSupportsSampleCount(gpu_, to_sdl(desc.format), samples)) {
+            SL_ERROR(log_module, "create_texture: %u samples are not supported for the format", desc.samples);
+            return nullptr;
+        }
+        auto* record = mem_new<SdlTexture>();
+        if (!record)
+            return nullptr;
+        const SDL_PropertiesID props = name_props(SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING, desc.debug_name);
+        const SDL_GPUTextureCreateInfo info = {to_sdl(desc.type),
+                                               to_sdl(desc.format),
+                                               texture_usage(desc.usage),
+                                               desc.width,
+                                               desc.height,
+                                               desc.depth_or_layers,
+                                               desc.mip_levels,
+                                               samples,
+                                               props};
+        record->texture = SDL_CreateGPUTexture(gpu_, &info);
+        SDL_DestroyProperties(props);
+        if (!record->texture)
+            return failed(record, "create_texture", desc.debug_name);
+        record->desc = desc;
+        record->desc.debug_name = nullptr;
+        record->swapchain = false;
+        return reinterpret_cast<Texture*>(record);
+    }
+
+    Sampler* do_create_sampler(const SamplerDesc& desc) override {
+        SDL_GPUSamplerCreateInfo info = {};
+        info.min_filter = to_sdl(desc.min_filter);
+        info.mag_filter = to_sdl(desc.mag_filter);
+        info.mipmap_mode = same_order<SDL_GPUSamplerMipmapMode>(desc.mipmap_mode);
+        info.address_mode_u = same_order<SDL_GPUSamplerAddressMode>(desc.address_u);
+        info.address_mode_v = same_order<SDL_GPUSamplerAddressMode>(desc.address_v);
+        info.address_mode_w = same_order<SDL_GPUSamplerAddressMode>(desc.address_w);
+        info.mip_lod_bias = caps_.sampler_lod_bias ? desc.lod_bias : 0.0f;
+        info.enable_anisotropy = desc.max_anisotropy > 1;
+        info.max_anisotropy = info.enable_anisotropy ? desc.max_anisotropy : 1.0f;
+        info.enable_compare = desc.compare;
+        info.compare_op = to_sdl(desc.compare_op);
+        info.min_lod = desc.min_lod;
+        info.max_lod = desc.max_lod != 0 ? desc.max_lod : 1000.0f;
+        info.props = name_props(SDL_PROP_GPU_SAMPLER_CREATE_NAME_STRING, desc.debug_name);
+        SDL_GPUSampler* sampler = SDL_CreateGPUSampler(gpu_, &info);
+        SDL_DestroyProperties(info.props);
+        if (!sampler)
+            SL_ERROR(log_module, "create_sampler%s%s: %s", desc.debug_name ? " " : "",
+                     desc.debug_name ? desc.debug_name : "", SDL_GetError());
+        return reinterpret_cast<Sampler*>(sampler);
+    }
+
+    Shader* do_create_shader(const ShaderDesc& desc) override {
+        auto* record = mem_new<SdlShader>();
+        if (!record)
+            return nullptr;
+        SDL_GPUShaderCreateInfo info = {};
+        info.code_size = desc.code_size;
+        info.code = static_cast<const Uint8*>(desc.code);
+        info.entrypoint = desc.entry ? desc.entry : "main";
+        info.format = shader_formats_to_sdl(desc.format);
+        info.stage = same_order<SDL_GPUShaderStage>(desc.stage);
+        info.num_samplers = desc.samplers;
+        info.num_storage_textures = desc.storage_textures;
+        info.num_storage_buffers = desc.storage_buffers;
+        info.num_uniform_buffers = desc.uniform_buffers;
+        info.props = name_props(SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, desc.debug_name);
+        record->shader = SDL_CreateGPUShader(gpu_, &info);
+        SDL_DestroyProperties(info.props);
+        if (!record->shader)
+            return failed(record, "create_shader", desc.debug_name);
+        record->stage = desc.stage;
+        return reinterpret_cast<Shader*>(record);
+    }
+
+    ShaderStage shader_stage(const Shader* shader) const override {
+        return reinterpret_cast<const SdlShader*>(shader)->stage;
+    }
+
+    GraphicsPipeline* do_create_pipeline(const GraphicsPipelineDesc& desc) override {
+        SDL_GPUVertexBufferDescription buffers[max_vertex_buffers] = {};
+        SDL_GPUVertexAttribute attributes[max_vertex_attributes] = {};
+        SDL_GPUColorTargetDescription targets[max_color_targets] = {};
+        const VertexLayout& layout = desc.vertex_layout;
+        for (uint32_t i = 0; i < layout.buffer_count; ++i)
+            buffers[i] = {
+                i, layout.buffers[i].stride,
+                layout.buffers[i].per_instance ? SDL_GPU_VERTEXINPUTRATE_INSTANCE : SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
+        for (uint32_t i = 0; i < layout.attribute_count; ++i) {
+            const VertexAttribute& a = layout.attributes[i];
+            attributes[i] = {a.location, a.buffer, to_sdl(a.format), a.offset};
+        }
+        for (uint32_t i = 0; i < desc.color_target_count; ++i) {
+            const ColorTarget& t = desc.color_targets[i];
+            SDL_GPUColorTargetBlendState& b = targets[i].blend_state;
+            targets[i].format = to_sdl(t.format);
+            b.src_color_blendfactor = to_sdl(t.src_color);
+            b.dst_color_blendfactor = to_sdl(t.dst_color);
+            b.color_blend_op = to_sdl(t.color_op);
+            b.src_alpha_blendfactor = to_sdl(t.src_alpha);
+            b.dst_alpha_blendfactor = to_sdl(t.dst_alpha);
+            b.alpha_blend_op = to_sdl(t.alpha_op);
+            b.enable_blend = t.blend;
+            b.enable_color_write_mask = t.write_mask != 0;
+            SDL_GPUColorComponentFlags mask = 0;
+            if (t.write_mask & write_r)
+                mask |= SDL_GPU_COLORCOMPONENT_R;
+            if (t.write_mask & write_g)
+                mask |= SDL_GPU_COLORCOMPONENT_G;
+            if (t.write_mask & write_b)
+                mask |= SDL_GPU_COLORCOMPONENT_B;
+            if (t.write_mask & write_a)
+                mask |= SDL_GPU_COLORCOMPONENT_A;
+            b.color_write_mask = mask;
+        }
+        SDL_GPUGraphicsPipelineCreateInfo info = {};
+        info.vertex_shader = reinterpret_cast<SdlShader*>(desc.vertex)->shader;
+        info.fragment_shader = reinterpret_cast<SdlShader*>(desc.fragment)->shader;
+        info.vertex_input_state = {buffers, layout.buffer_count, attributes, layout.attribute_count};
+        info.primitive_type = same_order<SDL_GPUPrimitiveType>(desc.primitive);
+        const RasterizerState& r = desc.rasterizer;
+        info.rasterizer_state.fill_mode = same_order<SDL_GPUFillMode>(r.fill);
+        info.rasterizer_state.cull_mode = same_order<SDL_GPUCullMode>(r.cull);
+        info.rasterizer_state.front_face = same_order<SDL_GPUFrontFace>(r.front_face);
+        info.rasterizer_state.enable_depth_bias = r.depth_bias;
+        info.rasterizer_state.depth_bias_constant_factor = r.depth_bias_constant;
+        info.rasterizer_state.depth_bias_clamp = r.depth_bias_clamp;
+        info.rasterizer_state.depth_bias_slope_factor = r.depth_bias_slope;
+        info.rasterizer_state.enable_depth_clip = !r.depth_clamp;
+        info.multisample_state.sample_count = sample_count(desc.samples);
+        const DepthStencilState& ds = desc.depth_stencil;
+        info.depth_stencil_state.enable_depth_test = ds.depth_test;
+        info.depth_stencil_state.enable_depth_write = ds.depth_write;
+        info.depth_stencil_state.compare_op = to_sdl(ds.depth_compare);
+        info.depth_stencil_state.enable_stencil_test = ds.stencil_test;
+        info.depth_stencil_state.front_stencil_state = to_sdl(ds.front);
+        info.depth_stencil_state.back_stencil_state = to_sdl(ds.back);
+        info.depth_stencil_state.compare_mask = ds.stencil_read_mask;
+        info.depth_stencil_state.write_mask = ds.stencil_write_mask;
+        info.target_info.color_target_descriptions = targets;
+        info.target_info.num_color_targets = desc.color_target_count;
+        info.target_info.has_depth_stencil_target = desc.depth_format != Format::invalid;
+        info.target_info.depth_stencil_format = to_sdl(desc.depth_format);
+        info.props = name_props(SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING, desc.debug_name);
+        SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(gpu_, &info);
+        SDL_DestroyProperties(info.props);
+        if (!pipeline)
+            SL_ERROR(log_module, "create_pipeline%s%s: %s", desc.debug_name ? " " : "",
+                     desc.debug_name ? desc.debug_name : "", SDL_GetError());
+        return reinterpret_cast<GraphicsPipeline*>(pipeline);
+    }
+
+    void do_release(Buffer* buffer) override {
+        auto* record = reinterpret_cast<SdlBuffer*>(buffer);
+        SDL_ReleaseGPUBuffer(gpu_, record->buffer);
+        mem_delete(record);
+    }
+    void do_release(TransferBuffer* transfer) override {
+        auto* record = reinterpret_cast<SdlTransfer*>(transfer);
+        SDL_ReleaseGPUTransferBuffer(gpu_, record->buffer);
+        mem_delete(record);
+    }
+    void do_release(Texture* texture) override {
+        auto* record = reinterpret_cast<SdlTexture*>(texture);
+        SDL_ReleaseGPUTexture(gpu_, record->texture);
+        mem_delete(record);
+    }
+    void do_release(Sampler* sampler) override {
+        SDL_ReleaseGPUSampler(gpu_, reinterpret_cast<SDL_GPUSampler*>(sampler));
+    }
+    void do_release(Shader* shader) override {
+        auto* record = reinterpret_cast<SdlShader*>(shader);
+        SDL_ReleaseGPUShader(gpu_, record->shader);
+        mem_delete(record);
+    }
+    void do_release(GraphicsPipeline* pipeline) override {
+        SDL_ReleaseGPUGraphicsPipeline(gpu_, reinterpret_cast<SDL_GPUGraphicsPipeline*>(pipeline));
+    }
+    void do_release(Fence* fence) override { SDL_ReleaseGPUFence(gpu_, reinterpret_cast<SDL_GPUFence*>(fence)); }
+    bool is_swapchain(const Texture* texture) const override {
+        return reinterpret_cast<const SdlTexture*>(texture)->swapchain;
+    }
+
+    // ---- Checked operations ----
+
+    RenderPass* do_begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& desc) override {
+        SDL_GPUColorTargetInfo colors[max_color_targets] = {};
+        for (uint32_t i = 0; i < desc.color_count; ++i) {
+            const ColorAttachment& a = desc.color[i];
+            colors[i].texture = reinterpret_cast<SdlTexture*>(a.texture)->texture;
+            colors[i].mip_level = a.mip_level;
+            colors[i].layer_or_depth_plane = a.layer;
+            colors[i].clear_color = to_sdl(a.clear);
+            colors[i].load_op = to_sdl(a.load);
+            colors[i].store_op = to_sdl(a.store);
+            colors[i].resolve_texture = a.resolve ? reinterpret_cast<SdlTexture*>(a.resolve)->texture : nullptr;
+            colors[i].cycle = a.cycle;
+        }
+        SDL_GPUDepthStencilTargetInfo depth = {};
+        const DepthAttachment& d = desc.depth;
+        if (d.texture) {
+            depth.texture = reinterpret_cast<SdlTexture*>(d.texture)->texture;
+            depth.clear_depth = d.clear_depth;
+            depth.load_op = to_sdl(d.load);
+            depth.store_op = to_sdl(d.store);
+            depth.stencil_load_op = to_sdl(d.stencil_load);
+            depth.stencil_store_op = to_sdl(d.stencil_store);
+            depth.cycle = d.cycle;
+            depth.clear_stencil = d.clear_stencil;
+        }
+        SDL_GPURenderPass* pass =
+            SDL_BeginGPURenderPass(sdl(cmd), colors, desc.color_count, d.texture ? &depth : nullptr);
+        if (!pass)
+            SL_ERROR(log_module, "begin_render_pass: %s", SDL_GetError());
+        return reinterpret_cast<RenderPass*>(pass);
+    }
+
+    void do_blit(CommandBuffer* cmd, const BlitDesc& desc) override {
+        SDL_GPUBlitInfo info = {};
+        info.source = blit_region(desc.source);
+        info.destination = blit_region(desc.destination);
+        info.load_op = to_sdl(desc.load);
+        info.clear_color = to_sdl(desc.clear);
+        info.flip_mode = SDL_FLIP_NONE;
+        info.filter = to_sdl(desc.filter);
+        info.cycle = desc.cycle;
+        SDL_BlitGPUTexture(sdl(cmd), &info);
+    }
+
+    void do_upload(CopyPass* pass, const TextureTransfer& source, const TextureRegion& destination,
+                   bool cycle) override {
+        const SDL_GPUTextureTransferInfo from = to_sdl(source);
+        const SDL_GPUTextureRegion to = to_sdl(destination);
+        SDL_UploadToGPUTexture(sdl(pass), &from, &to, cycle);
+    }
+    void do_upload(CopyPass* pass, TransferBuffer* source, uint32_t source_offset, const BufferRegion& destination,
+                   bool cycle) override {
+        const SDL_GPUTransferBufferLocation from = {reinterpret_cast<SdlTransfer*>(source)->buffer, source_offset};
+        const SDL_GPUBufferRegion to = to_sdl(destination);
+        SDL_UploadToGPUBuffer(sdl(pass), &from, &to, cycle);
+    }
+    void do_copy(CopyPass* pass, const TextureRegion& source, const TextureLocation& destination, bool cycle) override {
+        const SDL_GPUTextureLocation from = {reinterpret_cast<SdlTexture*>(source.texture)->texture,
+                                             source.mip_level,
+                                             source.layer,
+                                             source.x,
+                                             source.y,
+                                             source.z};
+        const SDL_GPUTextureLocation to = {reinterpret_cast<SdlTexture*>(destination.texture)->texture,
+                                           destination.mip_level,
+                                           destination.layer,
+                                           destination.x,
+                                           destination.y,
+                                           destination.z};
+        SDL_CopyGPUTextureToTexture(sdl(pass), &from, &to, source.width, source.height, source.depth, cycle);
+    }
+    void do_copy(CopyPass* pass, const BufferRegion& source, Buffer* destination, uint32_t destination_offset,
+                 bool cycle) override {
+        const SDL_GPUBufferLocation from = {reinterpret_cast<SdlBuffer*>(source.buffer)->buffer, source.offset};
+        const SDL_GPUBufferLocation to = {reinterpret_cast<SdlBuffer*>(destination)->buffer, destination_offset};
+        SDL_CopyGPUBufferToBuffer(sdl(pass), &from, &to, source.size, cycle);
+    }
+    void do_download(CopyPass* pass, const TextureRegion& source, const TextureTransfer& destination) override {
+        const SDL_GPUTextureRegion from = to_sdl(source);
+        const SDL_GPUTextureTransferInfo to = to_sdl(destination);
+        SDL_DownloadFromGPUTexture(sdl(pass), &from, &to);
+    }
+    void do_download(CopyPass* pass, const BufferRegion& source, TransferBuffer* destination,
+                     uint32_t destination_offset) override {
+        const SDL_GPUBufferRegion from = to_sdl(source);
+        const SDL_GPUTransferBufferLocation to = {reinterpret_cast<SdlTransfer*>(destination)->buffer,
+                                                  destination_offset};
+        SDL_DownloadFromGPUBuffer(sdl(pass), &from, &to);
+    }
+
+  private:
+    struct Window {
+        SDL_Window* window = nullptr; // null: a free slot
+        uint32_t modes = 0;
+        SdlTexture image = {}; // the image acquired last
+    };
+
+    static SDL_GPUCommandBuffer* sdl(CommandBuffer* cmd) { return reinterpret_cast<SDL_GPUCommandBuffer*>(cmd); }
+    static SDL_GPURenderPass* sdl(RenderPass* pass) { return reinterpret_cast<SDL_GPURenderPass*>(pass); }
+    static SDL_GPUCopyPass* sdl(CopyPass* pass) { return reinterpret_cast<SDL_GPUCopyPass*>(pass); }
+
+    Window* find(const SDL_Window* window) {
+        for (Window& w : windows_)
+            if (w.window == window)
+                return &w;
+        return nullptr;
+    }
+    const Window* find(const SDL_Window* window) const { return const_cast<SdlDevice*>(this)->find(window); }
+
+    // Frees the record of an object SDL refused to create.
+    template <class T>
+    static std::nullptr_t failed(T* record, const char* call, const char* debug_name) {
+        SL_ERROR(log_module, "%s%s%s: %s", call, debug_name ? " " : "", debug_name ? debug_name : "", SDL_GetError());
+        mem_delete(record);
+        return nullptr;
+    }
+
+    SDL_GPUDevice* gpu_;
+    Window windows_[max_windows];
+};
+
+} // namespace
+
+sl_result create_sdlgpu_device(const DeviceDesc& desc, Device** out) {
+    *out = nullptr;
+    const uint32_t formats = desc.shader_formats ? desc.shader_formats : shader_all;
+    if (!acquire_video())
+        return SL_ERROR_UNSUPPORTED;
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) {
+        release_video();
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, formats & shader_spirv);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, formats & shader_dxil);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, formats & shader_msl);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, desc.debug);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, desc.prefer_low_power);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, false);
+    if (desc.driver && *desc.driver)
+        SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, desc.driver);
+    SDL_GPUDevice* gpu = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!gpu) {
+        SL_ERROR(log_module, "no SDL_GPU device: %s", SDL_GetError());
+        release_video();
+        return SL_ERROR_UNSUPPORTED;
+    }
+    auto* device = mem_new<SdlDevice>(gpu);
+    if (!device) {
+        SDL_DestroyGPUDevice(gpu);
+        release_video();
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    device->init_caps(formats);
+    SL_INFO(log_module, "SDL_GPU on %s: %s", device->caps().driver, device->caps().device_name);
+    *out = device;
+    return SL_OK;
+}
+
+} // namespace sonar::gpu

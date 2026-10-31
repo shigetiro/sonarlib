@@ -15,6 +15,7 @@ uint32_t create_window(const WindowDesc&) { return 0; }
 void destroy_window(uint32_t) {}
 sl_result set_window_mode(uint32_t, WindowMode, uint32_t) { return SL_ERROR_UNSUPPORTED; }
 bool window_state(uint32_t, WindowState*) { return false; }
+void* native_window(uint32_t) { return nullptr; }
 
 uint32_t poll(Event*, uint32_t) { return 0; }
 uint32_t device_snapshot(uint64_t, uint64_t, sl_input_event*, uint32_t) { return 0; }
@@ -23,5 +24,6 @@ void rumble(uint64_t, float) {}
 uint32_t surface_swap_modes(uint32_t) { return 0; }
 bool surface_set_swap(uint32_t, uint32_t) { return false; }
 bool surface_present(uint32_t) { return false; }
+bool surface_release(uint32_t) { return false; }
 
 } // namespace sonar::platform

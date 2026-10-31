@@ -17,6 +17,8 @@ void rumble(void*, sl_input_device device, uint64_t backend_id, float intensity,
 
 } // namespace
 
+WindowSystem* window_system() { return g_windows; }
+
 void window_shutdown() {
     WindowSystem* windows = g_windows;
     g_windows = nullptr;

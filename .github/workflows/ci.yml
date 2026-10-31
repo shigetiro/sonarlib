@@ -77,3 +77,24 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --no-tests=error
+
+  # The gpu tier (validation.md) on Mesa's software Vulkan driver. Its headless surfaces let the present test's
+  # windows run on SDL's offscreen video driver, with no display server.
+  gpu:
+    name: Linux gpu tier (lavapipe)
+    runs-on: ubuntu-latest
+    env:
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      SONAR_GPU_TEST_VIDEO_DRIVER: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja and lavapipe
+        run: sudo apt-get update && sudo apt-get install -y ninja-build mesa-vulkan-drivers
+
+      - name: Configure
+        run: cmake --preset gpu
+      - name: Build
+        run: cmake --build --preset gpu
+      - name: Check tests
+        run: cmake --build --preset gpu --target check-tests

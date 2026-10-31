@@ -1,0 +1,572 @@
+// The GPU device, headless on the host's GPU: clears, uploads, copies and readbacks checked to the byte, a triangle
+// drawn with the built-in shaders, fences, and the descriptors the device refuses. Needs a GPU the sdlgpu backend can
+// use; without one every case fails rather than skips (validation.md, gpu tier).
+#include <gpu/device.hpp>
+#include <sonar/shaders/builtin_shaders.hpp>
+
+#include "sl_test.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace gpu = sonar::gpu;
+
+namespace {
+
+gpu::Device* open() {
+    gpu::DeviceDesc desc{};
+    desc.backend = gpu::Backend::sdlgpu;
+    desc.debug = true;
+    gpu::Device* device = nullptr;
+    REQUIRE_EQ(gpu::create_device(desc, &device), SL_OK);
+    REQUIRE(device != nullptr);
+    return device;
+}
+
+// Every object the case created was released.
+void close(gpu::Device* device) {
+    CHECK_EQ(device->live_objects(), 0u);
+    device->destroy();
+}
+
+gpu::Texture* make_texture(gpu::Device& device, uint32_t usage, uint32_t width, uint32_t height) {
+    gpu::TextureDesc desc{};
+    desc.format = gpu::Format::rgba8_unorm;
+    desc.usage = usage;
+    desc.width = width;
+    desc.height = height;
+    gpu::Texture* texture = device.create_texture(desc);
+    REQUIRE(texture != nullptr);
+    return texture;
+}
+
+// Submits the command buffer and waits for it.
+void finish(gpu::Device& device, gpu::CommandBuffer* cmd) {
+    gpu::Fence* fence = device.submit_with_fence(cmd);
+    REQUIRE(fence != nullptr);
+    CHECK(device.wait(fence));
+    CHECK(device.signaled(fence));
+    device.release(fence);
+}
+
+// Writes bytes into a new upload transfer buffer.
+gpu::TransferBuffer* staged(gpu::Device& device, const void* data, uint32_t size) {
+    gpu::TransferBuffer* transfer = device.create_transfer_buffer({gpu::TransferUsage::upload, size, "staging"});
+    REQUIRE(transfer != nullptr);
+    void* mapped = device.map(transfer, false);
+    REQUIRE(mapped != nullptr);
+    std::memcpy(mapped, data, size);
+    device.unmap(transfer);
+    return transfer;
+}
+
+constexpr uint32_t width = 8;
+constexpr uint32_t height = 4;
+
+uint8_t pattern(uint32_t x, uint32_t y, uint32_t channel) {
+    return static_cast<uint8_t>((y * width + x) * 4 + channel);
+}
+
+} // namespace
+
+TEST_CASE("gpu: device and caps") {
+    gpu::Device* device = open();
+    const gpu::Caps& caps = device->caps();
+    CHECK_EQ(caps.backend, gpu::Backend::sdlgpu);
+    CHECK(caps.driver[0] != '\0');
+    CHECK(caps.shader_formats != 0);
+    CHECK((caps.shader_formats & ~gpu::shader_all) == 0);
+    // Gaps SDL_GPU has on every driver are reported, not emulated.
+    CHECK(!caps.logic_ops);
+    CHECK(!caps.geometry_shaders);
+    CHECK(caps.depth_clamp);
+    CHECK(device->supports_format(gpu::Format::rgba8_unorm, gpu::TextureType::tex2d,
+                                  gpu::texture_sampler | gpu::texture_color_target));
+    close(device);
+}
+
+TEST_CASE("gpu: clear, upload, copy and read back a texture") {
+    gpu::Device* device = open();
+    gpu::Texture* target = make_texture(*device, gpu::texture_color_target | gpu::texture_sampler, width, height);
+    gpu::Texture* image = make_texture(*device, gpu::texture_sampler, width, height);
+    CHECK_EQ(device->texture_desc(image).width, width);
+    CHECK_EQ(device->texture_desc(image).depth_or_layers, 1u);
+    CHECK_EQ(device->texture_desc(image).mip_levels, 1u);
+
+    uint8_t texels[width * height * 4];
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+            for (uint32_t c = 0; c < 4; ++c)
+                texels[(y * width + x) * 4 + c] = pattern(x, y, c);
+    gpu::TransferBuffer* transfer = staged(*device, texels, sizeof texels);
+
+    // Clear the target to magenta, upload the pattern, then copy a 3x2 block of the target into the image at (4, 1).
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::RenderPassDesc pass{};
+    pass.color_count = 1;
+    pass.color[0].texture = target;
+    pass.color[0].load = gpu::LoadOp::clear;
+    pass.color[0].store = gpu::StoreOp::store;
+    pass.color[0].clear = {1.0f, 0.0f, 1.0f, 1.0f};
+    gpu::RenderPass* render = device->begin_render_pass(cmd, pass);
+    REQUIRE(render != nullptr);
+    device->end_render_pass(render);
+    gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+    REQUIRE(copy != nullptr);
+    gpu::TextureRegion whole{};
+    whole.texture = image;
+    whole.width = width;
+    whole.height = height;
+    CHECK(device->upload(copy, {transfer, 0, 0, 0}, whole, false));
+    gpu::TextureRegion block{};
+    block.texture = target;
+    block.x = 1;
+    block.y = 2;
+    block.width = 3;
+    block.height = 2;
+    gpu::TextureLocation at{};
+    at.texture = image;
+    at.x = 4;
+    at.y = 1;
+    CHECK(device->copy(copy, block, at, false));
+    device->end_copy_pass(copy);
+    finish(*device, cmd);
+
+    uint8_t out[width * height * 4];
+    std::memset(out, 0xAA, sizeof out);
+    REQUIRE_EQ(gpu::read_texture(*device, whole, out, 0), SL_OK);
+    uint32_t wrong = 0;
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+            const bool copied = x >= 4 && x < 7 && y >= 1 && y < 3;
+            const uint8_t magenta[4] = {255, 0, 255, 255};
+            for (uint32_t c = 0; c < 4; ++c)
+                if (out[(y * width + x) * 4 + c] != (copied ? magenta[c] : pattern(x, y, c)))
+                    ++wrong;
+        }
+    CHECK_EQ(wrong, 0u);
+
+    // A sub-region into rows wider than it: the bytes past each row are left alone.
+    gpu::TextureRegion corner{};
+    corner.texture = target;
+    corner.x = 6;
+    corner.y = 3;
+    corner.width = 2;
+    corner.height = 1;
+    uint8_t row[12];
+    std::memset(row, 0x11, sizeof row);
+    REQUIRE_EQ(gpu::read_texture(*device, corner, row, sizeof row), SL_OK);
+    const uint8_t expected[12] = {255, 0, 255, 255, 255, 0, 255, 255, 0x11, 0x11, 0x11, 0x11};
+    CHECK_EQ(std::memcmp(row, expected, sizeof row), 0);
+
+    device->release(transfer);
+    device->release(image);
+    device->release(target);
+    close(device);
+}
+
+namespace {
+
+struct Vertex {
+    float position[3];
+    float color[4];
+};
+
+// Twice the signed area of the triangle (a, b, p): positive when p lies left of the edge from a to b.
+float edge(const float* a, const float* b, float px, float py) {
+    return (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+}
+
+} // namespace
+
+TEST_CASE("gpu: draw a triangle with the built-in shaders") {
+    gpu::Device* device = open();
+    constexpr uint32_t size = 32;
+    gpu::Texture* target = make_texture(*device, gpu::texture_color_target, size, size);
+
+    const sl_shader_blob_set* vertex_set = sl_shader_blob_library_find(&sonar::builtin_shaders, "transform.vert");
+    const sl_shader_blob_set* fragment_set = sl_shader_blob_library_find(&sonar::builtin_shaders, "vertex_color.frag");
+    REQUIRE(vertex_set != nullptr);
+    REQUIRE(fragment_set != nullptr);
+    gpu::Shader* vertex = gpu::create_shader(*device, *vertex_set);
+    gpu::Shader* fragment = gpu::create_shader(*device, *fragment_set);
+    REQUIRE(vertex != nullptr);
+    REQUIRE(fragment != nullptr);
+    // The stages come from the sets: swapped, the pipeline is refused.
+    gpu::GraphicsPipelineDesc desc{};
+    desc.vertex = fragment;
+    desc.fragment = vertex;
+    desc.vertex_layout.buffers[0] = {sizeof(Vertex), false};
+    desc.vertex_layout.buffer_count = 1;
+    desc.vertex_layout.attributes[0] = {0, 0, gpu::VertexFormat::float3, 0};
+    desc.vertex_layout.attributes[1] = {1, 0, gpu::VertexFormat::float4, sizeof(float) * 3};
+    desc.vertex_layout.attribute_count = 2;
+    desc.color_targets[0].format = gpu::Format::rgba8_unorm;
+    desc.color_target_count = 1;
+    desc.debug_name = "triangle";
+    CHECK(device->create_pipeline(desc) == nullptr);
+    desc.vertex = vertex;
+    desc.fragment = fragment;
+    gpu::GraphicsPipeline* pipeline = device->create_pipeline(desc);
+    REQUIRE(pipeline != nullptr);
+
+    // A red, a green and a blue corner in model space. The transform shrinks the triangle and moves it off the
+    // centre, so a transform the shader ignored shows.
+    const Vertex vertices[3] = {
+        {{-1.0f, -1.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}},
+        {{1.0f, -1.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f}},
+        {{-1.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 1.0f}},
+    };
+    constexpr float scale = 0.75f, move_x = 0.125f, move_y = -0.0625f;
+    // Column by column: element (row r, column c) at c * 4 + r.
+    const float clip_from_model[16] = {scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1, 0, move_x, move_y, 0, 1};
+    gpu::Buffer* buffer = device->create_buffer({gpu::buffer_vertex, sizeof vertices, "triangle"});
+    REQUIRE(buffer != nullptr);
+    gpu::TransferBuffer* transfer = staged(*device, vertices, sizeof vertices);
+
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+    REQUIRE(copy != nullptr);
+    CHECK(device->upload(copy, transfer, 0, {buffer, 0, sizeof vertices}, false));
+    device->end_copy_pass(copy);
+    gpu::RenderPassDesc pass{};
+    pass.color_count = 1;
+    pass.color[0].texture = target;
+    pass.color[0].load = gpu::LoadOp::clear;
+    pass.color[0].store = gpu::StoreOp::store;
+    pass.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};
+    gpu::RenderPass* render = device->begin_render_pass(cmd, pass);
+    REQUIRE(render != nullptr);
+    device->bind_pipeline(render, pipeline);
+    const gpu::BufferBinding binding = {buffer, 0};
+    device->bind_vertex_buffers(render, 0, &binding, 1);
+    device->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, clip_from_model, sizeof clip_from_model);
+    device->draw(render, 3, 1, 0, 0);
+    device->end_render_pass(render);
+    finish(*device, cmd);
+
+    uint8_t out[size * size * 4];
+    gpu::TextureRegion whole{};
+    whole.texture = target;
+    whole.width = size;
+    whole.height = size;
+    REQUIRE_EQ(gpu::read_texture(*device, whole, out, 0), SL_OK);
+
+    // Each pixel centre against the transformed triangle, in clip space with y up and row 0 at the top. Outside: the
+    // clear color, exactly. Inside: the corners' colors weighted by the centre's barycentric coordinates, to within
+    // the rounding to 8 bits. Centres within a hundredth of a pixel of an edge are not checked.
+    float corners[3][2];
+    for (int i = 0; i < 3; ++i) {
+        corners[i][0] = vertices[i].position[0] * scale + move_x;
+        corners[i][1] = vertices[i].position[1] * scale + move_y;
+    }
+    const float area = edge(corners[0], corners[1], corners[2][0], corners[2][1]);
+    constexpr float pixel = 2.0f / size;
+    uint32_t inside = 0, outside = 0, wrong = 0;
+    for (uint32_t y = 0; y < size; ++y)
+        for (uint32_t x = 0; x < size; ++x) {
+            const float px = (static_cast<float>(x) + 0.5f) * pixel - 1.0f;
+            const float py = 1.0f - (static_cast<float>(y) + 0.5f) * pixel;
+            const float w[3] = {edge(corners[1], corners[2], px, py) / area,
+                                edge(corners[2], corners[0], px, py) / area,
+                                edge(corners[0], corners[1], px, py) / area};
+            bool near_edge = false, in = true;
+            for (int i = 0; i < 3; ++i) {
+                // The distance to the edge facing corner i is its weight times that corner's height over it.
+                const float* a = corners[(i + 1) % 3];
+                const float* b = corners[(i + 2) % 3];
+                const float height_over = std::fabs(area) / std::hypot(b[0] - a[0], b[1] - a[1]);
+                near_edge = near_edge || std::fabs(w[i]) * height_over < 0.01f * pixel;
+                in = in && w[i] > 0.0f;
+            }
+            if (near_edge)
+                continue;
+            const uint8_t* texel = out + (y * size + x) * 4;
+            if (!in) {
+                ++outside;
+                if (texel[0] != 0 || texel[1] != 0 || texel[2] != 0 || texel[3] != 255)
+                    ++wrong;
+                continue;
+            }
+            ++inside;
+            for (uint32_t c = 0; c < 3; ++c) {
+                const float expected =
+                    255.0f * (w[0] * vertices[0].color[c] + w[1] * vertices[1].color[c] + w[2] * vertices[2].color[c]);
+                if (std::fabs(static_cast<float>(texel[c]) - expected) > 1.5f)
+                    ++wrong;
+            }
+            if (texel[3] != 255)
+                ++wrong;
+        }
+    CHECK_EQ(wrong, 0u);
+    // The triangle covers 0.75 squared, halved, of the target's 4 square units: about 7 parts in 100.
+    CHECK(inside > size * size / 20);
+    CHECK(outside > size * size / 2);
+
+    device->release(transfer);
+    device->release(buffer);
+    device->release(pipeline);
+    device->release(fragment);
+    device->release(vertex);
+    device->release(target);
+    close(device);
+}
+
+TEST_CASE("gpu: upload, copy and read back a buffer") {
+    gpu::Device* device = open();
+    gpu::Buffer* a = device->create_buffer({gpu::buffer_vertex, 256, "a"});
+    gpu::Buffer* b = device->create_buffer({gpu::buffer_index | gpu::buffer_graphics_storage, 128, "b"});
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    CHECK_EQ(device->buffer_desc(a).size, 256u);
+    CHECK(device->buffer_desc(a).debug_name == nullptr);
+
+    uint8_t bytes[256];
+    for (uint32_t i = 0; i < 256; ++i)
+        bytes[i] = static_cast<uint8_t>(i * 7 + 3);
+    gpu::TransferBuffer* transfer = staged(*device, bytes, sizeof bytes);
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+    REQUIRE(copy != nullptr);
+    CHECK(device->upload(copy, transfer, 0, {a, 0, 256}, false));
+    // b: bytes 64..127 of a at offset 32, then the transfer's last 32 bytes at offset 0.
+    CHECK(device->copy(copy, {a, 64, 64}, b, 32, false));
+    CHECK(device->upload(copy, transfer, 224, {b, 0, 32}, false));
+    device->end_copy_pass(copy);
+    finish(*device, cmd);
+
+    uint8_t out[256];
+    REQUIRE_EQ(gpu::read_buffer(*device, {a, 0, 256}, out), SL_OK);
+    CHECK_EQ(std::memcmp(out, bytes, 256), 0);
+    REQUIRE_EQ(gpu::read_buffer(*device, {b, 0, 96}, out), SL_OK);
+    CHECK_EQ(std::memcmp(out, bytes + 224, 32), 0);
+    CHECK_EQ(std::memcmp(out + 32, bytes + 64, 64), 0);
+    // An offset read.
+    REQUIRE_EQ(gpu::read_buffer(*device, {a, 200, 8}, out), SL_OK);
+    CHECK_EQ(std::memcmp(out, bytes + 200, 8), 0);
+
+    device->release(transfer);
+    device->release(b);
+    device->release(a);
+    close(device);
+}
+
+TEST_CASE("gpu: fences") {
+    gpu::Device* device = open();
+    gpu::Fence* fences[3]{};
+    for (gpu::Fence*& fence : fences) {
+        gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+        REQUIRE(cmd != nullptr);
+        fence = device->submit_with_fence(cmd);
+        REQUIRE(fence != nullptr);
+    }
+    CHECK_EQ(device->live_objects(), 3u);
+    CHECK(device->wait(fences, 3, false));
+    CHECK(device->wait(fences, 3, true));
+    for (gpu::Fence* fence : fences) {
+        CHECK(device->signaled(fence));
+        device->release(fence);
+    }
+    device->release(static_cast<gpu::Fence*>(nullptr));
+    // A cancelled command buffer sends nothing; a plain submit needs no fence.
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    device->cancel(cmd);
+    cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    CHECK(device->submit(cmd));
+    CHECK(device->wait_idle());
+    close(device);
+}
+
+TEST_CASE("gpu: bad descriptors are refused") {
+    gpu::Device* device = open();
+
+    CHECK(device->create_buffer({0, 16, "no usage"}) == nullptr);
+    CHECK(device->create_buffer({gpu::buffer_vertex, 0, "empty"}) == nullptr);
+    CHECK(device->create_buffer({0x100, 16, "unknown usage"}) == nullptr);
+    CHECK(device->create_transfer_buffer({gpu::TransferUsage::upload, 0, "empty"}) == nullptr);
+    CHECK(device->create_transfer_buffer({static_cast<gpu::TransferUsage>(9), 16, "bad usage"}) == nullptr);
+
+    gpu::TextureDesc good{};
+    good.format = gpu::Format::rgba8_unorm;
+    good.usage = gpu::texture_sampler;
+    good.width = 4;
+    good.height = 4;
+    gpu::TextureDesc bad = good;
+    bad.format = gpu::Format::invalid;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.usage = 0;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.width = 0;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.mip_levels = 4; // a 4x4 texture has 3
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.samples = 3;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.type = gpu::TextureType::cube;
+    bad.depth_or_layers = 4;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.depth_or_layers = 2; // a 2D texture with layers
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.usage = gpu::texture_color_target | gpu::texture_depth_target;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.format = gpu::Format::d32_float; // a depth format without depth target usage
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.format = gpu::Format::bc1_unorm;
+    bad.usage = gpu::texture_color_target;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
+    bad.type = static_cast<gpu::TextureType>(9);
+    CHECK(device->create_texture(bad) == nullptr);
+
+    gpu::SamplerDesc sampler{};
+    sampler.min_lod = 2.0f;
+    sampler.max_lod = 1.0f;
+    CHECK(device->create_sampler(sampler) == nullptr);
+    sampler = gpu::SamplerDesc{};
+    sampler.max_anisotropy = 32.0f;
+    CHECK(device->create_sampler(sampler) == nullptr);
+    sampler = gpu::SamplerDesc{};
+    sampler.address_u = static_cast<gpu::AddressMode>(7);
+    CHECK(device->create_sampler(sampler) == nullptr);
+    sampler = gpu::SamplerDesc{};
+    gpu::Sampler* fine = device->create_sampler(sampler);
+    CHECK(fine != nullptr);
+    device->release(fine);
+
+    gpu::ShaderDesc shader{};
+    shader.format = device->caps().shader_formats & (0u - device->caps().shader_formats); // its lowest bit
+    CHECK(device->create_shader(shader) == nullptr);                                      // no code
+    const uint32_t word = 0x07230203; // SPIR-V's magic number, as some bytes to pass
+    shader.code = &word;
+    shader.code_size = sizeof word;
+    shader.format = gpu::shader_all & ~device->caps().shader_formats;
+    if (shader.format != 0)
+        CHECK(device->create_shader(shader) == nullptr); // a format the device does not take
+    shader.format = gpu::shader_spirv | gpu::shader_msl; // two formats
+    CHECK(device->create_shader(shader) == nullptr);
+    // A compiled shader's set with only a source format, which the sdlgpu backend does not take, and one with no
+    // blobs.
+    const sl_shader_blob glsl = {SL_SHADER_BLOB_GLSL, "main", reinterpret_cast<const uint8_t*>("void main() {}"), 14};
+    sl_shader_blob_set set = {"glsl_only.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 0}, &glsl, 1};
+    CHECK(gpu::create_shader(*device, set) == nullptr);
+    set.blob_count = 0;
+    CHECK(gpu::create_shader(*device, set) == nullptr);
+
+    gpu::GraphicsPipelineDesc pipeline{};
+    CHECK(device->create_pipeline(pipeline) == nullptr); // no shaders
+
+    // Passes and copies with bad attachments and regions.
+    gpu::Texture* sampled = make_texture(*device, gpu::texture_sampler, 4, 4);
+    gpu::Texture* target = make_texture(*device, gpu::texture_color_target, 4, 4);
+    gpu::Texture* small = make_texture(*device, gpu::texture_color_target, 2, 2);
+    gpu::Buffer* buffer = device->create_buffer({gpu::buffer_vertex, 64, nullptr});
+    REQUIRE(buffer != nullptr);
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::RenderPassDesc pass{};
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr); // no attachments
+    pass.color_count = 1;
+    pass.color[0].texture = sampled; // no color target usage
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr);
+    pass.color[0].texture = target;
+    pass.color[0].mip_level = 1;
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr);
+    pass.color[0].mip_level = 0;
+    pass.color[0].cycle = true; // cycling needs a clear
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr);
+    pass.color[0].cycle = false;
+    pass.color_count = 2;
+    pass.color[1].texture = small; // a different size
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr);
+    CHECK(device->begin_render_pass(nullptr, pass) == nullptr);
+
+    gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+    REQUIRE(copy != nullptr);
+    gpu::TransferBuffer* up = device->create_transfer_buffer({gpu::TransferUsage::upload, 64, nullptr});
+    gpu::TransferBuffer* down = device->create_transfer_buffer({gpu::TransferUsage::download, 64, nullptr});
+    REQUIRE(up != nullptr);
+    REQUIRE(down != nullptr);
+    gpu::TextureRegion region{};
+    region.texture = sampled;
+    region.width = 4;
+    region.height = 4;
+    CHECK(device->upload(copy, {up, 0, 0, 0}, region, false));
+    CHECK(!device->upload(copy, {down, 0, 0, 0}, region, false)); // not an upload buffer
+    CHECK(!device->upload(copy, {up, 4, 0, 0}, region, false));   // past the transfer buffer's end
+    CHECK(!device->upload(copy, {up, 0, 2, 0}, region, false));   // rows shorter than the region
+    region.x = 1;
+    CHECK(!device->upload(copy, {up, 0, 0, 0}, region, false)); // past the texture's edge
+    region.x = 0;
+    region.layer = 1;
+    CHECK(!device->upload(copy, {up, 0, 0, 0}, region, false));
+    region.layer = 0;
+    region.width = 0;
+    CHECK(!device->upload(copy, {up, 0, 0, 0}, region, false));
+    region.width = 4;
+    CHECK(!device->download(copy, region, {up, 0, 0, 0})); // not a download buffer
+    CHECK(!device->upload(copy, up, 8, {buffer, 0, 64}, false));
+    CHECK(!device->upload(copy, up, 0, {buffer, 32, 64}, false));
+    CHECK(!device->copy(copy, {buffer, 0, 32}, buffer, 16, false)); // overlapping
+    CHECK(device->copy(copy, {buffer, 0, 32}, buffer, 32, false));
+    gpu::TextureLocation at{};
+    at.texture = sampled; // the same level and layer
+    CHECK(!device->copy(copy, region, at, false));
+    at.texture = small;
+    CHECK(!device->copy(copy, region, at, false)); // past the destination's edge
+    CHECK(!device->upload(nullptr, up, 0, {buffer, 0, 16}, false));
+    device->end_copy_pass(copy);
+    device->cancel(cmd);
+
+    // Readbacks of nothing, or of what lies outside the object.
+    uint8_t out[64];
+    region.width = 5;
+    CHECK_EQ(gpu::read_texture(*device, region, out, 0), SL_ERROR_INVALID_ARGUMENT);
+    region.width = 4;
+    CHECK_EQ(gpu::read_texture(*device, region, out, 8), SL_ERROR_INVALID_ARGUMENT); // rows too short
+    CHECK_EQ(gpu::read_texture(*device, region, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(gpu::read_buffer(*device, {buffer, 60, 8}, out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(gpu::read_buffer(*device, {buffer, 0, 0}, out), SL_ERROR_INVALID_ARGUMENT);
+
+    // A window the device has not claimed.
+    int not_a_window = 0;
+    CHECK_EQ(device->present_modes(&not_a_window), 0u);
+    CHECK(!device->set_present_mode(&not_a_window, gpu::present_vsync));
+    CHECK(!device->set_frames_in_flight(0));
+    CHECK(!device->set_frames_in_flight(4));
+    CHECK(device->set_frames_in_flight(2));
+
+    device->release(up);
+    device->release(down);
+    device->release(buffer);
+    device->release(small);
+    device->release(target);
+    device->release(sampled);
+    close(device);
+}
+
+TEST_CASE("gpu: two devices, one after the other and at once") {
+    gpu::Device* first = open();
+    gpu::Device* second = open();
+    gpu::Texture* texture = make_texture(*second, gpu::texture_color_target, 1, 1);
+    CHECK_EQ(first->live_objects(), 0u);
+    CHECK_EQ(second->live_objects(), 1u);
+    second->release(texture);
+    close(first);
+    close(second);
+    close(open());
+}

@@ -44,6 +44,12 @@
       "condition": {"type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows"}
     },
     {
+      "name": "gpu",
+      "displayName": "Debug with the gpu test tier, which needs a GPU",
+      "inherits": "dev",
+      "cacheVariables": {"SONAR_TEST_TIERS": "unit;synthetic;gpu", "SONAR_WARNINGS_AS_ERRORS": "ON"}
+    },
+    {
       "name": "ci-gcc",
       "displayName": "CI: GCC, warnings are errors",
       "inherits": "base",
@@ -83,6 +89,7 @@
     {"name": "release", "configurePreset": "release"},
     {"name": "asan", "configurePreset": "asan"},
     {"name": "tsan", "configurePreset": "tsan"},
+    {"name": "gpu", "configurePreset": "gpu"},
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
     {"name": "ci-msvc", "configurePreset": "ci-msvc"}
@@ -91,6 +98,7 @@
     {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}},
     {"name": "release", "configurePreset": "release", "output": {"outputOnFailure": true}},
     {"name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}},
-    {"name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}}
+    {"name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}},
+    {"name": "gpu", "configurePreset": "gpu", "output": {"outputOnFailure": true}}
   ]
 }

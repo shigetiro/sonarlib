@@ -52,6 +52,20 @@ if(SONAR_WITH_SDL3)
             "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
     endif()
 endif()
+sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_gpu)
+# The gpu tier needs a GPU, and the present test a video driver that can present with it (validation.md, gpu tier).
+# Neither skips: on a host without them they fail, which is why the tier is not in the default list.
+if(SONAR_WITH_SDL3)
+    sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+    sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
+                LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
+    foreach(test gpu_device gpu_present)
+        if(TEST ${test})
+            set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
+                "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
+        endif()
+    endforeach()
+endif()
 # State dumps read the test's own executable, so they run where dumps are written: ELF hosts.
 if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
     sl_add_test(core_dump TIER unit SOURCES unit/core/dump_test.cpp LIBRARIES sonar_core_internal)

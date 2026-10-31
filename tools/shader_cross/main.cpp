@@ -252,9 +252,10 @@ std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflec
     return text;
 }
 
-// GLSL 330 or ESSL 300. GL binds by name, and its vertex outputs meet fragment inputs by name, so the names are
-// fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform blocks, and
-// sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's [-w, w].
+// GLSL 330 or ESSL 300, or ESSL 310 for a fragment shader with early fragment tests, which ESSL 300 lacks; GLSL 330
+// takes them from GL_ARB_shader_image_load_store. GL binds by name, and its vertex outputs meet fragment inputs by
+// name, so the names are fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform
+// blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's [-w, w].
 std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection, bool es) {
     CompilerGLSL compiler(words);
     const ShaderResources resources = compiler.get_shader_resources();
@@ -277,7 +278,8 @@ std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Refle
     }
 
     CompilerGLSL::Options options = compiler.get_common_options();
-    options.version = es ? 300 : 330;
+    const bool early = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests);
+    options.version = es ? (early ? 310 : 300) : 330;
     options.es = es;
     options.enable_420pack_extension = false;
     options.vertex.fixup_clipspace = stage == Stage::vertex;

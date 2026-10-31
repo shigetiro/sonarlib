@@ -93,10 +93,11 @@ struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
     sl_blend_equation equation;
+    uint8_t pad[1];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation),
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 1,
               "MaterialKey has padding");
 
 struct CachedMaterial {
@@ -217,7 +218,8 @@ bool keeps_every_alpha(const sl_gx_material& m) {
 // each copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that
 // keeps every fragment is off, so that materials that differ only in such tests are the same. Fog functions 1 and 3,
 // which GXSetFog never writes, are linear, as Dolphin draws them. Indirect counts past 4 take 4, as stages name only
-// four lookups. A logic op writes what Dolphin's shader writes for it without logic ops (logic_approximation).
+// four lookups. A logic op writes what Dolphin's shader writes for it without logic ops (logic_approximation). A z
+// texture with an op or a format GX does not define is off.
 void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
     c = {};
     c.stage_count = static_cast<uint8_t>(std::clamp<uint32_t>(m.stage_count, 1, SL_COMBINER_MAX_STAGES));
@@ -257,6 +259,12 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
                                      (m.fog_type & uint32_t{SL_FOG_ORTHO}));
         c.fog_range = m.fog_range;
     }
+    if (m.ztex_op != SL_GX_ZT_DISABLE && m.ztex_op <= SL_GX_ZT_REPLACE && m.ztex_format <= SL_GX_ZTF_Z24X8) {
+        c.depth_texture = m.ztex_op;
+        c.depth_format = m.ztex_format;
+    }
+    // Early depth changes what a depth test writes, when the alpha test discards or a depth texture changes depth.
+    c.early_depth = m.early_depth && m.depth_test && (c.alpha_test || c.depth_texture);
     if (m.blend_mode == SL_GX_BM_LOGIC) {
         if (m.logic_op == SL_GX_LO_CLEAR)
             c.write = SL_COMBINER_WRITE_ZERO;
@@ -942,6 +950,8 @@ struct sl_gxf {
         std::memcpy(d.params.konst, params.konst, sizeof d.params.konst);
         if (key.combiner.fog)
             fog_params(params, d.params);
+        if (key.combiner.depth_texture)
+            d.params.depth_bias = m.ztex_bias & 0xFFFFFFu;
         for (uint32_t n = 0; n < 8; ++n)
             if ((coords >> n) & 1u)
                 for (uint32_t st = 0; st < 2; ++st)

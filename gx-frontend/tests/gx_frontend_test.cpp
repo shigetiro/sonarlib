@@ -930,6 +930,63 @@ TEST_CASE("gx front end: fog goes to the combiner, its range table in core's ord
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: z textures and the early depth test go to the combiner") {
+    sl_material_desc d;
+    sl_combiner_desc c;
+    sl_gx_material m = drawing_material();
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(int{c.depth_texture}, int{SL_COMBINER_DEPTH_TEXTURE_OFF});
+    CHECK_EQ(c.early_depth, 0u);
+    const struct {
+        uint8_t op, format, depth_texture, depth_format;
+    } ztex[] = {
+        {SL_GX_ZT_ADD, SL_GX_ZTF_Z8, SL_COMBINER_DEPTH_TEXTURE_ADD, SL_COMBINER_DEPTH_Z8},
+        {SL_GX_ZT_REPLACE, SL_GX_ZTF_Z16, SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z16},
+        {SL_GX_ZT_REPLACE, SL_GX_ZTF_Z24X8, SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z24X8},
+        {3, SL_GX_ZTF_Z8, SL_COMBINER_DEPTH_TEXTURE_OFF, SL_COMBINER_DEPTH_Z8}, // reserved: off
+        {SL_GX_ZT_ADD, 3, SL_COMBINER_DEPTH_TEXTURE_OFF, SL_COMBINER_DEPTH_Z8},
+    };
+    for (const auto& z : ztex) {
+        m.ztex_op = z.op;
+        m.ztex_format = z.format;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+        CHECK_EQ(int{c.depth_texture}, int{z.depth_texture});
+        CHECK_EQ(int{c.depth_format}, int{z.depth_format});
+    }
+    // The early test matters only with the depth test on and a z texture or an alpha test to come after it.
+    m = drawing_material();
+    m.early_depth = 1;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.early_depth, 0u);
+    m.ztex_op = SL_GX_ZT_REPLACE;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.early_depth, 1u);
+    m.depth_test = 0;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.early_depth, 0u);
+    m = drawing_material();
+    m.early_depth = 1;
+    m.alpha_comp0 = SL_GX_GREATER;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    REQUIRE_EQ(c.alpha_test, 1u);
+    CHECK_EQ(c.early_depth, 1u);
+
+    // The bias reaches the draw's parameters.
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    List list;
+    list.bp(0xF4u << 24 | 0xABCDEFu);
+    list.bp(0xF5u << 24 | SL_GX_ZT_ADD << 2 | SL_GX_ZTF_Z16);
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 1u);
+    REQUIRE(f.draws[0].desc.combiner_params != nullptr);
+    CHECK_EQ(f.draws[0].desc.combiner_params->depth_bias, 0xABCDEFu);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: the pixel format quantizes the combiner's output and the clears, and keeps alpha") {
     // RGBA6 writes 6 bits, dithered when the material dithers; the other formats write the combiner's 8.
     sl_gx_material m = drawing_material();

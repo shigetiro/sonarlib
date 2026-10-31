@@ -123,7 +123,9 @@ bool valid_combiner(const sl_combiner_desc& c) {
                 return false;
     const uint32_t fog_function = c.fog & 7u;
     if (c.fog > (SL_FOG_ORTHO | SL_FOG_REVEXP2) || fog_function == 1 || fog_function == 3 || c.fog_range > 1 ||
-        c.output > SL_COMBINER_OUTPUT_RGBA6_DITHER || c.constant_alpha > 1 || c.write > SL_COMBINER_WRITE_INVERTED)
+        c.output > SL_COMBINER_OUTPUT_RGBA6_DITHER || c.constant_alpha > 1 || c.write > SL_COMBINER_WRITE_INVERTED ||
+        c.depth_texture > SL_COMBINER_DEPTH_TEXTURE_REPLACE || c.depth_format > SL_COMBINER_DEPTH_Z24X8 ||
+        c.early_depth > 1)
         return false;
     return c.alpha_test == 0 || (c.alpha_test == 1 && c.alpha_comp[0] <= SL_COMPARE_ALWAYS &&
                                  c.alpha_comp[1] <= SL_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
@@ -288,6 +290,11 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
         m.combiner.fog_range = desc.combiner->fog_range;
         m.combiner.output = desc.combiner->output;
         m.combiner.write = desc.combiner->write;
+        if (desc.combiner->depth_texture) {
+            m.combiner.depth_texture = desc.combiner->depth_texture;
+            m.combiner.depth_format = desc.combiner->depth_format;
+        }
+        m.combiner.early_depth = desc.combiner->early_depth;
         if (desc.combiner->constant_alpha) {
             m.combiner.constant_alpha = 1;
             m.combiner.constant_alpha_value = desc.combiner->constant_alpha_value;

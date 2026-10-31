@@ -200,6 +200,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
                   uint32_t{static_cast<uint8_t>(params->ind_scale_exp[2])} << 16);
             for (const auto& size : params->texcoord_size)
                 w.u32(uint32_t{size[0]} | uint32_t{size[1]} << 16);
+            w.u32(params->depth_bias);
         }
     }
     for (uint32_t i = 0; i < f.copy_count; ++i) {

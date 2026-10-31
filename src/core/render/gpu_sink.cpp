@@ -40,6 +40,9 @@ constexpr uint32_t pipeline_slots = 1024; // a power of two
 constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
 constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
+// The combiner's fragment shader, in the order of the ShaderIds from fs_mesh_combiner: mesh_combiner.frag, its
+// early depth variant, and the variant that writes depth.
+enum CombinerShader : uint8_t { combiner_plain = 1, combiner_early_depth = 2, combiner_writes_depth = 3 };
 // Texture levels start this many bytes apart in an upload, enough for every format's texel and every backend.
 constexpr uint32_t level_alignment = 16;
 // Pipelines are made on these many workers besides the calling thread: drivers compile in parallel, and more would
@@ -64,7 +67,8 @@ struct PipelineKey {
     uint8_t blend = 0;         // sl_blend
     uint8_t cull = 0;          // sl_cull; SL_CULL_NONE for lines and points, which have no faces
     uint8_t depth = 0;         // SL_MATERIAL_NO_DEPTH_TEST and SL_MATERIAL_NO_DEPTH_WRITE
-    uint8_t combiner = 0;      // 1: mesh_combiner.frag, which reads color 1 and coordinates 1 to 7 too
+    // The combiner's CombinerShader, whose shaders read color 1 and coordinates 1 to 7 too; 0: none.
+    uint8_t combiner = 0;
     uint16_t stride = 0;
     uint16_t position_offset = 0;
     uint16_t color_offset = 0;
@@ -158,7 +162,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
                                : (format == SL_VERTEX_FLOAT2 || format == SL_VERTEX_SNORM16X2) && fits(format, offset);
     };
     // Only a combiner draw has the extra sets.
-    bool extras = key.combiner <= 1 && color_fits(key.color1_format, key.color1_offset) &&
+    bool extras = key.combiner <= combiner_writes_depth && color_fits(key.color1_format, key.color1_offset) &&
                   (key.combiner || key.color1_format == no_color);
     for (uint32_t i = 0; i < extra_uvs; ++i)
         extras =
@@ -269,14 +273,16 @@ struct MaterialMirror {
     uint8_t blend = 0, cull = 0, depth = 0;
     sl_blend_equation equation = {};
     uint8_t writes = 0;          // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
-    bool combiner = false;       // drawn by mesh_combiner.frag
+    bool combiner = false;       // drawn by a combiner shader
+    uint8_t combiner_shader = 0; // its CombinerShader
     bool constant_alpha = false; // the combiner's sl_combiner_desc::constant_alpha
     float alpha_cutoff = 0.0f;
     // A combiner's stages and swap tables as mesh_combiner.frag reads them (CombinerUniforms).
     uint32_t stage_count = 0;
     uint32_t swap = 0;
-    uint32_t alpha_test = 0; // CombinerUniforms::alpha_test
-    uint32_t fog = 0;        // CombinerUniforms::fog
+    uint32_t alpha_test = 0;    // CombinerUniforms::alpha_test
+    uint32_t fog = 0;           // CombinerUniforms::fog
+    uint32_t depth_texture = 0; // CombinerUniforms::depth_texture
     uint32_t indirect_count = 0;
     uint32_t indirects[SL_COMBINER_MAX_INDIRECTS] = {}; // CombinerUniforms::indirects
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
@@ -329,7 +335,10 @@ struct CombinerUniforms {
     // width, and its table.
     float fog_a, fog_c;
     uint32_t fog_b, fog_color;
-    float fog_range_center, fog_range_scale, pad2[2];
+    float fog_range_center, fog_range_scale;
+    // The material's sl_combiner_depth_texture in 2 bits and its sl_combiner_depth_format in 2 from bit 2, and the
+    // draw's depth bias in 24 bits.
+    uint32_t depth_texture, depth_bias;
     float fog_range_k[12];
     // Each indirect lookup: its texture in 3 bits, its coordinates in 3 from bit 4 and its scales in 4 each from
     // bits 8 and 12.
@@ -390,16 +399,31 @@ enum ShaderId : uint32_t {
     fs_mesh,
     fs_mesh_textured,
     fs_mesh_combiner,
+    fs_mesh_combiner_early,
+    fs_mesh_combiner_depth,
     fs_solid_color,
     fs_copy,
     shader_count
 };
-constexpr const char* shader_names[shader_count] = {
-    "mesh.vert",          "mesh_color.vert",           "mesh_points.vert",    "mesh_color_points.vert",
-    "mesh_uv.vert",       "mesh_color_uv.vert",        "mesh_uv_points.vert", "mesh_color_uv_points.vert",
-    "mesh_combiner.vert", "mesh_combiner_points.vert", "clear.vert",          "fullscreen.vert",
-    "mesh.frag",          "mesh_textured.frag",        "mesh_combiner.frag",  "solid_color.frag",
-    "copy.frag"};
+constexpr const char* shader_names[shader_count] = {"mesh.vert",
+                                                    "mesh_color.vert",
+                                                    "mesh_points.vert",
+                                                    "mesh_color_points.vert",
+                                                    "mesh_uv.vert",
+                                                    "mesh_color_uv.vert",
+                                                    "mesh_uv_points.vert",
+                                                    "mesh_color_uv_points.vert",
+                                                    "mesh_combiner.vert",
+                                                    "mesh_combiner_points.vert",
+                                                    "clear.vert",
+                                                    "fullscreen.vert",
+                                                    "mesh.frag",
+                                                    "mesh_textured.frag",
+                                                    "mesh_combiner.frag",
+                                                    "mesh_combiner_early.frag",
+                                                    "mesh_combiner_depth.frag",
+                                                    "solid_color.frag",
+                                                    "copy.frag"};
 
 ShaderId mesh_vertex_shader(bool colored, bool points, bool uv) {
     return static_cast<ShaderId>(vs_mesh + (colored ? 1u : 0u) + (points ? 2u : 0u) + (uv ? 4u : 0u));
@@ -571,7 +595,7 @@ class GpuSink final : public RenderSink {
     static PipelineKey draw_key(const MeshMirror& mesh, const MaterialMirror& material, bool textured) {
         PipelineKey key = mesh.layout;
         if (material.combiner) {
-            key.combiner = 1;
+            key.combiner = material.combiner_shader;
         } else {
             if (!textured) {
                 key.uv_format = no_uv;
@@ -943,6 +967,8 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.alpha_cutoff = material.alpha_cutoff;
     m.combiner = material.has_combiner;
     m.constant_alpha = false;
+    m.combiner_shader = 0;
+    m.depth_texture = 0;
     m.stage_count = 0;
     m.swap = 0;
     m.alpha_test = 0;
@@ -975,6 +1001,11 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     if (c.fog & 7u)
         m.fog = uint32_t{c.fog} | uint32_t{c.fog_range} << 4;
     m.fog |= uint32_t{c.output} << 8 | uint32_t{c.write} << 13;
+    // Early depth keeps the depth the rasterizer gave; a depth texture otherwise writes its own.
+    m.combiner_shader = c.early_depth     ? uint8_t{combiner_early_depth}
+                        : c.depth_texture ? uint8_t{combiner_writes_depth}
+                                          : uint8_t{combiner_plain};
+    m.depth_texture = uint32_t{c.depth_texture} | uint32_t{c.depth_format} << 2;
     if (c.constant_alpha) {
         m.constant_alpha = true;
         m.fog |= uint32_t{c.constant_alpha_value} << 16;
@@ -1234,7 +1265,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shader ignores (inputs).
         d.vertex = shaders_[points ? vs_mesh_combiner_points : vs_mesh_combiner];
-        d.fragment = shaders_[fs_mesh_combiner];
+        d.fragment = shaders_[fs_mesh_combiner + (key.combiner - combiner_plain)];
         const auto add = [&d, &key](uint32_t location, uint8_t format, uint16_t offset, bool missing) {
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {
                 location, 0, vertex_format(missing ? key.position_format : format),
@@ -1618,6 +1649,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 for (uint32_t t = 0; t < d.texture_count; ++t)
                     fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
                 fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
+                fs.depth_texture = material.depth_texture;
                 fs.indirect_count = material.indirect_count;
                 std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
                 std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
@@ -1636,6 +1668,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                     fs.fog_range_scale = 2.0f / vp.width;
                     for (uint32_t n = 0; n < 10; ++n)
                         fs.fog_range_k[n] = params->fog_range_k[n];
+                    fs.depth_bias = params->depth_bias & 0xFFFFFFu;
                     for (uint32_t m = 0; m < 3; ++m)
                         for (uint32_t r = 0; r < 2; ++r) {
                             for (uint32_t col = 0; col < 3; ++col)

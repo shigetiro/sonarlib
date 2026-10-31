@@ -27,6 +27,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_color_uv_points.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
     {"mesh_combiner.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 0, 1}},
     {"mesh_combiner.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"mesh_combiner_depth.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 0, 1}},
+    {"mesh_combiner_early.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 0, 1}},
     {"mesh_combiner_points.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
     {"mesh_points.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
     {"mesh_textured.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1}},
@@ -109,7 +111,8 @@ TEST_CASE("SPIR-V blobs are aligned whole words that start with the magic number
 }
 
 TEST_CASE("source formats are NUL-terminated text with the expected header") {
-    // GLSL and ESSL must start with their #version line. MSL may put pragmas before its include.
+    // GLSL and ESSL must start with their #version line, ESSL's 310 for early fragment tests. MSL may put pragmas
+    // before its include.
     struct Source {
         sl_shader_blob_format format;
         std::string_view header;
@@ -130,10 +133,14 @@ TEST_CASE("source formats are NUL-terminated text with the expected header") {
             CHECK_EQ(blob->data[blob->size], uint8_t{0});
             CHECK_EQ(std::strlen(reinterpret_cast<const char*>(blob->data)), blob->size);
             const std::string_view text = text_of(blob);
+            const std::string_view header =
+                source.format == SL_SHADER_BLOB_ESSL && std::string_view(expected.name) == "mesh_combiner_early.frag"
+                    ? "#version 310 es\n"
+                    : source.header;
             if (source.first_line)
-                CHECK(text.substr(0, source.header.size()) == source.header);
+                CHECK(text.substr(0, header.size()) == header);
             else
-                CHECK(text.find(source.header) != std::string_view::npos);
+                CHECK(text.find(header) != std::string_view::npos);
             CHECK_EQ(blob->entry_point, source.entry_point);
         }
     }

@@ -2,7 +2,9 @@
 // another with the GameCube's integer arithmetic, as Dolphin's pixel shader generator writes it out
 // (Source/Core/VideoCommon/PixelShaderGen.cpp), discards the fragment its alpha test fails, applies its fog, and
 // discards the fragment below the material's alpha cutoff. Its coordinates are fixed point, in 128ths of a texel, as
-// Dolphin's are, so that the indirect lookups offset them as the hardware does.
+// Dolphin's are, so that the indirect lookups offset them as the hardware does. mesh_combiner_early.frag defines
+// SL_COMBINER_EARLY_DEPTH before including it, to test and write depth before it runs, and mesh_combiner_depth.frag
+// SL_COMBINER_WRITES_DEPTH, to write the depth its depth texture gives.
 // Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
 // the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
 cbuffer Combiner : register(b0, space3) {
@@ -15,7 +17,8 @@ cbuffer Combiner : register(b0, space3) {
     // from bit 8 and the enable at bit 24.
     uint alpha_test;
     uint fog;           // the material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8,
-                        // and its constant alpha from bit 16, written when bit 12 is set
+                        // its write in 2 bits from bit 13, and its constant alpha from bit 16, written when bit
+                        // 12 is set
     uint indirect_count;
     float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
     int4 registers[4];  // PREV and REG0 to REG2 before the first stage
@@ -25,7 +28,10 @@ cbuffer Combiner : register(b0, space3) {
     // viewport's width; and its table, entry n in component n % 4 of fog_range_k[n / 4], in 64ths.
     float fog_a, fog_c;
     uint fog_b, fog_color;
-    float fog_range_center, fog_range_scale, pad3, pad4;
+    float fog_range_center, fog_range_scale;
+    // The depth texture: its sl_combiner_depth_texture in 2 bits and its sl_combiner_depth_format in 2 from bit 2;
+    // and the draw's bias, in 24 bits.
+    uint depth_texture, depth_bias;
     float4 fog_range_k[3];
     // Indirect lookup n in component n: its texture in 3 bits, its coordinates in 3 from bit 4, and its scales in 4
     // each from bits 8 and 12.
@@ -271,8 +277,7 @@ bool alpha_passes(int alpha) {
 float range_k(uint n) { return component(fog_range_k[n >> 2], n & 3u) / 64.0; }
 
 // The color through the draw's fog at this fragment's depth and x (render.h, sl_combiner_desc).
-int3 apply_fog(int3 color, float4 position) {
-    const int z = clamp(int(round(position.z * 16777215.0)), 0, 16777215);
+int3 apply_fog(int3 color, int z, float4 position) {
     float ze;
     if ((fog & 8u) != 0u)
         ze = fog_a * float(z) / 16777216.0;
@@ -298,7 +303,17 @@ int3 apply_fog(int3 color, float4 position) {
     return (color * (256 - f) + fog_rgb * f) >> 8;
 }
 
-float4 main(Input input) : SV_Target0 {
+struct Output {
+    float4 color : SV_Target0;
+#ifdef SL_COMBINER_WRITES_DEPTH
+    float depth : SV_Depth;
+#endif
+};
+
+#ifdef SL_COMBINER_EARLY_DEPTH
+[earlydepthstencil]
+#endif
+Output main(Input input) {
     // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0. The
     // gradients carry the level bias, which not every backend's sampler can apply.
     float2 uv[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
@@ -335,6 +350,7 @@ float4 main(Input input) : SV_Target0 {
     uint color_dest = 0u, alpha_dest = 0u;
     int2 tevcoord = int2(0, 0);
     int bump = 0;
+    int4 last_texel = int4(0, 0, 0, 0); // the last stage's to sample, before its swap table, as Dolphin keeps it
     const uint count = min(stage_count, 16u);
     for (uint i = 0u; i < count; ++i) {
         const uint4 stage = stages[i];
@@ -374,7 +390,8 @@ float4 main(Input input) : SV_Target0 {
         tex = int4(255, 255, 255, 255);
         if (map < 8u) {
             const float2 grad = size / float2(texture_dims(map));
-            tex = swapped(sample_fixed(map, tevcoord, dx[coord] * grad, dy[coord] * grad), (misc >> 28) & 3u);
+            last_texel = sample_fixed(map, tevcoord, dx[coord] * grad, dy[coord] * grad);
+            tex = swapped(last_texel, (misc >> 28) & 3u);
         }
         const uint channel = (misc >> 12) & 15u;
         ras = int4(0, 0, 0, 0);
@@ -437,8 +454,21 @@ float4 main(Input input) : SV_Target0 {
         const int2 d = int2(input.position.xy) & 1;
         fogged.rgb = fogged.rgb - (fogged.rgb >> 6) + abs(d.y * 3 - d.x * 2);
     }
+    // The depth in 24 bits, through the depth texture (render.h, sl_combiner_desc): Z8 reads the texel's alpha,
+    // Z16 its alpha over its red and Z24X8 its red, green and blue, from the top.
+    int z = clamp(int(round(input.position.z * 16777215.0)), 0, 16777215);
+    if ((depth_texture & 3u) != 0u) {
+        const uint format = (depth_texture >> 2) & 3u;
+        int texel_z = last_texel.a;
+        if (format == 1u)
+            texel_z = last_texel.r + (last_texel.a << 8);
+        else if (format == 2u)
+            texel_z = (last_texel.r << 16) + (last_texel.g << 8) + last_texel.b;
+        texel_z += int(depth_bias & 0xFFFFFFu);
+        z = ((depth_texture & 3u) == 1u ? z + texel_z : texel_z) & 0xFFFFFF;
+    }
     if ((fog & 7u) != 0u)
-        fogged.rgb = apply_fog(fogged.rgb, input.position);
+        fogged.rgb = apply_fog(fogged.rgb, z, input.position);
     // RGBA6 keeps each channel's top 6 bits, read back as the GameCube reads them, with their top bits repeated
     // below. Dolphin divides by 63 instead, which can differ by 1.
     const int4 six = fogged >> 2;
@@ -460,5 +490,10 @@ float4 main(Input input) : SV_Target0 {
         const int a = int((fog >> 16) & 255u);
         result.a = float(output != 0u ? ((a >> 2) << 2) | (a >> 6) : a) / 255.0;
     }
-    return result;
+    Output o;
+    o.color = result;
+#ifdef SL_COMBINER_WRITES_DEPTH
+    o.depth = float(z) / 16777215.0;
+#endif
+    return o;
 }

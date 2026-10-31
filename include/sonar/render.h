@@ -525,6 +525,22 @@ typedef enum sl_combiner_write {
     SL_COMBINER_WRITE_INVERTED = 3
 } sl_combiner_write;
 
+/* A depth texture, GX's z texture: what the last stage to sample a texture read gives the fragment's depth, as
+   Dolphin reads it. ADD adds it to the depth, REPLACE replaces the depth with it. */
+typedef enum sl_combiner_depth_texture {
+    SL_COMBINER_DEPTH_TEXTURE_OFF = 0,
+    SL_COMBINER_DEPTH_TEXTURE_ADD = 1,
+    SL_COMBINER_DEPTH_TEXTURE_REPLACE = 2
+} sl_combiner_depth_texture;
+
+/* How the texel is read as depth: Z8 its alpha; Z16 its alpha in the high 8 bits and its red in the low; Z24X8 its
+   red, green and blue, from the top. */
+typedef enum sl_combiner_depth_format {
+    SL_COMBINER_DEPTH_Z8 = 0,
+    SL_COMBINER_DEPTH_Z16 = 1,
+    SL_COMBINER_DEPTH_Z24X8 = 2
+} sl_combiner_depth_format;
+
 /* The alpha test, on the last stage's alpha in its low 8 bits: alpha_comp[i] compares it with alpha_ref[i], and
    alpha_op combines the two results; a fragment that fails is discarded. Off, every fragment is kept.
 
@@ -541,7 +557,12 @@ typedef enum sl_combiner_write {
    With constant_alpha, GX's destination alpha, the target's alpha is written as constant_alpha_value, quantized as
    the output is, in place of what the blend's alpha equation would write; the color's blend factors and the alpha
    cutoff still read the combiner's alpha. The GPU sink draws such a draw twice when its color blends by the
-   source's alpha, the second time writing the constant alone where the first passed the depth test. */
+   source's alpha, the second time writing the constant alone where the first passed the depth test.
+
+   With depth_texture, the depth in 24 bits, as fog reads it, takes the texel plus the draw's depth_bias
+   (sl_combiner_params), the sum wrapped to 24 bits; fog reads the result, and the draw tests and writes it as its
+   depth. With early_depth, GX's early depth test, the depth test and write come before the combiner: the fragments
+   the alpha test or the cutoff discards keep the depth they wrote, and a depth texture changes fog alone. */
 typedef struct sl_combiner_desc {
     uint8_t stage_count;                              /* 1 to SL_COMBINER_MAX_STAGES */
     sl_combiner_stage stages[SL_COMBINER_MAX_STAGES]; /* those past the count are ignored */
@@ -558,6 +579,9 @@ typedef struct sl_combiner_desc {
     uint8_t constant_alpha;       /* 1: the target's alpha is written as constant_alpha_value; 0: the combiner's */
     uint8_t constant_alpha_value; /* 0 to 255 */
     uint8_t write;                /* sl_combiner_write; a constant alpha still replaces its alpha */
+    uint8_t depth_texture;        /* sl_combiner_depth_texture */
+    uint8_t depth_format;         /* sl_combiner_depth_format */
+    uint8_t early_depth;          /* 1: the depth test and write come before the combiner; 0: after it */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's
@@ -581,6 +605,7 @@ typedef struct sl_combiner_params {
     /* The texels each set of coordinates spans in s and t, as GX's coordinate scale holds them; 0: the size of the
        texture they sample, or 0 for a stage that samples none. */
     uint16_t texcoord_size[8][2];
+    uint32_t depth_bias; /* 24 bits, added to a depth texture's texel */
 } sl_combiner_params;
 
 /* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE.

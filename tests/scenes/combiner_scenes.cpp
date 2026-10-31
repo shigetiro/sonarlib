@@ -884,3 +884,112 @@ SCENE(combiner_write, 0) {
     }
     draw_cells(cells);
 }
+
+// The depth texture and early depth. Each cell draws REG0's 200, 100, 50 at a depth of 0.5, its first stage sampling
+// texture 0's one texel, 64, 0, 0, 128; then green over its left half 0.01 nearer than the depth the cell should
+// have written, and over its right half 0.01 farther. A cell that wrote that depth is green on the left and its own
+// color on the right.
+SCENE(combiner_depth, 0) {
+    struct DepthCell {
+        uint8_t op = SL_COMBINER_DEPTH_TEXTURE_OFF, format = SL_COMBINER_DEPTH_Z8, early = 0;
+        uint32_t bias = 0;
+        bool discards = false, fogged = false;
+        double depth = 0.5; // what the cell should write, as the 24-bit depth over 16777215
+    };
+    const double unit_z = 1.0 / 16777215.0;
+    std::vector<DepthCell> cases;
+    // 0.5: no depth texture.
+    cases.push_back({});
+    // 0x400000: REPLACE by Z24X8's red, green and blue.
+    cases.push_back(
+        {SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z24X8, 0, 0, false, false, 0x400000 * unit_z});
+    // 0x600080: REPLACE by Z8's alpha, 128, and the bias.
+    cases.push_back(
+        {SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z8, 0, 0x600000, false, false, 0x600080 * unit_z});
+    // 0x708040: REPLACE by Z16's alpha over its red, and the bias.
+    cases.push_back(
+        {SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z16, 0, 0x700000, false, false, 0x708040 * unit_z});
+    // 0x900080: ADD to the depth, 0x800000, Z8's 128 and the bias.
+    cases.push_back(
+        {SL_COMBINER_DEPTH_TEXTURE_ADD, SL_COMBINER_DEPTH_Z8, 0, 0x100000, false, false, 0x900080 * unit_z});
+    // 0x700080: the same with a bias of 0xF00000, the sum wrapped to 24 bits.
+    cases.push_back(
+        {SL_COMBINER_DEPTH_TEXTURE_ADD, SL_COMBINER_DEPTH_Z8, 0, 0xF00000, false, false, 0x700080 * unit_z});
+    // 0.5: early depth keeps the rasterizer's depth.
+    cases.push_back({SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z24X8, 1});
+    // Green, then 51, 77, 102: the alpha test discards the cell, but early depth wrote 0.5.
+    cases.push_back({SL_COMBINER_DEPTH_TEXTURE_OFF, SL_COMBINER_DEPTH_Z8, 1, 0, true});
+    // Green on both halves: discarded after the depth test, writing none.
+    cases.push_back({SL_COMBINER_DEPTH_TEXTURE_OFF, SL_COMBINER_DEPTH_Z8, 0, 0, true});
+    // 100, 50, 25 at 0.5: orthographic fog by an A of 2 reads the depth texture's 0x400000, a density of 0.5, though
+    // early depth writes the rasterizer's.
+    cases.push_back({SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z24X8, 1, 0, false, true});
+    // 100, 50, 25 at 0x400000: the same, late.
+    cases.push_back({SL_COMBINER_DEPTH_TEXTURE_REPLACE, SL_COMBINER_DEPTH_Z24X8, 0, 0, false, true, 0x400000 * unit_z});
+
+    const auto square = [](float x, float y, float w, float h, float z) {
+        const float x0 = clip_x(x), x1 = clip_x(x + w), y0 = clip_y(y + h), y1 = clip_y(y);
+        const auto vertex = [&](float vx, float vy) {
+            return CombinerVertex{vx, vy, z, white, white, 0.5f, 0.5f, 0.5f, 0.5f};
+        };
+        const CombinerVertex vertices[] = {vertex(x0, y0), vertex(x1, y0), vertex(x1, y1), vertex(x0, y1)};
+        const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 4;
+        desc.vertex_stride = sizeof(CombinerVertex);
+        desc.attributes = combiner_attributes;
+        desc.attribute_count = 5;
+        desc.index_count = 6;
+        desc.index_format = SL_INDEX_U16;
+        desc.vertices = vertices;
+        desc.indices = indices;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    const sl_combiner_stage pass =
+        stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0), unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0));
+    Cell probe = cell(pass).reg(1, 0, 255, 0, 255);
+    const sl_material probe_material = combiner_material(probe);
+
+    std::vector<Cell> cells;
+    std::vector<sl_material> materials;
+    std::vector<sl_mesh> meshes; // each cell's square, then its two probes
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const DepthCell& dc = cases[i];
+        sl_combiner_stage textured = pass;
+        textured.texture = 0;
+        textured.texcoord = 0;
+        Cell c = cell(textured).reg(1, 200, 100, 50, 255);
+        c.combiner.depth_texture = dc.op;
+        c.combiner.depth_format = dc.format;
+        c.combiner.early_depth = dc.early;
+        c.params.depth_bias = dc.bias;
+        if (dc.discards) {
+            c.combiner.alpha_test = 1;
+            c.combiner.alpha_comp[0] = c.combiner.alpha_comp[1] = SL_COMPARE_NEVER;
+            c.combiner.alpha_op = SL_AOP_AND;
+        }
+        if (dc.fogged) {
+            c.combiner.fog = SL_FOG_ORTHO | SL_FOG_LINEAR;
+            c.params.fog_a = 2.0f;
+        }
+        cells.push_back(c);
+        materials.push_back(combiner_material(cells.back()));
+        const float x = static_cast<float>(i % 8 * 20 + 2), y = static_cast<float>(i / 8 * 20 + 2);
+        meshes.push_back(square(x, y, 16, 16, 0.5f));
+        meshes.push_back(square(x, y, 8, 16, static_cast<float>(dc.depth - 0.01)));
+        meshes.push_back(square(x + 8, y, 8, 16, static_cast<float>(dc.depth + 0.01)));
+    }
+    const uint8_t texel[] = {64, 0, 0, 128};
+    const std::vector<sl_texture_binding> textures = {bind(texture(1, 1, SL_TEXTURE_RGBA8, texel))};
+    frame([&](sl_frame* f) {
+        const sl_view_desc desc = view(bytes(51, 77, 102, 255));
+        const sl_view v = sl_frame_view(f, &desc);
+        for (size_t i = 0; i < cells.size(); ++i) {
+            draw_combined(f, v, meshes[3 * i], materials[i], &cells[i].params, textures);
+            draw_combined(f, v, meshes[3 * i + 1], probe_material, &probe.params, {});
+            draw_combined(f, v, meshes[3 * i + 2], probe_material, &probe.params, {});
+        }
+    });
+}

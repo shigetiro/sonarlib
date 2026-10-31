@@ -107,11 +107,12 @@ SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
    without logic ops, its combiner writing 0, 255 or its value inverted where the op needs no destination, and NOOP
    writes destination alpha alone; a depth function other than NEVER and ALWAYS passes the nearer fragment. combiner,
    when not NULL, receives the material's stages, swap tables, alpha test and fog, each field as GX numbers it, and an
-   RGBA6 EFB's 6-bit output, dither and destination alpha, and a logic op's write, with a stage's texture map as its
-   texture slot, an alpha test that keeps every alpha off and fog functions 1 and 3 linear, and out->combiner points to
-   it, with no alpha cutoff; NULL leaves out->combiner NULL and the cutoff in place. 0, with a zeroed out and combiner,
-   when the draws change nothing on screen: no color, alpha or depth written (ZERO and ONE blending writes no color, nor
-   alpha without destination alpha), every triangle culled, or a depth test that never passes. */
+   RGBA6 EFB's 6-bit output, dither and destination alpha, a logic op's write, the z texture (a reserved op or format
+   leaves it off) and the early depth test where a z texture or an alpha test comes after it, with a stage's texture map
+   as its texture slot, an alpha test that keeps every alpha off and fog functions 1 and 3 linear, and out->combiner
+   points to it, with no alpha cutoff; NULL leaves out->combiner NULL and the cutoff in place. 0, with a zeroed out and
+   combiner, when the draws change nothing on screen: no color, alpha or depth written (ZERO and ONE blending writes no
+   color, nor alpha without destination alpha), every triangle culled, or a depth test that never passes. */
 SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
                            sl_combiner_desc* combiner);
 

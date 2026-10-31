@@ -164,6 +164,12 @@ struct Cpu {
 
     HostThread service;
     bool service_running = false;
+
+    // Debug builds' check of a thread that holds the token across a retrace (check_token_hold).
+    uint64_t handoffs = 0;               // handoff points reached and tokens granted
+    const Thread* hold_thread = nullptr; // the holder at the last check
+    uint64_t hold_handoffs = 0;          // handoffs then
+    bool hold_reported = false;          // this hold was reported
 };
 
 using Lock = std::unique_lock<std::mutex>;
@@ -197,6 +203,10 @@ void wait_token(Lock& lock, Cpu& c, Thread* thread);
 // Ends the calling host thread's part in the model for good: it parks without unwinding.
 [[noreturn]] void abandon(Lock& lock, Cpu& c, Thread* thread);
 void handoff(Lock& lock, Cpu& c, Thread* self, bool yield = false);
+// Debug builds, at each retrace, from the thread that drives retraces: warns once when a game thread has held the
+// token since the last call without reaching a handoff point, as a spin loop does (platform.md). Nothing when the
+// caller holds the token itself, and nothing in release builds.
+void check_token_hold();
 void block(Lock& lock, Cpu& c, Thread* self, ThreadList* list);
 // After an operation by `ctx` that may have readied threads: a game thread reaches a handoff point, interrupt
 // context does nothing (returning from it is the handoff point), and an outside thread gives a free token away.

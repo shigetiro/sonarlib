@@ -112,7 +112,7 @@ typedef struct sl_render_desc {
     sl_gpu_backend backend; /* the GPU sink's */
     uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
     uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
-                               a side; 0: 1 */
+                               a side; 0: 1. sl_render_set_scale changes it. */
     uint32_t flags;         /* SL_RENDER_* */
     float snap_distance;    /* a matched transform that moves further than this, times the larger of 1 and its largest
                                scale, snaps; 0: never by distance */
@@ -125,9 +125,8 @@ typedef struct sl_render_desc {
    negative snap_distance or a render_scale above 16, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main
    thread.
 
-   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 times the render scale,
-   SL_ERROR_UNSUPPORTED when the
-   backend is not built or finds no GPU it can use. Start the window
+   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale,
+   SL_ERROR_UNSUPPORTED when the backend is not built or finds no GPU it can use. Start the window
    system first (sl_window_init), so the device shares its video driver, and create windows after this call:
    they then present through the device from the start. A window created before tries to move to the device and,
    where the platform refuses, keeps its black software surface (rendering.md, Windows). */
@@ -191,7 +190,8 @@ typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, 
    data to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or
    SNORM16), the color (FLOAT3, FLOAT4 or UNORM8X4, else white) and the first texture coordinates (FLOAT2 or
    SNORM16X2, which needs a texture to show). A combiner also reads color 1 and texture coordinates 1 to 7, in the
-   same formats; the GPU sink ignores the other attributes for now. Lines and points are one pixel of the main target wide, at any render scale. */
+   same formats; the GPU sink ignores the other attributes for now. Lines and points are one pixel of the main target
+   wide, at any render scale. */
 typedef struct sl_mesh_desc {
     uint32_t vertex_count;
     uint32_t vertex_stride; /* bytes; at least the end of every attribute */
@@ -987,6 +987,15 @@ SL_API void sl_render_get_stats(sl_render_stats* out);
 /* The GPU sink's main target in pixels: its logical size times the render scale. SL_ERROR_UNSUPPORTED on the null
    sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL width or height. Any thread. */
 SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
+
+/* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main
+   target is made again at the new size, and so is each copy target the next presents use, with the texels it held
+   resampled to the nearest. Views, viewports, scissors and copies stay in logical pixels, so frames and their hashes
+   do not change. Until then the target keeps its size (sl_render_get_target_size), and a later call replaces the
+   pending scale. When the GPU cannot make the new target the scale stays as it was and the error is logged.
+   SL_ERROR_INVALID_ARGUMENT for a scale of 0 or above 16, or one that makes the target larger than 16384 a side;
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_scale(uint32_t scale);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
    (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).

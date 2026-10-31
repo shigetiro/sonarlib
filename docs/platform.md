@@ -211,7 +211,7 @@ Rules:
 - **Stacks.** sonarlib sizes every game thread's stack and ignores the memory the game passes to `OSCreateThread`. Native code needs more stack than the PowerPC original, especially under sanitizers, and some games give a thread 4 KB.
 - **Blocking host calls.** A game thread that blocks in the host, for example on a file read, gives up the token first, so other game threads keep running.
 - **Handoff points.** The token changes hands only at handoff points: the switch points above, and every other `os` call. sonarlib never suspends a thread that holds the token, because it may hold a host lock. Interrupt context waits for the next handoff point, and in deterministic mode the fixed points in the table below are handoff points. Audio is mixed off the token, so a late audio callback delays the game's sound changes, not the output already queued.
-- **Spin loops.** A loop that spins on a hardware register, or on a flag that interrupt context sets, never reaches a handoff point. It becomes a Portability edit that calls `sl_os_yield`. Debug builds report a thread that holds the token for longer than one retrace.
+- **Spin loops.** A loop that spins on a hardware register, or on a flag that interrupt context sets, never reaches a handoff point. It becomes a Portability edit that calls `sl_os_thread_yield`. Debug builds report, once per hold, a game thread that holds the token across a whole retrace without reaching a handoff point.
 
 ### Deterministic mode
 

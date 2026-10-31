@@ -1,9 +1,13 @@
 // The CPU token: handoff order, preemption at handoff points, yield, suspend, exit, join, cancel, priority
-// inheritance and blocking host calls.
+// inheritance, blocking host calls, and debug builds' report of a thread that never reaches a handoff point.
+#include "os/cpu.hpp"
 #include "os_test_util.hpp"
+
+#include <sonar/base/log.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <thread>
 
 using namespace os_test;
@@ -579,3 +583,59 @@ TEST_CASE("stop abandons blocked threads, and the model starts again") {
     }
     CHECK_EQ(sl_os_is_started(), 0);
 }
+
+#if SL_DEBUG
+namespace {
+
+struct Spin {
+    std::atomic<bool> running{false};
+    std::atomic<bool> stop{false};
+    bool handoffs = false; // reaches a handoff point on each turn
+};
+
+void* spin(void* arg) {
+    auto* s = static_cast<Spin*>(arg);
+    s->running.store(true);
+    while (!s->stop.load()) {
+        if (s->handoffs)
+            (void)sl_os_ticks();
+    }
+    return nullptr;
+}
+
+void count_holds(void* user, const sl_log_record* record) {
+    if (std::strcmp(record->module, "os") == 0 && std::strstr(record->message, "held the CPU token"))
+        ++*static_cast<int*>(user);
+}
+
+// The two retraces' checks around a hold, from the thread that drives retraces.
+int holds_reported(bool handoffs) {
+    int reports = 0;
+    const int sink = sl_log_add_sink(count_holds, &reports);
+    sl_log_console(0);
+    Spin s;
+    s.handoffs = handoffs;
+    const sl_os_thread t = make_thread(spin, &s, 1, "spinner");
+    sl_os_thread_start(t); // the token is free: it runs at once
+    while (!s.running.load())
+        std::this_thread::yield();
+    for (int retrace = 0; retrace < 4; ++retrace) {
+        sonar::os::check_token_hold();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    s.stop.store(true);
+    finish(t);
+    sonar::os::check_token_hold(); // the token is free
+    sl_log_console(1);
+    sl_log_remove_sink(sink);
+    return reports;
+}
+
+} // namespace
+
+TEST_CASE("debug builds report a thread that holds the token across a retrace without a handoff point, once") {
+    Os os;
+    CHECK_EQ(holds_reported(false), 1);
+    CHECK_EQ(holds_reported(true), 0);
+}
+#endif

@@ -1,7 +1,7 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, textures, interpolation at alpha, frame hashes equal to the null sink's, and the pipeline list, a
-// combiner's pipeline included. Needs a GPU.
+// formats, textures, interpolation at alpha, frame hashes equal to the null sink's, the pipeline list, a
+// combiner's pipeline included, and the render scale, at init and changed while running. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -623,4 +623,125 @@ TEST_CASE("gpu render: the render scale multiplies the main target, viewports an
     desc.render_scale = 2;
     CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT);
     sl_shutdown();
+}
+
+TEST_CASE("gpu render: a new render scale applies at the next present, copy targets resampled with the target") {
+    Library lib;
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                              -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    sl_mesh_desc mesh_desc{};
+    mesh_desc.vertex_count = 6;
+    mesh_desc.vertex_stride = 20;
+    mesh_desc.attributes = attributes;
+    mesh_desc.attribute_count = 2;
+    mesh_desc.vertices = vertices;
+    const sl_mesh textured = sl_mesh_create(&mesh_desc);
+    REQUIRE(textured.id != 0);
+    const sl_material opaque = material();
+    sl_texture_desc texture_desc{};
+    texture_desc.width = texture_desc.height = size;
+    texture_desc.format = SL_TEXTURE_RGBA8;
+    texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copied = sl_texture_create(&texture_desc);
+    REQUIRE(copied.id != 0);
+
+    const auto read = [](uint32_t scale) {
+        uint32_t w = 0, h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        CHECK_EQ(w, size * scale);
+        CHECK_EQ(h, size * scale);
+        std::vector<uint8_t> pixels(size_t{w} * h * 4);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        return pixels;
+    };
+    // The copy target drawn over the whole target, a texel to a logical pixel.
+    const auto present_copied = [&](sl_texture texture) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = view();
+        const sl_view v = sl_frame_view(frame, &desc);
+        sl_texture_binding binding{};
+        binding.texture = texture;
+        sl_draw_desc d{};
+        d.mesh = textured;
+        d.material = opaque;
+        d.color = {1, 1, 1, 1};
+        d.textures = &binding;
+        d.texture_count = 1;
+        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return sl_render_frame_hash();
+    };
+    // Each scaled pixel the color of the logical pixel it is in.
+    const auto differing = [](const std::vector<uint8_t>& scaled, uint32_t scale, const std::vector<uint8_t>& one) {
+        uint32_t n = 0;
+        for (uint32_t y = 0; y < size * scale; ++y)
+            for (uint32_t x = 0; x < size * scale; ++x)
+                n += std::memcmp(&scaled[(size_t{y} * size * scale + x) * 4],
+                                 &one[(size_t{y / scale} * size + x / scale) * 4], 4) != 0;
+        return n;
+    };
+
+    // The quadrants, copied into a copy target after the last view.
+    const sl_mesh right_half = quad(0.0f, -1.0f, 1.0f, 1.0f, 0.5f);
+    const auto present_quadrants_copied = [&](sl_texture texture) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc blue = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 1, 1});
+        sl_frame_view(frame, &blue);
+        sl_view_desc corner = view(SL_VIEW_CLEAR_COLOR, {1, 0, 0, 1});
+        corner.viewport = {32, 0, 32, 32, 0, 1};
+        draw(frame, sl_frame_view(frame, &corner), {right_half, opaque});
+        sl_view_desc scissored = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
+        scissored.scissor = {0, 32, 32, 32};
+        sl_copy_desc copy{};
+        copy.view = sl_frame_view(frame, &scissored);
+        copy.texture = texture;
+        copy.format = SL_COPY_RGBA8;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    present_quadrants_copied(copied);
+    const std::vector<uint8_t> one = read(1);
+    const uint64_t hash = present_copied(copied);
+    CHECK_EQ(differing(read(1), 1, one), 0u);
+
+    // The scale changes at the next present, not before; a bad one is refused and leaves the pending one.
+    CHECK_EQ(sl_render_set_scale(3), SL_OK);
+    CHECK_EQ(sl_render_set_scale(2), SL_OK);
+    CHECK_EQ(sl_render_set_scale(0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_set_scale(17), SL_ERROR_INVALID_ARGUMENT);
+    uint32_t w = 0, h = 0;
+    REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+    CHECK_EQ(w, size);
+    CHECK_EQ(h, size);
+    // What the copy target held, resampled; then a copy at the new scale, which fits it only once it is resampled.
+    CHECK_EQ(present_copied(copied), hash);
+    CHECK_EQ(differing(read(2), 2, one), 0u);
+    present_quadrants_copied(copied);
+    CHECK_EQ(present_copied(copied), hash);
+    CHECK_EQ(differing(read(2), 2, one), 0u);
+
+    // Back to 1: a copy target made at 2 takes a copy at 1, and the first is resampled down to what it was.
+    const sl_texture later = sl_texture_create(&texture_desc);
+    REQUIRE(later.id != 0);
+    CHECK_EQ(sl_render_set_scale(1), SL_OK);
+    present_quadrants_copied(later);
+    present_copied(later);
+    CHECK_EQ(differing(read(1), 1, one), 0u);
+    CHECK_EQ(present_copied(copied), hash);
+    CHECK_EQ(differing(read(1), 1, one), 0u);
+    sl_texture_release(later);
+    sl_texture_release(copied);
+    present(view(), {});
+}
+
+TEST_CASE("gpu render: the render scale is the GPU sink's, and only while running") {
+    CHECK_EQ(sl_render_set_scale(2), SL_ERROR_NOT_INITIALIZED);
+    Library lib(SL_RENDER_SINK_NULL);
+    CHECK_EQ(sl_render_set_scale(2), SL_ERROR_UNSUPPORTED);
 }

@@ -43,7 +43,7 @@ sl_material custom(const Case& c) {
 
 } // namespace
 
-SCENE(blend_equations) {
+SCENE(blend_equations, 0) {
     constexpr uint8_t zero = SL_BLEND_FACTOR_ZERO, one = SL_BLEND_FACTOR_ONE, add = SL_BLEND_OP_ADD,
                       subtract = SL_BLEND_OP_SUBTRACT;
     const Case cases[] = {

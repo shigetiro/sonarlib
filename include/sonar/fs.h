@@ -335,7 +335,7 @@ SL_API sl_result sl_save_find_section(sl_save save, const char* id, sl_save_sect
 SL_API void sl_save_release(sl_save save);
 
 /* Resizes the migration output to `size` bytes, keeping its first bytes, and returns it (16-byte aligned), or
-   NULL when out of memory. Inside a migration. */
+   NULL when out of memory. Inside a migration, on the thread running it. */
 SL_API void* sl_save_buffer_resize(sl_save_buffer* buffer, size_t size);
 
 SL_EXTERN_C_END

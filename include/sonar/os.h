@@ -248,7 +248,8 @@ SL_API sl_result sl_os_irq_raise(sl_os_irq irq);
    disabled lets interrupts run while others hold the token. Game thread or interrupt context (always disabled). */
 SL_API int sl_os_irq_disable(void);
 SL_API int sl_os_irq_enable(void);
-/* Restores a state from sl_os_irq_disable or sl_os_irq_enable. Re-enabling delivers what is pending. */
+/* Restores a state from sl_os_irq_disable or sl_os_irq_enable. Re-enabling delivers what is pending. Game thread or
+   interrupt context. */
 SL_API void sl_os_irq_restore(int previous);
 
 /* Nonzero while the caller is running in interrupt context. Any thread. */
@@ -289,7 +290,7 @@ SL_API void sl_os_queue_destroy(sl_os_queue queue);
    SL_OS_NOBLOCK also interrupt context or a host thread outside the model, whose wakeup takes effect at the token
    holder's next os call. */
 SL_API sl_result sl_os_queue_send(sl_os_queue queue, void* message, sl_os_block block);
-/* sl_os_queue_send to the front, so the message is received next. */
+/* sl_os_queue_send to the front, so the message is received next. The same threads as sl_os_queue_send. */
 SL_API sl_result sl_os_queue_jam(sl_os_queue queue, void* message, sl_os_block block);
 /* Takes the oldest message into *message (when not NULL), or with SL_OS_BLOCK waits for one. Fails with
    SL_ERROR_BUSY when empty and not blocking. Wakes the highest-priority blocked sender. Game thread; with
@@ -349,7 +350,7 @@ SL_API void sl_os_alarm_destroy(sl_os_alarm alarm);
    due + n * period for every n, computed from n so it never drifts; every occurrence fires, late ones as soon as
    interrupts are delivered. An alarm already due fires at the next delivery. Any thread. */
 SL_API sl_result sl_os_alarm_set(sl_os_alarm alarm, uint64_t due, uint64_t period);
-/* sl_os_alarm_set at sl_os_ticks() + delay. */
+/* sl_os_alarm_set at sl_os_ticks() + delay. Any thread. */
 SL_API sl_result sl_os_alarm_set_in(sl_os_alarm alarm, uint64_t delay, uint64_t period);
 /* Disarms the alarm. Any thread. */
 SL_API sl_result sl_os_alarm_cancel(sl_os_alarm alarm);

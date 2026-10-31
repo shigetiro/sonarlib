@@ -207,6 +207,11 @@ sl_result sl_render_read_pixels(void* out, uint32_t row_bytes) {
     return r ? r->read_pixels(out, row_bytes) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_set_scale(uint32_t scale) {
+    Use r;
+    return r ? r->set_scale(scale) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height) {
     Use r;
     return r ? r->target_size(width, height) : SL_ERROR_NOT_INITIALIZED;

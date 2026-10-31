@@ -1,9 +1,9 @@
 // Synthetic scenes (validation.md, Synthetic scenes): each scene draws one targeted case through the C API into the
 // GPU sink's main target, which is read back and compared with the scene's golden, tests/scenes/goldens/<name>.png.
 //
-// The backend comes from SONAR_SCENE_BACKEND: sdlgpu (the default) or gl. A scene that differs writes what it drew
-// and a picture of the difference below the build's scenes/<backend>/ directory. SONAR_SCENES_UPDATE=1 writes the
-// goldens instead; a new or changed golden is reviewed by eye before it is committed.
+// The backend comes from SONAR_SCENE_BACKEND: sdlgpu (the default) or gl, which is not built yet. A scene that
+// differs writes what it drew and a picture of the difference below the build's scenes/<backend>/ directory.
+// SONAR_SCENES_UPDATE=1 writes the goldens instead; a new or changed golden is reviewed by eye before it is committed.
 #pragma once
 
 #include <sonar/base/math.hpp>

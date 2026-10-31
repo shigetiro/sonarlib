@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <type_traits>
 
 namespace sonar::render {
@@ -266,6 +267,15 @@ struct TextureMirror {
     uint32_t swizzle = swizzle_rgba;
     uint32_t size = 0; // the width in 16 bits and the height in 16 from bit 16
     bool copy_target = false;
+    uint8_t scale = 1; // a copy target's render scale when it was made
+};
+
+// A copy target made again on the main thread after a change of render scale, which then stands in for the game
+// thread's (GpuSink::device_texture). Main thread.
+struct ScaledCopy {
+    uint32_t id = 0; // the texture's handle; 0: none
+    gpu::Texture* texture = nullptr;
+    uint32_t scale = 0;
 };
 
 struct MaterialMirror {
@@ -573,9 +583,11 @@ class GpuSink final : public RenderSink {
     void submitted(Frame& frame, const Resources& resources) override;
     void present(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
+    sl_result set_scale(uint32_t scale) override;
     bool target_size(uint32_t& width, uint32_t& height) const override {
-        width = target_width_;
-        height = target_height_;
+        const uint64_t size = target_size_.load(std::memory_order_acquire);
+        width = static_cast<uint32_t>(size);
+        height = static_cast<uint32_t>(size >> 32);
         return true;
     }
     void stats(sl_render_stats& out) const override {
@@ -594,6 +606,16 @@ class GpuSink final : public RenderSink {
             return nullptr;
         const TextureMirror& t = textures_[handle_index(d.textures[0].texture.id)];
         return t.texture ? &t : nullptr;
+    }
+    // Main thread: the texture a mirror's draws sample and its copies write. After a change of render scale a copy
+    // target's is the one rescale_copy_target() made, holding what copies wrote since.
+    gpu::Texture* device_texture(const TextureMirror& t) const {
+        const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
+        return t.copy_target && c.id == t.id ? c.texture : t.texture;
+    }
+    uint32_t device_scale(const TextureMirror& t) const {
+        const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
+        return t.copy_target && c.id == t.id ? c.scale : t.scale;
     }
     // A combiner draw keeps every set the mesh has; another keeps color 0, and texture coordinates 0 when it is
     // textured.
@@ -693,6 +715,22 @@ class GpuSink final : public RenderSink {
     gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth);
     // Runs a copy that passed the checks, outside any pass. Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy);
+    // Main thread, at the start of a present: makes the main target at the pending scale and points the windows at
+    // it. False, keeping the old target, when the GPU cannot make it.
+    bool apply_scale(uint32_t scale);
+    // Main thread, outside any pass: makes each copy target the frame uses again at the render scale where it is at
+    // another, its texels resampled to the nearest, and forgets those of destroyed textures.
+    void rescale_copy_targets(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
+    void rescale_copy_target(gpu::CommandBuffer* cmd, sl_texture texture);
+    // Releases the textures rescaling replaced, once the frame that last used them is submitted.
+    void release_retired();
+    SwapchainOverlay* overlay() const {
+#if SONAR_WITH_UI
+        return ui_;
+#else
+        return nullptr;
+#endif
+    }
 
     NullSink checks_;
     gpu::Device* device_ = nullptr;
@@ -701,19 +739,28 @@ class GpuSink final : public RenderSink {
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
-    uint32_t scale_ = 1; // the render scale: the main target's and copies' pixels a side per logical pixel
-    uint32_t target_width_ = 0;
+    uint32_t scale_ = 1;        // the render scale: the main target's and copies' pixels a side per logical pixel
+    uint32_t target_width_ = 0; // width_ * scale_
     uint32_t target_height_ = 0;
+    std::atomic<uint64_t> target_size_{0}; // target_width_ and target_height_ from bit 32, for any thread
+    uint32_t pending_scale_ = 0;           // sl_render_set_scale's, for the next present; 0: none
+    std::atomic<uint32_t> copy_scale_{1};  // the scale the game thread makes copy targets at
+    std::atomic<bool> rescaled_{false};    // the scale changed since init, so copy targets may be rescaled
+    Vector<ScaledCopy> scaled_copies_;     // by handle index; main thread
+    Vector<gpu::Texture*> retired_;        // replaced by rescaling, released after the frame's submit
+    std::mutex destroyed_mutex_;           // guards destroyed_copies_
+    Vector<uint32_t> destroyed_copies_;    // copy targets destroyed since the last present, once rescaled_
     gpu::Shader* shaders_[shader_count] = {};
     gpu::Texture* white_ = nullptr;
     gpu::Sampler* white_sampler_ = nullptr;
     gpu::GraphicsPipeline* clear_pipelines_[clear_kinds] = {};
     gpu::GraphicsPipeline* copy_pipeline_ = nullptr;
-    bool depth_sampled_ = false;       // depth_ can be sampled, so depth copies run
-    bool depth_copy_logged_ = false;   // main thread
-    Vector<MeshMirror> meshes_;        // by handle index
-    Vector<MaterialMirror> materials_; // by handle index
-    Vector<TextureMirror> textures_;   // by handle index
+    bool depth_sampled_ = false;         // depth_ can be sampled, so depth copies run
+    bool depth_copy_logged_ = false;     // main thread
+    bool rescale_failed_logged_ = false; // main thread
+    Vector<MeshMirror> meshes_;          // by handle index
+    Vector<MaterialMirror> materials_;   // by handle index
+    Vector<TextureMirror> textures_;     // by handle index
     PipelineSlot pipelines_[pipeline_slots];
     SamplerSlot samplers_[sampler_slots];
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
@@ -752,6 +799,10 @@ GpuSink::~GpuSink() {
     }
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
+    for (ScaledCopy& c : scaled_copies_)
+        device_->release(c.texture);
+    for (gpu::Texture* t : retired_)
+        device_->release(t);
     device_->release(white_);
     device_->release(white_sampler_);
     for (SamplerSlot& slot : samplers_)
@@ -779,8 +830,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     target_height_ = height_ * scale_;
     if (target_width_ > max_size || target_height_ > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
+    target_size_.store(target_width_ | uint64_t{target_height_} << 32, std::memory_order_release);
+    copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
-        !claimed_.reserve(pipeline_slots))
+        !scaled_copies_.resize(max_textures) || !retired_.reserve(max_textures) ||
+        !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots))
         return SL_ERROR_OUT_OF_MEMORY;
     if (desc.pipeline_cache) {
         if (!list_path_.assign(desc.pipeline_cache))
@@ -865,7 +919,6 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     (void)jobs_.start(std::min(JobSystem::default_worker_count(), max_pipeline_workers));
     warm_pipelines();
 
-    SwapchainOverlay* overlay = nullptr;
 #if SONAR_WITH_UI
     // Without it the game still runs; only the overlay is not drawn.
     ui_ = mem_new<UiRenderer>(*device_);
@@ -875,10 +928,9 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     }
     if (!ui_)
         SL_WARN("render", "the GPU sink has no renderer for the overlay: it is not drawn");
-    overlay = ui_;
 #endif
     if (WindowSystem* windows = window_system()) {
-        windows->set_gpu_image(device_, color_, overlay);
+        windows->set_gpu_image(device_, color_, overlay());
         windows->attach_gpu_device(device_);
     }
 #if SONAR_WITH_UI
@@ -1033,9 +1085,11 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     // its pixels. It is RGBA8 of one level.
     Texture texture = logical;
     Vector<uint32_t> scaled;
-    if (t.copy_target && scale_ > 1) {
-        texture.width = logical.width * scale_;
-        texture.height = logical.height * scale_;
+    const uint32_t scale = copy_scale_.load(std::memory_order_acquire);
+    t.scale = static_cast<uint8_t>(scale);
+    if (t.copy_target && scale > 1) {
+        texture.width = logical.width * scale;
+        texture.height = logical.height * scale;
         if (data) {
             if (!scaled.resize(size_t{texture.width} * texture.height)) {
                 SL_WARN("render", "texture \"%s\" could not be scaled: draws that bind it are drawn untextured",
@@ -1046,7 +1100,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
             for (uint32_t y = 0; y < texture.height; ++y)
                 for (uint32_t x = 0; x < texture.width; ++x)
                     std::memcpy(&scaled[size_t{y} * texture.width + x],
-                                in + (size_t{y / scale_} * logical.width + x / scale_) * 4, 4);
+                                in + (size_t{y / scale} * logical.width + x / scale) * 4, 4);
             data = scaled.data();
         }
     }
@@ -1106,6 +1160,12 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
 void GpuSink::texture_destroyed(uint32_t id) {
     TextureMirror& t = textures_[handle_index(id)];
     device_->release(t.texture);
+    // The main thread may hold a rescaled copy of it, which it releases at the next present.
+    if (t.copy_target && rescaled_.load(std::memory_order_acquire)) {
+        const std::lock_guard<std::mutex> lock(destroyed_mutex_);
+        if (!destroyed_copies_.push_back(id))
+            SL_WARN("render", "a rescaled copy target outlives its texture until its slot is reused");
+    }
     t = {};
 }
 
@@ -1490,6 +1550,51 @@ bool GpuSink::clear_target() {
     return device_->submit(cmd);
 }
 
+sl_result GpuSink::set_scale(uint32_t scale) {
+    if (scale == 0 || scale > 16 || width_ * scale > max_size || height_ * scale > max_size)
+        return SL_ERROR_INVALID_ARGUMENT;
+    pending_scale_ = scale;
+    return SL_OK;
+}
+
+bool GpuSink::apply_scale(uint32_t scale) {
+    gpu::TextureDesc texture{};
+    texture.type = gpu::TextureType::tex2d;
+    texture.format = color_format;
+    texture.usage = gpu::texture_color_target | gpu::texture_sampler;
+    texture.width = width_ * scale;
+    texture.height = height_ * scale;
+    texture.debug_name = "main target";
+    gpu::Texture* color = device_->create_texture(texture);
+    texture.format = depth_format_;
+    texture.usage = gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u);
+    texture.debug_name = "main depth";
+    gpu::Texture* depth = device_->create_texture(texture);
+    gpu::Texture* const old_color = color_;
+    gpu::Texture* const old_depth = depth_;
+    color_ = color;
+    depth_ = depth;
+    if (!color || !depth || !clear_target()) {
+        color_ = old_color;
+        depth_ = old_depth;
+        device_->release(color);
+        device_->release(depth);
+        SL_ERROR("render", "the GPU cannot make a target at render scale %u: it stays at %u", scale, scale_);
+        return false;
+    }
+    device_->release(old_color);
+    device_->release(old_depth);
+    scale_ = scale;
+    target_width_ = width_ * scale;
+    target_height_ = height_ * scale;
+    target_size_.store(target_width_ | uint64_t{target_height_} << 32, std::memory_order_release);
+    copy_scale_.store(scale, std::memory_order_release);
+    rescaled_.store(true, std::memory_order_release);
+    if (WindowSystem* windows = window_system())
+        windows->set_gpu_image(device_, color_, overlay());
+    return true;
+}
+
 void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKind kind, float depth,
                          const sl_vec4& color) {
     device_->bind_pipeline(pass, clear_pipelines_[kind]);
@@ -1519,10 +1624,62 @@ gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, b
     return device_->begin_render_pass(cmd, desc);
 }
 
+void GpuSink::rescale_copy_targets(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current) {
+    for (uint32_t i = 0; i < frame.draw_count; ++i)
+        if (current.draw_ok[i])
+            for (uint32_t t = 0; t < frame.draws[i].desc.texture_count; ++t)
+                rescale_copy_target(cmd, frame.draws[i].desc.textures[t].texture);
+    for (uint32_t c = 0; c < frame.copy_count; ++c)
+        if (current.copy_ok[c])
+            rescale_copy_target(cmd, frame.copies[c].texture);
+}
+
+void GpuSink::rescale_copy_target(gpu::CommandBuffer* cmd, sl_texture texture) {
+    if (!texture.id)
+        return;
+    const TextureMirror& t = textures_[handle_index(texture.id)];
+    if (!t.texture || !t.copy_target || device_scale(t) == scale_)
+        return;
+    const uint32_t width = (t.size & 0xFFFFu) * scale_, height = (t.size >> 16) * scale_;
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = gpu::Format::rgba8_unorm;
+    desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+    desc.width = width;
+    desc.height = height;
+    desc.debug_name = "rescaled copy target";
+    gpu::Texture* made = device_->create_texture(desc);
+    gpu::Texture* const from = device_texture(t);
+    const uint32_t from_scale = device_scale(t);
+    gpu::BlitDesc blit{};
+    blit.source = {from, 0, 0, 0, 0, 0, (t.size & 0xFFFFu) * from_scale, (t.size >> 16) * from_scale, 0};
+    blit.destination = {made, 0, 0, 0, 0, 0, width, height, 0};
+    blit.filter = gpu::Filter::nearest;
+    blit.load = gpu::LoadOp::dont_care;
+    if (!made || !device_->blit(cmd, blit)) {
+        device_->release(made);
+        if (!rescale_failed_logged_)
+            SL_ERROR("render", "the GPU cannot rescale a copy target: copies to it are skipped");
+        rescale_failed_logged_ = true;
+        return;
+    }
+    // The game thread's texture is its own to release; one made here is replaced once this frame is submitted.
+    ScaledCopy& c = scaled_copies_[handle_index(t.id)];
+    if (c.texture && !retired_.push_back(c.texture))
+        device_->release(c.texture); // released by SDL once the GPU is done with it
+    c = {t.id, made, scale_};
+}
+
+void GpuSink::release_retired() {
+    for (gpu::Texture* t : retired_)
+        device_->release(t);
+    retired_.clear();
+}
+
 void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
     const TextureMirror& t = textures_[handle_index(copy.texture.id)];
-    if (!t.texture || !t.copy_target)
-        return; // reported when it was made
+    if (!t.texture || !t.copy_target || device_scale(t) != scale_)
+        return; // reported when it was made or rescaled
     if ((copy.flags & SL_COPY_DEPTH) && !depth_sampled_) {
         if (!depth_copy_logged_)
             SL_WARN("render", "the GPU cannot sample the GPU sink's depth: depth copies are skipped");
@@ -1556,7 +1713,7 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
     u.texel[1] = 1.0f / static_cast<float>(target_height_);
 
     gpu::RenderPassDesc desc{};
-    desc.color[0] = {t.texture, 0, 0, gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, false};
+    desc.color[0] = {device_texture(t), 0, 0, gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, false};
     desc.color_count = 1;
     gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
     if (!pass)
@@ -1573,10 +1730,26 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
 }
 
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
+    if (pending_scale_ && pending_scale_ != scale_)
+        (void)apply_scale(pending_scale_); // logs a failure
+    pending_scale_ = 0;
+    if (rescaled_.load(std::memory_order_acquire)) {
+        const std::lock_guard<std::mutex> lock(destroyed_mutex_);
+        for (uint32_t id : destroyed_copies_) {
+            ScaledCopy& c = scaled_copies_[handle_index(id)];
+            if (c.id == id) {
+                device_->release(c.texture);
+                c = {};
+            }
+        }
+        destroyed_copies_.clear();
+    }
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     gpu::RenderPass* pass = nullptr;
     const bool keep_depth = frame.copy_count != 0;
     if (cmd) {
+        if (rescaled_.load(std::memory_order_relaxed))
+            rescale_copy_targets(cmd, frame, current);
         pass = begin_main_pass(cmd, true, keep_depth);
         if (!pass)
             device_->cancel(cmd);
@@ -1585,6 +1758,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
         if (!present_failed_logged_)
             SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
         present_failed_logged_ = true;
+        release_retired();
         return;
     }
 
@@ -1647,7 +1821,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
             gpu::TextureSamplerBinding sampled{};
             if (texture) {
-                sampled = {texture->texture, find_sampler(sampler_key(d.textures[0].sampler))};
+                sampled = {device_texture(*texture), find_sampler(sampler_key(d.textures[0].sampler))};
                 if (!sampled.sampler)
                     continue;
             }
@@ -1798,6 +1972,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
         SL_ERROR("render", "the GPU sink could not submit a frame");
         present_failed_logged_ = true;
     }
+    release_retired();
 }
 
 bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBinding (&out)[SL_DRAW_MAX_TEXTURES],
@@ -1811,7 +1986,7 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBindin
         const TextureMirror& texture = textures_[handle_index(d.textures[t].texture.id)];
         if (!texture.texture)
             continue; // reported when it was made: it samples as white
-        out[t] = {texture.texture, find_sampler(sampler_key(d.textures[t].sampler))};
+        out[t] = {device_texture(texture), find_sampler(sampler_key(d.textures[t].sampler))};
         if (!out[t].sampler)
             return false;
         swizzles |= texture.swizzle << (2 * t);

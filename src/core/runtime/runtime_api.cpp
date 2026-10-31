@@ -4,6 +4,7 @@
 // mode the thread driving ticks delivers it at a fixed point with the CPU held.
 #include "dump/dump.hpp"
 #include "input/input.hpp"
+#include "os/cpu.hpp"
 #include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
@@ -137,10 +138,12 @@ void begin_input_tick(void*, const Runtime::Tick& tick) { input_begin_tick(tick.
 void on_retrace(void* user, uint64_t retrace, uint64_t deadline_ns) {
     State& s = *static_cast<State*>(user);
     input_begin_retrace(deadline_ns);
-    if (s.os.load(std::memory_order_acquire))
+    if (s.os.load(std::memory_order_acquire)) {
+        os::check_token_hold();
         (void)sl_os_irq_raise(s.retrace_irq);
-    else
+    } else {
         s.callbacks.run(retrace);
+    }
 }
 
 // The retrace interrupt, in interrupt context: one run per retrace, in order.

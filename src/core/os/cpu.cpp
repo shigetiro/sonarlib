@@ -139,6 +139,7 @@ void grant(Cpu& c) {
     c.ready.remove(next);
     next->state = ThreadState::Running;
     c.running = next;
+    ++c.handoffs;
     next->cv.notify_one();
 }
 
@@ -268,6 +269,7 @@ void wait_token(Lock& lock, Cpu& c, Thread* thread) {
 }
 
 void handoff(Lock& lock, Cpu& c, Thread* thread, bool yield) {
+    ++c.handoffs;
     for (;;) {
         if (c.stopping && !thread->attached && c.running == thread) {
             // sl_os_stop waits for the token; this thread never runs game code again.
@@ -295,6 +297,35 @@ void handoff(Lock& lock, Cpu& c, Thread* thread, bool yield) {
         pass_token(lock, c);
         wait_token(lock, c, thread);
     }
+}
+
+void check_token_hold() {
+#if SL_DEBUG
+    Cpu* c = cpu();
+    if (!c)
+        return;
+    bool report = false;
+    char name[sizeof(Thread::name)] = {};
+    {
+        Lock lock(c->m);
+        if (context(*c) != Context::Outside)
+            return;
+        const Thread* holder = c->irq_active ? nullptr : c->running;
+        const bool same = holder && holder == c->hold_thread && c->handoffs == c->hold_handoffs;
+        report = same && !c->hold_reported;
+        if (report)
+            std::memcpy(name, holder->name, sizeof name);
+        c->hold_reported = same;
+        c->hold_thread = holder;
+        c->hold_handoffs = c->handoffs;
+    }
+    // Logged outside the lock, as interrupt callbacks are run.
+    if (report)
+        SL_WARN("os",
+                "game thread \"%s\" has held the CPU token for a retrace without reaching a handoff point; a loop "
+                "that spins on hardware or an interrupt's flag needs sl_os_thread_yield",
+                name[0] ? name : "unnamed");
+#endif
 }
 
 void block(Lock& lock, Cpu& c, Thread* thread, ThreadList* list) {

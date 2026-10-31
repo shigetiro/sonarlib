@@ -66,6 +66,7 @@ class Renderer {
     sl_result present(float alpha, sl_resolved_frame* out);
     sl_result read_pixels(void* out, uint32_t row_bytes);
     sl_result target_size(uint32_t* width, uint32_t* height) const;
+    sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
 
     // ---- Any thread ----
     // A tick began at sim_ns of simulation time: frames begun from now on are stamped with it.

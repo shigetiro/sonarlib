@@ -146,6 +146,13 @@ A draw with no identity is drawn at its current-tick state, without blending.
 
 For skinned or jointed models, blending final world matrices can bend limbs during fast whole-body rotation. Ship of Harkinian solves this by blending in actor space, with the actor's own rotation and translation factored out. A kit that knows hierarchy can tag joints as model-relative to their root. The renderer then blends root and joints separately and composes the results.
 
+`sl_xform_set_joint(frame, id, world, root, flags)` tags a joint. The kit still gives world matrices; submission derives each joint's transform relative to its root.
+
+- **Composing.** The presented joint is the presented root times the joint's blended relative transform. A joint therefore lands where the root is shown, even when the root snapped.
+- **Snapping.** Turns and jumps are judged relative to the root. A limb on a body spinning past 90° in a tick keeps blending, and a teleport snaps the root without breaking the pose.
+- **Fallback.** Relative blending needs the root in both frames under the same id. Without that, the joint blends in world space. It also blends in world space with `SL_XF_LERP`, or when the root's matrix cannot be inverted.
+- **Nesting.** Joints of joints are relative to the topmost root, so a hierarchy is flattened to one level.
+
 ### State-sampling presentation
 
 Some programs build each presented frame from interpolated game state: a full rewrite, or a port whose renderer is its own code. For them the runtime calls `present(alpha)`, and the program records a frame directly from its previous and current state. pso-rewritten uses this model. Recorded-frame interpolation and state sampling can be mixed: a port can present its main scene by state sampling and its middleware-drawn effects by recorded frames.
@@ -191,6 +198,7 @@ sl_retrace_wait(rt);
 
 /* inside kits or seam files */
 sl_xform x = sl_xform_set(f, SL_ID(jobj, 0), &mtx, 0);  /* decomposed; SL_XF_LERP for element lerp */
+sl_xform j = sl_xform_set_joint(f, SL_ID(model, joint), &joint_mtx, x, 0);  /* blended relative to x */
 sl_owner_begin(f, actor);  /* ... draws ... */  sl_owner_end(f);
 sl_xform_snap(f, SL_ID(player, 0));
 sl_camera_cut(f, view);

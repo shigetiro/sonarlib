@@ -607,6 +607,95 @@ TEST_CASE("a history gap snaps everything, and a view whose transforms mostly ju
     CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 0u);
 }
 
+TEST_CASE("a joint blends relative to its root, so a fast turn swings it with the body") {
+    sl_render_desc desc = Library::hashing();
+    desc.snap_distance = 1.5f;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const Mat34 out_one = Mat34::from_translation({1, 0, 0});
+
+    // A body turning about y, an arm one unit out along its x, and a hand one unit further. The last transform is
+    // the arm's matrix again, set in world space.
+    Mat34 recorded[4];
+    auto frame = [&](float turn, uint64_t body_id) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        recorded[0] = place(0, 0, 0, turn);
+        recorded[1] = recorded[0] * out_one;
+        recorded[2] = recorded[1] * out_one;
+        recorded[3] = recorded[1];
+        sl_xform x[4];
+        x[0] = sl_xform_set(f, body_id, &recorded[0], 0);
+        x[1] = sl_xform_set_joint(f, SL_ID(1, 1), &recorded[1], x[0], 0);
+        x[2] = sl_xform_set_joint(f, SL_ID(1, 2), &recorded[2], x[1], 0); // a joint's joint: relative to the body
+        x[3] = sl_xform_set(f, SL_ID(1, 3), &recorded[3], 0);
+        const sl_draw_desc d = draw_desc(mesh, material, x, 4);
+        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    auto reach = [](const sl_mat34& m) { return std::hypot(m.m[0][3], m.m[1][3], m.m[2][3]); };
+    sl_resolved_frame r;
+
+    // An 80 degree turn: the joints keep their reach halfway; the world-space arm cuts the corner. The hand moves
+    // 2.6 units in the world, past the snap distance, but not at all relative to the body.
+    frame(0, SL_ID(1, 0));
+    const Mat34 first[4] = {recorded[0], recorded[1], recorded[2], recorded[3]};
+    frame(80 * pi / 180, SL_ID(1, 0));
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 4u);
+    CHECK_NEAR(reach(r.xforms[1]), 1.0, 1e-5);
+    CHECK_NEAR(reach(r.xforms[2]), 2.0, 1e-5);
+    CHECK_NEAR(reach(r.xforms[3]), std::cos(40 * pi / 180), 1e-5);
+    CHECK_NEAR(r.xforms[1].m[0][3], std::cos(40 * pi / 180), 1e-5); // where the turning body points
+    CHECK_NEAR(r.xforms[1].m[2][3], -std::sin(40 * pi / 180), 1e-5);
+    // The ends are the recorded matrices, bit for bit.
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK(same(r.xforms[i], recorded[i]));
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK(same(r.xforms[i], first[i]));
+
+    // A 100 degree turn snaps the body and the world-space arm. The joints did not move relative to the body, so
+    // they blend, and land where the snapped body puts them.
+    frame(180 * pi / 180, SL_ID(1, 0));
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_ROTATION});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[3], uint8_t{SL_SNAP_ROTATION});
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            CHECK_NEAR(r.xforms[2].m[i][j], recorded[2].m[i][j], 1e-5);
+
+    // A root with another identity: the joints blend in world space, as the copy does, and the hand's world move
+    // snaps it.
+    frame(260 * pi / 180, SL_ID(2, 0));
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_DISTANCE});
+    CHECK(same(r.xforms[1], r.xforms[3]));
+
+    // A root must be an earlier transform of the frame; none is sl_xform_set.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const Mat34 m = place(1, 2, 3);
+    const uint64_t problems = stats().problems;
+    CHECK_EQ(sl_xform_set_joint(f, 0, &m, sl_xform{1}, 0).id, 0u);
+    CHECK_EQ(stats().problems, problems + 1);
+    const sl_xform root = sl_xform_set_joint(f, 0, &m, sl_xform{0}, 0);
+    CHECK_EQ(root.id, 1u);
+    CHECK_EQ(sl_xform_set_joint(f, 0, &m, sl_xform{2}, 0).id, 0u);
+    CHECK_EQ(sl_xform_set_joint(f, 0, nullptr, root, 0).id, 0u);
+    CHECK_EQ(sl_xform_set_joint(f, 0, &m, root, 0).id, 2u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+}
+
 TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
@@ -654,7 +743,7 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
 }
 
 TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {
-    auto record = [](float x, bool reverse_snaps) {
+    auto record = [](float x, bool reverse_snaps, bool joint = true) {
         const sl_mesh mesh = make_mesh();
         const sl_material material = make_material();
         sl_frame* f = sl_frame_begin();
@@ -669,7 +758,9 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         // Literals only, no sin or cos: the inputs must be the same on every host too.
         const Mat34 a(0.6f, 0.0f, 0.8f, x, 0.0f, 1.0f, 0.0f, 2.0f, -0.8f, 0.0f, 0.6f, 3.0f);
         const Mat34 b = Mat34::from_scale({1, 2, 3});
-        const sl_xform xs[2] = {sl_xform_set(f, 0, &a, 0), sl_xform_set(f, 0, &b, SL_XF_LERP)};
+        sl_xform xs[2];
+        xs[0] = sl_xform_set(f, 0, &a, 0);
+        xs[1] = joint ? sl_xform_set_joint(f, 0, &b, xs[0], SL_XF_LERP) : sl_xform_set(f, 0, &b, SL_XF_LERP);
         sl_owner_end(f);
         sl_draw_desc d = draw_desc(mesh, material, xs, 2);
         d.range = {6, 12};
@@ -685,7 +776,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         CHECK_EQ(stats().problems, 0u);
         return sl_render_frame_hash();
     };
-    uint64_t first, again, reversed, moved;
+    uint64_t first, again, reversed, moved, unjointed;
     {
         Library lib;
         REQUIRE_EQ(lib.started(), SL_OK);
@@ -705,12 +796,17 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         Library lib;
         moved = record(std::nextafter(1.0f, 2.0f), false);
     }
+    {
+        Library lib;
+        unjointed = record(1.0f, false, false);
+    }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0xd51dbf9e44a0ba2full;
+    constexpr uint64_t expected = 0x9c518f5d06b62cdeull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set
     CHECK(moved != first);     // one bit of one float
+    CHECK(unjointed != first); // a joint's root
     {
         Library lib(sl_render_desc{});
         (void)record(1.0f, false);

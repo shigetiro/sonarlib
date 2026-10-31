@@ -128,6 +128,11 @@ sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint3
     return r && world ? r->xform_set(frame, id, *world, flags) : sl_xform{0};
 }
 
+sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags) {
+    Use r;
+    return r && world ? r->xform_set(frame, id, *world, flags, root) : sl_xform{0};
+}
+
 sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc) {
     Use r;
     if (!r)

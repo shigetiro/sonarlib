@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6531ull; // "slframe1"
+constexpr uint64_t hash_seed = 0x736c6672616d6532ull; // "slframe2"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -122,6 +122,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         const XformRecord& x = f.xforms[i];
         w.u64(x.id);
         w.u32(x.flags);
+        w.u32(x.root);
         w.floats(&x.world.m[0][0], 12);
     }
     for (uint32_t i = 0; i < f.draw_count; ++i) {

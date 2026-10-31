@@ -28,6 +28,7 @@ struct XformRecord {
     sl_mat34 world;
     uint64_t id; // 0: none
     uint32_t flags;
+    uint32_t root; // a joint's root transform, as its handle; 0: blends in world space
 };
 
 // An id and the transform that has it, for matching by merge-join.
@@ -70,6 +71,7 @@ struct sl_frame {
 
     // ---- Derived at submit ----
     sonar::Vector<sonar::Trs> trs;                // each transform decomposed
+    sonar::Vector<sonar::Trs> local;              // each joint's transform relative to its root, decomposed
     sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend
     sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
     uint32_t sorted_count = 0;

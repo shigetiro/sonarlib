@@ -12,7 +12,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
            draws.resize(caps.draws) && refs.resize(caps.xform_refs) && snaps.resize(caps.snaps) &&
            forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
-           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms);
+           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -125,7 +125,8 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         if (!frame.allocate(caps_))
             return SL_ERROR_OUT_OF_MEMORY;
     if (!forgets_.resize(caps_.snaps) || !pending_.resize(size_t{max_meshes} + max_materials) ||
-        !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
+        !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
+        !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
         !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
         !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views))
         return SL_ERROR_OUT_OF_MEMORY;
@@ -286,9 +287,13 @@ sl_view Renderer::frame_view(Frame* frame, const sl_view_desc& desc) {
     return {++frame->view_count};
 }
 
-sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags) {
+sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root) {
     if (!recording(frame))
         return {0};
+    if (root.id > frame->xform_count) {
+        count_problem();
+        return {0};
+    }
     if (frame->xform_count == caps_.xforms) {
         count_overflow();
         return {0};
@@ -298,7 +303,10 @@ sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, u
         OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
         id = sl_id_make(owner.owner, owner.next++);
     }
-    frame->xforms[frame->xform_count] = {world, id, flags};
+    // Joints of joints blend relative to the topmost root, which is always earlier.
+    if (root.id && frame->xforms[root.id - 1].root)
+        root.id = frame->xforms[root.id - 1].root;
+    frame->xforms[frame->xform_count] = {world, id, flags, root.id};
     return {++frame->xform_count};
 }
 
@@ -393,10 +401,17 @@ void Renderer::prepare(Frame& f) {
     IdIndex* sorted = f.sorted.data();
     uint32_t n = 0;
     for (uint32_t i = 0; i < f.xform_count; ++i) {
-        f.trs[i] = decompose(f.xforms[i].world);
+        XformRecord& x = f.xforms[i];
+        f.trs[i] = decompose(x.world);
+        // A root that cannot be inverted leaves its joints in world space, as recorded from here on.
+        Mat34 to_root;
+        if (x.root && inverse_affine(f.xforms[x.root - 1].world, to_root))
+            f.local[i] = decompose(to_root * Mat34(x.world));
+        else
+            x.root = 0;
         cause[i] = SL_SNAP_NONE;
-        if (f.xforms[i].id)
-            sorted[n++] = {f.xforms[i].id, i};
+        if (x.id)
+            sorted[n++] = {x.id, i};
     }
     std::sort(sorted, sorted + n,
               [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });

@@ -33,6 +33,15 @@ sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
     return r;
 }
 
+// Translation and scale lerped, rotation slerped (time-and-interpolation.md, Model).
+Mat34 blend(const Trs& a, const Trs& b, float t) {
+    Trs r;
+    r.translation = lerp(a.translation, b.translation, t);
+    r.rotation = slerp(a.rotation, b.rotation, t);
+    r.scale = lerp(a.scale, b.scale, t);
+    return compose(r);
+}
+
 // The camera between two: the eye (the view's inverse) blended decomposed, so an orbiting camera's eye moves along
 // the blend rather than its view translation; the projection element by element. The current camera when a view
 // matrix cannot be inverted.
@@ -56,6 +65,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         xform_match_[i] = none;
         xform_cause_[i] = cur.snap_cause[i];
+        xform_relative_[i] = 0;
     }
     // A history gap, such as a load that drew nothing for a while, matches nothing. Frames recorded without a
     // running runtime have no time and never gap.
@@ -82,15 +92,24 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 continue;
             }
             const uint32_t p = prev->sorted[j].index;
-            const Trs& a = prev->trs[p];
-            const Trs& b = cur.trs[c.index];
+            // A joint in both frames, under a root with the same identity, is judged and blended relative to it.
+            const XformRecord& xa = prev->xforms[p];
+            const XformRecord& xb = cur.xforms[c.index];
+            const bool relative = xa.root && xb.root && !(xb.flags & SL_XF_LERP) && cur.xforms[xb.root - 1].id &&
+                                  cur.xforms[xb.root - 1].id == prev->xforms[xa.root - 1].id;
+            const Trs& a = relative ? prev->local[p] : prev->trs[p];
+            const Trs& b = relative ? cur.local[c.index] : cur.trs[c.index];
+            // Relative translations are in the root's units: its scale turns them back into world distances.
+            const float moved =
+                length(b.translation - a.translation) * (relative ? largest_scale(cur.trs[xb.root - 1].scale) : 1.0f);
             if (std::fabs(dot(a.rotation, b.rotation)) < max_turn_dot) {
                 xform_cause_[c.index] = SL_SNAP_ROTATION;
-            } else if (snap_distance_ > 0.0f && length(b.translation - a.translation) >
-                                                    snap_distance_ * std::max(1.0f, largest_scale(b.scale))) {
+            } else if (snap_distance_ > 0.0f &&
+                       moved > snap_distance_ * std::max(1.0f, largest_scale(cur.trs[c.index].scale))) {
                 xform_cause_[c.index] = SL_SNAP_DISTANCE;
             } else {
                 xform_match_[c.index] = p;
+                xform_relative_[c.index] = relative ? 1 : 0;
             }
         }
     }
@@ -177,14 +196,11 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             out_xforms_[i] = prev->xforms[p].world;
         } else if (b.flags & SL_XF_LERP) {
             out_xforms_[i] = lerp_elements(prev->xforms[p].world, b.world, t);
+        } else if (xform_relative_[i]) {
+            // The root is earlier, so its presented matrix is already out, blended or snapped.
+            out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend(prev->local[p], cur.local[i], t);
         } else {
-            const Trs& ta = prev->trs[p];
-            const Trs& tb = cur.trs[i];
-            Trs blended;
-            blended.translation = lerp(ta.translation, tb.translation, t);
-            blended.rotation = slerp(ta.rotation, tb.rotation, t);
-            blended.scale = lerp(ta.scale, tb.scale, t);
-            out_xforms_[i] = compose(blended);
+            out_xforms_[i] = blend(prev->trs[p], cur.trs[i], t);
         }
     }
     for (uint32_t v = 0; v < cur.view_count; ++v) {

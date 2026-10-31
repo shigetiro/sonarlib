@@ -284,6 +284,15 @@ SL_API sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc);
    zero handle when the frame is NULL, world is NULL or the frame has max_xforms transforms. Game thread. */
 SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint32_t flags);
 
+/* Sets a joint: a transform that blends relative to `root`, an earlier transform of this frame, instead of in world
+   space (time-and-interpolation.md, Hierarchies). world is still the joint's world matrix. The presented joint is
+   the presented root times the joint's blended model-relative transform, so a limb follows a fast whole-body turn
+   instead of cutting across it, and turns and jumps are judged relative to the root. That needs the root to have
+   an id, the same in both frames; otherwise, with SL_XF_LERP, or when the root's matrix cannot be inverted, the
+   joint blends in world space. A root that is itself a joint gives its own root. The zero handle when root is
+   not an earlier transform of this frame, and as sl_xform_set. Game thread. */
+SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags);
+
 /* Adds a draw in a view of this frame. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view or transform
    not of this frame, or xform_count without xforms; SL_ERROR_BUSY when the frame's draws or transform references
    are full. Meshes, materials and ranges are checked by the sink at submit. Game thread. */

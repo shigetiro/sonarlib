@@ -49,7 +49,7 @@ class Renderer {
 
     Frame* frame_begin();
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
-    sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags);
+    sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
     void owner_begin(Frame* frame, uint64_t owner);
     void owner_end(Frame* frame);
@@ -82,7 +82,8 @@ class Renderer {
     bool recording(const Frame* frame);
     void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
-    // Submission's derived data: decomposed transforms, sorted ids and each transform's own snap cause.
+    // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids and each
+    // transform's own snap cause.
     void prepare(Frame& frame);
     // Destroys released resources no frame in a slot can still use.
     void collect();
@@ -118,6 +119,7 @@ class Renderer {
     uint64_t matched_[2] = {0, 0}; // serials of (prev, cur); {0, 0}: nothing matched yet
     Vector<uint32_t> xform_match_; // per current transform: the previous frame's, or none
     Vector<uint8_t> xform_cause_;
+    Vector<uint8_t> xform_relative_; // per current transform: matched as a joint, so it blends relative to its root
     Vector<uint32_t> view_match_;
     Vector<uint32_t> view_candidates_; // per view, for cut detection: uses of transforms its previous frame had
     Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far

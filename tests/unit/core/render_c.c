@@ -1,6 +1,7 @@
 /* Compiled as C11: the render header is valid C, and a C caller can record, submit and present a frame. */
 #include <sonar/render.h>
 
+#include <math.h>
 #include <string.h>
 
 int sl_test_render_c(void);
@@ -38,10 +39,11 @@ int sl_test_render_c(void) {
         sl_mat34 world = {{{1, 0, 0, (float)n}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
         sl_owner_begin(frame, 42);
         sl_xform xform = sl_xform_set(frame, 0, &world, 0);
+        sl_xform joint = sl_xform_set_joint(frame, 0, &world, xform, 0);
         sl_owner_end(frame);
         sl_draw_desc draw = {
             .mesh = mesh, .material = material, .xforms = &xform, .xform_count = 1, .color = {1, 1, 1, 1}};
-        ok = ok && frame && view.id == 1 && xform.id == 1 && sl_draw(frame, view, &draw) == SL_OK &&
+        ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 && sl_draw(frame, view, &draw) == SL_OK &&
              sl_frame_submit(frame) == SL_OK;
     }
     sl_resolved_frame resolved;
@@ -49,7 +51,8 @@ int sl_test_render_c(void) {
     sl_render_stats stats;
     sl_render_get_stats(&stats);
     ok = ok && sl_render_present(0.5f, &resolved) == SL_OK && resolved.serial == 2 && resolved.previous_serial == 1 &&
-         resolved.xform_count == 1 && resolved.xforms[0].m[0][3] == 1.5f && resolved.snaps[0] == SL_SNAP_NONE &&
+         resolved.xform_count == 2 && resolved.xforms[0].m[0][3] == 1.5f &&
+         fabsf(resolved.xforms[1].m[0][3] - 1.5f) < 1e-6f && resolved.snaps[0] == SL_SNAP_NONE &&
          resolved.draw_count == 1 && sl_render_frame_hash() != 0 && stats.frames_submitted == 2 && stats.problems == 0;
 
     sl_mesh_release(mesh);

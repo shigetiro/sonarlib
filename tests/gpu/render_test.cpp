@@ -1124,7 +1124,8 @@ TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     sl_shutdown();
 }
 
-TEST_CASE("gpu render: a multisampled target smooths edges, and copies, clears and motion vectors work on it") {
+TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth copies, clears and motion vectors work "
+          "on it") {
     CHECK_EQ(sl_render_get_samples(nullptr), SL_ERROR_NOT_INITIALIZED);
     // The lower-left half, cut by the diagonal: pixels it cuts are between black and white only when multisampled.
     const auto edge_pixels = [](uint32_t samples) {
@@ -1226,6 +1227,82 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, clears a
     const std::vector<uint8_t> one = scene(0), four = scene(4);
     REQUIRE_EQ(one.size(), four.size());
     CHECK(one == four);
+
+    // Depth copies read the depth each sample wrote, resolved through a color where multisampled: a near quad over
+    // a cleared depth, beside a quad that writes none, then cleared by the copy, and copied again.
+    for (const uint32_t samples : {0u, 4u}) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
+        const sl_material opaque = material(),
+                          no_write = material(SL_BLEND_OPAQUE, SL_CULL_BACK, SL_MATERIAL_NO_DEPTH_WRITE);
+        sl_texture_desc texture_desc{};
+        texture_desc.width = texture_desc.height = size;
+        texture_desc.format = SL_TEXTURE_RGBA8;
+        texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+        const sl_texture first = sl_texture_create(&texture_desc), second = sl_texture_create(&texture_desc);
+        REQUIRE(first.id != 0);
+        REQUIRE(second.id != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc cleared = view();
+        cleared.clear_depth = 0.75f;
+        const sl_view depths = sl_frame_view(frame, &cleared);
+        draw(frame, depths, {quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.25f), opaque});
+        draw(frame, depths, {quad(-1.0f, 0.75f, -0.75f, 1.0f, 0.1f), no_write});
+        sl_copy_desc copy{};
+        copy.view = depths;
+        copy.texture = first;
+        copy.format = SL_COPY_RGBA8;
+        copy.flags = SL_COPY_DEPTH | SL_COPY_CLEAR_DEPTH;
+        copy.clear_depth = 0.5f;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        const sl_view_desc plain = view(0);
+        copy.view = sl_frame_view(frame, &plain);
+        copy.texture = second;
+        copy.flags = SL_COPY_DEPTH;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+
+        const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                                  -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+        sl_mesh_desc mesh_desc{};
+        mesh_desc.vertex_count = 6;
+        mesh_desc.vertex_stride = 20;
+        mesh_desc.attributes = attributes;
+        mesh_desc.attribute_count = 2;
+        mesh_desc.vertices = vertices;
+        const sl_mesh textured = sl_mesh_create(&mesh_desc);
+        REQUIRE(textured.id != 0);
+        const auto shown = [&](sl_texture texture) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f != nullptr);
+            const sl_view_desc full = view();
+            sl_texture_binding binding{};
+            binding.texture = texture;
+            sl_draw_desc d{};
+            d.mesh = textured;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.textures = &binding;
+            d.texture_count = 1;
+            REQUIRE_EQ(sl_frame_draw(f, sl_frame_view(f, &full), &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            return Pixels();
+        };
+        // 0.25 is 0x400000 of 24 bits, 0.75 0xBFFFFF and 0.5 0x800000.
+        const Pixels near_copy = shown(first);
+        CHECK_PIXEL(near_copy, 32, 32, 64, 0, 0, 255);
+        CHECK_PIXEL(near_copy, 60, 60, 191, 255, 255, 255);
+        CHECK_PIXEL(near_copy, 2, 2, 191, 255, 255, 255);
+        const Pixels cleared_copy = shown(second);
+        CHECK_PIXEL(cleared_copy, 32, 32, 128, 0, 0, 255);
+        CHECK_PIXEL(cleared_copy, 2, 2, 128, 0, 0, 255);
+        sl_texture_release(first);
+        sl_texture_release(second);
+    }
 
     // Motion vectors are resolved like color: a quad moved whole reads its motion inside.
     Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS, 4);

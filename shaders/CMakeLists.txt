@@ -22,18 +22,28 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     mesh_combiner.vert.hlsl
     mesh_combiner_depth.frag.hlsl
     mesh_combiner_depth_motion.frag.hlsl
+    mesh_combiner_depth_motion_ms.frag.hlsl
+    mesh_combiner_depth_ms.frag.hlsl
     mesh_combiner_early.frag.hlsl
     mesh_combiner_early_motion.frag.hlsl
+    mesh_combiner_early_motion_ms.frag.hlsl
+    mesh_combiner_early_ms.frag.hlsl
     mesh_combiner_motion.frag.hlsl
     mesh_combiner_motion.vert.hlsl
+    mesh_combiner_motion_ms.frag.hlsl
+    mesh_combiner_ms.frag.hlsl
     mesh_combiner_points.vert.hlsl
     mesh_combiner_points_motion.vert.hlsl
     mesh_motion.frag.hlsl
     mesh_motion.vert.hlsl
+    mesh_motion_ms.frag.hlsl
+    mesh_ms.frag.hlsl
     mesh_points.vert.hlsl
     mesh_points_motion.vert.hlsl
     mesh_textured.frag.hlsl
     mesh_textured_motion.frag.hlsl
+    mesh_textured_motion_ms.frag.hlsl
+    mesh_textured_ms.frag.hlsl
     mesh_uv.vert.hlsl
     mesh_uv_motion.vert.hlsl
     mesh_uv_points.vert.hlsl
@@ -45,6 +55,8 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     smaa_weights_ultra.frag.hlsl
     solid_color.frag.hlsl
     solid_color_motion.frag.hlsl
+    solid_color_motion_ms.frag.hlsl
+    solid_color_ms.frag.hlsl
     textured.frag.hlsl
     transform.vert.hlsl
     ui.frag.hlsl

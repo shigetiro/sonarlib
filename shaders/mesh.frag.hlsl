@@ -1,6 +1,7 @@
 // The fragment shader of a mesh draw: the vertex color times the draw's color, discarded below the material's alpha
-// cutoff. Fragment uniform buffer 0 holds both. MESH_MOTION also writes motion (motion.hlsli).
-#include "motion.hlsli"
+// cutoff. Fragment uniform buffer 0 holds both. MESH_MOTION and MESH_DEPTH_COLOR also
+// write motion and depth (targets.hlsli).
+#include "targets.hlsli"
 
 cbuffer Draw : register(b0, space3) {
     float4 color;
@@ -20,11 +21,12 @@ float4 shade(Input input) {
     return result;
 }
 
-#ifdef MESH_MOTION
-MotionOutput main(Input input) {
-    MotionOutput output;
+#ifdef MESH_TARGETS
+TargetOutput main(Input input) {
+    TargetOutput output;
     output.color = shade(input);
-    output.motion = motion(input.motion_current, input.motion_previous);
+    WRITE_MOTION(output, input);
+    WRITE_DEPTH_COLOR(output, input.position.z);
     return output;
 }
 #else

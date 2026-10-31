@@ -4,11 +4,11 @@
 // discards the fragment below the material's alpha cutoff. Its coordinates are fixed point, in 128ths of a texel, as
 // Dolphin's are, so that the indirect lookups offset them as the hardware does. mesh_combiner_early.frag defines
 // SL_COMBINER_EARLY_DEPTH before including it, to test and write depth before it runs, and mesh_combiner_depth.frag
-// SL_COMBINER_WRITES_DEPTH, to write the depth its depth texture gives. MESH_MOTION also writes motion
-// (motion.hlsli).
+// SL_COMBINER_WRITES_DEPTH, to write the depth its depth texture gives. MESH_MOTION and MESH_DEPTH_COLOR also
+// write motion and depth (targets.hlsli).
 // Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
 // the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
-#include "motion.hlsli"
+#include "targets.hlsli"
 
 cbuffer Combiner : register(b0, space3) {
     uint stage_count;
@@ -311,6 +311,11 @@ struct Output {
     float4 color : SV_Target0;
 #ifdef MESH_MOTION
     float2 motion : SV_Target1;
+#ifdef MESH_DEPTH_COLOR
+    float depth_color : SV_Target2;
+#endif
+#elif defined(MESH_DEPTH_COLOR)
+    float depth_color : SV_Target1;
 #endif
 #ifdef SL_COMBINER_WRITES_DEPTH
     float depth : SV_Depth;
@@ -499,11 +504,16 @@ Output main(Input input) {
     }
     Output o;
     o.color = result;
-#ifdef MESH_MOTION
-    o.motion = motion(input.motion_current, input.motion_previous);
-#endif
+    WRITE_MOTION(o, input);
 #ifdef SL_COMBINER_WRITES_DEPTH
     o.depth = float(z) / 16777215.0;
+#endif
+#ifdef MESH_DEPTH_COLOR
+#ifdef SL_COMBINER_WRITES_DEPTH
+    o.depth_color = o.depth;
+#else
+    o.depth_color = input.position.z;
+#endif
 #endif
     return o;
 }

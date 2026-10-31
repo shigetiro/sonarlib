@@ -10,11 +10,6 @@
     [[vk::location(10)]] float4 motion_current : TEXCOORD10;                                                           \
     [[vk::location(11)]] float4 motion_previous : TEXCOORD11;
 
-struct MotionOutput {
-    float4 color : SV_Target0;
-    float2 motion : SV_Target1;
-};
-
 float2 motion(float4 current, float4 previous) {
     return previous.xy / previous.w - current.xy / current.w;
 }

@@ -476,13 +476,29 @@ enum ShaderId : uint32_t {
     fs_mesh_combiner_motion,
     fs_mesh_combiner_early_motion,
     fs_mesh_combiner_depth_motion,
+    // The same writing the depth as a color for a multisampled target (targets.hlsli), without motion vectors, then
+    // with them.
+    fs_mesh_ms,
+    fs_mesh_textured_ms,
+    fs_mesh_combiner_ms,
+    fs_mesh_combiner_early_ms,
+    fs_mesh_combiner_depth_ms,
+    fs_mesh_motion_ms,
+    fs_mesh_textured_motion_ms,
+    fs_mesh_combiner_motion_ms,
+    fs_mesh_combiner_early_motion_ms,
+    fs_mesh_combiner_depth_motion_ms,
+    // Plain, with motion, writing the depth as a color, with both.
     fs_solid_color,
     fs_solid_color_motion,
+    fs_solid_color_ms,
+    fs_solid_color_motion_ms,
     fs_copy,
     shader_count
 };
 constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
+constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
 constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color.vert",
                                                     "mesh_points.vert",
@@ -515,8 +531,20 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_combiner_motion.frag",
                                                     "mesh_combiner_early_motion.frag",
                                                     "mesh_combiner_depth_motion.frag",
+                                                    "mesh_ms.frag",
+                                                    "mesh_textured_ms.frag",
+                                                    "mesh_combiner_ms.frag",
+                                                    "mesh_combiner_early_ms.frag",
+                                                    "mesh_combiner_depth_ms.frag",
+                                                    "mesh_motion_ms.frag",
+                                                    "mesh_textured_motion_ms.frag",
+                                                    "mesh_combiner_motion_ms.frag",
+                                                    "mesh_combiner_early_motion_ms.frag",
+                                                    "mesh_combiner_depth_motion_ms.frag",
                                                     "solid_color.frag",
                                                     "solid_color_motion.frag",
+                                                    "solid_color_ms.frag",
+                                                    "solid_color_motion_ms.frag",
                                                     "copy.frag"};
 
 ShaderId mesh_vertex_shader(bool colored, bool points, bool uv) {
@@ -608,6 +636,17 @@ bool writes_motion(const PipelineKey& key) {
 gpu::ColorTarget motion_target(bool writes) {
     gpu::ColorTarget t{};
     t.format = motion_format;
+    t.write_mask = writes ? 0 : gpu::write_none;
+    return t;
+}
+
+// A multisampled main target's depth as a color, which resolves where its depth cannot, for depth copies to read:
+// written by the draws and clears that write depth.
+constexpr gpu::Format depth_color_format = gpu::Format::r32_float;
+
+gpu::ColorTarget depth_color_target(bool writes) {
+    gpu::ColorTarget t{};
+    t.format = depth_color_format;
     t.write_mask = writes ? 0 : gpu::write_none;
     return t;
 }
@@ -826,9 +865,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* motion = nullptr;
         gpu::Texture* color_ms = nullptr;
         gpu::Texture* motion_ms = nullptr;
+        gpu::Texture* depth_color = nullptr;
+        gpu::Texture* depth_color_ms = nullptr;
     };
     bool create_targets(uint32_t width, uint32_t height, Targets& out);
-    Targets targets() const { return {color_, depth_, motion_, color_ms_, motion_ms_}; }
+    Targets targets() const { return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_}; }
     void set_targets(const Targets& t);
     void release(const Targets& t);
     // Makes the pipelines the list at list_path_ names, at init.
@@ -855,6 +896,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Draws a clear with a clear pipeline over the pass's viewport and scissor.
     void draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::GraphicsPipeline* pipeline, float depth,
                     const sl_vec4& color);
+    // The depth color's attachment, from load: resolved, and its samples kept, only when the frame has copies (keep),
+    // the one thing that reads it.
+    gpu::ColorAttachment depth_color_attachment(gpu::LoadOp load, bool keep, bool cycle) const {
+        if (keep)
+            return main_attachment(depth_color_, depth_color_ms_, load, true, cycle, {1.0f, 0.0f, 0.0f, 0.0f});
+        return {depth_color_ms_, 0, 0, load, gpu::StoreOp::dont_care, {1.0f, 0.0f, 0.0f, 0.0f}, nullptr, cycle, false};
+    }
     // Begins the frame's pass on the main target: from black and far depth when first, otherwise from what it
     // holds. When the frame has copies, which read the target between passes, what each pass draws is kept for the
     // next: its depth, and its samples when multisampled.
@@ -926,6 +974,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // each pass, and depth_ is multisampled too. Else null.
     gpu::Texture* color_ms_ = nullptr;
     gpu::Texture* motion_ms_ = nullptr;
+    // With depth_colors_, the multisampled depth as a color, resolved into depth_color_ for depth copies; else null.
+    gpu::Texture* depth_color_ = nullptr;
+    gpu::Texture* depth_color_ms_ = nullptr;
+    bool depth_colors_ = false;   // set by init: multisampled, and the GPU resolves depth_color_format
     uint32_t samples_ = 1;        // set by init: the main target's samples a pixel, which its pipelines bake
     bool motion_vectors_ = false; // set by init: main-target pipelines then write motion_ too
     gpu::Format depth_format_ = gpu::Format::invalid;
@@ -1110,8 +1162,13 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         }
     if (samples_ != asked)
         SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked, samples_);
-    if (samples_ > 1)
-        depth_sampled_ = false; // a multisampled depth cannot be resolved for copies to read
+    if (samples_ > 1) {
+        // A multisampled depth cannot be resolved or sampled: copies read its color instead, where the GPU has one.
+        depth_sampled_ = false;
+        depth_colors_ = device_->supports_format(depth_color_format, gpu::TextureType::tex2d,
+                                                 gpu::texture_color_target | gpu::texture_sampler) &&
+                        device_->supports_samples(depth_color_format, samples_);
+    }
     Targets made;
     if (!create_targets(target_width_, target_height_, made))
         return SL_ERROR_OUT_OF_MEMORY;
@@ -1575,10 +1632,13 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     const bool colored = key.color_format != no_color;
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
-    // The 2D layer has no depth and no motion.
+    // The 2D layer has no depth and no motion. On the main target every draw takes the motion shaders where it has
+    // motion, its write masked where the draw writes none, so a depth color is always the next target.
     const bool layer = key.target != 0;
-    const bool moves = motion_vectors_ && !layer && writes_motion(key);
-    const uint32_t vs = moves ? motion_vertex : 0, fs = moves ? motion_fragment : 0;
+    const bool motion = motion_vectors_ && !layer, moves = motion && writes_motion(key);
+    const bool depth_color = depth_colors_ && !layer;
+    const uint32_t vs = motion ? motion_vertex : 0,
+                   fs = (motion ? motion_fragment : 0) + (depth_color ? depth_color_fragment : 0);
     gpu::GraphicsPipelineDesc d{};
     d.vertex_layout.buffers[0].stride = key.stride;
     d.vertex_layout.buffer_count = 1;
@@ -1620,8 +1680,10 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.color_targets[0] =
         color_target(key.blend, key.equation, key.writes, layer ? static_cast<gpu::Format>(key.target) : color_format);
     d.color_target_count = 1;
-    if (motion_vectors_ && !layer)
+    if (motion)
         d.color_targets[d.color_target_count++] = motion_target(moves);
+    if (depth_color)
+        d.color_targets[d.color_target_count++] = depth_color_target(d.depth_stencil.depth_write);
     d.depth_format = layer ? gpu::Format::invalid : depth_format_;
     d.samples = layer ? 1 : samples_;
     d.debug_name = layer ? "layer" : "mesh";
@@ -1656,8 +1718,12 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
         if (motion_vectors_)
             t.motion_ms = make(motion_format, gpu::texture_color_target, samples_, "main motion samples");
     }
+    if (depth_colors_) {
+        t.depth_color = make(depth_color_format, sampled, 1, "main depth color");
+        t.depth_color_ms = make(depth_color_format, gpu::texture_color_target, samples_, "main depth color samples");
+    }
     if (!t.color || !t.depth || (motion_vectors_ && !t.motion) || (ms && !t.color_ms) ||
-        (ms && motion_vectors_ && !t.motion_ms)) {
+        (ms && motion_vectors_ && !t.motion_ms) || (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
         release(t);
         return false;
     }
@@ -1671,10 +1737,12 @@ void GpuSink::set_targets(const Targets& t) {
     motion_ = t.motion;
     color_ms_ = t.color_ms;
     motion_ms_ = t.motion_ms;
+    depth_color_ = t.depth_color;
+    depth_color_ms_ = t.depth_color_ms;
 }
 
 void GpuSink::release(const Targets& t) {
-    for (gpu::Texture* texture : {t.color, t.depth, t.motion, t.color_ms, t.motion_ms})
+    for (gpu::Texture* texture : {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms})
         device_->release(texture);
 }
 
@@ -1709,11 +1777,11 @@ bool GpuSink::create_white() {
 }
 
 gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth) {
-    // A color clear of the main target clears its motion too.
-    const bool motion = motion_vectors_ && depth;
+    // A color clear of the main target clears its motion too, and a depth clear its depth color.
+    const bool motion = motion_vectors_ && depth, depth_color = depth_colors_ && depth;
     gpu::GraphicsPipelineDesc d{};
     d.vertex = shaders_[vs_clear];
-    d.fragment = shaders_[motion && kind != clear_depth ? fs_solid_color_motion : fs_solid_color];
+    d.fragment = shaders_[fs_solid_color + (motion ? 1u : 0u) + (depth_color ? 2u : 0u)];
     d.rasterizer.cull = gpu::CullMode::none;
     d.depth_stencil.depth_test = kind != clear_color;
     d.depth_stencil.depth_write = kind != clear_color;
@@ -1724,6 +1792,8 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Forma
     d.color_target_count = 1;
     if (motion)
         d.color_targets[d.color_target_count++] = motion_target(kind != clear_depth);
+    if (depth_color)
+        d.color_targets[d.color_target_count++] = depth_color_target(kind != clear_color);
     d.depth_format = depth ? depth_format_ : gpu::Format::invalid;
     d.samples = depth ? samples_ : 1;
     d.debug_name = depth ? "view clear" : "layer clear";
@@ -1844,6 +1914,8 @@ bool GpuSink::clear_target() {
     pass.color_count = 1;
     if (motion_)
         pass.color[pass.color_count++] = main_attachment(motion_, motion_ms_, gpu::LoadOp::clear, false, false, {});
+    if (depth_color_ms_)
+        pass.color[pass.color_count++] = depth_color_attachment(gpu::LoadOp::clear, false, false);
     pass.depth.texture = depth_;
     pass.depth.load = gpu::LoadOp::clear;
     pass.depth.store = gpu::StoreOp::store;
@@ -1949,6 +2021,8 @@ gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, b
     desc.color_count = 1;
     if (motion_)
         desc.color[desc.color_count++] = main_attachment(motion_, motion_ms_, load, keep, first, {});
+    if (depth_color_ms_)
+        desc.color[desc.color_count++] = depth_color_attachment(load, keep, first);
     desc.depth = {depth_,
                   load,
                   keep ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
@@ -2016,10 +2090,10 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     const TextureMirror& t = textures_[handle_index(copy.texture.id)];
     if (!t.texture || !t.copy_target || device_scale(t) != scale_)
         return; // reported when it was made or rescaled
-    if ((copy.flags & SL_COPY_DEPTH) && !depth_sampled_) {
+    if ((copy.flags & SL_COPY_DEPTH) && !depth_sampled_ && !depth_color_) {
         if (!depth_copy_logged_)
-            SL_WARN("render", "the GPU sink cannot sample its depth (the GPU cannot, or it is multisampled): depth "
-                              "copies are skipped");
+            SL_WARN("render", "the GPU cannot sample the GPU sink's depth, or resolve it as a color when "
+                              "multisampled: depth copies are skipped");
         depth_copy_logged_ = true;
         return;
     }
@@ -2060,7 +2134,10 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(out_w), static_cast<float>(out_h), 0.0f, 1.0f});
     device_->set_scissor(pass, {0, 0, static_cast<int32_t>(out_w), static_cast<int32_t>(out_h)});
     const gpu::TextureSamplerBinding sources[2] = {{color_, white_sampler_},
-                                                   {depth_sampled_ ? depth_ : white_, white_sampler_}};
+                                                   {depth_sampled_ ? depth_
+                                                    : depth_color_ ? depth_color_
+                                                                   : white_,
+                                                    white_sampler_}};
     device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, sources, 2);
     device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
     device_->draw(pass, 3, 1, 0, 0);

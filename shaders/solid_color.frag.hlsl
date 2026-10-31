@@ -1,16 +1,19 @@
-// Fills every fragment with one color from fragment uniform buffer 0. MESH_MOTION also writes no motion
-// (motion.hlsli), for clears of a target that has it.
-#include "motion.hlsli"
+// Fills every fragment with one color from fragment uniform buffer 0. MESH_MOTION also writes no motion, and
+// MESH_DEPTH_COLOR the clear's depth (targets.hlsli), for clears of a target that has them.
+#include "targets.hlsli"
 
 cbuffer SolidColor : register(b0, space3) {
     float4 color;
 };
 
-#ifdef MESH_MOTION
-MotionOutput main() {
-    MotionOutput output;
+#ifdef MESH_TARGETS
+TargetOutput main(float4 position : SV_Position) {
+    TargetOutput output;
     output.color = color;
+#ifdef MESH_MOTION
     output.motion = float2(0.0, 0.0);
+#endif
+    WRITE_DEPTH_COLOR(output, position.z);
     return output;
 }
 #else

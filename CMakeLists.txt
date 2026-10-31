@@ -19,9 +19,16 @@ option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL}
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers this build runs (unit, synthetic, corpus, port); check-tests fails if any of their tests did not run")
 
+option(SONAR_WITH_SDL3 "Build the SDL3 platform backend: windows, displays and devices (OFF: headless only)" ON)
+option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
+
 find_package(Threads REQUIRED)
+if(SONAR_WITH_SDL3)
+    include(SonarSdl3)
+endif()
 
 add_subdirectory(src/base)
+add_subdirectory(src/platform)
 add_subdirectory(src/core)
 # The tests run the examples' game code, so it builds with either.
 if(SONAR_BUILD_EXAMPLES OR SONAR_BUILD_TESTS)

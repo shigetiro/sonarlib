@@ -1,0 +1,15 @@
+# platform: the SDL3 backend for windows, displays, events and gamepads (architecture.md, Layers). Private to
+# core: its header names no SDL type, and only core links it. Without SDL3 it builds as the null platform, and
+# core runs headless.
+if(SONAR_WITH_SDL3)
+    add_library(sonar_platform STATIC sdl3/sdl3_platform.cpp)
+    target_link_libraries(sonar_platform PRIVATE ${SONAR_SDL3_TARGET})
+else()
+    add_library(sonar_platform STATIC null_platform.cpp)
+endif()
+target_include_directories(sonar_platform
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    # The input.h types the events carry; the backend calls nothing in core.
+    PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_link_libraries(sonar_platform PUBLIC sonar::base)
+sl_target_defaults(sonar_platform)

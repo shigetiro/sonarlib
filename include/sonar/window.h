@@ -1,0 +1,203 @@
+/* Windows and displays (platform.md, Windows and displays) and presentation pacing (time-and-interpolation.md,
+   Presentation and pacing). Part of the runtime module; the header is its own because it is the platform-facing
+   half: windows, displays and the platform's event queue, and the presenter each window has.
+
+   The window system runs on SDL3, which no header of the library names. sl_window_init starts it after sl_init;
+   sl_window_shutdown or sl_shutdown stops it. While it is stopped, calls fail with SL_ERROR_NOT_INITIALIZED or
+   return zero. A build without SDL3 (SONAR_WITH_SDL3=OFF) has no window system: sl_window_init returns
+   SL_ERROR_UNSUPPORTED, and the rest of the library works headless.
+
+   Events. sl_window_pump drains the platform's event queue, once per main loop iteration. Window and display
+   changes update what the queries below return. Keyboard, mouse and gamepad events go to the input module
+   (input.h) as one of its backends: every keyboard is one keyboard device and every mouse one mouse device, and
+   each gamepad is a device of its own. Devices join input when they appear, or at the first pump after
+   sl_input_init for those already present, with what they hold at that moment. Event times are converted from
+   the platform's clock to the runtime's (sl_runtime_time_ns, or the host clock while the runtime is stopped): an
+   event keeps its age, measured at the pump, so the time the platform stamped it with survives the conversion.
+
+   Presentation. Each window has a presenter: sl_window_frame_begin waits as the window's pacing requires and
+   picks the frame's presentation time, and sl_window_present presents and records the frame. Until the render
+   module exists (M2) a present shows the window's black software surface, which is enough to drive the pacing.
+   Presenter times are on the host clock (sl_time_now_ns), the runtime's clock outside deterministic mode.
+
+   Threads. Every function here is for the main thread: SDL requires windows and events there on macOS. */
+#ifndef SONAR_WINDOW_H
+#define SONAR_WINDOW_H
+
+#include <sonar/base/rate.h>
+#include <sonar/sonar.h>
+
+SL_EXTERN_C_BEGIN
+
+/* Most windows open at once. */
+#define SL_WINDOW_MAX 8
+/* Presented frames each window keeps records of. */
+#define SL_WINDOW_FRAME_RECORDS 256
+/* Longest display name kept, including the terminating NUL. */
+#define SL_DISPLAY_NAME_MAX 64
+
+/* A window. A zero handle is invalid. */
+typedef struct sl_window {
+    uint32_t id;
+} sl_window;
+
+/* A display, for as long as it stays connected. A zero handle is invalid; in descriptors it means the primary
+   display. */
+typedef struct sl_display {
+    uint32_t id;
+} sl_display;
+
+/* ---- Lifetime ---------------------------------------------------------------------------------------------- */
+
+/* A zeroed field means its documented default. */
+typedef struct sl_window_init_desc {
+    /* The platform's video driver by name, such as "x11", "wayland", "windows" or "cocoa", or "dummy" and
+       "offscreen" for no output at all (tests); it overrides the SDL_VIDEO_DRIVER environment variable. NULL: the
+       environment's choice, else the platform's default. */
+    const char* video_driver;
+} sl_window_init_desc;
+
+/* Starts the window system; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
+   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_UNSUPPORTED in a build without SDL3 or when no video driver
+   starts. Gamepads are optional: when they cannot start, windows still work. Main thread. */
+SL_API sl_result sl_window_init(const sl_window_init_desc* desc);
+/* Destroys every window, removes the window system's devices from input, and stops it. sl_shutdown does this too.
+   Main thread. */
+SL_API void sl_window_shutdown(void);
+/* Nonzero while started. Main thread. */
+SL_API int sl_window_is_initialized(void);
+
+/* ---- Displays ---------------------------------------------------------------------------------------------- */
+
+/* Whether the display varies its refresh rate to follow presents. */
+typedef enum sl_display_vrr {
+    SL_DISPLAY_VRR_UNKNOWN = 0, /* the platform does not say; SDL 3.4 reports it nowhere */
+    SL_DISPLAY_VRR_OFF = 1,
+    SL_DISPLAY_VRR_ON = 2
+} sl_display_vrr;
+
+typedef struct sl_display_info {
+    char name[SL_DISPLAY_NAME_MAX]; /* UTF-8, cut to fit */
+    int32_t x, y;                   /* the display's desktop area, in screen coordinates */
+    uint32_t width, height;
+    uint32_t pixel_width, pixel_height; /* the current mode, in pixels */
+    sl_rate refresh_rate;               /* the current mode's, exact where the platform gives it; {0, 0} unknown */
+    float content_scale;                /* the desktop's UI scale: 1 at 96 DPI on Windows, 2 on a Retina display */
+    sl_display_vrr vrr;
+} sl_display_info;
+
+/* Writes up to `capacity` connected displays, the primary first, and returns how many are connected. Main
+   thread. */
+SL_API uint32_t sl_display_list(sl_display* out, uint32_t capacity);
+/* The display's current information, read from the platform now. SL_ERROR_NOT_FOUND for a display no longer
+   connected. Main thread. */
+SL_API sl_result sl_display_get_info(sl_display display, sl_display_info* out);
+
+/* ---- Windows ----------------------------------------------------------------------------------------------- */
+
+typedef enum sl_window_mode {
+    SL_WINDOW_WINDOWED = 0,
+    SL_WINDOW_BORDERLESS = 1, /* fullscreen at the desktop's own mode: no mode switch */
+    SL_WINDOW_EXCLUSIVE = 2   /* fullscreen, owning the display, in the display's desktop resolution and rate */
+} sl_window_mode;
+
+/* sl_window_desc.flags */
+#define SL_WINDOW_NO_HIGH_DPI 0x1u /* render at the logical size on high-DPI displays, scaled up by the platform */
+#define SL_WINDOW_FIXED_SIZE 0x2u  /* the player cannot resize the window */
+
+/* How each presented frame is paced (time-and-interpolation.md, Presentation and pacing). */
+typedef enum sl_pacing {
+    SL_PACING_VSYNC = 0,     /* FIFO present: one frame per refresh */
+    SL_PACING_MAILBOX = 1,   /* low-latency vsync; FIFO plus the limiter at the refresh rate where it is missing */
+    SL_PACING_IMMEDIATE = 2, /* present without waiting, tearing allowed */
+    SL_PACING_LIMITER = 3    /* sleep, then spin, to a target rate, presenting without waiting: for variable
+                                refresh rate displays and frame caps */
+} sl_pacing;
+
+/* A zeroed field means its documented default. */
+typedef struct sl_window_desc {
+    const char* title;   /* UTF-8; NULL: "sonarlib" */
+    uint32_t width;      /* the windowed size, in screen coordinates; 0: 1280 by 960 */
+    uint32_t height;     /* 0: 960 when width is 0, else width * 3 / 4 */
+    sl_window_mode mode; /* default windowed */
+    sl_display display;  /* where it opens; 0: the primary display */
+    uint32_t flags;      /* SL_WINDOW_* */
+    sl_pacing pacing;    /* default VSync */
+    sl_rate frame_limit; /* the limiter's target rate; {0, 0}: the display's refresh rate */
+} sl_window_desc;
+
+/* Opens a window and shows it. The zero handle when the window system is stopped, SL_WINDOW_MAX windows are open,
+   desc is invalid or the platform refuses. Main thread. */
+SL_API sl_window sl_window_create(const sl_window_desc* desc);
+/* Closes the window. Main thread. */
+SL_API void sl_window_destroy(sl_window window);
+
+/* Switches between windowed, borderless and exclusive, on `display` (0: the display the window is on).
+   Fullscreen on another display moves the window there first. SL_ERROR_UNSUPPORTED when the platform refuses the
+   mode. Main thread. */
+SL_API sl_result sl_window_set_mode(sl_window window, sl_window_mode mode, sl_display display);
+
+typedef struct sl_window_info {
+    uint32_t width, height;             /* the window's size in screen coordinates */
+    uint32_t pixel_width, pixel_height; /* the drawable size in pixels: what rendering uses */
+    float pixel_density;                /* pixels per screen coordinate */
+    sl_window_mode mode;                /* as the platform reports it now */
+    sl_display display;                 /* the display the window is on */
+    sl_rate refresh_rate;               /* that display's, re-read whenever the window moves to another display or
+                                           the display's mode changes; {0, 0} unknown */
+    sl_display_vrr vrr;
+    sl_pacing pacing;    /* the mode asked for */
+    sl_rate frame_limit; /* the limiter's rate in effect, after fallbacks; {0, 0}: none */
+    uint8_t focused;     /* nonzero while it has keyboard focus */
+    uint8_t minimized;
+    uint8_t close_requested; /* the player asked to close it; the port decides what that means */
+    uint8_t present_wait;    /* nonzero when presents wait for the display: FIFO */
+} sl_window_info;
+
+/* SL_ERROR_INVALID_ARGUMENT for a stale window. Main thread. */
+SL_API sl_result sl_window_get_info(sl_window window, sl_window_info* out);
+
+/* Nonzero once the platform asked the application to quit: the last window closed, a signal, or the OS's quit
+   command. Main thread. */
+SL_API int sl_window_quit_requested(void);
+
+/* Drains the platform's events: updates windows and displays, reports devices and their events to input, then
+   calls sl_input_update. Once per main loop iteration, before the runtime waits for the next tick, so every event
+   the platform delivered by then reaches its partition (input.h, Delivery). Never allocates. Main thread. */
+SL_API sl_result sl_window_pump(void);
+
+/* ---- Presentation ------------------------------------------------------------------------------------------ */
+
+/* Sets the window's pacing and the limiter's rate ({0, 0}: the display's refresh rate). Where the window cannot
+   present as the mode asks, the nearest it can is used: see time-and-interpolation.md. The limiter's schedule
+   restarts. SL_ERROR_INVALID_ARGUMENT for an unknown mode, an invalid rate or a stale window. Main thread. */
+SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
+
+/* Begins a presented frame: applies pending SL_SETTING_APPLY_FRAME settings, waits as the pacing's limiter
+   requires, and returns the frame's presentation time on the host clock: the time to compute alpha for. 0 for a
+   stale window. Main thread. */
+SL_API uint64_t sl_window_frame_begin(sl_window window);
+/* Presents the frame and records it with its alpha. SL_ERROR_IO when the platform failed to present. Main
+   thread. */
+SL_API sl_result sl_window_present(sl_window window, float alpha);
+
+/* One presented frame. */
+typedef struct sl_frame_record {
+    uint64_t index;       /* the window's presented frames, counting from 0 */
+    uint64_t start_ns;    /* when the frame began, after the limiter's wait: its presentation time */
+    uint64_t present_ns;  /* when the present returned */
+    uint64_t cpu_ns;      /* from start_ns to the present call: the frame's CPU time */
+    uint64_t gpu_ns;      /* the GPU's time for the frame; 0 until the render module measures it */
+    uint64_t interval_ns; /* present_ns minus the previous frame's; 0 for the first */
+    uint64_t wait_ns;     /* how long the limiter waited before the frame began */
+    float alpha;          /* as given to sl_window_present */
+    uint32_t reserved;
+} sl_frame_record;
+
+/* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
+   returns how many it wrote. Main thread. */
+SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, uint32_t capacity);
+
+SL_EXTERN_C_END
+
+#endif

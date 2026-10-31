@@ -41,6 +41,16 @@ sl_add_test(core_runtime TIER unit SOURCES unit/core/runtime_test.cpp LIBRARIES 
 sl_add_test(core_runtime_os TIER unit SOURCES unit/core/runtime_os_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_runtime_loop TIER unit SOURCES unit/core/runtime_loop_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_mem_arena TIER unit SOURCES unit/core/mem_arena_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_pacer TIER unit SOURCES unit/core/pacer_test.cpp LIBRARIES sonar_core_internal)
+if(SONAR_WITH_SDL3)
+    # SDL's dummy video driver and a virtual gamepad: no display server or pads needed. Real pads are hidden from
+    # the test, and pads send events without window focus.
+    sl_add_test(core_window TIER unit SOURCES unit/core/window_test.cpp LIBRARIES sonar::core ${SONAR_SDL3_TARGET})
+    if(TEST core_window)
+        set_tests_properties(core_window PROPERTIES ENVIRONMENT
+            "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
+    endif()
+endif()
 
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")

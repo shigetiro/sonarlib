@@ -166,6 +166,8 @@ namespace sonar {
 
 // Shuts the library's input down, for sl_shutdown.
 void input_shutdown();
+// Counts the library's input inits, so a backend that keeps devices knows when to add them again. Any thread.
+uint64_t input_generation();
 
 // The runtime's partition hooks: sl_input_begin_tick and sl_input_begin_retrace on the library's instance, doing
 // nothing while input is not initialized. The runtime calls them under its lock, at each tick boundary: first

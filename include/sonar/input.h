@@ -309,7 +309,8 @@ typedef struct sl_input_event {
 /* What the module asks of the backend. Called on the main thread, from sl_input_update and sl_input_shutdown. */
 typedef struct sl_input_backend {
     /* Sets a rumbling device's motor: intensity 0 stops it, 1 is full strength. hard_stop is nonzero when the
-       game asked for a hard stop (the motor brakes) rather than a stop (it coasts). NULL: rumble goes nowhere. */
+       game asked for a hard stop (the motor brakes) rather than a stop (it coasts). NULL: the window system's
+       gamepads (window.h), and nowhere while it is stopped. */
     void (*rumble)(void* user, sl_input_device device, uint64_t backend_id, float intensity, int hard_stop);
     void* user;
 } sl_input_backend;

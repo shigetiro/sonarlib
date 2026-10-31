@@ -2,12 +2,15 @@
 
 ## Windows and displays
 
-SDL3 provides windows and display information. sonarlib adds:
+SDL3 provides windows and display information through `include/sonar/window.h`. The SDL code sits in a private backend (`src/platform/`); games never include SDL. sonarlib adds:
 
-- **Window modes.** Windowed, borderless fullscreen, and exclusive fullscreen, with display selection.
-- **High-DPI.** Rendering uses the drawable size. Logical-to-output mapping is described in [rendering.md](rendering.md).
-- **Refresh rate.** Detected per display, and re-read when the window changes displays. Variable refresh rate is detected where the platform reports it.
+- **Window modes.** Windowed, borderless fullscreen, and exclusive fullscreen, with display selection. Exclusive fullscreen uses the display mode closest to the desktop's.
+- **High-DPI.** On unless a window opts out. Rendering uses the drawable size (`pixel_width`, `pixel_height`). Logical-to-output mapping is described in [rendering.md](rendering.md).
+- **Refresh rate.** Read per display as an exact rate, and re-read when the window moves to another display or the displays change. Variable refresh rate is reported as unknown: SDL 3.4 does not report it.
 - **Present-mode fallback.** Covered in [time-and-interpolation.md](time-and-interpolation.md).
+- **Events.** `sl_window_pump`, on the main thread, takes SDL's events: the keyboard, mouse and gamepads go to input, and window close and quit requests to the port. Input that starts after the devices appeared, or starts again, gets every device at the next pump, with the keys and buttons held at that moment.
+- **Event times.** SDL stamps events on its own clock. The pump keeps each event's age as of the pump and measures it back from the runtime's clock, or from the host clock while the runtime is stopped. The error is the time between two clock reads, well under a millisecond.
+- **No SDL.** A build without SDL3 (`SONAR_WITH_SDL3=OFF`) keeps the API, whose initialization returns `SL_ERROR_UNSUPPORTED`; the rest of core builds and tests headless.
 
 ## Input
 
@@ -16,7 +19,8 @@ SDL3 provides windows and display information. sonarlib adds:
 SDL3 gamepads, keyboard, mouse and touch. Devices can be plugged in and removed at any time; ports are assigned automatically, and the player can reassign them.
 
 - **Removal.** A controller removed during play is reported to the game as disconnected, as the console reported a pulled cable, so the game's own handling runs. Reconnecting restores it to the same port.
-- **Rumble.** The game's motor commands (start, stop, hard stop) drive the device's rumble, scaled by a strength setting that can be zero. Devices without rumble ignore them.
+- **Identity.** A gamepad's persistent id hashes its SDL GUID with its serial number, or its device path when it has none, so the same pad finds its port again after reconnecting.
+- **Rumble.** The game's motor commands (start, stop, hard stop) drive the device's rumble, scaled by a strength setting that can be zero. Devices without rumble ignore them. SDL caps one rumble request at about 65 seconds, so the backend renews a running rumble every 30 seconds.
 
 ### Virtual controllers
 

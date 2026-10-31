@@ -79,12 +79,18 @@ Each port chooses its default mode. One tick of latency is 17 ms at 60 Hz, 33 ms
 
 | Pacing | Behavior |
 |---|---|
-| VSync | FIFO present |
-| Mailbox | Low-latency vsync. Falls back to FIFO plus the limiter where the driver lacks it. |
-| Immediate | Present without waiting, with tearing allowed |
-| Limiter | Sleep, then a short spin, to a target interval. Works with variable refresh rate displays. |
+| VSync | FIFO present. Falls back to mailbox, then immediate, plus the limiter at the refresh rate. |
+| Mailbox | Low-latency vsync. Falls back to FIFO plus the limiter where the driver lacks it, then to immediate plus the limiter. |
+| Immediate | Present without waiting, with tearing allowed. Falls back to mailbox, then FIFO. |
+| Limiter | Sleep, then a short spin, to a target interval: the window's frame limit, or the refresh rate. Presents immediate where the driver has it. Works with variable refresh rate displays. |
 
-The runtime records each presented frame's CPU time, GPU time, present interval and alpha. The overlay and the tests both read these records.
+Each window has its own pacing (`sl_window_set_pacing`). Its plan, the swap mode and the limiter's rate, is rebuilt when the pacing, the window's display or that display's refresh rate changes. An unknown refresh rate counts as 60 Hz.
+
+The limiter schedules frame *n* at anchor + *n* periods with exact rate arithmetic, so its average rate does not drift. A frame up to one period late begins at once and keeps the schedule; a frame more than one period late starts a new schedule instead of rushing frames out to catch up. A change of rate starts a new schedule too.
+
+`sl_window_frame_begin` applies pending frame-scope settings, then waits for the limiter and returns the frame's time on the host clock, for alpha. `sl_window_present` presents and records the frame. The pacer owns no loop and computes no alpha, and the present step is an interface the render module's swapchains implement in M2; until then a window presents its software surface.
+
+The runtime records each presented frame's CPU time, GPU time, present interval, limiter wait and alpha, for the latest 256 frames per window (`sl_window_frame_records`). CPU time runs from the frame's start to its submission. GPU time is 0 until the render module's timestamp queries (M2). The overlay and the tests both read these records.
 
 ## Interpolation
 

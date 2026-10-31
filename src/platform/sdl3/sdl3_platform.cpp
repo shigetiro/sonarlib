@@ -1,0 +1,503 @@
+// The platform backend on SDL3.
+#include "platform/platform.hpp"
+
+#include <sonar/base/hash.h>
+#include <sonar/base/log.h>
+#include <sonar/base/time.h>
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace sonar::platform {
+namespace {
+
+constexpr const char* log_module = "platform";
+
+// The keyboard and the mouse as devices: above every SDL joystick id, which is 32-bit.
+constexpr uint64_t keyboard_device = (uint64_t{1} << 32) | 1;
+constexpr uint64_t mouse_device = (uint64_t{1} << 32) | 2;
+
+// The window property holding the surface last cleared.
+constexpr const char* surface_property = "sonar.cleared_surface";
+
+constexpr uint32_t max_gamepads = 16;
+// SDL_RumbleGamepad lasts at most 0xFFFF ms; a running motor is renewed well before that.
+constexpr uint32_t rumble_duration_ms = 0xFFFF;
+constexpr uint64_t rumble_renew_ns = 30'000'000'000;
+
+struct Gamepad {
+    SDL_JoystickID id = 0;
+    SDL_Gamepad* pad = nullptr;
+    uint16_t motor = 0;         // the strength both motors run at; 0 stopped
+    uint64_t rumble_sdl_ns = 0; // when the running rumble was issued, on SDL's clock
+};
+
+struct State {
+    bool video = false;
+    bool gamepads = false;
+    bool announced = false; // the keyboard and the mouse were added
+    Gamepad pads[max_gamepads];
+};
+
+State g_state;
+
+Gamepad* find_pad(uint64_t device) {
+    if (device == 0 || device > UINT32_MAX)
+        return nullptr;
+    for (Gamepad& pad : g_state.pads)
+        if (pad.pad && pad.id == static_cast<SDL_JoystickID>(device))
+            return &pad;
+    return nullptr;
+}
+
+SDL_Window* window_of(uint32_t window) { return window ? SDL_GetWindowFromID(window) : nullptr; }
+
+uint32_t to_u32(int value) { return value > 0 ? static_cast<uint32_t>(value) : 0; }
+
+// A physical gamepad's identity across reconnects: its GUID with its serial, or with its device path when it has
+// no serial. A pad with neither gets no identity, so a reconnect is a new device.
+uint64_t persistent_id(SDL_Gamepad* pad, SDL_JoystickID id) {
+    const SDL_GUID guid = SDL_GetGamepadGUIDForID(id);
+    const char* tail = SDL_GetGamepadSerial(pad);
+    if (!tail || !*tail)
+        tail = SDL_GetGamepadPath(pad);
+    if (!tail || !*tail)
+        return 0;
+    const uint64_t seed = sl_hash64(guid.data, sizeof(guid.data), 0);
+    const uint64_t hash = sl_hash64(tail, std::strlen(tail), seed);
+    return hash ? hash : 1;
+}
+
+void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
+    emitted = false;
+    if (find_pad(id))
+        return;
+    Gamepad* slot = nullptr;
+    for (Gamepad& pad : g_state.pads)
+        if (!pad.pad) {
+            slot = &pad;
+            break;
+        }
+    if (!slot) {
+        SL_WARN(log_module, "more than %u gamepads; ignoring %s", max_gamepads, SDL_GetGamepadNameForID(id));
+        return;
+    }
+    SDL_Gamepad* pad = SDL_OpenGamepad(id);
+    if (!pad) {
+        SL_WARN(log_module, "cannot open gamepad %u: %s", static_cast<unsigned>(id), SDL_GetError());
+        return;
+    }
+    *slot = Gamepad{id, pad, 0, 0};
+    const SDL_PropertiesID props = SDL_GetGamepadProperties(pad);
+    out = Event{};
+    out.kind = EventKind::device_added;
+    out.device = id;
+    out.device_kind = SL_INPUT_DEVICE_GAMEPAD;
+    out.caps =
+        SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? SL_INPUT_DEVICE_CAN_RUMBLE : 0u;
+    out.persistent_id = persistent_id(pad, id);
+    emitted = true;
+    SL_INFO(log_module, "gamepad %u: %s", static_cast<unsigned>(id), SDL_GetGamepadName(pad));
+}
+
+bool close_pad(SDL_JoystickID id) {
+    Gamepad* pad = find_pad(id);
+    if (!pad)
+        return false;
+    SDL_CloseGamepad(pad->pad);
+    *pad = Gamepad{};
+    return true;
+}
+
+sl_input_event input_event(uint64_t time_ns, sl_input_event_type type, uint32_t code, int32_t value) {
+    return {time_ns, static_cast<uint16_t>(type), static_cast<uint16_t>(code), value};
+}
+
+// One SDL event as at most one platform event. False when it is none of ours.
+bool translate(const SDL_Event& e, uint64_t host_now, uint64_t sdl_now, Event& out) {
+    // The event's age at this poll, on the host clock.
+    const uint64_t stamp = std::min<uint64_t>(e.common.timestamp, sdl_now);
+    const uint64_t age = sdl_now - stamp;
+    const uint64_t time = host_now > age ? host_now - age : 0;
+
+    out = Event{};
+    switch (e.type) {
+    case SDL_EVENT_QUIT: out.kind = EventKind::quit; return true;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        out.kind = EventKind::window_close;
+        out.window = e.window.windowID;
+        return true;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        out.kind = EventKind::window_display;
+        out.window = e.window.windowID;
+        return true;
+    case SDL_EVENT_DISPLAY_ADDED:
+    case SDL_EVENT_DISPLAY_REMOVED:
+    case SDL_EVENT_DISPLAY_MOVED:
+    case SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED:
+    case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+    case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED: out.kind = EventKind::displays_changed; return true;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        // Repeats are the OS's typing aid, not the key's state.
+        if (e.key.repeat || static_cast<uint32_t>(e.key.scancode) >= SL_INPUT_KEY_COUNT)
+            return false;
+        out.kind = EventKind::input;
+        out.device = keyboard_device;
+        out.input = input_event(time, SL_INPUT_EVENT_KEY, e.key.scancode, e.key.down ? 1 : 0);
+        return true;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        // Touches arrive as touch events too; the mouse is the mouse.
+        if (e.button.which == SDL_TOUCH_MOUSEID)
+            return false;
+        out.kind = EventKind::input;
+        out.device = mouse_device;
+        out.input = input_event(time, SL_INPUT_EVENT_MOUSE_BUTTON, e.button.button, e.button.down ? 1 : 0);
+        return true;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (!find_pad(e.gbutton.which) || e.gbutton.button >= SL_INPUT_GAMEPAD_BUTTON_COUNT)
+            return false;
+        out.kind = EventKind::input;
+        out.device = e.gbutton.which;
+        out.input = input_event(time, SL_INPUT_EVENT_GAMEPAD_BUTTON, e.gbutton.button, e.gbutton.down ? 1 : 0);
+        return true;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (!find_pad(e.gaxis.which) || e.gaxis.axis >= SL_INPUT_GAMEPAD_AXIS_COUNT)
+            return false;
+        out.kind = EventKind::input;
+        out.device = e.gaxis.which;
+        out.input = input_event(time, SL_INPUT_EVENT_GAMEPAD_AXIS, e.gaxis.axis, e.gaxis.value);
+        return true;
+    case SDL_EVENT_GAMEPAD_ADDED: {
+        bool emitted = false;
+        open_pad(e.gdevice.which, out, emitted);
+        return emitted;
+    }
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        if (!close_pad(e.gdevice.which))
+            return false;
+        out.kind = EventKind::device_removed;
+        out.device = e.gdevice.which;
+        return true;
+    default: return false;
+    }
+}
+
+void renew_rumble() {
+    const uint64_t now = SDL_GetTicksNS();
+    for (Gamepad& pad : g_state.pads)
+        if (pad.pad && pad.motor && now - pad.rumble_sdl_ns >= rumble_renew_ns) {
+            SDL_RumbleGamepad(pad.pad, pad.motor, pad.motor, rumble_duration_ms);
+            pad.rumble_sdl_ns = now;
+        }
+}
+
+} // namespace
+
+// ---- Lifetime -------------------------------------------------------------------------------------------------------
+
+sl_result init(const char* video_driver) {
+    if (video_driver && *video_driver)
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, video_driver, SDL_HINT_OVERRIDE);
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        SL_ERROR(log_module, "cannot start video: %s", SDL_GetError());
+        if (video_driver && *video_driver)
+            SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        return SL_ERROR_UNSUPPORTED;
+    }
+    g_state = State{};
+    g_state.video = true;
+    // Gamepads are optional: a system without joystick support still gets windows.
+    g_state.gamepads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!g_state.gamepads)
+        SL_WARN(log_module, "no gamepads: %s", SDL_GetError());
+    SL_INFO(log_module, "SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
+            SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()),
+            SDL_GetCurrentVideoDriver());
+    return SL_OK;
+}
+
+void shutdown() {
+    if (!g_state.video)
+        return;
+    for (Gamepad& pad : g_state.pads)
+        if (pad.pad) {
+            if (pad.motor)
+                SDL_RumbleGamepad(pad.pad, 0, 0, 0);
+            SDL_CloseGamepad(pad.pad);
+        }
+    if (g_state.gamepads)
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    // SDL's own state goes once nothing else in the process uses it.
+    if (SDL_WasInit(0) == 0)
+        SDL_Quit();
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    g_state = State{};
+}
+
+// ---- Displays -------------------------------------------------------------------------------------------------------
+
+uint32_t displays(uint32_t* out, uint32_t cap) {
+    int count = 0;
+    SDL_DisplayID* list = SDL_GetDisplays(&count);
+    if (!list)
+        return 0;
+    // The primary first, the rest in SDL's order.
+    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    uint32_t written = 0;
+    if (primary && out && written < cap)
+        out[written++] = primary;
+    for (int i = 0; i < count && out && written < cap; ++i)
+        if (list[i] != primary)
+            out[written++] = list[i];
+    SDL_free(list);
+    return to_u32(count);
+}
+
+uint32_t primary_display() { return SDL_GetPrimaryDisplay(); }
+
+bool display_info(uint32_t display, DisplayInfo* out) {
+    SDL_Rect bounds;
+    if (!display || !SDL_GetDisplayBounds(display, &bounds))
+        return false;
+    *out = DisplayInfo{};
+    if (const char* name = SDL_GetDisplayName(display))
+        SDL_strlcpy(out->name, name, sizeof(out->name));
+    out->x = bounds.x;
+    out->y = bounds.y;
+    out->width = to_u32(bounds.w);
+    out->height = to_u32(bounds.h);
+    if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display)) {
+        // A mode's size is in screen coordinates; its density turns it into pixels.
+        out->pixel_width = static_cast<uint32_t>(static_cast<float>(to_u32(mode->w)) * mode->pixel_density + 0.5f);
+        out->pixel_height = static_cast<uint32_t>(static_cast<float>(to_u32(mode->h)) * mode->pixel_density + 0.5f);
+        // The exact rational rate where the driver gives one; dummy drivers report 0, unknown.
+        if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0)
+            out->refresh = sl_rate_reduce({static_cast<uint32_t>(mode->refresh_rate_numerator),
+                                           static_cast<uint32_t>(mode->refresh_rate_denominator)});
+    }
+    out->content_scale = SDL_GetDisplayContentScale(display);
+    // SDL 3.4 reports no variable refresh rate anywhere.
+    out->vrr = 0;
+    return true;
+}
+
+// ---- Windows --------------------------------------------------------------------------------------------------------
+
+uint32_t create_window(const WindowDesc& desc) {
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props)
+        return 0;
+    const int64_t centered = static_cast<int64_t>(SDL_WINDOWPOS_CENTERED_DISPLAY(desc.display));
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, centered);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, centered);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, desc.width);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, desc.height);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, desc.high_dpi);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, desc.resizable);
+    // Hidden until its mode is set, so it never flashes up windowed first.
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+    SDL_Window* window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!window) {
+        SL_ERROR(log_module, "cannot create a window: %s", SDL_GetError());
+        return 0;
+    }
+    const uint32_t id = SDL_GetWindowID(window);
+    if (desc.mode != WindowMode::windowed && set_window_mode(id, desc.mode, desc.display) != SL_OK)
+        SL_WARN(log_module, "window %u stays windowed", id);
+    SDL_ShowWindow(window);
+    return id;
+}
+
+void destroy_window(uint32_t window) {
+    if (SDL_Window* w = window_of(window))
+        SDL_DestroyWindow(w);
+}
+
+sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (mode == WindowMode::windowed)
+        return SDL_SetWindowFullscreen(w, false) ? SL_OK : SL_ERROR_UNSUPPORTED;
+    if (!display)
+        display = SDL_GetDisplayForWindow(w);
+    // A fullscreen window fills the display it is on.
+    if (display && display != SDL_GetDisplayForWindow(w)) {
+        const int centered = static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+        SDL_SetWindowPosition(w, centered, centered);
+    }
+    bool ok;
+    if (mode == WindowMode::exclusive) {
+        // The display's desktop resolution and rate, as the closest mode the display lists.
+        const SDL_DisplayMode* desktop = display ? SDL_GetDesktopDisplayMode(display) : nullptr;
+        SDL_DisplayMode closest;
+        ok = desktop &&
+             SDL_GetClosestFullscreenDisplayMode(display, desktop->w, desktop->h, desktop->refresh_rate, true,
+                                                 &closest) &&
+             SDL_SetWindowFullscreenMode(w, &closest);
+    } else {
+        ok = SDL_SetWindowFullscreenMode(w, nullptr);
+    }
+    ok = ok && SDL_SetWindowFullscreen(w, true);
+    if (!ok) {
+        SL_WARN(log_module, "window %u: cannot go fullscreen: %s", window, SDL_GetError());
+        return SL_ERROR_UNSUPPORTED;
+    }
+    return SL_OK;
+}
+
+bool window_state(uint32_t window, WindowState* out) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return false;
+    *out = WindowState{};
+    int width = 0, height = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(w, &width, &height);
+    SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    out->width = to_u32(width);
+    out->height = to_u32(height);
+    out->pixel_width = to_u32(pw);
+    out->pixel_height = to_u32(ph);
+    out->pixel_density = SDL_GetWindowPixelDensity(w);
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(w);
+    if (flags & SDL_WINDOW_FULLSCREEN)
+        out->mode = SDL_GetWindowFullscreenMode(w) ? WindowMode::exclusive : WindowMode::borderless;
+    out->display = SDL_GetDisplayForWindow(w);
+    out->focused = (flags & SDL_WINDOW_INPUT_FOCUS) != 0;
+    out->minimized = (flags & SDL_WINDOW_MINIMIZED) != 0;
+    return true;
+}
+
+// ---- Events ---------------------------------------------------------------------------------------------------------
+
+uint32_t poll(Event* out, uint32_t cap) {
+    if (!g_state.video || !out || cap == 0)
+        return 0;
+    uint32_t written = 0;
+    if (!g_state.announced) {
+        g_state.announced = true;
+        for (const uint64_t device : {keyboard_device, mouse_device}) {
+            if (written == cap)
+                break;
+            Event& e = out[written++];
+            e = Event{};
+            e.kind = EventKind::device_added;
+            e.device = device;
+            e.device_kind = device == keyboard_device ? SL_INPUT_DEVICE_KEYBOARD : SL_INPUT_DEVICE_MOUSE;
+        }
+    }
+    SDL_PumpEvents();
+    renew_rumble();
+    // One offset between the clocks for the whole call.
+    const uint64_t sdl_now = SDL_GetTicksNS();
+    const uint64_t host_now = sl_time_now_ns();
+    SDL_Event batch[64];
+    while (written < cap) {
+        const int want = static_cast<int>(std::min<uint32_t>(cap - written, 64));
+        const int got = SDL_PeepEvents(batch, want, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        if (got <= 0)
+            break;
+        for (int i = 0; i < got; ++i)
+            if (translate(batch[i], host_now, sdl_now, out[written]))
+                ++written;
+        if (got < want)
+            break;
+    }
+    return written;
+}
+
+uint32_t device_snapshot(uint64_t device, uint64_t time_ns, sl_input_event* out, uint32_t cap) {
+    uint32_t written = 0;
+    const auto put = [&](sl_input_event_type type, uint32_t code, int32_t value) {
+        if (written < cap)
+            out[written++] = input_event(time_ns, type, code, value);
+    };
+    if (device == keyboard_device) {
+        int count = 0;
+        const bool* keys = SDL_GetKeyboardState(&count);
+        for (int key = 0; keys && key < count && key < SL_INPUT_KEY_COUNT; ++key)
+            if (keys[key])
+                put(SL_INPUT_EVENT_KEY, static_cast<uint32_t>(key), 1);
+    } else if (device == mouse_device) {
+        const SDL_MouseButtonFlags buttons = SDL_GetMouseState(nullptr, nullptr);
+        for (uint32_t button = 1; button <= 5; ++button)
+            if (buttons & SDL_BUTTON_MASK(button))
+                put(SL_INPUT_EVENT_MOUSE_BUTTON, button, 1);
+    } else if (Gamepad* pad = find_pad(device)) {
+        for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT && button < SL_INPUT_GAMEPAD_BUTTON_COUNT; ++button)
+            if (SDL_GetGamepadButton(pad->pad, static_cast<SDL_GamepadButton>(button)))
+                put(SL_INPUT_EVENT_GAMEPAD_BUTTON, static_cast<uint32_t>(button), 1);
+        for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT && axis < SL_INPUT_GAMEPAD_AXIS_COUNT; ++axis)
+            if (const int16_t value = SDL_GetGamepadAxis(pad->pad, static_cast<SDL_GamepadAxis>(axis)))
+                put(SL_INPUT_EVENT_GAMEPAD_AXIS, static_cast<uint32_t>(axis), value);
+    }
+    return written;
+}
+
+void rumble(uint64_t device, float intensity) {
+    Gamepad* pad = find_pad(device);
+    if (!pad)
+        return;
+    const float clamped = std::clamp(intensity, 0.0f, 1.0f);
+    const uint16_t motor = static_cast<uint16_t>(clamped * 65535.0f + 0.5f);
+    if (motor == pad->motor)
+        return;
+    pad->motor = motor;
+    pad->rumble_sdl_ns = SDL_GetTicksNS();
+    SDL_RumbleGamepad(pad->pad, motor, motor, motor ? rumble_duration_ms : 0);
+}
+
+// ---- The window surface ---------------------------------------------------------------------------------------------
+
+uint32_t surface_swap_modes(uint32_t window) {
+    SDL_Window* w = window_of(window);
+    if (!w || !SDL_GetWindowSurface(w))
+        return 0;
+    // Vsync works only where SDL backs the surface with a texture; a native framebuffer presents at once.
+    uint32_t modes = swap_immediate;
+    if (SDL_SetWindowSurfaceVSync(w, 1))
+        modes |= swap_fifo;
+    SDL_SetWindowSurfaceVSync(w, SDL_WINDOW_SURFACE_VSYNC_DISABLED);
+    return modes;
+}
+
+bool surface_set_swap(uint32_t window, uint32_t swap) {
+    SDL_Window* w = window_of(window);
+    if (!w || !SDL_GetWindowSurface(w))
+        return false;
+    if (swap == swap_fifo)
+        return SDL_SetWindowSurfaceVSync(w, 1);
+    if (swap == swap_immediate) {
+        // Without vsync support the surface already presents at once.
+        SDL_SetWindowSurfaceVSync(w, SDL_WINDOW_SURFACE_VSYNC_DISABLED);
+        return true;
+    }
+    return false;
+}
+
+bool surface_present(uint32_t window) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return false;
+    // SDL replaces the surface when the window resizes. Nothing draws to it yet, so each new one is cleared once.
+    SDL_Surface* surface = SDL_GetWindowSurface(w);
+    if (!surface)
+        return false;
+    const SDL_PropertiesID props = SDL_GetWindowProperties(w);
+    if (SDL_GetPointerProperty(props, surface_property, nullptr) != surface) {
+        SDL_FillSurfaceRect(surface, nullptr, 0);
+        SDL_SetPointerProperty(props, surface_property, surface);
+    }
+    return SDL_UpdateWindowSurface(w);
+}
+
+} // namespace sonar::platform

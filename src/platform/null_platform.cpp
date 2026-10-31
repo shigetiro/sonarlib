@@ -1,0 +1,27 @@
+// The platform backend of a build without SDL3 (SONAR_WITH_SDL3=OFF): no windows, displays or devices. init fails,
+// so the window system never starts and nothing else here is reached.
+#include "platform/platform.hpp"
+
+namespace sonar::platform {
+
+sl_result init(const char*) { return SL_ERROR_UNSUPPORTED; }
+void shutdown() {}
+
+uint32_t displays(uint32_t*, uint32_t) { return 0; }
+uint32_t primary_display() { return 0; }
+bool display_info(uint32_t, DisplayInfo*) { return false; }
+
+uint32_t create_window(const WindowDesc&) { return 0; }
+void destroy_window(uint32_t) {}
+sl_result set_window_mode(uint32_t, WindowMode, uint32_t) { return SL_ERROR_UNSUPPORTED; }
+bool window_state(uint32_t, WindowState*) { return false; }
+
+uint32_t poll(Event*, uint32_t) { return 0; }
+uint32_t device_snapshot(uint64_t, uint64_t, sl_input_event*, uint32_t) { return 0; }
+void rumble(uint64_t, float) {}
+
+uint32_t surface_swap_modes(uint32_t) { return 0; }
+bool surface_set_swap(uint32_t, uint32_t) { return false; }
+bool surface_present(uint32_t) { return false; }
+
+} // namespace sonar::platform

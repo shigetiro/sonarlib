@@ -28,6 +28,7 @@ Every module also has a home in the repository:
 ```
 include/sonar/      public C headers: one header per core module, plus kit and format headers
 src/core/           runtime, render, audio, input, fs, os, mod, ui
+src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI), with sdlgpu/ and gl/
 src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
 formats/<name>/     each format module: include/, src/, tests/
@@ -50,7 +51,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other. `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
 5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
-7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types.
+7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events; core makes the input calls.
 
 ## Module responsibilities
 
@@ -105,7 +106,7 @@ The game thread and the main thread meet at one point: frame submission. The gam
 - **Toolchain.** CMake 3.25 or newer with presets. C11 and C++20. Clang, GCC and MSVC.
 - **Platforms.** Windows x64 and arm64, Linux x64 and arm64, macOS arm64 and x64. Android and iOS are possible later because SDL3 and the GLES path cover them.
 - **Runtime dependencies:**
-  - SDL3 3.4 or newer, from the system or vendored
+  - SDL3 3.4 or newer: the system's when CMake finds it, else fetched at 3.4.18 (`SONAR_FETCH_SDL3`, on by default) and linked statically. `SONAR_WITH_SDL3=OFF` builds without it.
   - xxHash
   - a GL loader generated from the Khronos registry
   - Dear ImGui, optional, for the overlay

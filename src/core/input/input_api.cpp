@@ -5,6 +5,7 @@
 // no instance or finishes with it before it is freed. sl_shutdown may therefore shut input down while a game
 // thread is still inside a call, such as a retrace firing in a wait.
 #include "input/input.hpp"
+#include "runtime/window.hpp"
 
 #include <sonar/base/memory.hpp>
 
@@ -21,6 +22,7 @@ struct State {
     std::mutex lifetime; // init and shutdown, one at a time
     std::atomic<Input*> instance{nullptr};
     std::atomic<uint32_t> users{0};
+    std::atomic<uint64_t> generation{0}; // successful inits
 };
 
 State& state() {
@@ -60,6 +62,8 @@ void input_shutdown() {
     mem_delete(input);
 }
 
+uint64_t input_generation() { return state().generation.load(); }
+
 void input_begin_tick(uint64_t deadline_ns) {
     Use input;
     if (input)
@@ -87,15 +91,20 @@ sl_result sl_input_init(const sl_input_desc* desc) {
     std::lock_guard lock(s.lifetime);
     if (s.instance.load())
         return SL_ERROR_ALREADY_INITIALIZED;
+    // No rumble backend named: the window system's gamepads.
+    sl_input_desc d = desc ? *desc : sl_input_desc{};
+    if (!d.backend.rumble)
+        d.backend = window_input_backend();
     Input* input = mem_new<Input>();
     if (!input)
         return SL_ERROR_OUT_OF_MEMORY;
-    const sl_result result = input->init(desc);
+    const sl_result result = input->init(&d);
     if (result != SL_OK) {
         mem_delete(input);
         return result;
     }
     s.instance.store(input);
+    s.generation.fetch_add(1);
     return SL_OK;
 }
 

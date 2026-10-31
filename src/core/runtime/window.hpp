@@ -1,0 +1,118 @@
+// The window system (include/sonar/window.h): windows, displays, the platform's events and each window's
+// presenter, over the platform backend (src/platform).
+//
+// Devices. The platform reports devices and their raw events; the window system keeps a table of them and is the
+// input module's backend: it adds each device to input with what it holds, reports its events with their times
+// moved onto the runtime's clock, and turns input's rumble requests back into platform calls. When input starts
+// after the devices appeared, or starts again, the next pump adds every device anew (input_generation()).
+//
+// Presentation. Each window has a Pacer and a PresentTarget: the window's software surface until the render module
+// (M2) gives windows swapchains. Its plan is rebuilt whenever the pacing, the window's display or that display's
+// refresh rate changes.
+//
+// The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules: the
+// main thread only. Nothing allocates after init() and the first create().
+#pragma once
+
+#include "runtime/pacer.hpp"
+
+#include <sonar/base/handle_pool.hpp>
+#include <sonar/input.h>
+#include <sonar/window.h>
+
+#include <cstdint>
+
+namespace sonar {
+
+class WindowSystem {
+  public:
+    WindowSystem() = default;
+    WindowSystem(const WindowSystem&) = delete;
+    WindowSystem& operator=(const WindowSystem&) = delete;
+    ~WindowSystem() { shutdown(); }
+
+    sl_result init(const sl_window_init_desc& desc);
+    // Removes the devices from input, closes every window and stops the platform.
+    void shutdown();
+
+    uint32_t display_list(sl_display* out, uint32_t capacity) const;
+    sl_result display_info(sl_display display, sl_display_info* out) const;
+
+    sl_window create(const sl_window_desc& desc);
+    void destroy(sl_window window);
+    sl_result set_mode(sl_window window, sl_window_mode mode, sl_display display);
+    sl_result info(sl_window window, sl_window_info* out);
+    bool quit_requested() const { return quit_; }
+
+    sl_result pump();
+
+    sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
+    uint64_t frame_begin(sl_window window);
+    sl_result present(sl_window window, float alpha);
+    uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const;
+
+    // Input's rumble request for one of the devices: ignored unless the handle and backend id are a device this
+    // system added, so a stale or foreign handle never reaches a pad.
+    void rumble(sl_input_device device, uint64_t backend_id, float intensity);
+
+  private:
+    class SurfaceTarget final : public PresentTarget {
+      public:
+        explicit SurfaceTarget(uint32_t window);
+        uint32_t swap_modes() const override { return modes_; }
+        bool set_swap(uint32_t swap) override;
+        bool present() override;
+
+      private:
+        uint32_t window_;
+        uint32_t modes_;
+    };
+
+    struct Window {
+        explicit Window(uint32_t platform_window) : id(platform_window), target(platform_window) {}
+        uint32_t id; // the platform's
+        SurfaceTarget target;
+        Pacer pacer;
+        uint32_t swap = 0; // set on the target; 0 before the first plan
+        sl_pacing pacing = SL_PACING_VSYNC;
+        sl_rate frame_limit = {0, 0}; // as asked
+        uint32_t display = 0;
+        sl_rate refresh = {0, 0};
+        sl_display_vrr vrr = SL_DISPLAY_VRR_UNKNOWN;
+        bool close_requested = false;
+    };
+
+    struct Device {
+        uint64_t backend_id = 0; // 0: a free entry
+        sl_input_device_kind kind = SL_INPUT_DEVICE_GAMEPAD;
+        uint32_t caps = 0;
+        uint64_t persistent_id = 0;
+        sl_input_device input = {0}; // 0 while input is not running
+    };
+
+    static constexpr uint32_t max_devices = 64;
+    static constexpr uint32_t max_snapshot = 64;
+
+    Window* find_platform_window(uint32_t id);
+    Device* find_device(uint64_t backend_id);
+    // Re-reads the window's display and its refresh rate, and replans when they changed or force is set.
+    void refresh_display(Window& w, bool force);
+    void replan(Window& w);
+    // Adds the device to input with what it holds now, at time_ns on the runtime's clock.
+    void attach(Device& d, uint64_t time_ns);
+
+    bool initialized_ = false;
+    bool quit_ = false;
+    uint64_t input_generation_ = 0;
+    HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
+    Device devices_[max_devices];
+};
+
+// The library's window system, for sl_shutdown: shuts it down after input, so input's last rumble stop still
+// reaches the pads.
+void window_shutdown();
+// What sl_input_init installs when its descriptor names no rumble backend: rumble on the window system's gamepads,
+// and nothing while the window system is stopped.
+sl_input_backend window_input_backend();
+
+} // namespace sonar

@@ -1,0 +1,194 @@
+// The presenter's pacing on manual time: plans and their fallbacks, the limiter's schedule, and frame records.
+#include "runtime/pacer.hpp"
+
+#include "sl_test.hpp"
+
+#include <cstdint>
+
+using namespace sonar;
+
+namespace {
+
+constexpr uint32_t all = Pacer::swap_fifo | Pacer::swap_mailbox | Pacer::swap_immediate;
+constexpr sl_rate hz60 = {60, 1};
+constexpr sl_rate hz144 = {144, 1};
+constexpr sl_rate none = {0, 0};
+constexpr uint64_t ms = 1'000'000;
+
+// Manual time whose sleeps jump to their deadlines and count themselves.
+struct FakeClock {
+    ManualTime time{1'000 * ms};
+    uint32_t sleeps = 0;
+    uint64_t last_deadline = 0;
+
+    static void sleep_until(void* self, uint64_t deadline_ns) {
+        auto* c = static_cast<FakeClock*>(self);
+        ++c->sleeps;
+        c->last_deadline = deadline_ns;
+        if (deadline_ns > c->time.now())
+            c->time.set(deadline_ns);
+    }
+    Clock clock() { return {time.source(), sleep_until, this, true}; }
+};
+
+bool same(sl_rate a, sl_rate b) { return a.num == b.num && a.den == b.den; }
+
+} // namespace
+
+TEST_CASE("pacer: each mode's plan, and its fallbacks") {
+    using P = Pacer;
+    auto plan = [](sl_pacing mode, uint32_t swaps, sl_rate limit = none, sl_rate refresh = hz144) {
+        return P::plan(mode, swaps, limit, refresh);
+    };
+
+    P::Plan p = plan(SL_PACING_VSYNC, all);
+    CHECK_EQ(p.swap, P::swap_fifo);
+    CHECK(same(p.limit, none));
+    p = plan(SL_PACING_VSYNC, P::swap_immediate);
+    CHECK_EQ(p.swap, P::swap_immediate);
+    CHECK(same(p.limit, hz144));
+    p = plan(SL_PACING_VSYNC, P::swap_mailbox | P::swap_immediate);
+    CHECK_EQ(p.swap, P::swap_mailbox);
+    CHECK(same(p.limit, hz144));
+
+    p = plan(SL_PACING_MAILBOX, all);
+    CHECK_EQ(p.swap, P::swap_mailbox);
+    CHECK(same(p.limit, none));
+    // Without mailbox: FIFO, with the limiter so it never queues images ahead.
+    p = plan(SL_PACING_MAILBOX, P::swap_fifo | P::swap_immediate);
+    CHECK_EQ(p.swap, P::swap_fifo);
+    CHECK(same(p.limit, hz144));
+    p = plan(SL_PACING_MAILBOX, P::swap_immediate);
+    CHECK_EQ(p.swap, P::swap_immediate);
+    CHECK(same(p.limit, hz144));
+
+    p = plan(SL_PACING_IMMEDIATE, all);
+    CHECK_EQ(p.swap, P::swap_immediate);
+    CHECK(same(p.limit, none));
+    CHECK_EQ(plan(SL_PACING_IMMEDIATE, P::swap_fifo | P::swap_mailbox).swap, P::swap_mailbox);
+    CHECK_EQ(plan(SL_PACING_IMMEDIATE, P::swap_fifo).swap, P::swap_fifo);
+
+    p = plan(SL_PACING_LIMITER, all, {100, 1});
+    CHECK_EQ(p.swap, P::swap_immediate);
+    CHECK(same(p.limit, {100, 1}));
+    // No rate given: the display's.
+    CHECK(same(plan(SL_PACING_LIMITER, all).limit, hz144));
+    CHECK_EQ(plan(SL_PACING_LIMITER, P::swap_fifo, {100, 1}).swap, P::swap_fifo);
+
+    // An unknown refresh rate counts as 60 Hz; a target with no swap modes presents at once.
+    p = P::plan(SL_PACING_VSYNC, 0, none, none);
+    CHECK_EQ(p.swap, P::swap_immediate);
+    CHECK(same(p.limit, hz60));
+}
+
+TEST_CASE("pacer: without a limiter frames begin at once") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    pacer.set_plan({Pacer::swap_fifo, none});
+    for (int i = 0; i < 4; ++i) {
+        const uint64_t now = fake.time.now();
+        CHECK_EQ(pacer.wait_for_present(), now);
+        fake.time.advance(3 * ms);
+        pacer.presented(fake.time.now(), fake.time.now(), 1.0f);
+    }
+    CHECK_EQ(fake.sleeps, 0u);
+}
+
+TEST_CASE("pacer: the limiter holds an exact cadence") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    const sl_rate ntsc = {60000, 1001};
+    pacer.set_plan({Pacer::swap_immediate, ntsc});
+    const uint64_t start = fake.time.now();
+    for (uint64_t n = 0; n < 600; ++n) {
+        const uint64_t begin = pacer.wait_for_present();
+        // Every frame begins on the schedule, whatever the work before it took: no drift over ten seconds.
+        CHECK_EQ(begin, start + sl_rate_time_ns(ntsc, n));
+        fake.time.advance(2 * ms + n % 5 * ms);
+        pacer.presented(fake.time.now(), fake.time.now(), 0.5f);
+    }
+    CHECK_EQ(fake.sleeps, 599u);
+}
+
+TEST_CASE("pacer: a late frame begins at once, a stall restarts the schedule") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    pacer.set_plan({Pacer::swap_immediate, {100, 1}}); // 10 ms
+    const uint64_t start = fake.time.now();
+    CHECK_EQ(pacer.wait_for_present(), start);
+
+    // 15 ms of work: frame 1 was due at 10 ms, so it begins late and frame 2 keeps its time.
+    fake.time.advance(15 * ms);
+    CHECK_EQ(pacer.wait_for_present(), start + 15 * ms);
+    fake.time.advance(1 * ms);
+    CHECK_EQ(pacer.wait_for_present(), start + 20 * ms);
+
+    // A 50 ms stall: more than a period late, so the schedule restarts where the stall ended.
+    fake.time.advance(50 * ms);
+    const uint64_t resumed = fake.time.now();
+    CHECK_EQ(pacer.wait_for_present(), resumed);
+    CHECK_EQ(pacer.wait_for_present(), resumed + 10 * ms);
+    CHECK_EQ(pacer.wait_for_present(), resumed + 20 * ms);
+
+    // A new rate restarts it too.
+    fake.time.advance(3 * ms);
+    pacer.set_plan({Pacer::swap_immediate, {50, 1}});
+    const uint64_t replanned = fake.time.now();
+    CHECK_EQ(pacer.wait_for_present(), replanned);
+    CHECK_EQ(pacer.wait_for_present(), replanned + 20 * ms);
+}
+
+TEST_CASE("pacer: records hold each frame's times and alpha") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    pacer.set_plan({Pacer::swap_immediate, {100, 1}});
+    sl_frame_record r[8];
+    CHECK_EQ(pacer.records(r, 8), 0u);
+
+    for (int i = 0; i < 3; ++i) {
+        fake.time.advance(4 * ms); // work before the frame
+        pacer.wait_for_present();
+        fake.time.advance(3 * ms); // building the frame
+        const uint64_t submit = fake.time.now();
+        fake.time.advance(1 * ms); // the present call
+        pacer.presented(submit, fake.time.now(), 0.25f * static_cast<float>(i));
+    }
+    REQUIRE_EQ(pacer.records(r, 8), 3u);
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK_EQ(r[i].index, uint64_t{i});
+        CHECK_EQ(r[i].cpu_ns, 3 * ms);
+        CHECK_EQ(r[i].gpu_ns, 0u);
+        CHECK_EQ(r[i].present_ns, r[i].start_ns + 4 * ms);
+        CHECK_EQ(r[i].alpha, 0.25f * static_cast<float>(i));
+    }
+    // The first frame began at once; the others waited 2 ms for the limiter, so presents are 10 ms apart.
+    CHECK_EQ(r[0].wait_ns, 0u);
+    CHECK_EQ(r[0].interval_ns, 0u);
+    CHECK_EQ(r[1].wait_ns, 2 * ms);
+    CHECK_EQ(r[1].interval_ns, 10 * ms);
+    CHECK_EQ(r[2].interval_ns, 10 * ms);
+
+    // A smaller buffer gets the newest.
+    REQUIRE_EQ(pacer.records(r, 2), 2u);
+    CHECK_EQ(r[0].index, 1u);
+    CHECK_EQ(r[1].index, 2u);
+}
+
+TEST_CASE("pacer: the records ring keeps the latest frames") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    const uint32_t frames = SL_WINDOW_FRAME_RECORDS * 2 + 10;
+    for (uint32_t i = 0; i < frames; ++i) {
+        pacer.wait_for_present();
+        fake.time.advance(1 * ms);
+        pacer.presented(fake.time.now(), fake.time.now(), 1.0f);
+    }
+    CHECK_EQ(pacer.frame_count(), uint64_t{frames});
+    static sl_frame_record r[SL_WINDOW_FRAME_RECORDS + 4];
+    REQUIRE_EQ(pacer.records(r, SL_WINDOW_FRAME_RECORDS + 4), uint32_t{SL_WINDOW_FRAME_RECORDS});
+    for (uint32_t i = 0; i < SL_WINDOW_FRAME_RECORDS; ++i) {
+        CHECK_EQ(r[i].index, uint64_t{frames - SL_WINDOW_FRAME_RECORDS + i});
+        CHECK_EQ(r[i].interval_ns, 1 * ms);
+    }
+    CHECK_EQ(pacer.records(nullptr, 4), 0u);
+}

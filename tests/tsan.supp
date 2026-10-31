@@ -1,0 +1,5 @@
+# ThreadSanitizer suppressions for the tests (TSAN_OPTIONS, set in CMakeLists.txt).
+
+# libdbus, which SDL3 loads on Linux, takes two of its locks in one order when SDL starts and in the other when
+# SDL quits. The window tests start and quit SDL once per case.
+deadlock:libdbus-1.so

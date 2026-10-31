@@ -1,0 +1,106 @@
+// The C API of window.h over the library's one WindowSystem. Every function is for the main thread, so a plain
+// pointer holds the instance.
+#include "runtime/window.hpp"
+
+#include <sonar/base/memory.hpp>
+
+namespace sonar {
+namespace {
+
+WindowSystem* g_windows = nullptr;
+
+void rumble(void*, sl_input_device device, uint64_t backend_id, float intensity, int) {
+    // A hard stop and a stop are the same to SDL: the motor stops.
+    if (g_windows)
+        g_windows->rumble(device, backend_id, intensity);
+}
+
+} // namespace
+
+void window_shutdown() {
+    WindowSystem* windows = g_windows;
+    g_windows = nullptr;
+    mem_delete(windows);
+}
+
+sl_input_backend window_input_backend() { return {rumble, nullptr}; }
+
+} // namespace sonar
+
+using namespace sonar;
+
+extern "C" {
+
+// ---- Lifetime -------------------------------------------------------------------------------------------------------
+
+sl_result sl_window_init(const sl_window_init_desc* desc) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (g_windows)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    WindowSystem* windows = mem_new<WindowSystem>();
+    if (!windows)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const sl_result result = windows->init(desc ? *desc : sl_window_init_desc{});
+    if (result != SL_OK) {
+        mem_delete(windows);
+        return result;
+    }
+    g_windows = windows;
+    return SL_OK;
+}
+
+void sl_window_shutdown(void) { window_shutdown(); }
+
+int sl_window_is_initialized(void) { return g_windows ? 1 : 0; }
+
+// ---- Displays -------------------------------------------------------------------------------------------------------
+
+uint32_t sl_display_list(sl_display* out, uint32_t capacity) {
+    return g_windows ? g_windows->display_list(out, capacity) : 0;
+}
+
+sl_result sl_display_get_info(sl_display display, sl_display_info* out) {
+    return g_windows ? g_windows->display_info(display, out) : SL_ERROR_NOT_INITIALIZED;
+}
+
+// ---- Windows --------------------------------------------------------------------------------------------------------
+
+sl_window sl_window_create(const sl_window_desc* desc) {
+    return g_windows ? g_windows->create(desc ? *desc : sl_window_desc{}) : sl_window{0};
+}
+
+void sl_window_destroy(sl_window window) {
+    if (g_windows)
+        g_windows->destroy(window);
+}
+
+sl_result sl_window_set_mode(sl_window window, sl_window_mode mode, sl_display display) {
+    return g_windows ? g_windows->set_mode(window, mode, display) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_window_get_info(sl_window window, sl_window_info* out) {
+    return g_windows ? g_windows->info(window, out) : SL_ERROR_NOT_INITIALIZED;
+}
+
+int sl_window_quit_requested(void) { return g_windows && g_windows->quit_requested() ? 1 : 0; }
+
+sl_result sl_window_pump(void) { return g_windows ? g_windows->pump() : SL_ERROR_NOT_INITIALIZED; }
+
+// ---- Presentation ---------------------------------------------------------------------------------------------------
+
+sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit) {
+    return g_windows ? g_windows->set_pacing(window, pacing, frame_limit) : SL_ERROR_NOT_INITIALIZED;
+}
+
+uint64_t sl_window_frame_begin(sl_window window) { return g_windows ? g_windows->frame_begin(window) : 0; }
+
+sl_result sl_window_present(sl_window window, float alpha) {
+    return g_windows ? g_windows->present(window, alpha) : SL_ERROR_NOT_INITIALIZED;
+}
+
+uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) {
+    return g_windows ? g_windows->frame_records(window, out, capacity) : 0;
+}
+
+} // extern "C"

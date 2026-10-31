@@ -452,6 +452,56 @@ TEST_CASE("saves are listed, exported, imported and removed"){FOR_EACH_KIND({
         CHECK(!sonar::test::host_exists(store.host("slot_a.slsave")));
 })}
 
+TEST_CASE("exports copy a save's newest good copy between stores, and imports keep backups") {
+    TempDir tmp("save_copy");
+    TestStore file(Kind::file, tmp, 2);
+    TestStore memory(Kind::memory, tmp, 2);
+    REQUIRE_EQ(write_save(*file, "slot", "one"), SL_OK);
+    REQUIRE_EQ(write_save(*file, "slot", "two"), SL_OK);
+    const auto export_bytes = [&](SaveStore& store, const char* name, std::string& out) {
+        size_t size = 0;
+        const sl_result found = store.export_save(name, nullptr, 0, &size);
+        if (found != SL_OK)
+            return found;
+        out.assign(size, '\0');
+        return store.export_save(name, out.data(), out.size(), &size);
+    };
+
+    // The newest copy is damaged, so the export is its backup's bytes, which the memory store takes as they are.
+    damage(*file, "slot.slsave", -1);
+    std::string bytes;
+    REQUIRE_EQ(export_bytes(*file, "slot", bytes), SL_OK);
+    CHECK(bytes == read_copy(*file, "slot.slsave.1"));
+    REQUIRE_EQ(memory->import("slot", bytes.data(), bytes.size()), SL_OK);
+    CHECK(read_copy(*memory, "slot.slsave") == bytes);
+    CHECK_EQ(load_game(*memory, "slot"), "one");
+
+    // An import over a save keeps the copy it replaces as a backup.
+    REQUIRE_EQ(write_save(*file, "slot", "three"), SL_OK);
+    std::string newer;
+    REQUIRE_EQ(export_bytes(*file, "slot", newer), SL_OK);
+    REQUIRE_EQ(memory->import("slot", newer.data(), newer.size()), SL_OK);
+    CHECK_EQ(load_game(*memory, "slot"), "three");
+    CHECK(read_copy(*memory, "slot.slsave.1") == bytes);
+
+    // Refused imports leave the save as it was.
+    CHECK_EQ(memory->import("slot", newer.data(), newer.size() / 2), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(memory->import("slot", nullptr, 4), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(memory->import("../slot", newer.data(), newer.size()), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(load_game(*memory, "slot"), "three");
+    CHECK(read_copy(*memory, "slot.slsave.1") == bytes);
+
+    // Nothing to export: a missing save, and one whose every copy is damaged.
+    size_t size = 99;
+    CHECK_EQ(file->export_save("missing", nullptr, 0, &size), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(size, size_t{0});
+    for (const char* copy : {"slot.slsave", "slot.slsave.1", "slot.slsave.2"})
+        if (read_copy(*file, copy) != "<not found>")
+            truncate_copy(*file, copy, 0);
+    CHECK_EQ(export_bytes(*file, "slot", bytes), SL_ERROR_IO);
+    CHECK_EQ(file->export_save("slot", nullptr, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+}
+
 TEST_CASE("bad names, sections and descriptors are refused") {
     TempDir tmp("save_invalid");
     TestStore store(Kind::memory, tmp);

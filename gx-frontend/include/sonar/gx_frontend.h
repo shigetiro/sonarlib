@@ -10,14 +10,14 @@
    scissor.
 
    Materials are fixed-function stand-ins until core takes TEV state (rendering.md, Materials): blending, culling,
-   the depth test and an alpha cutoff come from the registers, and colors from the vertex or the first lighting
-   channel's material register. A draw whose first TEV stage reads a texture binds that stage's texture map as a
-   native texture, sampled at the stage's texture coordinates and multiplied by the vertex color. What the stage's
-   color or alpha combiner leaves out is white: the vertex's color or alpha, or the texture's, which then gets a
-   texture of its own; a color combiner that reads the texture's alpha and not its color takes the alpha in each
-   channel. Textures are made once per content: their texels, palette and channels are hashed, and a texture no draw
-   binds for 30 records is released.
-   Lighting, the other stages and the rest of the combiners are not drawn yet.
+   the depth test and an alpha cutoff come from the registers, and colors from the lighting channel the first TEV
+   stage rasterizes, lit on the CPU (sl_gxf_channel_color), or from the vertex without a channel. A draw whose first TEV
+   stage reads a texture binds that stage's texture map as a native texture, sampled at the stage's texture coordinates
+   and multiplied by the vertex color. What the stage's color or alpha combiner leaves out is white: the vertex's color
+   or alpha, or the texture's, which then gets a texture of its own; a color combiner that reads the texture's alpha and
+   not its color takes the alpha in each channel. Textures are made once per content: their texels, palette and channels
+   are hashed, and a texture no draw binds for 30 records is released. The other stages and the rest of the combiners
+   are not drawn yet.
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
    end belongs to the thread that created it; it calls the render module, so that is the game thread. */
@@ -133,6 +133,15 @@ SL_API sl_rect sl_gxf_scissor(const sl_gx_register_state* registers);
    of the lit color. (0, 0) for a generator past the material's count. */
 SL_API void sl_gxf_texcoord(const sl_gx_material* material, const uint32_t* xf_memory, const sl_gx_vertex* vertex,
                             uint32_t texcoord, float out[2]);
+
+/* Lighting channel channel's color and alpha, 0 or 1 (COLOR0 and ALPHA0, or COLOR1 and ALPHA1), for a vertex, as
+   Dolphin's software renderer lights it: the material color from the vertex's color channel or the material
+   register; lit, scaled by the ambient color plus each of the channel's lights in xf_memory (SL_GXF_XF_MEMORY_WORDS
+   words), clamped to 0 to 255. Lights are lit in view space: the position through its position matrix, the normal
+   through the normal matrix of the same index, normalized. Zeros for a NULL argument or a channel past 1. */
+SL_API void sl_gxf_channel_color(const sl_gx_material* material, const sl_gx_material_params* params,
+                                 const uint32_t* xf_memory, const sl_gx_vertex* vertex, uint32_t channel,
+                                 uint8_t out[4]);
 
 SL_EXTERN_C_END
 

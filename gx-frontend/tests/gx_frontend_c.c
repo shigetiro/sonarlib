@@ -28,10 +28,14 @@ int sl_test_gx_frontend_c(void) {
     sl_gxf_texcoord(NULL, NULL, NULL, 0, uv);
     if (uv[0] != 0.0f || uv[1] != 0.0f)
         return 6;
+    uint8_t color[4] = {1, 1, 1, 1};
+    sl_gxf_channel_color(NULL, NULL, NULL, NULL, 0, color);
+    if (color[0] != 0 || color[3] != 0)
+        return 7;
     sl_sampler_desc sampler;
     sampler.lod_bias = 1.0f;
     sl_gxf_sampler(NULL, &sampler);
     if (sampler.lod_bias != 0.0f || sampler.wrap_u != SL_WRAP_REPEAT)
-        return 7;
+        return 8;
     return 0;
 }

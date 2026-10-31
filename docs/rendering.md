@@ -317,7 +317,7 @@ The description covers:
 - **Combiner.** Up to 16 stages, each with color and alpha inputs, operation, bias, scale, clamp, output register, constant selection, swap tables, and texture and rasterized-color sources.
 - **Indirect texturing.** Up to 4 indirect stages, 3 matrices with scale exponents, bias, wrap, bump alpha, and coordinate accumulation.
 - **Texture coordinate generation.** Up to 8 generators: source, matrix, normalization, post-transform matrix, emboss.
-- **Lighting channels.** Two color and two alpha channels: material and ambient sources, up to 8 lights, diffuse function, attenuation (spot and specular).
+- **Lighting channels.** Two color and two alpha channels: material and ambient sources, up to 8 lights, diffuse function, attenuation (spot and specular). The transitional GX front end lights the channel its first TEV stage rasterizes on the CPU, per vertex, as Dolphin's software renderer does (`sl_gxf_channel_color`), and draws the result as the vertex color.
 - **Alpha test.** Two comparisons and a logic combination; early or late depth relative to the test.
 - **Fog.** Linear, exponential, squared exponential and their reverse forms, with range adjustment.
 - **Blend.** Blend factors, subtract, logic operations, color and alpha write masks, destination alpha.

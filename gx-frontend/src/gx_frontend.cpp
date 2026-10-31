@@ -247,6 +247,111 @@ void transform(const sl_mat34& m, const float in[3], float out[3]) {
         out[row] = m.m[row][0] * in[0] + m.m[row][1] * in[1] + m.m[row][2] * in[2] + m.m[row][3];
 }
 
+float xf_float(const uint32_t* xf_memory, uint32_t address) {
+    return address < SL_GXF_XF_MEMORY_WORDS ? std::bit_cast<float>(xf_memory[address]) : 0.0f;
+}
+
+float dot3(const float (&a)[3], const float (&b)[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// v at unit length; false, leaving it, when it has none.
+bool normalize3(float (&v)[3]) {
+    const float length = std::sqrt(dot3(v, v));
+    if (!(length > 0.0f))
+        return false;
+    for (float& c : v)
+        c /= length;
+    return true;
+}
+
+// n / d, or 1 for a positive n and 0 otherwise when d is 0, as Dolphin's software renderer divides attenuations.
+float safe_divide(float n, float d) { return d == 0.0f ? (n > 0.0f ? 1.0f : 0.0f) : n / d; }
+
+// How much of light index's color reaches a vertex at view-space position pos with unit normal n through a channel
+// with control c, as Dolphin's software renderer lights it. A light is 16 words of XF memory from 0x600: its color
+// in word 3, then its angle and distance attenuation's three coefficients each, its position and its direction.
+float light_scale(const uint32_t* xf_memory, uint32_t index, const float (&pos)[3], const float (&n)[3],
+                  const sl_gx_channel_ctrl& c) {
+    const uint32_t base = 0x600 + index * 16;
+    float cos_att[3], dist_att[3], dir[3], ldir[3];
+    for (uint32_t i = 0; i < 3; ++i) {
+        cos_att[i] = xf_float(xf_memory, base + 4 + i);
+        dist_att[i] = xf_float(xf_memory, base + 7 + i);
+        ldir[i] = xf_float(xf_memory, base + 10 + i) - pos[i];
+        dir[i] = xf_float(xf_memory, base + 13 + i);
+    }
+    float attn = 1.0f;
+    if (c.attenuation == SL_GX_AF_SPOT) {
+        const float dist2 = dot3(ldir, ldir), dist = std::sqrt(dist2);
+        if (dist > 0.0f)
+            for (float& v : ldir)
+                v /= dist;
+        const float angle = std::max(0.0f, dot3(dir, ldir));
+        attn = safe_divide(std::max(0.0f, cos_att[0] + cos_att[1] * angle + cos_att[2] * angle * angle),
+                           dist_att[0] + dist_att[1] * dist + dist_att[2] * dist2);
+    } else if (c.attenuation == SL_GX_AF_SPEC) {
+        // dir holds the half-angle; the distance coefficients are normalized when the diffuse function is on.
+        normalize3(ldir);
+        const float angle = dot3(ldir, n) >= 0.0f ? std::max(0.0f, dot3(dir, n)) : 0.0f;
+        if (c.diffuse != SL_GX_DF_NONE)
+            normalize3(dist_att);
+        attn = safe_divide(std::max(0.0f, cos_att[0] + cos_att[1] * angle + cos_att[2] * angle * angle),
+                           dist_att[0] + dist_att[1] * angle + dist_att[2] * angle * angle);
+    } else if (!normalize3(ldir)) {
+        for (uint32_t i = 0; i < 3; ++i)
+            ldir[i] = n[i];
+    }
+    if (c.diffuse == SL_GX_DF_NONE)
+        return attn;
+    const float diffuse = dot3(ldir, n);
+    return attn * (c.diffuse == SL_GX_DF_SIGN ? diffuse : std::max(0.0f, diffuse));
+}
+
+// Lighting channel channel's color and alpha for vertex v, taking vtx as its vertex color: sl_gxf_channel_color.
+void channel_color(const sl_gx_material& m, const sl_gx_material_params& params, const uint32_t* xf_memory,
+                   const sl_gx_vertex& v, const uint8_t (&vtx)[4], uint32_t channel, uint8_t (&out)[4]) {
+    bool placed = false;
+    float pos[3], n[3];
+    for (uint32_t part = 0; part < 2; ++part) {
+        const sl_gx_channel_ctrl& c = m.channels[channel + part * 2];
+        const uint32_t first = part ? 3 : 0, end = part ? 4 : 3;
+        const uint8_t* material = c.material_src == SL_GX_SRC_VTX ? vtx : params.material[channel];
+        if (!c.lighting) {
+            for (uint32_t i = first; i < end; ++i)
+                out[i] = material[i];
+            continue;
+        }
+        const uint8_t* ambient = c.ambient_src == SL_GX_SRC_VTX ? vtx : params.ambient[channel];
+        float light[4];
+        for (uint32_t i = first; i < end; ++i)
+            light[i] = ambient[i];
+        for (uint32_t index = 0; index < 8; ++index) {
+            if (!((c.lights >> index) & 1u))
+                continue;
+            if (!placed) {
+                // The view-space position, and the normal through the normal matrix of the position matrix's row
+                // index, 3 words a row from 0x400.
+                transform(position_matrix(xf_memory, v.position_matrix), v.position, pos);
+                const uint32_t base = 0x400 + (uint32_t{v.position_matrix} & 31u) * 3;
+                for (uint32_t row = 0; row < 3; ++row)
+                    n[row] = xf_float(xf_memory, base + row * 3) * v.normal[0] +
+                             xf_float(xf_memory, base + row * 3 + 1) * v.normal[1] +
+                             xf_float(xf_memory, base + row * 3 + 2) * v.normal[2];
+                normalize3(n);
+                placed = true;
+            }
+            const float scale = light_scale(xf_memory, index, pos, n, c);
+            const uint32_t color = xf_memory[0x600 + index * 16 + 3];
+            for (uint32_t i = first; i < end; ++i)
+                light[i] += static_cast<float>((color >> (24 - 8 * i)) & 0xFFu) * scale;
+        }
+        // The light sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
+        for (uint32_t i = first; i < end; ++i) {
+            const int32_t l = light[i] >= 255.0f ? 255 : light[i] > 0.0f ? static_cast<int32_t>(light[i]) : 0;
+            out[i] = static_cast<uint8_t>((int32_t{material[i]} * (l + (l >> 7))) >> 8);
+        }
+    }
+}
+
 const sl_vertex_attribute vertex_attributes[] = {
     {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_gxf_vertex, position)},
     {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(sl_gxf_vertex, color)},
@@ -534,12 +639,17 @@ struct sl_gxf {
             return 1;
         const sl_material material_handle = material(key);
 
-        // Colors: COLOR0 and ALPHA0 from the vertex or the material register, white without a channel.
+        // The rasterized color: the first stage's lighting channel, lit on the CPU. Without a channel, the
+        // vertex's color 0; a single channel stands in for COLOR1A1. Other selections rasterize zeros. A vertex
+        // color 1 the vertex lacks is its color 0, and white without either.
         sl_gx_material_params params;
         sl_gx_material_params_decode(&registers, &params);
-        const bool has_color = (draw.attributes >> SL_GX_VA_CLR0) & 1u;
-        const bool color_vtx = m.xf_channel_count == 0 || m.channels[0].material_src == SL_GX_SRC_VTX;
-        const bool alpha_vtx = m.xf_channel_count == 0 || m.channels[2].material_src == SL_GX_SRC_VTX;
+        const bool has_color[2] = {((draw.attributes >> SL_GX_VA_CLR0) & 1u) != 0,
+                                   ((draw.attributes >> SL_GX_VA_CLR1) & 1u) != 0};
+        const uint32_t ras = m.stages[0].channel;
+        const uint32_t channel = ras == SL_GX_COLOR1A1 && m.xf_channel_count > 1 ? 1 : 0;
+        const bool lit = m.xf_channel_count > 0 && (ras == SL_GX_COLOR0A0 || ras == SL_GX_COLOR1A1);
+        const bool zero = m.xf_channel_count > 0 && !lit;
 
         // The first stage's texture, when it reads one that is found. A combiner that leaves the rasterized color
         // or alpha out takes the texture's alone: the vertex's is white.
@@ -570,10 +680,13 @@ struct sl_gxf {
             else
                 transform(position_matrix(xf_memory, in.position_matrix), in.position, out.position);
             static constexpr uint8_t white[4] = {255, 255, 255, 255};
-            const uint8_t* vtx = has_color ? in.color[0] : white;
-            for (uint32_t c = 0; c < 3; ++c)
-                out.color[c] = color_vtx ? vtx[c] : params.material[0][c];
-            out.color[3] = alpha_vtx ? vtx[3] : params.material[0][3];
+            const uint8_t (&vtx)[4] = has_color[channel] ? in.color[channel] : has_color[0] ? in.color[0] : white;
+            if (lit)
+                channel_color(m, params, xf_memory, in, vtx, channel, out.color);
+            else if (zero)
+                std::memset(out.color, 0, sizeof out.color);
+            else
+                std::memcpy(out.color, vtx, sizeof out.color);
             out.uv[0] = out.uv[1] = 0.0f;
             if (texture.id) {
                 sl_gxf_texcoord(&m, xf_memory, &in, m.stages[0].texcoord, out.uv);
@@ -1044,4 +1157,16 @@ void sl_gxf_texcoord(const sl_gx_material* material, const uint32_t* xf_memory, 
     const float q = projected && stq[2] != 0.0f ? stq[2] : 1.0f;
     out[0] = stq[0] / q;
     out[1] = stq[1] / q;
+}
+
+void sl_gxf_channel_color(const sl_gx_material* material, const sl_gx_material_params* params,
+                          const uint32_t* xf_memory, const sl_gx_vertex* vertex, uint32_t channel, uint8_t out[4]) {
+    if (!out)
+        return;
+    std::memset(out, 0, 4);
+    if (!material || !params || !xf_memory || !vertex || channel > 1)
+        return;
+    uint8_t color[4];
+    channel_color(*material, *params, xf_memory, *vertex, vertex->color[channel], channel, color);
+    std::memcpy(out, color, sizeof color);
 }

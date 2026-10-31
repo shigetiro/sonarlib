@@ -271,6 +271,42 @@ TEST_CASE("gx front end: colors come from the vertex or the first channel's mate
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: the first stage's channel is lit, or picks COLOR1A1, or rasterizes zeros") {
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    List list;
+    // Two channels. COLOR0 is the vertex's color lit by light 0 (no diffuse function, no attenuation) over an
+    // ambient red of 64; ALPHA0 the vertex's. COLOR1 is its material register, ALPHA1 the vertex's.
+    list.xf(0x1009, {std::bit_cast<float>(2u)});
+    list.xf(0x100A, {std::bit_cast<float>(0x40000000u)});
+    list.xf(0x100D, {std::bit_cast<float>(0x11223344u)});
+    list.xf(0x100E,
+            {std::bit_cast<float>(7u), std::bit_cast<float>(0u), std::bit_cast<float>(1u), std::bit_cast<float>(1u)});
+    list.xf(0x603, {std::bit_cast<float>(0x80FF4000u)});
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xC8643280).vertex(1, 0, 0).vertex(0, 1, 0);
+    // Stage 0 rasterizes COLOR1A1, then the reserved selection 7, zeros.
+    list.bp(0x28u << 24 | 1u << 7);
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xC8643280).vertex(1, 0, 0).vertex(0, 1, 0);
+    list.bp(0x28u << 24 | 7u << 7);
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xC8643280).vertex(1, 0, 0).vertex(0, 1, 0);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+    (void)record(gxf);
+    const sl_gxf_vertex* v = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 9u);
+    // Red: 200 scaled by 64 + 128 = 192, read as 193 256ths; green by 255, read as 256; blue by 64.
+    CHECK_EQ(v[0].color[0], 150);
+    CHECK_EQ(v[0].color[1], 100);
+    CHECK_EQ(v[0].color[2], 12);
+    CHECK_EQ(v[0].color[3], 0x80);
+    // COLOR1A1: the vertex has no color 1, so ALPHA1 reads its color 0.
+    CHECK_EQ(v[3].color[0], 0x11);
+    CHECK_EQ(v[3].color[2], 0x33);
+    CHECK_EQ(v[3].color[3], 0x80);
+    for (uint32_t c = 0; c < 4; ++c)
+        CHECK_EQ(v[6].color[c], 0);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: draws that change nothing on screen are dropped") {
     Library library;
     sl_gxf* gxf = standard_frontend();
@@ -681,6 +717,91 @@ void set_matrix(std::vector<uint32_t>& xf, uint32_t address, std::initializer_li
 }
 
 } // namespace
+
+TEST_CASE("gx front end: lighting channels light in view space as Dolphin's software renderer does") {
+    std::vector<uint32_t> xf(SL_GXF_XF_MEMORY_WORDS);
+    set_matrix(xf, 0, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+    set_matrix(xf, 0x400, {1, 0, 0, 0, 1, 0, 0, 0, 1});
+    sl_gx_material m{};
+    m.xf_channel_count = 1;
+    sl_gx_channel_ctrl& c = m.channels[0];
+    c.lighting = 1;
+    c.material_src = SL_GX_SRC_VTX;
+    c.ambient_src = SL_GX_SRC_REG;
+    c.lights = 1;
+    c.diffuse = SL_GX_DF_CLAMP;
+    c.attenuation = SL_GX_AF_NONE;
+    m.channels[2].material_src = SL_GX_SRC_REG;
+    sl_gx_material_params params{};
+    params.ambient[0][0] = 64;
+    params.material[0][3] = 77;
+    sl_gx_vertex v{};
+    v.normal[2] = 2.0f; // normalized before lighting
+    v.color[0][0] = 200;
+    v.color[0][1] = 100;
+    v.color[0][2] = 50;
+    v.color[0][3] = 128;
+    xf[0x603] = 0x80FF4000u;
+    uint8_t out[4];
+    const auto light_at = [&](float x, float y, float z) { set_matrix(xf, 0x60A, {x, y, z}); };
+
+    // Straight along the normal: the light's whole color over the ambient's; ALPHA0 is its material register.
+    light_at(0, 0, 10);
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 150); // 200 * (192 + 1) >> 8
+    CHECK_EQ(out[1], 100); // 255 reads as 256
+    CHECK_EQ(out[2], 12);  // 50 * 64 >> 8
+    CHECK_EQ(out[3], 77);
+
+    // At 45 degrees: each channel of the light by cos 45, the sums truncated.
+    light_at(10, 0, 10);
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 121); // 64 + 90.5 = 154
+    CHECK_EQ(out[1], 70);  // 180
+    CHECK_EQ(out[2], 8);   // 45
+
+    // Behind: CLAMP adds nothing; SIGN subtracts the light, and the sum stops at 0.
+    light_at(0, 0, -10);
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 50);
+    CHECK_EQ(out[1], 0);
+    c.diffuse = SL_GX_DF_SIGN;
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 0);
+
+    // A spotlight 8 away, lined up with its direction: its angle attenuation, the angle's cosine, is 1, and its
+    // distance attenuation, 0.25 a unit, divides by 2: half its color.
+    c.diffuse = SL_GX_DF_CLAMP;
+    c.attenuation = SL_GX_AF_SPOT;
+    light_at(0, 0, 8);
+    set_matrix(xf, 0x604, {0, 1, 0, 0, 0.25f, 0});
+    set_matrix(xf, 0x60D, {0, 0, 1});
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 100); // 200 * (128 + 1) >> 8
+    CHECK_EQ(out[1], 49);  // 127
+    CHECK_EQ(out[2], 6);   // 32
+    // Outside the cone the angle attenuation is 0, and so is the light.
+    set_matrix(xf, 0x60D, {0, 0, -1});
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 50);
+
+    // Through position matrix 1, which moves the vertex to z = 8, onto a NONE light at the same place: the
+    // direction falls back to the normal.
+    c.attenuation = SL_GX_AF_NONE;
+    v.position_matrix = 1;
+    set_matrix(xf, 4, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 8});
+    set_matrix(xf, 0x403, {1, 0, 0, 0, 1, 0, 0, 0, 1});
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 0, out);
+    CHECK_EQ(out[0], 150);
+
+    // Unlit, channel 1 is its material register's color; past channel 1, zeros.
+    m.channels[1].material_src = SL_GX_SRC_REG;
+    params.material[1][0] = 9;
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 1, out);
+    CHECK_EQ(out[0], 9);
+    sl_gxf_channel_color(&m, &params, xf.data(), &v, 2, out);
+    CHECK_EQ(out[0], 0);
+}
 
 TEST_CASE("gx front end: texture coordinates generate as the XF unit generates them") {
     std::vector<uint32_t> xf(SL_GXF_XF_MEMORY_WORDS);

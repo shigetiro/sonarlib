@@ -37,6 +37,13 @@ std::unique_ptr<tick30_result> run(sl_rate rate, const tick30_result* replay = n
     return result;
 }
 
+uint64_t fnv1a(const uint8_t* data, size_t size) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < size; ++i)
+        h = (h ^ data[i]) * 0x100000001b3ull;
+    return h;
+}
+
 // The first tick whose hash differs, or tick_count when none does.
 uint32_t first_difference(const tick30_result& a, const tick30_result& b, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i)
@@ -114,4 +121,16 @@ TEST_CASE("uncapped presentation in real time simulates the same ticks") {
     // Virtual time moves only to deadlines, and an uncapped loop has none.
     options.deterministic = 1;
     CHECK_EQ(tick30_run(&options, result.get()), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the reference run is the same on every host") {
+    // Deterministic mode takes nothing from the host, and contraction is off (decisions.md D27), so every host and
+    // compiler gives these values. A change to the scene, the input script or the recording format changes them
+    // on purpose: update them in the same commit.
+    constexpr uint64_t final_state = 0xd0e9706a62baa6f3ull;
+    constexpr uint64_t recording = 0xd44ad4d79c80d1a5ull;
+    const auto reference = run(rates[1].rate, nullptr, 1);
+    REQUIRE_EQ(reference->tick_count, ticks + 1);
+    CHECK_EQ(reference->hashes[ticks], final_state);
+    CHECK_EQ(fnv1a(reference->recording, reference->recording_size), recording);
 }

@@ -449,7 +449,7 @@ void sl_os_stop(void) {
         return;
     if (tls_thread) {
         SL_ERROR("os", "sl_os_stop called from a game thread");
-        SL_ASSERT(!"sl_os_stop called from a game thread");
+        SL_ASSERT_FAIL("sl_os_stop called from a game thread");
         return;
     }
     bool leak = false;
@@ -488,7 +488,7 @@ void sl_os_stop(void) {
         // stays taken, so os cannot start again in this process.
         cpu_leaked = true;
         started_cpu.store(nullptr, std::memory_order_release);
-        SL_ASSERT(!"attached game thread still in the CPU model at sl_os_stop");
+        SL_ASSERT_FAIL("attached game thread still in the CPU model at sl_os_stop");
         return;
     }
     {
@@ -664,7 +664,7 @@ void sl_os_hold_begin(void) {
     Lock lock(c->m);
     if (Thread* thread = tls_thread) {
         if (context(*c) != Context::Game) {
-            SL_ASSERT(!"sl_os_hold_begin from a game thread without the token");
+            SL_ASSERT_FAIL("sl_os_hold_begin from a game thread without the token");
             return;
         }
         // Gives the token up as sl_os_token_release does; the other threads run until none is ready.

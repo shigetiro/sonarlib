@@ -54,7 +54,7 @@ bool require(Context actual, bool game, bool irq, const char* function) {
         return true;
     SL_ERROR("os", "%s called from %s", function,
              actual == Context::Irq ? "interrupt context" : "a thread that does not hold the CPU token");
-    SL_ASSERT(!"os function called from the wrong context");
+    SL_ASSERT_FAIL("os function called from the wrong context");
     return false;
 }
 
@@ -384,7 +384,7 @@ void sl_os_token_release(void) {
 void sl_os_token_acquire(void) {
     Thread* thread = tls_thread;
     if (!thread || tls_irq || !cpu()) {
-        SL_ASSERT(!"sl_os_token_acquire without sl_os_token_release");
+        SL_ASSERT_FAIL("sl_os_token_acquire without sl_os_token_release");
         return;
     }
     // While this thread was in its host call, sl_os_stop may have begun; it waits for this thread to come back.
@@ -393,7 +393,7 @@ void sl_os_token_acquire(void) {
     if (thread->cancelled)
         abandon(lock, c, thread);
     if (thread->state != ThreadState::Host) {
-        SL_ASSERT(!"sl_os_token_acquire without sl_os_token_release");
+        SL_ASSERT_FAIL("sl_os_token_acquire without sl_os_token_release");
         return;
     }
     make_ready(c, thread);

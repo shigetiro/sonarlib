@@ -75,10 +75,13 @@ SL_API void sl_assert_failed(const char* expression, const char* file, int line)
 
 SL_EXTERN_C_END
 
+/* SL_ASSERT_FAIL(message) fails unconditionally, for a state the caller must never reach. */
 #if SL_DEBUG
 #define SL_ASSERT(expr) ((expr) ? (void)0 : sl_assert_failed(#expr, __FILE__, __LINE__))
+#define SL_ASSERT_FAIL(message) sl_assert_failed(message, __FILE__, __LINE__)
 #else
 #define SL_ASSERT(expr) ((void)0)
+#define SL_ASSERT_FAIL(message) ((void)0)
 #endif
 
 #endif

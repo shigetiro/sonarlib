@@ -19,7 +19,7 @@ bool may_call(Context ctx, sl_os_block block, const char* function) {
         return true;
     SL_ERROR("os", "%s: %s cannot %s", function, ctx == Context::Irq ? "interrupt context" : "this thread",
              block == SL_OS_NOBLOCK ? "call it" : "block");
-    SL_ASSERT(!"os queue function called from the wrong context");
+    SL_ASSERT_FAIL("os queue function called from the wrong context");
     return false;
 }
 
@@ -27,7 +27,7 @@ bool game_only(Context ctx, const char* function) {
     if (ctx == Context::Game)
         return true;
     SL_ERROR("os", "%s called outside a game thread holding the CPU token", function);
-    SL_ASSERT(!"os mutex function called outside a game thread");
+    SL_ASSERT_FAIL("os mutex function called outside a game thread");
     return false;
 }
 

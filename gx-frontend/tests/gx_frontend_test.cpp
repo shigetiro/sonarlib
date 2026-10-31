@@ -319,7 +319,7 @@ TEST_CASE("gx front end: draws that change nothing on screen are dropped") {
     sl_gxf* gxf = standard_frontend();
     const List triangle = List{}.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
     List list;
-    list.bp(0x41000000u); // no color write
+    list.bp(0x40000000u).bp(0x41000000u); // no color or depth write
     list.bytes.insert(list.bytes.end(), triangle.bytes.begin(), triangle.bytes.end());
     list.bp(0x41000008u).bp(0x00000000u | 3u << 14); // every triangle culled
     list.bytes.insert(list.bytes.end(), triangle.bytes.begin(), triangle.bytes.end());
@@ -574,7 +574,7 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
     CHECK_EQ(d.cull, SL_CULL_FRONT); // GX's back faces wind counter-clockwise on screen: core's front faces
-    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_ALPHA_WRITE); // RGB8 has no alpha
     CHECK_EQ(d.alpha_cutoff, 0.0f);
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_LINE_STRIP, &d, nullptr), 1);
     CHECK_EQ(d.cull, SL_CULL_NONE);
@@ -583,38 +583,87 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     CHECK_EQ(d.cull, SL_CULL_BACK);
     m.cull = SL_GX_CULL_BACK;
 
+    // Blending as Dolphin maps it: COLOR is the other side's, alpha reads alpha in its place, and destination alpha
+    // is 1 but on an RGBA6 target.
+    constexpr uint8_t zero = SL_BLEND_FACTOR_ZERO, one = SL_BLEND_FACTOR_ONE, src_color = SL_BLEND_FACTOR_SRC_COLOR,
+                      inv_src_color = SL_BLEND_FACTOR_INV_SRC_COLOR, dst_color = SL_BLEND_FACTOR_DST_COLOR,
+                      inv_dst_color = SL_BLEND_FACTOR_INV_DST_COLOR, src_alpha = SL_BLEND_FACTOR_SRC_ALPHA,
+                      inv_src_alpha = SL_BLEND_FACTOR_INV_SRC_ALPHA, dst_alpha = SL_BLEND_FACTOR_DST_ALPHA,
+                      inv_dst_alpha = SL_BLEND_FACTOR_INV_DST_ALPHA;
     const struct {
-        uint8_t src, dst;
-        sl_blend blend;
+        uint8_t src, dst, pixel_format;
+        uint8_t color_src, color_dst, alpha_src, alpha_dst;
     } blends[] = {
-        {SL_GX_BL_SRCALPHA, SL_GX_BL_INVSRCALPHA, SL_BLEND_ALPHA},
-        {SL_GX_BL_SRCALPHA, SL_GX_BL_ONE, SL_BLEND_ADD},
-        {SL_GX_BL_ONE, SL_GX_BL_ONE, SL_BLEND_ADD},
-        {SL_GX_BL_ZERO, SL_GX_BL_COLOR, SL_BLEND_MULTIPLY},
-        {SL_GX_BL_COLOR, SL_GX_BL_ZERO, SL_BLEND_MULTIPLY},
-        {SL_GX_BL_DSTALPHA, SL_GX_BL_ONE, SL_BLEND_OPAQUE},
+        {SL_GX_BL_SRCALPHA, SL_GX_BL_INVSRCALPHA, 0, src_alpha, inv_src_alpha, src_alpha, inv_src_alpha},
+        {SL_GX_BL_ONE, SL_GX_BL_ONE, 0, one, one, one, one},
+        {SL_GX_BL_COLOR, SL_GX_BL_ZERO, 0, dst_color, zero, dst_alpha, zero},
+        {SL_GX_BL_ZERO, SL_GX_BL_COLOR, 0, zero, src_color, zero, src_alpha},
+        {SL_GX_BL_INVCOLOR, SL_GX_BL_INVCOLOR, 0, inv_dst_color, inv_src_color, inv_dst_alpha, inv_src_alpha},
+        {SL_GX_BL_DSTALPHA, SL_GX_BL_INVDSTALPHA, 0, one, zero, one, zero},
+        {SL_GX_BL_DSTALPHA, SL_GX_BL_INVDSTALPHA, SL_GX_PF_RGBA6_Z24, dst_alpha, inv_dst_alpha, dst_alpha,
+         inv_dst_alpha},
     };
     for (const auto& b : blends) {
         m = drawing_material();
         m.blend_mode = SL_GX_BM_BLEND;
         m.blend_src = b.src;
         m.blend_dst = b.dst;
+        m.pixel_format = b.pixel_format;
         REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
-        CHECK_EQ(d.blend, b.blend);
+        CHECK_EQ(d.blend, SL_BLEND_CUSTOM);
+        CHECK_EQ(d.blend_equation.color_src, b.color_src);
+        CHECK_EQ(d.blend_equation.color_dst, b.color_dst);
+        CHECK_EQ(d.blend_equation.color_op, SL_BLEND_OP_ADD);
+        CHECK_EQ(d.blend_equation.alpha_src, b.alpha_src);
+        CHECK_EQ(d.blend_equation.alpha_dst, b.alpha_dst);
+        CHECK_EQ(d.blend_equation.alpha_op, SL_BLEND_OP_ADD);
     }
+    // Subtraction whatever the factors; alpha written to an RGBA6 target alone, as the fragment's under destination
+    // alpha.
+    m.pixel_format = SL_GX_PF_RGBA6_Z24;
+    m.alpha_write = 1;
     m.blend_mode = SL_GX_BM_SUBTRACT;
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
+    CHECK_EQ(d.blend, SL_BLEND_CUSTOM);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT);
+    CHECK_EQ(d.blend_equation.color_src, one);
+    CHECK_EQ(d.blend_equation.color_dst, one);
+    CHECK_EQ(d.blend_equation.color_op, SL_BLEND_OP_SUBTRACT);
+    CHECK_EQ(d.blend_equation.alpha_op, SL_BLEND_OP_SUBTRACT);
+    m.dst_alpha_enable = 1;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
+    CHECK_EQ(d.blend_equation.color_op, SL_BLEND_OP_SUBTRACT);
+    CHECK_EQ(d.blend_equation.alpha_src, one);
+    CHECK_EQ(d.blend_equation.alpha_dst, zero);
+    CHECK_EQ(d.blend_equation.alpha_op, SL_BLEND_OP_ADD);
+    m.blend_mode = SL_GX_BM_LOGIC;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+    m.pixel_format = SL_GX_PF_RGB565_Z16;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_ALPHA_WRITE);
+    // Without a color write, or under ZERO and ONE, a draw still writes depth.
+    m = drawing_material();
+    m.color_write = 0;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE);
+    m.color_write = 1;
+    m.blend_mode = SL_GX_BM_BLEND;
+    m.blend_dst = SL_GX_BL_ONE;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE);
 
     m = drawing_material();
     m.depth_test = 0;
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d, nullptr), 1);
-    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
+    CHECK_EQ(d.flags,
+             SL_MATERIAL_UNLIT | SL_MATERIAL_NO_ALPHA_WRITE | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
     m.depth_test = 1;
     m.depth_func = SL_GX_ALWAYS;
     m.depth_write = 0;
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d, nullptr), 1);
-    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
+    CHECK_EQ(d.flags,
+             SL_MATERIAL_UNLIT | SL_MATERIAL_NO_ALPHA_WRITE | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
 
     // Without a combiner, an alpha test one comparison decides becomes a cutoff; one both decide is not drawn.
     m = drawing_material();
@@ -632,16 +681,25 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.alpha_cutoff, 0.0f);
 
-    // Nothing on screen: no color write, ZERO and ONE blending, every triangle culled, a depth test never passing.
+    // Nothing on screen: no color, alpha or depth write (ZERO and ONE writing no color), every triangle culled, a
+    // depth test never passing.
     m = drawing_material();
     m.color_write = 0;
+    m.depth_write = 0;
     d.blend = SL_BLEND_ADD;
     CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 0);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+    m.alpha_write = 1; // a target without alpha
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 0);
     m = drawing_material();
+    m.depth_write = 0;
     m.blend_mode = SL_GX_BM_BLEND;
     m.blend_dst = SL_GX_BL_ONE;
     CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 0);
+    m.pixel_format = SL_GX_PF_RGBA6_Z24;
+    m.alpha_write = 1;
+    m.dst_alpha_enable = 1; // alpha by ONE and ZERO
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     m = drawing_material();
     m.cull = SL_GX_CULL_ALL;
     CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLE_STRIP, &d, nullptr), 0);
@@ -709,6 +767,7 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     m.stage_count = 0;
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
     CHECK_EQ(c.stage_count, 1u);
+    m.depth_test = 0;
     m.color_write = 0;
     CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 0);
     CHECK_EQ(c.stage_count, 0u);

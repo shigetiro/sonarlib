@@ -92,11 +92,12 @@ static_assert(sizeof(ViewKey) == sizeof(sl_mat44) + sizeof(sl_viewport) + sizeof
 struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
-    uint8_t pad[2];
+    sl_blend_equation equation;
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + 2, "MaterialKey has padding");
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation),
+              "MaterialKey has padding");
 
 struct CachedMaterial {
     uint64_t hash; // of its key
@@ -324,23 +325,62 @@ float alpha_cutoff(const sl_gx_material& m) {
     return 0.0f;
 }
 
-// The native state for a GX material, or false when its draws change nothing on screen.
+// A GX blend factor as core's, as Dolphin's BlendingState::Generate maps it: a source factor's COLOR is the
+// destination's and a destination factor's the source's, DSTALPHA and INVDSTALPHA are ONE and ZERO on a target
+// without alpha, and for alpha the color factors read the alpha beside them.
+sl_blend_factor blend_factor(uint32_t factor, bool source, bool target_alpha, bool alpha) {
+    switch (factor) {
+    case SL_GX_BL_ONE: return SL_BLEND_FACTOR_ONE;
+    case SL_GX_BL_COLOR:
+        if (source)
+            return alpha ? SL_BLEND_FACTOR_DST_ALPHA : SL_BLEND_FACTOR_DST_COLOR;
+        return alpha ? SL_BLEND_FACTOR_SRC_ALPHA : SL_BLEND_FACTOR_SRC_COLOR;
+    case SL_GX_BL_INVCOLOR:
+        if (source)
+            return alpha ? SL_BLEND_FACTOR_INV_DST_ALPHA : SL_BLEND_FACTOR_INV_DST_COLOR;
+        return alpha ? SL_BLEND_FACTOR_INV_SRC_ALPHA : SL_BLEND_FACTOR_INV_SRC_COLOR;
+    case SL_GX_BL_SRCALPHA: return SL_BLEND_FACTOR_SRC_ALPHA;
+    case SL_GX_BL_INVSRCALPHA: return SL_BLEND_FACTOR_INV_SRC_ALPHA;
+    case SL_GX_BL_DSTALPHA: return target_alpha ? SL_BLEND_FACTOR_DST_ALPHA : SL_BLEND_FACTOR_ONE;
+    case SL_GX_BL_INVDSTALPHA: return target_alpha ? SL_BLEND_FACTOR_INV_DST_ALPHA : SL_BLEND_FACTOR_ZERO;
+    default: return SL_BLEND_FACTOR_ZERO;
+    }
+}
+
+// The native state for a GX material, or false when its draws change nothing on screen. Blending is Dolphin's
+// (BlendingState::Generate): subtraction over the factors, and alpha written to an RGBA6 target alone, by ONE and
+// ZERO under destination alpha. A logic op draws opaque.
 bool native_state(const sl_gx_material& m, bool triangles, sl_material_desc& d) {
-    if (!m.color_write || (m.depth_test && m.depth_func == SL_GX_NEVER))
+    const bool target_alpha = m.pixel_format == SL_GX_PF_RGBA6_Z24;
+    const bool keep = m.blend_mode == SL_GX_BM_BLEND && m.blend_src == SL_GX_BL_ZERO && m.blend_dst == SL_GX_BL_ONE;
+    const bool alpha_constant = m.dst_alpha_enable != 0;
+    const bool color = m.color_write && !keep, alpha = m.alpha_write && target_alpha && (!keep || alpha_constant);
+    if ((!color && !alpha && !(m.depth_test && m.depth_write)) || (m.depth_test && m.depth_func == SL_GX_NEVER))
         return false;
     d = {};
     d.flags = SL_MATERIAL_UNLIT;
+    if (!color)
+        d.flags |= SL_MATERIAL_NO_COLOR_WRITE;
+    if (!alpha)
+        d.flags |= SL_MATERIAL_NO_ALPHA_WRITE;
     d.alpha_cutoff = alpha_cutoff(m);
-    if (m.blend_mode == SL_GX_BM_BLEND) {
-        const uint32_t src = m.blend_src, dst = m.blend_dst;
-        if (src == SL_GX_BL_ZERO && dst == SL_GX_BL_ONE)
-            return false;
-        if (src == SL_GX_BL_SRCALPHA && dst == SL_GX_BL_INVSRCALPHA)
-            d.blend = SL_BLEND_ALPHA;
-        else if ((src == SL_GX_BL_SRCALPHA || src == SL_GX_BL_ONE) && dst == SL_GX_BL_ONE)
-            d.blend = SL_BLEND_ADD;
-        else if ((src == SL_GX_BL_ZERO && dst == SL_GX_BL_COLOR) || (src == SL_GX_BL_COLOR && dst == SL_GX_BL_ZERO))
-            d.blend = SL_BLEND_MULTIPLY;
+    sl_blend_equation& e = d.blend_equation;
+    const auto u8 = [](uint32_t v) { return static_cast<uint8_t>(v); };
+    if (m.blend_mode == SL_GX_BM_SUBTRACT) {
+        d.blend = SL_BLEND_CUSTOM;
+        e = {u8(SL_BLEND_FACTOR_ONE), u8(SL_BLEND_FACTOR_ONE), u8(SL_BLEND_OP_SUBTRACT),
+             u8(SL_BLEND_FACTOR_ONE), u8(SL_BLEND_FACTOR_ONE), u8(SL_BLEND_OP_SUBTRACT)};
+    } else if (m.blend_mode == SL_GX_BM_BLEND) {
+        d.blend = SL_BLEND_CUSTOM;
+        e.color_src = u8(blend_factor(m.blend_src, true, target_alpha, false));
+        e.color_dst = u8(blend_factor(m.blend_dst, false, target_alpha, false));
+        e.alpha_src = u8(blend_factor(m.blend_src, true, target_alpha, true));
+        e.alpha_dst = u8(blend_factor(m.blend_dst, false, target_alpha, true));
+    }
+    if (d.blend == SL_BLEND_CUSTOM && alpha_constant) {
+        e.alpha_src = u8(SL_BLEND_FACTOR_ONE);
+        e.alpha_dst = u8(SL_BLEND_FACTOR_ZERO);
+        e.alpha_op = u8(SL_BLEND_OP_ADD);
     }
     d.cull = SL_CULL_NONE;
     if (triangles) {
@@ -574,6 +614,7 @@ struct sl_gxf {
         d.blend = static_cast<sl_blend>(key.blend);
         d.cull = static_cast<sl_cull>(key.cull);
         d.flags = key.flags;
+        d.blend_equation = key.equation;
         d.debug_name = "gx material";
         d.combiner = &key.combiner;
         const sl_material handle = sl_material_create(&d);
@@ -788,6 +829,7 @@ struct sl_gxf {
         key.blend = static_cast<uint32_t>(state.blend);
         key.cull = static_cast<uint32_t>(state.cull);
         key.flags = state.flags;
+        key.equation = state.blend_equation;
         combiner_of(m, key.combiner);
         sl_gx_material_params params;
         sl_gx_material_params_decode(&registers, &params);

@@ -335,9 +335,10 @@ SCENE(gx_textures) {
 }
 
 // What TEV stage 0's combiners take of an IA8 texture, its intensity rising to the right and its alpha downwards, 8
-// pixels a texel, against orange vertices at alpha 0x80; written opaque, so the target keeps the alpha too. Top left,
-// both of the texture's channels. Top right, its color and the vertex's alpha. Bottom left, the vertex's color and the
-// texture's alpha. Bottom right, the texture's alpha as color, times the vertex's color, and the vertex's alpha.
+// pixels a texel, against orange vertices at alpha 0x80; written opaque to an RGBA6 target, which keeps the alpha
+// too (in 8 bits until core quantizes it to 6). Top left, both of the texture's channels. Top right, its color and
+// the vertex's alpha. Bottom left, the vertex's color and the texture's alpha. Bottom right, the texture's alpha as
+// color, times the vertex's color, and the vertex's alpha.
 SCENE(gx_texture_channels) {
     Memory memory;
     // One 4 x 4 tile of alpha and intensity pairs.
@@ -349,6 +350,7 @@ SCENE(gx_texture_channels) {
 
     Stream s;
     textured_efb(s);
+    s.bp(0x43, SL_GX_PF_RGBA6_Z24).bp(0x41, opaque | 1u << 4); // alpha written
     texmap(s, 0, 0, 4, 4, SL_GX_TF_IA8, ramp);
     const auto quad = [&s](float x, float y, uint32_t color, uint32_t alpha) {
         s.bp(0xC0, color).bp(0xC1, alpha);
@@ -430,8 +432,8 @@ SCENE(gx_lighting) {
 // copied as GXCopyTex copies them with GXSetCopyFilter's default filter: as RGB565, then halved as RGBA8, then as
 // I8's intensity, then as RGBA8 again with a clear. The copies draw from their addresses after them, in a view of
 // their own: RGB565 at 1:1 from (56, 8), 200, 100, 50 kept to 206, 101, 49; the half copy magnified 2 times from
-// (104, 8); the intensity copy from (8, 64), Y of 123, 144, 41 and 235 in color and alpha; and the last from
-// (56, 64), the quadrants as drawn. Their source then shows the clear color, 32, 32, 48.
+// (104, 8); the intensity copy from (8, 64), Y of 123, 144, 41 and 235 in color, the RGB8 EFB keeping no alpha; and the
+// last from (56, 64), the quadrants as drawn. Their source then shows the clear color, 32, 32, 48.
 SCENE(gx_copies) {
     Memory memory;
     Stream s;

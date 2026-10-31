@@ -99,13 +99,18 @@ SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
 /* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles
    only, with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the
-   depth test and write, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides. Blending
-   that matches no native mode is opaque, and a depth function other than NEVER and ALWAYS passes the nearer
-   fragment. combiner, when not NULL, receives the material's stages, swap tables, alpha test and fog, each field as
-   GX numbers it, with a stage's texture map as its texture slot, an alpha test that keeps every alpha off and fog
-   functions 1 and 3 linear, and out->combiner points to it, with no alpha cutoff; NULL leaves out->combiner NULL and
-   the cutoff in place. 0, with a zeroed out and combiner, when the draws change nothing on screen: no color write, ZERO
-   and ONE blending, every triangle culled, or a depth test that never passes. */
+   depth test and write, the color and alpha writes, and the alpha cutoff of an alpha test one GEQUAL or GREATER
+   comparison decides. Blending and subtraction are SL_BLEND_CUSTOM equations, as Dolphin maps them: a source
+   factor's COLOR is the destination's color, a destination factor's the source's, alpha reads alpha in their place,
+   and a target without alpha (any pixel format but RGBA6) reads its alpha as 1 and is not written alpha.
+   Destination alpha blends alpha by ONE and ZERO, though the alpha written is the fragment's, not its constant. A
+   logic op is opaque, and a depth function other than NEVER and ALWAYS passes the nearer fragment. combiner, when not
+   NULL, receives the material's stages, swap tables, alpha test and fog, each field as GX numbers it, with a stage's
+   texture map as its texture slot, an alpha test that keeps every alpha off and fog functions 1 and 3 linear, and
+   out->combiner points to it, with no alpha cutoff; NULL leaves out->combiner NULL and the cutoff in place. 0, with a
+   zeroed out and combiner, when the draws change nothing on screen: no color, alpha or depth written (ZERO and ONE
+   blending writes no color, nor alpha without destination alpha), every triangle culled, or a depth test that never
+   passes. */
 SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
                            sl_combiner_desc* combiner);
 

@@ -1323,3 +1323,37 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
     CHECK(std::fabs(m[0] + 16.0f) < 0.05f);
     CHECK(std::fabs(m[1]) < 0.05f);
 }
+
+TEST_CASE("gpu render: on a multisampled target an alpha cutoff smooths the edge it cuts, keeping the alpha written") {
+    // White, its alpha rising from 0 at the left edge to 1 at the right: pixel x's is (x + 0.5) / 64. The cutoff is a
+    // quarter pixel past column 31's right edge, so column 32 keeps one sample and 3 of 4 at 4 samples.
+    const auto row = [](uint32_t samples) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
+        struct Vertex {
+            float x, y, z, r, g, b, a;
+        };
+        const Vertex vertices[] = {{-1, -1, 0.5f, 1, 1, 1, 0}, {1, -1, 0.5f, 1, 1, 1, 1}, {1, 1, 0.5f, 1, 1, 1, 1},
+                                   {-1, -1, 0.5f, 1, 1, 1, 0}, {1, 1, 0.5f, 1, 1, 1, 1},  {-1, 1, 0.5f, 1, 1, 1, 0}};
+        const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12}};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 6;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = attributes;
+        desc.attribute_count = 2;
+        desc.vertices = vertices;
+        const sl_mesh ramp = sl_mesh_create(&desc);
+        REQUIRE(ramp.id != 0);
+        present(view(), {{ramp, material(SL_BLEND_OPAQUE, SL_CULL_BACK, 0, 0.5f + 0.25f / size)}});
+        const Pixels p;
+        // Rows alike, though the samples covered turn with the pixel.
+        CHECK_EQ(p.at(32, 11).r, p.at(32, 10).r);
+        CHECK_PIXEL(p, 31, 10, black.r, black.g, black.b, black.a);
+        CHECK_PIXEL(p, 33, 10, 255, 255, 255, 133);
+        CHECK_PIXEL(p, 40, 10, 255, 255, 255, 161);
+        return p.at(32, 10);
+    };
+    const Rgba one = row(0), four = row(4);
+    CHECK(near(one, Rgba{255, 255, 255, 129}));
+    CHECK(near(four, Rgba{191, 191, 191, 161}));
+}

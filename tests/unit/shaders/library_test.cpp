@@ -148,7 +148,8 @@ TEST_CASE("SPIR-V blobs are aligned whole words that start with the magic number
 
 TEST_CASE("source formats are NUL-terminated text with the expected header") {
     // GLSL and ESSL must start with their #version line, ESSL's 310 for early fragment tests, with or without
-    // motion. MSL may put pragmas before its include.
+    // motion, and for the mesh shaders of a multisampled target, which write the sample mask. MSL may put pragmas
+    // before its include.
     struct Source {
         sl_shader_blob_format format;
         std::string_view header;
@@ -169,10 +170,12 @@ TEST_CASE("source formats are NUL-terminated text with the expected header") {
             CHECK_EQ(blob->data[blob->size], uint8_t{0});
             CHECK_EQ(std::strlen(reinterpret_cast<const char*>(blob->data)), blob->size);
             const std::string_view text = text_of(blob);
-            const std::string_view header = source.format == SL_SHADER_BLOB_ESSL &&
-                                                    std::string_view(expected.name).starts_with("mesh_combiner_early")
-                                                ? "#version 310 es\n"
-                                                : source.header;
+            const std::string_view name = expected.name;
+            const bool newer =
+                name.starts_with("mesh_combiner_early") ||
+                (!name.starts_with("mesh_combiner") && name.starts_with("mesh") && name.ends_with("_ms.frag"));
+            const std::string_view header =
+                source.format == SL_SHADER_BLOB_ESSL && newer ? "#version 310 es\n" : source.header;
             if (source.first_line)
                 CHECK(text.substr(0, header.size()) == header);
             else

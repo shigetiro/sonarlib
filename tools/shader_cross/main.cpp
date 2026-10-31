@@ -17,6 +17,7 @@
 namespace sonar {
 namespace {
 
+using spirv_cross::BuiltInResource;
 using spirv_cross::Compiler;
 using spirv_cross::CompilerGLSL;
 using spirv_cross::CompilerMSL;
@@ -252,8 +253,9 @@ std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflec
     return text;
 }
 
-// GLSL 330 or ESSL 300, or ESSL 310 for a fragment shader with early fragment tests, which ESSL 300 lacks; GLSL 330
-// takes them from GL_ARB_shader_image_load_store. GL binds by name, and its vertex outputs meet fragment inputs by
+// GLSL 330 or ESSL 300, or ESSL 310 for a fragment shader with early fragment tests or a sample mask, which ESSL 300
+// lacks; GLSL 330 takes them from GL_ARB_shader_image_load_store and GL_ARB_sample_shading, and ESSL 310 the sample
+// mask from GL_OES_sample_variables. GL binds by name, and its vertex outputs meet fragment inputs by
 // name, so the names are fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform
 // blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's [-w, w].
 std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection, bool es) {
@@ -278,8 +280,10 @@ std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Refle
     }
 
     CompilerGLSL::Options options = compiler.get_common_options();
-    const bool early = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests);
-    options.version = es ? (early ? 310 : 300) : 330;
+    bool newer = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests);
+    for (const BuiltInResource& output : resources.builtin_outputs)
+        newer = newer || output.builtin == spv::BuiltInSampleMask;
+    options.version = es ? (newer ? 310 : 300) : 330;
     options.es = es;
     options.enable_420pack_extension = false;
     options.vertex.fixup_clipspace = stage == Stage::vertex;

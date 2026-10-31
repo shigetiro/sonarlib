@@ -1,3 +1,5 @@
-// mesh_textured.frag writing the depth as a color too (targets.hlsli), for a multisampled main target.
+// mesh_textured.frag writing the depth as a color and the samples its alpha cutoff covers too (targets.hlsli),
+// for a multisampled main target.
 #define MESH_DEPTH_COLOR
+#define MESH_COVERAGE
 #include "mesh_textured.frag.hlsl"

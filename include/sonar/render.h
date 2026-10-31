@@ -679,8 +679,10 @@ typedef struct sl_combiner_params {
 typedef struct sl_material_desc {
     sl_blend blend;
     sl_cull cull;
-    uint32_t flags;     /* SL_MATERIAL_* */
-    float alpha_cutoff; /* fragments below this alpha are discarded; 0: none */
+    uint32_t flags; /* SL_MATERIAL_* */
+    /* Fragments below this alpha are discarded, and on a multisampled target the edge it cuts is smoothed
+       (rendering.md, Main target); 0: none. A combiner's alpha test is not smoothed. */
+    float alpha_cutoff;
     const char* debug_name;
     const sl_combiner_desc* combiner; /* copied; NULL: the fixed function */
     sl_blend_equation blend_equation; /* SL_BLEND_CUSTOM's; ignored for the other blends */

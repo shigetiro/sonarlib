@@ -329,7 +329,6 @@ struct MaterialMirror {
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
 };
 
-// mesh.frag's and mesh_textured.frag's uniform buffer; mesh.frag reads only color and alpha_cutoff.
 // A mesh draw's vertex uniform buffer with motion vectors (mesh.hlsli), laid out as the shader declares it.
 struct MotionUniforms {
     float clip[16];
@@ -347,12 +346,13 @@ float from_half(uint16_t h) {
     return h & 0x8000u ? -magnitude : magnitude;
 }
 
+// mesh.frag's and mesh_textured.frag's uniform buffer; mesh.frag skips lod_bias and swizzle.
 struct DrawUniforms {
     float color[4];
     float alpha_cutoff;
     float lod_bias;
     uint32_t swizzle;
-    uint32_t pad;
+    uint32_t samples; // the target's samples a pixel, which the alpha cutoff covers in proportion
 };
 
 // copy.frag's uniform buffer, laid out as the shader declares it.
@@ -2394,7 +2394,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                      material.alpha_cutoff,
                                      texture ? d.textures[0].sampler.lod_bias : 0.0f,
                                      texture ? texture->swizzle : uint32_t{swizzle_rgba},
-                                     0};
+                                     target ? 1u : samples_};
             device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
         }
         if (&mesh != bound_mesh) {

@@ -1,9 +1,12 @@
 // The main target's color targets past the color (rendering.md, Main target): motion vectors at target 1 in the
 // variants that define MESH_MOTION (motion.hlsli), then the fragment's depth as a color in those that define
-// MESH_DEPTH_COLOR, for a multisampled target, whose depth copies read it resolved since its depth cannot be.
+// MESH_DEPTH_COLOR, for a multisampled target, whose depth copies read it resolved since its depth cannot be. Mesh
+// variants for a multisampled target define MESH_COVERAGE too, and write the samples their alpha cutoff covers
+// (cutoff.hlsli) in place of discarding below it.
 #ifndef SONAR_SHADERS_TARGETS_HLSLI
 #define SONAR_SHADERS_TARGETS_HLSLI
 
+#include "cutoff.hlsli"
 #include "motion.hlsli"
 
 #if defined(MESH_MOTION) || defined(MESH_DEPTH_COLOR)
@@ -18,6 +21,9 @@ struct TargetOutput {
 #else
     float depth : SV_Target1;
 #endif
+#ifdef MESH_COVERAGE
+    uint coverage : SV_Coverage;
+#endif
 };
 #endif
 
@@ -31,6 +37,15 @@ struct TargetOutput {
 #define WRITE_DEPTH_COLOR(o, z) o.depth = z
 #else
 #define WRITE_DEPTH_COLOR(o, z)
+#endif
+// Sets an output's coverage from its alpha, discarding it where it covers no sample, where the variant has it.
+#ifdef MESH_COVERAGE
+#define WRITE_COVERAGE(o, cutoff, samples, position)                                                                   \
+    o.coverage = cutoff_coverage(o.color.a, cutoff, samples, position);                                                \
+    if (o.coverage == 0u)                                                                                              \
+        discard
+#else
+#define WRITE_COVERAGE(o, cutoff, samples, position)
 #endif
 
 #endif

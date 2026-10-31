@@ -57,14 +57,16 @@ struct Stream {
 // that guard-band pixels stay positive, and the scissor offset takes it back off.
 constexpr uint32_t origin = 342;
 
-// The TEV swap tables as GXInit sets them: RGBA, RRRA, GGGA and BBBA, each table's red and green in one konst
-// selection register and its blue and alpha in the next.
-Stream& swap_tables(Stream& s) {
+// The TEV state GXInit sets that zeroed registers lack: the swap tables RGBA, RRRA, GGGA and BBBA, each table's red
+// and green in one konst selection register and its blue and alpha in the next, and an alpha compare of ALWAYS and
+// ALWAYS.
+Stream& tev_defaults(Stream& s) {
     for (uint32_t t = 0; t < 4; ++t) {
         const uint32_t r = t ? t - 1 : 0, g = t ? t - 1 : 1, b = t ? t - 1 : 2;
         s.bp(0xF6 + 2 * t, r | g << 2).bp(0xF7 + 2 * t, b | 3u << 2);
     }
-    return s;
+    constexpr uint32_t always = SL_GX_ALWAYS;
+    return s.bp(0xF3, always << 16 | always << 19);
 }
 
 // A scissor of EFB pixels x0 to x1 and y0 to y1, inclusive.
@@ -127,7 +129,7 @@ struct Memory {
 };
 
 // The EFB as gx_stream sets it up, with its overlay's orthographic projection and the identity at matrix 6, so
-// positions are EFB pixels, and GXInit's swap tables.
+// positions are EFB pixels, and GXInit's TEV defaults.
 void overlay_efb(Stream& s) {
     s.bp(0x59, (origin / 2) << 10 | origin / 2);
     scissor(s, 0, 0, 159, 119);
@@ -136,7 +138,7 @@ void overlay_efb(Stream& s) {
     s.xf(0x1020, {2.0f / 160.0f, -1.0f, -2.0f / 120.0f, 1.0f, -1.0f, -1.0f});
     s.xf(0x1026, {1u});
     matrix(s, 6, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
-    swap_tables(s);
+    tev_defaults(s);
 }
 
 // overlay_efb's EFB for draws whose first TEV stage samples texture map 0 at ST coordinates from each vertex.
@@ -183,7 +185,7 @@ SCENE(gx_stream) {
     s.bp(0x4F, 0xFF20).bp(0x50, 0x2030).bp(0x51, 0xFFFFFF);
     s.bp(0x00, 1u << 14);
     // One TEV stage, passing the rasterized color and alpha on.
-    swap_tables(s).bp(0xC0, color_pass).bp(0xC1, alpha_pass);
+    tev_defaults(s).bp(0xC0, color_pass).bp(0xC1, alpha_pass);
     // C_MTXPerspective(60 degrees, 4:3, 0.1, 10).
     const float cot = 1.7320508f;
     s.xf(0x1020, {cot / (4.0f / 3.0f), 0.0f, cot, 0.0f, -0.1f / 9.9f, -1.0f / 9.9f});

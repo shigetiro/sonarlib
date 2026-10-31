@@ -616,7 +616,7 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d, nullptr), 1);
     CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
 
-    // An alpha test one comparison decides becomes a cutoff; one both decide is not drawn as a test.
+    // Without a combiner, an alpha test one comparison decides becomes a cutoff; one both decide is not drawn.
     m = drawing_material();
     m.alpha_comp0 = SL_GX_GEQUAL;
     m.alpha_ref0 = 128;
@@ -683,6 +683,28 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     CHECK_EQ(c.stages[1].tex_swap, 3u);
     CHECK_EQ(c.stages[2].texture, 0u); // past the stages, zeroed
     CHECK_EQ(c.swap[2][0], 3u);
+    CHECK_EQ(c.alpha_test, 0u); // ALWAYS and ALWAYS keep every fragment
+    // The alpha test, both comparisons, goes to the combiner in place of a cutoff; one that keeps every alpha is off.
+    m.alpha_op = SL_GX_AOP_XOR;
+    m.alpha_comp0 = SL_GX_GREATER;
+    m.alpha_ref0 = 10;
+    m.alpha_comp1 = SL_GX_LESS;
+    m.alpha_ref1 = 200;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(d.alpha_cutoff, 0.0f);
+    CHECK_EQ(c.alpha_test, 1u);
+    CHECK_EQ(c.alpha_comp[0], SL_COMPARE_GREATER);
+    CHECK_EQ(c.alpha_ref[0], 10u);
+    CHECK_EQ(c.alpha_comp[1], SL_COMPARE_LESS);
+    CHECK_EQ(c.alpha_ref[1], 200u);
+    CHECK_EQ(c.alpha_op, SL_AOP_XOR);
+    m.alpha_op = SL_GX_AOP_AND;
+    m.alpha_comp0 = SL_GX_GEQUAL;
+    m.alpha_ref0 = 0;
+    m.alpha_comp1 = SL_GX_LEQUAL;
+    m.alpha_ref1 = 255;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.alpha_test, 0u);
     // A material without stages draws its first; one that draws nothing zeroes the combiner.
     m.stage_count = 0;
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);

@@ -1,6 +1,6 @@
 // The fragment shader of a combiner draw (rendering.md, Classic materials): it runs the material's stages one after
 // another with the GameCube's integer arithmetic, as Dolphin's pixel shader generator writes it out
-// (Source/Core/VideoCommon/PixelShaderGen.cpp), and discards the fragment below the material's alpha cutoff.
+// (Source/Core/VideoCommon/PixelShaderGen.cpp), and discards the fragment its alpha test fails or below the material's alpha cutoff.
 // Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
 // the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
 cbuffer Combiner : register(b0, space3) {
@@ -9,7 +9,10 @@ cbuffer Combiner : register(b0, space3) {
     uint swap;          // swap table t's source for channel c in bits 8t + 2c
     uint swizzles;      // texture n's channels in bits 2n: 0: r, g, b, a; 1: r, r, r, r; 2: r, r, r, g
     float alpha_cutoff; // 0: keeps every fragment
-    float pad0, pad1, pad2;
+    // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
+    // from bit 8 and the enable at bit 24.
+    uint alpha_test;
+    float pad1, pad2;
     float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
     int4 registers[4];  // PREV and REG0 to REG2 before the first stage
     int4 konst[4];
@@ -183,6 +186,32 @@ float4 sample_texture(uint n, float2 uv, float2 dx, float2 dy) {
     }
 }
 
+// Whether an alpha passes comparison comp (sl_compare) with ref.
+bool compares(uint comp, int alpha, int ref) {
+    switch (comp) {
+    case 1u: return alpha < ref;
+    case 2u: return alpha == ref;
+    case 3u: return alpha <= ref;
+    case 4u: return alpha > ref;
+    case 5u: return alpha != ref;
+    case 6u: return alpha >= ref;
+    case 7u: return true;
+    default: return false;
+    }
+}
+
+// Whether the alpha test keeps a fragment of this alpha: its two comparisons combined by its op (sl_alpha_op).
+bool alpha_passes(int alpha) {
+    const bool first = compares(alpha_test & 7u, alpha, int((alpha_test >> 8) & 255u));
+    const bool second = compares((alpha_test >> 3) & 7u, alpha, int((alpha_test >> 16) & 255u));
+    switch ((alpha_test >> 6) & 3u) {
+    case 0u: return first && second;
+    case 1u: return first || second;
+    case 2u: return first != second;
+    default: return first == second;
+    }
+}
+
 float4 main(Input input) : SV_Target0 {
     // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0. The
     // gradients carry the level bias, which not every backend's sampler can apply.
@@ -268,6 +297,8 @@ float4 main(Input input) : SV_Target0 {
 
     // The last stage's outputs, in their low 8 bits.
     const int4 out_value = int4(reg[color_dest].rgb, reg[alpha_dest].a) & 255;
+    if ((alpha_test >> 24) != 0u && !alpha_passes(out_value.a))
+        discard;
     const float4 result = float4(out_value) / 255.0;
     if (result.a < alpha_cutoff)
         discard;

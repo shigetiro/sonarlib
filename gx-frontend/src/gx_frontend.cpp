@@ -90,13 +90,12 @@ static_assert(sizeof(ViewKey) == sizeof(sl_mat44) + sizeof(sl_viewport) + sizeof
 // zeroed.
 struct MaterialKey {
     uint32_t blend, cull, flags;
-    float alpha_cutoff;
-    sl_combiner_desc combiner;
-    uint8_t pad[3];
+    sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
+    uint8_t pad[1];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 16 + sizeof(sl_combiner_desc) + 3, "MaterialKey has padding");
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + 1, "MaterialKey has padding");
 
 struct CachedMaterial {
     uint64_t hash; // of its key
@@ -143,9 +142,41 @@ bool reads_texture(const sl_gx_tev_stage& s) {
 }
 
 static_assert(sizeof(sl_combiner_unit) == sizeof(sl_gx_tev_combiner), "core's combiner units are GX's");
+static_assert(int{SL_COMPARE_ALWAYS} == int{SL_GX_ALWAYS} && int{SL_COMPARE_GEQUAL} == int{SL_GX_GEQUAL} &&
+                  int{SL_AOP_XNOR} == int{SL_GX_AOP_XNOR},
+              "core's alpha test numbers its comparisons and ops as GX does");
 
-// The combiner of a GX material's stages: core numbers every field as GX does (render.h), so each copies across.
-// A texture map is the slot of the draw's texture bindings the stage reads.
+// Whether an alpha passes GX comparison comp with ref.
+bool compare(uint32_t comp, uint32_t alpha, uint32_t ref) {
+    switch (comp) {
+    case SL_GX_NEVER: return false;
+    case SL_GX_LESS: return alpha < ref;
+    case SL_GX_EQUAL: return alpha == ref;
+    case SL_GX_LEQUAL: return alpha <= ref;
+    case SL_GX_GREATER: return alpha > ref;
+    case SL_GX_NEQUAL: return alpha != ref;
+    case SL_GX_GEQUAL: return alpha >= ref;
+    default: return true; // ALWAYS
+    }
+}
+
+// Whether a GX material's alpha test keeps a fragment of every alpha.
+bool keeps_every_alpha(const sl_gx_material& m) {
+    for (uint32_t alpha = 0; alpha < 256; ++alpha) {
+        const bool a = compare(m.alpha_comp0, alpha, m.alpha_ref0), b = compare(m.alpha_comp1, alpha, m.alpha_ref1);
+        const bool kept = m.alpha_op == SL_GX_AOP_AND   ? a && b
+                          : m.alpha_op == SL_GX_AOP_OR  ? a || b
+                          : m.alpha_op == SL_GX_AOP_XOR ? a != b
+                                                        : a == b;
+        if (!kept)
+            return false;
+    }
+    return true;
+}
+
+// The combiner of a GX material's stages and alpha test: core numbers every field as GX does (render.h), so each
+// copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that keeps
+// every fragment is off, so that materials that differ only in such tests are the same.
 void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
     c = {};
     c.stage_count = static_cast<uint8_t>(std::clamp<uint32_t>(m.stage_count, 1, SL_COMBINER_MAX_STAGES));
@@ -163,6 +194,14 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
         out.tex_swap = s.tex_swap;
     }
     std::memcpy(c.swap, m.swap, sizeof c.swap);
+    if (!keeps_every_alpha(m)) {
+        c.alpha_test = 1;
+        c.alpha_comp[0] = m.alpha_comp0;
+        c.alpha_comp[1] = m.alpha_comp1;
+        c.alpha_ref[0] = m.alpha_ref0;
+        c.alpha_ref[1] = m.alpha_ref1;
+        c.alpha_op = m.alpha_op;
+    }
 }
 
 sl_wrap native_wrap(uint32_t wrap) {
@@ -450,7 +489,6 @@ struct sl_gxf {
         d.blend = static_cast<sl_blend>(key.blend);
         d.cull = static_cast<sl_cull>(key.cull);
         d.flags = key.flags;
-        d.alpha_cutoff = key.alpha_cutoff;
         d.debug_name = "gx material";
         d.combiner = &key.combiner;
         const sl_material handle = sl_material_create(&d);
@@ -655,7 +693,6 @@ struct sl_gxf {
         key.blend = static_cast<uint32_t>(state.blend);
         key.cull = static_cast<uint32_t>(state.cull);
         key.flags = state.flags;
-        key.alpha_cutoff = state.alpha_cutoff;
         combiner_of(m, key.combiner);
 
         ViewKey view{sl_gxf_projection(&registers), sl_gxf_viewport(&registers), sl_gxf_scissor(&registers)};
@@ -1035,6 +1072,7 @@ int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, s
         if (draws) {
             combiner_of(*material, *combiner);
             d.combiner = combiner;
+            d.alpha_cutoff = 0.0f; // the combiner's alpha test decides
         }
     }
     if (out)

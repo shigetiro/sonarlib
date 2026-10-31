@@ -242,6 +242,7 @@ struct MaterialMirror {
     // A combiner's stages and swap tables as mesh_combiner.frag reads them (CombinerUniforms).
     uint32_t stage_count = 0;
     uint32_t swap = 0;
+    uint32_t alpha_test = 0; // CombinerUniforms::alpha_test
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
 };
 
@@ -261,7 +262,10 @@ struct CombinerUniforms {
     uint32_t swap;     // swap table t's source for channel c in bits 8t + 2c
     uint32_t swizzles; // each texture's Swizzle in bits 2n
     float alpha_cutoff;
-    float pad[3];
+    // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
+    // from bit 8 and the enable at bit 24.
+    uint32_t alpha_test;
+    float pad[2];
     float lod_bias[SL_DRAW_MAX_TEXTURES];
     int32_t registers[4][4];
     int32_t konst[4][4];
@@ -776,6 +780,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.combiner = material.has_combiner;
     m.stage_count = 0;
     m.swap = 0;
+    m.alpha_test = 0;
     std::memset(m.stages, 0, sizeof m.stages);
     if (!material.has_combiner)
         return;
@@ -789,6 +794,9 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     for (uint32_t t = 0; t < 4; ++t)
         for (uint32_t ch = 0; ch < 4; ++ch)
             m.swap |= uint32_t{c.swap[t][ch]} << (8 * t + 2 * ch);
+    if (c.alpha_test)
+        m.alpha_test = uint32_t{c.alpha_comp[0]} | uint32_t{c.alpha_comp[1]} << 3 | uint32_t{c.alpha_op} << 6 |
+                       uint32_t{c.alpha_ref[0]} << 8 | uint32_t{c.alpha_ref[1]} << 16 | 1u << 24;
 }
 
 void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* data) {
@@ -1349,6 +1357,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 fs.swap = material.swap;
                 fs.swizzles = swizzles;
                 fs.alpha_cutoff = material.alpha_cutoff;
+                fs.alpha_test = material.alpha_test;
                 for (uint32_t t = 0; t < d.texture_count; ++t)
                     fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
                 if (const sl_combiner_params* params = d.combiner_params)

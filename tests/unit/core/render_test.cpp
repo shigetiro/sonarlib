@@ -590,6 +590,20 @@ TEST_CASE("combiners are checked when their materials are created") {
     c = combiner_desc();
     c.stages[1].color.op = 99;
     CHECK(sl_material_create(&desc).id != 0);
+    // Every comparison and op of the alpha test, whose fields are not read while it is off.
+    c = combiner_desc();
+    c.alpha_test = 1;
+    for (uint8_t comp = SL_COMPARE_NEVER; comp <= SL_COMPARE_ALWAYS; ++comp) {
+        c.alpha_comp[0] = comp;
+        c.alpha_comp[1] = static_cast<uint8_t>(SL_COMPARE_ALWAYS - comp);
+        c.alpha_op = static_cast<uint8_t>(comp & 3);
+        c.alpha_ref[0] = static_cast<uint8_t>(comp * 30);
+        CHECK(sl_material_create(&desc).id != 0);
+    }
+    c.alpha_test = 0;
+    c.alpha_comp[0] = 99;
+    c.alpha_op = 99;
+    CHECK(sl_material_create(&desc).id != 0);
 
     const auto refused = [&desc](void (*change)(sl_combiner_desc&)) {
         sl_combiner_desc bad = combiner_desc();
@@ -628,13 +642,22 @@ TEST_CASE("combiners are checked when their materials are created") {
     CHECK(refused([](sl_combiner_desc& b) { b.stages[0].ras_swap = 4; }));
     CHECK(refused([](sl_combiner_desc& b) { b.stages[0].tex_swap = 4; }));
     CHECK(refused([](sl_combiner_desc& b) { b.swap[3][2] = 4; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.alpha_test = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.alpha_test = 1;
+        b.alpha_comp[1] = SL_COMPARE_ALWAYS + 1;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.alpha_test = 1;
+        b.alpha_op = SL_AOP_XNOR + 1;
+    }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.stage_count = SL_COMBINER_MAX_STAGES;
         for (sl_combiner_stage& stage : b.stages)
             stage = b.stages[0];
         b.stages[SL_COMBINER_MAX_STAGES - 1].color.op = 2; // the last stage counts too
     }));
-    CHECK_EQ(stats().materials, 11u);
+    CHECK_EQ(stats().materials, 20u);
 }
 
 TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them") {

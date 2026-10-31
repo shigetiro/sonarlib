@@ -458,6 +458,46 @@ SCENE(combiner_stages, 0) {
     draw_cells(cells, textures);
 }
 
+// The alpha test on C0, 200, 100, 50, with REG0's alpha: a cell it fails is left to the clear color. Row 1: each
+// comparison of 128 with 128 and ALWAYS, combined by AND, so EQUAL, LEQUAL, GEQUAL and ALWAYS keep theirs. Row 2: the
+// same with 129, which GREATER, NEQUAL, GEQUAL and ALWAYS keep. Row 3: the ops, the test on the output's low 8 bits,
+// and the test and the alpha cutoff together.
+SCENE(combiner_alpha_test, 0) {
+    const uint8_t zero = SL_CC_ZERO, azero = SL_CA_ZERO;
+    const auto tested = [&](int alpha, uint8_t comp0, int ref0, uint8_t op, uint8_t comp1, int ref1) {
+        Cell c = cell(stage(unit(zero, zero, zero, SL_CC_C0),
+                            unit(azero, azero, azero, SL_CA_A0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 0)))
+                     .reg(1, 200, 100, 50, alpha);
+        c.combiner.alpha_test = 1;
+        c.combiner.alpha_comp[0] = comp0;
+        c.combiner.alpha_ref[0] = static_cast<uint8_t>(ref0);
+        c.combiner.alpha_op = op;
+        c.combiner.alpha_comp[1] = comp1;
+        c.combiner.alpha_ref[1] = static_cast<uint8_t>(ref1);
+        return c;
+    };
+    std::vector<Cell> cells;
+    for (int alpha : {128, 129})
+        for (uint8_t comp = SL_COMPARE_NEVER; comp <= SL_COMPARE_ALWAYS; ++comp)
+            cells.push_back(tested(alpha, comp, 128, SL_AOP_AND, SL_COMPARE_ALWAYS, 0));
+    // 100 is above 50 and below 150.
+    cells.push_back(tested(100, SL_COMPARE_GREATER, 50, SL_AOP_AND, SL_COMPARE_LESS, 150));    // kept
+    cells.push_back(tested(100, SL_COMPARE_GREATER, 150, SL_AOP_OR, SL_COMPARE_LESS, 50));     // failed
+    cells.push_back(tested(100, SL_COMPARE_GREATER, 50, SL_AOP_XOR, SL_COMPARE_LESS, 150));    // failed
+    cells.push_back(tested(100, SL_COMPARE_GREATER, 50, SL_AOP_XOR, SL_COMPARE_GREATER, 150)); // kept
+    cells.push_back(tested(100, SL_COMPARE_LESS, 50, SL_AOP_XNOR, SL_COMPARE_GREATER, 150));   // kept
+    cells.push_back(tested(100, SL_COMPARE_LESS, 50, SL_AOP_XNOR, SL_COMPARE_LESS, 150));      // failed
+    // 200, 100, 50, 44: alpha 300, unclamped, is 44 in its low 8 bits, below 50.
+    cells.push_back(tested(300, SL_COMPARE_LESS, 50, SL_AOP_AND, SL_COMPARE_ALWAYS, 0));
+    // Failed: the test keeps 100, but the alpha cutoff of 0.5 does not.
+    {
+        Cell c = tested(100, SL_COMPARE_ALWAYS, 0, SL_AOP_AND, SL_COMPARE_ALWAYS, 0);
+        c.alpha_cutoff = 0.5f;
+        cells.push_back(c);
+    }
+    draw_cells(cells);
+}
+
 // A row of single-pixel points whose combiner passes color 0 through: a point list on the combiner's pipeline,
 // whose mesh has no second color and no texture coordinates. Point i is 30 * i in red, 255 - 30 * i in green, 128
 // in blue and 255 in alpha.

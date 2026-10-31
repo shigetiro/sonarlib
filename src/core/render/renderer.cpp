@@ -108,7 +108,8 @@ bool valid_combiner(const sl_combiner_desc& c) {
         for (uint8_t source : table)
             if (source > 3)
                 return false;
-    return true;
+    return c.alpha_test == 0 || (c.alpha_test == 1 && c.alpha_comp[0] <= SL_COMPARE_ALWAYS &&
+                                 c.alpha_comp[1] <= SL_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
 }
 
 bool valid_material(const sl_material_desc& desc) {
@@ -241,6 +242,12 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
         m.combiner.stage_count = desc.combiner->stage_count;
         std::memcpy(m.combiner.stages, desc.combiner->stages, sizeof(sl_combiner_stage) * desc.combiner->stage_count);
         std::memcpy(m.combiner.swap, desc.combiner->swap, sizeof m.combiner.swap);
+        if (desc.combiner->alpha_test) {
+            m.combiner.alpha_test = 1;
+            std::memcpy(m.combiner.alpha_comp, desc.combiner->alpha_comp, sizeof m.combiner.alpha_comp);
+            std::memcpy(m.combiner.alpha_ref, desc.combiner->alpha_ref, sizeof m.combiner.alpha_ref);
+            m.combiner.alpha_op = desc.combiner->alpha_op;
+        }
     }
     copy_name(m.name, desc.debug_name);
     sink_->material_created(id, m);

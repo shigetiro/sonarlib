@@ -26,8 +26,7 @@
    (sl_render_read_pixels).
 
    Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and a
-   classic material's state past its combiner (indirect texturing, coordinate generation, lighting, alpha test and
-   fog). */
+   classic material's state past its combiner (indirect texturing, coordinate generation, lighting and fog). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -361,10 +360,31 @@ typedef struct sl_combiner_stage {
     uint8_t ras_swap, tex_swap;       /* the swap tables the rasterized color and the texture's sample go through */
 } sl_combiner_stage;
 
+/* An alpha test's comparisons of the combiner's alpha with a reference: alpha < reference for LESS, and so on. */
+typedef enum sl_compare {
+    SL_COMPARE_NEVER = 0,
+    SL_COMPARE_LESS = 1,
+    SL_COMPARE_EQUAL = 2,
+    SL_COMPARE_LEQUAL = 3,
+    SL_COMPARE_GREATER = 4,
+    SL_COMPARE_NEQUAL = 5,
+    SL_COMPARE_GEQUAL = 6,
+    SL_COMPARE_ALWAYS = 7
+} sl_compare;
+
+/* How an alpha test combines its two comparisons' results. */
+typedef enum sl_alpha_op { SL_AOP_AND = 0, SL_AOP_OR = 1, SL_AOP_XOR = 2, SL_AOP_XNOR = 3 } sl_alpha_op;
+
+/* The alpha test, on the last stage's alpha in its low 8 bits: alpha_comp[i] compares it with alpha_ref[i], and
+   alpha_op combines the two results; a fragment that fails is discarded. Off, every fragment is kept. */
 typedef struct sl_combiner_desc {
     uint8_t stage_count;                              /* 1 to SL_COMBINER_MAX_STAGES */
     sl_combiner_stage stages[SL_COMBINER_MAX_STAGES]; /* those past the count are ignored */
-    uint8_t swap[4][4]; /* each swap table's sources for red, green, blue and alpha: 0 to 3, red to alpha */
+    uint8_t swap[4][4];    /* each swap table's sources for red, green, blue and alpha: 0 to 3, red to alpha */
+    uint8_t alpha_test;    /* 1: the alpha test below decides which fragments are kept; 0: off */
+    uint8_t alpha_comp[2]; /* sl_compare */
+    uint8_t alpha_ref[2];
+    uint8_t alpha_op; /* sl_alpha_op */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values, laid out as formats/gx's sl_gx_material_params keeps them: the registers' starting

@@ -44,6 +44,12 @@
       "condition": {"type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows"}
     },
     {
+      "name": "asan-gpu",
+      "displayName": "asan with the gpu test tier, which needs a GPU",
+      "inherits": "asan",
+      "cacheVariables": {"SONAR_TEST_TIERS": "unit;synthetic;gpu"}
+    },
+    {
       "name": "gpu",
       "displayName": "Debug with the gpu test tier, which needs a GPU",
       "inherits": "dev",
@@ -95,6 +101,7 @@
     {"name": "release", "configurePreset": "release"},
     {"name": "asan", "configurePreset": "asan"},
     {"name": "tsan", "configurePreset": "tsan"},
+    {"name": "asan-gpu", "configurePreset": "asan-gpu"},
     {"name": "gpu", "configurePreset": "gpu"},
     {"name": "corpus", "configurePreset": "corpus"},
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
@@ -106,6 +113,7 @@
     {"name": "release", "configurePreset": "release", "output": {"outputOnFailure": true}},
     {"name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}},
     {"name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}},
+    {"name": "asan-gpu", "configurePreset": "asan-gpu", "output": {"outputOnFailure": true}},
     {"name": "gpu", "configurePreset": "gpu", "output": {"outputOnFailure": true}},
     {"name": "corpus", "configurePreset": "corpus", "output": {"outputOnFailure": true}}
   ]

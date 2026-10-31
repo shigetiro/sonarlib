@@ -55,7 +55,7 @@ if(SONAR_WITH_SDL3)
     sl_add_test(core_window TIER unit SOURCES unit/core/window_test.cpp LIBRARIES sonar::core ${SONAR_SDL3_TARGET})
     if(TEST core_window)
         set_tests_properties(core_window PROPERTIES ENVIRONMENT
-            "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
+            "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")
     endif()
 endif()
 sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_gpu)
@@ -100,7 +100,7 @@ if(SONAR_WITH_SDL3)
     foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
-                "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
+                "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")
         endif()
     endforeach()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.

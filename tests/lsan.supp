@@ -1,0 +1,4 @@
+# LeakSanitizer suppressions for the tests (LSAN_OPTIONS, set in CMakeLists.txt).
+
+# libdbus, which SDL3's video subsystem loads on Linux, keeps the messages of its bus connection after SDL quits.
+leak:libdbus-1.so

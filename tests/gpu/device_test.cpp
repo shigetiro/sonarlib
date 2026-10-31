@@ -167,6 +167,56 @@ TEST_CASE("gpu: clear, upload, copy and read back a texture") {
     close(device);
 }
 
+TEST_CASE("gpu: a multisampled target resolves into a single-sampled one") {
+    gpu::Device* device = open();
+    CHECK(device->supports_samples(gpu::Format::rgba8_unorm, 1));
+    CHECK(!device->supports_samples(gpu::Format::rgba8_unorm, 3));
+    // Vulkan, D3D12 and Metal all draw 4 samples to RGBA8.
+    REQUIRE(device->supports_samples(gpu::Format::rgba8_unorm, 4));
+    gpu::TextureDesc desc{};
+    desc.format = gpu::Format::rgba8_unorm;
+    desc.usage = gpu::texture_color_target;
+    desc.width = width;
+    desc.height = height;
+    desc.samples = 4;
+    gpu::Texture* samples = device->create_texture(desc);
+    REQUIRE(samples != nullptr);
+    gpu::Texture* resolved = make_texture(*device, gpu::texture_color_target | gpu::texture_sampler, width, height);
+
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::RenderPassDesc pass{};
+    pass.color_count = 1;
+    pass.color[0] = {samples, 0,    0,   gpu::LoadOp::clear, gpu::StoreOp::store, {0.0f, 1.0f, 0.0f, 1.0f},
+                     nullptr, true, true};
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr); // cycles a resolve texture it has not
+    pass.color[0].store = gpu::StoreOp::resolve;
+    CHECK(device->begin_render_pass(cmd, pass) == nullptr); // resolves into nothing
+    pass.color[0].resolve = resolved;
+    gpu::RenderPass* render = device->begin_render_pass(cmd, pass);
+    REQUIRE(render != nullptr);
+    device->end_render_pass(render);
+    finish(*device, cmd);
+
+    uint8_t out[width * height * 4];
+    gpu::TextureRegion whole{};
+    whole.texture = resolved;
+    whole.width = width;
+    whole.height = height;
+    REQUIRE_EQ(gpu::read_texture(*device, whole, out, 0), SL_OK);
+    for (uint32_t i = 0; i < width * height; ++i) {
+        CHECK_EQ(out[i * 4 + 0], 0);
+        CHECK_EQ(out[i * 4 + 1], 255);
+        CHECK_EQ(out[i * 4 + 3], 255);
+    }
+    whole.texture = samples;
+    CHECK_EQ(gpu::read_texture(*device, whole, out, 0), SL_ERROR_INVALID_ARGUMENT); // not readable
+
+    device->release(resolved);
+    device->release(samples);
+    close(device);
+}
+
 namespace {
 
 struct Vertex {

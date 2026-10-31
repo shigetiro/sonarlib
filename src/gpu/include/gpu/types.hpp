@@ -335,6 +335,7 @@ struct ColorAttachment {
     Texture* resolve; // with StoreOp::resolve or resolve_and_store
     bool cycle;       // discards the texture's contents when it is still in use (SDL_GPU cycling); needs LoadOp::clear
                       // or dont_care
+    bool cycle_resolve; // the same for the resolve texture, which the resolve then writes whole
 };
 
 struct DepthAttachment {

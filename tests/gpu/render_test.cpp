@@ -1,6 +1,7 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, textures, interpolation at alpha, motion vectors, frame hashes equal to the null sink's, the pipeline list,
+// formats, textures, interpolation at alpha, motion vectors, multisampling, frame hashes equal to the null sink's,
+// the pipeline list,
 // a combiner's pipeline included, the render scale, at init and changed while running, and a display wider than the
 // logical size, with views, draws and copies placed by their anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
@@ -36,7 +37,7 @@ struct Rgba {
 class Library {
   public:
     explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "", uint32_t scale = 0,
-                     uint32_t flags = 0) {
+                     uint32_t flags = 0, uint32_t samples = 0) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
@@ -49,6 +50,7 @@ class Library {
         desc.flags = SL_RENDER_HASH_FRAMES | flags;
         desc.pipeline_cache = pipeline_cache;
         desc.render_scale = scale;
+        desc.samples = samples;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -1120,4 +1122,127 @@ TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     desc.post.antialias = SL_ANTIALIAS_SMAA;
     CHECK_EQ(sl_render_init(&desc), SL_OK);
     sl_shutdown();
+}
+
+TEST_CASE("gpu render: a multisampled target smooths edges, and copies, clears and motion vectors work on it") {
+    CHECK_EQ(sl_render_get_samples(nullptr), SL_ERROR_NOT_INITIALIZED);
+    // The lower-left half, cut by the diagonal: pixels it cuts are between black and white only when multisampled.
+    const auto edge_pixels = [](uint32_t samples) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
+        uint32_t got = 0;
+        REQUIRE_EQ(sl_render_get_samples(&got), SL_OK);
+        CHECK_EQ(got, samples ? samples : 1);
+        CHECK_PIXEL(Pixels(), 32, 32, black.r, black.g, black.b, black.a);
+        const float v[] = {-1, -1, 0.5f, 1, -1, 0.5f, -1, 1, 0.5f};
+        present(view(), {{mesh(v, 3), material()}});
+        const Pixels p;
+        uint32_t between = 0;
+        for (uint32_t y = 0; y < size; ++y)
+            for (uint32_t x = 0; x < size; ++x)
+                between += p.at(x, y).r != 0 && p.at(x, y).r != 255;
+        CHECK_PIXEL(p, 4, 59, 255, 255, 255, 255);
+        CHECK_PIXEL(p, 59, 4, black.r, black.g, black.b, black.a);
+        return between;
+    };
+    CHECK_EQ(edge_pixels(0), 0u);
+    CHECK(edge_pixels(4) > 0u);
+
+    // Edges on pixel boundaries resolve to what one sample draws: the quadrants, a copy that clears what it read
+    // and a draw after it, then the copy shown, at the render scale and after it changes.
+    const auto scene = [](uint32_t samples) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
+        const sl_material opaque = material();
+        sl_texture_desc texture_desc{};
+        texture_desc.width = texture_desc.height = size;
+        texture_desc.format = SL_TEXTURE_RGBA8;
+        texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+        const sl_texture copied = sl_texture_create(&texture_desc);
+        REQUIRE(copied.id != 0);
+        const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                                  -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+        sl_mesh_desc mesh_desc{};
+        mesh_desc.vertex_count = 6;
+        mesh_desc.vertex_stride = 20;
+        mesh_desc.attributes = attributes;
+        mesh_desc.attribute_count = 2;
+        mesh_desc.vertices = vertices;
+        const sl_mesh textured = sl_mesh_create(&mesh_desc);
+        REQUIRE(textured.id != 0);
+        const sl_mesh right_half = quad(0.0f, -1.0f, 1.0f, 1.0f, 0.5f), middle = quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.25f);
+        std::vector<uint8_t> out;
+        const auto read = [&out] {
+            uint32_t w = 0, h = 0;
+            REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+            const size_t at = out.size();
+            out.resize(at + size_t{w} * h * 4);
+            REQUIRE_EQ(sl_render_read_pixels(out.data() + at, 0), SL_OK);
+        };
+        for (const uint32_t scale : {1u, 2u}) {
+            REQUIRE_EQ(sl_render_set_scale(scale), SL_OK);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc blue = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 1, 1});
+            sl_frame_view(frame, &blue);
+            sl_view_desc corner = view(SL_VIEW_CLEAR_COLOR, {1, 0, 0, 1});
+            corner.viewport = {32, 0, 32, 32, 0, 1};
+            draw(frame, sl_frame_view(frame, &corner), {right_half, opaque});
+            sl_view_desc scissored = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
+            scissored.scissor = {0, 32, 32, 32};
+            sl_copy_desc copy{};
+            copy.view = sl_frame_view(frame, &scissored);
+            copy.texture = copied;
+            copy.format = SL_COPY_RGBA8;
+            copy.flags = SL_COPY_CLEAR_COLOR;
+            copy.source = {0, 32, 32, 32};
+            copy.clear_color = {1, 1, 0, 1};
+            REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+            const sl_view_desc after = view(0);
+            draw(frame, sl_frame_view(frame, &after), {middle, opaque, {1, 0, 1, 1}});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            read();
+
+            frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            sl_texture_binding binding{};
+            binding.texture = copied;
+            sl_draw_desc d{};
+            d.mesh = textured;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.textures = &binding;
+            d.texture_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &full), &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            read();
+        }
+        sl_texture_release(copied);
+        return out;
+    };
+    const std::vector<uint8_t> one = scene(0), four = scene(4);
+    REQUIRE_EQ(one.size(), four.size());
+    CHECK(one == four);
+
+    // Motion vectors are resolved like color: a quad moved whole reads its motion inside.
+    Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS, 4);
+    std::vector<float> motion(size_t{size} * size * 2);
+    const sl_mesh small = quad(-0.25f, -0.25f, 0.25f, 0.25f, 0.5f);
+    const sl_material opaque = material();
+    for (const float x : {-0.5f, 0.0f}) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const Mat34 world = Mat34::from_translation(Vec3{x, 0.0f, 0.0f});
+        draw(frame, sl_frame_view(frame, &full), {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+    REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+    const float* m = &motion[(size_t{32} * size + 32) * 2];
+    CHECK(std::fabs(m[0] + 16.0f) < 0.05f);
+    CHECK(std::fabs(m[1]) < 0.05f);
 }

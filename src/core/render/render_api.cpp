@@ -232,6 +232,11 @@ sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height) {
     return r ? r->target_size(width, height) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_get_samples(uint32_t* samples) {
+    Use r;
+    return r ? r->samples(samples) : SL_ERROR_NOT_INITIALIZED;
+}
+
 void sl_render_get_stats(sl_render_stats* out) {
     if (!out)
         return;

@@ -612,6 +612,15 @@ gpu::ColorTarget motion_target(bool writes) {
     return t;
 }
 
+// An attachment of the main target, drawn from load: `shown` itself, or with ms, ms resolved into it at the pass's
+// end, its samples stored too when a later pass loads them (keep). Copies, reads and windows sample `shown`.
+gpu::ColorAttachment main_attachment(gpu::Texture* shown, gpu::Texture* ms, gpu::LoadOp load, bool keep, bool cycle,
+                                     gpu::Color clear) {
+    if (!ms)
+        return {shown, 0, 0, load, gpu::StoreOp::store, clear, nullptr, cycle, false};
+    return {ms, 0, 0, load, keep ? gpu::StoreOp::resolve_and_store : gpu::StoreOp::resolve, clear, shown, cycle, cycle};
+}
+
 // The shader_* bits every built-in shader has a blob for.
 uint32_t library_formats() {
     uint32_t formats = gpu::shader_all;
@@ -708,6 +717,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         height = static_cast<uint32_t>(size >> 32);
         return true;
     }
+    uint32_t samples() const override { return samples_; }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
@@ -809,7 +819,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                            uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES], uint32_t& swizzles) const;
     // The white texture and its sampler, for the slots a combiner draw does not bind.
     bool create_white();
-    gpu::Texture* create_motion(uint32_t width, uint32_t height);
+    // The main target's textures at a size: each one, or none.
+    struct Targets {
+        gpu::Texture* color = nullptr;
+        gpu::Texture* depth = nullptr;
+        gpu::Texture* motion = nullptr;
+        gpu::Texture* color_ms = nullptr;
+        gpu::Texture* motion_ms = nullptr;
+    };
+    bool create_targets(uint32_t width, uint32_t height, Targets& out);
+    Targets targets() const { return {color_, depth_, motion_, color_ms_, motion_ms_}; }
+    void set_targets(const Targets& t);
+    void release(const Targets& t);
     // Makes the pipelines the list at list_path_ names, at init.
     void warm_pipelines();
     // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read.
@@ -835,8 +856,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::GraphicsPipeline* pipeline, float depth,
                     const sl_vec4& color);
     // Begins the frame's pass on the main target: from black and far depth when first, otherwise from what it
-    // holds. The depth is kept between passes when the frame has copies, which read it.
-    gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth);
+    // holds. When the frame has copies, which read the target between passes, what each pass draws is kept for the
+    // next: its depth, and its samples when multisampled.
+    gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep);
     // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
     // Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32_t offset);
@@ -900,7 +922,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::Texture* color_ = nullptr;
     gpu::Texture* depth_ = nullptr;
     gpu::Texture* motion_ = nullptr; // with motion_vectors_, the target's motion vectors; else null
-    bool motion_vectors_ = false;    // set by init: main-target pipelines then write motion_ too
+    // With samples_ > 1, what draws write: color_ms_ and motion_ms_ resolve into color_ and motion_ at the end of
+    // each pass, and depth_ is multisampled too. Else null.
+    gpu::Texture* color_ms_ = nullptr;
+    gpu::Texture* motion_ms_ = nullptr;
+    uint32_t samples_ = 1;        // set by init: the main target's samples a pixel, which its pipelines bake
+    bool motion_vectors_ = false; // set by init: main-target pipelines then write motion_ too
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
@@ -999,9 +1026,7 @@ GpuSink::~GpuSink() {
     device_->release(copy_pipeline_);
     for (gpu::Shader* s : shaders_)
         device_->release(s);
-    device_->release(color_);
-    device_->release(depth_);
-    device_->release(motion_);
+    release(targets());
     device_->destroy();
 }
 
@@ -1069,28 +1094,28 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         return SL_ERROR_UNSUPPORTED;
     }
 
-    gpu::TextureDesc texture{};
-    texture.type = gpu::TextureType::tex2d;
-    texture.format = color_format;
-    texture.usage = gpu::texture_color_target | gpu::texture_sampler;
-    texture.width = target_width_;
-    texture.height = target_height_;
-    texture.debug_name = "main target";
-    color_ = device_->create_texture(texture);
-    texture.format = depth_format_;
-    texture.usage = gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u);
-    texture.debug_name = "main depth";
-    depth_ = device_->create_texture(texture);
-    if (!color_ || !depth_)
-        return SL_ERROR_OUT_OF_MEMORY;
     if (desc.flags & SL_RENDER_MOTION_VECTORS) {
-        if (!device_->supports_format(motion_format, gpu::TextureType::tex2d,
-                                      gpu::texture_color_target | gpu::texture_sampler))
+        motion_vectors_ = device_->supports_format(motion_format, gpu::TextureType::tex2d,
+                                                   gpu::texture_color_target | gpu::texture_sampler);
+        if (!motion_vectors_)
             SL_WARN("render", "the GPU cannot draw motion vectors: the GPU sink draws without them");
-        else if (!(motion_ = create_motion(target_width_, target_height_)))
-            return SL_ERROR_OUT_OF_MEMORY;
-        motion_vectors_ = motion_ != nullptr;
     }
+    // The most samples up to those asked for that every target's format takes.
+    const uint32_t asked = std::max(desc.samples, 1u);
+    for (const uint32_t s : {8u, 4u, 2u})
+        if (s <= asked && device_->supports_samples(color_format, s) && device_->supports_samples(depth_format_, s) &&
+            (!motion_vectors_ || device_->supports_samples(motion_format, s))) {
+            samples_ = s;
+            break;
+        }
+    if (samples_ != asked)
+        SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked, samples_);
+    if (samples_ > 1)
+        depth_sampled_ = false; // a multisampled depth cannot be resolved for copies to read
+    Targets made;
+    if (!create_targets(target_width_, target_height_, made))
+        return SL_ERROR_OUT_OF_MEMORY;
+    set_targets(made);
     for (uint32_t k = 0; k < clear_kinds; ++k)
         if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)))
             return SL_ERROR_UNSUPPORTED;
@@ -1101,7 +1126,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         d.rasterizer.cull = gpu::CullMode::none;
         d.color_targets[0] = color_target(SL_BLEND_OPAQUE);
         d.color_target_count = 1;
-        d.debug_name = "copy";
+        d.debug_name = "copy"; // into a copy target, single-sampled
         if (!(copy_pipeline_ = device_->create_pipeline(d)))
             return SL_ERROR_UNSUPPORTED;
     }
@@ -1598,6 +1623,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     if (motion_vectors_ && !layer)
         d.color_targets[d.color_target_count++] = motion_target(moves);
     d.depth_format = layer ? gpu::Format::invalid : depth_format_;
+    d.samples = layer ? 1 : samples_;
     d.debug_name = layer ? "layer" : "mesh";
     gpu::GraphicsPipeline* pipeline = device_->create_pipeline(d);
     if (!pipeline)
@@ -1605,15 +1631,51 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     return pipeline;
 }
 
-gpu::Texture* GpuSink::create_motion(uint32_t width, uint32_t height) {
-    gpu::TextureDesc texture{};
-    texture.type = gpu::TextureType::tex2d;
-    texture.format = motion_format;
-    texture.usage = gpu::texture_color_target | gpu::texture_sampler;
-    texture.width = width;
-    texture.height = height;
-    texture.debug_name = "main motion";
-    return device_->create_texture(texture);
+bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
+    const bool ms = samples_ > 1;
+    const auto make = [&](gpu::Format format, uint32_t usage, uint32_t samples, const char* name) {
+        gpu::TextureDesc texture{};
+        texture.type = gpu::TextureType::tex2d;
+        texture.format = format;
+        texture.usage = usage;
+        texture.width = width;
+        texture.height = height;
+        texture.samples = samples;
+        texture.debug_name = name;
+        return device_->create_texture(texture);
+    };
+    const uint32_t sampled = gpu::texture_color_target | gpu::texture_sampler;
+    Targets t;
+    t.color = make(color_format, sampled, 1, "main target");
+    t.depth = make(depth_format_, gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u), samples_,
+                   "main depth");
+    if (motion_vectors_)
+        t.motion = make(motion_format, sampled, 1, "main motion");
+    if (ms) {
+        t.color_ms = make(color_format, gpu::texture_color_target, samples_, "main target samples");
+        if (motion_vectors_)
+            t.motion_ms = make(motion_format, gpu::texture_color_target, samples_, "main motion samples");
+    }
+    if (!t.color || !t.depth || (motion_vectors_ && !t.motion) || (ms && !t.color_ms) ||
+        (ms && motion_vectors_ && !t.motion_ms)) {
+        release(t);
+        return false;
+    }
+    out = t;
+    return true;
+}
+
+void GpuSink::set_targets(const Targets& t) {
+    color_ = t.color;
+    depth_ = t.depth;
+    motion_ = t.motion;
+    color_ms_ = t.color_ms;
+    motion_ms_ = t.motion_ms;
+}
+
+void GpuSink::release(const Targets& t) {
+    for (gpu::Texture* texture : {t.color, t.depth, t.motion, t.color_ms, t.motion_ms})
+        device_->release(texture);
 }
 
 bool GpuSink::create_white() {
@@ -1663,6 +1725,7 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Forma
     if (motion)
         d.color_targets[d.color_target_count++] = motion_target(kind != clear_depth);
     d.depth_format = depth ? depth_format_ : gpu::Format::invalid;
+    d.samples = depth ? samples_ : 1;
     d.debug_name = depth ? "view clear" : "layer clear";
     return device_->create_pipeline(d);
 }
@@ -1777,13 +1840,10 @@ bool GpuSink::clear_target() {
     if (!cmd)
         return false;
     gpu::RenderPassDesc pass{};
-    pass.color[0].texture = color_;
-    pass.color[0].load = gpu::LoadOp::clear;
-    pass.color[0].store = gpu::StoreOp::store;
-    pass.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};
+    pass.color[0] = main_attachment(color_, color_ms_, gpu::LoadOp::clear, false, false, {0.0f, 0.0f, 0.0f, 1.0f});
     pass.color_count = 1;
     if (motion_)
-        pass.color[pass.color_count++] = {motion_, 0, 0, gpu::LoadOp::clear, gpu::StoreOp::store, {}, nullptr, false};
+        pass.color[pass.color_count++] = main_attachment(motion_, motion_ms_, gpu::LoadOp::clear, false, false, {});
     pass.depth.texture = depth_;
     pass.depth.load = gpu::LoadOp::clear;
     pass.depth.store = gpu::StoreOp::store;
@@ -1817,39 +1877,21 @@ sl_result GpuSink::set_aspect(uint32_t width, uint32_t height) {
 }
 
 bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
-    gpu::TextureDesc texture{};
-    texture.type = gpu::TextureType::tex2d;
-    texture.format = color_format;
-    texture.usage = gpu::texture_color_target | gpu::texture_sampler;
-    texture.width = display_width * scale;
-    texture.height = height_ * scale;
-    texture.debug_name = "main target";
-    gpu::Texture* color = device_->create_texture(texture);
-    texture.format = depth_format_;
-    texture.usage = gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u);
-    texture.debug_name = "main depth";
-    gpu::Texture* depth = device_->create_texture(texture);
-    gpu::Texture* motion = motion_vectors_ ? create_motion(texture.width, texture.height) : nullptr;
-    gpu::Texture* const old_color = color_;
-    gpu::Texture* const old_depth = depth_;
-    gpu::Texture* const old_motion = motion_;
-    color_ = color;
-    depth_ = depth;
-    motion_ = motion;
-    if (!color || !depth || (motion_vectors_ && !motion) || !clear_target()) {
-        color_ = old_color;
-        depth_ = old_depth;
-        motion_ = old_motion;
-        device_->release(color);
-        device_->release(depth);
-        device_->release(motion);
+    const Targets old = targets();
+    Targets made;
+    bool ok = create_targets(display_width * scale, height_ * scale, made);
+    if (ok) {
+        set_targets(made);
+        ok = clear_target();
+    }
+    if (!ok) {
+        set_targets(old);
+        release(made);
         SL_ERROR("render", "the GPU cannot make a target of %u x %u: it stays at %u x %u", display_width * scale,
                  height_ * scale, target_width_, target_height_);
         return false;
     }
-    device_->release(old_color);
-    device_->release(old_depth);
-    device_->release(old_motion);
+    release(old);
     if (scale != scale_) {
         copy_scale_.store(scale, std::memory_order_release);
         rescaled_.store(true, std::memory_order_release);
@@ -1898,20 +1940,18 @@ void GpuSink::draw_columns(Mat44& clip, uint32_t anchor) const {
         clip.m[0][c] = a * clip.m[0][c] + b * clip.m[3][c];
 }
 
-gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth) {
+gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep) {
     // Each present starts from black and far depth, so what it shows depends on the resolved frame alone.
     // Cycling lets the GPU keep reading the last frame while this one is drawn.
+    const gpu::LoadOp load = first ? gpu::LoadOp::clear : gpu::LoadOp::load;
     gpu::RenderPassDesc desc{};
-    desc.color[0] = {
-        color_,  0,    0, first ? gpu::LoadOp::clear : gpu::LoadOp::load, gpu::StoreOp::store, {0.0f, 0.0f, 0.0f, 1.0f},
-        nullptr, first};
+    desc.color[0] = main_attachment(color_, color_ms_, load, keep, first, {0.0f, 0.0f, 0.0f, 1.0f});
     desc.color_count = 1;
     if (motion_)
-        desc.color[desc.color_count++] = {
-            motion_, 0, 0, first ? gpu::LoadOp::clear : gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, first};
+        desc.color[desc.color_count++] = main_attachment(motion_, motion_ms_, load, keep, first, {});
     desc.depth = {depth_,
-                  first ? gpu::LoadOp::clear : gpu::LoadOp::load,
-                  keep_depth ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
+                  load,
+                  keep ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
                   gpu::LoadOp::dont_care,
                   gpu::StoreOp::dont_care,
                   1.0f,
@@ -1978,7 +2018,8 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
         return; // reported when it was made or rescaled
     if ((copy.flags & SL_COPY_DEPTH) && !depth_sampled_) {
         if (!depth_copy_logged_)
-            SL_WARN("render", "the GPU cannot sample the GPU sink's depth: depth copies are skipped");
+            SL_WARN("render", "the GPU sink cannot sample its depth (the GPU cannot, or it is multisampled): depth "
+                              "copies are skipped");
         depth_copy_logged_ = true;
         return;
     }
@@ -2010,7 +2051,7 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     u.texel[1] = 1.0f / static_cast<float>(target_height_);
 
     gpu::RenderPassDesc desc{};
-    desc.color[0] = {device_texture(t), 0, 0, gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, false};
+    desc.color[0] = {device_texture(t), 0, 0, gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, false, false};
     desc.color_count = 1;
     gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
     if (!pass)
@@ -2048,11 +2089,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
     }
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     gpu::RenderPass* pass = nullptr;
-    const bool keep_depth = frame.copy_count != 0;
+    const bool keep = frame.copy_count != 0;
     if (cmd) {
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
-        pass = begin_main_pass(cmd, true, keep_depth);
+        pass = begin_main_pass(cmd, true, keep);
         if (!pass)
             device_->cancel(cmd);
     }
@@ -2084,7 +2125,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 continue;
             device_->end_render_pass(pass);
             run_copy(cmd, copy, copied.offset);
-            pass = begin_main_pass(cmd, false, keep_depth);
+            pass = begin_main_pass(cmd, false, keep);
             const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
             if (pass && after) {
                 const bool whole = copy.source.width == 0;

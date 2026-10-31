@@ -159,7 +159,10 @@ typedef struct sl_render_desc {
     /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
        to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. */
     uint32_t aspect_width, aspect_height;
-    sl_post_desc post;   /* the GPU sink's post chain (sl_render_set_post) */
+    sl_post_desc post; /* the GPU sink's post chain (sl_render_set_post) */
+    /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
+       most below it that it can (sl_render_get_samples). */
+    uint32_t samples;
     uint32_t flags;      /* SL_RENDER_* */
     float snap_distance; /* a matched transform that moves further than this, times the larger of 1 and its largest
                             scale, snaps; 0: never by distance */
@@ -170,7 +173,7 @@ typedef struct sl_render_desc {
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
    negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set or a post
-   chain sl_render_set_post refuses,
+   chain sl_render_set_post refuses or samples other than 0, 1, 2, 4 or 8,
    SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main
    thread.
 
@@ -1072,6 +1075,10 @@ SL_API void sl_render_get_stats(sl_render_stats* out);
    (sl_render_set_aspect), times the render scale. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
    stopped, SL_ERROR_INVALID_ARGUMENT for a NULL width or height. Any thread. */
 SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
+/* The GPU sink's samples a pixel of the main target: sl_render_desc.samples, or fewer where the GPU cannot, 1 for
+   none. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a
+   NULL samples. Any thread. */
+SL_API sl_result sl_render_get_samples(uint32_t* samples);
 
 /* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main
    target is made again at the new size, and so is each copy target the next presents use, with the texels it held

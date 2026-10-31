@@ -80,7 +80,7 @@ void draw_and_read(gpu::Device& device, UiRenderer& renderer, gpu::Texture* targ
     gpu::CommandBuffer* cmd = device.acquire_command_buffer();
     REQUIRE(cmd != nullptr);
     gpu::RenderPassDesc clear{};
-    clear.color[0] = {target, 0, 0, gpu::LoadOp::clear, gpu::StoreOp::store, {0, 0, 0, 1}, nullptr, false};
+    clear.color[0] = {target, 0, 0, gpu::LoadOp::clear, gpu::StoreOp::store, {0, 0, 0, 1}, nullptr, false, false};
     clear.color_count = 1;
     gpu::RenderPass* pass = device.begin_render_pass(cmd, clear);
     REQUIRE(pass != nullptr);

@@ -305,6 +305,15 @@ class SdlDevice final : public Device {
         return SDL_GPUTextureSupportsFormat(gpu_, to_sdl(format), to_sdl(type), texture_usage(usage));
     }
 
+    bool supports_samples(Format format, uint32_t samples) const override {
+        if (samples <= 1)
+            return true;
+        if (format == Format::invalid || static_cast<size_t>(format) >= static_cast<size_t>(Format::count) ||
+            (samples != 2 && samples != 4 && samples != 8))
+            return false;
+        return SDL_GPUTextureSupportsSampleCount(gpu_, to_sdl(format), sample_count(samples));
+    }
+
     const TextureDesc& texture_desc(const Texture* texture) const override {
         return reinterpret_cast<const SdlTexture*>(texture)->desc;
     }
@@ -785,6 +794,7 @@ class SdlDevice final : public Device {
             colors[i].store_op = to_sdl(a.store);
             colors[i].resolve_texture = a.resolve ? reinterpret_cast<SdlTexture*>(a.resolve)->texture : nullptr;
             colors[i].cycle = a.cycle;
+            colors[i].cycle_resolve_texture = a.cycle_resolve;
         }
         SDL_GPUDepthStencilTargetInfo depth = {};
         const DepthAttachment& d = desc.depth;

@@ -300,4 +300,14 @@ sl_result Renderer::target_size(uint32_t* width, uint32_t* height) const {
     return sink_->target_size(*width, *height) ? SL_OK : SL_ERROR_UNSUPPORTED;
 }
 
+sl_result Renderer::samples(uint32_t* samples) const {
+    if (!samples)
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint32_t made = sink_->samples();
+    if (!made)
+        return SL_ERROR_UNSUPPORTED;
+    *samples = made;
+    return SL_OK;
+}
+
 } // namespace sonar::render

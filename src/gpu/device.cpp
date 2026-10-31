@@ -298,6 +298,8 @@ RenderPass* Device::begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& 
         if (a.cycle && a.load == LoadOp::load)
             return refuse(call, nullptr, "cycling a color attachment that loads");
         const bool resolves = a.store == StoreOp::resolve || a.store == StoreOp::resolve_and_store;
+        if (a.cycle_resolve && !resolves)
+            return refuse(call, nullptr, "cycling a resolve texture without a resolve");
         if (resolves) {
             if (!a.resolve || t.samples == 1)
                 return refuse(call, nullptr, "a resolve needs a multisampled texture and a resolve texture");

@@ -169,8 +169,14 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         bad.snap_distance = 0.0f;
         bad.render_scale = 17;
         CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.render_scale = 0;
+        bad.samples = 3;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.samples = 16;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
         uint32_t w = 0, h = 0;
         CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_render_get_samples(&w), SL_ERROR_NOT_INITIALIZED);
         CHECK(!sl_render_is_initialized());
         CHECK(!sl_frame_begin());
         CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_INITIALIZED);
@@ -179,6 +185,8 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         CHECK(sl_render_is_initialized());
         CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_UNSUPPORTED); // the null sink has none
         CHECK_EQ(sl_render_get_target_size(nullptr, &h), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_get_samples(&w), SL_ERROR_UNSUPPORTED);
+        CHECK_EQ(sl_render_get_samples(nullptr), SL_ERROR_INVALID_ARGUMENT);
         CHECK(make_mesh().id != 0);
         CHECK(sl_frame_begin() != nullptr);
     }

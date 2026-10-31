@@ -198,6 +198,8 @@ class RenderSink {
         (void)height;
         return false;
     }
+    // Any thread: the main target's samples a pixel; 0 when the sink has none.
+    virtual uint32_t samples() const { return 0; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

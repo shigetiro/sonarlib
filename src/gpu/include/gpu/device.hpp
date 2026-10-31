@@ -41,6 +41,8 @@ class Device {
     const Caps& caps() const { return caps_; }
     // Whether textures of the format, type and usage bits can be created.
     virtual bool supports_format(Format format, TextureType type, uint32_t usage) const = 0;
+    // Whether 2D textures of the format can have this many samples: 1 always; 2, 4 or 8 where the GPU can.
+    virtual bool supports_samples(Format format, uint32_t samples) const = 0;
     // Objects created and not yet released: buffers, transfer buffers, textures, samplers, shaders, pipelines,
     // fences.
     uint32_t live_objects() const { return live_.load(std::memory_order_relaxed); }

@@ -325,7 +325,7 @@ TEST_CASE("gx front end: FIFO streams call display lists and skip opcodes GX doe
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: palette loads copy from memory into texture memory") {
+TEST_CASE("gx front end: preloads and palette loads copy from memory into texture memory") {
     Library library;
     std::vector<uint8_t> memory(0x400);
     for (size_t i = 0; i < memory.size(); ++i)
@@ -353,6 +353,28 @@ TEST_CASE("gx front end: palette loads copy from memory into texture memory") {
     // A load memory cannot serve copies nothing.
     REQUIRE_EQ(run(gxf, List{}.bp(0x64u << 24 | 0x100u).bp(0x65u << 24 | 1u << 10 | 0x100u)), SL_GX_DL_OK);
     CHECK_EQ(tmem[0x20000], 0u);
+
+    // GXPreLoadEntireTexture: 2 lines from 0x8000 to TMEM 0x2000.
+    REQUIRE_EQ(run(gxf, List{}.bp(0x60u << 24 | 0x8000u >> 5).bp(0x61u << 24 | 0x100u).bp(0x63u << 24 | 2u)),
+               SL_GX_DL_OK);
+    CHECK_EQ(tmem[0x2000], 0x01u);
+    CHECK_EQ(tmem[0x203F], 0x40u);
+    CHECK_EQ(tmem[0x2040], 0u);
+    // RGBA8's 2 tiles, 64 bytes each: their AR lines to the even bank at 0x4000, their GB lines to the odd one at
+    // 0x30000.
+    REQUIRE_EQ(run(gxf, List{}
+                            .bp(0x60u << 24 | 0x8000u >> 5)
+                            .bp(0x61u << 24 | 0x200u)
+                            .bp(0x62u << 24 | 0x1800u)
+                            .bp(0x63u << 24 | 3u << 15 | 2u)),
+               SL_GX_DL_OK);
+    CHECK_EQ(tmem[0x4000], 0x01u);
+    CHECK_EQ(tmem[0x401F], 0x20u);
+    CHECK_EQ(tmem[0x4020], 0x41u);
+    CHECK_EQ(tmem[0x4040], 0u);
+    CHECK_EQ(tmem[0x30000], 0x21u);
+    CHECK_EQ(tmem[0x30020], 0x61u);
+    CHECK_EQ(tmem[0x30040], 0u);
     CHECK_EQ(sl_gxf_tmem(nullptr), nullptr);
     sl_gxf_destroy(gxf);
 }

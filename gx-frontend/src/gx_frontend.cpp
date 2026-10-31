@@ -6,6 +6,7 @@
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -232,6 +233,31 @@ struct sl_gxf {
             std::memcpy(tmem + offset, palette, size);
     }
 
+    // BP 0x63, after 0x60 to 0x62 named the source and destinations: preloads a texture's 32-byte lines from memory
+    // into TMEM, as Dolphin's BPStructs does. RGBA8's tiles (type 3) split their AR lines into the even bank and
+    // their GB lines into the odd one.
+    void preload() {
+        const uint32_t info = registers.bp[0x63] & 0xFFFFFFu, lines = info & 0x7FFFu;
+        if (!lines || !desc.memory)
+            return;
+        const uint32_t source = (registers.bp[0x60] & 0xFFFFFFu) << 5;
+        size_t even = size_t{registers.bp[0x61] & 0xFFFFFFu} * 32, odd = size_t{registers.bp[0x62] & 0xFFFFFFu} * 32;
+        if ((info >> 15 & 3u) != 3) {
+            if (even >= SL_GXF_TMEM_BYTES)
+                return;
+            const size_t size = std::min<size_t>(size_t{lines} * 32, SL_GXF_TMEM_BYTES - even);
+            if (const void* texels = desc.memory(desc.user, source, size))
+                std::memcpy(tmem + even, texels, size);
+            return;
+        }
+        const auto* texels = static_cast<const uint8_t*>(desc.memory(desc.user, source, size_t{lines} * 64));
+        for (uint32_t i = 0; texels && i < lines && even + 32 <= SL_GXF_TMEM_BYTES && odd + 32 <= SL_GXF_TMEM_BYTES;
+             ++i, even += 32, odd += 32) {
+            std::memcpy(tmem + even, texels + size_t{i} * 64, 32);
+            std::memcpy(tmem + odd, texels + size_t{i} * 64 + 32, 32);
+        }
+    }
+
     void xf_write(uint32_t address, const void* values, uint32_t count) {
         const auto* p = static_cast<const uint8_t*>(values);
         for (uint32_t i = 0; i < count && address + i < SL_GXF_XF_MEMORY_WORDS; ++i)
@@ -329,7 +355,9 @@ struct sl_gxf {
         c.bp = [](void* user, uint32_t value) {
             auto* self = static_cast<sl_gxf*>(user);
             sl_gx_register_bp_write(&self->registers, value);
-            if (value >> 24 == 0x65)
+            if (value >> 24 == 0x63)
+                self->preload();
+            else if (value >> 24 == 0x65)
                 self->load_tlut();
             return 0;
         };

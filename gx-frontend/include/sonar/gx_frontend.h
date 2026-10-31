@@ -28,7 +28,7 @@ SL_EXTERN_C_BEGIN
 
 /* XF memory: 4096 words of matrices and lights, below the XF registers. */
 #define SL_GXF_XF_MEMORY_WORDS 4096u
-/* Texture memory, as Dolphin keeps it: palettes are loaded into it, and textures preloaded. */
+/* Texture memory, as Dolphin keeps it: textures are preloaded into it, and palettes loaded. */
 #define SL_GXF_TMEM_BYTES 0x100000u
 
 typedef struct sl_gxf sl_gxf;
@@ -52,8 +52,9 @@ SL_API void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers,
 /* The state a FIFO log's recording started from, as Dolphin's FIFO player loads it, texture memory included. */
 SL_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
 
-/* Texture memory, SL_GXF_TMEM_BYTES of it, or NULL for a NULL front end. It starts zeroed; each palette load (BP
-   0x65) copies from memory into it, and loading a FIFO log's state replaces it. Valid until destroy. */
+/* Texture memory, SL_GXF_TMEM_BYTES of it, or NULL for a NULL front end. It starts zeroed; each preload (BP 0x63)
+   and palette load (BP 0x65) copies from memory into it, and loading a FIFO log's state replaces it. Valid until
+   destroy. */
 SL_API const uint8_t* sl_gxf_tmem(const sl_gxf* gxf);
 
 /* Decodes size bytes of GX commands, updating the state and gathering their draws. error_offset as for

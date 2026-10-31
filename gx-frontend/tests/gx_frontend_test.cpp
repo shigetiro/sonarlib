@@ -774,6 +774,89 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     CHECK(d.combiner == nullptr);
 }
 
+TEST_CASE("gx front end: logic ops draw as Dolphin approximates them without logic ops") {
+    constexpr uint8_t zero = SL_BLEND_FACTOR_ZERO, one = SL_BLEND_FACTOR_ONE,
+                      inv_src_color = SL_BLEND_FACTOR_INV_SRC_COLOR, dst_color = SL_BLEND_FACTOR_DST_COLOR,
+                      inv_dst_color = SL_BLEND_FACTOR_INV_DST_COLOR, inv_src_alpha = SL_BLEND_FACTOR_INV_SRC_ALPHA,
+                      dst_alpha = SL_BLEND_FACTOR_DST_ALPHA, inv_dst_alpha = SL_BLEND_FACTOR_INV_DST_ALPHA,
+                      add = SL_BLEND_OP_ADD, sub = SL_BLEND_OP_SUBTRACT, opaque = 0xff;
+    // An op with color_src opaque draws opaque, writing its write; the rest blend, the alpha by the same factors.
+    const struct {
+        uint8_t op, pixel_format;
+        uint8_t color_src, color_dst, alpha_src, alpha_dst, blend_op, write;
+    } ops[] = {
+        {SL_GX_LO_CLEAR, 0, opaque, 0, 0, 0, 0, SL_COMBINER_WRITE_ZERO},
+        {SL_GX_LO_AND, 0, dst_color, zero, dst_alpha, zero, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_REVAND, 0, one, inv_src_color, one, inv_src_alpha, sub, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_COPY, 0, opaque, 0, 0, 0, 0, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_INVAND, 0, dst_color, one, dst_alpha, one, sub, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_XOR, 0, inv_dst_color, inv_src_color, inv_dst_alpha, inv_src_alpha, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_OR, 0, inv_dst_color, one, inv_dst_alpha, one, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_NOR, 0, inv_dst_color, inv_src_color, inv_dst_alpha, inv_src_alpha, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_EQUIV, 0, inv_dst_color, zero, inv_dst_alpha, zero, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_INV, 0, inv_dst_color, zero, inv_dst_alpha, zero, add, SL_COMBINER_WRITE_ONES},
+        {SL_GX_LO_REVOR, 0, one, zero, one, zero, add, SL_COMBINER_WRITE_VALUE}, // no alpha reads as 1
+        {SL_GX_LO_REVOR, SL_GX_PF_RGBA6_Z24, one, inv_dst_alpha, one, inv_dst_alpha, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_INVCOPY, 0, opaque, 0, 0, 0, 0, SL_COMBINER_WRITE_INVERTED},
+        {SL_GX_LO_INVOR, 0, inv_dst_color, one, inv_dst_alpha, one, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_NAND, 0, inv_dst_color, inv_src_color, inv_dst_alpha, inv_src_alpha, add, SL_COMBINER_WRITE_VALUE},
+        {SL_GX_LO_SET, 0, opaque, 0, 0, 0, 0, SL_COMBINER_WRITE_ONES},
+    };
+    sl_material_desc d;
+    sl_combiner_desc c;
+    for (const auto& o : ops) {
+        sl_gx_material m = drawing_material();
+        m.blend_mode = SL_GX_BM_LOGIC;
+        m.logic_op = o.op;
+        m.pixel_format = o.pixel_format;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+        CHECK_EQ(int{c.write}, int{o.write});
+        if (o.color_src == opaque) {
+            CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+            continue;
+        }
+        CHECK_EQ(d.blend, SL_BLEND_CUSTOM);
+        CHECK_EQ(d.blend_equation.color_src, o.color_src);
+        CHECK_EQ(d.blend_equation.color_dst, o.color_dst);
+        CHECK_EQ(d.blend_equation.color_op, o.blend_op);
+        CHECK_EQ(d.blend_equation.alpha_src, o.alpha_src);
+        CHECK_EQ(d.blend_equation.alpha_dst, o.alpha_dst);
+        CHECK_EQ(d.blend_equation.alpha_op, o.blend_op);
+    }
+    // NOOP writes no color, and destination alpha alone; with neither nor a depth write, nothing is drawn.
+    sl_gx_material m = drawing_material();
+    m.blend_mode = SL_GX_BM_LOGIC;
+    m.logic_op = SL_GX_LO_NOOP;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE);
+    CHECK_EQ(int{c.write}, int{SL_COMBINER_WRITE_VALUE});
+    m.pixel_format = SL_GX_PF_RGBA6_Z24;
+    m.alpha_write = 1;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE);
+    m.dst_alpha_enable = 1;
+    m.dst_alpha = 0x40;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_COLOR_WRITE);
+    CHECK_EQ(c.constant_alpha, 1);
+    m.depth_write = 0;
+    m.dst_alpha_enable = 0;
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 0);
+    // An approximated op under destination alpha blends alpha by ONE and ZERO and writes the constant.
+    m = drawing_material();
+    m.blend_mode = SL_GX_BM_LOGIC;
+    m.logic_op = SL_GX_LO_OR;
+    m.pixel_format = SL_GX_PF_RGBA6_Z24;
+    m.alpha_write = 1;
+    m.dst_alpha_enable = 1;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(d.blend_equation.color_src, inv_dst_color);
+    CHECK_EQ(d.blend_equation.alpha_src, one);
+    CHECK_EQ(d.blend_equation.alpha_dst, zero);
+    CHECK_EQ(c.constant_alpha, 1);
+}
+
 TEST_CASE("gx front end: fog goes to the combiner, its range table in core's order") {
     // The function and the orthographic bit, 1 and 3 drawn as linear; the range adjustment only with a function.
     sl_gx_material m = drawing_material();

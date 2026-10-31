@@ -882,6 +882,7 @@ TEST_CASE("combiners are checked when their materials are created") {
     CHECK(refused([](sl_combiner_desc& b) { b.fog_range = 2; }));
     CHECK(refused([](sl_combiner_desc& b) { b.output = SL_COMBINER_OUTPUT_RGBA6_DITHER + 1; }));
     CHECK(refused([](sl_combiner_desc& b) { b.constant_alpha = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.write = SL_COMBINER_WRITE_INVERTED + 1; }));
     CHECK(refused([](sl_combiner_desc& b) { b.indirect_count = SL_COMBINER_MAX_INDIRECTS + 1; }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.indirect_count = 2;

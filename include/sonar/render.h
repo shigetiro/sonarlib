@@ -514,6 +514,17 @@ typedef enum sl_combiner_output {
     SL_COMBINER_OUTPUT_RGBA6_DITHER = 2
 } sl_combiner_output;
 
+/* What a combiner writes in place of its value, on all four channels: GX's logic ops that need no destination, as
+   Dolphin draws them without logic ops. ZERO writes 0 (CLEAR), ONES 255 (SET, and INVERT, whose destination half
+   the blend approximates) and INVERTED 255 less the value (COPY_INVERTED). It comes after the output's quantization,
+   with which it commutes, and after the alpha cutoff, which still reads the combiner's alpha. */
+typedef enum sl_combiner_write {
+    SL_COMBINER_WRITE_VALUE = 0,
+    SL_COMBINER_WRITE_ZERO = 1,
+    SL_COMBINER_WRITE_ONES = 2,
+    SL_COMBINER_WRITE_INVERTED = 3
+} sl_combiner_write;
+
 /* The alpha test, on the last stage's alpha in its low 8 bits: alpha_comp[i] compares it with alpha_ref[i], and
    alpha_op combines the two results; a fragment that fails is discarded. Off, every fragment is kept.
 
@@ -546,6 +557,7 @@ typedef struct sl_combiner_desc {
     uint8_t output;                                            /* sl_combiner_output */
     uint8_t constant_alpha;       /* 1: the target's alpha is written as constant_alpha_value; 0: the combiner's */
     uint8_t constant_alpha_value; /* 0 to 255 */
+    uint8_t write;                /* sl_combiner_write; a constant alpha still replaces its alpha */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's

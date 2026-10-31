@@ -838,3 +838,49 @@ SCENE(combiner_constant_alpha, 0) {
     }
     draw_cells(cells);
 }
+
+// The write, GX's logic ops that need no destination: REG0's 200, 100, 50, 64 replaced after the output's
+// quantization and the cutoff, before the constant alpha and the blend.
+SCENE(combiner_write, 0) {
+    const sl_combiner_stage pass =
+        stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0), unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0));
+    const auto write = [&](uint8_t w, float cutoff = 0.0f) {
+        Cell c = cell(pass).reg(1, 200, 100, 50, 64);
+        c.combiner.write = w;
+        c.alpha_cutoff = cutoff;
+        return c;
+    };
+    std::vector<Cell> cells;
+    // 200, 100, 50, 64: the value.
+    cells.push_back(write(SL_COMBINER_WRITE_VALUE));
+    // 0, 0, 0, 0.
+    cells.push_back(write(SL_COMBINER_WRITE_ZERO));
+    // 255, 255, 255, 255.
+    cells.push_back(write(SL_COMBINER_WRITE_ONES));
+    // 55, 155, 205, 191: the value inverted.
+    cells.push_back(write(SL_COMBINER_WRITE_INVERTED));
+    // 52, 154, 207, 190: RGBA6's 203, 101, 48, 65 inverted, as the inverse quantized.
+    {
+        Cell c = write(SL_COMBINER_WRITE_INVERTED);
+        c.combiner.output = SL_COMBINER_OUTPUT_RGBA6;
+        cells.push_back(c);
+    }
+    // 0, 0, 0, 0: a cutoff of 0.2 keeps the combiner's alpha of 64 / 255, though 0 is written.
+    cells.push_back(write(SL_COMBINER_WRITE_ZERO, 0.2f));
+    // 51, 77, 102, 255: a cutoff of 0.3 discards it, though the inverse's 191 would pass.
+    cells.push_back(write(SL_COMBINER_WRITE_INVERTED, 0.3f));
+    // 0, 0, 0, 100: the constant alpha replaces the write's.
+    {
+        Cell c = write(SL_COMBINER_WRITE_ZERO);
+        c.combiner.constant_alpha = 1;
+        c.combiner.constant_alpha_value = 100;
+        cells.push_back(c);
+    }
+    // 54, 135, 179, 255: ALPHA blends the inverse, 55, 155, 205 by 191 / 255, over the clear color.
+    {
+        Cell c = write(SL_COMBINER_WRITE_INVERTED);
+        c.blend = SL_BLEND_ALPHA;
+        cells.push_back(c);
+    }
+    draw_cells(cells);
+}

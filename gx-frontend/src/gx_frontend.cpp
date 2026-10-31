@@ -93,11 +93,10 @@ struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
     sl_blend_equation equation;
-    uint8_t pad[1];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 1,
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation),
               "MaterialKey has padding");
 
 struct CachedMaterial {
@@ -218,7 +217,7 @@ bool keeps_every_alpha(const sl_gx_material& m) {
 // each copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that
 // keeps every fragment is off, so that materials that differ only in such tests are the same. Fog functions 1 and 3,
 // which GXSetFog never writes, are linear, as Dolphin draws them. Indirect counts past 4 take 4, as stages name only
-// four lookups.
+// four lookups. A logic op writes what Dolphin's shader writes for it without logic ops (logic_approximation).
 void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
     c = {};
     c.stage_count = static_cast<uint8_t>(std::clamp<uint32_t>(m.stage_count, 1, SL_COMBINER_MAX_STAGES));
@@ -257,6 +256,14 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
         c.fog = static_cast<uint8_t>((function == 1 || function == 3 ? uint32_t{SL_FOG_LINEAR} : function) |
                                      (m.fog_type & uint32_t{SL_FOG_ORTHO}));
         c.fog_range = m.fog_range;
+    }
+    if (m.blend_mode == SL_GX_BM_LOGIC) {
+        if (m.logic_op == SL_GX_LO_CLEAR)
+            c.write = SL_COMBINER_WRITE_ZERO;
+        else if (m.logic_op == SL_GX_LO_SET || m.logic_op == SL_GX_LO_INV)
+            c.write = SL_COMBINER_WRITE_ONES;
+        else if (m.logic_op == SL_GX_LO_INVCOPY)
+            c.write = SL_COMBINER_WRITE_INVERTED;
     }
     if (m.pixel_format == SL_GX_PF_RGBA6_Z24) {
         c.output = static_cast<uint8_t>(m.dither ? SL_COMBINER_OUTPUT_RGBA6_DITHER : SL_COMBINER_OUTPUT_RGBA6);
@@ -355,12 +362,39 @@ sl_blend_factor blend_factor(uint32_t factor, bool source, bool target_alpha, bo
     }
 }
 
+// A logic op as Dolphin draws it without logic ops (BlendingState::ApproximateLogicOpWithBlending), by GX's numbers:
+// whether it blends, whether by subtraction, and the GX factors, for alpha too. The rest draw opaque, with the
+// combiner writing 0, 255 or its value inverted (combiner_of). Only CLEAR, COPY, NOOP, INV, INVCOPY and SET are exact.
+struct LogicApproximation {
+    bool blend, subtract;
+    uint8_t src, dst;
+};
+constexpr LogicApproximation logic_approximation[16] = {
+    {false, false, SL_GX_BL_ONE, SL_GX_BL_ZERO},         // CLEAR (the combiner writes 0)
+    {true, false, SL_GX_BL_COLOR, SL_GX_BL_ZERO},        // AND
+    {true, true, SL_GX_BL_ONE, SL_GX_BL_INVCOLOR},       // REVAND
+    {false, false, SL_GX_BL_ONE, SL_GX_BL_ZERO},         // COPY
+    {true, true, SL_GX_BL_COLOR, SL_GX_BL_ONE},          // INVAND
+    {true, false, SL_GX_BL_ZERO, SL_GX_BL_ONE},          // NOOP
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_INVCOLOR}, // XOR
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_ONE},      // OR
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_INVCOLOR}, // NOR
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_ZERO},     // EQUIV
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_ZERO},     // INV (the combiner writes 255)
+    {true, false, SL_GX_BL_ONE, SL_GX_BL_INVDSTALPHA},   // REVOR
+    {false, false, SL_GX_BL_ONE, SL_GX_BL_ZERO},         // INVCOPY (the combiner inverts)
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_ONE},      // INVOR
+    {true, false, SL_GX_BL_INVCOLOR, SL_GX_BL_INVCOLOR}, // NAND
+    {false, false, SL_GX_BL_ONE, SL_GX_BL_ZERO},         // SET (the combiner writes 255)
+};
+
 // The native state for a GX material, or false when its draws change nothing on screen. Blending is Dolphin's
-// (BlendingState::Generate): subtraction over the factors, and alpha written to an RGBA6 target alone, by ONE and
-// ZERO under destination alpha. A logic op draws opaque.
+// (BlendingState::Generate): subtraction over the factors, alpha written to an RGBA6 target alone, by ONE and ZERO
+// under destination alpha, and a logic op approximated by blending; NOOP writes destination alpha alone.
 bool native_state(const sl_gx_material& m, bool triangles, sl_material_desc& d) {
     const bool target_alpha = m.pixel_format == SL_GX_PF_RGBA6_Z24;
-    const bool keep = m.blend_mode == SL_GX_BM_BLEND && m.blend_src == SL_GX_BL_ZERO && m.blend_dst == SL_GX_BL_ONE;
+    const bool keep = (m.blend_mode == SL_GX_BM_BLEND && m.blend_src == SL_GX_BL_ZERO && m.blend_dst == SL_GX_BL_ONE) ||
+                      (m.blend_mode == SL_GX_BM_LOGIC && m.logic_op == SL_GX_LO_NOOP);
     const bool alpha_constant = m.dst_alpha_enable != 0;
     const bool color = m.color_write && !keep, alpha = m.alpha_write && target_alpha && (!keep || alpha_constant);
     if ((!color && !alpha && !(m.depth_test && m.depth_write)) || (m.depth_test && m.depth_func == SL_GX_NEVER))
@@ -384,6 +418,18 @@ bool native_state(const sl_gx_material& m, bool triangles, sl_material_desc& d) 
         e.color_dst = u8(blend_factor(m.blend_dst, false, target_alpha, false));
         e.alpha_src = u8(blend_factor(m.blend_src, true, target_alpha, true));
         e.alpha_dst = u8(blend_factor(m.blend_dst, false, target_alpha, true));
+    } else if (m.blend_mode == SL_GX_BM_LOGIC && !keep) {
+        const LogicApproximation& l = logic_approximation[m.logic_op & 15u];
+        if (l.blend) {
+            const uint8_t op = u8(l.subtract ? SL_BLEND_OP_SUBTRACT : SL_BLEND_OP_ADD);
+            d.blend = SL_BLEND_CUSTOM;
+            e = {u8(blend_factor(l.src, true, target_alpha, false)),
+                 u8(blend_factor(l.dst, false, target_alpha, false)),
+                 op,
+                 u8(blend_factor(l.src, true, target_alpha, true)),
+                 u8(blend_factor(l.dst, false, target_alpha, true)),
+                 op};
+        }
     }
     if (d.blend == SL_BLEND_CUSTOM && alpha_constant) {
         e.alpha_src = u8(SL_BLEND_FACTOR_ONE);

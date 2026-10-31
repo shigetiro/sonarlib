@@ -442,9 +442,19 @@ float4 main(Input input) : SV_Target0 {
     // RGBA6 keeps each channel's top 6 bits, read back as the GameCube reads them, with their top bits repeated
     // below. Dolphin divides by 63 instead, which can differ by 1.
     const int4 six = fogged >> 2;
-    float4 result = float4(output != 0u ? (six << 2) | (six >> 4) : fogged) / 255.0;
-    if (result.a < alpha_cutoff)
+    const int4 quantized = output != 0u ? (six << 2) | (six >> 4) : fogged;
+    if (float(quantized.a) / 255.0 < alpha_cutoff)
         discard;
+    // The write (render.h, sl_combiner_write): the value, 0, 255 or the value inverted.
+    const uint write = (fog >> 13) & 3u;
+    int4 written = quantized;
+    if (write == 1u)
+        written = int4(0, 0, 0, 0);
+    else if (write == 2u)
+        written = int4(255, 255, 255, 255);
+    else if (write == 3u)
+        written = 255 - quantized;
+    float4 result = float4(written) / 255.0;
     // The constant alpha, quantized as the output is (render.h, sl_combiner_desc).
     if ((fog & 0x1000u) != 0u) {
         const int a = int((fog >> 16) & 255u);

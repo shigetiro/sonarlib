@@ -26,15 +26,16 @@
 Every module also has a home in the repository:
 
 ```
-include/sonar/      public C headers: one header per core module, plus kit and format headers
+include/sonar/      public C headers: one header per core module
 src/core/           runtime, render (frame recording, blending, the null and GPU render sinks), audio, input, fs, os, mod, ui
 src/imgui/          Dear ImGui's build configuration for sonarlib and the item hooks tests use (sonar::imgui)
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
 src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
-formats/<name>/     each format module: include/, src/, tests/
-kits/<name>/        each kit: include/, src/, tests/
+formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
+                    texture decoders (sonar::fmt_gx)
+kits/<name>/        each kit: include/sonar/<name>/, src/, tests/
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest
                     (sl-symbols), state-dump compare (sl-dump-compare), save converter, draw-class rule analysis,

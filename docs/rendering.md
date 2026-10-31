@@ -279,6 +279,11 @@ The importer turns GX quads and fans into triangle lists. Separately indexed GX 
 
 Textures written by the CPU at runtime go through the same decoders, cached by content hash.
 
+The decoders are in `formats/gx` (`sonar/gx/texture.h`). They take one mip level, decode it to RGBA8 or to the table's native format, and expand palettes for the shader's lookup. Two details:
+
+- I4 and I8 to RGBA8 put the intensity in all four channels, alpha included, as GX samples them; the R8 swizzle does the same.
+- CMPR to BC1 keeps every block's bits; only the byte order and the index order within each row change. BC1 interpolates a 4-color block at thirds, where the GameCube weights its colors 5:3, so a blended texel can differ by up to 11 of 255 in a channel. In a 3-color block, BC1's transparent texel is black, the GameCube's the two colors' average; the difference shows only where a material uses the color of a transparent texel. CMPR to RGBA8 decodes as the GameCube does.
+
 **Samplers.** Sampler descriptions cover all GX sampler behavior:
 
 - wrap modes, including mirror;

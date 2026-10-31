@@ -35,6 +35,14 @@ class Settings {
     uint32_t find(std::string_view key) const;
     // The type of a registered setting, or 0 for an id that names none.
     sl_setting_type type(uint32_t id) const;
+    // Registered settings in registration order.
+    uint32_t count() const { return static_cast<uint32_t>(order_.size()); }
+    uint32_t at(uint32_t index) const { return index < order_.size() ? order_[index] : 0; }
+    // The descriptor and value state. The strings live in the slot, which never moves or changes them while the
+    // store lives. False for an id that names no registered setting.
+    bool info(uint32_t id, sl_setting_info& out) const;
+    // A CHOICE setting's name, or null.
+    const char* choice_name(uint32_t id, uint32_t index) const;
 
     // The value in effect. False for an id that names no registered setting.
     bool current(uint32_t id, Value& out) const;
@@ -127,6 +135,7 @@ class Settings {
 
     HandlePool<Slot> slots_;
     HashMap<std::string_view, uint32_t> index_; // every slot's key, registered or not; views of Slot::key
+    Vector<uint32_t> order_;                    // registered ids in registration order
     Vector<uint32_t> pending_[mode_count];      // by apply mode; NOW is never pending
     Vector<uint32_t> changed_[mode_count];      // apply()'s result by mode; NOW holds load()'s
 };

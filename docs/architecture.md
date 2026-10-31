@@ -28,6 +28,7 @@ Every module also has a home in the repository:
 ```
 include/sonar/      public C headers: one header per core module, plus kit and format headers
 src/core/           runtime, render (frame recording, blending, the null and GPU render sinks), audio, input, fs, os, mod, ui
+src/imgui/          Dear ImGui's build configuration for sonarlib and the item hooks tests use (sonar::imgui)
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
@@ -66,7 +67,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | `fs` | Virtual file system mounts, async reads, packages, user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |
 | `os` | Threads, the console CPU model, message queues, alarms, fibers, the time base, the virtual retrace clock, the console calendar and system settings, reset, the arenas that hold the game's heaps and ARAM | The game's own heap managers, which run inside the arenas |
 | `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
-| `ui` | Optional overlay: settings, statistics, debug views, the save and mod managers | |
+| `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |
 | `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
 | `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card. | The middleware's own logic, which stays as the decompilation wrote it |
 
@@ -80,6 +81,7 @@ The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, c
 - **Errors.** Functions return `sl_result` or a handle. Nothing throws across the API. Programming errors assert in debug builds and log in release builds.
 - **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread.
 - **Memory.** The game can supply an allocator through `sl_init`. The library never allocates per presented frame; see [validation.md](validation.md).
+- **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, settings, state dumps and logging. The overlay stops before the renderer because it releases its textures there.
 - **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0. Before 1.0 the API can change in any release.
 
 Example of the style. These names are illustrative and settle when the code exists.
@@ -111,7 +113,7 @@ The game thread and the main thread meet at one point: frame submission. The gam
   - SDL3 3.4 or newer: the system's when CMake finds it, else fetched at 3.4.18 (`SONAR_FETCH_SDL3`, on by default) and linked statically. `SONAR_WITH_SDL3=OFF` builds without it.
   - xxHash
   - a GL loader generated from the Khronos registry
-  - Dear ImGui, optional, for the overlay
+  - Dear ImGui, for the overlay: fetched at 1.93.0, pinned by SHA-256 (`FETCHCONTENT_SOURCE_DIR_IMGUI` names a local copy). It builds as the private static target `sonar::imgui`, without sonarlib's warning flags, and allocates through `sl_mem`. A port that draws its own ImGui pages uses this target, since a process has one ImGui. `SONAR_WITH_UI=OFF` builds without ImGui and the overlay.
   - a function-hooking library and a script runtime, optional, for mods (D37, Q16)
 - **Build-time tools** (`cmake/SonarShaders.cmake`, [rendering.md](rendering.md) Shaders):
   - glslang 14 or newer (HLSL to SPIR-V): the system's when CMake finds it, else glslang 16.6.0 built from source with SPIRV-Tools and SPIRV-Headers from Vulkan SDK 1.4.363.0 (`SONAR_FETCH_SHADER_TOOLS`, on by default). Building it needs Python 3.

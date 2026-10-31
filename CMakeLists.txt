@@ -28,6 +28,8 @@ endif()
 
 option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless only)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
+option(SONAR_WITH_UI "Build the overlay (the ui module) on Dear ImGui (OFF: no overlay)" ON)
+option(SONAR_FETCH_IMGUI "Download the pinned Dear ImGui release the overlay builds on" ON)
 
 # Shaders (rendering.md, Shaders). The GPU sink draws with them, as do the tests and examples, so any of these turns
 # the shader build on.
@@ -49,6 +51,9 @@ set_property(CACHE SONAR_SHADERS_DXIL PROPERTY STRINGS AUTO ON OFF)
 find_package(Threads REQUIRED)
 if(SONAR_WITH_SDL3)
     include(SonarSdl3)
+endif()
+if(SONAR_WITH_UI)
+    include(SonarImgui)
 endif()
 if(SONAR_BUILD_SHADERS)
     include(SonarShaders)

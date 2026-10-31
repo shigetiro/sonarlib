@@ -279,6 +279,15 @@ Settings live in a TOML file, `config:settings.toml`, with four namespaces:
 
 The overlay is the settings UI ([decisions.md](decisions.md) D39). sonarlib provides pages for its own settings, and ports add pages for theirs. Settings that change simulation, such as draw-and-update mode or a port's Changes, are marked in the overlay. They take effect at a tick boundary, and replays record each change with its tick.
 
+The overlay (`sonar/ui.h`) starts with `sl_ui_init` after `sl_init`. It shows a tab per page: sonarlib's Settings (every visible `sonar.*` setting, grouped by the key's second part), Statistics and Saves, then the port's. A port adds a page in one of two ways:
+
+- **Declarative.** `sl_ui_add_page` takes a title and a list of items: setting keys, section headers and lines of text. Each setting gets a widget by its type: a checkbox, a slider or number field, a combo box or a text field. A key may be registered after its page is added.
+- **Custom.** `sl_ui_add_custom_page` (`sonar/ui_imgui.hpp`, C++ only) takes a callback that draws the page with ImGui.
+
+Either way, changes go through the settings API, so each applies when its apply mode says. Settings with `SL_SETTING_APPLY_TICK` show `[sim]` after their label. Hidden settings never show.
+
+Each presented frame, the port hands its input events to `sl_ui_handle_event` before the game sees them. Events the overlay takes go no further: not to `sl_input`, its recording or a replay. Then the port calls `sl_ui_frame` once the game's frame is presented. F1 toggles the overlay unless the port names another key or none.
+
 Command-line flags override any setting. Changes that need resources rebuilt, such as render scale or MSAA, apply as one transaction at the start of the next presented frame.
 
 ## Logging and crashes

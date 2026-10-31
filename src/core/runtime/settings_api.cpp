@@ -174,6 +174,38 @@ sl_setting sl_settings_find(const char* key) {
     return to_handle<sl_setting>(state().settings.find(key));
 }
 
+uint32_t sl_settings_count(void) {
+    if (!sl_is_initialized())
+        return 0;
+    std::lock_guard lock(state().mutex);
+    return state().settings.count();
+}
+
+sl_setting sl_settings_at(uint32_t index) {
+    if (!sl_is_initialized())
+        return {};
+    std::lock_guard lock(state().mutex);
+    return to_handle<sl_setting>(state().settings.at(index));
+}
+
+sl_result sl_settings_get_info(sl_setting setting, sl_setting_info* info) {
+    if (info)
+        *info = {};
+    if (!info)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    return state().settings.info(setting.id, *info) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+}
+
+const char* sl_settings_choice_name(sl_setting setting, uint32_t index) {
+    if (!sl_is_initialized())
+        return nullptr;
+    std::lock_guard lock(state().mutex);
+    return state().settings.choice_name(setting.id, index);
+}
+
 int sl_settings_get_bool(sl_setting setting) { return get_value(setting, SL_SETTING_BOOL).i != 0; }
 int64_t sl_settings_get_int(sl_setting setting) { return get_value(setting, SL_SETTING_INT).i; }
 double sl_settings_get_float(sl_setting setting) { return get_value(setting, SL_SETTING_FLOAT).f; }

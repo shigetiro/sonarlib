@@ -1,0 +1,203 @@
+// The C API of ui.h over the library's one Overlay.
+//
+// Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a
+// shutdown clears the pointer before it waits for `users` to reach zero, so a call either sees no instance or
+// finishes with it before it is freed.
+#include "ui/overlay.hpp"
+#include "ui/ui.hpp"
+
+#include <sonar/base/memory.hpp>
+
+#include <sonar_imgui_hooks.h>
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+namespace sonar {
+namespace {
+
+using ui::Overlay;
+
+struct State {
+    std::mutex lifetime; // init and shutdown, one at a time
+    std::atomic<Overlay*> instance{nullptr};
+    std::atomic<uint32_t> users{0};
+};
+
+State& state() {
+    static State instance;
+    return instance;
+}
+
+// The instance for one call, or null before init and after shutdown.
+class Use {
+  public:
+    Use() {
+        state().users.fetch_add(1);
+        overlay_ = state().instance.load();
+    }
+    ~Use() { state().users.fetch_sub(1); }
+    Use(const Use&) = delete;
+    Use& operator=(const Use&) = delete;
+
+    explicit operator bool() const { return overlay_ != nullptr; }
+    Overlay* operator->() const { return overlay_; }
+
+  private:
+    Overlay* overlay_ = nullptr;
+};
+
+} // namespace
+
+void ui_shutdown() {
+    State& s = state();
+    std::lock_guard lock(s.lifetime);
+    Overlay* overlay = s.instance.exchange(nullptr);
+    if (!overlay)
+        return;
+    while (s.users.load() != 0)
+        std::this_thread::yield();
+    mem_delete(overlay); // destroys its textures in the renderer, which it then forgets
+}
+
+bool ui_set_renderer(ui::Renderer* renderer) {
+    Use u;
+    if (!u)
+        return false;
+    u->set_renderer(renderer);
+    return true;
+}
+
+bool ui_set_stats_source(ui::StatsSource* source) {
+    Use u;
+    if (!u)
+        return false;
+    u->set_stats_source(source);
+    return true;
+}
+
+ui::UiDrawData ui_draw_data() {
+    Use u;
+    return u ? u->draw_data() : ui::UiDrawData{};
+}
+
+void ui_set_item_hook(UiItemFn fn, void* user) {
+    sl_imgui_item_user = user;
+    sl_imgui_item_hook = fn;
+}
+
+} // namespace sonar
+
+using namespace sonar;
+
+extern "C" {
+
+sl_result sl_ui_init(const sl_ui_desc* desc) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    const sl_ui_desc defaults{};
+    State& s = state();
+    std::lock_guard lock(s.lifetime);
+    if (s.instance.load())
+        return SL_ERROR_ALREADY_INITIALIZED;
+    Overlay* overlay = mem_new<Overlay>();
+    if (!overlay)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const sl_result result = overlay->init(desc ? *desc : defaults);
+    if (result != SL_OK) {
+        mem_delete(overlay);
+        return result;
+    }
+    s.instance.store(overlay);
+    return SL_OK;
+}
+
+void sl_ui_shutdown(void) { ui_shutdown(); }
+
+int sl_ui_is_initialized(void) { return state().instance.load() ? 1 : 0; }
+
+sl_result sl_ui_show(void) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    u->set_visible(true);
+    return SL_OK;
+}
+
+sl_result sl_ui_hide(void) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    u->set_visible(false);
+    return SL_OK;
+}
+
+sl_result sl_ui_toggle(void) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    u->set_visible(!u->visible());
+    return SL_OK;
+}
+
+int sl_ui_is_visible(void) {
+    Use u;
+    return u && u->visible() ? 1 : 0;
+}
+
+sl_result sl_ui_frame(const sl_ui_frame_desc* desc) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? u->frame(*desc) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+int sl_ui_handle_event(const sl_ui_event* event) {
+    Use u;
+    return u && event ? u->handle_event(*event) : 0;
+}
+
+uint32_t sl_ui_wants_input(void) {
+    Use u;
+    return u ? u->wants_input() : 0;
+}
+
+sl_result sl_ui_add_page(const sl_ui_page_desc* desc, sl_ui_page* out) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? u->add_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_ui_add_custom_page(const sl_ui_custom_page_desc* desc, sl_ui_page* out) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? u->add_custom_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_ui_remove_page(sl_ui_page page) {
+    Use u;
+    return u ? u->remove_page(page) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_ui_page sl_ui_find_page(const char* title) {
+    Use u;
+    return u ? u->find_page(title) : sl_ui_page{0};
+}
+
+sl_result sl_ui_select_page(sl_ui_page page) {
+    Use u;
+    return u ? u->select_page(page) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_ui_set_save_store(sl_save_store store) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    u->set_save_store(store);
+    return SL_OK;
+}
+
+} // extern "C"

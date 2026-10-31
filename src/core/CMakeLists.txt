@@ -68,6 +68,18 @@ if(WIN32)
 endif()
 sl_target_defaults(sonar_core)
 
+# ui: the overlay (include/sonar/ui.h), over Dear ImGui (cmake/SonarImgui.cmake).
+if(SONAR_WITH_UI)
+    target_sources(sonar_core PRIVATE
+        ui/overlay.cpp
+        ui/saves_page.cpp
+        ui/settings_page.cpp
+        ui/stats_page.cpp
+        ui/ui_api.cpp)
+    target_link_libraries(sonar_core PRIVATE sonar::imgui)
+    target_compile_definitions(sonar_core PUBLIC SONAR_WITH_UI=1)
+endif()
+
 # For the unit tests and host tools, which use core's internals; ports link sonar::core.
 add_library(sonar_core_internal INTERFACE)
 target_include_directories(sonar_core_internal INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")

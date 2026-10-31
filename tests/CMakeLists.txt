@@ -44,6 +44,10 @@ sl_add_test(core_runtime_loop TIER unit SOURCES unit/core/runtime_loop_test.cpp 
 sl_add_test(core_mem_arena TIER unit SOURCES unit/core/mem_arena_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_pacer TIER unit SOURCES unit/core/pacer_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_letterbox TIER unit SOURCES unit/core/letterbox_test.cpp LIBRARIES sonar_core_internal)
+if(SONAR_WITH_UI)
+    sl_add_test(core_ui TIER unit SOURCES unit/core/ui_test.cpp unit/core/ui_c.c
+                LIBRARIES sonar_core_internal sonar::imgui)
+endif()
 if(SONAR_WITH_SDL3)
     # SDL's dummy video driver and a virtual gamepad: no display server or pads needed. Real pads are hidden from
     # the test, and pads send events without window focus.

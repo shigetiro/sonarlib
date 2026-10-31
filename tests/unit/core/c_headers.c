@@ -7,6 +7,9 @@
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
+#ifdef SONAR_WITH_UI /* the overlay's header exists in every build, its functions only with the overlay */
+#include <sonar/ui.h>
+#endif
 
 int sl_test_c_headers(void);
 
@@ -29,6 +32,9 @@ int sl_test_c_headers(void) {
              sl_load_be32(bytes) == 0x01020304u && sl_is_initialized() && !sl_window_is_initialized() &&
              sl_window_create(&window).id == 0 && sl_dump_pending() == 0 && !sl_render_is_initialized() &&
              SL_ID(1, 0) != 0;
+#ifdef SONAR_WITH_UI
+    ok = ok && !sl_ui_is_initialized() && sl_ui_handle_event(NULL) == 0;
+#endif
     sl_shutdown();
     return ok ? 0 : 2;
 }

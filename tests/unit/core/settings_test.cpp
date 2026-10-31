@@ -503,3 +503,71 @@ TEST_CASE("settings load from and save to the settings file") {
     CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
     sl_fs_shutdown();
 }
+
+TEST_CASE("settings enumerate in registration order with their descriptors") {
+    CHECK_EQ(sl_settings_count(), 0u);
+    CHECK_EQ(sl_settings_at(0).id, 0u);
+    Library library;
+    // A key the file knows first does not count until it is registered.
+    REQUIRE_EQ(load("port.later = 3\n"), SL_OK);
+    CHECK_EQ(sl_settings_count(), 0u);
+
+    sl_setting_desc desc{};
+    desc.key = "port.game.difficulty";
+    desc.type = SL_SETTING_INT;
+    desc.apply = SL_SETTING_APPLY_TICK;
+    desc.label = "Difficulty";
+    desc.help = "How hard the game is.";
+    desc.default_int = 1;
+    desc.min_int = 0;
+    desc.max_int = 3;
+    const sl_setting difficulty = add(desc);
+    const sl_setting backend = add_choice("sonar.video.backend", 2);
+    const sl_setting later = add_int("port.later", 0, 0, 0);
+    const sl_setting flag = add_bool("sonar.debug.flag", 1);
+
+    REQUIRE_EQ(sl_settings_count(), 4u);
+    CHECK_EQ(sl_settings_at(0).id, difficulty.id);
+    CHECK_EQ(sl_settings_at(1).id, backend.id);
+    CHECK_EQ(sl_settings_at(2).id, later.id);
+    CHECK_EQ(sl_settings_at(3).id, flag.id);
+    CHECK_EQ(sl_settings_at(4).id, 0u);
+
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(difficulty, &info), SL_OK);
+    CHECK_EQ(std::string_view(info.key), std::string_view("port.game.difficulty"));
+    CHECK_EQ(std::string_view(info.label), std::string_view("Difficulty"));
+    CHECK_EQ(std::string_view(info.help), std::string_view("How hard the game is."));
+    CHECK_EQ(info.type, SL_SETTING_INT);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_TICK);
+    CHECK_EQ(info.min_int, int64_t{0});
+    CHECK_EQ(info.max_int, int64_t{3});
+    CHECK_EQ(info.target_int, int64_t{1});
+    CHECK_EQ(info.pending, 0);
+
+    // The target moves at once; the value in effect waits for the tick boundary.
+    REQUIRE_EQ(sl_settings_set_int(difficulty, 3), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(difficulty, &info), SL_OK);
+    CHECK_EQ(info.target_int, int64_t{3});
+    CHECK_EQ(info.pending, 1);
+    CHECK_EQ(sl_settings_get_int(difficulty), int64_t{1});
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    REQUIRE_EQ(sl_settings_get_info(difficulty, &info), SL_OK);
+    CHECK_EQ(info.pending, 0);
+
+    REQUIRE_EQ(sl_settings_get_info(later, &info), SL_OK);
+    CHECK_EQ(info.target_int, int64_t{3}); // adopted from the file
+    CHECK_EQ(info.min_int, INT64_MIN);
+    CHECK_EQ(info.max_int, INT64_MAX);
+    CHECK_EQ(std::string_view(info.label), std::string_view(""));
+
+    REQUIRE_EQ(sl_settings_get_info(backend, &info), SL_OK);
+    CHECK_EQ(info.choice_count, 4u);
+    CHECK_EQ(info.target_int, int64_t{2});
+    CHECK_EQ(std::string_view(sl_settings_choice_name(backend, 3)), std::string_view("gl"));
+    CHECK(sl_settings_choice_name(backend, 4) == nullptr);
+    CHECK(sl_settings_choice_name(difficulty, 0) == nullptr);
+
+    CHECK_EQ(sl_settings_get_info(sl_setting{999}, &info), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_get_info(flag, nullptr), SL_ERROR_INVALID_ARGUMENT);
+}

@@ -139,12 +139,42 @@ bool Settings::overridden(uint32_t id) const {
     return slot && slot->has_override;
 }
 
+bool Settings::info(uint32_t id, sl_setting_info& out) const {
+    const Slot* slot = registered_slot(id);
+    if (!slot)
+        return false;
+    const Scalar& target = slot->target();
+    out = {};
+    out.key = slot->key.c_str();
+    out.label = slot->label.c_str();
+    out.help = slot->help.c_str();
+    out.type = slot->type;
+    out.apply = slot->apply;
+    out.flags = slot->flags;
+    out.choice_count = static_cast<uint32_t>(slot->choices.size());
+    out.min_int = slot->min_i;
+    out.max_int = slot->max_i;
+    out.min_float = slot->min_f;
+    out.max_float = slot->max_f;
+    out.target_int = target.i;
+    out.target_float = target.f;
+    out.pending = slot->pending ? 1 : 0;
+    out.overridden = slot->has_override ? 1 : 0;
+    return true;
+}
+
+const char* Settings::choice_name(uint32_t id, uint32_t index) const {
+    const Slot* slot = registered_slot(id);
+    return slot && slot->type == SL_SETTING_CHOICE && index < slot->choices.size() ? slot->choices[index].c_str()
+                                                                                   : nullptr;
+}
+
 bool Settings::reserve_lists() {
     const size_t needed = size_t{slots_.slot_count()} + 1;
     for (size_t mode = 0; mode < mode_count; ++mode)
         if (!pending_[mode].reserve(needed) || !changed_[mode].reserve(needed))
             return false;
-    return true;
+    return order_.reserve(needed);
 }
 
 sl_result Settings::declare(const sl_setting_desc& desc, uint32_t& id) {
@@ -193,6 +223,9 @@ sl_result Settings::declare(const sl_setting_desc& desc, uint32_t& id) {
     slot.fallback.i = desc.type == SL_SETTING_FLOAT || desc.type == SL_SETTING_STRING ? 0 : desc.default_int;
     slot.fallback.f = desc.type == SL_SETTING_FLOAT ? desc.default_float : 0.0;
     slot.type = desc.type;
+    const bool listed = order_.push_back(slot_id); // reserved above
+    SL_ASSERT(listed);
+    (void)listed;
 
     // Values for keys that this one now holds as a table can never be read.
     slots_.for_each([&](uint32_t, Slot& other) {

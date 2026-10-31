@@ -94,6 +94,42 @@ SL_API sl_result sl_settings_register(const sl_setting_desc* desc, sl_setting* o
 /* The registered setting with this key, or the zero handle. Any thread. */
 SL_API sl_setting sl_settings_find(const char* key);
 
+/* Enumeration, for settings UIs such as the overlay's generated pages. Settings are never unregistered before
+   sl_shutdown, so an index stays valid and new settings only add to the end. */
+/* How many settings are registered. Any thread. */
+SL_API uint32_t sl_settings_count(void);
+/* The setting registered index-th, from 0, or the zero handle when index >= sl_settings_count(). Any thread. */
+SL_API sl_setting sl_settings_at(uint32_t index);
+
+/* A registered setting's descriptor as registered, and the state of its value. */
+typedef struct sl_setting_info {
+    /* Valid until sl_shutdown. label and help are "" when the descriptor gave none. */
+    const char* key;
+    const char* label;
+    const char* help;
+    sl_setting_type type;
+    sl_setting_apply apply;
+    uint32_t flags;
+    uint32_t choice_count; /* CHOICE: the number of names; see sl_settings_choice_name */
+    /* INT and FLOAT: the inclusive range; an unbounded one is INT64_MIN to INT64_MAX, or -HUGE_VAL to HUGE_VAL. */
+    int64_t min_int;
+    int64_t max_int;
+    double min_float;
+    double max_float;
+    /* The target value (BOOL, INT, CHOICE: target_int; FLOAT: target_float), which the value in effect becomes
+       when a pending change applies. */
+    int64_t target_int;
+    double target_float;
+    int pending;    /* nonzero while a change waits for its tick boundary or presented frame */
+    int overridden; /* nonzero while a command-line override is in effect */
+} sl_setting_info;
+
+/* SL_ERROR_INVALID_ARGUMENT for an invalid handle or a NULL info. Any thread. */
+SL_API sl_result sl_settings_get_info(sl_setting setting, sl_setting_info* info);
+/* A CHOICE setting's index-th name as the file spells it, valid until sl_shutdown; NULL for any other setting or
+   an index out of range. Any thread. */
+SL_API const char* sl_settings_choice_name(sl_setting setting, uint32_t index);
+
 /* The value in effect. A wrong type or an invalid handle asserts in debug builds and returns zero. Any thread. */
 SL_API int sl_settings_get_bool(sl_setting setting);
 SL_API int64_t sl_settings_get_int(sl_setting setting);

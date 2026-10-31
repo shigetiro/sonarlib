@@ -1,0 +1,169 @@
+/* The overlay (platform.md, Settings): sonarlib's in-game UI for settings, statistics and saves, built on Dear
+   ImGui, which no C header names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_* symbols.
+
+   Frames. The port calls sl_ui_frame once per presented frame on the main thread, after the game's frame is
+   presented or recorded. It builds the overlay's UI and hands the result to the overlay's renderer, a
+   presentation layer of its own beside the render module. While the overlay is hidden a frame builds nothing.
+
+   Pages. The overlay shows one page at a time, chosen by tabs. sonarlib adds three: "Settings" (every visible
+   sonar.* setting, grouped by key prefix), "Statistics" (presented frames, renderer counters, snaps, heaps) and
+   "Saves" (the save store the port names). Ports add their own: a declarative page lists setting keys, with
+   section headers and lines of text, and gets a widget per setting by its type; a C++ page draws itself with
+   ImGui (sonar/ui_imgui.hpp). Settings marked SL_SETTING_HIDDEN are never shown. Settings that change the
+   simulation (SL_SETTING_APPLY_TICK) are marked, and a pending change shows its target value until it applies.
+   Every change goes through the settings API, so it applies when the setting's apply mode says.
+
+   Input. The port routes keyboard, mouse, text and gamepad input to the overlay through sl_ui_handle_event
+   before the game sees it. While the overlay is shown it takes every keyboard and gamepad event and the mouse
+   events over its windows; hidden, it takes only its toggle key. An event the overlay takes must not reach the
+   game: not sl_input, its recording or a replay. Releases are the exception: pass every release to the game too,
+   so a key held when the overlay opened is let go; and when the overlay starts taking gamepad input, give the
+   game centered axes.
+
+   Threads. Every function here is for the main thread. */
+#ifndef SONAR_UI_H
+#define SONAR_UI_H
+
+#include <sonar/fs.h>
+#include <sonar/render.h>
+#include <sonar/sonar.h>
+#include <sonar/window.h>
+
+SL_EXTERN_C_BEGIN
+
+/* Most pages at once, sonarlib's three included. */
+#define SL_UI_MAX_PAGES 32
+/* Most items a declarative page lists. */
+#define SL_UI_MAX_PAGE_ITEMS 256
+/* Longest page title, including the terminating NUL. */
+#define SL_UI_MAX_TITLE 64
+/* Saves the save manager lists; more are left out, and the page says so. */
+#define SL_UI_MAX_SAVES 128
+/* Heaps the statistics page lists. */
+#define SL_UI_MAX_HEAPS 64
+/* The toggle key unless the port names another: F1, as a USB HID usage (input.h). */
+#define SL_UI_DEFAULT_TOGGLE_KEY 58u
+
+typedef struct sl_ui_page {
+    uint32_t id;
+} sl_ui_page;
+
+/* sl_ui_desc.flags */
+#define SL_UI_NO_TOGGLE_KEY 0x1u /* no key toggles the overlay; the port calls sl_ui_toggle */
+
+/* A zeroed field means its documented default. */
+typedef struct sl_ui_desc {
+    uint32_t toggle_key; /* USB HID usage; 0 means SL_UI_DEFAULT_TOGGLE_KEY */
+    uint32_t flags;      /* SL_UI_* */
+} sl_ui_desc;
+
+/* Starts the overlay, hidden, with sonarlib's pages. Needs sl_init. NULL means every default.
+   SL_ERROR_ALREADY_INITIALIZED while started. Main thread. */
+SL_API sl_result sl_ui_init(const sl_ui_desc* desc);
+/* Stops the overlay and forgets its pages. sl_shutdown does this too, before it stops the renderer. Main thread. */
+SL_API void sl_ui_shutdown(void);
+/* Nonzero between sl_ui_init and sl_ui_shutdown. Main thread. */
+SL_API int sl_ui_is_initialized(void);
+
+/* Showing the overlay. SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_ui_show(void);
+SL_API sl_result sl_ui_hide(void);
+SL_API sl_result sl_ui_toggle(void);
+/* Nonzero while shown. Main thread. */
+SL_API int sl_ui_is_visible(void);
+
+/* ---- Frames ---- */
+
+/* A zeroed field means its documented default. */
+typedef struct sl_ui_frame_desc {
+    float delta_seconds; /* since the last sl_ui_frame; 0 or less means 1/60 */
+    uint32_t width;      /* required: the viewport, in the units mouse positions use */
+    uint32_t height;
+    float framebuffer_scale; /* pixels per viewport unit; 0 means 1 */
+    /* The window whose presented frames the statistics page shows; the zero handle shows none. */
+    sl_window window;
+    /* The frame sl_render_present resolved last, for the statistics page's snap counts; NULL keeps the last ones.
+       Read during the call only. */
+    const sl_resolved_frame* resolved;
+} sl_ui_frame_desc;
+
+/* Builds this presented frame's overlay from the events handled since the last frame and hands it to the
+   overlay's renderer. SL_ERROR_INVALID_ARGUMENT for a NULL desc or a zero size, SL_ERROR_NOT_INITIALIZED while
+   stopped. Never allocates once the overlay has shown each page it shows. Main thread. */
+SL_API sl_result sl_ui_frame(const sl_ui_frame_desc* desc);
+
+/* ---- Input ---- */
+
+typedef enum sl_ui_event_type {
+    SL_UI_EVENT_KEY = 1,            /* code: USB HID usage (input.h); down */
+    SL_UI_EVENT_TEXT = 2,           /* text: UTF-8 the keyboard typed */
+    SL_UI_EVENT_MOUSE_MOVE = 3,     /* x, y: the pointer in viewport units, from the top left */
+    SL_UI_EVENT_MOUSE_BUTTON = 4,   /* code: 0 left, 1 right, 2 middle; down */
+    SL_UI_EVENT_MOUSE_WHEEL = 5,    /* x, y: steps, positive left and up */
+    SL_UI_EVENT_GAMEPAD_BUTTON = 6, /* code: sl_input_gamepad_button (input.h); down */
+    SL_UI_EVENT_GAMEPAD_AXIS = 7,   /* code: sl_input_gamepad_axis (input.h); x: -1 to 1, triggers 0 to 1 */
+    SL_UI_EVENT_FOCUS = 8           /* down: nonzero when the window gained focus, zero when it lost it */
+} sl_ui_event_type;
+
+/* A zeroed field means its documented default. */
+typedef struct sl_ui_event {
+    sl_ui_event_type type;
+    uint32_t code;
+    int32_t down;
+    float x;
+    float y;
+    const char* text; /* TEXT: NUL-terminated, read during the call only */
+} sl_ui_event;
+
+/* Hands one input event to the overlay. Returns nonzero when the overlay took it: the port must not pass it to
+   the game (see Input above). Returns zero while stopped. Main thread. */
+SL_API int sl_ui_handle_event(const sl_ui_event* event);
+
+/* sl_ui_wants_input result bits */
+#define SL_UI_WANTS_KEYBOARD 0x1u /* keys and text */
+#define SL_UI_WANTS_MOUSE 0x2u
+#define SL_UI_WANTS_GAMEPAD 0x4u
+
+/* What the overlay takes as of the last frame, for routers that decide by device rather than by event. 0 while
+   hidden or stopped. Main thread. */
+SL_API uint32_t sl_ui_wants_input(void);
+
+/* ---- Pages ---- */
+
+typedef enum sl_ui_item_type {
+    SL_UI_ITEM_SETTING = 0, /* text: a setting's key; a widget by its type, or a note while it is not registered */
+    SL_UI_ITEM_SECTION = 1, /* text: a section header */
+    SL_UI_ITEM_TEXT = 2     /* text: a line of text */
+} sl_ui_item_type;
+
+typedef struct sl_ui_item {
+    sl_ui_item_type type;
+    const char* text; /* required */
+} sl_ui_item;
+
+typedef struct sl_ui_page_desc {
+    const char* title; /* required: the tab's name, at most SL_UI_MAX_TITLE - 1 bytes */
+    const sl_ui_item* items;
+    uint32_t item_count; /* at most SL_UI_MAX_PAGE_ITEMS */
+} sl_ui_page_desc;
+
+/* Adds a declarative page after the existing ones. The title and items are copied; a setting may be registered
+   after its page is added. SL_ERROR_BUSY when SL_UI_MAX_PAGES exist. Main thread. */
+SL_API sl_result sl_ui_add_page(const sl_ui_page_desc* desc, sl_ui_page* out);
+/* Removes a page the port added. SL_ERROR_INVALID_ARGUMENT for sonarlib's pages and invalid handles. Main
+   thread. */
+SL_API sl_result sl_ui_remove_page(sl_ui_page page);
+/* The first page with this title, or the zero handle. sonarlib's are "Settings", "Statistics" and "Saves". Main
+   thread. */
+SL_API sl_ui_page sl_ui_find_page(const char* title);
+/* Makes the page the one shown, from the next frame. Main thread. */
+SL_API sl_result sl_ui_select_page(sl_ui_page page);
+
+/* The store the save manager lists, exports from and imports to; the zero handle clears it. The port keeps the
+   store open until it clears it or stops the overlay. Exports and imports go through the file system (fs.h), to a
+   virtual path the player types: "user:<save>.slsave" unless changed. Main thread. */
+SL_API sl_result sl_ui_set_save_store(sl_save_store store);
+
+SL_EXTERN_C_END
+
+#endif

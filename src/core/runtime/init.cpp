@@ -5,6 +5,9 @@
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 #include "runtime/window.hpp"
+#if SONAR_WITH_UI
+#include "ui/ui.hpp"
+#endif
 
 #include <sonar/sonar.h>
 
@@ -50,6 +53,9 @@ sl_result sl_init(const sl_init_desc* desc) {
 void sl_shutdown(void) {
     if (!initialized.exchange(false))
         return;
+#if SONAR_WITH_UI
+    sonar::ui_shutdown(); // before the renderer: the overlay releases its textures in it
+#endif
     sonar::input_shutdown();
     sonar::render_shutdown();
     sonar::window_shutdown();

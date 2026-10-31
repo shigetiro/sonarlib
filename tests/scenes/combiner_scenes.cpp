@@ -152,7 +152,7 @@ void draw_combined(sl_frame* frame, sl_view view, sl_mesh mesh, sl_material mate
     desc.textures = textures.empty() ? nullptr : textures.data();
     desc.texture_count = static_cast<uint32_t>(textures.size());
     desc.combiner_params = params;
-    REQUIRE_EQ(sl_draw(frame, view, &desc), SL_OK);
+    REQUIRE_EQ(sl_frame_draw(frame, view, &desc), SL_OK);
 }
 
 // Draws every cell over a clear color of 51, 77, 102, 255 in one frame, each binding the textures given.

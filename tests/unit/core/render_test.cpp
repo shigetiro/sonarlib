@@ -150,7 +150,7 @@ void submit_frame(sl_mesh mesh, sl_material material, const uint64_t* ids, const
     for (uint32_t i = 0; i < count; ++i) {
         const sl_xform x = sl_xform_set(f, ids[i], &worlds[i], 0);
         const sl_draw_desc dd = draw_desc(mesh, material, &x, 1);
-        CHECK_EQ(sl_draw(f, view, &dd), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &dd), SL_OK);
     }
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 }
@@ -277,18 +277,18 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
 
     const sl_draw_desc two = draw_desc(mesh, material, x, 2);
     const sl_draw_desc one = draw_desc(mesh, material, x + 2, 1);
-    CHECK_EQ(sl_draw(f, v1, &two), SL_OK);
-    CHECK_EQ(sl_draw(f, v2, &two), SL_OK);
-    CHECK_EQ(sl_draw(f, v1, &two), SL_ERROR_BUSY); // overflow 3: six references
-    CHECK_EQ(sl_draw(f, v1, &one), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, v1, &two), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, v2, &two), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, v1, &two), SL_ERROR_BUSY); // overflow 3: six references
+    CHECK_EQ(sl_frame_draw(f, v1, &one), SL_OK);
     const sl_draw_desc none{};
-    CHECK_EQ(sl_draw(f, v1, &none), SL_ERROR_BUSY); // overflow 4: four draws
+    CHECK_EQ(sl_frame_draw(f, v1, &none), SL_ERROR_BUSY); // overflow 4: four draws
 
     const sl_xform stale[1] = {{9}};
     const sl_draw_desc bad_xform = draw_desc(mesh, material, stale, 1);
-    CHECK_EQ(sl_draw(f, v1, &bad_xform), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_draw(f, sl_view{3}, &one), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_draw(f, v1, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_draw(f, v1, &bad_xform), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_draw(f, sl_view{3}, &one), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_draw(f, v1, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
     CHECK_EQ(sl_xform_snap(f, SL_ID(1, 0)), SL_OK);
     CHECK_EQ(sl_xform_snap(f, SL_ID(1, 1)), SL_ERROR_BUSY); // overflow 5
@@ -300,7 +300,7 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(sl_frame_submit(nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     // The pointer is spent: the frame is the presenter's now.
-    CHECK_EQ(sl_draw(f, v1, &one), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_draw(f, v1, &one), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_frame_submit(f), SL_ERROR_INVALID_ARGUMENT);
 
     const sl_render_stats s = stats();
@@ -340,18 +340,18 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     const sl_xform x = sl_xform_set(f, SL_ID(5, 0), &m, 0);
     (void)sl_xform_set(f, SL_ID(5, 0), &m, 0); // 1: a repeated id
     sl_draw_desc d = draw_desc(sl_mesh{0x12345}, material, &x, 1);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 2: a stale mesh
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 2: a stale mesh
     d = draw_desc(mesh, sl_material{0}, &x, 1);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 3: no material
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 3: no material
     d = draw_desc(mesh, material, &x, 1);
     d.range = {30, 10};
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 4: past the 36 indices
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 4: past the 36 indices
     d.range = {36, 0};
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 5: empty
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 5: empty
     d.range = {30, 6};
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // fine: the last six
-    sl_owner_end(f);                       // 6: no owner open
-    sl_owner_begin(f, 9);                  // 7: never ended
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // fine: the last six
+    sl_owner_end(f);                             // 6: no owner open
+    sl_owner_begin(f, 9);                        // 7: never ended
     Mat34 broken;
     broken.m[1][3] = NAN;
     (void)sl_xform_set(f, 0, &broken, 0); // 8: not finite
@@ -410,7 +410,7 @@ TEST_CASE("textures are checked when they are created and released as meshes are
     const sl_texture_binding b = binding(full);
     d.textures = &b;
     d.texture_count = 1;
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     sl_texture_release(full);
     sl_texture_release(full); // twice is harmless
     sl_texture_release(sl_texture{0});
@@ -423,7 +423,7 @@ TEST_CASE("textures are checked when they are created and released as meshes are
     f = sl_frame_begin();
     REQUIRE(f);
     (void)sl_frame_view(f, &vd);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().problems, 1u);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
@@ -459,20 +459,20 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
     d.textures = bindings;
     d.texture_count = SL_DRAW_MAX_TEXTURES + 1;
-    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT); // refused 1: too many
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT); // refused 1: too many
     d.textures = nullptr;
     d.texture_count = 1;
-    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT); // refused 2: a count without bindings
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT); // refused 2: a count without bindings
     d.textures = bindings;
     d.texture_count = 2;
     bindings[1].sampler.wrap_u = SL_WRAP_MIRROR;
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
-    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_BUSY); // overflow 1: four references
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY); // overflow 1: four references
     bindings[0].texture = sl_texture{0x12345};
     d.texture_count = 1;
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 1: a stale texture
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // problem 1: a stale texture
     bindings[0].texture = sl_texture{0};
-    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_BUSY); // overflow 2: full
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY); // overflow 2: full
     CHECK_EQ(stats().overflows, 2u);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 
@@ -482,7 +482,7 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     sl_resolved_frame r;
     REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 2u);
-    // Copied at sl_draw: the bindings changed since.
+    // Copied at sl_frame_draw: the bindings changed since.
     REQUIRE_EQ(r.draws[0].desc.texture_count, 2u);
     CHECK_EQ(r.draws[0].desc.textures[0].texture.id, texture.id);
     CHECK_EQ(r.draws[0].desc.textures[1].sampler.wrap_u, SL_WRAP_MIRROR);
@@ -496,12 +496,12 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     d.texture_count = 1;
     bindings[0] = binding(sl_texture{0});
     bindings[0].sampler.lod_bias = NAN;
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     bindings[0] = binding(released);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 1
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // problem 1
     bindings[0] = binding(texture);
     bindings[0].sampler.lod_bias = NAN;
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 2
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // problem 2
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     s = stats();
     CHECK_EQ(s.problems, 5u);
@@ -524,11 +524,11 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     d = draw_desc(mesh2, material2, nullptr, 0);
     d.textures = bindings;
     d.texture_count = 3;
-    CHECK_EQ(sl_draw(f, view2, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view2, &d), SL_OK);
     d.texture_count = 2;
-    CHECK_EQ(sl_draw(f, view2, &d), SL_ERROR_BUSY);
+    CHECK_EQ(sl_frame_draw(f, view2, &d), SL_ERROR_BUSY);
     d.texture_count = 1;
-    CHECK_EQ(sl_draw(f, view2, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view2, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().problems, 0u);
 }
@@ -548,7 +548,7 @@ TEST_CASE("a frame's hash covers its draws' texture bindings") {
         sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
         d.textures = bindings;
         d.texture_count = count;
-        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         return sl_render_frame_hash();
     };
@@ -954,9 +954,9 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
         const sl_view view = sl_frame_view(f, &vd);
         sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
         d.combiner_params = params;
-        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         d.combiner_params = nullptr;
-        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         const uint64_t hash = sl_render_frame_hash();
         if (resolved)
@@ -969,7 +969,7 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
     sl_resolved_frame r;
     const uint64_t first = record(&params, &r);
     REQUIRE_EQ(r.draw_count, 2u);
-    // Copied at sl_draw, into the frame: the caller's may change since.
+    // Copied at sl_frame_draw, into the frame: the caller's may change since.
     REQUIRE(r.draws[0].desc.combiner_params != nullptr);
     CHECK(r.draws[0].desc.combiner_params != &params);
     CHECK_EQ(r.draws[0].desc.combiner_params->registers[2][1], -1024);
@@ -1064,7 +1064,7 @@ TEST_CASE("a released resource lives until no queued or presented frame can use 
     const sl_view view = sl_frame_view(f, &vd);
     const sl_xform x = sl_xform_set(f, id, &world, 0);
     const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     sl_mesh_release(mesh);
     sl_mesh_release(mesh);               // twice is harmless
     CHECK_EQ(sl_frame_submit(f), SL_OK); // frame 1
@@ -1137,7 +1137,7 @@ TEST_CASE("transforms blend by identity between the two latest frames") {
         x[i] = sl_xform_set(f, second_ids[i], &second[i], 0);
     CHECK_EQ(sl_xform_snap(f, b), SL_OK);
     const sl_draw_desc d = draw_desc(mesh, material, x, 4);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 
     // Alpha 1 is the current frame, bit for bit.
@@ -1224,8 +1224,8 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
         x[7] = sl_xform_set(f, cut_one, &at, 0);
         const sl_draw_desc main_draw = draw_desc(mesh, material, x, 7);
         const sl_draw_desc other_draw = draw_desc(mesh, material, x + 7, 1);
-        CHECK_EQ(sl_draw(f, main_view, &main_draw), SL_OK);
-        CHECK_EQ(sl_draw(f, other, &other_draw), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, main_view, &main_draw), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, other, &other_draw), SL_OK);
         if (cut)
             CHECK_EQ(sl_camera_cut(f, other), SL_OK);
         if (snap_everything)
@@ -1367,7 +1367,7 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
         x[2] = sl_xform_set_joint(f, SL_ID(1, 2), &recorded[2], x[1], 0); // a joint's joint: relative to the body
         x[3] = sl_xform_set(f, SL_ID(1, 3), &recorded[3], 0);
         const sl_draw_desc d = draw_desc(mesh, material, x, 4);
-        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
     };
     auto reach = [](const sl_mat34& m) { return std::hypot(m.m[0][3], m.m[1][3], m.m[2][3]); };
@@ -1619,10 +1619,10 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         d.cls = SL_DRAW_CLASS_CHARACTER;
         d.flags = SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS;
         d.anchor = anchor;
-        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         d.xform_count = 1;
         d.color = {0.5f, 0, 0, 1};
-        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         sl_copy_desc c = copy_desc(view, copy_target);
         c.source = {16, 32, 64, 48};
         c.format = SL_COPY_RGB5A3;
@@ -1698,7 +1698,7 @@ TEST_CASE("recording, submitting and presenting allocate nothing after warm-up")
             const Mat34 m = place(static_cast<float>(n + i), 0, 0, 0.01f * static_cast<float>(n));
             const sl_xform x = sl_xform_set(f, 0, &m, 0);
             const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
-            CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
             sl_owner_end(f);
         }
         if (n % 7 == 0)
@@ -1741,7 +1741,7 @@ TEST_CASE("the game thread records while the main thread presents, and neither w
             const Mat34 m = place(static_cast<float>(n), 0, 0);
             const sl_xform x = sl_xform_set(f, SL_ID(1, 0), &m, 0);
             const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
-            if (sl_draw(f, view, &d) != SL_OK || sl_frame_submit(f) != SL_OK)
+            if (sl_frame_draw(f, view, &d) != SL_OK || sl_frame_submit(f) != SL_OK)
                 game_failures.fetch_add(1);
         }
         done.store(true);

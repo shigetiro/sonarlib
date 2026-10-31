@@ -162,7 +162,7 @@ void draw(sl_frame* frame, sl_view v, sl_mesh mesh, sl_material material, sl_vec
     desc.material = material;
     desc.color = color;
     desc.anchor = anchor;
-    REQUIRE_EQ(sl_draw(frame, v, &desc), SL_OK);
+    REQUIRE_EQ(sl_frame_draw(frame, v, &desc), SL_OK);
 }
 
 void present(sl_window window) {

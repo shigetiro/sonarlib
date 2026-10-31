@@ -73,7 +73,7 @@ typedef struct sl_fs_desc {
    every default. Main thread. */
 SL_API sl_result sl_fs_init(const sl_fs_desc* desc);
 /* Stops the file system. Reads already running finish; completions not yet delivered are dropped. Files still
-   open are closed and every mount is removed. Main thread. */
+   open are closed and every mount is removed. sl_shutdown does this too, after it stops the CPU model. Main thread. */
 SL_API void sl_fs_shutdown(void);
 
 /* ---- User directories ---- */

@@ -483,7 +483,7 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
         params = &frame->combiner_params[frame->draw_count];
         *params = *desc.combiner_params;
     }
-    sl_frame_draw& d = frame->draws[frame->draw_count++];
+    sl_resolved_draw& d = frame->draws[frame->draw_count++];
     d.view = view;
     d.desc = desc;
     d.desc.xforms = desc.xform_count ? refs : nullptr;
@@ -595,7 +595,7 @@ void Renderer::prepare(Frame& f) {
         if (sorted[k].id == sorted[k - 1].id)
             cause[sorted[k].index] = cause[sorted[k - 1].index] = SL_SNAP_DUPLICATE;
     for (uint32_t d = 0; d < f.draw_count; ++d) {
-        const sl_frame_draw& draw = f.draws[d];
+        const sl_resolved_draw& draw = f.draws[d];
         if (f.cut[draw.view.id - 1])
             for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
                 cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;

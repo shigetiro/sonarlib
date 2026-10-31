@@ -225,7 +225,7 @@ void draw(sl_frame* frame, sl_view view, const Draw& d) {
     desc.xform_count = d.xform.id ? 1 : 0;
     desc.textures = d.texture.texture.id ? &d.texture : nullptr;
     desc.texture_count = d.texture.texture.id ? 1 : 0;
-    REQUIRE_EQ(sl_draw(frame, view, &desc), SL_OK);
+    REQUIRE_EQ(sl_frame_draw(frame, view, &desc), SL_OK);
 }
 
 } // namespace sonar::scenes

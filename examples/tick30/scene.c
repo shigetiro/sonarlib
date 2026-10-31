@@ -196,7 +196,7 @@ static void draw_body(sl_frame* frame, sl_view view, sl_mesh quad, sl_material f
     draw.xform_count = 1;
     draw.color = color;
     draw.cls = SL_DRAW_CLASS_CHARACTER;
-    (void)sl_draw(frame, view, &draw);
+    (void)sl_frame_draw(frame, view, &draw);
 }
 
 /* Records the game's state as a frame and submits it; the frame's hash, or 0 when no frame could begin. */

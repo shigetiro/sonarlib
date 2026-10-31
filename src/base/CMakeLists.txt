@@ -1,5 +1,6 @@
 # base: allocators, containers, hashing, math, endian, logging, jobs, embedded shader blobs. Depends on the C and
-# C++ standard libraries only (architecture.md rule 1); xxHash is vendored and private.
+# C++ standard libraries and the OS's threads, time and intrinsics, which its headers do not expose (architecture.md
+# rule 1); xxHash is vendored and private.
 add_library(sonar_base STATIC
     alloc.cpp
     hash.cpp

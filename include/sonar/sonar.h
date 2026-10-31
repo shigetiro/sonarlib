@@ -6,6 +6,7 @@
 #include <sonar/base/alloc.h>
 #include <sonar/base/config.h>
 #include <sonar/base/log.h>
+#include <sonar/base/result.h>
 
 #define SL_API_VERSION_MAJOR 0
 #define SL_API_VERSION_MINOR 1
@@ -13,19 +14,6 @@
 #define SL_API_VERSION ((SL_API_VERSION_MAJOR << 22) | (SL_API_VERSION_MINOR << 12) | SL_API_VERSION_PATCH)
 
 SL_EXTERN_C_BEGIN
-
-typedef enum sl_result {
-    SL_OK = 0,
-    SL_ERROR_INVALID_ARGUMENT = -1,
-    SL_ERROR_OUT_OF_MEMORY = -2,
-    SL_ERROR_UNSUPPORTED = -3,
-    SL_ERROR_NOT_FOUND = -4,
-    SL_ERROR_IO = -5,
-    SL_ERROR_BUSY = -6,
-    SL_ERROR_ALREADY_INITIALIZED = -7,
-    SL_ERROR_NOT_INITIALIZED = -8,
-    SL_ERROR_VERSION_MISMATCH = -9
-} sl_result;
 
 /* sl_init_desc.flags */
 #define SL_INIT_NO_LOG_FILE 0x1u      /* write no log file under user:logs (log.h) */
@@ -52,7 +40,8 @@ typedef struct sl_init_desc {
 /* Starts the library, with the log tail, the crash handler and, once the user directories are mounted, the log
    file (log.h). NULL means every default. Main thread. */
 SL_API sl_result sl_init(const sl_init_desc* desc);
-/* Stops the library; every object must have been released. Main thread. */
+/* Stops the library and every module still running, as each one's own shutdown does (architecture.md, Lifetime);
+   every object must have been released. Main thread, not a game thread. */
 SL_API void sl_shutdown(void);
 /* Nonzero between sl_init and sl_shutdown. Any thread. */
 SL_API int sl_is_initialized(void);

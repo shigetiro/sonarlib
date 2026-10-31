@@ -147,7 +147,7 @@ The renderer is retained. During a tick, the game, through kits, records a **fra
 sl_frame* f = sl_frame_begin();
 sl_view v = sl_frame_view(f, &(sl_view_desc){ .target = SL_TARGET_MAIN, .camera = cam, .viewport = vp });
 sl_xform x = sl_xform_set(f, SL_ID(model, joint), &world_mtx, 0);
-sl_draw(f, v, &(sl_draw_desc){ .mesh = mesh, .range = r, .material = mat, .xforms = &x, .xform_count = 1 });
+sl_frame_draw(f, v, &(sl_draw_desc){ .mesh = mesh, .range = r, .material = mat, .xforms = &x, .xform_count = 1 });
 sl_frame_submit(f);
 ```
 
@@ -160,7 +160,7 @@ The presenter renders submitted frames as many times as the display needs, blend
 | Calls | Thread |
 |---|---|
 | `sl_render_init`, `sl_render_shutdown` | Main |
-| Mesh, material and texture create and release, `sl_frame_*`, `sl_xform_*`, `sl_draw`, `sl_owner_*`, `sl_camera_cut` | Game, one at a time |
+| Mesh, material and texture create and release, `sl_frame_*`, `sl_xform_*`, `sl_owner_*`, `sl_camera_cut` | Game, one at a time |
 | `sl_render_present` | Main |
 | `sl_render_frame_hash`, `sl_render_get_stats` | Any |
 
@@ -276,7 +276,7 @@ The mesh builder (`sonar/gx/mesh.h`) welds the decoded vertices of any number of
 
 **Immediate geometry.** Vertices written during recording, for game code that builds geometry every tick: particles, trails, weather, debug drawing. Immediate geometry carries an identity like a transform, so positions can be blended between ticks on the GPU.
 
-**Textures.** `sl_texture_create` takes a 2D texture: its size (1 to 16384 a side), its format, its level count and every level's texels, the largest first and tightly packed. The formats are those the GX decoders produce, with the same values: RGBA8, R8 (sampled in every channel, alpha included), RG8 (sampled as r, r, r, g), RGB565 and BC1. A draw binds up to `SL_DRAW_MAX_TEXTURES` of them, each with a sampler description, and `sl_draw` copies the bindings into the frame.
+**Textures.** `sl_texture_create` takes a 2D texture: its size (1 to 16384 a side), its format, its level count and every level's texels, the largest first and tightly packed. The formats are those the GX decoders produce, with the same values: RGBA8, R8 (sampled in every channel, alpha included), RG8 (sampled as r, r, r, g), RGB565 and BC1. A draw binds up to `SL_DRAW_MAX_TEXTURES` of them, each with a sampler description, and `sl_frame_draw` copies the bindings into the frame.
 
 The importer decodes GX formats into GPU formats once:
 

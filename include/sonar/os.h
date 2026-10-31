@@ -100,7 +100,8 @@ SL_API sl_result sl_os_start(const sl_os_desc* desc);
 
 /* Stops the CPU model and destroys every object it holds. Waits until no game thread holds the token. Threads that
    are still blocked with game code on their stacks never run again: their host threads are abandoned, parked, so
-   their stack objects are never destroyed, as on the console. Any thread that is not a game thread. */
+   their stack objects are never destroyed, as on the console. sl_shutdown does this too. Any thread that is not a game
+   thread. */
 SL_API void sl_os_stop(void);
 
 /* Nonzero between sl_os_start and sl_os_stop. Any thread. */

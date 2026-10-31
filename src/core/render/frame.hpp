@@ -74,7 +74,7 @@ struct sl_frame {
     sonar::Vector<sonar::render::XformRecord> xforms;
     // desc.xforms points into refs, desc.textures into texture_refs, and desc.combiner_params into combiner_params
     // at the draw's own index.
-    sonar::Vector<sl_frame_draw> draws;
+    sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;

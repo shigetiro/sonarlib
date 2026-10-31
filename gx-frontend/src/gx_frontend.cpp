@@ -1349,7 +1349,7 @@ struct sl_gxf {
                 d.texture_count = draw.texture_count;
             }
             d.combiner_params = &draw.params;
-            refused = sl_draw(frame, handles[draw.view], &d) != SL_OK || refused;
+            refused = sl_frame_draw(frame, handles[draw.view], &d) != SL_OK || refused;
         }
 
         for (PendingCopy& c : copies) {

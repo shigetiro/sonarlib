@@ -9,6 +9,8 @@
 #include "ui/ui.hpp"
 #endif
 
+#include <sonar/fs.h>
+#include <sonar/os.h>
 #include <sonar/sonar.h>
 
 #include <atomic>
@@ -60,6 +62,8 @@ void sl_shutdown(void) {
     sonar::render_shutdown();
     sonar::window_shutdown();
     sonar::runtime_shutdown();
+    sl_os_stop();
+    sl_fs_shutdown(); // after the game threads that read through it
     sonar::settings_shutdown();
     sonar::dump_shutdown();
     SL_INFO("sonar", "sonarlib stopped");

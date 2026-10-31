@@ -139,7 +139,7 @@ void draw(sl_frame* frame, sl_view v, const Draw& d) {
     desc.color = d.color;
     desc.xforms = d.xform.id ? &d.xform : nullptr;
     desc.xform_count = d.xform.id ? 1 : 0;
-    REQUIRE_EQ(sl_draw(frame, v, &desc), SL_OK);
+    REQUIRE_EQ(sl_frame_draw(frame, v, &desc), SL_OK);
 }
 
 // One frame of one full view drawing `draws` in order, submitted and presented.
@@ -331,7 +331,7 @@ TEST_CASE("gpu render: vertex colors, indices, lines and points") {
     half.material = opaque;
     half.range = {0, 3};
     half.color = {1, 1, 1, 1};
-    REQUIRE_EQ(sl_draw(frame, v, &half), SL_OK);
+    REQUIRE_EQ(sl_frame_draw(frame, v, &half), SL_OK);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     const Pixels lower;
@@ -404,7 +404,7 @@ TEST_CASE("gpu render: textures sample through texture 0, also those converted o
         d.color = color;
         d.textures = &binding;
         d.texture_count = 1;
-        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     };
@@ -641,7 +641,7 @@ TEST_CASE("gpu render: a combiner's pipeline goes in the pipeline list, and its 
         d.mesh = m;
         d.material = mat;
         d.combiner_params = &params;
-        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         if (sink == SL_RENDER_SINK_GPU) {
@@ -746,7 +746,7 @@ TEST_CASE("gpu render: a new render scale applies at the next present, copy targ
         d.color = {1, 1, 1, 1};
         d.textures = &binding;
         d.texture_count = 1;
-        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         return sl_render_frame_hash();
@@ -918,7 +918,7 @@ TEST_CASE("gpu render: a stretched view widens, and its draws keep their shapes 
         d.material = opaque;
         d.color = band.color;
         d.anchor = band.anchor;
-        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
     }
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
@@ -995,7 +995,7 @@ TEST_CASE("gpu render: on a wider display a copy reads its view's place") {
     d.color = {1, 1, 1, 1};
     d.textures = &binding;
     d.texture_count = 1;
-    REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+    REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     const Target t;

@@ -12,8 +12,8 @@
 #pragma once
 
 #include <sonar/base/rate.h>
+#include <sonar/base/result.h>
 #include <sonar/input.h>
-#include <sonar/sonar.h>
 
 #include <cstdint>
 

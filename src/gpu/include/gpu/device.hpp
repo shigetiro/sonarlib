@@ -22,7 +22,7 @@
 #include "gpu/types.hpp"
 
 #include <sonar/base/shader_blob.h>
-#include <sonar/sonar.h>
+#include <sonar/base/result.h>
 
 #include <atomic>
 #include <cstdint>

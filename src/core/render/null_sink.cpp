@@ -140,7 +140,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.floats(&x.world.m[0][0], 12);
     }
     for (uint32_t i = 0; i < f.draw_count; ++i) {
-        const sl_frame_draw& d = f.draws[i];
+        const sl_resolved_draw& d = f.draws[i];
         w.u32(d.view.id);
         w.u32(d.desc.mesh.id);
         w.u32(d.desc.range.first);

@@ -49,13 +49,13 @@ docs/
 
 The build enforces these rules: each module's `target_link_libraries` and include directories list only what the rules allow.
 
-1. `base` depends on nothing but the C and C++ standard libraries.
+1. `base` depends on the C and C++ standard libraries, the operating system's own interfaces for threads, time and CPU intrinsics, which it wraps so that nothing above it needs them, and xxHash, vendored and private to it. Its headers expose none of them.
 2. `core` depends on `base` and the backends. It never includes `formats/` or `kits/`.
 3. A format module depends on `base`. It may depend on `core` only to build core objects (meshes, textures, materials) through the public API.
 4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other. `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
 5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
-7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events; core makes the input calls. The GPU layer links only `base` and SDL3, and its headers name no backend type: a window reaches it as an opaque native handle.
+7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events. It carries them in `input.h`'s plain-data event and device types, the one core header it includes. It calls nothing in core; core makes the input calls. The GPU layer links only `base` and SDL3, and its headers name no backend type: a window reaches it as an opaque native handle.
 
 ## Module responsibilities
 
@@ -76,13 +76,13 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 
 The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, calls it directly. A header-only C++ wrapper adds RAII and spans for C++ games.
 
-- **Prefixes.** Functions are `sl_<module>_<verb>`, types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`. The library's own global variables are in namespace `sonar` or start with `sl_`, so state dumps leave them out by name.
-- **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds. Releasing a handle is deferred until no queued or presented frame refers to it, so the game may release objects at any point in a tick.
-- **Descriptors.** Creation takes a descriptor struct suited to C99 designated initializers. A zeroed field means the documented default, so new fields never break old callers.
+- **Prefixes.** Functions are `sl_<module>_<verb>`, or `sl_<object>_<verb>` for a module's objects (`sl_texture_create`, `sl_frame_draw`), types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`. The library's own global variables are in namespace `sonar` or start with `sl_`, so state dumps leave them out by name. The library-wide calls name no module: `sl_init`, `sl_shutdown`, `sl_is_initialized`, `sl_api_version` and `sl_result_string`.
+- **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds. Releasing a handle is deferred until no queued or presented frame refers to it, so the game may release objects at any point in a tick. Handles are for objects that frames can refer to. Working objects that the caller owns and no frame refers to, such as the GX front end (`sl_gxf`) and the GX format's mesh builder (`sl_gx_mesh_builder`), are pointers to opaque structs instead, destroyed when the caller says.
+- **Descriptors.** Creation takes a descriptor struct suited to C99 designated initializers. A zeroed field means the documented default, so new fields never break old callers. A creation call with nothing to choose, such as `sl_gx_mesh_builder_create`, takes no descriptor until it needs one.
 - **Errors.** Functions return `sl_result` or a handle. Nothing throws across the API. Programming errors assert in debug builds and log in release builds.
-- **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread.
+- **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread. A header whose functions all follow one rule may state it once at the top instead, as the GX format's headers and `gx_frontend.h` do.
 - **Memory.** The game can supply an allocator through `sl_init`. The library never allocates per presented frame; see [validation.md](validation.md).
-- **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, settings, state dumps and logging. The overlay stops before the renderer because it releases its textures there.
+- **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, the CPU model (`sl_os_stop`), the file system, settings, state dumps and logging. The overlay stops before the renderer because it releases its textures there, and the file system after the CPU model because game threads read through it.
 - **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0. Before 1.0 the API can change in any release.
 
 Example of the style, from `render.h`:

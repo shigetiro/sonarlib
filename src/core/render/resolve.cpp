@@ -143,7 +143,7 @@ void Renderer::detect_cuts(const Frame& cur) {
     std::fill_n(view_candidates_.data(), cur.view_count, 0u);
     std::fill_n(view_jumps_.data(), cur.view_count, 0u);
     for (uint32_t d = 0; d < cur.draw_count; ++d) {
-        const sl_frame_draw& draw = cur.draws[d];
+        const sl_resolved_draw& draw = cur.draws[d];
         const uint32_t v = draw.view.id - 1;
         for (uint32_t r = 0; r < draw.desc.xform_count; ++r) {
             const uint32_t i = draw.desc.xforms[r].id - 1;
@@ -155,7 +155,7 @@ void Renderer::detect_cuts(const Frame& cur) {
     }
     // Everything a cut view's draws use that would have blended, or jumped, snaps as the cut.
     for (uint32_t d = 0; d < cur.draw_count; ++d) {
-        const sl_frame_draw& draw = cur.draws[d];
+        const sl_resolved_draw& draw = cur.draws[d];
         if (!cut_detected(draw.view.id - 1))
             continue;
         for (uint32_t r = 0; r < draw.desc.xform_count; ++r) {

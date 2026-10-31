@@ -804,6 +804,9 @@ typedef struct sl_view_desc {
     uint64_t id;
     uint32_t flags; /* SL_VIEW_* */
     sl_vec4 clear_color;
+    /* With SL_VIEW_CLEAR_DEPTH, the depth to clear to, 0 (near) to 1 (far), clamped; NaN clears to far. Unlike
+       other fields, 0 is no default: it clears to the near plane, which no draw passes a less-than test against,
+       so an ordinary clear sets 1. */
     float clear_depth;
     sl_anchor anchor; /* on a display wider than the logical size; 0: centered */
 } sl_view_desc;
@@ -896,7 +899,7 @@ SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34*
    not of this frame, xform_count without xforms, texture_count without textures or texture_count above
    SL_DRAW_MAX_TEXTURES; SL_ERROR_BUSY when the frame's draws, transform references or texture references are
    full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
-SL_API sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
+SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
 /* What a copy converts the target's pixels to: GX's copy formats, with the values its copy register gives them
    (rendering.md, Copies). Each writes RGBA8 texels holding what a texture of that format samples: R4 and R8 red
@@ -1005,10 +1008,10 @@ typedef enum sl_snap_cause {
 } sl_snap_cause;
 
 /* A draw of the current frame. desc.xforms and desc.textures point into the frame. */
-typedef struct sl_frame_draw {
+typedef struct sl_resolved_draw {
     sl_view view;
     sl_draw_desc desc;
-} sl_frame_draw;
+} sl_resolved_draw;
 
 /* The current frame blended with the previous one at alpha. Every pointer stays valid until the next
    sl_render_present or sl_render_shutdown. */
@@ -1019,7 +1022,7 @@ typedef struct sl_resolved_frame {
     uint32_t view_count;
     const sl_view_desc* views; /* cameras blended; the rest as the current frame has it */
     uint32_t draw_count;
-    const sl_frame_draw* draws;
+    const sl_resolved_draw* draws;
     uint32_t copy_count;
     const sl_copy_desc* copies; /* as the current frame has them */
     uint32_t xform_count;

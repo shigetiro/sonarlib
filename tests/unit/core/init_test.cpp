@@ -1,3 +1,5 @@
+#include <sonar/fs.h>
+#include <sonar/os.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
@@ -14,6 +16,20 @@ TEST_CASE("init with defaults, once, then shutdown") {
     sl_shutdown();
     CHECK(!sl_is_initialized());
     sl_shutdown();
+}
+
+TEST_CASE("shutdown stops the CPU model and the file system") {
+    REQUIRE_EQ(sl_init(nullptr), SL_OK);
+    sl_os_desc os{};
+    os.deterministic = 1;
+    REQUIRE_EQ(sl_os_start(&os), SL_OK);
+    sl_fs_desc fs{};
+    fs.flags = SL_FS_INIT_NO_USER_MOUNT;
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    sl_shutdown();
+    CHECK(!sl_os_is_started());
+    CHECK_EQ(sl_fs_init(&fs), SL_OK); // stopped, so it starts again
+    sl_fs_shutdown();
 }
 
 TEST_CASE("init refuses headers from another API version") {

@@ -74,7 +74,7 @@ void record(const Mat34* world, const sl_mesh* mesh, const sl_material* material
         desc.xforms = &x;
         desc.xform_count = 1;
         desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
-        CHECK_EQ(sl_draw(f, view[i % views], &desc), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view[i % views], &desc), SL_OK);
         sl_owner_end(f);
     }
     CHECK_EQ(sl_frame_submit(f), SL_OK);

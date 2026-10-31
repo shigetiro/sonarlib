@@ -9,8 +9,7 @@ else()
     target_sources(sonar_gpu PRIVATE null_gpu.cpp)
 endif()
 target_include_directories(sonar_gpu
-    # sonar.h for sl_result; the gpu layer calls nothing in core.
-    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_gpu PUBLIC sonar::base)
 sl_target_defaults(sonar_gpu)

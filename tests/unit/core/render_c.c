@@ -76,8 +76,9 @@ int sl_test_render_c(void) {
                              .format = SL_COPY_RA8,
                              .flags = SL_COPY_HALF | SL_COPY_INTENSITY | SL_COPY_FILTER,
                              .filter = {16, 32, 16}};
-        ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 && sl_draw(frame, view, &draw) == SL_OK &&
-             sl_frame_copy(frame, &copy) == SL_OK && sl_frame_submit(frame) == SL_OK;
+        ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 &&
+             sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_OK &&
+             sl_frame_submit(frame) == SL_OK;
     }
     sl_resolved_frame resolved;
     memset(&resolved, 0, sizeof resolved);
@@ -105,7 +106,7 @@ int sl_test_render_c(void) {
         .mesh = mesh, .material = material, .textures = &binding, .texture_count = 1, .anchor = (sl_anchor)4};
     /* And a copy format no GX has, refused as it is recorded. */
     sl_copy_desc copy = {.view = view, .texture = target, .format = (sl_copy_format)99};
-    ok = ok && sl_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_ERROR_INVALID_ARGUMENT &&
+    ok = ok && sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_ERROR_INVALID_ARGUMENT &&
          sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
     ok = ok && stats.problems == 4 && stats.frames_invalid == 1;

@@ -11,15 +11,15 @@
 
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
-           draws.resize(caps.draws) && refs.resize(caps.xform_refs) && snaps.resize(caps.snaps) &&
-           forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
-           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) &&
-           draw_ok.resize(caps.draws);
+           draws.resize(caps.draws) && refs.resize(caps.xform_refs) && texture_refs.resize(caps.texture_refs) &&
+           snaps.resize(caps.snaps) && forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) &&
+           trs.resize(caps.xforms) && local.resize(caps.xforms) && snap_cause.resize(caps.xforms) &&
+           sorted.resize(caps.xforms) && draw_ok.resize(caps.draws);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
-    view_count = xform_count = draw_count = ref_count = snap_count = forget_count = 0;
+    view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = 0;
@@ -87,6 +87,14 @@ bool valid_material(const sl_material_desc& desc) {
     return raw(desc.blend) <= SL_BLEND_MULTIPLY && raw(desc.cull) <= SL_CULL_NONE && std::isfinite(desc.alpha_cutoff);
 }
 
+// A texture's sides, format and levels; its data is read as data_bytes() of them.
+bool valid_texture(const sl_texture_desc& desc) {
+    constexpr uint32_t max_side = 16384;
+    return desc.width > 0 && desc.width <= max_side && desc.height > 0 && desc.height <= max_side &&
+           raw(desc.format) <= SL_TEXTURE_BC1 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
+           desc.data;
+}
+
 uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : fallback; }
 
 } // namespace
@@ -102,18 +110,21 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     caps_.xforms = or_default(desc.max_xforms, 4096);
     caps_.xform_refs = or_default(desc.max_xform_refs,
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
+    caps_.texture_refs = or_default(desc.max_texture_refs, caps_.draws);
     caps_.snaps = or_default(desc.max_snaps, 256);
     caps_.owner_depth = or_default(desc.max_owner_depth, 16);
     snap_distance_ = desc.snap_distance;
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
     const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
     resources_.meshes = HandlePool<Mesh, 256>(max_meshes);
+    const uint32_t max_textures = std::min(or_default(desc.max_textures, default_resources), handle_max_slots);
     resources_.materials = HandlePool<Material, 256>(max_materials);
+    resources_.textures = HandlePool<Texture, 256>(max_textures);
 
     for (Frame& frame : frames_)
         if (!frame.allocate(caps_))
             return SL_ERROR_OUT_OF_MEMORY;
-    if (!forgets_.resize(caps_.snaps) || !pending_.resize(size_t{max_meshes} + max_materials) ||
+    if (!forgets_.resize(caps_.snaps) || !pending_.resize(size_t{max_meshes} + max_materials + max_textures) ||
         !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
         !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
@@ -121,7 +132,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {
-        const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, hash, &sink_);
+        const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
         if (result != SL_OK)
             return result;
     } else {
@@ -138,8 +149,10 @@ void Renderer::shutdown() {
         return;
     resources_.meshes.for_each([this](uint32_t id, Mesh&) { sink_->mesh_destroyed(id); });
     resources_.materials.for_each([this](uint32_t id, Material&) { sink_->material_destroyed(id); });
+    resources_.textures.for_each([this](uint32_t id, Texture&) { sink_->texture_destroyed(id); });
     resources_.meshes.clear();
     resources_.materials.clear();
+    resources_.textures.clear();
     sink_->destroy();
     sink_ = nullptr;
     recording_ = nullptr;
@@ -209,6 +222,34 @@ void Renderer::material_release(sl_material material) {
     collect();
 }
 
+sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
+    if (!valid_texture(desc))
+        return {0};
+    collect();
+    const uint32_t id = resources_.textures.create();
+    if (!id)
+        return {0};
+    Texture& t = *resources_.textures.get(id);
+    t.width = desc.width;
+    t.height = desc.height;
+    t.format = desc.format;
+    t.mip_count = desc.mip_count ? desc.mip_count : 1;
+    copy_name(t.name, desc.debug_name);
+    sink_->texture_created(id, t, desc.data);
+    textures_.fetch_add(1, std::memory_order_relaxed);
+    return {id};
+}
+
+void Renderer::texture_release(sl_texture texture) {
+    Texture* t = resources_.textures.get(texture.id);
+    if (!t || t->released)
+        return;
+    t->released = true;
+    t->last_serial = serial_;
+    pending_[pending_count_++] = {texture.id, Kind::texture};
+    collect();
+}
+
 uint64_t Renderer::oldest_in_use() {
     uint64_t oldest = UINT64_MAX;
     std::lock_guard lock(mutex_);
@@ -225,18 +266,32 @@ void Renderer::collect() {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < pending_count_; ++i) {
         const Pending p = pending_[i];
-        const uint64_t last = p.kind == Kind::mesh ? resources_.meshes.get(p.id)->last_serial
-                                                   : resources_.materials.get(p.id)->last_serial;
+        uint64_t last = 0;
+        switch (p.kind) {
+        case Kind::mesh: last = resources_.meshes.get(p.id)->last_serial; break;
+        case Kind::material: last = resources_.materials.get(p.id)->last_serial; break;
+        case Kind::texture: last = resources_.textures.get(p.id)->last_serial; break;
+        }
         if (last >= oldest) {
             pending_[kept++] = p;
-        } else if (p.kind == Kind::mesh) {
+            continue;
+        }
+        switch (p.kind) {
+        case Kind::mesh:
             (void)resources_.meshes.destroy(p.id);
             sink_->mesh_destroyed(p.id);
             meshes_.fetch_sub(1, std::memory_order_relaxed);
-        } else {
+            break;
+        case Kind::material:
             (void)resources_.materials.destroy(p.id);
             sink_->material_destroyed(p.id);
             materials_.fetch_sub(1, std::memory_order_relaxed);
+            break;
+        case Kind::texture:
+            (void)resources_.textures.destroy(p.id);
+            sink_->texture_destroyed(p.id);
+            textures_.fetch_sub(1, std::memory_order_relaxed);
+            break;
         }
     }
     pending_count_ = kept;
@@ -309,14 +364,16 @@ sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, u
 sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
-    bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms);
+    bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms) &&
+                 (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES;
     for (uint32_t i = 0; valid && i < desc.xform_count; ++i)
         valid = desc.xforms[i].id != 0 && desc.xforms[i].id <= frame->xform_count;
     if (!valid) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (frame->draw_count == caps_.draws || desc.xform_count > caps_.xform_refs - frame->ref_count) {
+    if (frame->draw_count == caps_.draws || desc.xform_count > caps_.xform_refs - frame->ref_count ||
+        desc.texture_count > caps_.texture_refs - frame->texture_ref_count) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
@@ -324,10 +381,15 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (desc.xform_count)
         std::memcpy(refs, desc.xforms, sizeof(sl_xform) * desc.xform_count);
     frame->ref_count += desc.xform_count;
+    sl_texture_binding* textures = frame->texture_refs.data() + frame->texture_ref_count;
+    if (desc.texture_count)
+        std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
+    frame->texture_ref_count += desc.texture_count;
     sl_frame_draw& d = frame->draws[frame->draw_count++];
     d.view = view;
     d.desc = desc;
     d.desc.xforms = desc.xform_count ? refs : nullptr;
+    d.desc.textures = desc.texture_count ? textures : nullptr;
     return SL_OK;
 }
 
@@ -472,6 +534,7 @@ void Renderer::stats(sl_render_stats& out) const {
     out.overflows = overflows_.load(std::memory_order_relaxed);
     out.meshes = meshes_.load(std::memory_order_relaxed);
     out.materials = materials_.load(std::memory_order_relaxed);
+    out.textures = textures_.load(std::memory_order_relaxed);
     out.pending_releases = pending_releases_.load(std::memory_order_relaxed);
     if (sink_)
         sink_->stats(out);

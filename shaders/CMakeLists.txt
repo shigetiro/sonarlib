@@ -9,7 +9,12 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     mesh.vert.hlsl
     mesh_color.vert.hlsl
     mesh_color_points.vert.hlsl
+    mesh_color_uv.vert.hlsl
+    mesh_color_uv_points.vert.hlsl
     mesh_points.vert.hlsl
+    mesh_textured.frag.hlsl
+    mesh_uv.vert.hlsl
+    mesh_uv_points.vert.hlsl
     solid_color.frag.hlsl
     textured.frag.hlsl
     transform.vert.hlsl

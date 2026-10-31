@@ -135,7 +135,7 @@ A draw whose specialized pipeline is still compiling uses the ubershader pipelin
 The renderer is retained. During a tick, the game, through kits, records a **frame**. A frame contains:
 
 - **Views.** A view is a render target, viewport, scissor, camera, and an ordered list of draws. The camera is stored separately from object transforms, so the frame can be rendered again from another camera.
-- **Draws.** A draw is a mesh range, a material, per-draw parameters, transform handles in world space, and a class with flags (see [Scene understanding](#scene-understanding)).
+- **Draws.** A draw is a mesh range, a material, per-draw parameters, textures with their samplers, transform handles in world space, and a class with flags (see [Scene understanding](#scene-understanding)).
 - **Lights.** The lights the game loaded, as objects with identity. Draws reference them.
 - **Copies.** A copy is a region of a target copied into a texture, with an optional format conversion and clear.
 - **Queries.** Depth reads and occlusion tests whose results come back later.
@@ -151,14 +151,14 @@ sl_frame_submit(f);
 
 The presenter renders submitted frames as many times as the display needs, blending transforms and parameters between the two latest frames ([time-and-interpolation.md](time-and-interpolation.md)). Recording happens once per tick, so game draw code runs at the simulation rate and never per presented frame.
 
-`include/sonar/render.h` has the API. Views, transforms and draws are recorded today. Lights, copies, queries, 2D items, textures and render targets other than the main one come later.
+`include/sonar/render.h` has the API. Views, transforms and draws, with up to `SL_DRAW_MAX_TEXTURES` (8) textures each, are recorded today. Lights, copies, queries, 2D items and render targets other than the main one come later.
 
 **Threads.** Recording belongs to the game thread, presentation to the main thread. In callback mode both are the main thread.
 
 | Calls | Thread |
 |---|---|
 | `sl_render_init`, `sl_render_shutdown` | Main |
-| Mesh and material create and release, `sl_frame_*`, `sl_xform_*`, `sl_draw`, `sl_owner_*`, `sl_camera_cut` | Game, one at a time |
+| Mesh, material and texture create and release, `sl_frame_*`, `sl_xform_*`, `sl_draw`, `sl_owner_*`, `sl_camera_cut` | Game, one at a time |
 | `sl_render_present` | Main |
 | `sl_render_frame_hash`, `sl_render_get_stats` | Any |
 
@@ -182,13 +182,14 @@ The presenter renders submitted frames as many times as the display needs, blend
 | `max_draws` | 4096 |
 | `max_xforms` | 4096 |
 | `max_xform_refs` (transform handles across all draws) | 2 × `max_draws` |
+| `max_texture_refs` (texture bindings across all draws) | `max_draws` |
 | `max_snaps` (snap calls per frame, and forgets between frames) | 256 |
 | `max_owner_depth` | 16 |
-| `max_meshes`, `max_materials` | 4096 each |
+| `max_meshes`, `max_materials`, `max_textures` | 4096 each |
 
-**Handles.** Mesh and material handles are 32 bits: a 20-bit slot and a 12-bit generation. A stale handle never reaches a reused slot. View and transform handles are positions within one frame.
+**Handles.** Mesh, material and texture handles are 32 bits: a 20-bit slot and a 12-bit generation. A stale handle never reaches a reused slot. View and transform handles are positions within one frame.
 
-**Deferred release.** A released mesh or material lives on while a frame that may use it is still in a slot. That is any frame up to the one recording when it was released. The module destroys it at a later begin, submit, create or release, once every such frame has left the slots. A frame that begins after the release must not use it; the null sink reports it if it does.
+**Deferred release.** A released mesh, material or texture lives on while a frame that may use it is still in a slot. That is any frame up to the one recording when it was released. The module destroys it at a later begin, submit, create or release, once every such frame has left the slots. A frame that begins after the release must not use it; the null sink reports it if it does.
 
 **Identity.** `SL_ID(owner, ordinal)` is a 64-bit key. Its top bit is set, so it is never 0. The owner is mixed into 39 bits and the ordinal takes the low 24. Between `sl_owner_begin` and `sl_owner_end`, a transform set with id 0 gets the owner's next ordinal, which is `SL_ID(owner, n)`. Transforms with id 0 outside an owner have no identity.
 
@@ -223,19 +224,20 @@ At alpha 1 the result is the current frame bit for bit; at alpha 0 the previous 
 
 | Check | Problem |
 |---|---|
-| Mesh and material handles | Stale, invalid, or released before the frame began |
+| Mesh, material and texture handles | Stale, invalid, or released before the frame began; a texture binding's handle may not be 0 either |
+| Samplers | A wrap mode or filter the enums do not name; a LOD or LOD bias that is not finite |
 | Draw ranges | Empty, or past the mesh's indices (vertices when unindexed). A count of 0 means "to the end". |
 | Owners | `sl_owner_end` without a begin, owners left open, nesting past `max_owner_depth` |
 | Transform ids | Set more than once |
 | Values | Transforms or cameras that are not finite; negative or NaN viewport sizes; a target other than `SL_TARGET_MAIN` |
 
-Recording calls that cannot be kept also count as problems: a handle or view that is not in the frame, a frame that is not the one recording, and an id of 0 for `sl_xform_snap`.
+Recording calls that cannot be kept also count as problems: a handle or view that is not in the frame, a frame that is not the one recording, a draw with more than `SL_DRAW_MAX_TEXTURES` texture bindings or a count without bindings, and an id of 0 for `sl_xform_snap`.
 
 With `SL_RENDER_HASH_FRAMES`, the sink hashes each frame; `sl_render_frame_hash` returns the latest. The hash is the same on every host ([decisions.md](decisions.md) D27). It covers the recorded values only:
 
 - XXH3-64, seeded with the encoding's version;
 - integers little-endian, floats as their bits, no pointers, no padding;
-- the counts, then each view, transform and draw in recorded order, then the sorted snap ids and forgotten owners.
+- the counts, then each view, transform and draw in recorded order, each draw with its texture bindings and their samplers, then the sorted snap ids and forgotten owners.
 
 Handles are hashed as their values, so the same sequence of creates gives the same hash. The frame-rate sweep compares the tick30 example's frame hashes at every presentation rate.
 
@@ -243,11 +245,13 @@ Handles are hashed as their values, so the same sequence of creates gives the sa
 
 - **Main target.** The sink draws into one texture of `width` × `height` pixels (640 × 480 by default, at most 16384 a side): RGBA8 color, and the first of D32, D24 or D16 depth the device has. The window system gets this texture. Each window's swapchain draws it letterboxed: scaled to fit with its aspect kept, centered, linear filtered, with black bars. `sl_render_read_pixels` reads it back, from the top row down.
 - **Presents.** Each present clears the target to black, alpha 1, and depth to far. It then takes the views in recorded order. A view whose target is not `SL_TARGET_MAIN`, or whose viewport is not finite or is negative, is skipped. A viewport of zero width or height covers the target, and its depth range is 0 to 1 unless the view sets one. A scissor of zero width covers the target; others are clamped to it. A view's clears are a triangle drawn with the view's viewport and scissor, so they never reach past them.
-- **Draws.** Draws run in recorded order. A draw the checks failed (a dead mesh or material, or a bad range) is skipped; the sink marks these at submit, so the presenter never reads a slot the game thread is reusing. The vertex shader takes `projection × view × transform`, from the blended camera and the draw's first transform, or the identity. The fragment's color is the vertex color times the draw's color; a vertex color in a format the sink does not read is white.
+- **Draws.** Draws run in recorded order. A draw the checks failed (a dead mesh, material or texture, a bad range, or a bad sampler) is skipped; the sink marks these at submit, so the presenter never reads a slot the game thread is reusing. The vertex shader takes `projection × view × transform`, from the blended camera and the draw's first transform, or the identity. The fragment's color is the vertex color times the draw's color times texture 0's sample; a vertex color in a format the sink does not read is white. A draw samples texture 0 when it binds one and its mesh has texture coordinates; otherwise it draws untextured, as it does when its texture could not be made on the device. The sink samples no texture past the first yet. The material's alpha cutoff tests the product.
 - **State.** The depth test is on unless `SL_MATERIAL_NO_DEPTH_TEST`, and passes nearer or equal fragments. `NO_DEPTH_TEST` still writes depth; `NO_DEPTH_WRITE` stops that. Culling applies to triangles only, with counter-clockwise front faces. `ALPHA` blends the target's alpha too; `ADD` and `MULTIPLY` keep it.
-- **Pipelines.** A pipeline bakes a primitive, the position and color formats, the stride and offsets, and the material's blend, cull and depth state. The sink makes each one at the first submit that needs it and keeps it in a table of 1024. The presenter only looks pipelines up. A submit that needs several new pipelines makes them together on up to four worker threads and the game thread, and returns once all exist.
+- **Pipelines.** A pipeline bakes a primitive, the position, color and texture coordinate formats (the last for textured draws alone), the stride and offsets, and the material's blend, cull and depth state. The sink makes each one at the first submit that needs it and keeps it in a table of 1024. The presenter only looks pipelines up. A submit that needs several new pipelines makes them together on up to four worker threads and the game thread, and returns once all exist.
 - **Pipeline list.** Making a pipeline can take milliseconds, so the sink remembers what it made. At shutdown it writes the key of each pipeline to the pipeline list, a host file: `sl_render_desc.pipeline_cache`, or `pipelines.slpc` in `SL_USER_DIR_CACHE` when that is NULL and `sl_fs_init` ran; `""` keeps none. `sl_render_init` makes every pipeline the list names, on the workers, before the first frame. The list holds keys, not driver binaries, so it stays valid across drivers and GPUs; drivers keep their own caches of compiled code. A list that is damaged, of another version or names a key no mesh could make is ignored where it is wrong and rewritten at shutdown; one that matches what was made is left as it is. The write replaces the file atomically. `sl_render_stats.pipelines` counts the pipelines made, and `pipelines_warmed` those made from the list.
-- **Meshes.** `sl_mesh_create` copies the mesh's vertices and indices into device buffers through one upload. A mesh the sink cannot draw (no position, a `UINT8X4` position, or a stride above 2048) is still created and checked; its draws draw nothing.
+- **Meshes.** `sl_mesh_create` copies the mesh's vertices and indices into device buffers through one upload. A mesh the sink cannot draw (no position, a `UINT8X4` position, or a stride above 2048) is still created and checked; its draws draw nothing. Texture coordinates come from the first `TEXCOORD` attribute, `FLOAT2` or `SNORM16X2`; a mesh with another format, or none, draws untextured.
+- **Textures.** `sl_texture_create` copies every level to the device through one upload. RGBA8, R8 and RG8 keep their format; R8 and RG8 are swizzled in the shader, to r, r, r, r and r, r, r, g. RGB565 is converted to RGBA8 on the CPU where the device cannot sample it, and so is BC1, also where a side is not a multiple of 4, which D3D12 requires.
+- **Samplers.** The sink makes one sampler per distinct description, at the first submit that needs it, and keeps it in a table of 256; a draw needing a sampler past those is skipped. The LOD bias is applied in the shader, not the sampler. A minimum or maximum LOD other than 0 limits the levels, the maximum being raised to the minimum when below it; both 0 sample every level.
 - **Overlay.** The sink owns the overlay's renderer (`src/core/render/ui_renderer.hpp`) and attaches it to the overlay while both run. `sl_ui_frame` uploads the overlay's geometry, and each window's present draws it over the letterboxed main target at the window's own resolution, blended by source alpha and clipped to its rectangles. Every window presenting through the device shows the same overlay, scaled to its size. The renderer's buffers grow to the largest frame's geometry and are kept. Without its shaders the game still draws, without the overlay.
 
 **Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
@@ -269,7 +273,9 @@ The mesh builder (`sonar/gx/mesh.h`) welds the decoded vertices of any number of
 
 **Immediate geometry.** Vertices written during recording, for game code that builds geometry every tick: particles, trails, weather, debug drawing. Immediate geometry carries an identity like a transform, so positions can be blended between ticks on the GPU.
 
-**Textures.** The importer decodes GX formats into GPU formats once:
+**Textures.** `sl_texture_create` takes a 2D texture: its size (1 to 16384 a side), its format, its level count and every level's texels, the largest first and tightly packed. The formats are those the GX decoders produce, with the same values: RGBA8, R8 (sampled in every channel, alpha included), RG8 (sampled as r, r, r, g), RGB565 and BC1. A draw binds up to `SL_DRAW_MAX_TEXTURES` of them, each with a sampler description, and `sl_draw` copies the bindings into the frame.
+
+The importer decodes GX formats into GPU formats once:
 
 | GX format | Native format |
 |---|---|
@@ -288,13 +294,13 @@ The decoders are in `formats/gx` (`sonar/gx/texture.h`). They take one mip level
 - I4 and I8 to RGBA8 put the intensity in all four channels, alpha included, as GX samples them; the R8 swizzle does the same.
 - CMPR to BC1 keeps every block's bits; only the byte order and the index order within each row change. BC1 interpolates a 4-color block at thirds, where the GameCube weights its colors 5:3, so a blended texel can differ by up to 11 of 255 in a channel. In a 3-color block, BC1's transparent texel is black, the GameCube's the two colors' average; the difference shows only where a material uses the color of a transparent texel. CMPR to RGBA8 decodes as the GameCube does.
 
-**Samplers.** Sampler descriptions cover all GX sampler behavior:
+**Samplers.** A sampler is a description in each texture binding, not an object: `sl_sampler_desc` gives the wrap mode across and down (repeat, clamp or mirror), the minifying, magnifying and level filters (linear or nearest), the LOD range and the LOD bias. A zeroed description repeats and filters linearly over every level. Sampler descriptions are to cover all GX sampler behavior:
 
 - wrap modes, including mirror;
 - min and max LOD;
 - LOD bias, applied in the shader;
-- edge LOD;
-- anisotropy, Presentation tier.
+- edge LOD, not yet;
+- anisotropy, Presentation tier, not yet.
 
 `sl_gx_texmap_decode` reads one of the eight texture maps from the BP registers: its address, size, format and level count, its TMEM and palette state, and its sampler state as the hardware encodes it.
 

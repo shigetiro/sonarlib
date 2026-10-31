@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6532ull; // "slframe2"
+constexpr uint64_t hash_seed = 0x736c6672616d6533ull; // "slframe3"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -68,6 +68,22 @@ bool finite(const float* v, size_t count) {
         if (!std::isfinite(v[i]))
             return false;
     return true;
+}
+
+// An enum from C, read as its bits: C may store any value.
+template <class E>
+uint32_t raw(const E& value) {
+    static_assert(sizeof(E) == sizeof(uint32_t));
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+bool valid_sampler(const sl_sampler_desc& s) {
+    return raw(s.wrap_u) <= SL_WRAP_MIRROR && raw(s.wrap_v) <= SL_WRAP_MIRROR &&
+           raw(s.min_filter) <= SL_FILTER_NEAREST && raw(s.mag_filter) <= SL_FILTER_NEAREST &&
+           raw(s.mip_filter) <= SL_FILTER_NEAREST && std::isfinite(s.min_lod) && std::isfinite(s.max_lod) &&
+           std::isfinite(s.lod_bias);
 }
 
 // Counts problems and says which to log.
@@ -139,10 +155,21 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.f32(d.desc.color.y);
         w.f32(d.desc.color.z);
         w.f32(d.desc.color.w);
-        uint32_t cls; // as its bits: a C caller may store any value
-        std::memcpy(&cls, &d.desc.cls, sizeof cls);
-        w.u32(cls);
+        w.u32(raw(d.desc.cls)); // as its bits: a C caller may store any value
         w.u32(d.desc.flags);
+        w.u32(d.desc.texture_count);
+        for (uint32_t t = 0; t < d.desc.texture_count; ++t) {
+            const sl_texture_binding& b = d.desc.textures[t];
+            w.u32(b.texture.id);
+            w.u32(raw(b.sampler.wrap_u));
+            w.u32(raw(b.sampler.wrap_v));
+            w.u32(raw(b.sampler.min_filter));
+            w.u32(raw(b.sampler.mag_filter));
+            w.u32(raw(b.sampler.mip_filter));
+            w.f32(b.sampler.min_lod);
+            w.f32(b.sampler.max_lod);
+            w.f32(b.sampler.lod_bias);
+        }
     }
     // Sorted at submit, so the order they were given in does not count.
     for (uint32_t i = 0; i < f.snap_count; ++i)
@@ -204,6 +231,23 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
             if (p.add())
                 SL_WARN("render", "frame %llu: draw %u uses material %08x, which is %s", serial, i, d.material.id,
                         resources.materials.valid(d.material.id) ? "released" : "stale or invalid");
+        }
+        for (uint32_t t = 0; t < d.texture_count; ++t) {
+            const sl_texture_binding& b = d.textures[t];
+            if (!resources.texture(b.texture.id, f.serial)) {
+                ok = false;
+                if (p.add())
+                    SL_WARN("render", "frame %llu: draw %u binds texture %08x in slot %u, which is %s", serial, i,
+                            b.texture.id, t, resources.textures.valid(b.texture.id) ? "released" : "stale or invalid");
+            }
+            if (!valid_sampler(b.sampler)) {
+                ok = false;
+                if (p.add())
+                    SL_WARN("render",
+                            "frame %llu: draw %u samples slot %u with an unknown wrap or filter, or a level "
+                            "or bias that is not finite",
+                            serial, i, t);
+            }
         }
         f.draw_ok[i] = ok;
     }

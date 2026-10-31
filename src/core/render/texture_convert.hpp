@@ -1,0 +1,20 @@
+// Texture conversions for GPUs that lack a format (rendering.md, GPU sink): the GPU sink turns RGB565 and BC1
+// textures into RGBA8 at creation when the device cannot sample them as they are.
+#pragma once
+
+#include <cstdint>
+
+namespace sonar::render {
+
+// One level of width x height RGB565 texels, little-endian with red in the top 5 bits, into RGBA8 with alpha 255.
+// Each channel widens by repeating its top bits, so 0 stays 0 and the largest value becomes 255.
+void rgb565_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
+
+// One level of width x height BC1 texels into RGBA8. The input is the level's whole 4 x 4 blocks, row by row; the
+// texels of edge blocks past the level's sides are dropped. Each block holds two RGB565 endpoints, then 2 bits per
+// texel, row by row, the first texel in the lowest bits. When the first endpoint is larger, the other two colors
+// lie a third and two thirds of the way to the second; otherwise the third color is halfway and the fourth is
+// transparent black.
+void bc1_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
+
+} // namespace sonar::render

@@ -48,6 +48,54 @@ struct Mesh {
     uint32_t element_count() const { return index_format == SL_INDEX_NONE ? vertex_count : index_count; }
 };
 
+// Bytes of one level of a texture: width x height texels, or for BC1 the 4 x 4 blocks that cover them.
+inline uint64_t texture_level_bytes(sl_texture_format format, uint32_t width, uint32_t height) {
+    const uint64_t w = width, h = height;
+    switch (format) {
+    case SL_TEXTURE_RGBA8: return w * h * 4;
+    case SL_TEXTURE_R8: return w * h;
+    case SL_TEXTURE_RG8:
+    case SL_TEXTURE_RGB565: return w * h * 2;
+    case SL_TEXTURE_BC1: return ((w + 3) / 4) * ((h + 3) / 4) * 8;
+    }
+    return 0;
+}
+
+// Levels a texture of these sides has down to 1 x 1.
+inline uint32_t texture_max_levels(uint32_t width, uint32_t height) {
+    uint32_t side = width > height ? width : height;
+    uint32_t levels = 1;
+    while (side > 1) {
+        side /= 2;
+        ++levels;
+    }
+    return levels;
+}
+
+// A level's side, from the largest level's.
+inline uint32_t texture_level_side(uint32_t side, uint32_t level) {
+    const uint32_t s = side >> level;
+    return s ? s : 1;
+}
+
+struct Texture {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    sl_texture_format format = SL_TEXTURE_RGBA8;
+    uint32_t mip_count = 1;
+    char name[debug_name_max] = {};
+    bool released = false;
+    uint64_t last_serial = 0;
+
+    // Bytes of every level together, as sl_texture_desc.data holds them.
+    uint64_t data_bytes() const {
+        uint64_t bytes = 0;
+        for (uint32_t level = 0; level < mip_count; ++level)
+            bytes += texture_level_bytes(format, texture_level_side(width, level), texture_level_side(height, level));
+        return bytes;
+    }
+};
+
 struct Material {
     sl_blend blend = SL_BLEND_OPAQUE;
     sl_cull cull = SL_CULL_BACK;
@@ -62,6 +110,7 @@ struct Material {
 struct Resources {
     HandlePool<Mesh, 256> meshes;
     HandlePool<Material, 256> materials;
+    HandlePool<Texture, 256> textures;
 
     // The resource a frame of `serial` may use: alive, and not released before that frame began. nullptr for a
     // zero, stale or released handle.
@@ -72,6 +121,10 @@ struct Resources {
     const Material* material(uint32_t id, uint64_t serial) const {
         const Material* m = materials.get(id);
         return m && (!m->released || serial <= m->last_serial) ? m : nullptr;
+    }
+    const Texture* texture(uint32_t id, uint64_t serial) const {
+        const Texture* t = textures.get(id);
+        return t && (!t->released || serial <= t->last_serial) ? t : nullptr;
     }
 };
 
@@ -89,6 +142,9 @@ class RenderSink {
     virtual void mesh_destroyed(uint32_t id) = 0;
     virtual void material_created(uint32_t id, const Material& material) = 0;
     virtual void material_destroyed(uint32_t id) = 0;
+    // A texture's data is read during the call only: every level, as Texture::data_bytes() counts them.
+    virtual void texture_created(uint32_t id, const Texture& texture, const void* data) = 0;
+    virtual void texture_destroyed(uint32_t id) = 0;
 
     // Game thread, at sl_frame_submit, after the frame's derived data is ready and before the presenter can see
     // it. Checks the frame and sets frame.problems, frame.draw_ok, and frame.hash when hashing is on.

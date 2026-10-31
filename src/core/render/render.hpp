@@ -46,6 +46,8 @@ class Renderer {
     void mesh_release(sl_mesh mesh);
     sl_material material_create(const sl_material_desc& desc);
     void material_release(sl_material material);
+    sl_texture texture_create(const sl_texture_desc& desc);
+    void texture_release(sl_texture texture);
 
     Frame* frame_begin();
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
@@ -73,7 +75,7 @@ class Renderer {
     static constexpr uint32_t slot_count = 5;
     static constexpr uint32_t none = UINT32_MAX;
 
-    enum class Kind : uint8_t { mesh, material };
+    enum class Kind : uint8_t { mesh, material, texture };
     struct Pending {
         uint32_t id;
         Kind kind;
@@ -138,6 +140,7 @@ class Renderer {
     std::atomic<uint64_t> overflows_{0};
     std::atomic<uint32_t> meshes_{0};
     std::atomic<uint32_t> materials_{0};
+    std::atomic<uint32_t> textures_{0};
     std::atomic<uint32_t> pending_releases_{0};
 };
 

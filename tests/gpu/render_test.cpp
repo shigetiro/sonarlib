@@ -1,6 +1,7 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, interpolation at alpha, frame hashes equal to the null sink's, and the pipeline list. Needs a GPU.
+// formats, textures, interpolation at alpha, frame hashes equal to the null sink's, and the pipeline list. Needs a
+// GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -330,6 +331,81 @@ TEST_CASE("gpu render: vertex colors, indices, lines and points") {
     CHECK_PIXEL(drawn, 33, 33, 0, 0, 0, 255);
     CHECK_PIXEL(drawn, 20, 16, 255, 255, 255, 255);
     CHECK_PIXEL(drawn, 20, 18, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu render: textures sample through texture 0, also those converted on the CPU") {
+    Library lib;
+    // A clip-space square with texture coordinates 0 to 1, as two triangles.
+    const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                              -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    sl_mesh_desc mesh_desc{};
+    mesh_desc.vertex_count = 6;
+    mesh_desc.vertex_stride = 20;
+    mesh_desc.attributes = attributes;
+    mesh_desc.attribute_count = 2;
+    mesh_desc.vertices = vertices;
+    const sl_mesh textured = sl_mesh_create(&mesh_desc);
+    REQUIRE(textured.id != 0);
+    const sl_mesh untextured = fullscreen();
+    const sl_material opaque = material();
+
+    const auto make = [](uint32_t w, uint32_t h, sl_texture_format format, const void* data) {
+        sl_texture_desc desc{};
+        desc.width = w;
+        desc.height = h;
+        desc.format = format;
+        desc.data = data;
+        const sl_texture t = sl_texture_create(&desc);
+        REQUIRE(t.id != 0);
+        return t;
+    };
+    // BC1 whose sides are not multiples of 4 goes through RGBA8 on every GPU: 2 x 2 blocks of solid red.
+    uint8_t bc1[32] = {};
+    for (uint32_t block = 0; block < 4; ++block) {
+        bc1[block * 8 + 1] = 0xf8;
+        bc1[block * 8 + 3] = 0xf8;
+    }
+    const uint8_t green565[8] = {0xe0, 0x07, 0xe0, 0x07, 0xe0, 0x07, 0xe0, 0x07};
+    const uint8_t gray[1] = {128};
+    const sl_texture red = make(6, 6, SL_TEXTURE_BC1, bc1), green = make(2, 2, SL_TEXTURE_RGB565, green565),
+                     dim = make(1, 1, SL_TEXTURE_R8, gray);
+    sl_render_stats stats;
+    sl_render_get_stats(&stats);
+    CHECK_EQ(stats.textures, 3u);
+
+    const auto present_textured = [&](sl_mesh m, sl_texture t, sl_vec4 color) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = view();
+        const sl_view v = sl_frame_view(frame, &desc);
+        sl_texture_binding binding{};
+        binding.texture = t;
+        sl_draw_desc d{};
+        d.mesh = m;
+        d.material = opaque;
+        d.color = color;
+        d.textures = &binding;
+        d.texture_count = 1;
+        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    present_textured(textured, red, {1, 1, 1, 1});
+    CHECK_PIXEL(Pixels(), 32, 32, 255, 0, 0, 255);
+    present_textured(textured, green, {1, 1, 1, 1});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 255, 0, 255);
+    // R8 lands in every channel, times the draw color.
+    present_textured(textured, dim, {1, 0.5f, 1, 1});
+    CHECK_PIXEL(Pixels(), 32, 32, 128, 64, 128, 128);
+    // A mesh without texture coordinates draws untextured, whatever it binds.
+    present_textured(untextured, red, {0, 0, 1, 1});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 0, 255, 255);
+
+    sl_texture_release(red);
+    sl_texture_release(green);
+    sl_texture_release(dim);
 }
 
 TEST_CASE("gpu render: a transform blends between frames at the present's alpha") {

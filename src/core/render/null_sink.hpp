@@ -2,17 +2,18 @@
 // first problems it finds and counts all of them, and can hash the frame.
 //
 // Checks, per frame:
-//   - every draw's mesh and material is alive and was not released before the frame began;
+//   - every draw's mesh, material and textures are alive and were not released before the frame began;
+//   - every texture binding's sampler has known wrap modes and filters, and finite levels and bias;
 //   - every draw's range lies inside its mesh, and is not empty;
 //   - every view renders to SL_TARGET_MAIN, with a viewport of no negative size;
 //   - every transform and camera holds finite values;
 //   - owners balance: no sl_owner_end without a begin, none left open, none nested past max_owner_depth;
 //   - no transform id appears twice.
 //
-// The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws,
-// snaps and forgets. Each value is written little-endian at its own size, floats by their bits (decisions.md
-// D27), handles by their ids, and nothing else: no padding, no pointers, no serials. The same frame hashes the same
-// on every host.
+// The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws
+// with their texture bindings, snaps and forgets. Each value is written little-endian at its own size, floats by their
+// bits (decisions.md D27), handles by their ids, and nothing else: no padding, no pointers, no serials. The same frame
+// hashes the same on every host.
 #pragma once
 
 #include "render/sink.hpp"
@@ -33,6 +34,8 @@ class NullSink final : public RenderSink {
     void mesh_destroyed(uint32_t) override {}
     void material_created(uint32_t, const Material&) override {}
     void material_destroyed(uint32_t) override {}
+    void texture_created(uint32_t, const Texture&, const void*) override {}
+    void texture_destroyed(uint32_t) override {}
     void submitted(Frame& frame, const Resources& resources) override;
     void present(const sl_resolved_frame&, const Frame&) override {}
 

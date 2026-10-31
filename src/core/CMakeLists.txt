@@ -38,6 +38,7 @@ add_library(sonar_core STATIC
     render/render_api.cpp
     render/renderer.cpp
     render/resolve.cpp
+    render/texture_convert.cpp
     runtime/init.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp

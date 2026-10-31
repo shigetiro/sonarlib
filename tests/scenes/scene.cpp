@@ -180,6 +180,18 @@ sl_material material(sl_blend blend, sl_cull cull, uint32_t flags, float alpha_c
     return m;
 }
 
+sl_texture texture(uint32_t w, uint32_t h, sl_texture_format format, const void* data, uint32_t mips) {
+    sl_texture_desc desc{};
+    desc.width = w;
+    desc.height = h;
+    desc.format = format;
+    desc.mip_count = mips;
+    desc.data = data;
+    const sl_texture t = sl_texture_create(&desc);
+    REQUIRE(t.id != 0);
+    return t;
+}
+
 sl_view_desc view(sl_vec4 clear) {
     sl_view_desc v{};
     v.camera.view = Mat34{};
@@ -205,6 +217,8 @@ void draw(sl_frame* frame, sl_view view, const Draw& d) {
     desc.range = d.range;
     desc.xforms = d.xform.id ? &d.xform : nullptr;
     desc.xform_count = d.xform.id ? 1 : 0;
+    desc.textures = d.texture.texture.id ? &d.texture : nullptr;
+    desc.texture_count = d.texture.texture.id ? 1 : 0;
     REQUIRE_EQ(sl_draw(frame, view, &desc), SL_OK);
 }
 

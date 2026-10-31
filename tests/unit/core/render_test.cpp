@@ -1,7 +1,8 @@
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
 // capacities, the null sink's checks and hashes, matching and blending by identity, and the two threads meeting
-// only at submission.
+// only at submission. Also the GPU sink's texture conversions, which need no GPU.
 #include "render/render.hpp"
+#include "render/texture_convert.hpp"
 
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
@@ -109,6 +110,31 @@ sl_draw_desc draw_desc(sl_mesh mesh, sl_material material, const sl_xform* xform
     desc.xform_count = count;
     desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
     return desc;
+}
+
+// Texels enough for any texture these cases make: 8 x 8 RGBA8 with every level.
+const uint8_t texels[8 * 8 * 4 * 2] = {};
+
+sl_texture_desc texture_desc(uint32_t width, uint32_t height, sl_texture_format format, uint32_t mips = 0) {
+    sl_texture_desc desc{};
+    desc.width = width;
+    desc.height = height;
+    desc.format = format;
+    desc.mip_count = mips;
+    desc.data = texels;
+    desc.debug_name = "texels";
+    return desc;
+}
+
+sl_texture make_texture() {
+    const sl_texture_desc desc = texture_desc(4, 4, SL_TEXTURE_RGBA8);
+    return sl_texture_create(&desc);
+}
+
+sl_texture_binding binding(sl_texture texture) {
+    sl_texture_binding b{};
+    b.texture = texture;
+    return b;
 }
 
 bool same(const sl_mat34& a, const sl_mat34& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
@@ -313,6 +339,241 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     CHECK_EQ(s.frames_submitted, 2u);
     CHECK_EQ(s.frames_invalid, 1u);
     CHECK_EQ(s.problems, 8u);
+}
+
+TEST_CASE("textures are checked when they are created and released as meshes are") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_texture_desc desc = texture_desc(4, 2, SL_TEXTURE_RGBA8, 3); // 4 x 2, 2 x 1, 1 x 1
+    const sl_texture full = sl_texture_create(&desc);
+    CHECK(full.id != 0);
+    CHECK_EQ(sl_texture_create(nullptr).id, 0u);
+    desc.mip_count = 4; // one level past 1 x 1
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc = texture_desc(0, 4, SL_TEXTURE_R8);
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc = texture_desc(4, 0, SL_TEXTURE_R8);
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc = texture_desc(16385, 1, SL_TEXTURE_R8);
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc = texture_desc(1, 16385, SL_TEXTURE_R8);
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc = texture_desc(4, 4, SL_TEXTURE_RG8);
+    desc.data = nullptr;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    // An unknown format is render_c.c's: C++ cannot store one. Every known format takes a full chain.
+    for (const sl_texture_format format :
+         {SL_TEXTURE_RGBA8, SL_TEXTURE_R8, SL_TEXTURE_RG8, SL_TEXTURE_RGB565, SL_TEXTURE_BC1}) {
+        desc = texture_desc(8, 8, format, 4);
+        CHECK(sl_texture_create(&desc).id != 0);
+    }
+    desc = texture_desc(16384, 1, SL_TEXTURE_R8, 15);
+    desc.data = nullptr; // the null sink reads nothing, but a texture needs its data all the same
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    CHECK_EQ(stats().textures, 6u);
+
+    // Released while a frame that binds it records: that frame may still use it.
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+    const sl_texture_binding b = binding(full);
+    d.textures = &b;
+    d.texture_count = 1;
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    sl_texture_release(full);
+    sl_texture_release(full); // twice is harmless
+    sl_texture_release(sl_texture{0});
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+    CHECK_EQ(stats().textures, 6u);
+    CHECK_EQ(stats().pending_releases, 1u);
+
+    // A later frame that binds it is wrong, and once no frame can use it, it is gone.
+    f = sl_frame_begin();
+    REQUIRE(f);
+    (void)sl_frame_view(f, &vd);
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 1u);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    for (int i = 0; i < 3; ++i) {
+        f = sl_frame_begin();
+        REQUIRE(f);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+    CHECK_EQ(stats().pending_releases, 0u);
+    CHECK_EQ(stats().textures, 5u);
+}
+
+TEST_CASE("draws bind textures within the frame's texture references, and the null sink checks them") {
+    sl_render_desc desc = Library::hashing();
+    desc.max_draws = 8;
+    desc.max_texture_refs = 3;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const sl_texture texture = make_texture();
+    const sl_texture released = make_texture();
+    sl_texture_release(released); // no frame records, so it goes now
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_texture_binding bindings[SL_DRAW_MAX_TEXTURES + 1];
+    for (sl_texture_binding& b : bindings)
+        b = binding(texture);
+    sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+    d.textures = bindings;
+    d.texture_count = SL_DRAW_MAX_TEXTURES + 1;
+    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT); // refused 1: too many
+    d.textures = nullptr;
+    d.texture_count = 1;
+    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT); // refused 2: a count without bindings
+    d.textures = bindings;
+    d.texture_count = 2;
+    bindings[1].sampler.wrap_u = SL_WRAP_MIRROR;
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_BUSY); // overflow 1: four references
+    bindings[0].texture = sl_texture{0x12345};
+    d.texture_count = 1;
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 1: a stale texture
+    bindings[0].texture = sl_texture{0};
+    CHECK_EQ(sl_draw(f, view, &d), SL_ERROR_BUSY); // overflow 2: full
+    CHECK_EQ(stats().overflows, 2u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+
+    sl_render_stats s = stats();
+    CHECK_EQ(s.problems, 3u);
+    CHECK_EQ(s.frames_invalid, 1u);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 2u);
+    // Copied at sl_draw: the bindings changed since.
+    REQUIRE_EQ(r.draws[0].desc.texture_count, 2u);
+    CHECK_EQ(r.draws[0].desc.textures[0].texture.id, texture.id);
+    CHECK_EQ(r.draws[0].desc.textures[1].sampler.wrap_u, SL_WRAP_MIRROR);
+    CHECK_EQ(r.draws[1].desc.textures[0].texture.id, 0x12345u);
+
+    // A zero, released or stale texture, and a sampler with values that are not finite, are problems at submit.
+    f = sl_frame_begin();
+    REQUIRE(f);
+    (void)sl_frame_view(f, &vd);
+    d.texture_count = 1;
+    bindings[0] = binding(sl_texture{0});
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 1
+    bindings[0] = binding(released);
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 2
+    bindings[0] = binding(texture);
+    bindings[0].sampler.lod_bias = NAN;
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 3
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    s = stats();
+    CHECK_EQ(s.problems, 6u);
+    CHECK_EQ(s.frames_invalid, 2u);
+
+    // Without max_texture_refs, a frame takes as many as it takes draws.
+    sl_shutdown();
+    sl_render_desc small{};
+    small.max_draws = 4;
+    Library defaults(small);
+    REQUIRE_EQ(defaults.started(), SL_OK);
+    const sl_mesh mesh2 = make_mesh();
+    const sl_material material2 = make_material();
+    const sl_texture texture2 = make_texture();
+    f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view view2 = sl_frame_view(f, &vd);
+    for (sl_texture_binding& b : bindings)
+        b = binding(texture2);
+    d = draw_desc(mesh2, material2, nullptr, 0);
+    d.textures = bindings;
+    d.texture_count = 3;
+    CHECK_EQ(sl_draw(f, view2, &d), SL_OK);
+    d.texture_count = 2;
+    CHECK_EQ(sl_draw(f, view2, &d), SL_ERROR_BUSY);
+    d.texture_count = 1;
+    CHECK_EQ(sl_draw(f, view2, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("a frame's hash covers its draws' texture bindings") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const sl_texture a = make_texture();
+    const sl_texture b = make_texture();
+    auto record = [&](const sl_texture_binding* bindings, uint32_t count) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        d.textures = bindings;
+        d.texture_count = count;
+        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_render_frame_hash();
+    };
+    sl_texture_binding bound = binding(a);
+    const uint64_t first = record(&bound, 1);
+    CHECK_EQ(record(&bound, 1), first);
+    CHECK(record(nullptr, 0) != first);
+    CHECK_EQ(record(&bound, 0), record(nullptr, 0)); // a pointer without a count binds nothing
+    bound.texture = b;
+    CHECK(record(&bound, 1) != first);
+    bound.texture = a;
+    bound.sampler.wrap_v = SL_WRAP_CLAMP;
+    CHECK(record(&bound, 1) != first);
+    bound.sampler.wrap_v = SL_WRAP_REPEAT;
+    bound.sampler.mip_filter = SL_FILTER_NEAREST;
+    CHECK(record(&bound, 1) != first);
+    bound.sampler.mip_filter = SL_FILTER_LINEAR;
+    bound.sampler.lod_bias = std::nextafter(0.0f, 1.0f); // one bit of one float
+    CHECK(record(&bound, 1) != first);
+    bound.sampler.lod_bias = 0.0f;
+    CHECK_EQ(record(&bound, 1), first);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("RGB565 and BC1 convert to RGBA8 for GPUs that cannot sample them") {
+    using sonar::render::bc1_to_rgba8;
+    using sonar::render::rgb565_to_rgba8;
+    // Little-endian, red in the top 5 bits: red, green, blue, and the middle of each channel.
+    const uint8_t rgb565[8] = {0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0x10, 0x84};
+    uint8_t out[16 * 4] = {};
+    rgb565_to_rgba8(rgb565, 2, 2, out);
+    const uint8_t expected565[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 132, 130, 132, 255};
+    CHECK(std::memcmp(out, expected565, sizeof expected565) == 0);
+
+    // Red then blue: four colors, row 0 using each in turn and the rest the first.
+    const uint8_t four[8] = {0x00, 0xf8, 0x1f, 0x00, 0xe4, 0x00, 0x00, 0x00};
+    bc1_to_rgba8(four, 4, 4, out);
+    const uint8_t row0[16] = {255, 0, 0, 255, 0, 0, 255, 255, 170, 0, 85, 255, 85, 0, 170, 255};
+    CHECK(std::memcmp(out, row0, sizeof row0) == 0);
+    for (uint32_t i = 4; i < 16; ++i) {
+        CHECK_EQ(out[i * 4 + 0], 255);
+        CHECK_EQ(out[i * 4 + 3], 255);
+    }
+    // Blue then red, the first smaller: three colors and transparent black, cut to a 2 x 2 level.
+    const uint8_t three[8] = {0x1f, 0x00, 0x00, 0xf8, 0x00, 0x0e, 0x00, 0x00};
+    bc1_to_rgba8(three, 2, 2, out);
+    const uint8_t expected3[16] = {0, 0, 255, 255, 0, 0, 255, 255, 128, 0, 128, 255, 0, 0, 0, 0};
+    CHECK(std::memcmp(out, expected3, sizeof expected3) == 0);
+    // Two blocks across a 6 x 1 level: the second block starts at texel 4.
+    const uint8_t two[16] = {0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0, 0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0};
+    bc1_to_rgba8(two, 6, 1, out);
+    CHECK_EQ(out[3 * 4 + 0], 255);
+    CHECK_EQ(out[4 * 4 + 0], 0);
+    CHECK_EQ(out[5 * 4 + 1], 255);
 }
 
 TEST_CASE("a released resource lives until no queued or presented frame can use it") {
@@ -801,7 +1062,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         unjointed = record(1.0f, false, false);
     }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0x9c518f5d06b62cdeull;
+    constexpr uint64_t expected = 0xa3967d8c66c0a6edull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set

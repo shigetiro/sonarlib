@@ -4,6 +4,7 @@
 #include "gpu/device.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
+#include "render/texture_convert.hpp"
 #include "runtime/window.hpp"
 #if SONAR_WITH_UI
 #include "render/ui_renderer.hpp"
@@ -36,50 +37,52 @@ constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
 constexpr uint32_t pipeline_slots = 1024; // a power of two
+constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
+constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
+// Texture levels start this many bytes apart in an upload, enough for every format's texel and every backend.
+constexpr uint32_t level_alignment = 16;
 // Pipelines are made on these many workers besides the calling thread: drivers compile in parallel, and more would
 // take cores from the game.
 constexpr unsigned max_pipeline_workers = 4;
 
-// What a mesh pipeline bakes: the mesh's primitive and vertex layout, and the material's state.
+// What a mesh pipeline bakes: the mesh's primitive and vertex layout, whether the draw samples a texture, and the
+// material's state.
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
     uint8_t position_format = 0; // sl_vertex_format
     uint8_t color_format = no_color;
-    uint8_t blend = 0; // sl_blend
-    uint8_t cull = 0;  // sl_cull; SL_CULL_NONE for lines and points, which have no faces
-    uint8_t depth = 0; // SL_MATERIAL_NO_DEPTH_TEST and SL_MATERIAL_NO_DEPTH_WRITE
+    uint8_t uv_format = no_uv; // the texture coordinates' sl_vertex_format, for a textured draw alone
+    uint8_t blend = 0;         // sl_blend
+    uint8_t cull = 0;          // sl_cull; SL_CULL_NONE for lines and points, which have no faces
+    uint8_t depth = 0;         // SL_MATERIAL_NO_DEPTH_TEST and SL_MATERIAL_NO_DEPTH_WRITE
+    uint8_t unused = 0;
     uint16_t stride = 0;
     uint16_t position_offset = 0;
     uint16_t color_offset = 0;
+    uint16_t uv_offset = 0;
 
     bool operator==(const PipelineKey&) const = default;
 };
-static_assert(sizeof(PipelineKey) == 12 && std::has_unique_object_representations_v<PipelineKey>);
-
-uint32_t hash_key(const PipelineKey& key) {
-    unsigned char bytes[sizeof key];
-    std::memcpy(bytes, &key, sizeof key);
-    uint32_t h = 2166136261u; // FNV-1a
-    for (unsigned char b : bytes)
-        h = (h ^ b) * 16777619u;
-    return h;
-}
+static_assert(sizeof(PipelineKey) == 16 && std::has_unique_object_representations_v<PipelineKey>);
 
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{1, 12};
+constexpr PipelineListHeader list_header{2, 16};
 
 void encode_key(const PipelineKey& key, uint8_t* out) {
     out[0] = key.primitive;
     out[1] = key.position_format;
     out[2] = key.color_format;
-    out[3] = key.blend;
-    out[4] = key.cull;
-    out[5] = key.depth;
-    sl_store_le16(out + 6, key.stride);
-    sl_store_le16(out + 8, key.position_offset);
-    sl_store_le16(out + 10, key.color_offset);
+    out[3] = key.uv_format;
+    out[4] = key.blend;
+    out[5] = key.cull;
+    out[6] = key.depth;
+    out[7] = key.unused;
+    sl_store_le16(out + 8, key.stride);
+    sl_store_le16(out + 10, key.position_offset);
+    sl_store_le16(out + 12, key.color_offset);
+    sl_store_le16(out + 14, key.uv_offset);
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -87,22 +90,81 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     key.primitive = in[0];
     key.position_format = in[1];
     key.color_format = in[2];
-    key.blend = in[3];
-    key.cull = in[4];
-    key.depth = in[5];
-    key.stride = sl_load_le16(in + 6);
-    key.position_offset = sl_load_le16(in + 8);
-    key.color_offset = sl_load_le16(in + 10);
+    key.uv_format = in[3];
+    key.blend = in[4];
+    key.cull = in[5];
+    key.depth = in[6];
+    key.unused = in[7];
+    key.stride = sl_load_le16(in + 8);
+    key.position_offset = sl_load_le16(in + 10);
+    key.color_offset = sl_load_le16(in + 12);
+    key.uv_offset = sl_load_le16(in + 14);
     const auto fits = [&key](uint8_t format, uint16_t offset) {
         const uint32_t size = vertex_format_size(format);
         return size != 0 && format != SL_VERTEX_UINT8X4 && uint32_t{offset} + size <= key.stride;
     };
     return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_MULTIPLY && key.cull <= SL_CULL_NONE &&
            (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
-           (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 &&
-           key.stride <= max_stride && fits(key.position_format, key.position_offset) &&
-           (key.color_format == no_color ? key.color_offset == 0 : fits(key.color_format, key.color_offset));
+           (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
+           fits(key.position_format, key.position_offset) &&
+           (key.color_format == no_color ? key.color_offset == 0 : fits(key.color_format, key.color_offset)) &&
+           (key.uv_format == no_uv ? key.uv_offset == 0
+                                   : (key.uv_format == SL_VERTEX_FLOAT2 || key.uv_format == SL_VERTEX_SNORM16X2) &&
+                                         fits(key.uv_format, key.uv_offset)) &&
+           key.unused == 0;
 }
+
+// What a sampler is made from: an sl_sampler_desc without the level bias, which the shader applies, with its levels
+// made canonical and the floats kept as their bits.
+struct SamplerKey {
+    uint8_t wrap_u = 0, wrap_v = 0;                         // sl_wrap
+    uint8_t min_filter = 0, mag_filter = 0, mip_filter = 0; // sl_filter
+    uint8_t unused[3] = {};
+    uint32_t min_lod = 0, max_lod = 0; // float bits; both 0: every level
+
+    bool operator==(const SamplerKey&) const = default;
+};
+static_assert(sizeof(SamplerKey) == 16 && std::has_unique_object_representations_v<SamplerKey>);
+
+uint32_t float_bits(float f) {
+    uint32_t bits;
+    std::memcpy(&bits, &f, sizeof bits);
+    return bits;
+}
+
+float bits_float(uint32_t bits) {
+    float f;
+    std::memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+// The sampler of a binding, which passed the checks at submit: known enums and finite values.
+SamplerKey sampler_key(const sl_sampler_desc& desc) {
+    SamplerKey key;
+    key.wrap_u = static_cast<uint8_t>(desc.wrap_u);
+    key.wrap_v = static_cast<uint8_t>(desc.wrap_v);
+    key.min_filter = static_cast<uint8_t>(desc.min_filter);
+    key.mag_filter = static_cast<uint8_t>(desc.mag_filter);
+    key.mip_filter = static_cast<uint8_t>(desc.mip_filter);
+    // Adding 0 turns -0 into 0, so equal ranges have equal bits.
+    const float min_lod = std::max(desc.min_lod, 0.0f) + 0.0f;
+    const float max_lod = std::max(desc.max_lod, 0.0f) + 0.0f;
+    if (min_lod != 0.0f || max_lod != 0.0f) {
+        key.min_lod = float_bits(min_lod);
+        key.max_lod = float_bits(std::max(max_lod, min_lod));
+    }
+    return key;
+}
+
+uint32_t hash_bytes(const void* data, size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    uint32_t h = 2166136261u; // FNV-1a
+    for (size_t i = 0; i < size; ++i)
+        h = (h ^ bytes[i]) * 16777619u;
+    return h;
+}
+
+uint32_t hash_key(const PipelineKey& key) { return hash_bytes(&key, sizeof key); }
 
 // A slot of the pipeline table. The game thread alone inserts: it claims a slot by writing its key, makes the
 // pipeline, then sets used with release. The main thread reads key and pipeline only after loading used with
@@ -115,6 +177,14 @@ struct PipelineSlot {
     std::atomic<bool> used{false};
 };
 
+// A slot of the sampler table, which works as the pipeline table does; a sampler is made as its slot is claimed.
+struct SamplerSlot {
+    SamplerKey key;
+    gpu::Sampler* sampler = nullptr; // null when creating it failed: its draws are skipped
+    bool claimed = false;
+    std::atomic<bool> used{false};
+};
+
 // A mesh as the device holds it. vertices is null when the mesh cannot be drawn.
 struct MeshMirror {
     uint32_t id = 0; // its handle; 0: none
@@ -122,7 +192,17 @@ struct MeshMirror {
     gpu::Buffer* indices = nullptr;
     gpu::IndexSize index_size = gpu::IndexSize::u16;
     uint32_t elements = 0; // Mesh::element_count()
-    PipelineKey layout;    // the mesh's fields of its pipelines' key
+    PipelineKey layout;    // the mesh's fields of its pipelines' key, the texture coordinates' among them
+};
+
+// How mesh_textured.frag maps a texture's channels to its sample.
+enum Swizzle : uint32_t { swizzle_rgba, swizzle_rrrr, swizzle_rrrg };
+
+// A texture as the device holds it. texture is null when it cannot be sampled: its draws are drawn untextured.
+struct TextureMirror {
+    uint32_t id = 0;
+    gpu::Texture* texture = nullptr;
+    uint32_t swizzle = swizzle_rgba;
 };
 
 struct MaterialMirror {
@@ -131,26 +211,39 @@ struct MaterialMirror {
     float alpha_cutoff = 0.0f;
 };
 
-// mesh.frag's uniform buffer.
+// mesh.frag's and mesh_textured.frag's uniform buffer; mesh.frag reads only color and alpha_cutoff.
 struct DrawUniforms {
     float color[4];
     float alpha_cutoff;
-    float pad[3];
+    float lod_bias;
+    uint32_t swizzle;
+    uint32_t pad;
 };
 
+// The mesh vertex shaders come in the order mesh_vertex_shader() counts them in.
 enum ShaderId : uint32_t {
     vs_mesh,
     vs_mesh_color,
     vs_mesh_points,
     vs_mesh_color_points,
+    vs_mesh_uv,
+    vs_mesh_color_uv,
+    vs_mesh_uv_points,
+    vs_mesh_color_uv_points,
     vs_clear,
     fs_mesh,
+    fs_mesh_textured,
     fs_solid_color,
     shader_count
 };
 constexpr const char* shader_names[shader_count] = {
-    "mesh.vert",  "mesh_color.vert", "mesh_points.vert", "mesh_color_points.vert",
-    "clear.vert", "mesh.frag",       "solid_color.frag"};
+    "mesh.vert",    "mesh_color.vert",    "mesh_points.vert",    "mesh_color_points.vert",
+    "mesh_uv.vert", "mesh_color_uv.vert", "mesh_uv_points.vert", "mesh_color_uv_points.vert",
+    "clear.vert",   "mesh.frag",          "mesh_textured.frag",  "solid_color.frag"};
+
+ShaderId mesh_vertex_shader(bool colored, bool points, bool uv) {
+    return static_cast<ShaderId>(vs_mesh + (colored ? 1u : 0u) + (points ? 2u : 0u) + (uv ? 4u : 0u));
+}
 // The overlay's renderer's (render/ui_renderer.hpp), which the device must take too.
 constexpr const char* ui_shader_names[] = {"ui.vert", "ui.frag"};
 
@@ -250,6 +343,16 @@ const sl_vertex_attribute* find_attribute(const Mesh& mesh, sl_vertex_semantic s
     return nullptr;
 }
 
+gpu::AddressMode address_mode(uint32_t wrap) {
+    switch (wrap) {
+    case SL_WRAP_CLAMP: return gpu::AddressMode::clamp_to_edge;
+    case SL_WRAP_MIRROR: return gpu::AddressMode::mirrored_repeat;
+    default: return gpu::AddressMode::repeat;
+    }
+}
+
+gpu::Filter filter(uint32_t f) { return f == SL_FILTER_NEAREST ? gpu::Filter::nearest : gpu::Filter::linear; }
+
 // Column by column, as the shaders' float4x4 reads it.
 void store_columns(const Mat44& m, float (&out)[16]) {
     for (int c = 0; c < 4; ++c)
@@ -262,13 +365,15 @@ class GpuSink final : public RenderSink {
     explicit GpuSink(bool hash) : checks_(hash) {}
     ~GpuSink() override;
 
-    sl_result init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials);
+    sl_result init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures);
 
     void destroy() override { mem_delete(this); }
     void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices) override;
     void mesh_destroyed(uint32_t id) override;
     void material_created(uint32_t id, const Material& material) override;
     void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
+    void texture_created(uint32_t id, const Texture& texture, const void* data) override;
+    void texture_destroyed(uint32_t id) override;
     void submitted(Frame& frame, const Resources& resources) override;
     void present(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
@@ -281,8 +386,20 @@ class GpuSink final : public RenderSink {
     // Clear pipelines, by what they write.
     enum ClearKind : uint32_t { clear_color, clear_depth, clear_both, clear_kinds };
 
-    static PipelineKey draw_key(const MeshMirror& mesh, const MaterialMirror& material) {
+    // The texture a draw samples: its first binding's, when the mesh has texture coordinates and the texture is on
+    // the device. Null otherwise: the draw is drawn untextured.
+    const TextureMirror* draw_texture(const sl_draw_desc& d, const MeshMirror& mesh) const {
+        if (d.texture_count == 0 || mesh.layout.uv_format == no_uv)
+            return nullptr;
+        const TextureMirror& t = textures_[handle_index(d.textures[0].texture.id)];
+        return t.texture ? &t : nullptr;
+    }
+    static PipelineKey draw_key(const MeshMirror& mesh, const MaterialMirror& material, bool textured) {
         PipelineKey key = mesh.layout;
+        if (!textured) {
+            key.uv_format = no_uv;
+            key.uv_offset = 0;
+        }
         key.blend = material.blend;
         key.cull = mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES ? material.cull : uint8_t{SL_CULL_NONE};
         key.depth = material.depth;
@@ -300,9 +417,16 @@ class GpuSink final : public RenderSink {
     // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read.
     void save_pipelines();
     gpu::GraphicsPipeline* create_clear_pipeline(ClearKind kind);
+    // Main thread: the key's sampler, or null. Game thread: makes the key's sampler unless the table has it.
+    gpu::Sampler* find_sampler(const SamplerKey& key) const;
+    void claim_sampler(const SamplerKey& key);
     // Fills new buffers with data, or zeros where data is null, and submits the copy. Game thread.
     bool upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
                 uint32_t index_bytes, const void* index_data);
+    // Fills a new texture's levels from a texture's data, converted to format, through a transfer buffer of total
+    // bytes, and submits the copy. Game thread.
+    bool upload_texture(gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
+                        const void* data);
     // Clears the main target to black and far depth.
     bool clear_target();
 
@@ -317,7 +441,9 @@ class GpuSink final : public RenderSink {
     gpu::GraphicsPipeline* clear_pipelines_[clear_kinds] = {};
     Vector<MeshMirror> meshes_;        // by handle index
     Vector<MaterialMirror> materials_; // by handle index
+    Vector<TextureMirror> textures_;   // by handle index
     PipelineSlot pipelines_[pipeline_slots];
+    SamplerSlot samplers_[sampler_slots];
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
     JobSystem jobs_;           // makes pipelines
     fs::PathBuf list_path_;    // the pipeline list; empty: none
@@ -325,6 +451,7 @@ class GpuSink final : public RenderSink {
     std::atomic<uint32_t> made_{0};
     std::atomic<uint32_t> warmed_{0};
     bool table_full_logged_ = false;     // game thread
+    bool samplers_full_logged_ = false;  // game thread
     bool present_failed_logged_ = false; // main thread
 #if SONAR_WITH_UI
     UiRenderer* ui_ = nullptr; // null when it could not be made: the overlay is not drawn
@@ -351,6 +478,11 @@ GpuSink::~GpuSink() {
         device_->release(m.vertices);
         device_->release(m.indices);
     }
+    for (TextureMirror& t : textures_)
+        device_->release(t.texture);
+    for (SamplerSlot& slot : samplers_)
+        if (slot.used.load(std::memory_order_acquire))
+            device_->release(slot.sampler);
     for (PipelineSlot& slot : pipelines_)
         if (slot.used.load(std::memory_order_acquire))
             device_->release(slot.pipeline);
@@ -363,12 +495,14 @@ GpuSink::~GpuSink() {
     device_->destroy();
 }
 
-sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials) {
+sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
+                        uint32_t max_textures) {
     width_ = desc.width ? desc.width : default_width;
     height_ = desc.height ? desc.height : default_height;
     if (width_ > max_size || height_ > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !claimed_.reserve(pipeline_slots))
+    if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
+        !claimed_.reserve(pipeline_slots))
         return SL_ERROR_OUT_OF_MEMORY;
     if (desc.pipeline_cache) {
         if (!list_path_.assign(desc.pipeline_cache))
@@ -466,6 +600,9 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
     const sl_vertex_attribute* color = find_attribute(mesh, SL_VERTEX_COLOR);
     if (color && color->format == SL_VERTEX_UINT8X4)
         color = nullptr; // integers cannot feed the shader's float color
+    const sl_vertex_attribute* uv = find_attribute(mesh, SL_VERTEX_TEXCOORD);
+    if (uv && uv->format != SL_VERTEX_FLOAT2 && uv->format != SL_VERTEX_SNORM16X2)
+        uv = nullptr;
     const uint64_t vertex_bytes = uint64_t{mesh.vertex_count} * mesh.vertex_stride;
     const uint32_t index_size = mesh.index_format == SL_INDEX_U32 ? 4 : 2;
     const uint64_t index_bytes = mesh.index_format == SL_INDEX_NONE ? 0 : uint64_t{mesh.index_count} * index_size;
@@ -505,6 +642,10 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         m.layout.color_format = static_cast<uint8_t>(color->format);
         m.layout.color_offset = static_cast<uint16_t>(color->offset);
     }
+    if (uv) {
+        m.layout.uv_format = static_cast<uint8_t>(uv->format);
+        m.layout.uv_offset = static_cast<uint16_t>(uv->offset);
+    }
 }
 
 void GpuSink::mesh_destroyed(uint32_t id) {
@@ -521,6 +662,114 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.cull = static_cast<uint8_t>(material.cull);
     m.depth = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE));
     m.alpha_cutoff = material.alpha_cutoff;
+}
+
+void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* data) {
+    TextureMirror& t = textures_[handle_index(id)];
+    t = {};
+    t.id = id;
+    // RGB565 and BC1 become RGBA8 where the device cannot sample them, and BC1 too where its sides are not whole
+    // blocks, which not every backend takes.
+    const gpu::Caps& caps = device_->caps();
+    gpu::Format format = gpu::Format::rgba8_unorm;
+    bool convert = false;
+    switch (texture.format) {
+    case SL_TEXTURE_RGBA8: break;
+    case SL_TEXTURE_R8:
+        format = gpu::Format::r8_unorm;
+        t.swizzle = swizzle_rrrr;
+        break;
+    case SL_TEXTURE_RG8:
+        format = gpu::Format::rg8_unorm;
+        t.swizzle = swizzle_rrrg;
+        break;
+    case SL_TEXTURE_RGB565:
+        convert = !caps.texture_b5g6r5;
+        format = convert ? gpu::Format::rgba8_unorm : gpu::Format::b5g6r5_unorm;
+        break;
+    case SL_TEXTURE_BC1:
+        convert = !caps.texture_bc || texture.width % 4 != 0 || texture.height % 4 != 0;
+        format = convert ? gpu::Format::rgba8_unorm : gpu::Format::bc1_unorm;
+        break;
+    }
+
+    // The upload: each level as the device takes it, level_alignment bytes apart.
+    const auto align = [](uint64_t n) { return (n + level_alignment - 1) & ~uint64_t{level_alignment - 1}; };
+    uint64_t total = 0;
+    for (uint32_t level = 0; level < texture.mip_count; ++level)
+        total = align(total) + format_bytes(format, texture_level_side(texture.width, level),
+                                            texture_level_side(texture.height, level));
+    if (total > UINT32_MAX) {
+        SL_WARN("render", "texture \"%s\" is larger than 4 GiB: draws that bind it are drawn untextured", texture.name);
+        return;
+    }
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = format;
+    desc.usage = gpu::texture_sampler;
+    desc.width = texture.width;
+    desc.height = texture.height;
+    desc.mip_levels = texture.mip_count;
+    desc.debug_name = texture.name[0] ? texture.name : "texture";
+    gpu::Texture* made = device_->create_texture(desc);
+    if (!made || !upload_texture(made, texture, format, static_cast<uint32_t>(total), data)) {
+        SL_WARN("render", "texture \"%s\" could not be made on the GPU: draws that bind it are drawn untextured",
+                texture.name);
+        device_->release(made);
+        return;
+    }
+    t.texture = made;
+}
+
+void GpuSink::texture_destroyed(uint32_t id) {
+    TextureMirror& t = textures_[handle_index(id)];
+    device_->release(t.texture);
+    t = {};
+}
+
+bool GpuSink::upload_texture(gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
+                             const void* data) {
+    gpu::TransferBuffer* transfer =
+        device_->create_transfer_buffer({gpu::TransferUsage::upload, total, "texture upload"});
+    if (!transfer)
+        return false;
+    bool ok = false;
+    if (auto* bytes = static_cast<uint8_t*>(device_->map(transfer, false))) {
+        const auto* in = static_cast<const uint8_t*>(data);
+        uint32_t offset = 0;
+        for (uint32_t level = 0; level < texture.mip_count; ++level) {
+            const uint32_t w = texture_level_side(texture.width, level), h = texture_level_side(texture.height, level);
+            const size_t in_bytes = static_cast<size_t>(texture_level_bytes(texture.format, w, h));
+            offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
+            if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB565)
+                rgb565_to_rgba8(in, w, h, bytes + offset);
+            else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_BC1)
+                bc1_to_rgba8(in, w, h, bytes + offset);
+            else
+                std::memcpy(bytes + offset, in, in_bytes);
+            in += in_bytes;
+            offset += gpu::format_bytes(format, w, h);
+        }
+        device_->unmap(transfer);
+        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
+            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
+            ok = pass != nullptr;
+            if (pass) {
+                offset = 0;
+                for (uint32_t level = 0; ok && level < texture.mip_count; ++level) {
+                    const uint32_t w = texture_level_side(texture.width, level);
+                    const uint32_t h = texture_level_side(texture.height, level);
+                    offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
+                    ok = device_->upload(pass, {transfer, offset, 0, 0}, {made, level, 0, 0, 0, 0, w, h, 1}, false);
+                    offset += gpu::format_bytes(format, w, h);
+                }
+                device_->end_copy_pass(pass);
+            }
+            ok = device_->submit(cmd) && ok;
+        }
+    }
+    device_->release(transfer); // freed once the copy finished
+    return ok;
 }
 
 bool GpuSink::upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
@@ -637,24 +886,25 @@ void GpuSink::warm_pipelines() {
 void GpuSink::save_pipelines() {
     if (list_path_.empty() || !list_stale_)
         return;
-    uint8_t records[pipeline_slots * 12];
+    uint8_t records[pipeline_slots * sizeof(PipelineKey)];
     uint32_t count = 0;
     for (const PipelineSlot& slot : pipelines_)
         if (slot.claimed && slot.pipeline)
             encode_key(slot.key, records + size_t{count++} * list_header.record_size);
     const sl_result result = write_pipeline_list(list_path_.c_str(), list_header, records, count);
     if (result != SL_OK)
-        SL_WARN("render", "the pipeline list %s could not be written (%s): the next start makes pipelines as they "
-                "are needed", list_path_.c_str(), sl_result_string(result));
+        SL_WARN("render",
+                "the pipeline list %s could not be written (%s): the next start makes pipelines as they "
+                "are needed",
+                list_path_.c_str(), sl_result_string(result));
 }
 
 gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     const bool colored = key.color_format != no_color;
-    const bool points = key.primitive == SL_PRIMITIVE_POINTS;
+    const bool textured = key.uv_format != no_uv;
     gpu::GraphicsPipelineDesc d{};
-    d.vertex =
-        shaders_[points ? (colored ? vs_mesh_color_points : vs_mesh_points) : (colored ? vs_mesh_color : vs_mesh)];
-    d.fragment = shaders_[fs_mesh];
+    d.vertex = shaders_[mesh_vertex_shader(colored, key.primitive == SL_PRIMITIVE_POINTS, textured)];
+    d.fragment = shaders_[textured ? fs_mesh_textured : fs_mesh];
     d.vertex_layout.buffers[0].stride = key.stride;
     d.vertex_layout.buffer_count = 1;
     d.vertex_layout.attributes[0] = {0, 0, vertex_format(key.position_format), key.position_offset};
@@ -662,6 +912,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     if (colored)
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {1, 0, vertex_format(key.color_format),
                                                                          key.color_offset};
+    if (textured)
+        d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {2, 0, vertex_format(key.uv_format),
+                                                                         key.uv_offset};
     d.primitive = primitive(key.primitive);
     d.rasterizer.cull = cull_mode(key.cull);
     d.rasterizer.front_face = gpu::FrontFace::counter_clockwise;
@@ -697,6 +950,51 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind) {
     return device_->create_pipeline(d);
 }
 
+gpu::Sampler* GpuSink::find_sampler(const SamplerKey& key) const {
+    uint32_t i = hash_bytes(&key, sizeof key);
+    for (uint32_t probe = 0; probe < sampler_slots; ++probe, ++i) {
+        const SamplerSlot& slot = samplers_[i & (sampler_slots - 1)];
+        if (!slot.used.load(std::memory_order_acquire))
+            return nullptr;
+        if (slot.key == key)
+            return slot.sampler;
+    }
+    return nullptr;
+}
+
+void GpuSink::claim_sampler(const SamplerKey& key) {
+    uint32_t i = hash_bytes(&key, sizeof key);
+    for (uint32_t probe = 0; probe < sampler_slots; ++probe, ++i) {
+        SamplerSlot& slot = samplers_[i & (sampler_slots - 1)];
+        if (slot.claimed) {
+            if (slot.key == key)
+                return;
+            continue;
+        }
+        gpu::SamplerDesc d{};
+        d.min_filter = filter(key.min_filter);
+        d.mag_filter = filter(key.mag_filter);
+        d.mipmap_mode = key.mip_filter == SL_FILTER_NEAREST ? gpu::MipmapMode::nearest : gpu::MipmapMode::linear;
+        d.address_u = address_mode(key.wrap_u);
+        d.address_v = address_mode(key.wrap_v);
+        d.address_w = gpu::AddressMode::repeat;
+        d.min_lod = bits_float(key.min_lod);
+        d.max_lod = bits_float(key.max_lod);
+        d.debug_name = "mesh texture";
+        slot.key = key;
+        slot.claimed = true;
+        slot.sampler = device_->create_sampler(d);
+        if (!slot.sampler)
+            SL_WARN("render", "the GPU sink could not create a sampler: its draws are skipped");
+        slot.used.store(true, std::memory_order_release);
+        return;
+    }
+    if (!samplers_full_logged_) {
+        samplers_full_logged_ = true;
+        SL_WARN("render", "the GPU sink holds %u samplers: draws needing another are skipped", sampler_slots);
+    }
+}
+
 // ---- Frames ---------------------------------------------------------------------------------------------------
 
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
@@ -712,7 +1010,10 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
         if (!mesh.vertices)
             continue;
-        const PipelineKey key = draw_key(mesh, materials_[handle_index(d.material.id)]);
+        const bool textured = draw_texture(d, mesh) != nullptr;
+        if (textured)
+            claim_sampler(sampler_key(d.textures[0].sampler));
+        const PipelineKey key = draw_key(mesh, materials_[handle_index(d.material.id)], textured);
         if (have_last && key == last)
             continue;
         claim_pipeline(key);
@@ -823,6 +1124,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
         const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
         gpu::GraphicsPipeline* bound = nullptr;
         const MeshMirror* bound_mesh = nullptr;
+        gpu::TextureSamplerBinding bound_texture{};
         for (uint32_t i = 0; i < frame.draw_count; ++i) {
             if (frame.draws[i].view.id != v + 1 || !current.draw_ok[i])
                 continue;
@@ -831,7 +1133,14 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             const MaterialMirror& material = materials_[handle_index(d.material.id)];
             if (!mesh.vertices)
                 continue;
-            gpu::GraphicsPipeline* pipeline = find_pipeline(draw_key(mesh, material));
+            const TextureMirror* texture = draw_texture(d, mesh);
+            gpu::TextureSamplerBinding sampled{};
+            if (texture) {
+                sampled = {texture->texture, find_sampler(sampler_key(d.textures[0].sampler))};
+                if (!sampled.sampler)
+                    continue;
+            }
+            gpu::GraphicsPipeline* pipeline = find_pipeline(draw_key(mesh, material, texture != nullptr));
             if (!pipeline)
                 continue;
             if (pipeline != bound) {
@@ -843,7 +1152,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 world = frame.xforms[d.xforms[0].id - 1];
             float vs[16];
             store_columns(clip_from_world * world, vs);
-            const DrawUniforms fs{{d.color.x, d.color.y, d.color.z, d.color.w}, material.alpha_cutoff, {}};
+            const DrawUniforms fs{{d.color.x, d.color.y, d.color.z, d.color.w},
+                                  material.alpha_cutoff,
+                                  texture ? d.textures[0].sampler.lod_bias : 0.0f,
+                                  texture ? texture->swizzle : uint32_t{swizzle_rgba},
+                                  0};
             device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
             device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
             if (&mesh != bound_mesh) {
@@ -852,6 +1165,10 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 if (mesh.indices)
                     device_->bind_index_buffer(pass, {mesh.indices, 0}, mesh.index_size);
                 bound_mesh = &mesh;
+            }
+            if (texture && (sampled.texture != bound_texture.texture || sampled.sampler != bound_texture.sampler)) {
+                device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, &sampled, 1);
+                bound_texture = sampled;
             }
             const uint32_t first = d.range.first;
             const uint32_t count = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
@@ -881,12 +1198,12 @@ sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
 
 } // namespace
 
-sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, bool hash,
-                          RenderSink** out) {
+sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
+                          uint32_t max_textures, bool hash, RenderSink** out) {
     GpuSink* sink = mem_new<GpuSink>(hash);
     if (!sink)
         return SL_ERROR_OUT_OF_MEMORY;
-    const sl_result result = sink->init(desc, max_meshes, max_materials);
+    const sl_result result = sink->init(desc, max_meshes, max_materials, max_textures);
     if (result != SL_OK) {
         sink->destroy();
         return result;

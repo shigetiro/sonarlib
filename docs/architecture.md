@@ -85,11 +85,11 @@ The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, c
 - **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, settings, state dumps and logging. The overlay stops before the renderer because it releases its textures there.
 - **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0. Before 1.0 the API can change in any release.
 
-Example of the style. These names are illustrative and settle when the code exists.
+Example of the style, from `render.h`:
 
 ```c
 sl_texture tex = sl_texture_create(&(sl_texture_desc){
-    .width = 256, .height = 256, .format = SL_FMT_BC1, .mip_count = 9,
+    .width = 256, .height = 256, .format = SL_TEXTURE_BC1, .mip_count = 9,
     .data = pixels, .debug_name = "link_body",
 });
 ```

@@ -25,8 +25,8 @@
    black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
    (sl_render_read_pixels).
 
-   Not covered yet: textures, render targets other than the main one, lights, copies, queries, 2D items and
-   instancing. */
+   Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and
+   textures past the first a draw binds (the GPU sink samples only texture 0). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -35,10 +35,14 @@
 
 SL_EXTERN_C_BEGIN
 
-/* A mesh or a material. A zero handle is invalid; a released one is stale. */
+/* A mesh, a texture or a material. A zero handle is invalid; a released one is stale. */
 typedef struct sl_mesh {
     uint32_t id;
 } sl_mesh;
+
+typedef struct sl_texture {
+    uint32_t id;
+} sl_texture;
 
 typedef struct sl_material {
     uint32_t id;
@@ -93,14 +97,16 @@ typedef enum sl_gpu_backend {
 /* A zeroed field means its documented default. Per-frame capacities are fixed at init: every frame slot is
    allocated then. */
 typedef struct sl_render_desc {
-    uint32_t max_meshes;      /* live and pending release at once; 0: 4096 */
-    uint32_t max_materials;   /* 0: 4096 */
-    uint32_t max_views;       /* per frame; 0: 16 */
-    uint32_t max_draws;       /* per frame; 0: 4096 */
-    uint32_t max_xforms;      /* per frame; 0: 4096 */
-    uint32_t max_xform_refs;  /* per frame: the transforms all draws name together; 0: 2 * max_draws */
-    uint32_t max_snaps;       /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
-    uint32_t max_owner_depth; /* sl_owner_begin nesting; 0: 16 */
+    uint32_t max_meshes;       /* live and pending release at once; 0: 4096 */
+    uint32_t max_materials;    /* 0: 4096 */
+    uint32_t max_textures;     /* 0: 4096 */
+    uint32_t max_views;        /* per frame; 0: 16 */
+    uint32_t max_draws;        /* per frame; 0: 4096 */
+    uint32_t max_xforms;       /* per frame; 0: 4096 */
+    uint32_t max_xform_refs;   /* per frame: the transforms all draws name together; 0: 2 * max_draws */
+    uint32_t max_texture_refs; /* per frame: the texture bindings all draws make together; 0: max_draws */
+    uint32_t max_snaps;        /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
     sl_render_sink sink;
     sl_gpu_backend backend; /* the GPU sink's */
     uint32_t width, height; /* the GPU sink's main target, in pixels, at most 16384; 0: 640 x 480 */
@@ -169,7 +175,8 @@ typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, 
 
 /* A mesh's layout, sizes and data. The data pointers are read only during sl_mesh_create: the GPU sink copies the
    data to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or
-   SNORM16) and the color (FLOAT3, FLOAT4 or UNORM8X4, else white); it ignores the other attributes for now.
+   SNORM16), the color (FLOAT3, FLOAT4 or UNORM8X4, else white) and the first texture coordinates (FLOAT2 or
+   SNORM16X2, which needs a texture to show); it ignores the other attributes for now.
    Lines and points are one pixel wide. */
 typedef struct sl_mesh_desc {
     uint32_t vertex_count;
@@ -205,6 +212,43 @@ typedef struct sl_material_desc {
     const char* debug_name;
 } sl_material_desc;
 
+/* How a texture's texels are stored. The values equal formats/gx's sl_gx_target 0 to 4, so its decoders' output
+   goes here as it is. */
+typedef enum sl_texture_format {
+    SL_TEXTURE_RGBA8 = 0,  /* R, G, B, A bytes */
+    SL_TEXTURE_R8 = 1,     /* one byte, sampled in every channel, alpha included */
+    SL_TEXTURE_RG8 = 2,    /* two bytes, sampled as r, r, r, g */
+    SL_TEXTURE_RGB565 = 3, /* 16 bits, little-endian, red in the top 5 and blue in the bottom 5; alpha 1 */
+    SL_TEXTURE_BC1 = 4     /* rows of 4 x 4 blocks of 8 bytes each (BC1, also called DXT1) */
+} sl_texture_format;
+
+/* A 2D texture's size, format and texels. The data is read only during sl_texture_create: the GPU sink copies it
+   to the device. It holds every level, the largest first, tightly packed: each level is half the one before in
+   each side, rounded down to at least 1, and a BC1 level is whole blocks, so its rows and columns round up to a
+   multiple of 4. */
+typedef struct sl_texture_desc {
+    uint32_t width, height; /* in texels, 1 to 16384 */
+    sl_texture_format format;
+    uint32_t mip_count; /* levels, at most down to 1 x 1; 0 or 1: one level */
+    const void* data;   /* every level's texels */
+    const char* debug_name;
+} sl_texture_desc;
+
+/* How a texture coordinate outside 0 to 1 maps into the texture. */
+typedef enum sl_wrap { SL_WRAP_REPEAT = 0, SL_WRAP_CLAMP = 1, SL_WRAP_MIRROR = 2 } sl_wrap;
+
+typedef enum sl_filter { SL_FILTER_LINEAR = 0, SL_FILTER_NEAREST = 1 } sl_filter;
+
+/* How a draw samples a texture. A description, not an object: the GPU sink keeps one device sampler per distinct
+   description. */
+typedef struct sl_sampler_desc {
+    sl_wrap wrap_u, wrap_v;
+    sl_filter min_filter, mag_filter;
+    sl_filter mip_filter;   /* between levels */
+    float min_lod, max_lod; /* the levels sampled; 0 and 0: every level */
+    float lod_bias;         /* added to the level the GPU picks */
+} sl_sampler_desc;
+
 /* Creates a mesh. The zero handle when the module is stopped, the desc is invalid (no attributes, an attribute
    past the stride, an index format without indices, or an index past the vertices) or max_meshes are alive.
    Game thread. */
@@ -216,6 +260,11 @@ SL_API void sl_mesh_release(sl_mesh mesh);
 SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);
+/* Creates a texture. The zero handle when the module is stopped, the desc is invalid (a side of 0 or above 16384,
+   an unknown format, more levels than the sides halve to, or no data) or max_textures are alive. Game thread. */
+SL_API sl_texture sl_texture_create(const sl_texture_desc* desc);
+/* Releases a texture, as sl_mesh_release. Game thread. */
+SL_API void sl_texture_release(sl_texture texture);
 
 /* ---- Recording --------------------------------------------------------------------------------------------- */
 
@@ -286,6 +335,18 @@ typedef enum sl_draw_class {
 #define SL_DRAW_RECEIVES_SHADOWS 0x8u
 #define SL_DRAW_REFLECTIVE 0x10u
 
+/* Most textures one draw binds. */
+#define SL_DRAW_MAX_TEXTURES 8
+
+/* A texture a draw binds, and how it samples it. */
+typedef struct sl_texture_binding {
+    sl_texture texture;
+    sl_sampler_desc sampler;
+} sl_texture_binding;
+
+/* The GPU sink draws a fragment in the vertex color times the draw's color times, when the draw binds a texture
+   and the mesh has texture coordinates, the sample of texture 0 at the mesh's first coordinates. The material's
+   alpha cutoff then applies to that product. */
 typedef struct sl_draw_desc {
     sl_mesh mesh;
     sl_range range;
@@ -296,6 +357,9 @@ typedef struct sl_draw_desc {
     sl_vec4 color; /* a constant color for the material, used as given */
     sl_draw_class cls;
     uint32_t flags; /* SL_DRAW_* */
+    /* The textures the draw binds, from slot 0: at most SL_DRAW_MAX_TEXTURES. Copied. */
+    const sl_texture_binding* textures;
+    uint32_t texture_count;
 } sl_draw_desc;
 
 /* Begins the frame to record. NULL when the module is stopped or a frame is already being recorded. Game
@@ -322,8 +386,9 @@ SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world
 SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags);
 
 /* Adds a draw in a view of this frame. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view or transform
-   not of this frame, or xform_count without xforms; SL_ERROR_BUSY when the frame's draws or transform references
-   are full. Meshes, materials and ranges are checked by the sink at submit. Game thread. */
+   not of this frame, xform_count without xforms, texture_count without textures or texture_count above
+   SL_DRAW_MAX_TEXTURES; SL_ERROR_BUSY when the frame's draws, transform references or texture references are
+   full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
 SL_API sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
 /* Opens an owner: transforms set with id 0 until the matching sl_owner_end get SL_ID(owner, 0), (owner, 1) and
@@ -367,7 +432,7 @@ typedef enum sl_snap_cause {
     SL_SNAP_CAUSE_COUNT = 11
 } sl_snap_cause;
 
-/* A draw of the current frame. desc.xforms points into the frame. */
+/* A draw of the current frame. desc.xforms and desc.textures point into the frame. */
 typedef struct sl_frame_draw {
     sl_view view;
     sl_draw_desc desc;
@@ -412,7 +477,7 @@ typedef struct sl_render_stats {
     uint32_t pending_releases; /* released resources not destroyed yet */
     uint32_t pipelines;        /* mesh pipelines the GPU sink made */
     uint32_t pipelines_warmed; /* of those, made at sl_render_init from the pipeline list */
-    uint32_t reserved;
+    uint32_t textures;         /* alive, counting those pending release */
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

@@ -25,7 +25,7 @@ namespace sonar::render {
 
 // Creates the GPU sink for sl_render_init, with every capacity allocated now. SL_ERROR_UNSUPPORTED when the build
 // has no GPU sink or the backend finds no GPU; SL_ERROR_OUT_OF_MEMORY. Main thread.
-sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, bool hash,
-                          RenderSink** out);
+sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
+                          uint32_t max_textures, bool hash, RenderSink** out);
 
 } // namespace sonar::render

@@ -27,8 +27,15 @@ int sl_test_render_c(void) {
     sl_material_desc material_desc = {.blend = SL_BLEND_OPAQUE, .debug_name = "flat"};
     sl_mesh mesh = sl_mesh_create(&mesh_desc);
     sl_material material = sl_material_create(&material_desc);
+    const unsigned char texels[4] = {255, 128, 0, 255};
+    sl_texture_desc texture_desc = {.width = 1, .height = 1, .format = SL_TEXTURE_RGBA8, .data = texels};
+    sl_texture texture = sl_texture_create(&texture_desc);
+    sl_texture_binding binding = {
+        .texture = texture,
+        .sampler = {
+            .wrap_u = SL_WRAP_CLAMP, .wrap_v = SL_WRAP_MIRROR, .min_filter = SL_FILTER_NEAREST, .lod_bias = -0.5f}};
 
-    int ok = mesh.id != 0 && material.id != 0 && SL_ID(1, 0) != 0 && SL_ID(1, 0) != SL_ID(1, 1) &&
+    int ok = mesh.id != 0 && material.id != 0 && texture.id != 0 && SL_ID(1, 0) != 0 && SL_ID(1, 0) != SL_ID(1, 1) &&
              SL_ID(1, 0) != SL_ID(2, 0);
     for (int n = 1; n <= 2; ++n) {
         sl_frame* frame = sl_frame_begin();
@@ -41,8 +48,13 @@ int sl_test_render_c(void) {
         sl_xform xform = sl_xform_set(frame, 0, &world, 0);
         sl_xform joint = sl_xform_set_joint(frame, 0, &world, xform, 0);
         sl_owner_end(frame);
-        sl_draw_desc draw = {
-            .mesh = mesh, .material = material, .xforms = &xform, .xform_count = 1, .color = {1, 1, 1, 1}};
+        sl_draw_desc draw = {.mesh = mesh,
+                             .material = material,
+                             .xforms = &xform,
+                             .xform_count = 1,
+                             .color = {1, 1, 1, 1},
+                             .textures = &binding,
+                             .texture_count = 1};
         ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 && sl_draw(frame, view, &draw) == SL_OK &&
              sl_frame_submit(frame) == SL_OK;
     }
@@ -53,10 +65,24 @@ int sl_test_render_c(void) {
     ok = ok && sl_render_present(0.5f, &resolved) == SL_OK && resolved.serial == 2 && resolved.previous_serial == 1 &&
          resolved.xform_count == 2 && resolved.xforms[0].m[0][3] == 1.5f &&
          fabsf(resolved.xforms[1].m[0][3] - 1.5f) < 1e-6f && resolved.snaps[0] == SL_SNAP_NONE &&
-         resolved.draw_count == 1 && sl_render_frame_hash() != 0 && stats.frames_submitted == 2 && stats.problems == 0;
+         resolved.draw_count == 1 && resolved.draws[0].desc.texture_count == 1 &&
+         resolved.draws[0].desc.textures[0].texture.id == texture.id &&
+         resolved.draws[0].desc.textures[0].sampler.wrap_v == SL_WRAP_MIRROR && sl_render_frame_hash() != 0 &&
+         stats.frames_submitted == 2 && stats.problems == 0 && stats.textures == 1;
+
+    /* A wrap mode C can store in the enum, but C++ cannot: the sink reports it at submit. */
+    sl_frame* frame = sl_frame_begin();
+    sl_view_desc view_desc = {.viewport = {0, 0, 320, 240, 0, 1}};
+    sl_view view = sl_frame_view(frame, &view_desc);
+    binding.sampler.wrap_u = (sl_wrap)9;
+    sl_draw_desc draw = {.mesh = mesh, .material = material, .textures = &binding, .texture_count = 1};
+    ok = ok && sl_draw(frame, view, &draw) == SL_OK && sl_frame_submit(frame) == SL_OK;
+    sl_render_get_stats(&stats);
+    ok = ok && stats.problems == 1 && stats.frames_invalid == 1;
 
     sl_mesh_release(mesh);
     sl_material_release(material);
+    sl_texture_release(texture);
     sl_shutdown();
     sl_render_get_stats(&stats);
     ok = ok && !sl_render_is_initialized() && stats.frames_submitted == 0 && sl_frame_begin() == NULL;

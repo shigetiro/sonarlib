@@ -113,6 +113,16 @@ void sl_material_release(sl_material material) {
         r->material_release(material);
 }
 
+sl_texture sl_texture_create(const sl_texture_desc* desc) {
+    Use r;
+    return r && desc ? r->texture_create(*desc) : sl_texture{0};
+}
+
+void sl_texture_release(sl_texture texture) {
+    if (Use r; r)
+        r->texture_release(texture);
+}
+
 sl_frame* sl_frame_begin(void) {
     Use r;
     return r ? r->frame_begin() : nullptr;

@@ -51,6 +51,9 @@ sl_mesh rect(float x0, float y0, float x1, float y1, float z, sl_vec4 color = {1
 sl_material material(sl_blend blend = SL_BLEND_OPAQUE, sl_cull cull = SL_CULL_BACK, uint32_t flags = 0,
                      float alpha_cutoff = 0.0f);
 
+// A texture of one or more levels, tightly packed as sl_texture_desc lays them out.
+sl_texture texture(uint32_t w, uint32_t h, sl_texture_format format, const void* data, uint32_t mips = 1);
+
 // A view of the whole target that clears color and depth; with the identity camera, positions are clip space.
 sl_view_desc view(sl_vec4 clear = {0, 0, 0, 1});
 
@@ -63,6 +66,7 @@ struct Draw {
     sl_vec4 color = {1, 1, 1, 1};
     sl_xform xform = {0};
     sl_range range = {0, 0};
+    sl_texture_binding texture = {}; // bound as texture 0 when its handle is not zero
 };
 
 void draw(sl_frame* frame, sl_view view, const Draw& d);

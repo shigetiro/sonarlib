@@ -12,9 +12,11 @@
    Materials are fixed-function stand-ins until core takes TEV state (rendering.md, Materials): blending, culling,
    the depth test and an alpha cutoff come from the registers, and colors from the vertex or the first lighting
    channel's material register. A draw whose first TEV stage reads a texture binds that stage's texture map as a
-   native texture, sampled at the stage's texture coordinates and multiplied by the vertex color; the vertex's color
-   or alpha is white when the stage's color or alpha combiner leaves the rasterized one out. Textures are made once
-   per content: their texels and palette are hashed, and a texture no draw binds for 30 records is released.
+   native texture, sampled at the stage's texture coordinates and multiplied by the vertex color. What the stage's
+   color or alpha combiner leaves out is white: the vertex's color or alpha, or the texture's, which then gets a
+   texture of its own; a color combiner that reads the texture's alpha and not its color takes the alpha in each
+   channel. Textures are made once per content: their texels, palette and channels are hashed, and a texture no draw
+   binds for 30 records is released.
    Lighting, the other stages and the rest of the combiners are not drawn yet.
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front

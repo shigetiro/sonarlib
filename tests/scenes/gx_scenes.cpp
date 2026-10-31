@@ -115,6 +115,41 @@ struct Memory {
     }
 };
 
+// The EFB as gx_stream sets it up, with its overlay's orthographic projection, so positions are EFB pixels, for
+// draws whose first TEV stage samples texture map 0 at ST coordinates from each vertex.
+void textured_efb(Stream& s) {
+    s.bp(0x59, (origin / 2) << 10 | origin / 2);
+    scissor(s, 0, 0, 159, 119);
+    s.xf(0x101A, {80.0f, -60.0f, 16777215.0f, origin + 80.0f, origin + 60.0f, 16777215.0f});
+    s.bp(0x4F, 0xFF20).bp(0x50, 0x2030).bp(0x51, 0xFFFFFF);
+    s.xf(0x1020, {2.0f / 160.0f, -1.0f, -2.0f / 120.0f, 1.0f, -1.0f, -1.0f});
+    s.xf(0x1026, {1u});
+    matrix(s, 6, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+    // Format 0: direct XYZ float positions, RGBA8 colors and ST float coordinates, the colors from the vertex.
+    // Coordinates 0 come from TEX0 through the identity texture matrix at XF memory 120.
+    s.cp(0x50, 1u << 9 | 1u << 13).cp(0x60, 1u);
+    s.cp(0x70, 1u | 4u << 1 | 1u << 13 | 5u << 14 | 1u << 21 | 4u << 22);
+    s.xf(0x1009, {1u}).xf(0x100E, {1u}).xf(0x1010, {1u});
+    matrix(s, 30, {1, 0, 0, 0, 0, 1, 0, 0});
+    s.xf(0x1018, {6u | 30u << 6}).cp(0x30, 6u | 30u << 6);
+    s.xf(0x103F, {1u}).xf(0x1040, {static_cast<uint32_t>(SL_GX_ROW_TEX0) << 7});
+    // One generator and one stage, back faces culled; stage 0 reads map 0 at coordinates 0.
+    s.bp(0x00, 1u | 1u << 14).bp(0x28, 1u << 6);
+    s.bp(0x40, depth_off).bp(0x41, opaque);
+}
+
+// Plays the stream through a front end reading memory, and records its frame.
+void play(const Stream& s, Memory& memory) {
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = &Memory::read;
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+    REQUIRE_EQ(sl_gxf_commands(gxf, s.bytes.data(), s.bytes.size(), nullptr), SL_GX_DL_OK);
+    frame([gxf](sl_frame* f) { REQUIRE_EQ(sl_gxf_record(gxf, f), SL_OK); });
+    sl_gxf_destroy(gxf);
+}
+
 } // namespace
 
 // One frame of a GX stream on a 160 x 120 EFB: a perspective view of a vertex-colored quad; two triangles in the
@@ -224,25 +259,7 @@ SCENE(gx_textures) {
     const uint32_t glass = memory.add16({w, r, g, u, r, w, u, g, w, r, g, u, r, w, u, g});
 
     Stream s;
-    // The EFB as gx_stream sets it up, with its overlay's orthographic projection and identity matrix 6.
-    s.bp(0x59, (origin / 2) << 10 | origin / 2);
-    scissor(s, 0, 0, 159, 119);
-    s.xf(0x101A, {80.0f, -60.0f, 16777215.0f, origin + 80.0f, origin + 60.0f, 16777215.0f});
-    s.bp(0x4F, 0xFF20).bp(0x50, 0x2030).bp(0x51, 0xFFFFFF);
-    s.xf(0x1020, {2.0f / 160.0f, -1.0f, -2.0f / 120.0f, 1.0f, -1.0f, -1.0f});
-    s.xf(0x1026, {1u});
-    matrix(s, 6, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
-    // Format 0: direct XYZ float positions, RGBA8 colors and ST float coordinates, the colors from the vertex.
-    // Coordinates 0 come from TEX0 through the identity texture matrix at XF memory 120.
-    s.cp(0x50, 1u << 9 | 1u << 13).cp(0x60, 1u);
-    s.cp(0x70, 1u | 4u << 1 | 1u << 13 | 5u << 14 | 1u << 21 | 4u << 22);
-    s.xf(0x1009, {1u}).xf(0x100E, {1u}).xf(0x1010, {1u});
-    matrix(s, 30, {1, 0, 0, 0, 0, 1, 0, 0});
-    s.xf(0x1018, {6u | 30u << 6}).cp(0x30, 6u | 30u << 6);
-    s.xf(0x103F, {1u}).xf(0x1040, {static_cast<uint32_t>(SL_GX_ROW_TEX0) << 7});
-    // One generator and one stage, back faces culled; stage 0 reads map 0 at coordinates 0.
-    s.bp(0x00, 1u | 1u << 14).bp(0x28, 1u << 6);
-    s.bp(0x40, depth_off).bp(0x41, opaque);
+    textured_efb(s);
 
     // The checkerboard, 4 pixels a texel.
     s.bp(0xC0, color_modulate).bp(0xC1, alpha_replace);
@@ -290,12 +307,37 @@ SCENE(gx_textures) {
         .vertex(144, 104, 0, 0xFFFFFFFF, 1.5f, 1.5f)
         .vertex(96, 104, 0, 0xFFFFFFFF, -0.5f, 1.5f);
 
-    sl_gxf_desc desc{};
-    desc.user = &memory;
-    desc.memory = &Memory::read;
-    sl_gxf* gxf = sl_gxf_create(&desc);
-    REQUIRE(gxf != nullptr);
-    REQUIRE_EQ(sl_gxf_commands(gxf, s.bytes.data(), s.bytes.size(), nullptr), SL_GX_DL_OK);
-    frame([gxf](sl_frame* f) { REQUIRE_EQ(sl_gxf_record(gxf, f), SL_OK); });
-    sl_gxf_destroy(gxf);
+    play(s, memory);
+}
+
+// What TEV stage 0's combiners take of an IA8 texture, its intensity rising to the right and its alpha downwards,
+// 8 pixels a texel, against orange vertices at alpha 0x80; written opaque, so the target keeps the alpha too. Top
+// left, both of the texture's channels: the stand-in's own case. Top right, its color and the vertex's alpha.
+// Bottom left, the vertex's color and the texture's alpha. Bottom right, the texture's alpha as color, times the
+// vertex's color, and the vertex's alpha.
+SCENE(gx_texture_channels) {
+    Memory memory;
+    // One 4 x 4 tile of alpha and intensity pairs.
+    const uint32_t ramp = memory.add16({0x1010, 0x1060, 0x10B0, 0x10FF, //
+                                        0x6010, 0x6060, 0x60B0, 0x60FF, //
+                                        0xB010, 0xB060, 0xB0B0, 0xB0FF, //
+                                        0xFF10, 0xFF60, 0xFFB0, 0xFFFF});
+    constexpr uint32_t color_texa = 15u | 10u << 4 | 9u << 8 | 15u << 12; // the texture's alpha times the vertex's
+
+    Stream s;
+    textured_efb(s);
+    texmap(s, 0, 0, 4, 4, SL_GX_TF_IA8, ramp);
+    const auto quad = [&s](float x, float y, uint32_t color, uint32_t alpha) {
+        s.bp(0xC0, color).bp(0xC1, alpha);
+        s.draw(0x80, 4)
+            .vertex(x, y, 0, 0xFFA04080, 0, 0)
+            .vertex(x + 32, y, 0, 0xFFA04080, 1, 0)
+            .vertex(x + 32, y + 32, 0, 0xFFA04080, 1, 1)
+            .vertex(x, y + 32, 0, 0xFFA04080, 0, 1);
+    };
+    quad(32, 16, color_modulate, alpha_replace);
+    quad(96, 16, color_modulate, alpha_pass);
+    quad(32, 72, color_pass, alpha_replace);
+    quad(96, 72, color_texa, alpha_pass);
+    play(s, memory);
 }

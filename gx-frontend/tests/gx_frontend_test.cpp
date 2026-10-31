@@ -848,6 +848,78 @@ TEST_CASE("gx front end: a first stage that reads a texture binds it, made once 
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: a texture's channels a stage leaves out are made white, in a texture of their own") {
+    Library library;
+    // A 4 x 4 I8 texture at 0x8000 and a 4 x 4 RGB565 one at 0x8020.
+    std::vector<uint8_t> memory(0x40, 0x5A);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
+        return address >= 0x8000 && address - 0x8000 + size <= bytes.size() ? bytes.data() + (address - 0x8000)
+                                                                            : nullptr;
+    };
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+
+    sl_gx_register_state r = standard_registers();
+    r.bp[0x00] |= 1u;
+    r.bp[0x28] = 1u << 6;
+    r.bp[0x88] = SL_GX_TF_I8 << 20 | 3u << 10 | 3u;
+    r.bp[0x94] = 0x8000u >> 5;
+    r.xf[0x3F] = 1;
+    r.xf[0x40] = SL_GX_ROW_TEX0 << 7;
+    sl_gx_vertex_state v = standard_vertex();
+    v.vcd_hi = 1;
+    v.vat_a[0] |= 1u << 21 | 4u << 22;
+    v.matrix_index_a = 30u << 6;
+    std::vector<uint32_t> xf = standard_xf_memory();
+    set_matrix(xf, 120, {1, 0, 0, 0, 0, 1, 0, 0});
+    sl_gxf_set_state(gxf, &r, &v, xf.data());
+
+    constexpr uint32_t color_modulate = 15u | 10u << 4 | 8u << 8 | 15u << 12;
+    constexpr uint32_t color_pass = 10u | 15u << 4 | 15u << 8 | 15u << 12; // the rasterized color alone
+    constexpr uint32_t color_texa = 15u | 10u << 4 | 9u << 8 | 15u << 12;  // the texture's alpha times it
+    constexpr uint32_t alpha_replace = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13;
+    constexpr uint32_t alpha_pass = 5u << 4 | 7u << 7 | 7u << 10 | 7u << 13; // the rasterized alpha alone
+    const auto triangle = [](List& list, uint32_t color, uint32_t alpha) {
+        list.bp(0xC0u << 24 | color).bp(0xC1u << 24 | alpha);
+        list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0x11223380).f32(0).f32(0);
+        list.vertex(1, 0, 0, 0x11223380).f32(1).f32(0);
+        list.vertex(0, 1, 0, 0x11223380).f32(0).f32(1);
+    };
+    List list;
+    triangle(list, color_modulate, alpha_replace); // every channel: I8's native texture
+    triangle(list, color_modulate, alpha_pass);    // its alpha left out
+    triangle(list, color_pass, alpha_replace);     // its color left out
+    triangle(list, color_texa, alpha_pass);        // its alpha as color, and no alpha
+    triangle(list, color_modulate, alpha_pass);    // the second again
+    // RGB565's alpha is 1 already: both draws take its native texture, and merge.
+    list.bp(0x88u << 24 | SL_GX_TF_RGB565 << 20 | 3u << 10 | 3u).bp(0x94u << 24 | 0x8020u >> 5);
+    triangle(list, color_modulate, alpha_replace);
+    triangle(list, color_modulate, alpha_pass);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 6u);
+    uint64_t ids[6];
+    for (uint32_t i = 0; i < 6; ++i) {
+        REQUIRE_EQ(f.draws[i].desc.texture_count, 1u);
+        ids[i] = f.draws[i].desc.textures[0].texture.id;
+    }
+    CHECK(ids[0] != ids[1]);
+    CHECK(ids[2] != ids[0]);
+    CHECK(ids[2] != ids[1]);
+    CHECK(ids[3] != ids[0]);
+    CHECK(ids[3] != ids[1]);
+    CHECK(ids[3] != ids[2]);
+    CHECK_EQ(ids[4], ids[1]);
+    CHECK_EQ(f.draws[5].desc.range.count, 6u);
+    CHECK_EQ(stats().textures, 5u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: texture maps sample as native samplers") {
     sl_gx_texmap map{};
     map.wrap_s = 3;

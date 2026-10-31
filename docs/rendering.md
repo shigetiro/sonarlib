@@ -304,7 +304,7 @@ The decoders are in `formats/gx` (`sonar/gx/texture.h`). They take one mip level
 
 `sl_gx_texmap_decode` reads one of the eight texture maps from the BP registers: its address, size, format and level count, its TMEM and palette state, and its sampler state as the hardware encodes it.
 
-The transitional GX front end binds the texture map its first TEV stage reads. It finds the map's levels in memory or TMEM, decodes them to the native format (a CI format to RGBA8 through its palette), and makes a texture once per content hash of texels and palette. It maps the map's sampler state with `sl_gxf_sampler` and generates each vertex's coordinates on the CPU. Textures that no draw binds for 30 frames are released.
+The transitional GX front end binds the texture map its first TEV stage reads. It finds the map's levels in memory or TMEM, decodes them to the native format (a CI format to RGBA8 through its palette), and makes a texture once per content hash of texels and palette. The stand-in multiplies all four channels, so a channel the stage's combiners leave out is made white in a texture of its own, decoded to RGBA8; a color combiner that reads only the texture's alpha gets it in each channel. It maps the map's sampler state with `sl_gxf_sampler` and generates each vertex's coordinates on the CPU. Textures that no draw binds for 30 frames are released.
 
 ## Materials
 

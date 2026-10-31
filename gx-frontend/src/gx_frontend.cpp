@@ -116,11 +116,15 @@ struct CachedTexture {
     uint64_t used; // the record that last bound it
 };
 
+// What a stage takes of its texture's color: the color, the alpha in each channel, or none, which is white.
+enum TexelColor : uint32_t { texel_color, texel_alpha_color, texel_white };
+
 // What a texture map's texture was found to be, kept until its registers, texture memory or the cache change.
 struct FoundTexture {
-    uint64_t serial = 0; // the texture serial it was found at; 0: never
-    uint32_t cached = 0; // its index into the cache, when bound
-    bool bound = false;  // false: the map's draws are drawn untextured
+    uint64_t serial = 0;   // the texture serial it was found at; 0: never
+    uint32_t channels = 0; // the TexelColor and alpha it was found for
+    uint32_t cached = 0;   // its index into the cache, when bound
+    bool bound = false;    // false: the map's draws are drawn untextured
     sl_sampler_desc sampler{};
 };
 
@@ -129,6 +133,8 @@ struct StageUse {
     bool texture;   // the color or the alpha combiner reads the texture
     bool ras_color; // the color combiner reads the rasterized color or alpha
     bool ras_alpha; // the alpha combiner reads the rasterized alpha
+    TexelColor texel_color;
+    bool texel_alpha; // the alpha combiner reads the texture's alpha
 };
 
 bool reads(const sl_gx_tev_combiner& c, uint32_t arg) { return c.a == arg || c.b == arg || c.c == arg || c.d == arg; }
@@ -140,6 +146,10 @@ StageUse stage_use(const sl_gx_material& m) {
                   (reads(s.color, SL_GX_CC_TEXC) || reads(s.color, SL_GX_CC_TEXA) || reads(s.alpha, SL_GX_CA_TEXA));
     use.ras_color = reads(s.color, SL_GX_CC_RASC) || reads(s.color, SL_GX_CC_RASA);
     use.ras_alpha = reads(s.alpha, SL_GX_CA_RASA);
+    use.texel_color = reads(s.color, SL_GX_CC_TEXC)   ? texel_color
+                      : reads(s.color, SL_GX_CC_TEXA) ? texel_alpha_color
+                                                      : texel_white;
+    use.texel_alpha = reads(s.alpha, SL_GX_CA_TEXA);
     return use;
 }
 
@@ -398,23 +408,29 @@ struct sl_gxf {
 
     // Texture map index's texture as a native texture and how the map samples it. Its levels decode to the format's
     // native target, a CI format's to RGBA8 through its palette; the first level that is out of reach or does not
-    // decode ends them. Its texels and palette are hashed, and a texture of the same hash is bound again instead of
-    // made. Unbound when no level is found or the render module refuses the texture.
-    const FoundTexture& find_texture(uint32_t index) {
+    // decode ends them. The channels a stage leaves out are made white, as the stand-in multiplies all four: such a
+    // texture decodes to RGBA8, unless the format's native target already has them white. Its texels, palette and
+    // channels are hashed, and a texture of the same hash is bound again instead of made. Unbound when no level is
+    // found or the render module refuses the texture.
+    const FoundTexture& find_texture(uint32_t index, TexelColor color, bool alpha) {
         FoundTexture& f = found[index];
-        if (f.serial == texture_serial) {
+        const uint32_t channels = static_cast<uint32_t>(color) | (alpha ? 4u : 0u);
+        if (f.serial == texture_serial && f.channels == channels) {
             if (f.bound)
                 textures[f.cached].used = records;
             return f;
         }
         f = {};
         f.serial = texture_serial;
+        f.channels = channels;
         sl_gx_texmap map;
         if (!sl_gx_texmap_decode(&registers, index, &map))
             return f;
         sl_gxf_sampler(&map, &f.sampler);
         sl_gx_target target = sl_gx_native_target(static_cast<sl_gx_texture_format>(map.format));
-        if (target > SL_GX_TARGET_BC1)
+        // RGB565's alpha is 1 already.
+        const bool whole = color == texel_color && (alpha || target == SL_GX_TARGET_RGB565);
+        if (target > SL_GX_TARGET_BC1 || !whole)
             target = SL_GX_TARGET_RGBA8;
 
         sl_gx_texture levels[max_levels];
@@ -433,12 +449,13 @@ struct sl_gxf {
         sl_hash_state state;
         sl_hash_reset(&state, texture_seed);
         const sl_gx_texture& first = levels[0];
-        const uint32_t header[6] = {map.format,
+        const uint32_t header[7] = {map.format,
                                     first.width,
                                     first.height,
                                     count,
                                     static_cast<uint32_t>(target),
-                                    first.tlut ? static_cast<uint32_t>(first.tlut_format) : 0u};
+                                    first.tlut ? static_cast<uint32_t>(first.tlut_format) : 0u,
+                                    whole ? 0u : channels + 1};
         sl_hash_update(&state, header, sizeof header);
         for (uint32_t i = 0; i < count; ++i)
             sl_hash_update(&state, levels[i].data, levels[i].size);
@@ -458,6 +475,14 @@ struct sl_gxf {
         size_t offset = 0;
         for (uint32_t i = 0; i < count; ++i)
             offset += sl_gx_texture_decode(&levels[i], target, decoded.data() + offset, total - offset);
+        if (!whole)
+            for (size_t i = 0; i < total; i += 4) {
+                uint8_t* t = decoded.data() + i;
+                if (color != texel_color)
+                    t[0] = t[1] = t[2] = color == texel_alpha_color ? t[3] : 255;
+                if (!alpha)
+                    t[3] = 255;
+            }
         sl_texture_desc d{};
         d.width = first.width;
         d.height = first.height;
@@ -522,7 +547,7 @@ struct sl_gxf {
         sl_texture texture{};
         sl_sampler_desc sampler{};
         if (use.texture) {
-            const FoundTexture& f = find_texture(m.stages[0].texmap);
+            const FoundTexture& f = find_texture(m.stages[0].texmap, use.texel_color, use.texel_alpha);
             if (f.bound) {
                 texture = textures[f.cached].handle;
                 sampler = f.sampler;

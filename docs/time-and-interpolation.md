@@ -102,10 +102,12 @@ Each tick's frame keeps the identity of everything that moves. When rendering a 
 |---|---|
 | Object transforms | Decomposed. Rotation is slerped, scale and translation are lerped. Decomposition avoids the flattening ("paper") artifact that component-wise matrix lerp causes under large rotations. A transform may request component lerp instead. |
 | Cameras | View decomposed as above. Projection parameters are lerped. |
-| Per-draw parameters | Colors, fog, light parameters lerped. Texture-matrix translation lerped by the shortest path modulo the wrap period, so scrolling textures do not run backward when they wrap. |
+| Per-draw parameters | Colors, fog, light parameters lerped. Texture-matrix translation lerped by the shortest path modulo the wrap period, so scrolling textures do not run backward when they wrap. Today: the draw color, the combiner registers and konst colors, the fog values and the indirect matrices; texture matrices and light parameters come with coordinate generation and lighting. |
 | Immediate and CPU-deformed vertices | Both streams are uploaded once per tick. The vertex shader lerps positions when identity and vertex count match. |
 | Particles | Per-particle identity from the particle kit (emitter plus particle index). Unmatched particles appear without blending. |
 | 2D layer items | Position, scale and color, when the item has an identity |
+
+A draw takes its identity from its first transform: the nth draw of a transform matches the nth draw of the transform it blends from, when both draw the same range of the same mesh in the same material. If the transform snaps, so do its draws' parameters. Integer values are lerped and rounded to the nearest. A value that cannot be blended is taken from the current frame: a fog coefficient that is not finite, fog B with another shift, an indirect matrix with another scale, or combiner parameters that only one of the two draws has. The resolved frame flags each draw whose values were blended (`sl_resolved_frame.draw_blends`). The GPU sink takes a flagged draw out of its batch and draws it alone with its own uniforms.
 
 At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. The `sweep_scene` test checks this at every rate.
 

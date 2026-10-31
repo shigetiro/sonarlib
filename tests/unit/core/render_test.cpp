@@ -1530,6 +1530,124 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     CHECK(same(r.views[1].camera, cams[0]));
 }
 
+TEST_CASE("a draw's color and combiner parameters blend through its first transform") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh(), other_mesh = make_mesh();
+    const sl_material material = make_material();
+    const sl_combiner_desc c = combiner_desc();
+    sl_material_desc md{};
+    md.combiner = &c;
+    const sl_material combiner = sl_material_create(&md);
+    REQUIRE(combiner.id != 0);
+    const sl_vec4 red = {1.0f, 0.0f, 0.0f, 1.0f}, blue = {0.0f, 0.0f, 1.0f, 1.0f};
+
+    sl_combiner_params from{}, to{};
+    from.konst[0][0] = -100;
+    to.konst[0][0] = 100;
+    from.registers[1][2] = 200;
+    from.registers[0][0] = 0x7ff; // -1 in 11 bits, halfway to 1 is 0
+    to.registers[0][0] = 1;
+    from.fog_a = 1.0f;
+    to.fog_a = 3.0f;
+    from.fog_b_magnitude = 100;
+    to.fog_b_magnitude = 300;
+    from.fog_b_shift = to.fog_b_shift = 3;
+    from.fog_c = 1.0f;
+    to.fog_c = 2.0f;
+    from.fog_color[0] = 0;
+    to.fog_color[0] = 200;
+    from.ind_matrix[0][0][0] = -512;
+    to.ind_matrix[0][0][0] = 512;
+    from.ind_scale_exp[0] = to.ind_scale_exp[0] = 2;
+    from.ind_matrix[1][0][0] = 10; // another scale: no blend
+    to.ind_matrix[1][0][0] = 20;
+    from.ind_scale_exp[1] = 1;
+    to.ind_scale_exp[1] = 2;
+    from.texcoord_size[0][0] = 64;
+    to.texcoord_size[0][0] = 128;
+
+    // Per frame: on a, a plain draw and a combiner draw; on b, one that stays the same; on c, one whose transform
+    // snaps; on e, one whose mesh changes; and one with no transform.
+    const uint64_t a = SL_ID(1, 0), b = SL_ID(2, 0), cid = SL_ID(3, 0), e = SL_ID(4, 0);
+    const auto record = [&](const sl_vec4& color, const sl_combiner_params& params, bool second) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 world = place(0, 0, 0);
+        const sl_xform xa = sl_xform_set(f, a, &world, 0), xb = sl_xform_set(f, b, &world, 0);
+        const sl_xform xc = sl_xform_set(f, cid, &world, 0), xe = sl_xform_set(f, e, &world, 0);
+        if (second)
+            CHECK_EQ(sl_xform_snap(f, cid), SL_OK);
+        sl_draw_desc d = draw_desc(mesh, material, &xa, 1);
+        d.color = color;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        d.material = combiner;
+        d.combiner_params = &params;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        d = draw_desc(mesh, material, &xb, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        d = draw_desc(mesh, material, &xc, 1);
+        d.color = color;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        d = draw_desc(second ? other_mesh : mesh, material, &xe, 1);
+        d.color = color;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        d = draw_desc(mesh, material, nullptr, 0);
+        d.color = color;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    const auto color_is = [](const sl_vec4& got, const sl_vec4& want) {
+        return std::memcmp(&got, &want, sizeof got) == 0;
+    };
+    record(red, from, false);
+    record(blue, to, true);
+    sl_resolved_frame r;
+
+    // Alpha 1 is the current frame's draws, as recorded.
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 6u);
+    CHECK(r.draw_blends == nullptr);
+    CHECK(color_is(r.draws[0].desc.color, blue));
+    CHECK_EQ(r.draws[1].desc.combiner_params->konst[0][0], 100);
+
+    // Halfway: only a's draws blend.
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE(r.draw_blends != nullptr);
+    const uint8_t blends[6] = {1, 1, 0, 0, 0, 0};
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(r.draw_blends[i], blends[i]);
+    CHECK(color_is(r.draws[0].desc.color, {0.5f, 0.0f, 0.5f, 1.0f}));
+    const sl_combiner_params& mid = *r.draws[1].desc.combiner_params;
+    CHECK_EQ(mid.konst[0][0], 0);
+    CHECK_EQ(mid.registers[1][2], 100);
+    CHECK_EQ(mid.registers[0][0], 0);
+    CHECK_EQ(mid.fog_a, 2.0f);
+    CHECK_EQ(mid.fog_c, 1.5f);
+    CHECK_EQ(mid.fog_b_magnitude, 200u);
+    CHECK_EQ(mid.fog_color[0], 100);
+    CHECK_EQ(mid.ind_matrix[0][0][0], 0);
+    CHECK_EQ(mid.ind_matrix[1][0][0], 20);
+    CHECK_EQ(mid.ind_scale_exp[1], 2);
+    CHECK_EQ(mid.texcoord_size[0][0], 128);
+    for (uint32_t i = 3; i < 6; ++i)
+        CHECK(color_is(r.draws[i].desc.color, blue));
+
+    // Alpha 0 is the previous frame's values, bit for bit.
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE(r.draw_blends != nullptr);
+    CHECK(color_is(r.draws[0].desc.color, red));
+    CHECK_EQ(std::memcmp(r.draws[1].desc.combiner_params, &from, sizeof from), 0);
+
+    // The same values again: nothing blends.
+    record(blue, to, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK(r.draw_blends == nullptr);
+    CHECK(color_is(r.draws[0].desc.color, blue));
+}
+
 TEST_CASE("each present has what the last one showed, and whether it is the same object's history") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

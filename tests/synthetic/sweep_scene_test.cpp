@@ -3,7 +3,8 @@
 // marked, a scene load, a load that submits no frames, and tick-rate changes. At every presentation rate it checks
 // the four requirements:
 //   1. the simulation state and the recorded frame are the same per tick;
-//   2. at alpha 1 the presented frame is bit-identical to the recorded one, which is what interpolation off shows;
+//   2. at alpha 1 the presented frame, its draws' colors included, is bit-identical to the recorded one, which is
+//      what interpolation off shows;
 //   3. no transform or camera moves backward in simulation time between presents, except where it snaps;
 //   4. every snap has the cause the scene planned for it, and nothing else snaps.
 // Every body moves in +x and turns one way, and every camera pans in +x, so going backward is a smaller x or angle.
@@ -148,6 +149,7 @@ struct Item {
     uint32_t index; // sl_xform.id - 1
     uint32_t slot;  // the body, or body_count + the marker
     sl_mat34 world;
+    sl_vec4 color; // its draw's, which changes every tick
     uint8_t cause; // sl_snap_cause the presenter must report
 };
 
@@ -286,7 +288,8 @@ void record(Run& run, const sl_tick_info& info) {
         desc.material = run.material;
         desc.xforms = &x;
         desc.xform_count = 1;
-        desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        item.color = {1.0f, static_cast<float>((info.index + slot) % 32) / 32.0f, 0.5f, 1.0f};
+        desc.color = item.color;
         CHECK_EQ(sl_frame_draw(frame, view[v], &desc), SL_OK);
     };
     for (uint32_t i = 0; i < body_count; ++i)
@@ -310,23 +313,37 @@ void check_present(Run& run, const sl_resolved_frame& r, bool loop) {
     const FrameRecord* prev = r.previous_serial ? &run.frames[r.previous_serial] : nullptr;
     CHECK(r.previous_serial == 0 || r.previous_serial + 1 == r.serial);
     REQUIRE_EQ(r.xform_count, cur.count);
+    REQUIRE_EQ(r.draw_count, cur.count); // item i's draw is draw i
     const float a = r.alpha;
     for (uint32_t i = 0; i < cur.count; ++i) {
         const Item& item = cur.items[i];
         const sl_mat34& shown = r.xforms[item.index];
         const uint8_t cause = r.snaps[item.index];
+        const Item* p = prev ? find(*prev, item.id) : nullptr;
         if (!loop)
             ++res.cause_seen[cause];
         if (cause != item.cause) {
             ++res.wrong_causes;
             report(run, "wrong snap cause", r.serial, a, item.slot);
         }
+        // The draw's color blends with its transform, and snaps with it.
+        const sl_vec4& color = r.draws[i].desc.color;
+        const bool flagged = r.draw_blends && r.draw_blends[i];
+        if (cause != SL_SNAP_NONE || a >= 1.0f) {
+            if (!same(&color, &item.color, sizeof color) || flagged) {
+                ++res.not_exact;
+                report(run, "not the current frame's color", r.serial, a, item.slot);
+            }
+        } else if (p && (!flagged || std::fabs(color.y - (p->color.y + (item.color.y - p->color.y) * a)) > 1e-5f)) {
+            ++res.not_blended;
+            report(run, "color not the blend of its two frames", r.serial, a, item.slot);
+        }
         if (cause != SL_SNAP_NONE || a >= 1.0f) {
             if (!same(&shown, &item.world, sizeof shown)) {
                 ++res.not_exact;
                 report(run, "not the current frame's matrix", r.serial, a, item.slot);
             }
-        } else if (const Item* p = prev ? find(*prev, item.id) : nullptr) {
+        } else if (p) {
             const float x = p->world.m[0][3] + (item.world.m[0][3] - p->world.m[0][3]) * a;
             const float angle = angle_of(p->world) + wrapped(angle_of(item.world) - angle_of(p->world)) * a;
             if (std::fabs(shown.m[0][3] - x) > 1e-3f || std::fabs(wrapped(angle_of(shown) - angle)) > 1e-3f) {

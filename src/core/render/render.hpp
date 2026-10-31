@@ -19,7 +19,8 @@
 // Matching. The presenter matches the current frame's transforms with the previous frame's by merge-join once per
 // pair of frames, decides which snap and why, and then blends at each present's alpha. Two snaps are decided for the
 // pair as a whole: a history gap, from the simulation times the runtime's ticks stamp on each frame, and a camera cut
-// detected per view.
+// detected per view. Draws match through their first transform, and those whose color or combiner parameters
+// changed blend them too.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
 // Nothing allocates after init(), except creating resources.
@@ -115,7 +116,7 @@ class Renderer {
     // Destroys released resources no frame in a slot can still use.
     void collect();
     uint64_t oldest_in_use(); // the oldest serial in a slot; UINT64_MAX when none
-    // Presenter: matches the pair's transforms and views. prev may be null.
+    // Presenter: matches the pair's transforms, views and draws. prev may be null.
     void match(const Frame* prev, const Frame& cur);
     // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
     void detect_cuts(const Frame& cur);
@@ -156,6 +157,14 @@ class Renderer {
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
     Vector<sl_mat34> out_xforms_;
     Vector<sl_view_desc> out_views_;
+    // Draws whose color or combiner parameters blend, matched for the pair, and what the present shows for them:
+    // a copy of the current frame's draws, each blended draw's parameters in out_params_ at its own index.
+    Vector<uint32_t> draw_match_; // per blended draw: the previous frame's draw it blends from
+    Vector<uint32_t> blended_draws_;
+    uint32_t blended_count_ = 0;
+    Vector<uint8_t> draw_blends_; // per current draw: 1 when blended
+    Vector<sl_resolved_draw> out_draws_;
+    Vector<sl_combiner_params> out_params_;
     // What the last present showed, for motion vectors: transforms with a unique id, sorted by id, and the views.
     struct ShownXform {
         uint64_t id;

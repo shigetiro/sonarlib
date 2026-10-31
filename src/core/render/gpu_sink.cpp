@@ -498,6 +498,33 @@ int32_t register_value(int16_t v) {
     return low >= 1024 ? low - 2048 : low;
 }
 
+// A draw's combiner parameters in its uniforms. The fog range's center stays in logical columns, which draw_view()
+// maps.
+void set_params(CombinerUniforms& fs, const sl_combiner_params& params) {
+    for (uint32_t r = 0; r < 4; ++r)
+        for (uint32_t ch = 0; ch < 4; ++ch) {
+            fs.registers[r][ch] = register_value(params.registers[r][ch]);
+            fs.konst[r][ch] = register_value(params.konst[r][ch]);
+        }
+    fs.fog_a = params.fog_a;
+    fs.fog_c = params.fog_c;
+    fs.fog_b = (params.fog_b_magnitude & 0xFFFFFFu) | uint32_t{params.fog_b_shift & 31u} << 24;
+    fs.fog_color =
+        uint32_t{params.fog_color[0]} | uint32_t{params.fog_color[1]} << 8 | uint32_t{params.fog_color[2]} << 16;
+    fs.fog_range_center = params.fog_range_center;
+    for (uint32_t n = 0; n < 10; ++n)
+        fs.fog_range_k[n] = params.fog_range_k[n];
+    fs.depth_bias = params.depth_bias & 0xFFFFFFu;
+    for (uint32_t m = 0; m < 3; ++m)
+        for (uint32_t r = 0; r < 2; ++r) {
+            for (uint32_t col = 0; col < 3; ++col)
+                fs.ind_matrix[2 * m + r][col] = register_value(params.ind_matrix[m][r][col]);
+            fs.ind_matrix[2 * m + r][3] = -params.ind_scale_exp[m];
+        }
+    for (uint32_t n = 0; n < 8; ++n)
+        fs.coord_size[n] = uint32_t{params.texcoord_size[n][0]} | uint32_t{params.texcoord_size[n][1]} << 16;
+}
+
 // The mesh vertex shaders come in the order mesh_vertex_shader() counts them in.
 enum ShaderId : uint32_t {
     vs_mesh,
@@ -2078,31 +2105,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             fs.indirect_count = material.indirect_count;
             std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
             std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
-            if (const sl_combiner_params* params = d.combiner_params) {
-                for (uint32_t r = 0; r < 4; ++r)
-                    for (uint32_t ch = 0; ch < 4; ++ch) {
-                        fs.registers[r][ch] = register_value(params->registers[r][ch]);
-                        fs.konst[r][ch] = register_value(params->konst[r][ch]);
-                    }
-                fs.fog_a = params->fog_a;
-                fs.fog_c = params->fog_c;
-                fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
-                fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
-                               uint32_t{params->fog_color[2]} << 16;
-                fs.fog_range_center = params->fog_range_center; // mapped as the view is drawn, with its scale
+            if (d.combiner_params) {
+                set_params(fs, *d.combiner_params);
                 ranged = true;
-                for (uint32_t n = 0; n < 10; ++n)
-                    fs.fog_range_k[n] = params->fog_range_k[n];
-                fs.depth_bias = params->depth_bias & 0xFFFFFFu;
-                for (uint32_t m = 0; m < 3; ++m)
-                    for (uint32_t r = 0; r < 2; ++r) {
-                        for (uint32_t col = 0; col < 3; ++col)
-                            fs.ind_matrix[2 * m + r][col] = register_value(params->ind_matrix[m][r][col]);
-                        fs.ind_matrix[2 * m + r][3] = -params->ind_scale_exp[m];
-                    }
-                for (uint32_t n = 0; n < 8; ++n)
-                    fs.coord_size[n] = uint32_t{params->texcoord_size[n][0]} | uint32_t{params->texcoord_size[n][1]}
-                                                                                   << 16;
             }
             std::memcpy(fs.stages, material.stages, sizeof fs.stages);
             if (!add(out.combiner, fs, uniforms))
@@ -2555,18 +2560,28 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             continue;
         const MeshMirror& mesh = *entry.mesh;
         gpu::GraphicsPipeline* const* pipelines = entry.pipelines;
-        const auto push_fragment = [&](bool second) {
+        // Pushes the batch's fragment uniforms, or with a blended draw's color or combiner parameters in place of
+        // the batch's, which nothing pushed later shares.
+        const auto push_fragment = [&](bool second, const sl_draw_desc* blended) {
             const bool constant = second || entry.constant;
             const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant);
-            if (key == pushed)
+            if (!blended && key == pushed)
                 return;
-            pushed = key;
+            pushed = blended ? UINT64_MAX : key;
             if (!entry.combiner) {
-                const DrawUniforms& plain = prepared.plain[entry.uniforms];
+                DrawUniforms plain = prepared.plain[entry.uniforms];
+                if (blended) {
+                    plain.color[0] = blended->color.x;
+                    plain.color[1] = blended->color.y;
+                    plain.color[2] = blended->color.z;
+                    plain.color[3] = blended->color.w;
+                }
                 device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
                 return;
             }
             CombinerUniforms fs = prepared.combiner[entry.uniforms];
+            if (blended && blended->combiner_params)
+                set_params(fs, *blended->combiner_params);
             fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u);
             if (entry.ranged) {
                 fs.fog_range_center = column(fs.fog_range_center);
@@ -2578,7 +2593,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             device_->bind_pipeline(pass, pipelines[0]);
             bound = pipelines[0];
         }
-        push_fragment(false);
+        push_fragment(false, nullptr);
         if (&mesh != bound_mesh) {
             const gpu::BufferBinding binding{mesh.vertices, 0};
             device_->bind_vertex_buffers(pass, 0, &binding, 1);
@@ -2601,33 +2616,29 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         const uint32_t first = entry.first;
         const uint32_t elements = entry.elements;
 
-        for (uint32_t b = 0; b < count;) {
-            uint32_t n = 0;
-            for (; b < count && n < per_push; ++b) {
-                const uint32_t j = batch[b];
-                if (!current.draw_ok[j])
-                    continue;
-                const sl_draw_desc& instance = frame.draws[j].desc;
-                Mat34 world, previous;
-                if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
-                    world = frame.xforms[instance.xforms[0].id - 1];
-                    previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
-                }
-                Mat44 clip = clip_from_world * world;
-                if (at.stretched)
-                    draw_columns(clip, raw(instance.anchor));
-                if (!motion) {
-                    store_columns(clip, vs.clip[n++]);
-                    continue;
-                }
-                Mat44 previous_clip = previous_clip_from_world * previous;
-                if (at.stretched)
-                    draw_columns(previous_clip, raw(instance.anchor));
-                store_columns(clip, ms.instances[n].clip);
-                store_columns(previous_clip, ms.instances[n++].previous_clip);
+        // Stores draw j's transforms as instance n of the next push.
+        const auto store_instance = [&](uint32_t j, uint32_t n) {
+            const sl_draw_desc& instance = frame.draws[j].desc;
+            Mat34 world, previous;
+            if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
+                world = frame.xforms[instance.xforms[0].id - 1];
+                previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
             }
-            if (!n)
-                continue;
+            Mat44 clip = clip_from_world * world;
+            if (at.stretched)
+                draw_columns(clip, raw(instance.anchor));
+            if (!motion) {
+                store_columns(clip, vs.clip[n]);
+                return;
+            }
+            Mat44 previous_clip = previous_clip_from_world * previous;
+            if (at.stretched)
+                draw_columns(previous_clip, raw(instance.anchor));
+            store_columns(clip, ms.instances[n].clip);
+            store_columns(previous_clip, ms.instances[n].previous_clip);
+        };
+        // Pushes n stored instances and draws them in each pass.
+        const auto draw_instances = [&](uint32_t n, const sl_draw_desc* blended) {
             if (motion)
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &ms,
                                        static_cast<uint32_t>(sizeof ms.pixels_per_clip + n * sizeof ms.instances[0]));
@@ -2643,14 +2654,31 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             if (bound != pipelines[0]) {
                 device_->bind_pipeline(pass, pipelines[0]);
                 bound = pipelines[0];
-                push_fragment(false);
             }
+            push_fragment(false, blended);
             draw_range();
             if (entry.pass_count == 2) {
                 device_->bind_pipeline(pass, pipelines[1]);
                 bound = pipelines[1];
-                push_fragment(true);
+                push_fragment(true, blended);
                 draw_range();
+            }
+        };
+        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it.
+        const uint8_t* blends = frame.draw_blends;
+        for (uint32_t b = 0; b < count;) {
+            uint32_t n = 0;
+            for (; b < count && n < per_push; ++b)
+                if (current.draw_ok[batch[b]] && !(blends && blends[batch[b]]))
+                    store_instance(batch[b], n++);
+            if (n)
+                draw_instances(n, nullptr);
+        }
+        for (uint32_t b = 0; blends && b < count; ++b) {
+            const uint32_t j = batch[b];
+            if (current.draw_ok[j] && blends[j]) {
+                store_instance(j, 0);
+                draw_instances(1, &frame.draws[j].desc);
             }
         }
     }

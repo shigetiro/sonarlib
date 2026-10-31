@@ -340,6 +340,8 @@ Values that change per draw live outside the material, in per-draw parameters, w
 - fog color and range;
 - material and ambient colors.
 
+The presenter blends the draw color, the combiner registers and konst colors, the fog values and the indirect matrices today ([time-and-interpolation.md](time-and-interpolation.md), Model). Texture matrices, lights and material colors come with coordinate generation and lighting.
+
 **Integer precision.** In the Exact tier, the combiner reproduces the original's integer precision: 8-bit inputs a, b and c, signed 11-bit registers and d (-1024 to 1023), and the original rounding and clamping. It also reproduces the 6-bit color quantization of the RGB6 and RGBA6 framebuffer formats when the kit declares one. A Liberty-tier setting switches to floating-point math for HDR enhancements. The GPU sink's ubershader does the integer math today, as Dolphin's pixel shader generator writes it out; the RGBA6 quantization is in the combiner's output, and the Liberty setting comes later.
 
 ### Programmable materials

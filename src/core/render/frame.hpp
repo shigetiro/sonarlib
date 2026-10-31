@@ -100,6 +100,10 @@ struct sl_frame {
     sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend
     sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
     uint32_t sorted_count = 0;
+    // The draws whose first transform each transform is, in recorded order: xform_draw[x] is the first and
+    // next_draw[d] the one after d, UINT32_MAX ending the list. Draws match the previous frame's through them.
+    sonar::Vector<uint32_t> xform_draw;
+    sonar::Vector<uint32_t> next_draw;
     // The order sinks draw in (rendering.md, Ordering): draw indices, each view's in turn. view_first[v] is view v's
     // first, and view_first[view_count] one past the last. Each run of order-independent draws is grouped so draws
     // that differ only in their transforms and anchor are next to each other, as a batch; batch[k] is the length of

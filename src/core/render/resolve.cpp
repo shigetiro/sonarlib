@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 
 namespace sonar::render {
@@ -55,6 +56,55 @@ sl_camera blend_camera(const sl_camera& a, const sl_camera& b, float t) {
         for (int j = 0; j < 4; ++j)
             r.projection.m[i][j] = lerp(a.projection.m[i][j], b.projection.m[i][j], t);
     return r;
+}
+
+// A combiner register's or indirect matrix entry's value: its low 11 bits, signed, as the GPU reads them.
+int signed11(int16_t v) { return static_cast<int16_t>(static_cast<uint16_t>(v) << 5) >> 5; }
+
+// Integers blend in double, rounded to the nearest: exact for 24 bits, the widest a parameter has.
+int64_t lerp_int(int64_t a, int64_t b, float t) {
+    return a + std::llround(static_cast<double>(b - a) * static_cast<double>(t));
+}
+
+// Whether both draws have combiner parameters, which then blend; a draw that gains or loses them takes the
+// current frame's.
+bool both_params(const sl_draw_desc& a, const sl_draw_desc& b) { return a.combiner_params && b.combiner_params; }
+
+// Whether a draw's blendable values differ between two frames, so blending them shows something new.
+bool params_changed(const sl_draw_desc& a, const sl_draw_desc& b) {
+    return std::memcmp(&a.color, &b.color, sizeof a.color) != 0 ||
+           (both_params(a, b) && std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) != 0);
+}
+
+// A combiner's parameters between two draws' at 0 < t < 1 (time-and-interpolation.md, Model): colors, registers,
+// fog and indirect matrices lerped, rounded where they are integers. A value with no blend, such as a fog b of
+// another shift, or a fog coefficient that is not finite, is the current one.
+void blend_params(const sl_combiner_params& a, const sl_combiner_params& b, float t, sl_combiner_params& out) {
+    out = b;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) {
+            out.registers[r][c] =
+                static_cast<int16_t>(lerp_int(signed11(a.registers[r][c]), signed11(b.registers[r][c]), t));
+            out.konst[r][c] = static_cast<int16_t>(lerp_int(signed11(a.konst[r][c]), signed11(b.konst[r][c]), t));
+        }
+    if (std::isfinite(a.fog_a) && std::isfinite(b.fog_a))
+        out.fog_a = lerp(a.fog_a, b.fog_a, t);
+    if (std::isfinite(a.fog_c) && std::isfinite(b.fog_c))
+        out.fog_c = lerp(a.fog_c, b.fog_c, t);
+    if (a.fog_b_shift == b.fog_b_shift)
+        out.fog_b_magnitude =
+            static_cast<uint32_t>(lerp_int(a.fog_b_magnitude & 0xFFFFFFu, b.fog_b_magnitude & 0xFFFFFFu, t));
+    for (int n = 0; n < 10; ++n)
+        out.fog_range_k[n] = static_cast<uint16_t>(lerp_int(a.fog_range_k[n], b.fog_range_k[n], t));
+    out.fog_range_center = static_cast<int16_t>(lerp_int(a.fog_range_center, b.fog_range_center, t));
+    for (int c = 0; c < 3; ++c)
+        out.fog_color[c] = static_cast<uint8_t>(lerp_int(a.fog_color[c], b.fog_color[c], t));
+    for (int m = 0; m < 3; ++m)
+        if (a.ind_scale_exp[m] == b.ind_scale_exp[m])
+            for (int r = 0; r < 2; ++r)
+                for (int c = 0; c < 3; ++c)
+                    out.ind_matrix[m][r][c] = static_cast<int16_t>(
+                        lerp_int(signed11(a.ind_matrix[m][r][c]), signed11(b.ind_matrix[m][r][c]), t));
 }
 
 } // namespace
@@ -136,6 +186,37 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         for (uint32_t u = 0; u < prev->view_count && view_match_[v] == none; ++u)
             if (prev->views[u].id == id)
                 view_match_[v] = u;
+    }
+
+    // A draw matches through its first transform, when that blends: the nth draw of a transform with the nth of
+    // its match, if they draw the same range of the same mesh in the same material. Only draws whose color or
+    // combiner parameters changed blend them; the rest show the current frame's.
+    blended_count_ = 0;
+    if (prev)
+        for (uint32_t x = 0; x < cur.xform_count; ++x) {
+            const uint32_t p = xform_match_[x];
+            if (p == none || xform_cause_[x] != SL_SNAP_NONE)
+                continue;
+            for (uint32_t d = cur.xform_draw[x], e = prev->xform_draw[p]; d != none && e != none;
+                 d = cur.next_draw[d], e = prev->next_draw[e]) {
+                const sl_draw_desc& a = prev->draws[e].desc;
+                const sl_draw_desc& b = cur.draws[d].desc;
+                if (a.mesh.id != b.mesh.id || a.material.id != b.material.id || a.range.first != b.range.first ||
+                    a.range.count != b.range.count || !params_changed(a, b))
+                    continue;
+                draw_match_[d] = e;
+                blended_draws_[blended_count_++] = d;
+            }
+        }
+    if (blended_count_) {
+        std::copy(cur.draws.data(), cur.draws.data() + cur.draw_count, out_draws_.data());
+        std::fill(draw_blends_.data(), draw_blends_.data() + cur.draw_count, uint8_t{0});
+        for (uint32_t k = 0; k < blended_count_; ++k) {
+            const uint32_t d = blended_draws_[k];
+            draw_blends_[d] = 1;
+            if (both_params(prev->draws[draw_match_[d]].desc, cur.draws[d].desc))
+                out_draws_[d].desc.combiner_params = &out_params_[d];
+        }
     }
 }
 
@@ -270,6 +351,24 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         out_views_[v].camera =
             t <= 0.0f ? prev->views[u].camera : blend_camera(prev->views[u].camera, cur.views[v].camera, t);
     }
+    // At 1 every draw is the current frame's as recorded.
+    const bool blends = blended_count_ && t < 1.0f;
+    for (uint32_t k = 0; blends && k < blended_count_; ++k) {
+        const uint32_t d = blended_draws_[k];
+        const sl_draw_desc& a = prev->draws[draw_match_[d]].desc;
+        const sl_draw_desc& b = cur.draws[d].desc;
+        sl_draw_desc& shown = out_draws_[d].desc;
+        if (t <= 0.0f) {
+            shown.color = a.color;
+            if (shown.combiner_params)
+                out_params_[d] = *a.combiner_params;
+            continue;
+        }
+        shown.color = {lerp(a.color.x, b.color.x, t), lerp(a.color.y, b.color.y, t), lerp(a.color.z, b.color.z, t),
+                       lerp(a.color.w, b.color.w, t)};
+        if (shown.combiner_params)
+            blend_params(*a.combiner_params, *b.combiner_params, t, out_params_[d]);
+    }
 
     track_motion(cur);
 
@@ -280,7 +379,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.view_count = cur.view_count;
     r.views = out_views_.data();
     r.draw_count = cur.draw_count;
-    r.draws = cur.draws.data();
+    r.draws = blends ? out_draws_.data() : cur.draws.data();
+    r.draw_blends = blends ? draw_blends_.data() : nullptr;
     r.copy_count = cur.copy_count;
     r.copies = cur.copies.data();
     r.xform_count = cur.xform_count;

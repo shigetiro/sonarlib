@@ -18,9 +18,10 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            draws.resize(caps.draws) && combiner_params.resize(caps.draws) && refs.resize(caps.xform_refs) &&
            texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) && forgets.resize(caps.snaps) &&
            owners.resize(caps.owner_depth) && trs.resize(caps.xforms) && local.resize(caps.xforms) &&
-           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && order.resize(caps.draws) &&
-           batch.resize(caps.draws) && draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) &&
-           draw_ok.resize(caps.draws) && copies.resize(caps.copies) && copy_ok.resize(caps.copies);
+           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && xform_draw.resize(caps.xforms) &&
+           next_draw.resize(caps.draws) && order.resize(caps.draws) && batch.resize(caps.draws) &&
+           draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) &&
+           copies.resize(caps.copies) && copy_ok.resize(caps.copies);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -285,7 +286,8 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) || !shown_xforms_.resize(caps_.xforms) ||
         !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
         !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
-        !view_history_.resize(caps_.views))
+        !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
+        !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws))
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {
@@ -718,6 +720,17 @@ void Renderer::prepare(Frame& f) {
         if (f.cut[draw.view.id - 1])
             for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
                 cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
+    }
+    uint32_t* first_draw = f.xform_draw.data();
+    std::fill(first_draw, first_draw + f.xform_count, UINT32_MAX);
+    for (uint32_t d = f.draw_count; d-- > 0;) {
+        const sl_draw_desc& draw = f.draws[d].desc;
+        f.next_draw[d] = UINT32_MAX;
+        if (draw.xform_count) {
+            const uint32_t x = draw.xforms[0].id - 1;
+            f.next_draw[d] = first_draw[x];
+            first_draw[x] = d;
+        }
     }
     const uint64_t* snaps = f.snaps.data();
     const uint64_t* forgets = f.forgets.data();

@@ -1032,7 +1032,10 @@ typedef struct sl_resolved_frame {
     uint32_t view_count;
     const sl_view_desc* views; /* cameras blended; the rest as the current frame has it */
     uint32_t draw_count;
-    const sl_resolved_draw* draws;
+    const sl_resolved_draw* draws; /* color and combiner parameters blended; the rest as the current frame has it */
+    /* Per draw: 1 when its color or combiner parameters are blended, so differ from the current frame's; NULL when
+       no draw's are, as at alpha 1. */
+    const uint8_t* draw_blends;
     uint32_t copy_count;
     const sl_copy_desc* copies; /* as the current frame has them */
     uint32_t xform_count;

@@ -1,9 +1,9 @@
-// The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
-// target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, textures, interpolation at alpha, motion vectors, multisampling, order-independent draws as instances,
-// frame hashes equal to the null sink's, the pipeline list, a combiner's pipeline included, the render scale, at init
-// and changed while running, and a display wider than the logical size, with views, draws and copies placed by their
-// anchors. Needs a GPU.
+// The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main target
+// and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex formats,
+// textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
+// order-independent draws as instances, frame hashes equal to the null sink's, the pipeline list, a combiner's pipeline
+// included, the render scale, at init and changed while running, and a display wider than the logical size, with views,
+// draws and copies placed by their anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -447,6 +447,84 @@ TEST_CASE("gpu render: a transform blends between frames at the present's alpha"
     CHECK(!lit(16) && lit(32) && !lit(48));
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     CHECK(!lit(16) && !lit(32) && lit(48));
+}
+
+TEST_CASE("gpu render: a draw's color and combiner constants blend at the present's alpha, alone out of its batch") {
+    Library lib;
+    const sl_mesh small = quad(-0.1f, -0.1f, 0.1f, 0.1f, 0.5f);
+    const sl_material opaque = material();
+    // K0 alone.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR0A0;
+    s.konst_color = SL_KCSEL_K0;
+    s.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_material_desc md{};
+    md.combiner = &combiner;
+    const sl_material konst = sl_material_create(&md);
+    REQUIRE(konst.id != 0);
+
+    // Three order-independent red quads in one batch, the middle one turning blue, and a combiner quad whose K0
+    // goes from black to orange.
+    for (uint32_t frame_index = 0; frame_index < 2; ++frame_index) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        for (uint32_t i = 0; i < 4; ++i) {
+            const Mat34 world = Mat34::from_translation(Vec3{-0.75f + 0.5f * static_cast<float>(i), 0.0f, 0.0f});
+            const sl_xform x = sl_xform_set(frame, SL_ID(1, i), &world, 0);
+            sl_draw_desc d{};
+            d.mesh = small;
+            d.material = opaque;
+            d.xforms = &x;
+            d.xform_count = 1;
+            d.flags = SL_DRAW_ORDER_INDEPENDENT;
+            d.color = frame_index && i == 1 ? sl_vec4{0, 0, 1, 1} : sl_vec4{1, 0, 0, 1};
+            sl_combiner_params params{};
+            if (i == 3) {
+                d.material = konst;
+                params.konst[0][0] = frame_index ? 200 : 0;
+                params.konst[0][1] = frame_index ? 100 : 0;
+                params.konst[0][3] = 255;
+                d.combiner_params = &params;
+            }
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    // x -0.75 is pixel 8, -0.25 pixel 24, 0.25 pixel 40 and 0.75 pixel 56.
+    REQUIRE_EQ(sl_render_present(0.0f, nullptr), SL_OK);
+    {
+        const Pixels p;
+        CHECK_PIXEL(p, 8, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 24, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 40, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 56, 32, 0, 0, 0, 255);
+    }
+    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+    {
+        const Pixels p;
+        CHECK_PIXEL(p, 8, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 24, 32, 128, 0, 128, 255);
+        CHECK_PIXEL(p, 40, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 56, 32, 100, 50, 0, 255);
+    }
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    {
+        const Pixels p;
+        CHECK_PIXEL(p, 8, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 24, 32, 0, 0, 255, 255);
+        CHECK_PIXEL(p, 40, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 56, 32, 200, 100, 0, 255);
+    }
 }
 
 TEST_CASE("gpu render: motion vectors follow each draw's transform and camera from the last present") {

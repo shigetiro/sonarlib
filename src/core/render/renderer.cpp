@@ -492,7 +492,8 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
 sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
-    if (desc.view.id == 0 || desc.view.id > frame->view_count || !valid_copy(desc)) {
+    if (desc.view.id == 0 || desc.view.id > frame->view_count ||
+        frame->views[desc.view.id - 1].target == SL_TARGET_LAYER || !valid_copy(desc)) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }

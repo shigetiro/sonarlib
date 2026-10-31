@@ -25,8 +25,8 @@
    black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
    (sl_render_read_pixels).
 
-   Not covered yet: render targets other than the main one, lights, queries, 2D items, instancing, and a classic
-   material's state past its combiner (coordinate generation and lighting). */
+   Not covered yet: render targets other than the main one and the 2D layer, lights, queries, instancing, and a
+   classic material's state past its combiner (coordinate generation and lighting). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -703,8 +703,14 @@ SL_API void sl_texture_release(sl_texture texture);
 
 /* ---- Recording --------------------------------------------------------------------------------------------- */
 
-/* The target a view renders to. */
+/* The target a view renders to. SL_TARGET_MAIN: the main target, at the render scale. SL_TARGET_LAYER: the 2D
+   layer (rendering.md, Logical coordinates, resolution and widescreen), drawn over the main target in each
+   window, at the window's resolution, before the overlay. Its viewports and scissors are the main target's logical
+   pixels, placed as there and scaled to where the window shows them, so its text and icons stay sharp at any
+   render scale. It has no depth: its draws neither test nor write it. Its views clear color alone, over what the
+   window shows there, and nothing copies from it. */
 #define SL_TARGET_MAIN 0u
+#define SL_TARGET_LAYER 1u
 
 /* In pixels of the target, from its top-left corner. */
 typedef struct sl_viewport {
@@ -745,7 +751,7 @@ typedef enum sl_anchor {
 #define SL_VIEW_CLEAR_DEPTH 0x2u
 
 typedef struct sl_view_desc {
-    uint32_t target; /* SL_TARGET_MAIN */
+    uint32_t target; /* SL_TARGET_* */
     sl_camera camera;
     sl_viewport viewport;
     sl_rect scissor;
@@ -907,9 +913,9 @@ typedef struct sl_copy_desc {
 
 /* Adds a copy. A view's copies run in the order added, after all of its draws; a draw that samples the texture
    before its copy runs reads what it held before. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view not
-   of this frame, an unknown format or flag, a filter row above its limit, or a gamma that is negative or not
-   finite; SL_ERROR_BUSY past max_copies. The texture and the source are checked by the sink at submit. Game
-   thread. */
+   of this frame or one of the 2D layer, an unknown format or flag, a filter row above its limit, or a gamma that is
+   negative or not finite; SL_ERROR_BUSY past max_copies. The texture and the source are checked by the sink at submit.
+   Game thread. */
 SL_API sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc);
 
 /* Opens an owner: transforms set with id 0 until the matching sl_owner_end get SL_ID(owner, 0), (owner, 1) and

@@ -236,7 +236,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
 
     for (uint32_t i = 0; i < f.view_count; ++i) {
         const sl_view_desc& v = f.views[i];
-        if (v.target != SL_TARGET_MAIN && p.add())
+        if (v.target > SL_TARGET_LAYER && p.add())
             SL_WARN("render", "frame %llu: view %u renders to unknown target %u", serial, i + 1, v.target);
         if (raw(v.anchor) > SL_ANCHOR_STRETCH && p.add())
             SL_WARN("render", "frame %llu: view %u has unknown anchor %u", serial, i + 1, raw(v.anchor));

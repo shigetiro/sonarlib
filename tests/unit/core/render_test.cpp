@@ -355,12 +355,17 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     Mat34 broken;
     broken.m[1][3] = NAN;
     (void)sl_xform_set(f, 0, &broken, 0); // 8: not finite
+    sl_view_desc layer = view_desc();
+    layer.target = SL_TARGET_LAYER;
+    (void)sl_frame_view(f, &layer); // fine: the 2D layer
+    layer.target = SL_TARGET_LAYER + 1;
+    (void)sl_frame_view(f, &layer); // 9: no such target
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 
     const sl_render_stats s = stats();
     CHECK_EQ(s.frames_submitted, 2u);
     CHECK_EQ(s.frames_invalid, 1u);
-    CHECK_EQ(s.problems, 8u);
+    CHECK_EQ(s.problems, 9u);
 }
 
 TEST_CASE("textures are checked when they are created and released as meshes are") {
@@ -641,6 +646,12 @@ TEST_CASE("copies record within max_copies and refuse what GX cannot do") {
     CHECK(refused(bad)); // 9
     bad.gamma = NAN;
     CHECK(refused(bad)); // 10
+    sl_view_desc layer = view_desc();
+    layer.target = SL_TARGET_LAYER;
+    bad = c;
+    bad.view = sl_frame_view(f, &layer);
+    REQUIRE(bad.view.id != 0);
+    CHECK(refused(bad)); // 11: copies read the main target alone
     c.flags = SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH;
     c.filter[0] = 126;
     c.filter[1] = 189;
@@ -652,7 +663,7 @@ TEST_CASE("copies record within max_copies and refuse what GX cannot do") {
     CHECK_EQ(sl_frame_copy(f, &c), SL_ERROR_BUSY);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     const sl_render_stats s = stats();
-    CHECK_EQ(s.problems, 10u);
+    CHECK_EQ(s.problems, 11u);
     CHECK_EQ(s.overflows, 1u);
     CHECK_EQ(s.frames_invalid, 0u);
 

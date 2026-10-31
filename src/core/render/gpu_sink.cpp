@@ -5,6 +5,7 @@
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/texture_convert.hpp"
+#include "runtime/swapchain_target.hpp"
 #include "runtime/window.hpp"
 #if SONAR_WITH_UI
 #include "render/ui_renderer.hpp"
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -93,8 +95,9 @@ struct PipelineKey {
     uint16_t uv_offsets[extra_uvs] = {};
     // SL_BLEND_CUSTOM's equation, zeroed for the other blends, and the channels the draw leaves.
     sl_blend_equation equation = {};
-    uint8_t writes = 0;   // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
-    uint8_t reserved = 0; // 0
+    uint8_t writes = 0; // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
+    // 0: the main target. Otherwise the 2D layer's, in a window's image of this gpu::Format, without depth.
+    uint8_t target = 0;
 
     bool operator==(const PipelineKey&) const = default;
 };
@@ -102,7 +105,21 @@ static_assert(sizeof(PipelineKey) == 48 && std::has_unique_object_representation
 
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{4, 48};
+constexpr PipelineListHeader list_header{5, 48};
+
+// The formats a window's image may have, which 2D layer pipelines are made for.
+bool layer_format(uint32_t format) {
+    using F = gpu::Format;
+    switch (static_cast<F>(format)) {
+    case F::rgba8_unorm:
+    case F::rgba8_srgb:
+    case F::bgra8_unorm:
+    case F::bgra8_srgb:
+    case F::rgb10a2_unorm:
+    case F::rgba16_float: return true;
+    default: return false;
+    }
+}
 
 void encode_key(const PipelineKey& key, uint8_t* out) {
     out[0] = key.primitive;
@@ -130,7 +147,7 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     out[44] = key.equation.alpha_dst;
     out[45] = key.equation.alpha_op;
     out[46] = key.writes;
-    out[47] = key.reserved;
+    out[47] = key.target;
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -155,7 +172,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
         key.uv_offsets[i] = sl_load_le16(in + 26 + 2 * i);
     key.equation = {in[40], in[41], in[42], in[43], in[44], in[45]};
     key.writes = in[46];
-    key.reserved = in[47];
+    key.target = in[47];
     const sl_blend_equation& e = key.equation;
     const bool equation =
         key.blend == SL_BLEND_CUSTOM
@@ -181,8 +198,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
         extras =
             extras && uv_fits(key.uv_formats[i], key.uv_offsets[i]) && (key.combiner || key.uv_formats[i] == no_uv);
     return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_CUSTOM && equation &&
-           (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 && key.reserved == 0 &&
-           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
+           (key.target == 0 || layer_format(key.target)) && key.cull <= SL_CULL_NONE &&
+           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
            uv_fits(key.uv_format, key.uv_offset) && extras;
@@ -499,10 +517,11 @@ sl_blend_equation custom_equation(uint32_t blend, const sl_blend_equation& equat
 }
 
 // CUSTOM's factors are gpu::BlendFactor's first ten, in order.
-gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation = {}, uint32_t writes = 0) {
+gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation = {}, uint32_t writes = 0,
+                              gpu::Format format = color_format) {
     using F = gpu::BlendFactor;
     gpu::ColorTarget t{};
-    t.format = color_format;
+    t.format = format;
     t.blend = blend != SL_BLEND_OPAQUE;
     if (t.blend) {
         const sl_blend_equation e = custom_equation(blend, equation);
@@ -578,7 +597,7 @@ void store_columns(const Mat44& m, float (&out)[16]) {
             out[c * 4 + r] = m.m[r][c];
 }
 
-class GpuSink final : public RenderSink {
+class GpuSink final : public RenderSink, public SwapchainOverlay {
   public:
     GpuSink(bool hash, uint32_t width, uint32_t height) : checks_(hash, width, height) {}
     ~GpuSink() override;
@@ -597,6 +616,9 @@ class GpuSink final : public RenderSink {
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
+    // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
+    // then the overlay. Main thread.
+    void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
     bool target_size(uint32_t& width, uint32_t& height) const override {
         const uint64_t size = target_size_.load(std::memory_order_acquire);
         width = static_cast<uint32_t>(size);
@@ -708,7 +730,11 @@ class GpuSink final : public RenderSink {
     void warm_pipelines();
     // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read.
     void save_pipelines();
-    gpu::GraphicsPipeline* create_clear_pipeline(ClearKind kind);
+    // A clear of `kind`, into a color target of `format`, with the main target's depth or none.
+    gpu::GraphicsPipeline* create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth);
+    // Main thread: the 2D layer's color clear into a window image of the format, made when first needed. Null when
+    // it cannot be made.
+    gpu::GraphicsPipeline* layer_clear(gpu::Format format);
     // Main thread: the key's sampler, or null. Game thread: makes the key's sampler unless the table has it.
     gpu::Sampler* find_sampler(const SamplerKey& key) const;
     void claim_sampler(const SamplerKey& key);
@@ -721,8 +747,9 @@ class GpuSink final : public RenderSink {
                         const void* data);
     // Clears the main target to black and far depth.
     bool clear_target();
-    // Draws a clear of `kind` over the pass's viewport and scissor.
-    void draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKind kind, float depth, const sl_vec4& color);
+    // Draws a clear with a clear pipeline over the pass's viewport and scissor.
+    void draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::GraphicsPipeline* pipeline, float depth,
+                    const sl_vec4& color);
     // Begins the frame's pass on the main target: from black and far depth when first, otherwise from what it
     // holds. The depth is kept between passes when the frame has copies, which read it.
     gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth);
@@ -745,8 +772,33 @@ class GpuSink final : public RenderSink {
                                             : extra / 2,
                 anchor == SL_ANCHOR_STRETCH};
     }
-    // Columns x0 to x1 of the logical size, at a place, in the target's pixels: outward to whole pixels.
-    gpu::Rect columns(const Place& at, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;
+    // Where the display's logical pixels land in a target being drawn: column c of the display_width_ at
+    // x0 + c * x_num / x_den, row r at y0 + r * y_num / y_den. The main target's are scale_ pixels a side; a
+    // window's 2D layer takes the place of the main target letterboxed in it.
+    struct Mapping {
+        int64_t x0 = 0, y0 = 0;
+        int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
+    };
+    Mapping main_mapping() const { return {0, 0, scale_, 1, scale_, 1}; }
+    // A logical column of a view at a place, mapped: moved by its offset, or stretched across the display.
+    double map_column(const Place& at, const Mapping& map, double x) const {
+        const double c = at.stretched ? x * display_width_ / width_ : x + at.offset;
+        return static_cast<double>(map.x0) + c * static_cast<double>(map.x_num) / static_cast<double>(map.x_den);
+    }
+    double map_row(const Mapping& map, double y) const {
+        return static_cast<double>(map.y0) + y * static_cast<double>(map.y_num) / static_cast<double>(map.y_den);
+    }
+    // Columns x0 to x1 and rows y0 to y1 of the logical size, at a place, mapped: outward to whole pixels.
+    gpu::Rect columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;
+    // Whether present() and draw_layer() draw the view: one the checks at submit did not report.
+    static bool drawable(const sl_view_desc& view);
+    // Records view v of the frame into a pass begun on its target: its clears, then its draws. `target` is 0 for
+    // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
+    void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
+                   uint32_t v, const Mapping& map, uint8_t target);
+    // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
+    // main target is letterboxed. Main thread.
+    void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
     // Turns a clip-space matrix of a draw in a stretched view into one for the widened view: x shrinks by
     // width_ / display_width_ and moves by the draw's anchor.
     void draw_columns(Mat44& clip, uint32_t anchor) const;
@@ -756,13 +808,8 @@ class GpuSink final : public RenderSink {
     void rescale_copy_target(gpu::CommandBuffer* cmd, sl_texture texture);
     // Releases the textures rescaling replaced, once the frame that last used them is submitted.
     void release_retired();
-    SwapchainOverlay* overlay() const {
-#if SONAR_WITH_UI
-        return ui_;
-#else
-        return nullptr;
-#endif
-    }
+    // The windows' overlay is the sink itself, which draws the 2D layer, then the UI.
+    SwapchainOverlay* overlay() { return this; }
 
     NullSink checks_;
     gpu::Device* device_ = nullptr;
@@ -788,6 +835,18 @@ class GpuSink final : public RenderSink {
     gpu::Texture* white_ = nullptr;
     gpu::Sampler* white_sampler_ = nullptr;
     gpu::GraphicsPipeline* clear_pipelines_[clear_kinds] = {};
+    static constexpr uint32_t format_count = static_cast<uint32_t>(gpu::Format::count);
+    gpu::GraphicsPipeline* layer_clears_[format_count] = {}; // by window format; main thread
+    uint64_t layer_clear_failed_ = 0;                        // bit f: format f's layer clear cannot be made
+    bool layer_format_logged_ = false;                       // main thread
+    // The frame presented last, whose 2D layer each window's present draws: its storage is the renderer's until the
+    // next present. Null current: none yet. Main thread.
+    sl_resolved_frame layer_frame_{};
+    const Frame* layer_current_ = nullptr;
+    // Bit f: the 2D layer is drawn into window images of gpu::Format f, so submit makes its pipelines for f too.
+    // Set by the main thread when a window of a new format presents; those draws wait for the next submit.
+    std::atomic<uint64_t> layer_formats_{uint64_t{1} << static_cast<uint32_t>(gpu::Format::rgba8_unorm) |
+                                         uint64_t{1} << static_cast<uint32_t>(gpu::Format::bgra8_unorm)};
     gpu::GraphicsPipeline* copy_pipeline_ = nullptr;
     bool depth_sampled_ = false;         // depth_ can be sampled, so depth copies run
     bool depth_copy_logged_ = false;     // main thread
@@ -846,6 +905,8 @@ GpuSink::~GpuSink() {
         if (slot.used.load(std::memory_order_acquire))
             device_->release(slot.pipeline);
     for (gpu::GraphicsPipeline* p : clear_pipelines_)
+        device_->release(p);
+    for (gpu::GraphicsPipeline* p : layer_clears_)
         device_->release(p);
     device_->release(copy_pipeline_);
     for (gpu::Shader* s : shaders_)
@@ -934,7 +995,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     if (!color_ || !depth_)
         return SL_ERROR_OUT_OF_MEMORY;
     for (uint32_t k = 0; k < clear_kinds; ++k)
-        if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k))))
+        if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)))
             return SL_ERROR_UNSUPPORTED;
     {
         gpu::GraphicsPipelineDesc d{};
@@ -1417,15 +1478,18 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.primitive = primitive(key.primitive);
     d.rasterizer.cull = cull_mode(key.cull);
     d.rasterizer.front_face = gpu::FrontFace::counter_clockwise;
-    // Without its test a draw still writes depth unless told not to, so the test stays on and always passes.
-    d.depth_stencil.depth_test = true;
-    d.depth_stencil.depth_write = !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
+    // Without its test a draw still writes depth unless told not to, so the test stays on and always passes. The
+    // 2D layer has no depth.
+    const bool layer = key.target != 0;
+    d.depth_stencil.depth_test = !layer;
+    d.depth_stencil.depth_write = !layer && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
     d.depth_stencil.depth_compare =
         key.depth & SL_MATERIAL_NO_DEPTH_TEST ? gpu::CompareOp::always : gpu::CompareOp::less_equal;
-    d.color_targets[0] = color_target(key.blend, key.equation, key.writes);
+    d.color_targets[0] =
+        color_target(key.blend, key.equation, key.writes, layer ? static_cast<gpu::Format>(key.target) : color_format);
     d.color_target_count = 1;
-    d.depth_format = depth_format_;
-    d.debug_name = "mesh";
+    d.depth_format = layer ? gpu::Format::invalid : depth_format_;
+    d.debug_name = layer ? "layer" : "mesh";
     gpu::GraphicsPipeline* pipeline = device_->create_pipeline(d);
     if (!pipeline)
         SL_WARN("render", "the GPU sink could not create a pipeline: its draws are skipped");
@@ -1462,7 +1526,7 @@ bool GpuSink::create_white() {
     return white_sampler_ != nullptr;
 }
 
-gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind) {
+gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth) {
     gpu::GraphicsPipelineDesc d{};
     d.vertex = shaders_[vs_clear];
     d.fragment = shaders_[fs_solid_color];
@@ -1470,13 +1534,26 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind) {
     d.depth_stencil.depth_test = kind != clear_color;
     d.depth_stencil.depth_write = kind != clear_color;
     d.depth_stencil.depth_compare = gpu::CompareOp::always;
-    d.color_targets[0] = color_target(SL_BLEND_OPAQUE);
+    d.color_targets[0] = color_target(SL_BLEND_OPAQUE, {}, 0, format);
     if (kind == clear_depth)
         d.color_targets[0].write_mask = gpu::write_none;
     d.color_target_count = 1;
-    d.depth_format = depth_format_;
-    d.debug_name = "view clear";
+    d.depth_format = depth ? depth_format_ : gpu::Format::invalid;
+    d.debug_name = depth ? "view clear" : "layer clear";
     return device_->create_pipeline(d);
+}
+
+gpu::GraphicsPipeline* GpuSink::layer_clear(gpu::Format format) {
+    const uint32_t f = static_cast<uint32_t>(format);
+    if (!layer_clears_[f] && !(layer_clear_failed_ & uint64_t{1} << f)) {
+        layer_clears_[f] = create_clear_pipeline(clear_color, format, false);
+        if (!layer_clears_[f]) {
+            layer_clear_failed_ |= uint64_t{1} << f;
+            SL_WARN("render", "the GPU sink cannot clear the 2D layer in a window of this format: its clears are "
+                              "skipped");
+        }
+    }
+    return layer_clears_[f];
 }
 
 gpu::Sampler* GpuSink::find_sampler(const SamplerKey& key) const {
@@ -1531,7 +1608,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     // Every pipeline the frame needs exists before the presenter can see it, the new ones made together. Draws in
     // a row mostly share one.
     PipelineKey last;
-    bool have_last = false;
+    bool have_last = false, last_layer = false;
     for (uint32_t i = 0; i < frame.draw_count; ++i) {
         if (!frame.draw_ok[i])
             continue;
@@ -1547,14 +1624,24 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             for (uint32_t t = 0; t < d.texture_count; ++t)
                 if (d.textures[t].texture.id && textures_[handle_index(d.textures[t].texture.id)].texture)
                     claim_sampler(sampler_key(d.textures[t].sampler));
+        // The 2D layer's draws need one for each format of window it is drawn into.
+        const bool layer = frame.views[frame.draws[i].view.id - 1].target == SL_TARGET_LAYER;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, textured, passes);
         for (uint32_t p = 0; p < pass_count; ++p) {
-            if (have_last && passes[p].key == last)
+            if (have_last && passes[p].key == last && last_layer == layer)
                 continue;
-            claim_pipeline(passes[p].key);
             last = passes[p].key;
+            last_layer = layer;
             have_last = true;
+            if (!layer) {
+                claim_pipeline(passes[p].key);
+                continue;
+            }
+            for (uint64_t formats = layer_formats_.load(std::memory_order_relaxed); formats; formats &= formats - 1) {
+                passes[p].key.target = static_cast<uint8_t>(std::countr_zero(formats));
+                claim_pipeline(passes[p].key);
+            }
         }
     }
     if (!claimed_.empty() && make_claimed() != 0)
@@ -1645,9 +1732,9 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
     return true;
 }
 
-void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKind kind, float depth,
+void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::GraphicsPipeline* pipeline, float depth,
                          const sl_vec4& color) {
-    device_->bind_pipeline(pass, clear_pipelines_[kind]);
+    device_->bind_pipeline(pass, pipeline);
     const float vs[4] = {std::isnan(depth) ? 1.0f : std::clamp(depth, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};
     const float fs[4] = {color.x, color.y, color.z, color.w};
     device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
@@ -1655,15 +1742,17 @@ void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKi
     device_->draw(pass, 3, 1, 0, 0);
 }
 
-gpu::Rect GpuSink::columns(const Place& at, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const {
-    const int64_t s = scale_;
-    int64_t left = (x0 + at.offset) * s, right = (x1 + at.offset) * s;
-    if (at.stretched) {
-        left = x0 * display_width_ * s / width_;
-        right = (x1 * display_width_ * s + width_ - 1) / width_;
-    }
-    return {static_cast<int32_t>(left), static_cast<int32_t>(y0 * s), static_cast<int32_t>(right - left),
-            static_cast<int32_t>((y1 - y0) * s)};
+gpu::Rect GpuSink::columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const {
+    // In display columns times width_, so a stretched view's are whole too.
+    const int64_t w = width_;
+    const int64_t a = at.stretched ? x0 * display_width_ : (x0 + at.offset) * w;
+    const int64_t b = at.stretched ? x1 * display_width_ : (x1 + at.offset) * w;
+    const int64_t x_den = map.x_den * w;
+    const int64_t left = map.x0 + a * map.x_num / x_den, right = map.x0 + (b * map.x_num + x_den - 1) / x_den;
+    const int64_t top = map.y0 + y0 * map.y_num / map.y_den,
+                  bottom = map.y0 + (y1 * map.y_num + map.y_den - 1) / map.y_den;
+    return {static_cast<int32_t>(left), static_cast<int32_t>(top), static_cast<int32_t>(right - left),
+            static_cast<int32_t>(bottom - top)};
 }
 
 void GpuSink::draw_columns(Mat44& clip, uint32_t anchor) const {
@@ -1803,6 +1892,9 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
 }
 
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
+    // The renderer holds the frame until the next present, whatever this one draws.
+    layer_frame_ = frame;
+    layer_current_ = &current;
     const uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     const uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     if (next_scale != scale_ || next_display != display_width_)
@@ -1839,183 +1931,14 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
 
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
     // where each view is placed by its anchor.
-    const float scale = static_cast<float>(scale_);
+    const Mapping map = main_mapping();
     const float full_h = static_cast<float>(target_height_);
-    const float logical_w = static_cast<float>(width_), display_w = static_cast<float>(display_width_);
     for (uint32_t v = 0; v < frame.view_count; ++v) {
         const sl_view_desc& view = frame.views[v];
-        const sl_viewport& in = view.viewport;
-        if (view.target != SL_TARGET_MAIN || raw(view.anchor) > SL_ANCHOR_STRETCH ||
-            !(std::isfinite(in.x) && std::isfinite(in.y) && std::isfinite(in.width) && std::isfinite(in.height) &&
-              std::isfinite(in.min_depth) && std::isfinite(in.max_depth) && in.width >= 0.0f && in.height >= 0.0f))
-            continue; // reported at submit
+        if (view.target != SL_TARGET_MAIN || !drawable(view))
+            continue; // the 2D layer's are drawn in each window; the others were reported at submit
+        draw_view(cmd, pass, frame, current, v, map, 0);
         const Place at = place(raw(view.anchor));
-        // A logical column's place in the target: moved, or stretched across the display.
-        const auto column = [&](float x) {
-            return (at.stretched ? x * display_w / logical_w : x + static_cast<float>(at.offset)) * scale;
-        };
-        gpu::Viewport vp{column(0.0f), 0.0f, column(logical_w) - column(0.0f), full_h, 0.0f, 1.0f};
-        if (in.width > 0.0f && in.height > 0.0f)
-            vp = {column(in.x), in.y * scale, column(in.x + in.width) - column(in.x), in.height * scale, 0.0f, 1.0f};
-        if (in.min_depth != 0.0f || in.max_depth != 0.0f) {
-            vp.min_depth = std::clamp(in.min_depth, 0.0f, 1.0f);
-            vp.max_depth = std::clamp(in.max_depth, 0.0f, 1.0f);
-        }
-        gpu::Rect scissor = columns(at, 0, 0, width_, height_);
-        if (view.scissor.width > 0) {
-            const int64_t x0 = std::clamp<int64_t>(view.scissor.x, 0, width_);
-            const int64_t y0 = std::clamp<int64_t>(view.scissor.y, 0, height_);
-            const int64_t x1 = std::clamp<int64_t>(int64_t{view.scissor.x} + view.scissor.width, x0, width_);
-            const int64_t y1 = std::clamp<int64_t>(int64_t{view.scissor.y} + view.scissor.height, y0, height_);
-            scissor = columns(at, x0, y0, x1, y1);
-        }
-        device_->set_scissor(pass, scissor);
-
-        // The view's clear covers its viewport and scissor, at the clear depth itself: the viewport's depth range
-        // does not apply to it.
-        const uint32_t clears = view.flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
-        if (clears) {
-            device_->set_viewport(pass, {vp.x, vp.y, vp.width, vp.height, 0.0f, 1.0f});
-            draw_clear(cmd, pass,
-                       clears == SL_VIEW_CLEAR_COLOR   ? clear_color
-                       : clears == SL_VIEW_CLEAR_DEPTH ? clear_depth
-                                                       : clear_both,
-                       view.clear_depth, view.clear_color);
-        }
-        device_->set_viewport(pass, vp);
-
-        const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
-        gpu::GraphicsPipeline* bound = nullptr;
-        const MeshMirror* bound_mesh = nullptr;
-        gpu::TextureSamplerBinding bound_texture{};
-        for (uint32_t i = 0; i < frame.draw_count; ++i) {
-            if (frame.draws[i].view.id != v + 1 || !current.draw_ok[i])
-                continue;
-            const sl_draw_desc& d = frame.draws[i].desc;
-            const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
-            const MaterialMirror& material = materials_[handle_index(d.material.id)];
-            if (!mesh.vertices)
-                continue;
-            const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
-            gpu::TextureSamplerBinding sampled{};
-            if (texture) {
-                sampled = {device_texture(*texture), find_sampler(sampler_key(d.textures[0].sampler))};
-                if (!sampled.sampler)
-                    continue;
-            }
-            gpu::TextureSamplerBinding combined[SL_DRAW_MAX_TEXTURES] = {};
-            uint32_t sizes[SL_DRAW_MAX_TEXTURES] = {};
-            uint32_t swizzles = 0;
-            if (material.combiner && !combiner_bindings(d, combined, sizes, swizzles))
-                continue;
-            DrawPass passes[2];
-            const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
-            gpu::GraphicsPipeline* pipelines[2] = {};
-            for (uint32_t p = 0; p < pass_count; ++p)
-                pipelines[p] = find_pipeline(passes[p].key);
-            if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
-                continue;
-            if (pipelines[0] != bound) {
-                device_->bind_pipeline(pass, pipelines[0]);
-                bound = pipelines[0];
-            }
-            Mat34 world;
-            if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count)
-                world = frame.xforms[d.xforms[0].id - 1];
-            Mat44 clip = clip_from_world * world;
-            if (at.stretched)
-                draw_columns(clip, raw(d.anchor));
-            float vs[16];
-            store_columns(clip, vs);
-            device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
-            CombinerUniforms fs{};
-            if (material.combiner) {
-                fs.stage_count = material.stage_count;
-                fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
-                            (mesh.layout.color1_format != no_color ? 2u : 0u) |
-                            (mesh.layout.uv_format != no_uv ? 4u : 0u);
-                for (uint32_t n = 0; n < extra_uvs; ++n)
-                    if (mesh.layout.uv_formats[n] != no_uv)
-                        fs.inputs |= 8u << n;
-                fs.swap = material.swap;
-                fs.swizzles = swizzles;
-                fs.alpha_cutoff = material.alpha_cutoff;
-                fs.alpha_test = material.alpha_test;
-                for (uint32_t t = 0; t < d.texture_count; ++t)
-                    fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
-                fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
-                fs.depth_texture = material.depth_texture;
-                fs.indirect_count = material.indirect_count;
-                std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
-                std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
-                if (const sl_combiner_params* params = d.combiner_params) {
-                    for (uint32_t r = 0; r < 4; ++r)
-                        for (uint32_t ch = 0; ch < 4; ++ch) {
-                            fs.registers[r][ch] = register_value(params->registers[r][ch]);
-                            fs.konst[r][ch] = register_value(params->konst[r][ch]);
-                        }
-                    fs.fog_a = params->fog_a;
-                    fs.fog_c = params->fog_c;
-                    fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
-                    fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
-                                   uint32_t{params->fog_color[2]} << 16;
-                    fs.fog_range_center = column(params->fog_range_center);
-                    fs.fog_range_scale = 2.0f / vp.width;
-                    for (uint32_t n = 0; n < 10; ++n)
-                        fs.fog_range_k[n] = params->fog_range_k[n];
-                    fs.depth_bias = params->depth_bias & 0xFFFFFFu;
-                    for (uint32_t m = 0; m < 3; ++m)
-                        for (uint32_t r = 0; r < 2; ++r) {
-                            for (uint32_t col = 0; col < 3; ++col)
-                                fs.ind_matrix[2 * m + r][col] = register_value(params->ind_matrix[m][r][col]);
-                            fs.ind_matrix[2 * m + r][3] = -params->ind_scale_exp[m];
-                        }
-                    for (uint32_t n = 0; n < 8; ++n)
-                        fs.coord_size[n] = uint32_t{params->texcoord_size[n][0]} | uint32_t{params->texcoord_size[n][1]}
-                                                                                       << 16;
-                }
-                std::memcpy(fs.stages, material.stages, sizeof fs.stages);
-                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
-            } else {
-                const DrawUniforms plain{{d.color.x, d.color.y, d.color.z, d.color.w},
-                                         material.alpha_cutoff,
-                                         texture ? d.textures[0].sampler.lod_bias : 0.0f,
-                                         texture ? texture->swizzle : uint32_t{swizzle_rgba},
-                                         0};
-                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
-            }
-            if (&mesh != bound_mesh) {
-                const gpu::BufferBinding binding{mesh.vertices, 0};
-                device_->bind_vertex_buffers(pass, 0, &binding, 1);
-                if (mesh.indices)
-                    device_->bind_index_buffer(pass, {mesh.indices, 0}, mesh.index_size);
-                bound_mesh = &mesh;
-            }
-            if (material.combiner) {
-                device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, combined, SL_DRAW_MAX_TEXTURES);
-                bound_texture = combined[0];
-            } else if (texture &&
-                       (sampled.texture != bound_texture.texture || sampled.sampler != bound_texture.sampler)) {
-                device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, &sampled, 1);
-                bound_texture = sampled;
-            }
-            const uint32_t first = d.range.first;
-            const uint32_t count = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
-            const auto draw_range = [&] {
-                if (mesh.indices)
-                    device_->draw_indexed(pass, count, 1, first, 0, 0);
-                else
-                    device_->draw(pass, count, 1, first, 0);
-            };
-            draw_range();
-            if (pass_count == 2) {
-                device_->bind_pipeline(pass, pipelines[1]);
-                bound = pipelines[1];
-                fs.fog |= 1u << 12;
-                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
-                draw_range();
-            }
-        }
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
         // read the logical size in the middle.
@@ -2031,14 +1954,14 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             if (pass && after) {
                 const bool whole = copy.source.width == 0;
                 device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(target_width_), full_h, 0.0f, 1.0f});
-                device_->set_scissor(pass, whole ? columns(copied, 0, 0, width_, height_)
-                                                 : columns(copied, copy.source.x, copy.source.y,
+                device_->set_scissor(pass, whole ? columns(copied, map, 0, 0, width_, height_)
+                                                 : columns(copied, map, copy.source.x, copy.source.y,
                                                            int64_t{copy.source.x} + copy.source.width,
                                                            int64_t{copy.source.y} + copy.source.height));
                 draw_clear(cmd, pass,
-                           after == SL_COPY_CLEAR_COLOR   ? clear_color
-                           : after == SL_COPY_CLEAR_DEPTH ? clear_depth
-                                                          : clear_both,
+                           clear_pipelines_[after == SL_COPY_CLEAR_COLOR   ? clear_color
+                                            : after == SL_COPY_CLEAR_DEPTH ? clear_depth
+                                                                           : clear_both],
                            copy.clear_depth, copy.clear_color);
             }
         }
@@ -2056,6 +1979,237 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
         present_failed_logged_ = true;
     }
     release_retired();
+}
+
+bool GpuSink::drawable(const sl_view_desc& view) {
+    const sl_viewport& in = view.viewport;
+    return raw(view.anchor) <= SL_ANCHOR_STRETCH && std::isfinite(in.x) && std::isfinite(in.y) &&
+           std::isfinite(in.width) && std::isfinite(in.height) && std::isfinite(in.min_depth) &&
+           std::isfinite(in.max_depth) && in.width >= 0.0f && in.height >= 0.0f;
+}
+
+void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
+                        const Frame& current, uint32_t v, const Mapping& map, uint8_t target) {
+    const sl_view_desc& view = frame.views[v];
+    const sl_viewport& in = view.viewport;
+    const Place at = place(raw(view.anchor));
+    const auto column = [&](float x) { return static_cast<float>(map_column(at, map, x)); };
+    const auto row = [&](float y) { return static_cast<float>(map_row(map, y)); };
+    const float logical_w = static_cast<float>(width_), logical_h = static_cast<float>(height_);
+    gpu::Viewport vp{column(0.0f), row(0.0f), column(logical_w) - column(0.0f), row(logical_h) - row(0.0f), 0.0f, 1.0f};
+    if (in.width > 0.0f && in.height > 0.0f)
+        vp = {column(in.x), row(in.y), column(in.x + in.width) - column(in.x), row(in.y + in.height) - row(in.y),
+              0.0f,         1.0f};
+    if (in.min_depth != 0.0f || in.max_depth != 0.0f) {
+        vp.min_depth = std::clamp(in.min_depth, 0.0f, 1.0f);
+        vp.max_depth = std::clamp(in.max_depth, 0.0f, 1.0f);
+    }
+    gpu::Rect scissor = columns(at, map, 0, 0, width_, height_);
+    if (view.scissor.width > 0) {
+        const int64_t x0 = std::clamp<int64_t>(view.scissor.x, 0, width_);
+        const int64_t y0 = std::clamp<int64_t>(view.scissor.y, 0, height_);
+        const int64_t x1 = std::clamp<int64_t>(int64_t{view.scissor.x} + view.scissor.width, x0, width_);
+        const int64_t y1 = std::clamp<int64_t>(int64_t{view.scissor.y} + view.scissor.height, y0, height_);
+        scissor = columns(at, map, x0, y0, x1, y1);
+    }
+    device_->set_scissor(pass, scissor);
+
+    // The view's clear covers its viewport and scissor, at the clear depth itself: the viewport's depth range does
+    // not apply to it. The 2D layer's clears color alone.
+    const uint32_t clears = view.flags & (target ? SL_VIEW_CLEAR_COLOR : SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    gpu::GraphicsPipeline* clear = !clears  ? nullptr
+                                   : target ? layer_clear(static_cast<gpu::Format>(target))
+                                            : clear_pipelines_[clears == SL_VIEW_CLEAR_COLOR   ? clear_color
+                                                               : clears == SL_VIEW_CLEAR_DEPTH ? clear_depth
+                                                                                               : clear_both];
+    if (clear) {
+        device_->set_viewport(pass, {vp.x, vp.y, vp.width, vp.height, 0.0f, 1.0f});
+        draw_clear(cmd, pass, clear, view.clear_depth, view.clear_color);
+    }
+    device_->set_viewport(pass, vp);
+
+    const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
+    gpu::GraphicsPipeline* bound = nullptr;
+    const MeshMirror* bound_mesh = nullptr;
+    gpu::TextureSamplerBinding bound_texture{};
+    for (uint32_t i = 0; i < frame.draw_count; ++i) {
+        if (frame.draws[i].view.id != v + 1 || !current.draw_ok[i])
+            continue;
+        const sl_draw_desc& d = frame.draws[i].desc;
+        const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
+        const MaterialMirror& material = materials_[handle_index(d.material.id)];
+        if (!mesh.vertices)
+            continue;
+        const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
+        gpu::TextureSamplerBinding sampled{};
+        if (texture) {
+            sampled = {device_texture(*texture), find_sampler(sampler_key(d.textures[0].sampler))};
+            if (!sampled.sampler)
+                continue;
+        }
+        gpu::TextureSamplerBinding combined[SL_DRAW_MAX_TEXTURES] = {};
+        uint32_t sizes[SL_DRAW_MAX_TEXTURES] = {};
+        uint32_t swizzles = 0;
+        if (material.combiner && !combiner_bindings(d, combined, sizes, swizzles))
+            continue;
+        DrawPass passes[2];
+        const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
+        gpu::GraphicsPipeline* pipelines[2] = {};
+        for (uint32_t p = 0; p < pass_count; ++p) {
+            passes[p].key.target = target;
+            pipelines[p] = find_pipeline(passes[p].key);
+        }
+        if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
+            continue;
+        if (pipelines[0] != bound) {
+            device_->bind_pipeline(pass, pipelines[0]);
+            bound = pipelines[0];
+        }
+        Mat34 world;
+        if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count)
+            world = frame.xforms[d.xforms[0].id - 1];
+        Mat44 clip = clip_from_world * world;
+        if (at.stretched)
+            draw_columns(clip, raw(d.anchor));
+        float vs[16];
+        store_columns(clip, vs);
+        device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
+        CombinerUniforms fs{};
+        if (material.combiner) {
+            fs.stage_count = material.stage_count;
+            fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
+                        (mesh.layout.color1_format != no_color ? 2u : 0u) | (mesh.layout.uv_format != no_uv ? 4u : 0u);
+            for (uint32_t n = 0; n < extra_uvs; ++n)
+                if (mesh.layout.uv_formats[n] != no_uv)
+                    fs.inputs |= 8u << n;
+            fs.swap = material.swap;
+            fs.swizzles = swizzles;
+            fs.alpha_cutoff = material.alpha_cutoff;
+            fs.alpha_test = material.alpha_test;
+            for (uint32_t t = 0; t < d.texture_count; ++t)
+                fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
+            fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
+            fs.depth_texture = material.depth_texture;
+            fs.indirect_count = material.indirect_count;
+            std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
+            std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
+            if (const sl_combiner_params* params = d.combiner_params) {
+                for (uint32_t r = 0; r < 4; ++r)
+                    for (uint32_t ch = 0; ch < 4; ++ch) {
+                        fs.registers[r][ch] = register_value(params->registers[r][ch]);
+                        fs.konst[r][ch] = register_value(params->konst[r][ch]);
+                    }
+                fs.fog_a = params->fog_a;
+                fs.fog_c = params->fog_c;
+                fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
+                fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
+                               uint32_t{params->fog_color[2]} << 16;
+                fs.fog_range_center = column(params->fog_range_center);
+                fs.fog_range_scale = 2.0f / vp.width;
+                for (uint32_t n = 0; n < 10; ++n)
+                    fs.fog_range_k[n] = params->fog_range_k[n];
+                fs.depth_bias = params->depth_bias & 0xFFFFFFu;
+                for (uint32_t m = 0; m < 3; ++m)
+                    for (uint32_t r = 0; r < 2; ++r) {
+                        for (uint32_t col = 0; col < 3; ++col)
+                            fs.ind_matrix[2 * m + r][col] = register_value(params->ind_matrix[m][r][col]);
+                        fs.ind_matrix[2 * m + r][3] = -params->ind_scale_exp[m];
+                    }
+                for (uint32_t n = 0; n < 8; ++n)
+                    fs.coord_size[n] = uint32_t{params->texcoord_size[n][0]} | uint32_t{params->texcoord_size[n][1]}
+                                                                                   << 16;
+            }
+            std::memcpy(fs.stages, material.stages, sizeof fs.stages);
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+        } else {
+            const DrawUniforms plain{{d.color.x, d.color.y, d.color.z, d.color.w},
+                                     material.alpha_cutoff,
+                                     texture ? d.textures[0].sampler.lod_bias : 0.0f,
+                                     texture ? texture->swizzle : uint32_t{swizzle_rgba},
+                                     0};
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
+        }
+        if (&mesh != bound_mesh) {
+            const gpu::BufferBinding binding{mesh.vertices, 0};
+            device_->bind_vertex_buffers(pass, 0, &binding, 1);
+            if (mesh.indices)
+                device_->bind_index_buffer(pass, {mesh.indices, 0}, mesh.index_size);
+            bound_mesh = &mesh;
+        }
+        if (material.combiner) {
+            device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, combined, SL_DRAW_MAX_TEXTURES);
+            bound_texture = combined[0];
+        } else if (texture && (sampled.texture != bound_texture.texture || sampled.sampler != bound_texture.sampler)) {
+            device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, &sampled, 1);
+            bound_texture = sampled;
+        }
+        const uint32_t first = d.range.first;
+        const uint32_t count = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
+        const auto draw_range = [&] {
+            if (mesh.indices)
+                device_->draw_indexed(pass, count, 1, first, 0, 0);
+            else
+                device_->draw(pass, count, 1, first, 0);
+        };
+        draw_range();
+        if (pass_count == 2) {
+            device_->bind_pipeline(pass, pipelines[1]);
+            bound = pipelines[1];
+            fs.fog |= 1u << 12;
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+            draw_range();
+        }
+    }
+}
+
+void GpuSink::draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
+    draw_layer(cmd, target, width, height);
+#if SONAR_WITH_UI
+    if (ui_)
+        ui_->draw_over(cmd, target, width, height);
+#endif
+}
+
+void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
+    if (!layer_current_)
+        return;
+    const sl_resolved_frame& frame = layer_frame_;
+    uint32_t first = 0;
+    while (first < frame.view_count && !(frame.views[first].target == SL_TARGET_LAYER && drawable(frame.views[first])))
+        ++first;
+    if (first == frame.view_count)
+        return;
+    const gpu::Format format = device_->texture_desc(target).format;
+    const auto f = static_cast<uint8_t>(format);
+    if (!layer_format(f)) {
+        if (!layer_format_logged_)
+            SL_WARN("render", "the GPU sink cannot draw the 2D layer into a window of this format: it is not drawn");
+        layer_format_logged_ = true;
+        return;
+    }
+    // A window of a new format draws its layer once submit has made the pipelines for it.
+    layer_formats_.fetch_or(uint64_t{1} << f, std::memory_order_relaxed);
+    const Letterbox box = letterbox(target_width_, target_height_, width, height);
+    if (!box.width || !box.height)
+        return;
+    gpu::RenderPassDesc desc{};
+    desc.color[0].texture = target;
+    desc.color[0].load = gpu::LoadOp::load;
+    desc.color[0].store = gpu::StoreOp::store;
+    desc.color_count = 1;
+    gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
+    if (!pass) {
+        if (!present_failed_logged_)
+            SL_ERROR("render", "the GPU sink could not begin the 2D layer in a window: it is not drawn");
+        present_failed_logged_ = true;
+        return;
+    }
+    // The letterbox holds display_width_ x height_ logical pixels.
+    const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
+    for (uint32_t v = first; v < frame.view_count; ++v)
+        if (frame.views[v].target == SL_TARGET_LAYER && drawable(frame.views[v]))
+            draw_view(cmd, pass, frame, *layer_current_, v, map, f);
+    device_->end_render_pass(pass);
 }
 
 bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBinding (&out)[SL_DRAW_MAX_TEXTURES],

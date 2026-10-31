@@ -1,6 +1,7 @@
 // Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform
 // window opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the
-// sink, and the overlay drawn over the letterboxed frame. Needs a GPU.
+// sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, and the
+// overlay drawn over the letterboxed frame. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -46,11 +47,13 @@ class Library {
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
 
-    static void start_render() {
+    static void start_render(uint32_t aspect_width = 0, uint32_t aspect_height = 0) {
         sl_render_desc desc{};
         desc.sink = SL_RENDER_SINK_GPU;
         desc.width = desc.height = size;
         desc.pipeline_cache = "";
+        desc.aspect_width = aspect_width;
+        desc.aspect_height = aspect_height;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
 };
@@ -88,18 +91,60 @@ bool near(Rgba a, Rgba b) {
 }
 #define CHECK_PIXEL(pixels, x, y, ...) CHECK(near((pixels).at(x, y), Rgba{__VA_ARGS__}))
 
-// One frame of a full view cleared to red, presented by the sink.
-void render_red() {
-    sl_frame* frame = sl_frame_begin();
-    REQUIRE(frame != nullptr);
+// A view with an identity camera, so positions are clip coordinates, clearing its color.
+sl_view_desc view(sl_vec4 clear, uint32_t target = SL_TARGET_MAIN) {
     sl_view_desc v{};
     v.camera.view = sonar::Mat34{};
     v.camera.projection = sonar::Mat44{};
     v.flags = SL_VIEW_CLEAR_COLOR;
-    v.clear_color = {1.0f, 0.0f, 0.0f, 1.0f};
+    v.clear_color = clear;
+    v.target = target;
+    return v;
+}
+
+// One frame of a full view cleared to red, presented by the sink.
+void render_red() {
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view_desc v = view({1.0f, 0.0f, 0.0f, 1.0f});
     (void)sl_frame_view(frame, &v);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+}
+
+// A rectangle in clip space, wound counter-clockwise.
+sl_mesh quad(float x0, float y0, float x1, float y1) {
+    static const sl_vertex_attribute position[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    const float v[] = {x0, y0, 0.5f, x1, y0, 0.5f, x1, y1, 0.5f, x0, y0, 0.5f, x1, y1, 0.5f, x0, y1, 0.5f};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 6;
+    desc.vertex_stride = 12;
+    desc.attributes = position;
+    desc.attribute_count = 1;
+    desc.primitive = SL_PRIMITIVE_TRIANGLES;
+    desc.vertices = v;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+sl_material opaque() {
+    sl_material_desc desc{};
+    desc.blend = SL_BLEND_OPAQUE;
+    desc.cull = SL_CULL_BACK;
+    const sl_material m = sl_material_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+void draw(sl_frame* frame, sl_view v, sl_mesh mesh, sl_material material, sl_vec4 color,
+          sl_anchor anchor = SL_ANCHOR_CENTER) {
+    sl_draw_desc desc{};
+    desc.mesh = mesh;
+    desc.material = material;
+    desc.color = color;
+    desc.anchor = anchor;
+    REQUIRE_EQ(sl_draw(frame, v, &desc), SL_OK);
 }
 
 void present(sl_window window) {
@@ -145,6 +190,88 @@ TEST_CASE("gpu window: a virtual window shows the main target letterboxed") {
     present(wide);
     const Pixels after(wide, 2 * size, size);
     CHECK_PIXEL(after, 16, 8, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu window: the 2D layer draws over the main target at the window's resolution") {
+    Library lib;
+    Library::start_render();
+    // The 16 x 16 target is letterboxed into the middle 32 x 32, two window pixels a side for each logical pixel.
+    constexpr uint32_t width = 64, height = 32;
+    const sl_window window = virtual_window(width, height);
+    const sl_mesh sliver = quad(-1.0f, -1.0f, -0.875f, 1.0f); // half a logical column of the layer view
+    const sl_material material = opaque();
+
+    for (int i = 0; i < 2; ++i) { // a window of a format submit has not seen draws once the next submit makes it
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc main = view({1.0f, 0.0f, 0.0f, 1.0f});
+        (void)sl_frame_view(frame, &main);
+        sl_view_desc layer = view({0.0f, 1.0f, 0.0f, 1.0f}, SL_TARGET_LAYER);
+        layer.viewport = {4.0f, 4.0f, 8.0f, 8.0f, 0.0f, 0.0f};
+        const sl_view l = sl_frame_view(frame, &layer);
+        REQUIRE(l.id != 0);
+        draw(frame, l, sliver, material, {0.0f, 0.0f, 1.0f, 1.0f});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        present(window);
+    }
+    const Pixels p(window, width, height);
+    CHECK_PIXEL(p, 8, 16, 0, 0, 0, 255);    // the bar
+    CHECK_PIXEL(p, 20, 4, 255, 0, 0, 255);  // the main target
+    CHECK_PIXEL(p, 30, 12, 0, 255, 0, 255); // the layer's clear: logical 4 to 12, window 24 to 40
+    CHECK_PIXEL(p, 39, 23, 0, 255, 0, 255);
+    CHECK_PIXEL(p, 40, 16, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 24, 16, 0, 0, 255, 255); // the sliver: one window column, half a logical one
+    CHECK_PIXEL(p, 25, 16, 0, 255, 0, 255);
+
+    // The main target holds none of it.
+    uint8_t target[size * size * 4];
+    REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
+    const uint8_t* middle = target + (size_t{8} * size + 8) * 4;
+    CHECK(near({middle[0], middle[1], middle[2], middle[3]}, {255, 0, 0, 255}));
+}
+
+TEST_CASE("gpu window: the 2D layer is placed by its anchors on a wider display") {
+    Library lib;
+    Library::start_render(2, 1); // 32 x 16 logical, two window pixels a side in a 64 x 32 window
+    constexpr uint32_t width = 64, height = 32;
+    const sl_window window = virtual_window(width, height);
+    const sl_mesh left_edge = quad(-1.0f, -1.0f, -0.5f, 1.0f); // logical columns 0 to 4
+    const sl_material material = opaque();
+
+    for (int i = 0; i < 2; ++i) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc main = view({1.0f, 0.0f, 0.0f, 1.0f});
+        (void)sl_frame_view(frame, &main);
+        sl_view_desc left = view({0.0f, 1.0f, 0.0f, 1.0f}, SL_TARGET_LAYER);
+        left.anchor = SL_ANCHOR_LEFT;
+        left.viewport = {0.0f, 0.0f, 4.0f, 8.0f, 0.0f, 0.0f};
+        (void)sl_frame_view(frame, &left);
+        sl_view_desc right = view({0.0f, 0.0f, 1.0f, 1.0f}, SL_TARGET_LAYER);
+        right.anchor = SL_ANCHOR_RIGHT;
+        right.viewport = {12.0f, 0.0f, 4.0f, 8.0f, 0.0f, 0.0f};
+        (void)sl_frame_view(frame, &right);
+        // Stretched, with no clear: a draw keeps its logical width, moved by its own anchor.
+        sl_view_desc stretched = view({}, SL_TARGET_LAYER);
+        stretched.flags = 0;
+        stretched.anchor = SL_ANCHOR_STRETCH;
+        stretched.viewport = {0.0f, 8.0f, 16.0f, 8.0f, 0.0f, 0.0f};
+        const sl_view s = sl_frame_view(frame, &stretched);
+        draw(frame, s, left_edge, material, {1.0f, 1.0f, 0.0f, 1.0f}, SL_ANCHOR_RIGHT);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        present(window);
+    }
+    const Pixels p(window, width, height);
+    CHECK_PIXEL(p, 4, 8, 0, 255, 0, 255);  // left: display columns 0 to 4
+    CHECK_PIXEL(p, 12, 8, 0, 0, 0, 255);   // outside the main view
+    CHECK_PIXEL(p, 20, 8, 255, 0, 0, 255); // the main view: display columns 8 to 24
+    CHECK_PIXEL(p, 60, 8, 0, 0, 255, 255); // right: display columns 28 to 32
+    CHECK_PIXEL(p, 52, 8, 0, 0, 0, 255);
+    CHECK_PIXEL(p, 34, 24, 255, 255, 0, 255); // the draw: display columns 16 to 20 of the stretched rows
+    CHECK_PIXEL(p, 30, 24, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 42, 24, 255, 0, 0, 255);
 }
 
 #if SONAR_TEST_UI

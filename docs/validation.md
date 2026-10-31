@@ -18,6 +18,8 @@ The GPU tier's tests never skip. On a host without a GPU they fail, so the tier 
 
 `gpu_render` draws through the GPU sink at 64 × 64 and reads the pixels back. It covers clears, culling and winding, depth, each blend mode, the alpha cutoff, viewports and scissors, vertex colors, 16-bit indices, ranges, lines and points, textures, blending between ticks, the pipeline list, the render scale, set at init or changed while running, and a wider display: views, draws and copies placed by their anchors, and the aspect ratio's checks. It also checks that the GPU sink's frame hashes equal the null sink's. Most pixels match within 1 per channel, for rounding; an interpolated color is checked within 2, and the scaled targets exactly against the 1x pixels.
 
+`gpu_window` presents the GPU sink into virtual windows and reads them back: the main target letterboxed into windows of other shapes, windows made before and after the sink, the 2D layer drawn over it at the window's resolution and placed by its anchors on a wider display, and, with the UI, the overlay.
+
 ## The FIFO-log oracle
 
 Dolphin can record a game's GPU command stream to a FIFO log (`.dff`). The log holds:

@@ -314,6 +314,8 @@ The description covers:
 - **Depth.** Compare function, write, depth from texture.
 - **Cull mode.**
 
+The material decoder (`sonar/gx/material.h`) builds a description from GX register state. It tracks the BP and XF registers a display list or FIFO log writes, applying BP masks as the GPU does. A combiner register and a konst color share each of their BP addresses; the state keeps the last write of each kind. The decode covers the combiner stages, swap tables, alpha test, blend, depth and framebuffer format so far; texture coordinate generation, lighting channels, indirect stages and fog come next. Its values are numbered as the GX API numbers them. Two states describe the same material exactly when their decoded bytes are equal, so a decoded material can key a cache directly. The combiner registers' starting values and the konst colors decode separately, as per-draw parameters.
+
 Values that change per draw live outside the material, in per-draw parameters, which can be interpolated:
 
 - constant colors;

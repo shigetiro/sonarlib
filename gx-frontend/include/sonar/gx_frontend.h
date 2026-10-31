@@ -97,15 +97,15 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
    what it took is recorded. */
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
-/* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles
-   only, with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the
-   depth test and write, the color and alpha writes, and the alpha cutoff of an alpha test one GEQUAL or GREATER
-   comparison decides. Blending and subtraction are SL_BLEND_CUSTOM equations, as Dolphin maps them: a source
-   factor's COLOR is the destination's color, a destination factor's the source's, alpha reads alpha in their place,
-   and a target without alpha (any pixel format but RGBA6) reads its alpha as 1 and is not written alpha.
-   Destination alpha blends alpha by ONE and ZERO, though the alpha written is the fragment's, not its constant. A
-   logic op is opaque, and a depth function other than NEVER and ALWAYS passes the nearer fragment. combiner, when not
-   NULL, receives the material's stages, swap tables, alpha test and fog, each field as GX numbers it, with a stage's
+/* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles only,
+   with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the depth test and
+   write, the color and alpha writes, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides.
+   Blending and subtraction are SL_BLEND_CUSTOM equations, as Dolphin maps them: a source factor's COLOR is the
+   destination's color, a destination factor's the source's, alpha reads alpha in their place, and a target without
+   alpha (any pixel format but RGBA6) reads its alpha as 1 and is not written alpha. Destination alpha blends alpha by
+   ONE and ZERO; the combiner writes its constant. A logic op is opaque, and a depth function other than NEVER and
+   ALWAYS passes the nearer fragment. combiner, when not NULL, receives the material's stages, swap tables, alpha test
+   and fog, each field as GX numbers it, and an RGBA6 EFB's 6-bit output, dither and destination alpha, with a stage's
    texture map as its texture slot, an alpha test that keeps every alpha off and fog functions 1 and 3 linear, and
    out->combiner points to it, with no alpha cutoff; NULL leaves out->combiner NULL and the cutoff in place. 0, with a
    zeroed out and combiner, when the draws change nothing on screen: no color, alpha or depth written (ZERO and ONE

@@ -525,7 +525,12 @@ typedef enum sl_combiner_output {
    density d is the distance less fog_c, clamped to 0 to 1, through the function: LINEAR keeps it, EXP is 1 - 2^(-8d),
    EXP2 1 - 2^(-8d^2), REVEXP 2^(-8(1 - d)) and REVEXP2 2^(-8(1 - d)^2); a distance that is not a number has a density
    of 0. With f the density in 256ths, rounded, each color channel becomes (color * (256 - f) + fog color * f) / 256,
-   rounded down. */
+   rounded down.
+
+   With constant_alpha, GX's destination alpha, the target's alpha is written as constant_alpha_value, quantized as
+   the output is, in place of what the blend's alpha equation would write; the color's blend factors and the alpha
+   cutoff still read the combiner's alpha. The GPU sink draws such a draw twice when its color blends by the
+   source's alpha, the second time writing the constant alone where the first passed the depth test. */
 typedef struct sl_combiner_desc {
     uint8_t stage_count;                              /* 1 to SL_COMBINER_MAX_STAGES */
     sl_combiner_stage stages[SL_COMBINER_MAX_STAGES]; /* those past the count are ignored */
@@ -539,6 +544,8 @@ typedef struct sl_combiner_desc {
     uint8_t indirect_count; /* 0 to SL_COMBINER_MAX_INDIRECTS */
     sl_combiner_indirect indirects[SL_COMBINER_MAX_INDIRECTS]; /* those past the count are ignored */
     uint8_t output;                                            /* sl_combiner_output */
+    uint8_t constant_alpha;       /* 1: the target's alpha is written as constant_alpha_value; 0: the combiner's */
+    uint8_t constant_alpha_value; /* 0 to 255 */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's

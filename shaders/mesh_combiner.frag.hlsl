@@ -14,7 +14,8 @@ cbuffer Combiner : register(b0, space3) {
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
     uint alpha_test;
-    uint fog;           // the material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8
+    uint fog;           // the material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8,
+                        // and its constant alpha from bit 16, written when bit 12 is set
     uint indirect_count;
     float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
     int4 registers[4];  // PREV and REG0 to REG2 before the first stage
@@ -441,8 +442,13 @@ float4 main(Input input) : SV_Target0 {
     // RGBA6 keeps each channel's top 6 bits, read back as the GameCube reads them, with their top bits repeated
     // below. Dolphin divides by 63 instead, which can differ by 1.
     const int4 six = fogged >> 2;
-    const float4 result = float4(output != 0u ? (six << 2) | (six >> 4) : fogged) / 255.0;
+    float4 result = float4(output != 0u ? (six << 2) | (six >> 4) : fogged) / 255.0;
     if (result.a < alpha_cutoff)
         discard;
+    // The constant alpha, quantized as the output is (render.h, sl_combiner_desc).
+    if ((fog & 0x1000u) != 0u) {
+        const int a = int((fog >> 16) & 255u);
+        result.a = float(output != 0u ? ((a >> 2) << 2) | (a >> 6) : a) / 255.0;
+    }
     return result;
 }

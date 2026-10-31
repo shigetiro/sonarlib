@@ -93,11 +93,11 @@ struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
     sl_blend_equation equation;
-    uint8_t pad[3];
+    uint8_t pad[1];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 3,
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 1,
               "MaterialKey has padding");
 
 struct CachedMaterial {
@@ -258,8 +258,13 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
                                      (m.fog_type & uint32_t{SL_FOG_ORTHO}));
         c.fog_range = m.fog_range;
     }
-    if (m.pixel_format == SL_GX_PF_RGBA6_Z24)
+    if (m.pixel_format == SL_GX_PF_RGBA6_Z24) {
         c.output = static_cast<uint8_t>(m.dither ? SL_COMBINER_OUTPUT_RGBA6_DITHER : SL_COMBINER_OUTPUT_RGBA6);
+        if (m.dst_alpha_enable) {
+            c.constant_alpha = 1;
+            c.constant_alpha_value = m.dst_alpha;
+        }
+    }
 }
 
 // Whether a combiner's coordinates go through indirect texturing: it has lookups, or a stage wraps or adds them.

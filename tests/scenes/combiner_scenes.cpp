@@ -72,6 +72,9 @@ struct Cell {
     sl_vec4 color0 = white, color1 = white;
     float uv0[2] = {0.25f, 0.5f}, uv1[2] = {0.75f, 0.5f};
     float alpha_cutoff = 0.0f;
+    sl_blend blend = SL_BLEND_OPAQUE; // over the clear color
+    sl_blend_equation equation{};
+    uint32_t flags = 0; // SL_MATERIAL_*
     bool empty = false; // leaves the cell to the clear color
 
     Cell& add(const sl_combiner_stage& s) {
@@ -123,6 +126,9 @@ sl_mesh cell_mesh(int index, const Cell& c) {
 sl_material combiner_material(const Cell& c) {
     sl_material_desc desc{};
     desc.alpha_cutoff = c.alpha_cutoff;
+    desc.blend = c.blend;
+    desc.blend_equation = c.equation;
+    desc.flags = c.flags;
     desc.combiner = &c.combiner;
     const sl_material m = sl_material_create(&desc);
     REQUIRE(m.id != 0);
@@ -780,5 +786,55 @@ SCENE(combiner_output, 0) {
     cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6, 255, 0, 3, 252));
     // Dithered: 255 and 0 stay, and blue 126 plus the pattern is 125, 130, 130, 125.
     cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6_DITHER, 255, 0, 128, 255));
+    draw_cells(cells);
+}
+
+// The constant alpha, GX's destination alpha: REG0's 200, 100, 50, 64 written with an alpha of 100 over the clear
+// color, which blends by the combiner's alpha, 64 / 255, and the cutoff reads it too.
+SCENE(combiner_constant_alpha, 0) {
+    const sl_combiner_stage pass =
+        stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0), unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0));
+    const auto constant = [&](sl_blend blend, uint8_t value = 100, uint32_t flags = 0) {
+        Cell c = cell(pass).reg(1, 200, 100, 50, 64);
+        c.combiner.constant_alpha = 1;
+        c.combiner.constant_alpha_value = value;
+        c.blend = blend;
+        c.flags = flags;
+        return c;
+    };
+    std::vector<Cell> cells;
+    // 200, 100, 50, 100: opaque, in one pass.
+    cells.push_back(constant(SL_BLEND_OPAQUE));
+    // 88, 83, 89, 100: ALPHA blends the color by 64 / 255, then the constant is written alone.
+    cells.push_back(constant(SL_BLEND_ALPHA));
+    // 251, 177, 152, 100: ONE and ONE, which reads no alpha, in one pass; the constant replaces the alpha's sum.
+    {
+        Cell c = constant(SL_BLEND_CUSTOM);
+        c.equation = {SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD,
+                      SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD};
+        cells.push_back(c);
+    }
+    // 88, 83, 89, 255: alpha not written, so the clear's is kept.
+    cells.push_back(constant(SL_BLEND_ALPHA, 100, SL_MATERIAL_NO_ALPHA_WRITE));
+    // 51, 77, 102, 100: color not written, the constant alone.
+    cells.push_back(constant(SL_BLEND_ALPHA, 100, SL_MATERIAL_NO_COLOR_WRITE));
+    // 90, 83, 88, 101: RGBA6, the color and alpha 203, 101, 48, 65 blended, and the constant 25 in 6 bits.
+    {
+        Cell c = constant(SL_BLEND_ALPHA);
+        c.combiner.output = SL_COMBINER_OUTPUT_RGBA6;
+        cells.push_back(c);
+    }
+    // 200, 100, 50, 200: a cutoff of 0.2 keeps the combiner's alpha of 64 / 255.
+    {
+        Cell c = constant(SL_BLEND_OPAQUE, 200);
+        c.alpha_cutoff = 0.2f;
+        cells.push_back(c);
+    }
+    // 51, 77, 102, 255: a cutoff of 0.3 discards it, though the constant would pass.
+    {
+        Cell c = constant(SL_BLEND_ALPHA, 200);
+        c.alpha_cutoff = 0.3f;
+        cells.push_back(c);
+    }
     draw_cells(cells);
 }

@@ -268,8 +268,9 @@ struct MaterialMirror {
     uint32_t id = 0;
     uint8_t blend = 0, cull = 0, depth = 0;
     sl_blend_equation equation = {};
-    uint8_t writes = 0;    // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
-    bool combiner = false; // drawn by mesh_combiner.frag
+    uint8_t writes = 0;          // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
+    bool combiner = false;       // drawn by mesh_combiner.frag
+    bool constant_alpha = false; // the combiner's sl_combiner_desc::constant_alpha
     float alpha_cutoff = 0.0f;
     // A combiner's stages and swap tables as mesh_combiner.frag reads them (CombinerUniforms).
     uint32_t stage_count = 0;
@@ -315,7 +316,8 @@ struct CombinerUniforms {
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
     uint32_t alpha_test;
-    // The material's sl_fog in 4 bits, its range adjustment at bit 4, and its sl_combiner_output from bit 8.
+    // The material's sl_fog in 4 bits, its range adjustment at bit 4, its sl_combiner_output from bit 8, and its
+    // constant alpha in 8 bits from bit 16, written in place of the combiner's when the pass sets bit 12.
     uint32_t fog;
     uint32_t indirect_count;
     float lod_bias[SL_DRAW_MAX_TEXTURES];
@@ -434,43 +436,38 @@ gpu::CullMode cull_mode(uint32_t cull) {
     }
 }
 
-// The main target's alpha keeps coverage: ALPHA adds the fragment's, ADD and MULTIPLY leave it. CUSTOM's factors
-// are gpu::BlendFactor's first ten, in order.
+// A blend mode's equation: CUSTOM's own, or the one the mode stands for. The main target's alpha keeps coverage:
+// ALPHA adds the fragment's, ADD and MULTIPLY leave it.
+sl_blend_equation custom_equation(uint32_t blend, const sl_blend_equation& equation) {
+    constexpr uint8_t zero = SL_BLEND_FACTOR_ZERO, one = SL_BLEND_FACTOR_ONE, src_alpha = SL_BLEND_FACTOR_SRC_ALPHA,
+                      inv_src_alpha = SL_BLEND_FACTOR_INV_SRC_ALPHA, dst_color = SL_BLEND_FACTOR_DST_COLOR,
+                      add = SL_BLEND_OP_ADD;
+    switch (blend) {
+    case SL_BLEND_ALPHA: return {src_alpha, inv_src_alpha, add, one, inv_src_alpha, add};
+    case SL_BLEND_ADD: return {src_alpha, one, add, zero, one, add};
+    case SL_BLEND_MULTIPLY: return {dst_color, zero, add, zero, one, add};
+    case SL_BLEND_CUSTOM: return equation;
+    default: return {one, zero, add, one, zero, add};
+    }
+}
+
+// CUSTOM's factors are gpu::BlendFactor's first ten, in order.
 gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation = {}, uint32_t writes = 0) {
     using F = gpu::BlendFactor;
     gpu::ColorTarget t{};
     t.format = color_format;
     t.blend = blend != SL_BLEND_OPAQUE;
-    t.src_alpha = F::zero;
-    t.dst_alpha = F::one;
-    switch (blend) {
-    case SL_BLEND_ALPHA:
-        t.src_color = F::src_alpha;
-        t.dst_color = F::one_minus_src_alpha;
-        t.src_alpha = F::one;
-        t.dst_alpha = F::one_minus_src_alpha;
-        break;
-    case SL_BLEND_ADD:
-        t.src_color = F::src_alpha;
-        t.dst_color = F::one;
-        break;
-    case SL_BLEND_MULTIPLY:
-        t.src_color = F::dst_color;
-        t.dst_color = F::zero;
-        break;
-    case SL_BLEND_CUSTOM: {
+    if (t.blend) {
+        const sl_blend_equation e = custom_equation(blend, equation);
         const auto op = [](uint8_t o) {
             return o == SL_BLEND_OP_SUBTRACT ? gpu::BlendOp::reverse_subtract : gpu::BlendOp::add;
         };
-        t.src_color = static_cast<F>(equation.color_src);
-        t.dst_color = static_cast<F>(equation.color_dst);
-        t.color_op = op(equation.color_op);
-        t.src_alpha = static_cast<F>(equation.alpha_src);
-        t.dst_alpha = static_cast<F>(equation.alpha_dst);
-        t.alpha_op = op(equation.alpha_op);
-        break;
-    }
-    default: break;
+        t.src_color = static_cast<F>(e.color_src);
+        t.dst_color = static_cast<F>(e.color_dst);
+        t.color_op = op(e.color_op);
+        t.src_alpha = static_cast<F>(e.alpha_src);
+        t.dst_alpha = static_cast<F>(e.alpha_dst);
+        t.alpha_op = op(e.alpha_op);
     }
     const uint8_t mask =
         static_cast<uint8_t>(((writes & SL_MATERIAL_NO_COLOR_WRITE) ? 0 : gpu::write_r | gpu::write_g | gpu::write_b) |
@@ -592,6 +589,42 @@ class GpuSink final : public RenderSink {
         key.cull = mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES ? material.cull : uint8_t{SL_CULL_NONE};
         key.depth = material.depth;
         return key;
+    }
+    // A draw's passes, with whether each writes the constant alpha (CombinerUniforms::fog's bit 12). A constant
+    // alpha is written by ONE and ZERO; when the color blends by the source's alpha, the color is drawn first with
+    // the combiner's alpha and its alpha masked, then the constant alone, opaque, where the color passed the depth
+    // test: LEQUAL passes again at the depth the first pass left.
+    struct DrawPass {
+        PipelineKey key;
+        bool constant = false;
+    };
+    static uint32_t draw_passes(const MeshMirror& mesh, const MaterialMirror& material, bool textured,
+                                DrawPass (&out)[2]) {
+        out[0] = {draw_key(mesh, material, textured), false};
+        PipelineKey& key = out[0].key;
+        if (!material.constant_alpha || (key.writes & SL_MATERIAL_NO_ALPHA_WRITE))
+            return 1;
+        out[0].constant = true;
+        if (key.blend == SL_BLEND_OPAQUE)
+            return 1;
+        sl_blend_equation e = custom_equation(key.blend, key.equation);
+        e.alpha_src = SL_BLEND_FACTOR_ONE;
+        e.alpha_dst = SL_BLEND_FACTOR_ZERO;
+        e.alpha_op = SL_BLEND_OP_ADD;
+        const auto source_alpha = [](uint8_t f) {
+            return f == SL_BLEND_FACTOR_SRC_ALPHA || f == SL_BLEND_FACTOR_INV_SRC_ALPHA;
+        };
+        key.blend = SL_BLEND_CUSTOM;
+        key.equation = e;
+        if ((key.writes & SL_MATERIAL_NO_COLOR_WRITE) || (!source_alpha(e.color_src) && !source_alpha(e.color_dst)))
+            return 1;
+        out[1] = out[0];
+        out[0].constant = false;
+        out[0].key.writes |= SL_MATERIAL_NO_ALPHA_WRITE;
+        out[1].key.blend = SL_BLEND_OPAQUE;
+        out[1].key.equation = {};
+        out[1].key.writes |= SL_MATERIAL_NO_COLOR_WRITE;
+        return 2;
     }
     // Main thread: the key's pipeline, or null when it was never made or making it failed.
     gpu::GraphicsPipeline* find_pipeline(const PipelineKey& key) const;
@@ -908,6 +941,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.writes = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE));
     m.alpha_cutoff = material.alpha_cutoff;
     m.combiner = material.has_combiner;
+    m.constant_alpha = false;
     m.stage_count = 0;
     m.swap = 0;
     m.alpha_test = 0;
@@ -940,6 +974,10 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     if (c.fog & 7u)
         m.fog = uint32_t{c.fog} | uint32_t{c.fog_range} << 4;
     m.fog |= uint32_t{c.output} << 8;
+    if (c.constant_alpha) {
+        m.constant_alpha = true;
+        m.fog |= uint32_t{c.constant_alpha_value} << 16;
+    }
 }
 
 void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* data) {
@@ -1349,12 +1387,15 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             for (uint32_t t = 0; t < d.texture_count; ++t)
                 if (d.textures[t].texture.id && textures_[handle_index(d.textures[t].texture.id)].texture)
                     claim_sampler(sampler_key(d.textures[t].sampler));
-        const PipelineKey key = draw_key(mesh, material, textured);
-        if (have_last && key == last)
-            continue;
-        claim_pipeline(key);
-        last = key;
-        have_last = true;
+        DrawPass passes[2];
+        const uint32_t pass_count = draw_passes(mesh, material, textured, passes);
+        for (uint32_t p = 0; p < pass_count; ++p) {
+            if (have_last && passes[p].key == last)
+                continue;
+            claim_pipeline(passes[p].key);
+            last = passes[p].key;
+            have_last = true;
+        }
     }
     if (!claimed_.empty() && make_claimed() != 0)
         list_stale_ = true;
@@ -1543,12 +1584,16 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             uint32_t swizzles = 0;
             if (material.combiner && !combiner_bindings(d, combined, sizes, swizzles))
                 continue;
-            gpu::GraphicsPipeline* pipeline = find_pipeline(draw_key(mesh, material, texture != nullptr));
-            if (!pipeline)
+            DrawPass passes[2];
+            const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
+            gpu::GraphicsPipeline* pipelines[2] = {};
+            for (uint32_t p = 0; p < pass_count; ++p)
+                pipelines[p] = find_pipeline(passes[p].key);
+            if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
                 continue;
-            if (pipeline != bound) {
-                device_->bind_pipeline(pass, pipeline);
-                bound = pipeline;
+            if (pipelines[0] != bound) {
+                device_->bind_pipeline(pass, pipelines[0]);
+                bound = pipelines[0];
             }
             Mat34 world;
             if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count)
@@ -1556,8 +1601,8 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             float vs[16];
             store_columns(clip_from_world * world, vs);
             device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
+            CombinerUniforms fs{};
             if (material.combiner) {
-                CombinerUniforms fs{};
                 fs.stage_count = material.stage_count;
                 fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
                             (mesh.layout.color1_format != no_color ? 2u : 0u) |
@@ -1571,7 +1616,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 fs.alpha_test = material.alpha_test;
                 for (uint32_t t = 0; t < d.texture_count; ++t)
                     fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
-                fs.fog = material.fog;
+                fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
                 fs.indirect_count = material.indirect_count;
                 std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
                 std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
@@ -1603,12 +1648,12 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 std::memcpy(fs.stages, material.stages, sizeof fs.stages);
                 device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
             } else {
-                const DrawUniforms fs{{d.color.x, d.color.y, d.color.z, d.color.w},
-                                      material.alpha_cutoff,
-                                      texture ? d.textures[0].sampler.lod_bias : 0.0f,
-                                      texture ? texture->swizzle : uint32_t{swizzle_rgba},
-                                      0};
-                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+                const DrawUniforms plain{{d.color.x, d.color.y, d.color.z, d.color.w},
+                                         material.alpha_cutoff,
+                                         texture ? d.textures[0].sampler.lod_bias : 0.0f,
+                                         texture ? texture->swizzle : uint32_t{swizzle_rgba},
+                                         0};
+                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
             }
             if (&mesh != bound_mesh) {
                 const gpu::BufferBinding binding{mesh.vertices, 0};
@@ -1627,10 +1672,20 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             }
             const uint32_t first = d.range.first;
             const uint32_t count = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
-            if (mesh.indices)
-                device_->draw_indexed(pass, count, 1, first, 0, 0);
-            else
-                device_->draw(pass, count, 1, first, 0);
+            const auto draw_range = [&] {
+                if (mesh.indices)
+                    device_->draw_indexed(pass, count, 1, first, 0, 0);
+                else
+                    device_->draw(pass, count, 1, first, 0);
+            };
+            draw_range();
+            if (pass_count == 2) {
+                device_->bind_pipeline(pass, pipelines[1]);
+                bound = pipelines[1];
+                fs.fog |= 1u << 12;
+                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+                draw_range();
+            }
         }
 
         // The view's copies, each between passes on the main target, then its clear in the next.

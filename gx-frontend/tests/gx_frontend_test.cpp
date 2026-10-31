@@ -847,7 +847,7 @@ TEST_CASE("gx front end: fog goes to the combiner, its range table in core's ord
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: the pixel format quantizes the combiner's output and the clears") {
+TEST_CASE("gx front end: the pixel format quantizes the combiner's output and the clears, and keeps alpha") {
     // RGBA6 writes 6 bits, dithered when the material dithers; the other formats write the combiner's 8.
     sl_gx_material m = drawing_material();
     sl_material_desc d;
@@ -865,6 +865,16 @@ TEST_CASE("gx front end: the pixel format quantizes the combiner's output and th
         m.dither = o.dither;
         REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
         CHECK_EQ(c.output, o.output);
+    }
+    // Destination alpha writes its constant to an RGBA6 EFB alone, the only one with alpha.
+    m.dst_alpha_enable = 1;
+    m.dst_alpha = 0x40;
+    for (const auto& o : outputs) {
+        m.pixel_format = o.pixel_format;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+        const bool rgba6 = o.pixel_format == SL_GX_PF_RGBA6_Z24;
+        CHECK_EQ(c.constant_alpha, rgba6 ? 1u : 0u);
+        CHECK_EQ(c.constant_alpha_value, rgba6 ? 0x40u : 0u);
     }
 
     // The clear color 201, 102, 51, 128 and depth 0x123456, kept as the EFB keeps them: RGBA6's 6 bits a channel and

@@ -48,11 +48,7 @@ typedef enum sl_gx_texture_format {
 } sl_gx_texture_format;
 
 /* Palette entry formats, as GX numbers them. Entries are 16-bit, big-endian. */
-typedef enum sl_gx_tlut_format {
-    SL_GX_TL_IA8 = 0x0,
-    SL_GX_TL_RGB565 = 0x1,
-    SL_GX_TL_RGB5A3 = 0x2
-} sl_gx_tlut_format;
+typedef enum sl_gx_tlut_format { SL_GX_TL_IA8 = 0x0, SL_GX_TL_RGB565 = 0x1, SL_GX_TL_RGB5A3 = 0x2 } sl_gx_tlut_format;
 
 typedef enum sl_gx_target {
     SL_GX_TARGET_RGBA8 = 0,
@@ -96,8 +92,7 @@ SL_API size_t sl_gx_texture_decode(const sl_gx_texture* texture, sl_gx_target ta
 /* Decodes count palette entries to RGBA8, 4 bytes each, for a palette texture that a shader looks indices up in.
    Returns the bytes written: 0, writing nothing, for an unknown format, a count of 0 or past
    SL_GX_TLUT_MAX_ENTRIES, a null pointer, or out_size below count * 4. */
-SL_API size_t sl_gx_tlut_decode(sl_gx_tlut_format format, const void* tlut, uint32_t count, void* out,
-                                size_t out_size);
+SL_API size_t sl_gx_tlut_decode(sl_gx_tlut_format format, const void* tlut, uint32_t count, void* out, size_t out_size);
 
 SL_EXTERN_C_END
 

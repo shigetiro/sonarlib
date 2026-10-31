@@ -263,6 +263,8 @@ Handles are hashed as their values, so the same sequence of creates gives the sa
 
 The importer turns GX quads and fans into triangle lists. Separately indexed GX attributes are de-indexed into unified vertices.
 
+The display-list decoder is in `formats/gx` (`sonar/gx/display_list.h`). It decodes each draw command's vertices, direct or read from their arrays, to floats and RGBA8, and passes the BP, CP and XF register writes a list carries to the caller. `sl_gx_triangulate` turns each primitive into a triangle or line list that keeps GX's winding; the material's cull mode decides which side is the front.
+
 **Immediate geometry.** Vertices written during recording, for game code that builds geometry every tick: particles, trails, weather, debug drawing. Immediate geometry carries an identity like a transform, so positions can be blended between ticks on the GPU.
 
 **Textures.** The importer decodes GX formats into GPU formats once:

@@ -119,16 +119,19 @@ TEST_CASE("gx texture: I4 places nibbles left to right, tile by tile") {
 TEST_CASE("gx texture: texels in a tile's padding are skipped") {
     // 5 x 3 of I8 is one 8 x 4 tile; texel (x, y) is byte y * 8 + x.
     std::vector<uint8_t> data(32);
-    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>(i);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<uint8_t>(i);
     const auto r8 = decode(texture(SL_GX_TF_I8, 5, 3, data), SL_GX_TARGET_R8);
     REQUIRE_EQ(r8.size(), size_t{15});
     for (uint32_t y = 0; y < 3; ++y)
-        for (uint32_t x = 0; x < 5; ++x) CHECK_EQ(r8[y * 5 + x], y * 8 + x);
+        for (uint32_t x = 0; x < 5; ++x)
+            CHECK_EQ(r8[y * 5 + x], y * 8 + x);
 
     // 6 x 5 of RGB565 is 2 x 2 tiles of 4 x 4; the value is the texel's tile and place in it.
     std::vector<uint8_t> tiles(128);
     for (uint32_t tile = 0; tile < 4; ++tile)
-        for (uint32_t i = 0; i < 16; ++i) tiles[tile * 32 + i * 2 + 1] = static_cast<uint8_t>(tile << 4 | i);
+        for (uint32_t i = 0; i < 16; ++i)
+            tiles[tile * 32 + i * 2 + 1] = static_cast<uint8_t>(tile << 4 | i);
     const auto rgb = decode(texture(SL_GX_TF_RGB565, 6, 5, tiles), SL_GX_TARGET_RGB565);
     REQUIRE_EQ(rgb.size(), size_t{60});
     for (uint32_t y = 0; y < 5; ++y) {
@@ -282,7 +285,8 @@ constexpr std::array<uint8_t, 8> solid(uint8_t hi, uint8_t lo) { return {hi, lo,
 
 std::vector<uint8_t> cmpr_tile(const std::array<std::array<uint8_t, 8>, 4>& blocks) {
     std::vector<uint8_t> tile;
-    for (const auto& b : blocks) tile.insert(tile.end(), b.begin(), b.end());
+    for (const auto& b : blocks)
+        tile.insert(tile.end(), b.begin(), b.end());
     return tile;
 }
 
@@ -325,7 +329,8 @@ TEST_CASE("gx texture: CMPR transcodes to BC1 block by block") {
     CHECK_EQ(bc1_color(first, 0), 0xF800u);
     CHECK_EQ(bc1_color(first, 1), 0x001Fu);
     for (uint32_t y = 0; y < 4; ++y)
-        for (uint32_t x = 0; x < 4; ++x) CHECK_EQ(bc1_index(first, x, y), x);
+        for (uint32_t x = 0; x < 4; ++x)
+            CHECK_EQ(bc1_index(first, x, y), x);
     // BC1 keeps the order of the endpoints, and so the block's mode.
     CHECK_EQ(bc1_color(bc1.data() + 8, 0), 0x001Fu);
     CHECK_EQ(bc1_color(bc1.data() + 8, 1), 0xF800u);
@@ -335,9 +340,9 @@ TEST_CASE("gx texture: CMPR transcodes to BC1 block by block") {
     CHECK_EQ(bc1_index(third, 1, 2), 0u);
 
     // 5 x 5 needs 2 x 2 BC1 blocks, all four of the tile's.
-    const auto square = decode(texture(SL_GX_TF_CMPR, 5, 5, cmpr_tile({four_color, three_color, solid(0x11, 0x11),
-                                                                       solid(0x22, 0x22)})),
-                               SL_GX_TARGET_BC1);
+    const auto square =
+        decode(texture(SL_GX_TF_CMPR, 5, 5, cmpr_tile({four_color, three_color, solid(0x11, 0x11), solid(0x22, 0x22)})),
+               SL_GX_TARGET_BC1);
     REQUIRE_EQ(square.size(), size_t{32});
     CHECK_EQ(bc1_color(square.data() + 16, 0), 0x1111u);
     CHECK_EQ(bc1_color(square.data() + 24, 0), 0x2222u);

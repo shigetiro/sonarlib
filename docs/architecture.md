@@ -34,7 +34,7 @@ src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend,
                     built yet)
 src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
-                    texture decoders (sonar::fmt_gx)
+                    display-list and texture decoders (sonar::fmt_gx)
 kits/<name>/        each kit: include/sonar/<name>/, src/, tests/
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest

@@ -16,23 +16,15 @@ bool layout(sl_gx_texture_format format, Layout& out) {
     switch (format) {
     case SL_GX_TF_I4:
     case SL_GX_TF_CI4:
-    case SL_GX_TF_CMPR:
-        out = {8, 8, 32};
-        return true;
+    case SL_GX_TF_CMPR: out = {8, 8, 32}; return true;
     case SL_GX_TF_I8:
     case SL_GX_TF_IA4:
-    case SL_GX_TF_CI8:
-        out = {8, 4, 32};
-        return true;
+    case SL_GX_TF_CI8: out = {8, 4, 32}; return true;
     case SL_GX_TF_IA8:
     case SL_GX_TF_RGB565:
     case SL_GX_TF_RGB5A3:
-    case SL_GX_TF_CI14X2:
-        out = {4, 4, 32};
-        return true;
-    case SL_GX_TF_RGBA8:
-        out = {4, 4, 64};
-        return true;
+    case SL_GX_TF_CI14X2: out = {4, 4, 32}; return true;
+    case SL_GX_TF_RGBA8: out = {4, 4, 64}; return true;
     }
     return false;
 }
@@ -50,7 +42,8 @@ bool tlut_format_valid(sl_gx_tlut_format format) {
 }
 
 bool decodes_to(sl_gx_texture_format format, sl_gx_target target) {
-    if (target == SL_GX_TARGET_RGBA8) return true;
+    if (target == SL_GX_TARGET_RGBA8)
+        return true;
     return target == sl_gx_native_target(format);
 }
 
@@ -79,7 +72,9 @@ void put(uint8_t* out, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     out[3] = a;
 }
 
-void put_rgb565(uint8_t* out, uint32_t v) { put(out, expand5(v >> 11), expand6((v >> 5) & 0x3F), expand5(v & 0x1F), 255); }
+void put_rgb565(uint8_t* out, uint32_t v) {
+    put(out, expand5(v >> 11), expand6((v >> 5) & 0x3F), expand5(v & 0x1F), 255);
+}
 
 void put_rgb5a3(uint8_t* out, uint32_t v) {
     if (v & 0x8000) {
@@ -205,7 +200,8 @@ void cmpr_palette(uint32_t c0, uint32_t c1, uint8_t colors[4][4]) {
 // One 4 x 4 CMPR block at texel (x0, y0): to RGBA8, or to a BC1 block at its place in the block rows.
 void cmpr_block(const sl_gx_texture& t, sl_gx_target target, const uint8_t* block, uint32_t x0, uint32_t y0,
                 uint8_t* out) {
-    if (x0 >= t.width || y0 >= t.height) return;
+    if (x0 >= t.width || y0 >= t.height)
+        return;
     if (target == SL_GX_TARGET_BC1) {
         uint8_t* dst = out + (size_t{y0 / 4} * ((t.width + 3) / 4) + x0 / 4) * 8;
         dst[0] = block[1];
@@ -234,7 +230,8 @@ void cmpr_block(const sl_gx_texture& t, sl_gx_target target, const uint8_t* bloc
 
 size_t sl_gx_texture_size(sl_gx_texture_format format, uint32_t width, uint32_t height) {
     Layout l{};
-    if (!layout(format, l) || !size_valid(width, height)) return 0;
+    if (!layout(format, l) || !size_valid(width, height))
+        return 0;
     const size_t tiles_x = (width + l.tile_width - 1) / l.tile_width;
     const size_t tiles_y = (height + l.tile_height - 1) / l.tile_height;
     return tiles_x * tiles_y * l.tile_bytes;
@@ -256,21 +253,25 @@ sl_gx_target sl_gx_native_target(sl_gx_texture_format format) {
 }
 
 size_t sl_gx_texture_decoded_size(const sl_gx_texture* texture, sl_gx_target target) {
-    if (!texture || !texture->data) return 0;
+    if (!texture || !texture->data)
+        return 0;
     const size_t encoded = sl_gx_texture_size(texture->format, texture->width, texture->height);
-    if (encoded == 0 || texture->size < encoded || !decodes_to(texture->format, target)) return 0;
+    if (encoded == 0 || texture->size < encoded || !decodes_to(texture->format, target))
+        return 0;
     if (is_palette(texture->format) && target == SL_GX_TARGET_RGBA8 &&
         (!texture->tlut || texture->tlut_count == 0 || texture->tlut_count > SL_GX_TLUT_MAX_ENTRIES ||
          !tlut_format_valid(texture->tlut_format))) {
         return 0;
     }
-    if (target == SL_GX_TARGET_BC1) return size_t{(texture->width + 3) / 4} * ((texture->height + 3) / 4) * 8;
+    if (target == SL_GX_TARGET_BC1)
+        return size_t{(texture->width + 3) / 4} * ((texture->height + 3) / 4) * 8;
     return size_t{texture->width} * texture->height * texel_bytes(target);
 }
 
 size_t sl_gx_texture_decode(const sl_gx_texture* texture, sl_gx_target target, void* out, size_t out_size) {
     const size_t bytes = sl_gx_texture_decoded_size(texture, target);
-    if (bytes == 0 || !out || out_size < bytes) return 0;
+    if (bytes == 0 || !out || out_size < bytes)
+        return 0;
     const sl_gx_texture& t = *texture;
     Layout l{};
     layout(t.format, l);
@@ -280,7 +281,8 @@ size_t sl_gx_texture_decode(const sl_gx_texture* texture, sl_gx_target target, v
     for (uint32_t ty = 0; ty < t.height; ty += l.tile_height) {
         for (uint32_t tx = 0; tx < t.width; tx += l.tile_width, src += l.tile_bytes) {
             if (t.format == SL_GX_TF_CMPR) {
-                for (uint32_t b = 0; b < 4; ++b) cmpr_block(t, target, src + 8 * b, tx + 4 * (b & 1), ty + 4 * (b >> 1), dst);
+                for (uint32_t b = 0; b < 4; ++b)
+                    cmpr_block(t, target, src + 8 * b, tx + 4 * (b & 1), ty + 4 * (b >> 1), dst);
                 continue;
             }
             for (uint32_t y = 0; y < l.tile_height && ty + y < t.height; ++y) {
@@ -301,6 +303,7 @@ size_t sl_gx_tlut_decode(sl_gx_tlut_format format, const void* tlut, uint32_t co
     }
     const auto* src = static_cast<const uint8_t*>(tlut);
     auto* dst = static_cast<uint8_t*>(out);
-    for (uint32_t i = 0; i < count; ++i) put_tlut(dst + size_t{i} * 4, format, sl_load_be16(src + 2 * i));
+    for (uint32_t i = 0; i < count; ++i)
+        put_tlut(dst + size_t{i} * 4, format, sl_load_be16(src + 2 * i));
     return size_t{count} * 4;
 }

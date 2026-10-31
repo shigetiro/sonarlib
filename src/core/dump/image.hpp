@@ -1,0 +1,34 @@
+// Where the executable image sonarlib is linked into keeps its writable data, for state dumps (decisions.md D31).
+#pragma once
+
+#include "dump/format.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sonar::dump {
+
+struct AddressRange {
+    uint64_t address; // link address
+    uint64_t size;
+};
+
+struct ImageLayout {
+    uint64_t load_bias = 0; // run-time address minus link address
+    uint64_t start = 0;     // the lowest link address the image loads, and the end of the highest
+    uint64_t end = 0;
+    AddressRange writable[max_writable_ranges] = {};
+    uint32_t writable_count = 0;
+    uint32_t build_id_size = 0;
+    uint8_t build_id[max_build_id] = {};
+};
+
+// The layout of the image holding sonarlib's own code: the executable, or the shared library sonarlib is linked
+// into. False where the host gives no way to read it (only ELF hosts do so far). Any thread.
+bool image_layout(ImageLayout& out);
+
+// Copies bytes the game may be writing, or that a sanitizer marks unreadable (ASan's red zones around globals),
+// without the sanitizer's checks. Any thread.
+void raw_copy(void* dst, const void* src, size_t size);
+
+} // namespace sonar::dump

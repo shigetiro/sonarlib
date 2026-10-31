@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <new>
 
+namespace sonar {
 namespace {
 
 void* system_alloc(void*, size_t size, size_t align) {
@@ -24,6 +25,9 @@ thread_local uint64_t thread_allocations = 0;
 size_t effective_align(size_t align) { return align < alignof(std::max_align_t) ? alignof(std::max_align_t) : align; }
 
 } // namespace
+} // namespace sonar
+
+using namespace sonar;
 
 extern "C" {
 

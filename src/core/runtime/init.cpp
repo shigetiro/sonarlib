@@ -1,3 +1,4 @@
+#include "dump/dump.hpp"
 #include "input/input.hpp"
 #include "log/log.hpp"
 #include "runtime/runtime.hpp"
@@ -8,11 +9,15 @@
 
 #include <atomic>
 
+namespace sonar {
 namespace {
 
 std::atomic<bool> initialized{false};
 
 } // namespace
+} // namespace sonar
+
+using namespace sonar;
 
 extern "C" {
 
@@ -48,6 +53,7 @@ void sl_shutdown(void) {
     sonar::window_shutdown();
     sonar::runtime_shutdown();
     sonar::settings_shutdown();
+    sonar::dump_shutdown();
     SL_INFO("sonar", "sonarlib stopped");
     sonar::log_shutdown();
     sl_mem_set_allocator(nullptr);

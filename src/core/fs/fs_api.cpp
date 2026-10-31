@@ -10,6 +10,7 @@
 using namespace sonar;
 using namespace sonar::fs;
 
+namespace sonar {
 namespace {
 
 // Open stores and loaded saves. Calls hold the registry's lock shared for their whole length, so close and
@@ -48,6 +49,7 @@ sl_result with_save(sl_save handle, Fn&& fn) {
 }
 
 } // namespace
+} // namespace sonar
 
 extern "C" {
 

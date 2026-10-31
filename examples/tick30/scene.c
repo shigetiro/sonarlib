@@ -1,5 +1,7 @@
 #include "scene.h"
 
+#include <sonar/dump.h>
+#include <sonar/fs.h>
 #include <sonar/input.h>
 
 #include <string.h>
@@ -201,6 +203,8 @@ static void tick(void* user, const sl_tick_info* info) {
         memset(&pad, 0, sizeof pad);
     step(&pad, c->pending_presses);
     c->pending_presses = 0;
+    if (c->options->plant_tick && info->index == c->options->plant_tick)
+        ++tick30_jumps;
     memcpy(c->previous, c->current, sizeof c->current);
     snapshot(c->current);
     c->current_tick = info->index;
@@ -247,6 +251,21 @@ static int write_recording(void* user, const void* data, size_t size) {
 
 /* ---- The run ---------------------------------------------------------------------------------------------- */
 
+static sl_result start_dump(const tick30_options* options) {
+    sl_fs_desc fs;
+    memset(&fs, 0, sizeof fs);
+    fs.flags = SL_FS_INIT_NO_USER_MOUNT;
+    sl_result result = sl_fs_init(&fs);
+    if (result != SL_OK)
+        return result;
+    const sl_mount_desc mount = {"dumps", options->dump_dir, SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
+    sl_mount id;
+    if ((result = sl_fs_mount(&mount, &id)) != SL_OK)
+        return result;
+    const sl_dump_desc dump = {"dumps:tick30.sldump", options->dump_tick};
+    return sl_dump_request(&dump);
+}
+
 static sl_result start(const tick30_options* options, run_context* c) {
     sl_init_desc init;
     memset(&init, 0, sizeof init);
@@ -274,25 +293,31 @@ static sl_result start(const tick30_options* options, run_context* c) {
     }
     if (options->replay)
         result = sl_input_replay_start(options->replay, options->replay_size);
+    if (result == SL_OK && options->dump_dir)
+        result = start_dump(options);
     return result;
 }
+
+/* Not a static inside tick30_run: some compilers name that tick30_run.c, which the state-dump manifest's tick30_*
+   would match, and it points into the caller's stack, so dumps must leave it out. */
+static run_context context;
 
 sl_result tick30_run(const tick30_options* options, tick30_result* result) {
     if (!options || !result || options->ticks == 0 || options->ticks >= TICK30_MAX_TICKS)
         return SL_ERROR_INVALID_ARGUMENT;
     memset(result, 0, sizeof *result);
     reset_state();
-    static run_context c;
-    memset(&c, 0, sizeof c);
-    c.options = options;
-    c.result = result;
-    c.tick_rate = sl_rate_divide((sl_rate){60000, 1001}, 2);
-    snapshot(c.previous);
-    snapshot(c.current);
+    run_context* c = &context;
+    memset(c, 0, sizeof *c);
+    c->options = options;
+    c->result = result;
+    c->tick_rate = sl_rate_divide((sl_rate){60000, 1001}, 2);
+    snapshot(c->previous);
+    snapshot(c->current);
     result->hashes[0] = hash_state(); /* tick 0 began in sl_runtime_start, before the game ran */
     result->tick_count = 1;
 
-    sl_result status = start(options, &c);
+    sl_result status = start(options, c);
     if (status == SL_OK) {
         sl_loop_desc loop;
         memset(&loop, 0, sizeof loop);
@@ -301,12 +326,14 @@ sl_result tick30_run(const tick30_options* options, tick30_result* result) {
         loop.pump = pump;
         loop.present_rate = options->present_rate;
         loop.uncapped = options->uncapped;
-        loop.user = &c;
+        loop.user = c;
         status = sl_runtime_run(&loop);
     }
     if (status == SL_OK && options->record)
         status = sl_input_record_stop();
     sl_runtime_stop();
+    if (options->dump_dir)
+        sl_fs_shutdown();
     sl_shutdown();
     return status;
 }

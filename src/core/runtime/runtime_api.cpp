@@ -2,6 +2,7 @@
 // callbacks, and the CPU token for game threads (os.h). With os started, retraces raise an interrupt that runs the
 // callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic
 // mode the thread driving ticks delivers it at a fixed point with the CPU held.
+#include "dump/dump.hpp"
 #include "input/input.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
@@ -149,7 +150,9 @@ void retrace_interrupt(void* user) {
     sl_os_cond_broadcast(s.wait_cond);
 }
 
-void run_tick_boundary(void*, const Runtime::Tick&) {
+// A dump comes first, so it holds the state the game left at the end of the tick before.
+void run_tick_boundary(void*, const Runtime::Tick& tick) {
+    dump_tick_boundary(tick.index);
     settings_apply(SL_SETTING_APPLY_TICK);
     (void)sl_fs_dispatch();
 }

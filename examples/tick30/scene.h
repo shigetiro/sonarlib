@@ -30,6 +30,11 @@ typedef struct tick30_options {
     /* Replays a recording instead of the scripted gamepad. */
     const void* replay;
     size_t replay_size;
+    /* A host directory: write a state dump (dump.h) there as dumps:tick30.sldump at the boundary of dump_tick. */
+    const char* dump_dir;
+    uint32_t dump_tick;
+    /* Nonzero: count one jump too many on this tick, a known divergence for the state-dump check. */
+    uint32_t plant_tick;
 } tick30_options;
 
 typedef struct tick30_result {

@@ -97,6 +97,7 @@ Both run in deterministic mode ([platform.md](platform.md)), where every time so
 
 - **Replay hash matrix.** Each private CI host replays the port's scripted inputs and writes a hash of the game's state per tick. The hashes from Clang, GCC and MSVC, at debug and release, on x86-64 and ARM64, must all agree. A mismatch reports the first differing tick.
 - **Frame-rate sweep.** Requirement 1 of the sweep above.
+- **State dumps.** When hashes differ, both runs dump the first differing tick ([platform.md](platform.md), State dumps), and `sl-dump-compare` names the first variable that differs. The `dump_tick30` test plants a divergence in the tick30 example and checks that it is reported by the variable's name.
 - **Sanitizers.** The replays also run under AddressSanitizer, UndefinedBehaviorSanitizer and, on Clang, MemorySanitizer. Decompiled code can read uninitialized memory or read past an array into the next variable, which the console tolerated and which 64-bit layouts change ([decisions.md](decisions.md) R18).
 
 The state hash covers what the port registers with one call per structure: typically the actor or object pool, the random-number seed, and the game's own clocks. Pointers and padding are excluded.

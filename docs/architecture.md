@@ -34,8 +34,9 @@ src/base/           allocators, containers, hashing, math, endian, ADPCM, loggin
 formats/<name>/     each format module: include/, src/, tests/
 kits/<name>/        each kit: include/, src/, tests/
 shaders/            HLSL sources, compiled offline for every backend
-tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest,
-                    state-dump compare, save converter, draw-class rule analysis, Maxwell shader translation (later)
+tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest
+                    (sl-symbols), state-dump compare (sl-dump-compare), save converter, draw-class rule analysis,
+                    Maxwell shader translation (later). Host tools may use base's and core's internals.
 tests/              unit, integration, golden and sweep tests
 examples/           small programs that exercise the API
 docs/
@@ -57,7 +58,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 
 | Module | Owns | Does not own |
 |---|---|---|
-| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage | Game state |
+| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage, state dumps (`src/core/dump`) | Game state, and restoring it from a dump |
 | `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing | Console formats |
 | `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
 | `input` | Devices, bindings, virtual controller profiles, per-tick and per-retrace input partitioning, rumble, recording and replay | Game-specific button meanings |
@@ -72,7 +73,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 
 The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, calls it directly. A header-only C++ wrapper adds RAII and spans for C++ games.
 
-- **Prefixes.** Functions are `sl_<module>_<verb>`, types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`.
+- **Prefixes.** Functions are `sl_<module>_<verb>`, types are `sl_<name>`, constants are `SL_<NAME>`, and the C++ namespace is `sonar`. The library's own global variables are in namespace `sonar` or start with `sl_`, so state dumps leave them out by name.
 - **Handles.** Every handle is an opaque struct holding an index and a generation: `typedef struct { uint32_t id; } sl_mesh;`. A zero handle is invalid. A stale handle is detected in debug builds. Releasing a handle is deferred until no queued or presented frame refers to it, so the game may release objects at any point in a tick.
 - **Descriptors.** Creation takes a descriptor struct suited to C99 designated initializers. A zeroed field means the documented default, so new fields never break old callers.
 - **Errors.** Functions return `sl_result` or a handle. Nothing throws across the API. Programming errors assert in debug builds and log in release builds.

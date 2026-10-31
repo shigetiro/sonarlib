@@ -258,6 +258,16 @@ Console games manage their own heaps: `JKRHeap`, HSD's heaps, `zelda_malloc` in 
 
 A debug option fills freed memory and guards arena edges, which catches widening mistakes early.
 
+## State dumps
+
+A state dump ([decisions.md](decisions.md) D31) holds the executable image's writable data and every arena, written at a tick boundary (`sl_dump_request`) or on demand (`sl_dump_write`) through the file system. It holds no symbols. The build writes a symbol manifest beside the executable (`sonar_add_symbol_manifest` in CMake, which runs `sl-symbols`), and `sl-dump-compare` reads two dumps with their manifests and names the first variable that differs, with its byte offset and both values.
+
+- **Addresses.** The image is stored at its link addresses with the load bias beside it, so ASLR and position-independent executables need nothing. Pointers compare by target: the same symbol and offset, or the same arena and offset. A pointer into the image or an arena on one side only differs, even with equal bits.
+- **What is compared.** By default, every object in the image's writable data except the C and C++ runtimes', the sanitizers' and sonarlib's own, which are told apart by name. A port narrows the set with include and exclude patterns, usually to its game's globals. Pointers into the stack or the host heap compare by value, so a port excludes variables that hold them.
+- **Builds.** A dump records the image's build ID. Dumps of one build compare by address; dumps of two builds pair variables by name and file.
+- **Format.** A versioned header, then chunks: one per writable segment, then one per arena with its heaps and its bytes, the trailing run of equal bytes left out. `src/core/dump/format.hpp` has the layout.
+- **Hosts.** ELF executables only for now. Writing fails with `SL_ERROR_UNSUPPORTED` elsewhere; `sl-symbols` is structured for PE with PDB and Mach-O readers.
+
 ## Settings
 
 Settings live in a TOML file, `config:settings.toml`, with four namespaces:

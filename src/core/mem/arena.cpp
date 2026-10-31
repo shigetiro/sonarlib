@@ -1,6 +1,8 @@
 // Arenas and the heaps games carve from them (platform.md, Memory): one block per arena from the allocator, guard
 // bytes around the arena and after each registered heap, heap high-water marks, and the directory state dumps
 // read (decisions.md D31).
+#include "mem/arena.hpp"
+
 #include <sonar/base/alloc.h>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/log.h>
@@ -106,6 +108,27 @@ const unsigned char* damaged(const unsigned char* p, size_t size) {
 }
 
 } // namespace
+
+bool visit_arenas(ArenaVisitor& visitor) {
+    std::lock_guard<std::mutex> lock(arena_lock);
+    for (const Arena& arena : arenas) {
+        if (!arena.live)
+            continue;
+        if (!visitor.arena({arena.base, arena.size, arena.kind, arena.name}))
+            return false;
+        const uint32_t id = arena_id(arena);
+        bool go = true;
+        heaps().for_each([&](uint32_t, const Heap& heap) {
+            if (go && heap.arena == id)
+                go = visitor.heap(
+                    {static_cast<size_t>(heap.base - arena.base), heap.size, heap.used, heap.high_water, heap.name});
+        });
+        if (!go || !visitor.end())
+            return false;
+    }
+    return true;
+}
+
 } // namespace sonar::mem
 
 using namespace sonar;

@@ -51,6 +51,14 @@ if(SONAR_WITH_SDL3)
             "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
     endif()
 endif()
+# State dumps read the test's own executable, so they run where dumps are written: ELF hosts.
+if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
+    sl_add_test(core_dump TIER unit SOURCES unit/core/dump_test.cpp LIBRARIES sonar_core_internal)
+    if(TARGET core_dump)
+        target_include_directories(core_dump PRIVATE "${PROJECT_SOURCE_DIR}/tools/common")
+        target_compile_definitions(core_dump PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_dump")
+    endif()
+endif()
 
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
@@ -59,3 +67,8 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
 endif()
 
 sl_add_test(sweep_tick30 TIER synthetic SOURCES synthetic/sweep_tick30_test.cpp LIBRARIES sonar_example_tick30)
+if(TARGET sl-dump-compare AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
+    sl_add_test(dump_tick30 TIER synthetic COMMAND "${CMAKE_COMMAND}" -DTICK30=$<TARGET_FILE:tick30>
+                -DCOMPARE=$<TARGET_FILE:sl-dump-compare> -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/dump_tick30
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/synthetic/dump_tick30.cmake")
+endif()

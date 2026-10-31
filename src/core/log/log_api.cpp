@@ -13,8 +13,7 @@
 #include <cstring>
 #include <mutex>
 
-using namespace sonar;
-
+namespace sonar {
 namespace {
 
 struct LogState {
@@ -147,8 +146,6 @@ void open_file(LogState& s) {
 
 } // namespace
 
-namespace sonar {
-
 void log_start(const sl_init_desc& desc) {
     LogState& s = state();
     {
@@ -206,6 +203,8 @@ void log_shutdown() {
 }
 
 } // namespace sonar
+
+using namespace sonar;
 
 extern "C" {
 

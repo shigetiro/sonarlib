@@ -1,5 +1,6 @@
 /* Compiled as C11: every public header must be valid C, because C game code calls the API directly (D8). */
 #include <sonar/base/endian.h>
+#include <sonar/dump.h>
 #include <sonar/log.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -25,7 +26,7 @@ int sl_test_c_headers(void) {
     sl_window_desc window = {.title = "c-test", .pacing = SL_PACING_LIMITER, .frame_limit = {60, 1}};
     int ok = missing.id == 0 && no_file && !sl_runtime_is_running() && sl_tick_count() == 0 && bytes[0] == 1 &&
              sl_load_be32(bytes) == 0x01020304u && sl_is_initialized() && !sl_window_is_initialized() &&
-             sl_window_create(&window).id == 0;
+             sl_window_create(&window).id == 0 && sl_dump_pending() == 0;
     sl_shutdown();
     return ok ? 0 : 2;
 }

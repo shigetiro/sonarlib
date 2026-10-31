@@ -10,6 +10,7 @@
 #include <mutex>
 #include <thread>
 
+namespace sonar {
 namespace {
 
 constexpr size_t max_modules = 64;
@@ -77,6 +78,9 @@ void console_sink(const sl_log_record& r) {
 uint64_t thread_id() { return static_cast<uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id())); }
 
 } // namespace
+} // namespace sonar
+
+using namespace sonar;
 
 extern "C" {
 

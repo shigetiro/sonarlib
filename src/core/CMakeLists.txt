@@ -2,6 +2,12 @@
 # Public headers live in include/sonar/; each module's internal headers live beside its sources in
 # src/core/<module>/ and are included as "<module>/<name>.hpp".
 add_library(sonar_core STATIC
+    dump/compare.cpp
+    dump/dump_api.cpp
+    dump/image.cpp
+    dump/symbols.cpp
+    dump/symbols_elf.cpp
+    dump/writer.cpp
     fs/file_system.cpp
     fs/fs_api.cpp
     fs/host_io.cpp
@@ -50,7 +56,7 @@ if(WIN32)
 endif()
 sl_target_defaults(sonar_core)
 
-# For unit tests of core internals only; ports link sonar::core.
+# For the unit tests and host tools, which use core's internals; ports link sonar::core.
 add_library(sonar_core_internal INTERFACE)
 target_include_directories(sonar_core_internal INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_core_internal INTERFACE sonar_core)

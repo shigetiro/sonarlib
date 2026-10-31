@@ -1,7 +1,9 @@
-/* tick30 [--rate HZ] [--uncapped] [--ticks N] [--deterministic]
+/* tick30 [--rate HZ] [--uncapped] [--ticks N] [--deterministic] [--dump DIR --dump-tick N] [--plant N]
 
    Runs the scene (scene.h) and prints each tick's state hash. The hashes are the same at every --rate, which is
-   what the frame-rate sweep checks; --rate 0 presents once per tick with interpolation off. */
+   what the frame-rate sweep checks; --rate 0 presents once per tick with interpolation off. --dump writes a state
+   dump (dump.h) of tick N into DIR, and --plant N changes the state on tick N, so sl-dump-compare has a divergence
+   to find. */
 #include "scene.h"
 
 #include <inttypes.h>
@@ -27,8 +29,16 @@ int main(int argc, char** argv) {
             options.uncapped = 1;
         } else if (strcmp(arg, "--deterministic") == 0) {
             options.deterministic = 1;
+        } else if (strcmp(arg, "--dump") == 0 && i + 1 < argc) {
+            options.dump_dir = argv[++i];
+        } else if (strcmp(arg, "--dump-tick") == 0 && i + 1 < argc) {
+            options.dump_tick = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(arg, "--plant") == 0 && i + 1 < argc) {
+            options.plant_tick = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else {
-            fprintf(stderr, "usage: tick30 [--rate HZ] [--uncapped] [--ticks N] [--deterministic]\n");
+            fprintf(stderr,
+                    "usage: tick30 [--rate HZ] [--uncapped] [--ticks N] [--deterministic] [--dump DIR --dump-tick N] "
+                    "[--plant N]\n");
             return 2;
         }
     }

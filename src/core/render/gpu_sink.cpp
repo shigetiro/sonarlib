@@ -2298,7 +2298,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
     gpu::GraphicsPipeline* bound = nullptr;
     const MeshMirror* bound_mesh = nullptr;
-    gpu::TextureSamplerBinding bound_texture{};
+    // What this view last bound and pushed for its fragment shaders, which pipeline binds keep: a draw that would
+    // bind or push the same again skips it. Every real binding is non-null, so zeroes mean nothing yet.
+    gpu::TextureSamplerBinding bound_samplers[SL_DRAW_MAX_TEXTURES] = {};
+    union {
+        DrawUniforms plain;
+        CombinerUniforms combiner;
+    } pushed;
+    uint32_t pushed_size = 0;
     // Each instance's transforms, as many as one push holds (mesh.hlsli).
     VertexUniforms vs;
     MotionUniforms ms;
@@ -2395,12 +2402,18 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                      target ? 1u : samples_};
         }
         const auto push_fragment = [&](bool second) {
-            if (!material.combiner) {
-                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
-                return;
+            const void* data = &plain;
+            uint32_t size = sizeof plain;
+            if (material.combiner) {
+                fs.fog = (fs.fog & ~(1u << 12)) | (second || passes[0].constant ? 1u << 12 : 0u);
+                data = &fs;
+                size = sizeof fs;
             }
-            fs.fog = (fs.fog & ~(1u << 12)) | (second || passes[0].constant ? 1u << 12 : 0u);
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+            if (size == pushed_size && std::memcmp(data, &pushed, size) == 0)
+                return;
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, data, size);
+            std::memcpy(&pushed, data, size);
+            pushed_size = size;
         };
         if (pipelines[0] != bound) {
             device_->bind_pipeline(pass, pipelines[0]);
@@ -2415,11 +2428,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             bound_mesh = &mesh;
         }
         if (material.combiner) {
-            device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, combined, SL_DRAW_MAX_TEXTURES);
-            bound_texture = combined[0];
-        } else if (texture && (sampled.texture != bound_texture.texture || sampled.sampler != bound_texture.sampler)) {
+            if (std::memcmp(combined, bound_samplers, sizeof combined) != 0) {
+                device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, combined, SL_DRAW_MAX_TEXTURES);
+                std::memcpy(bound_samplers, combined, sizeof combined);
+            }
+        } else if (texture &&
+                   (sampled.texture != bound_samplers[0].texture || sampled.sampler != bound_samplers[0].sampler)) {
             device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, &sampled, 1);
-            bound_texture = sampled;
+            bound_samplers[0] = sampled;
         }
         const uint32_t first = d.range.first;
         const uint32_t elements = d.range.count ? d.range.count : mesh.elements - first; // checked at submit

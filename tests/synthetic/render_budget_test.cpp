@@ -1,9 +1,10 @@
 // The render module's CPU budgets (validation.md, Performance budgets) for a tick of 5,000 draws: recording it,
 // submitting it and the worker's preparation of it, and presenting it blended with the tick before; once with every
-// draw in order and once with every draw order-independent, which sinks may batch. The render stats split the
-// costs by thread: the game thread's recording and submit, the worker's preparation and the present's own work,
-// apart from any wait for the worker. Then a paced run, the game thread ticking on a thread of its own while this
-// thread presents faster, shows how often each side waits when the two overlap as in a game. Built twice: on the
+// draw in order and once with every draw order-independent, which sinks may batch; and each of those with plain
+// materials and with classic ones, a combiner's, whose draws carry their combiner parameters as a port's do. The render
+// stats split the costs by thread: the game thread's recording and submit, the worker's preparation and the present's
+// own work, apart from any wait for the worker. Then a paced run, the game thread ticking on a thread of its own while
+// this thread presents faster, shows how often each side waits when the two overlap as in a game. Built twice: on the
 // null sink, and as gpu_render_budget on the GPU sink, headless, where presenting also encodes and submits the
 // frame. Every build measures and prints the medians; only a build configured with SONAR_PERF_BUDGETS, the
 // reference machine profile, fails when one is exceeded.
@@ -75,7 +76,14 @@ void place(uint32_t tick, Mat34* world) {
     }
 }
 
-void record(const Mat34* world, const sl_mesh* mesh, const sl_material* material, uint32_t flags) {
+// A material set: plain, or classic with each material's draws given their own parameters.
+struct Materials {
+    sl_material material[materials];
+    sl_combiner_params params[materials];
+    bool classic;
+};
+
+void record(const Mat34* world, const sl_mesh* mesh, const Materials& set, uint32_t flags) {
     sl_frame* f = sl_frame_begin();
     REQUIRE(f);
     sl_view view[views];
@@ -92,7 +100,9 @@ void record(const Mat34* world, const sl_mesh* mesh, const sl_material* material
         const sl_xform x = sl_xform_set(f, 0, &world[i], 0);
         sl_draw_desc desc{};
         desc.mesh = mesh[i % meshes];
-        desc.material = material[(i / 7) % materials];
+        desc.material = set.material[(i / 7) % materials];
+        if (set.classic)
+            desc.combiner_params = &set.params[(i / 7) % materials];
         desc.xforms = &x;
         desc.xform_count = 1;
         desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -129,20 +139,45 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         m = sl_mesh_create(&md);
         REQUIRE(m.id != 0);
     }
-    sl_material material[materials];
-    for (sl_material& m : material) {
-        const sl_material_desc md{};
-        m = sl_material_create(&md);
-        REQUIRE(m.id != 0);
+    // One stage: the konst color times the rasterized color.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.color = {SL_CC_ZERO, SL_CC_KONST,   SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.texture = SL_COMBINER_NO_TEXTURE;
+    stage.channel = SL_COLOR0A0;
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    static Materials sets[2];
+    for (uint32_t c = 0; c < 2; ++c) {
+        sets[c].classic = c == 1;
+        for (uint32_t m = 0; m < materials; ++m) {
+            sl_material_desc md{};
+            md.combiner = sets[c].classic ? &combiner : nullptr;
+            sets[c].material[m] = sl_material_create(&md);
+            REQUIRE(sets[c].material[m].id != 0);
+            sets[c].params[m] = sl_combiner_params{};
+            for (uint32_t ch = 0; ch < 4; ++ch)
+                sets[c].params[m].konst[0][ch] = static_cast<int16_t>(8 * m + ch);
+        }
     }
 
     static Mat34 world[draws];
     uint32_t tick = 0;
-    for (const uint32_t flags : {0u, uint32_t{SL_DRAW_ORDER_INDEPENDENT}}) {
+    for (uint32_t run = 0; run < 4; ++run) {
+        const Materials& set = sets[run / 2];
+        const uint32_t flags = run % 2 ? SL_DRAW_ORDER_INDEPENDENT : 0u;
         const char* kind = flags ? "order-independent" : "in order";
+        const char* materials_kind = set.classic ? "classic" : "plain";
         for (uint32_t n = 0; n < warm_up; ++n, ++tick) {
             place(tick, world);
-            record(world, mesh, material, flags);
+            record(world, mesh, set, flags);
             CHECK_EQ(sl_render_present(0.5f, nullptr), SL_OK);
         }
         // Each present straight after its submit, so it waits for the worker almost every time; the stats tell the
@@ -153,7 +188,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             place(tick, world);
             const sl_render_stats before = render_stats();
             Clock::time_point start = Clock::now();
-            record(world, mesh, material, flags);
+            record(world, mesh, set, flags);
             record_ms[n] = ms_since(start);
             // The first present after a submit is the costly one: it matches the new frame against the one before.
             sl_resolved_frame out;
@@ -171,7 +206,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         const double recorded = median(record_ms, samples);
         const double total = median(total_ms, samples);
         const double own = median(own_ms, samples);
-        std::printf("  %u draws %s, present after each submit:\n", draws, kind);
+        std::printf("  %u draws %s, %s materials, present after each submit:\n", draws, kind, materials_kind);
         std::printf("    game thread, record and submit: %.3f ms median\n", recorded);
         std::printf("    worker, prepare: %.3f ms median\n", median(prepare_ms, samples));
         std::printf("    record, submit and prepare: %.3f ms median (budget %.1f ms)\n", total, record_budget_ms);
@@ -192,6 +227,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
     // as the library's, and only the waits are held to anything.
     for (const uint32_t flags : {0u, uint32_t{SL_DRAW_ORDER_INDEPENDENT}}) {
         const char* kind = flags ? "order-independent" : "in order";
+        const Materials& set = sets[1];
         const sl_render_stats before = render_stats();
         static double record_ms[paced_ticks];
         std::atomic<int64_t> submitted_at{0}; // steady clock ns of the last submit
@@ -201,7 +237,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             for (uint32_t n = 0; n < paced_ticks; ++n, ++tick) {
                 place(tick, world);
                 const Clock::time_point start = Clock::now();
-                record(world, mesh, material, flags);
+                record(world, mesh, set, flags);
                 record_ms[n] = ms_since(start);
                 submitted_at.store(Clock::now().time_since_epoch().count(), std::memory_order_release);
                 next += tick_period;
@@ -228,7 +264,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         const sl_render_stats after = render_stats();
         const uint64_t present_waits = after.present_waits - before.present_waits;
         const uint64_t begin_waits = after.begin_waits - before.begin_waits;
-        std::printf("  %u draws %s, paced at 60 Hz, presented at 240 Hz:\n", draws, kind);
+        std::printf("  %u draws %s, classic materials, paced at 60 Hz, presented at 240 Hz:\n", draws, kind);
         std::printf("    game thread, record and submit: %.3f ms median\n", median(record_ms, paced_ticks));
         std::printf("    worker, prepare: %.3f ms a frame\n",
                     ms_of(after.prepare_ns - before.prepare_ns) /

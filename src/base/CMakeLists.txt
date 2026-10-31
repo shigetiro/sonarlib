@@ -1,5 +1,5 @@
-# base: allocators, containers, hashing, math, endian, logging, jobs. Depends on the C and C++ standard
-# libraries only (architecture.md rule 1); xxHash is vendored and private.
+# base: allocators, containers, hashing, math, endian, logging, jobs, embedded shader blobs. Depends on the C and
+# C++ standard libraries only (architecture.md rule 1); xxHash is vendored and private.
 add_library(sonar_base STATIC
     alloc.cpp
     hash.cpp
@@ -7,6 +7,7 @@ add_library(sonar_base STATIC
     log.cpp
     math.cpp
     rate.cpp
+    shader_blob.cpp
     time.cpp
 )
 add_library(sonar::base ALIAS sonar_base)

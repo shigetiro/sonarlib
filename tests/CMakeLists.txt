@@ -60,6 +60,24 @@ if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
     endif()
 endif()
 
+# The built-in shaders (cmake/SonarShaders.cmake): the embedded library, then every output file through its
+# format's validator where the host has one.
+if(TARGET sonar_shaders)
+    sl_add_test(shaders_library TIER unit SOURCES unit/shaders/library_test.cpp LIBRARIES sonar::shaders)
+    if(TARGET shaders_library)
+        set(_sl_test_dxil 0)
+        if(SONAR_SHADERS_BUILD_DXIL)
+            set(_sl_test_dxil 1)
+        endif()
+        target_compile_definitions(shaders_library PRIVATE SONAR_TEST_SHADERS_DXIL=${_sl_test_dxil}
+            SONAR_TEST_SHADERS_MSL=$<BOOL:${SONAR_SHADERS_MSL}> SONAR_TEST_SHADERS_GLSL=$<BOOL:${SONAR_SHADERS_GLSL}>
+            SONAR_TEST_SHADERS_ESSL=$<BOOL:${SONAR_SHADERS_ESSL}>)
+    endif()
+    sl_add_test(shaders_validate TIER unit COMMAND "${CMAKE_COMMAND}"
+                "-DMANIFESTS=$<TARGET_PROPERTY:sonar_shaders,SONAR_SHADER_MANIFESTS>" -DGLSLANG=${SONAR_GLSLANG}
+                -DSPIRV_VAL=${SONAR_SPIRV_VAL} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_shaders.cmake")
+endif()
+
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}

@@ -24,14 +24,36 @@ set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
 option(SONAR_WITH_SDL3 "Build the SDL3 platform backend: windows, displays and devices (OFF: headless only)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
 
+# Shaders (rendering.md, Shaders). The tests and examples draw, so they turn the shader build on.
+if(SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
+    set(_sl_shaders_default ON)
+else()
+    set(_sl_shaders_default OFF)
+endif()
+option(SONAR_BUILD_SHADERS "Build shaders/ and provide sonar_add_shaders (cmake/SonarShaders.cmake)"
+       ${_sl_shaders_default})
+option(SONAR_FETCH_SHADER_TOOLS "Build pinned glslang and SPIRV-Cross releases from source when not installed" ON)
+option(SONAR_SHADERS_MSL "Build MSL shaders, for Metal" ON)
+option(SONAR_SHADERS_GLSL "Build GLSL 330 shaders, for GL 3.3" ON)
+option(SONAR_SHADERS_ESSL "Build ESSL 300 shaders, for GLES 3.0" ON)
+set(SONAR_SHADERS_DXIL AUTO CACHE STRING
+    "Build DXIL shaders, for D3D12, with an installed DXC: AUTO (when one is found), ON or OFF")
+set_property(CACHE SONAR_SHADERS_DXIL PROPERTY STRINGS AUTO ON OFF)
+
 find_package(Threads REQUIRED)
 if(SONAR_WITH_SDL3)
     include(SonarSdl3)
+endif()
+if(SONAR_BUILD_SHADERS)
+    include(SonarShaders)
 endif()
 
 add_subdirectory(src/base)
 add_subdirectory(src/platform)
 add_subdirectory(src/core)
+if(SONAR_BUILD_SHADERS)
+    add_subdirectory(shaders)
+endif()
 if(SONAR_BUILD_TOOLS OR SONAR_BUILD_TESTS)
     add_subdirectory(tools)
 endif()

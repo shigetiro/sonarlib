@@ -112,11 +112,13 @@ The game thread and the main thread meet at one point: frame submission. The gam
   - a GL loader generated from the Khronos registry
   - Dear ImGui, optional, for the overlay
   - a function-hooking library and a script runtime, optional, for mods (D37, Q16)
-- **Build-time tools:**
-  - DXC or glslang (HLSL to SPIR-V)
-  - SDL_shadercross (SPIR-V to DXIL and MSL)
-  - SPIRV-Cross (SPIR-V to GLSL and ESSL)
-  - The build fetches or vendors them at pinned versions, so a contributor needs only CMake and a compiler.
-- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those named here are under zlib, MIT, BSD or Apache 2.0. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
+- **Build-time tools** (`cmake/SonarShaders.cmake`, [rendering.md](rendering.md) Shaders):
+  - glslang 14 or newer (HLSL to SPIR-V): the system's when CMake finds it, else glslang 16.6.0 built from source with SPIRV-Tools and SPIRV-Headers from Vulkan SDK 1.4.363.0 (`SONAR_FETCH_SHADER_TOOLS`, on by default). Building it needs Python 3.
+  - sl-shader-cross (SPIR-V to MSL, GLSL and ESSL): sonarlib's tool in `tools/shader_cross`, always built with SPIRV-Cross from Vulkan SDK 1.4.363.0, so every host generates the same code.
+  - DXC (HLSL to DXIL): only an installed one. `SONAR_SHADERS_DXIL` is `AUTO` (DXIL when DXC is found), `ON` or `OFF`.
+  - spirv-val, optional: the shader test validates SPIR-V with it when it is installed.
+  - Downloads are pinned by SHA-256. The tools build for the host as separate projects, without sonarlib's warning and sanitizer flags.
+  - `SONAR_BUILD_SHADERS` turns the shader build on. It is on by default when tests or examples build. `SONAR_SHADERS_MSL`, `SONAR_SHADERS_GLSL` and `SONAR_SHADERS_ESSL` turn single formats off. The core library builds without shaders.
+- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those named here are under zlib, MIT, BSD or Apache 2.0, and glslang's generated parser is GPL-3.0 with the Bison exception. DXC is under the NCSA license. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
 
 Ports consume sonarlib in one of two ways: as a CMake package (`find_package(sonarlib)`), or as a subdirectory or submodule. Kits, format modules and the front end are separate targets (`sonar::kit_hsd`, `sonar::fmt_gx`, `sonar::gx_frontend`), so a port links only what it uses.

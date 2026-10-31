@@ -55,13 +55,34 @@ SDL_GPU has no OpenGL backend, so `gl` is sonarlib's own.
 
 ## Shaders
 
-All shaders are written once in HLSL under `shaders/`. The build compiles them offline:
+All shaders are written once in HLSL. sonarlib's own are under `shaders/`. The build compiles them to every format:
 
 ```
-HLSL ──DXC or glslang──▶ SPIR-V ──▶ Vulkan
-                            ├──SDL_shadercross──▶ DXIL (D3D12), MSL (Metal)
-                            └──SPIRV-Cross──────▶ GLSL 330, ESSL 300 (gl)
+HLSL ──glslang──▶ SPIR-V (Vulkan)
+                     └──sl-shader-cross (SPIRV-Cross)──▶ MSL 2.1 (Metal), GLSL 330 (GL 3.3), ESSL 300 (GLES 3.0)
+HLSL ──DXC──────▶ DXIL (D3D12), when DXC is installed
 ```
+
+`sonar_add_shaders(<target> SOURCES ...)` in `cmake/SonarShaders.cmake` runs this at build time. Each file is named `<name>.vert.hlsl` or `<name>.frag.hlsl`, and its entry point is `main`. A change to a shader or to a file it includes rebuilds that shader. The results are embedded in the target as a `sl_shader_blob_library` (`sonar/base/shader_blob.h`). Each shader in it has its name, stage, one blob per format, and the resource counts SDL_GPU asks for when it creates a shader.
+
+Shaders use SDL_GPU's binding layout:
+
+| Stage | Textures with samplers, then storage textures, then storage buffers | Uniform buffers |
+|---|---|---|
+| Vertex | `t[n]` with `s[n]`, `space0` | `b[n]`, `space1` |
+| Fragment | `t[n]` with `s[n]`, `space2` | `b[n]`, `space3` |
+
+A texture `t[n]` is always sampled with `s[n]`, and the pair becomes one combined sampler. Slots of each kind start at 0 and have no gaps. Storage buffers are read-only. Arrays and push constants are not supported. sl-shader-cross rejects a shader that breaks these rules.
+
+For Metal, sl-shader-cross maps the slots the way SDL_GPU binds them: `texture(n)` and `sampler(n)` for samplers, then storage textures; `buffer(n)` for uniform buffers, then storage buffers. The entry point becomes `main0`.
+
+GL has no binding slots in GLSL 330, so the `gl` backend binds by name. sl-shader-cross renames resources to fixed names:
+
+- samplers are `sl_vs_tex<n>` and `sl_fs_tex<n>`;
+- uniform blocks are `sl_vs_ubo<n>` and `sl_fs_ubo<n>`;
+- values passed from the vertex to the fragment shader are `sl_varying<location>`.
+
+Vertex inputs keep their locations. The vertex shader maps clip-space depth from [0, w] to GL's [-w, w]. GL 3.3 and GLES 3.0 have no storage textures or storage buffers, so a shader that uses them fails to build while GLSL or ESSL is on.
 
 Classic materials (below) need many shader variants. Three mechanisms cover them without runtime stutter.
 

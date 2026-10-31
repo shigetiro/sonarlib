@@ -1,0 +1,173 @@
+// The built-in shader library that sonar_add_shaders generates: every shader in every format this build enables,
+// valid headers for each format, and the resource counts SDL_GPU needs.
+#include <sonar/shaders/builtin_shaders.hpp>
+
+#include "sl_test.hpp"
+
+#include <cstring>
+#include <string_view>
+
+namespace {
+
+struct Expected {
+    const char* name;
+    sl_shader_blob_stage stage;
+    sl_shader_blob_resources resources;
+};
+
+constexpr Expected expected_shaders[] = {
+    {"fullscreen.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 0}},
+    {"solid_color.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1}},
+    {"textured.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0}},
+    {"transform.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"vertex_color.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 0}},
+};
+
+constexpr bool format_enabled[SL_SHADER_BLOB_FORMAT_COUNT] = {
+    true,
+    SONAR_TEST_SHADERS_DXIL != 0,
+    SONAR_TEST_SHADERS_MSL != 0,
+    SONAR_TEST_SHADERS_GLSL != 0,
+    SONAR_TEST_SHADERS_ESSL != 0,
+};
+
+std::string_view text_of(const sl_shader_blob* blob) {
+    return std::string_view(reinterpret_cast<const char*>(blob->data), blob->size);
+}
+
+const sl_shader_blob* blob_of(const char* shader, sl_shader_blob_format format) {
+    return sl_shader_blob_set_find(sl_shader_blob_library_find(&sonar::builtin_shaders, shader), format);
+}
+
+bool contains(const sl_shader_blob* blob, std::string_view needle) {
+    return blob != nullptr && text_of(blob).find(needle) != std::string_view::npos;
+}
+
+} // namespace
+
+TEST_CASE("the library holds every built-in shader, sorted by name") {
+    const sl_shader_blob_library& library = sonar::builtin_shaders;
+    REQUIRE_EQ(library.count, static_cast<uint32_t>(std::size(expected_shaders)));
+    for (uint32_t i = 0; i < library.count; ++i)
+        CHECK_EQ(library.sets[i]->name, expected_shaders[i].name);
+    for (const Expected& expected : expected_shaders)
+        CHECK(sl_shader_blob_library_find(&library, expected.name) != nullptr);
+    CHECK(sl_shader_blob_library_find(&library, "missing.frag") == nullptr);
+    CHECK(sl_shader_blob_library_find(&library, "") == nullptr);
+    CHECK(sl_shader_blob_library_find(nullptr, "textured.frag") == nullptr);
+    CHECK(sl_shader_blob_library_find(&library, nullptr) == nullptr);
+}
+
+TEST_CASE("every shader has every enabled format, in format order") {
+    for (const Expected& expected : expected_shaders) {
+        const sl_shader_blob_set* set = sl_shader_blob_library_find(&sonar::builtin_shaders, expected.name);
+        REQUIRE(set != nullptr);
+        CHECK_EQ(set->stage, expected.stage);
+        uint32_t count = 0;
+        for (int format = 0; format < SL_SHADER_BLOB_FORMAT_COUNT; ++format) {
+            const sl_shader_blob* blob = sl_shader_blob_set_find(set, static_cast<sl_shader_blob_format>(format));
+            CHECK_EQ(blob != nullptr, format_enabled[format]);
+            if (blob == nullptr)
+                continue;
+            CHECK(blob == &set->blobs[count]);
+            CHECK(blob->data != nullptr);
+            CHECK(blob->size > 0);
+            ++count;
+        }
+        CHECK_EQ(set->blob_count, count);
+    }
+}
+
+TEST_CASE("SPIR-V blobs are aligned whole words that start with the magic number") {
+    for (const Expected& expected : expected_shaders) {
+        const sl_shader_blob* blob = blob_of(expected.name, SL_SHADER_BLOB_SPIRV);
+        REQUIRE(blob != nullptr);
+        CHECK_EQ(blob->size % 4, size_t{0});
+        CHECK_EQ(reinterpret_cast<uintptr_t>(blob->data) % 4, uintptr_t{0});
+        uint32_t magic = 0;
+        std::memcpy(&magic, blob->data, sizeof magic);
+        CHECK_EQ(magic, 0x07230203u);
+        CHECK_EQ(blob->entry_point, "main");
+    }
+}
+
+TEST_CASE("source formats are NUL-terminated text with the expected header") {
+    // GLSL and ESSL must start with their #version line. MSL may put pragmas before its include.
+    struct Source {
+        sl_shader_blob_format format;
+        std::string_view header;
+        bool first_line;
+        const char* entry_point;
+    };
+    constexpr Source sources[] = {
+        {SL_SHADER_BLOB_MSL, "#include <metal_stdlib>\n", false, "main0"},
+        {SL_SHADER_BLOB_GLSL, "#version 330\n", true, "main"},
+        {SL_SHADER_BLOB_ESSL, "#version 300 es\n", true, "main"},
+    };
+    for (const Source& source : sources) {
+        if (!format_enabled[source.format])
+            continue;
+        for (const Expected& expected : expected_shaders) {
+            const sl_shader_blob* blob = blob_of(expected.name, source.format);
+            REQUIRE(blob != nullptr);
+            CHECK_EQ(blob->data[blob->size], uint8_t{0});
+            CHECK_EQ(std::strlen(reinterpret_cast<const char*>(blob->data)), blob->size);
+            const std::string_view text = text_of(blob);
+            if (source.first_line)
+                CHECK(text.substr(0, source.header.size()) == source.header);
+            else
+                CHECK(text.find(source.header) != std::string_view::npos);
+            CHECK_EQ(blob->entry_point, source.entry_point);
+        }
+    }
+}
+
+TEST_CASE("resource counts match each shader's declarations") {
+    for (const Expected& expected : expected_shaders) {
+        const sl_shader_blob_set* set = sl_shader_blob_library_find(&sonar::builtin_shaders, expected.name);
+        REQUIRE(set != nullptr);
+        CHECK_EQ(set->resources.samplers, expected.resources.samplers);
+        CHECK_EQ(set->resources.storage_textures, expected.resources.storage_textures);
+        CHECK_EQ(set->resources.storage_buffers, expected.resources.storage_buffers);
+        CHECK_EQ(set->resources.uniform_buffers, expected.resources.uniform_buffers);
+    }
+}
+
+TEST_CASE("MSL uses SDL_GPU's Metal slots") {
+    if (!format_enabled[SL_SHADER_BLOB_MSL])
+        return;
+    const sl_shader_blob* textured = blob_of("textured.frag", SL_SHADER_BLOB_MSL);
+    CHECK(contains(textured, "[[texture(0)]]"));
+    CHECK(contains(textured, "[[sampler(0)]]"));
+    CHECK(contains(blob_of("transform.vert", SL_SHADER_BLOB_MSL), "[[buffer(0)]]"));
+    CHECK(contains(blob_of("transform.vert", SL_SHADER_BLOB_MSL), "[[attribute(1)]]"));
+}
+
+TEST_CASE("GLSL and ESSL use the fixed names the gl backend binds by") {
+    for (sl_shader_blob_format format : {SL_SHADER_BLOB_GLSL, SL_SHADER_BLOB_ESSL}) {
+        if (!format_enabled[format])
+            continue;
+        CHECK(contains(blob_of("textured.frag", format), "uniform highp sampler2D sl_fs_tex0;") ||
+              contains(blob_of("textured.frag", format), "uniform sampler2D sl_fs_tex0;"));
+        CHECK(contains(blob_of("solid_color.frag", format), "uniform sl_fs_ubo0"));
+        CHECK(contains(blob_of("transform.vert", format), "uniform sl_vs_ubo0"));
+        // Vertex outputs meet fragment inputs by name.
+        CHECK(contains(blob_of("fullscreen.vert", format), "out vec2 sl_varying0;"));
+        CHECK(contains(blob_of("textured.frag", format), "in vec2 sl_varying0;"));
+        CHECK(contains(blob_of("transform.vert", format), "out vec4 sl_varying0;"));
+        CHECK(contains(blob_of("vertex_color.frag", format), "in vec4 sl_varying0;"));
+        // Vertex attributes keep their locations.
+        CHECK(contains(blob_of("transform.vert", format), "layout(location = 1) in vec4"));
+        // Clip-space depth goes from [0, w] to GL's [-w, w].
+        CHECK(contains(blob_of("transform.vert", format), "gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;"));
+    }
+}
+
+TEST_CASE("a set without a format returns no blob") {
+    const sl_shader_blob_set* set = sl_shader_blob_library_find(&sonar::builtin_shaders, "textured.frag");
+    REQUIRE(set != nullptr);
+    CHECK(sl_shader_blob_set_find(nullptr, SL_SHADER_BLOB_SPIRV) == nullptr);
+    CHECK(sl_shader_blob_set_find(set, SL_SHADER_BLOB_FORMAT_COUNT) == nullptr);
+    if (!format_enabled[SL_SHADER_BLOB_DXIL])
+        CHECK(sl_shader_blob_set_find(set, SL_SHADER_BLOB_DXIL) == nullptr);
+}

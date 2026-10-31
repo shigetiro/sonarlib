@@ -26,7 +26,7 @@
    (sl_render_read_pixels).
 
    Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and a
-   classic material's state past its combiner (indirect texturing, coordinate generation, lighting and fog). */
+   classic material's state past its combiner (indirect texturing, coordinate generation and lighting). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -375,8 +375,30 @@ typedef enum sl_compare {
 /* How an alpha test combines its two comparisons' results. */
 typedef enum sl_alpha_op { SL_AOP_AND = 0, SL_AOP_OR = 1, SL_AOP_XOR = 2, SL_AOP_XNOR = 3 } sl_alpha_op;
 
+/* A combiner's fog, numbered as GXSetFog numbers it: the function, or'd with ORTHO for an orthographic
+   projection's depth. A function of NONE has no fog. */
+typedef enum sl_fog {
+    SL_FOG_NONE = 0,
+    SL_FOG_LINEAR = 2,
+    SL_FOG_EXP = 4,
+    SL_FOG_EXP2 = 5,
+    SL_FOG_REVEXP = 6,
+    SL_FOG_REVEXP2 = 7,
+    SL_FOG_ORTHO = 8
+} sl_fog;
+
 /* The alpha test, on the last stage's alpha in its low 8 bits: alpha_comp[i] compares it with alpha_ref[i], and
-   alpha_op combines the two results; a fragment that fails is discarded. Off, every fragment is kept. */
+   alpha_op combines the two results; a fragment that fails is discarded. Off, every fragment is kept.
+
+   Fog then moves the color toward the draw's fog color, with the draw's values (sl_combiner_params). With z the
+   fragment's depth in 24 bits, its depth times 16777215, rounded, the fog's distance is
+   fog_a * 2^24 / (fog_b_magnitude - (z >> fog_b_shift)), or fog_a * z / 2^24 with ORTHO. With fog_range, it is
+   multiplied by sqrt(x^2 + k^2) / k: x is the fragment's distance from fog_range_center in half the viewport's
+   width, and k the range table read at 9 - 9|x|, clamped to 0 to 9, between its entries, and at least 2^-20. The
+   density d is the distance less fog_c, clamped to 0 to 1, through the function: LINEAR keeps it, EXP is 1 - 2^(-8d),
+   EXP2 1 - 2^(-8d^2), REVEXP 2^(-8(1 - d)) and REVEXP2 2^(-8(1 - d)^2); a distance that is not a number has a density
+   of 0. With f the density in 256ths, rounded, each color channel becomes (color * (256 - f) + fog color * f) / 256,
+   rounded down. */
 typedef struct sl_combiner_desc {
     uint8_t stage_count;                              /* 1 to SL_COMBINER_MAX_STAGES */
     sl_combiner_stage stages[SL_COMBINER_MAX_STAGES]; /* those past the count are ignored */
@@ -384,15 +406,26 @@ typedef struct sl_combiner_desc {
     uint8_t alpha_test;    /* 1: the alpha test below decides which fragments are kept; 0: off */
     uint8_t alpha_comp[2]; /* sl_compare */
     uint8_t alpha_ref[2];
-    uint8_t alpha_op; /* sl_alpha_op */
+    uint8_t alpha_op;  /* sl_alpha_op */
+    uint8_t fog;       /* sl_fog */
+    uint8_t fog_range; /* 1: the fog's distance is adjusted across the viewport's width; 0: not */
 } sl_combiner_desc;
 
-/* A combiner's per-draw values, laid out as formats/gx's sl_gx_material_params keeps them: the registers' starting
-   values and the konst colors, red, green, blue and alpha, each signed 11 bits (-1024 to 1023). The GPU sink reads
-   the low 11 bits of each. */
+/* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's
+   sl_gx_material_params keeps them, red, green, blue and alpha, each signed 11 bits (-1024 to 1023); the GPU sink
+   reads the low 11 bits of each. The fog's are as sl_gx_material_params keeps them too, but for its range table,
+   whose entries run from the viewport's edge (0) to its center (9), and its center, in the target's pixels. A draw
+   whose fog_a or fog_c is not finite is skipped. */
 typedef struct sl_combiner_params {
     int16_t registers[4][4]; /* PREV, REG0, REG1 and REG2 */
     int16_t konst[4][4];     /* K0 to K3 */
+    float fog_a, fog_c;
+    uint32_t fog_b_magnitude; /* 24 bits */
+    uint16_t fog_range_k[10]; /* in 64ths, 12 bits each */
+    int16_t fog_range_center;
+    uint8_t fog_color[3]; /* RGB8 */
+    uint8_t fog_b_shift;  /* 0 to 31 */
+    uint8_t reserved[2];  /* 0 */
 } sl_combiner_params;
 
 /* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE. */

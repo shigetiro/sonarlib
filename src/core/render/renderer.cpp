@@ -108,6 +108,9 @@ bool valid_combiner(const sl_combiner_desc& c) {
         for (uint8_t source : table)
             if (source > 3)
                 return false;
+    const uint32_t fog_function = c.fog & 7u;
+    if (c.fog > (SL_FOG_ORTHO | SL_FOG_REVEXP2) || fog_function == 1 || fog_function == 3 || c.fog_range > 1)
+        return false;
     return c.alpha_test == 0 || (c.alpha_test == 1 && c.alpha_comp[0] <= SL_COMPARE_ALWAYS &&
                                  c.alpha_comp[1] <= SL_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
 }
@@ -248,6 +251,8 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
             std::memcpy(m.combiner.alpha_ref, desc.combiner->alpha_ref, sizeof m.combiner.alpha_ref);
             m.combiner.alpha_op = desc.combiner->alpha_op;
         }
+        m.combiner.fog = desc.combiner->fog;
+        m.combiner.fog_range = desc.combiner->fog_range;
     }
     copy_name(m.name, desc.debug_name);
     sink_->material_created(id, m);

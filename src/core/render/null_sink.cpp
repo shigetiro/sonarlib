@@ -177,11 +177,20 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         }
         const sl_combiner_params* params = d.desc.combiner_params;
         w.u32(params ? 1 : 0); // NULL draws as zeros, but it is what was recorded
-        if (params)
+        if (params) {
             for (const auto* values : {&params->registers, &params->konst})
                 for (const auto& color : *values)
                     for (int16_t v : color)
                         w.u16(static_cast<uint16_t>(v));
+            w.f32(params->fog_a);
+            w.f32(params->fog_c);
+            w.u32(params->fog_b_magnitude);
+            for (uint16_t k : params->fog_range_k)
+                w.u16(k);
+            w.u16(static_cast<uint16_t>(params->fog_range_center));
+            w.u32(uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
+                  uint32_t{params->fog_color[2]} << 16 | uint32_t{params->fog_b_shift} << 24);
+        }
     }
     // Sorted at submit, so the order they were given in does not count.
     for (uint32_t i = 0; i < f.snap_count; ++i)
@@ -262,6 +271,12 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                             "or bias that is not finite",
                             serial, i, t);
             }
+        }
+        if (const sl_combiner_params* params = d.combiner_params;
+            params && !(std::isfinite(params->fog_a) && std::isfinite(params->fog_c))) {
+            ok = false;
+            if (p.add())
+                SL_WARN("render", "frame %llu: draw %u has fog values that are not finite", serial, i);
         }
         f.draw_ok[i] = ok;
     }

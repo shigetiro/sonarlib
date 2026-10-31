@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <thread>
 
 extern "C" int sl_test_render_c(void);
@@ -604,6 +605,16 @@ TEST_CASE("combiners are checked when their materials are created") {
     c.alpha_comp[0] = 99;
     c.alpha_op = 99;
     CHECK(sl_material_create(&desc).id != 0);
+    // Every fog function, with and without ORTHO and the range adjustment.
+    c = combiner_desc();
+    for (uint8_t fog : {SL_FOG_NONE, SL_FOG_LINEAR, SL_FOG_EXP, SL_FOG_EXP2, SL_FOG_REVEXP, SL_FOG_REVEXP2}) {
+        c.fog = fog;
+        c.fog_range = 0;
+        CHECK(sl_material_create(&desc).id != 0);
+        c.fog = static_cast<uint8_t>(fog | SL_FOG_ORTHO);
+        c.fog_range = 1;
+        CHECK(sl_material_create(&desc).id != 0);
+    }
 
     const auto refused = [&desc](void (*change)(sl_combiner_desc&)) {
         sl_combiner_desc bad = combiner_desc();
@@ -651,13 +662,17 @@ TEST_CASE("combiners are checked when their materials are created") {
         b.alpha_test = 1;
         b.alpha_op = SL_AOP_XNOR + 1;
     }));
+    CHECK(refused([](sl_combiner_desc& b) { b.fog = 1; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.fog = SL_FOG_ORTHO | 3; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.fog = 16 | SL_FOG_LINEAR; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.fog_range = 2; }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.stage_count = SL_COMBINER_MAX_STAGES;
         for (sl_combiner_stage& stage : b.stages)
             stage = b.stages[0];
         b.stages[SL_COMBINER_MAX_STAGES - 1].color.op = 2; // the last stage counts too
     }));
-    CHECK_EQ(stats().materials, 20u);
+    CHECK_EQ(stats().materials, 32u);
 }
 
 TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them") {
@@ -705,10 +720,33 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
     params.konst[3][3] = 1023;
     params.registers[0][0] = 1;
     CHECK(record(&params, nullptr) != first);
+    // So do the fog's values.
+    params.registers[0][0] = 0;
+    REQUIRE_EQ(record(&params, nullptr), first);
+    const auto changed = [&](void (*change)(sl_combiner_params&)) {
+        sl_combiner_params other = params;
+        change(other);
+        return record(&other, nullptr) != first;
+    };
+    CHECK(changed([](sl_combiner_params& o) { o.fog_a = 0.5f; }));
+    CHECK(changed([](sl_combiner_params& o) { o.fog_c = -1.0f; }));
+    CHECK(changed([](sl_combiner_params& o) { o.fog_b_magnitude = 1; }));
+    CHECK(changed([](sl_combiner_params& o) { o.fog_b_shift = 1; }));
+    CHECK(changed([](sl_combiner_params& o) { o.fog_range_k[9] = 64; }));
+    CHECK(changed([](sl_combiner_params& o) { o.fog_range_center = -1; }));
+    CHECK(changed([](sl_combiner_params& o) { o.fog_color[2] = 1; }));
     // NULL reads as zeros, but the hash keeps what was recorded.
     const sl_combiner_params zeros{};
     CHECK(record(&zeros, nullptr) != record(nullptr, nullptr));
     CHECK_EQ(stats().problems, 0u);
+    // Fog values that are not finite are a problem: the draw is not drawn.
+    params.fog_a = std::numeric_limits<float>::infinity();
+    record(&params, nullptr);
+    CHECK_EQ(stats().problems, 1u);
+    params.fog_a = 0.0f;
+    params.fog_c = std::numeric_limits<float>::quiet_NaN();
+    record(&params, nullptr);
+    CHECK_EQ(stats().problems, 2u);
 }
 
 TEST_CASE("RGB565 and BC1 convert to RGBA8 for GPUs that cannot sample them") {

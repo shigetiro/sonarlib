@@ -498,6 +498,78 @@ SCENE(combiner_alpha_test, 0) {
     draw_cells(cells);
 }
 
+// Fog on C0, 200, 100, 50, toward 0, 255, 128, at a depth of 0.5, z 8388608. Row 1, orthographic: LINEAR with a of 1,
+// then with c of 0.25, then with a of 4; EXP, EXP2, REVEXP and REVEXP2; and NONE, which leaves C0. Row 2,
+// perspective: LINEAR and EXP with b 0x800000 shifted by 1, a distance of 4a; LINEAR with b 0x900000 unshifted, 16a,
+// less c; and the alpha, which fog leaves. Row 3, the range adjustment, with the center far to the left so every
+// pixel reads the table's edge entry: an edge of 4095 64ths, which barely moves the distance, then an edge of 64,
+// which multiplies it more than twice, and a center on the cell with a center entry of 4095.
+SCENE(combiner_fog, 0) {
+    const auto fogged = [](uint8_t fog, float a, float c = 0.0f) {
+        Cell cl = cell(stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0),
+                             unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0)))
+                      .reg(1, 200, 100, 50, 255);
+        cl.combiner.fog = fog;
+        cl.params.fog_a = a;
+        cl.params.fog_c = c;
+        cl.params.fog_b_magnitude = 0x800000;
+        cl.params.fog_b_shift = 1;
+        cl.params.fog_color[0] = 0;
+        cl.params.fog_color[1] = 255;
+        cl.params.fog_color[2] = 128;
+        for (uint16_t& k : cl.params.fog_range_k)
+            k = 64;
+        return cl;
+    };
+    const uint8_t ortho = SL_FOG_ORTHO;
+    std::vector<Cell> cells;
+    cells.push_back(fogged(SL_FOG_LINEAR | ortho, 1.0f));        // 100, 177, 89, 255
+    cells.push_back(fogged(SL_FOG_LINEAR | ortho, 1.0f, 0.25f)); // 150, 138, 69, 255
+    cells.push_back(fogged(SL_FOG_LINEAR | ortho, 4.0f));        // 0, 255, 128, 255
+    cells.push_back(fogged(SL_FOG_EXP | ortho, 0.25f));          // 100, 177, 89, 255
+    cells.push_back(fogged(SL_FOG_EXP2 | ortho, 0.75f));         // 91, 184, 92, 255
+    cells.push_back(fogged(SL_FOG_REVEXP | ortho, 1.5f));        // 150, 138, 69, 255
+    cells.push_back(fogged(SL_FOG_REVEXP2 | ortho, 1.75f));      // 16, 242, 121, 255
+    cells.push_back(fogged(SL_FOG_NONE | ortho, 1.0f));          // 200, 100, 50, 255
+    cells.push_back(fogged(SL_FOG_LINEAR, 0.1875f));             // 50, 216, 108, 255
+    cells.push_back(fogged(SL_FOG_EXP, 0.0625f));                // 50, 216, 108, 255
+    {
+        Cell c = fogged(SL_FOG_LINEAR, 0.03125f, 0.1f); // 120, 161, 81, 255
+        c.params.fog_b_magnitude = 0x900000;
+        c.params.fog_b_shift = 0;
+        cells.push_back(c);
+    }
+    {
+        Cell c = fogged(SL_FOG_LINEAR | ortho, 1.0f); // 100, 177, 89, 128
+        c.reg(1, 200, 100, 50, 128);
+        cells.push_back(c);
+    }
+    Cell blank;
+    blank.empty = true;
+    cells.resize(16, blank);
+    {
+        Cell c = fogged(SL_FOG_LINEAR | ortho, 1.0f); // 99, 178, 89, 255: f of 128.9
+        c.combiner.fog_range = 1;
+        c.params.fog_range_center = -600;
+        c.params.fog_range_k[0] = 4095;
+        cells.push_back(c);
+    }
+    {
+        Cell c = fogged(SL_FOG_LINEAR | ortho, 1.0f); // 0, 255, 128, 255
+        c.combiner.fog_range = 1;
+        c.params.fog_range_center = -600;
+        cells.push_back(c);
+    }
+    {
+        Cell c = fogged(SL_FOG_LINEAR | ortho, 1.0f); // 100, 177, 89, 255
+        c.combiner.fog_range = 1;
+        c.params.fog_range_center = 50; // cell 18's center
+        c.params.fog_range_k[9] = 4095;
+        cells.push_back(c);
+    }
+    draw_cells(cells);
+}
+
 // A row of single-pixel points whose combiner passes color 0 through: a point list on the combiner's pipeline,
 // whose mesh has no second color and no texture coordinates. Point i is 30 * i in red, 255 - 30 * i in green, 128
 // in blue and 255 in alpha.

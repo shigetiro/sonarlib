@@ -243,6 +243,7 @@ struct MaterialMirror {
     uint32_t stage_count = 0;
     uint32_t swap = 0;
     uint32_t alpha_test = 0; // CombinerUniforms::alpha_test
+    uint32_t fog = 0;        // CombinerUniforms::fog
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
 };
 
@@ -265,13 +266,21 @@ struct CombinerUniforms {
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
     uint32_t alpha_test;
-    float pad[2];
+    uint32_t fog; // the material's sl_fog in 4 bits, and its range adjustment at bit 4
+    float pad;
     float lod_bias[SL_DRAW_MAX_TEXTURES];
     int32_t registers[4][4];
     int32_t konst[4][4];
+    // The draw's fog: b's magnitude in 24 bits and its shift in 5 from bit 24, the color's red, green and blue in 8
+    // bits each from bit 0, the range adjustment's center in the target's pixels and 1 over half the viewport's
+    // width, and its table.
+    float fog_a, fog_c;
+    uint32_t fog_b, fog_color;
+    float fog_range_center, fog_range_scale, pad2[2];
+    float fog_range_k[12];
     uint32_t stages[SL_COMBINER_MAX_STAGES][4]; // the color unit, the alpha unit, then the rest of the stage
 };
-static_assert(sizeof(CombinerUniforms) == 448);
+static_assert(sizeof(CombinerUniforms) == 528);
 
 // A combiner unit in one word: a, b, c and d in 4 bits each from bit 0, the op in 4 from bit 16, the bias and the
 // scale in 2 each from bit 20, the clamp at bit 24 and the destination in 2 from bit 25.
@@ -781,6 +790,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.stage_count = 0;
     m.swap = 0;
     m.alpha_test = 0;
+    m.fog = 0;
     std::memset(m.stages, 0, sizeof m.stages);
     if (!material.has_combiner)
         return;
@@ -797,6 +807,8 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     if (c.alpha_test)
         m.alpha_test = uint32_t{c.alpha_comp[0]} | uint32_t{c.alpha_comp[1]} << 3 | uint32_t{c.alpha_op} << 6 |
                        uint32_t{c.alpha_ref[0]} << 8 | uint32_t{c.alpha_ref[1]} << 16 | 1u << 24;
+    if (c.fog & 7u)
+        m.fog = uint32_t{c.fog} | uint32_t{c.fog_range} << 4;
 }
 
 void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* data) {
@@ -1360,12 +1372,23 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 fs.alpha_test = material.alpha_test;
                 for (uint32_t t = 0; t < d.texture_count; ++t)
                     fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
-                if (const sl_combiner_params* params = d.combiner_params)
+                fs.fog = material.fog;
+                if (const sl_combiner_params* params = d.combiner_params) {
                     for (uint32_t r = 0; r < 4; ++r)
                         for (uint32_t ch = 0; ch < 4; ++ch) {
                             fs.registers[r][ch] = register_value(params->registers[r][ch]);
                             fs.konst[r][ch] = register_value(params->konst[r][ch]);
                         }
+                    fs.fog_a = params->fog_a;
+                    fs.fog_c = params->fog_c;
+                    fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
+                    fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
+                                   uint32_t{params->fog_color[2]} << 16;
+                    fs.fog_range_center = params->fog_range_center;
+                    fs.fog_range_scale = 2.0f / vp.width;
+                    for (uint32_t n = 0; n < 10; ++n)
+                        fs.fog_range_k[n] = params->fog_range_k[n];
+                }
                 std::memcpy(fs.stages, material.stages, sizeof fs.stages);
                 device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
             } else {

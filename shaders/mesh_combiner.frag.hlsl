@@ -1,6 +1,6 @@
 // The fragment shader of a combiner draw (rendering.md, Classic materials): it runs the material's stages one after
 // another with the GameCube's integer arithmetic, as Dolphin's pixel shader generator writes it out
-// (Source/Core/VideoCommon/PixelShaderGen.cpp), and discards the fragment its alpha test fails or below the material's alpha cutoff.
+// (Source/Core/VideoCommon/PixelShaderGen.cpp), discards the fragment its alpha test fails, applies its fog, and discards the fragment below the material's alpha cutoff.
 // Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
 // the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
 cbuffer Combiner : register(b0, space3) {
@@ -12,10 +12,18 @@ cbuffer Combiner : register(b0, space3) {
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
     uint alpha_test;
-    float pad1, pad2;
+    uint fog;           // the material's sl_fog in 4 bits, and its range adjustment at bit 4
+    float pad2;
     float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
     int4 registers[4];  // PREV and REG0 to REG2 before the first stage
     int4 konst[4];
+    // The draw's fog: a and c; b's magnitude in 24 bits and its shift in 5 from bit 24; the color, red, green and
+    // blue in 8 bits each from bit 0; the range adjustment's center in the target's pixels and 1 over half the
+    // viewport's width; and its table, entry n in component n % 4 of fog_range_k[n / 4], in 64ths.
+    float fog_a, fog_c;
+    uint fog_b, fog_color;
+    float fog_range_center, fog_range_scale, pad3, pad4;
+    float4 fog_range_k[3];
     // x: the color unit; y: the alpha unit. Each holds a, b, c and d in 4 bits each from bit 0, the op in 4 bits
     // from bit 16, the bias and the scale in 2 bits each from bit 20, the clamp at bit 24 and the destination in 2
     // bits from bit 25. z: the texture in 8 bits, the coordinates in 4 bits from bit 8, the channel in 4 bits from
@@ -212,6 +220,36 @@ bool alpha_passes(int alpha) {
     }
 }
 
+float range_k(uint n) { return component(fog_range_k[n >> 2], n & 3u) / 64.0; }
+
+// The color through the draw's fog at this fragment's depth and x (render.h, sl_combiner_desc).
+int3 apply_fog(int3 color, float4 position) {
+    const int z = clamp(int(round(position.z * 16777215.0)), 0, 16777215);
+    float ze;
+    if ((fog & 8u) != 0u)
+        ze = fog_a * float(z) / 16777216.0;
+    else
+        ze = fog_a * 16777216.0 / float(int(fog_b & 0xFFFFFFu) - (z >> (fog_b >> 24)));
+    if ((fog & 16u) != 0u) {
+        const float x = (position.x - fog_range_center) * fog_range_scale;
+        const float index = clamp(9.0 - abs(x) * 9.0, 0.0, 9.0);
+        const uint lower = uint(index);
+        const float k = max(lerp(range_k(lower), range_k(min(lower + 1u, 9u)), index - float(lower)), 1.0 / 1048576.0);
+        ze *= sqrt(x * x + k * k) / k;
+    }
+    float density = isnan(ze) ? 0.0 : clamp(ze - fog_c, 0.0, 1.0);
+    switch (fog & 7u) {
+    case 4u: density = 1.0 - exp2(-8.0 * density); break;
+    case 5u: density = 1.0 - exp2(-8.0 * density * density); break;
+    case 6u: density = exp2(-8.0 * (1.0 - density)); break;
+    case 7u: density = exp2(-8.0 * (1.0 - density) * (1.0 - density)); break;
+    default: break;
+    }
+    const int f = int(round(density * 256.0));
+    const int3 fog_rgb = int3(fog_color & 255u, (fog_color >> 8) & 255u, (fog_color >> 16) & 255u);
+    return (color * (256 - f) + fog_rgb * f) >> 8;
+}
+
 float4 main(Input input) : SV_Target0 {
     // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0. The
     // gradients carry the level bias, which not every backend's sampler can apply.
@@ -299,7 +337,10 @@ float4 main(Input input) : SV_Target0 {
     const int4 out_value = int4(reg[color_dest].rgb, reg[alpha_dest].a) & 255;
     if ((alpha_test >> 24) != 0u && !alpha_passes(out_value.a))
         discard;
-    const float4 result = float4(out_value) / 255.0;
+    int4 fogged = out_value;
+    if ((fog & 7u) != 0u)
+        fogged.rgb = apply_fog(out_value.rgb, input.position);
+    const float4 result = float4(fogged) / 255.0;
     if (result.a < alpha_cutoff)
         discard;
     return result;

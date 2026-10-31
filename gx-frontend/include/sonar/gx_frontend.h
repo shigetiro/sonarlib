@@ -10,13 +10,14 @@
    empty viewport or scissor.
 
    Materials are core's classic materials (rendering.md, Materials): blending, culling and the depth test come from
-   the registers, and the fragment's color and alpha test from the TEV stages and the alpha compare, copied into a
-   combiner (sl_gxf_material), with the registers' starting values and konst colors as each draw's combiner parameters.
+   the registers, and the fragment's color, alpha test and fog from the TEV stages, the alpha compare and the fog
+   registers, copied into a combiner (sl_gxf_material), with the registers' starting values, konst colors and fog
+   values as each draw's combiner parameters.
    The rasterized colors are the two lighting channels, lit on the CPU (sl_gxf_channel_color), or the vertex's color
    without a channel. Each texture map a stage reads is bound as a native texture in the slot of its number, sampled
    at the stage's texture coordinates, generated on the CPU (sl_gxf_texcoord); a map whose texture is not found leaves
    its slot empty, which reads white. Textures are made once per content: their texels and palette are hashed, and a
-   texture no draw binds for 30 records is released. Indirect texturing and fog are not drawn yet.
+   texture no draw binds for 30 records is released. Indirect texturing is not drawn yet.
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
    end belongs to the thread that created it; it calls the render module, so that is the game thread. */
@@ -95,11 +96,11 @@ SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
    only, with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the
    depth test and write, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides. Blending
    that matches no native mode is opaque, and a depth function other than NEVER and ALWAYS passes the nearer
-   fragment. combiner, when not NULL, receives the material's stages, swap tables and alpha test, each field as GX
-   numbers it, with a stage's texture map as its texture slot and an alpha test that keeps every alpha off, and
-   out->combiner points to it, with no alpha cutoff; NULL leaves out->combiner NULL and the cutoff in place.
-   0, with a zeroed out and combiner, when the draws change nothing on screen: no color write, ZERO and ONE
-   blending, every triangle culled, or a depth test that never passes. */
+   fragment. combiner, when not NULL, receives the material's stages, swap tables, alpha test and fog, each field as
+   GX numbers it, with a stage's texture map as its texture slot, an alpha test that keeps every alpha off and fog
+   functions 1 and 3 linear, and out->combiner points to it, with no alpha cutoff; NULL leaves out->combiner NULL and
+   the cutoff in place. 0, with a zeroed out and combiner, when the draws change nothing on screen: no color write, ZERO
+   and ONE blending, every triangle culled, or a depth test that never passes. */
 SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
                            sl_combiner_desc* combiner);
 

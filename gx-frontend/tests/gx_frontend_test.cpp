@@ -715,6 +715,79 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     CHECK(d.combiner == nullptr);
 }
 
+TEST_CASE("gx front end: fog goes to the combiner, its range table in core's order") {
+    // The function and the orthographic bit, 1 and 3 drawn as linear; the range adjustment only with a function.
+    sl_gx_material m = drawing_material();
+    sl_material_desc d;
+    sl_combiner_desc c;
+    const struct {
+        uint8_t type, fog;
+    } types[] = {
+        {0, SL_FOG_NONE},
+        {1, SL_FOG_LINEAR},
+        {2, SL_FOG_LINEAR},
+        {3, SL_FOG_LINEAR},
+        {5, SL_FOG_EXP2},
+        {7, SL_FOG_REVEXP2},
+        {8, SL_FOG_NONE},
+        {9, SL_FOG_LINEAR | SL_FOG_ORTHO},
+        {12, SL_FOG_EXP | SL_FOG_ORTHO},
+    };
+    m.fog_range = 1;
+    for (const auto& t : types) {
+        m.fog_type = t.type;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+        CHECK_EQ(c.fog, t.fog);
+        CHECK_EQ(c.fog_range, t.fog ? 1u : 0u);
+    }
+
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    // A's and C's floats as the registers keep them: the sign, the exponent and the top 11 bits of the mantissa.
+    const auto fog_float = [](float v) {
+        const uint32_t b = std::bit_cast<uint32_t>(v);
+        return (b >> 31) << 19 | (b >> 23 & 0xFFu) << 11 | (b >> 12 & 0x7FFu);
+    };
+    List list;
+    list.bp(0xEEu << 24 | fog_float(0.5f));
+    list.bp(0xEFu << 24 | 0x123456u);
+    list.bp(0xF0u << 24 | 5u);
+    list.bp(0xF1u << 24 | fog_float(0.25f) | 4u << 21); // EXP, perspective
+    list.bp(0xF2u << 24 | 0x112233u);
+    list.bp(0xE8u << 24 | 1u << 10 | (342u + 100u)); // adjusted, centered 100 pixels in
+    for (uint32_t i = 0; i < 5; ++i)
+        list.bp((0xE9u + i) << 24 | (200u + 2 * i + 1) << 12 | (200u + 2 * i));
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    // A that is not a number: drawn without fog, which core would skip.
+    list.bp(0xEEu << 24 | 0xFFu << 11 | 1u);
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 2u);
+    const sl_combiner_params* p = f.draws[0].desc.combiner_params;
+    REQUIRE(p != nullptr);
+    CHECK_EQ(p->fog_a, 0.5f);
+    CHECK_EQ(p->fog_c, 0.25f);
+    CHECK_EQ(p->fog_b_magnitude, 0x123456u);
+    CHECK_EQ(p->fog_b_shift, 5u);
+    CHECK_EQ(p->fog_color[0], 0x11u);
+    CHECK_EQ(p->fog_color[1], 0x22u);
+    CHECK_EQ(p->fog_color[2], 0x33u);
+    CHECK_EQ(p->fog_range_center, 100);
+    // Each register's high entry first.
+    CHECK_EQ(p->fog_range_k[0], 201u);
+    CHECK_EQ(p->fog_range_k[1], 200u);
+    CHECK_EQ(p->fog_range_k[8], 209u);
+    CHECK_EQ(p->fog_range_k[9], 208u);
+    CHECK(f.draws[1].desc.material.id != f.draws[0].desc.material.id);
+    REQUIRE(f.draws[1].desc.combiner_params != nullptr);
+    CHECK_EQ(f.draws[1].desc.combiner_params->fog_a, 0.0f);
+    CHECK_EQ(stats().materials, 2u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: projection, viewport and scissor follow Dolphin's") {
     sl_gx_register_state r = standard_registers();
     sl_mat44 p = sl_gxf_projection(&r);

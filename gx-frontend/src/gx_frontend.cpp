@@ -91,11 +91,11 @@ static_assert(sizeof(ViewKey) == sizeof(sl_mat44) + sizeof(sl_viewport) + sizeof
 struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
-    uint8_t pad[1];
+    uint8_t pad[3];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + 1, "MaterialKey has padding");
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + 3, "MaterialKey has padding");
 
 struct CachedMaterial {
     uint64_t hash; // of its key
@@ -174,9 +174,10 @@ bool keeps_every_alpha(const sl_gx_material& m) {
     return true;
 }
 
-// The combiner of a GX material's stages and alpha test: core numbers every field as GX does (render.h), so each
-// copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that keeps
-// every fragment is off, so that materials that differ only in such tests are the same.
+// The combiner of a GX material's stages, alpha test and fog: core numbers every field as GX does (render.h), so
+// each copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that
+// keeps every fragment is off, so that materials that differ only in such tests are the same. Fog functions 1 and 3,
+// which GXSetFog never writes, are linear, as Dolphin draws them.
 void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
     c = {};
     c.stage_count = static_cast<uint8_t>(std::clamp<uint32_t>(m.stage_count, 1, SL_COMBINER_MAX_STAGES));
@@ -202,6 +203,25 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
         c.alpha_ref[1] = m.alpha_ref1;
         c.alpha_op = m.alpha_op;
     }
+    const uint32_t function = m.fog_type & 7u;
+    if (function) {
+        c.fog = static_cast<uint8_t>((function == 1 || function == 3 ? uint32_t{SL_FOG_LINEAR} : function) |
+                                     (m.fog_type & uint32_t{SL_FOG_ORTHO}));
+        c.fog_range = m.fog_range;
+    }
+}
+
+// A draw's fog values, its range table in the order core reads it: Dolphin reads each register's two entries high
+// first.
+void fog_params(const sl_gx_material_params& p, sl_combiner_params& out) {
+    out.fog_a = p.fog_a;
+    out.fog_c = p.fog_c;
+    out.fog_b_magnitude = p.fog_b_magnitude;
+    out.fog_b_shift = p.fog_b_shift;
+    std::memcpy(out.fog_color, p.fog_color, sizeof out.fog_color);
+    out.fog_range_center = p.fog_range_center;
+    for (uint32_t i = 0; i < 10; ++i)
+        out.fog_range_k[i] = p.fog_range_k[i ^ 1u];
 }
 
 sl_wrap native_wrap(uint32_t wrap) {
@@ -694,6 +714,10 @@ struct sl_gxf {
         key.cull = static_cast<uint32_t>(state.cull);
         key.flags = state.flags;
         combiner_of(m, key.combiner);
+        sl_gx_material_params params;
+        sl_gx_material_params_decode(&registers, &params);
+        if (!(std::isfinite(params.fog_a) && std::isfinite(params.fog_c)))
+            key.combiner.fog = key.combiner.fog_range = 0; // core skips such draws; drawn without fog instead
 
         ViewKey view{sl_gxf_projection(&registers), sl_gxf_viewport(&registers), sl_gxf_scissor(&registers)};
         int32_t left, top, right, bottom;
@@ -728,10 +752,10 @@ struct sl_gxf {
             }
         }
 
-        sl_gx_material_params params;
-        sl_gx_material_params_decode(&registers, &params);
         std::memcpy(d.params.registers, params.tev, sizeof d.params.registers);
         std::memcpy(d.params.konst, params.konst, sizeof d.params.konst);
+        if (key.combiner.fog)
+            fog_params(params, d.params);
 
         // The rasterized colors: the lighting channels, lit on the CPU. Without a channel, both are the vertex's
         // color 0, and a single channel stands in for COLOR1A1 too. A vertex color 1 the vertex lacks is its color

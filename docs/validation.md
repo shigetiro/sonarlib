@@ -51,6 +51,10 @@ Thresholds are set per tier: near-exact for combiner math, looser for rasterizat
 
 The oracle does not cover interpolation, widescreen, or anything the game decides on the CPU. Those are covered by the tests below.
 
+- **Running.** The oracle is `oracle`, in the Corpus tier (`tests/oracle`). `SONAR_CORPUS_DIR` names the developer's corpus. It holds each log as `fifo/<name>.dff`, and the log's reference frames from Dolphin's software renderer, dumped as images, as `fifo/<name>/<frame>.png`, named by frame index from 0. Each log plays from its starting state up to its last reference, on a main target the size of its references. The `corpus` preset adds the tier: `cmake --preset corpus`, `cmake --build --preset corpus`, then `ctest --preset corpus -L corpus` with `SONAR_CORPUS_DIR` set.
+- **Tolerance.** Until the perceptual score lands, a frame passes when at most 1% of its pixels differ by more than 8 in any channel. Each compared frame's share and largest difference are printed, so progress shows before frames pass. Frames that texture or light fail until classic materials land.
+- **Failures.** A failing frame writes what was drawn and a picture of the difference to `oracle-frames/<name>/` in the build's test directory.
+
 ## Synthetic scenes
 
 `tests/scenes` holds programs that draw targeted cases through the native API and the GX front end:

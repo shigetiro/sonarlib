@@ -50,6 +50,12 @@
       "cacheVariables": {"SONAR_TEST_TIERS": "unit;synthetic;gpu", "SONAR_WARNINGS_AS_ERRORS": "ON"}
     },
     {
+      "name": "corpus",
+      "displayName": "Debug with the gpu and corpus test tiers, which need a GPU and SONAR_CORPUS_DIR",
+      "inherits": "gpu",
+      "cacheVariables": {"SONAR_TEST_TIERS": "unit;synthetic;gpu;corpus"}
+    },
+    {
       "name": "ci-gcc",
       "displayName": "CI: GCC, warnings are errors",
       "inherits": "base",
@@ -90,6 +96,7 @@
     {"name": "asan", "configurePreset": "asan"},
     {"name": "tsan", "configurePreset": "tsan"},
     {"name": "gpu", "configurePreset": "gpu"},
+    {"name": "corpus", "configurePreset": "corpus"},
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
     {"name": "ci-msvc", "configurePreset": "ci-msvc"}
@@ -99,6 +106,7 @@
     {"name": "release", "configurePreset": "release", "output": {"outputOnFailure": true}},
     {"name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}},
     {"name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}},
-    {"name": "gpu", "configurePreset": "gpu", "output": {"outputOnFailure": true}}
+    {"name": "gpu", "configurePreset": "gpu", "output": {"outputOnFailure": true}},
+    {"name": "corpus", "configurePreset": "corpus", "output": {"outputOnFailure": true}}
   ]
 }

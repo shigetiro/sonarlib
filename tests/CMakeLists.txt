@@ -78,6 +78,14 @@ if(SONAR_WITH_SDL3)
             SONAR_SCENES_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/goldens"
             SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes")
     endif()
+    # The FIFO-log oracle (validation.md): the developer's logs, which SONAR_CORPUS_DIR names when it runs, against
+    # Dolphin's software renderer. It renders on the GPU sink as the scenes do.
+    sl_add_test(oracle TIER corpus SOURCES oracle/oracle_test.cpp scenes/image.cpp
+                LIBRARIES sonar::core sonar::gx_frontend ${SONAR_SDL3_TARGET})
+    if(TARGET oracle)
+        target_include_directories(oracle PRIVATE scenes)
+        target_compile_definitions(oracle PRIVATE SONAR_ORACLE_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/oracle-frames")
+    endif()
     # Virtual windows presenting the GPU sink's frames: no platform window opens.
     sl_add_test(gpu_window TIER gpu SOURCES gpu/window_test.cpp LIBRARIES sonar::core)
     if(TARGET gpu_window)
@@ -88,7 +96,7 @@ if(SONAR_WITH_SDL3)
     if(SONAR_WITH_UI AND SONAR_BUILD_SHADERS)
         sl_add_test(gpu_ui TIER gpu SOURCES gpu/ui_renderer_test.cpp LIBRARIES sonar_core_internal sonar_gpu)
     endif()
-    foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui gpu_window)
+    foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")

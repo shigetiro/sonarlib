@@ -995,8 +995,8 @@ SL_API void sl_frame_snap_all(sl_frame* frame);
 SL_API sl_result sl_xform_forget(uint64_t owner);
 
 /* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first
-   (the sink), then leaves a worker to prepare it for presenting. The frame pointer is invalid afterwards. SL_ERROR_INVALID_ARGUMENT for a frame that is not the one
-   being recorded. Game thread. */
+   (the sink), then leaves a worker to prepare it for presenting. The frame pointer is invalid afterwards.
+   SL_ERROR_INVALID_ARGUMENT for a frame that is not the one being recorded. Game thread. */
 SL_API sl_result sl_frame_submit(sl_frame* frame);
 
 /* ---- Presentation ------------------------------------------------------------------------------------------ */
@@ -1073,6 +1073,13 @@ typedef struct sl_render_stats {
     uint32_t pipelines;        /* mesh pipelines the GPU sink made */
     uint32_t pipelines_warmed; /* of those, made at sl_render_init from the pipeline list */
     uint32_t textures;         /* alive, counting those pending release */
+    /* Host time, for measuring where the render module's work runs. A worker prepares each submitted frame;
+       sl_render_present waits for the two frames it blends, and sl_frame_begin for the last frame in its slot. */
+    uint64_t prepare_ns;      /* spent preparing submitted frames */
+    uint64_t present_waits;   /* presents that waited for a preparation */
+    uint64_t present_wait_ns; /* and how long they waited */
+    uint64_t begin_waits;     /* sl_frame_begin calls that waited for one */
+    uint64_t begin_wait_ns;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

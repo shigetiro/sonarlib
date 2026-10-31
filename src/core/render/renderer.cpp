@@ -5,6 +5,7 @@
 #include <sonar/base/hash.h>
 #include <sonar/base/log.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/time.h>
 
 #include <algorithm>
 #include <cinttypes>
@@ -513,7 +514,7 @@ Frame* Renderer::frame_begin() {
         recording_slot_ = slot;
     }
     SL_ASSERT(slot != none); // five slots, at most four others in use
-    jobs_.wait(preparations_[slot].done);
+    wait_prepared(slot, begin_waits_, begin_wait_ns_);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
     recording_->sim_ns = tick_sim_ns_.load(std::memory_order_acquire);
@@ -672,6 +673,7 @@ sl_result Renderer::forget(uint64_t owner) {
 // ---- Submission -----------------------------------------------------------------------------------------------
 
 void Renderer::prepare(Frame& f) {
+    const uint64_t start = sl_time_now_ns();
     uint8_t* cause = f.snap_cause.data();
     IdIndex* sorted = f.sorted.data();
     uint32_t n = 0;
@@ -728,11 +730,22 @@ void Renderer::prepare(Frame& f) {
             cause[i] = SL_SNAP_ALL;
     }
     order_draws(f);
+    prepare_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
 }
 
 void Renderer::prepare_job(void* preparation) {
     Preparation& p = *static_cast<Preparation*>(preparation);
     p.renderer->prepare(*p.frame);
+}
+
+void Renderer::wait_prepared(uint32_t slot, std::atomic<uint64_t>& waits, std::atomic<uint64_t>& wait_ns) {
+    JobGroup& done = preparations_[slot].done;
+    if (done.done())
+        return;
+    const uint64_t start = sl_time_now_ns();
+    jobs_.wait(done);
+    waits.fetch_add(1, std::memory_order_relaxed);
+    wait_ns.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
 }
 
 sl_result Renderer::submit(Frame* frame) {
@@ -775,6 +788,11 @@ void Renderer::stats(sl_render_stats& out) const {
     out.materials = materials_.load(std::memory_order_relaxed);
     out.textures = textures_.load(std::memory_order_relaxed);
     out.pending_releases = pending_releases_.load(std::memory_order_relaxed);
+    out.prepare_ns = prepare_ns_.load(std::memory_order_relaxed);
+    out.present_waits = present_waits_.load(std::memory_order_relaxed);
+    out.present_wait_ns = present_wait_ns_.load(std::memory_order_relaxed);
+    out.begin_waits = begin_waits_.load(std::memory_order_relaxed);
+    out.begin_wait_ns = begin_wait_ns_.load(std::memory_order_relaxed);
     if (sink_)
         sink_->stats(out);
 }

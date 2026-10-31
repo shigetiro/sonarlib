@@ -1,5 +1,6 @@
 /* The host's monotonic clock. Core code reads time through its time source (core os), which deterministic mode
-   replaces with virtual time (decisions.md D29); only that source and the presenter read the host clock. */
+   replaces with virtual time (decisions.md D29); only that source, the presenter and performance counters read the
+   host clock. */
 #ifndef SONAR_BASE_TIME_H
 #define SONAR_BASE_TIME_H
 

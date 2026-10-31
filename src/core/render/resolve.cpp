@@ -233,9 +233,9 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     if (cur_slot == none)
         return SL_ERROR_NOT_FOUND;
     // Prepared on a worker since their submits, so almost always done.
-    jobs_.wait(preparations_[cur_slot].done);
     if (prev_slot != none)
-        jobs_.wait(preparations_[prev_slot].done);
+        wait_prepared(prev_slot, present_waits_, present_wait_ns_);
+    wait_prepared(cur_slot, present_waits_, present_wait_ns_);
     const Frame& cur = frames_[cur_slot];
     const Frame* prev = prev_slot == none ? nullptr : &frames_[prev_slot];
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial)

@@ -128,6 +128,10 @@ void StatsPage::draw(StatsSource& source, sl_window window, const uint32_t* snap
     ImGui::Text("Problems: %" PRIu64 ", overflows: %" PRIu64, stats.problems, stats.overflows);
     ImGui::Text("Meshes: %u, materials: %u, pending releases: %u", stats.meshes, stats.materials,
                 stats.pending_releases);
+    ImGui::Text("Preparation: %.3f ms a frame on average",
+                stats.frames_submitted ? ms(stats.prepare_ns) / static_cast<double>(stats.frames_submitted) : 0.0);
+    ImGui::Text("Waits for it: %" PRIu64 " presents, %.2f ms in all; %" PRIu64 " begins, %.2f ms in all",
+                stats.present_waits, ms(stats.present_wait_ns), stats.begin_waits, ms(stats.begin_wait_ns));
 
     ImGui::SeparatorText("Snaps in the last presented frame");
     if (!snap_counts) {

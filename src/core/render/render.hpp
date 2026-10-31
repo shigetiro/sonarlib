@@ -109,6 +109,8 @@ class Renderer {
     // problems. On a worker, or on a thread waiting for it; never on two threads for one frame.
     void prepare(Frame& frame);
     static void prepare_job(void* preparation);
+    // Waits for the slot's preparation, counting a wait that was needed in waits and wait_ns.
+    void wait_prepared(uint32_t slot, std::atomic<uint64_t>& waits, std::atomic<uint64_t>& wait_ns);
     // Destroys released resources no frame in a slot can still use.
     void collect();
     uint64_t oldest_in_use(); // the oldest serial in a slot; UINT64_MAX when none
@@ -196,6 +198,11 @@ class Renderer {
     std::atomic<uint32_t> textures_{0};
     std::atomic<uint32_t> pending_releases_{0};
     std::atomic<uint32_t> duplicate_logs_{0}; // frames whose repeated ids were logged
+    std::atomic<uint64_t> prepare_ns_{0};
+    std::atomic<uint64_t> present_waits_{0};
+    std::atomic<uint64_t> present_wait_ns_{0};
+    std::atomic<uint64_t> begin_waits_{0};
+    std::atomic<uint64_t> begin_wait_ns_{0};
 };
 
 } // namespace sonar::render

@@ -1,5 +1,5 @@
 /* Compiled as C11: dff.h must be valid C, because C tools read FIFO logs. Refuses a buffer that is not a log
-   through the C API, and reads its registers as empty. */
+   through the C API, reads its registers as empty, and sizes main memory. */
 #include <sonar/gx/dff.h>
 
 int sl_test_gx_dff_c(void);
@@ -17,5 +17,7 @@ int sl_test_gx_dff_c(void) {
     sl_gx_dff_register_state(&dff, &registers);
     if (registers.bp[0xFE] != 0xFFFFFFu || registers.xf[0] != 0)
         return 3;
+    if (sl_gx_dff_memory_size(3) != 4 || sl_gx_dff_memory_read(NULL, 0, 0) != NULL)
+        return 4;
     return 0;
 }

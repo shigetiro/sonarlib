@@ -4,7 +4,8 @@
    and, for each frame, the bytes the game wrote to the GPU's FIFO, with the main-memory writes the FIFO's
    commands depend on: textures, vertex arrays, and the XF data indexed loads read. A frame's FIFO bytes are GX
    commands, as a display list's are, with the display lists they call already inlined; sl_gx_dl_decode() reads
-   them. Each memory update applies before the FIFO byte at its position.
+   them. Each memory update applies before the FIFO byte at its position; sl_gx_dff_play() plays a frame that way,
+   into main memory the caller holds.
 
    The reader works on a log already in memory and copies nothing: every pointer it returns points into the
    log's bytes. Dolphin writes the header, the records and the register banks in its host's byte order, little-
@@ -12,7 +13,8 @@
    big-endian. A log reads when its minimum reader version is 6 or less, as Dolphin's own reader decides. Every range
    the log names is checked against its size.
 
-   Every function is pure and thread-safe, and never allocates. */
+   No function allocates. Each is thread-safe, and writes only what it is given to: the memory functions and
+   sl_gx_dff_play() write main memory, and play changes the vertex state. */
 #ifndef SONAR_GX_DFF_H
 #define SONAR_GX_DFF_H
 
@@ -105,6 +107,34 @@ SL_API sl_gx_dff_result sl_gx_dff_frame_get(const sl_gx_dff* dff, uint32_t index
 /* A frame's memory update. Updates come in FIFO order. */
 SL_API sl_gx_dff_result sl_gx_dff_update_get(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, uint32_t index,
                                              sl_gx_dff_update* update);
+
+/* Main memory as a replay holds it: MEM1, and MEM2 for a Wii log. Each size is a power of two, and addresses wrap
+   within it as Dolphin wraps them; sl_gx_dff_memory_size() gives the size for a log's mem1_size or mem2_size. */
+typedef struct sl_gx_dff_memory {
+    void* mem1;
+    size_t mem1_size;
+    void* mem2; /* NULL, with mem2_size 0, for a GameCube log */
+    size_t mem2_size;
+} sl_gx_dff_memory;
+
+/* The smallest power of two holding size bytes. */
+SL_API size_t sl_gx_dff_memory_size(uint32_t size);
+
+/* size bytes at a physical address, in MEM2 when bit 28 is set, or NULL when they run past the memory's end. It
+   serves sl_gx_dl_callbacks.memory, given the memory as user. */
+SL_API const void* sl_gx_dff_memory_read(void* memory, uint32_t address, size_t size);
+
+/* Writes an update's bytes to memory: SL_GX_DFF_BAD_UPDATE when they run past its end. */
+SL_API sl_gx_dff_result sl_gx_dff_memory_write(sl_gx_dff_memory* memory, const sl_gx_dff_update* update);
+
+/* Plays a frame as Dolphin's FIFO player does: its FIFO bytes decode with sl_gx_dl_decode, and each memory update
+   writes to memory before the byte it names. A command an update's position splits decodes after the update, once
+   all its bytes are there. Arrays read through callbacks->memory, which sl_gx_dff_memory_read can serve. An update
+   that is damaged or that memory cannot hold fails with SL_GX_DL_BAD_ADDRESS. error_offset gets the frame offset
+   of the command, or the position of the update, that failed. */
+SL_API sl_gx_dl_result sl_gx_dff_play(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, sl_gx_dff_memory* memory,
+                                      sl_gx_vertex_state* state, const sl_gx_dl_callbacks* callbacks,
+                                      sl_gx_vertex* scratch, uint32_t scratch_count, size_t* error_offset);
 
 SL_EXTERN_C_END
 

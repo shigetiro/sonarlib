@@ -4,6 +4,7 @@
 
 #include <sonar/base/endian.h>
 
+#include <bit>
 #include <cstring>
 
 namespace {
@@ -27,6 +28,53 @@ constexpr BankField bank_fields[SL_GX_DFF_BANK_COUNT] = {{12, 20, 256}, {24, 32,
 // Whether [offset, offset + size) lies within total bytes. Empty ranges always do, wherever they claim to be.
 bool within(uint64_t offset, uint64_t size, size_t total) {
     return size == 0 || (offset <= total && size <= total - offset);
+}
+
+// Where size bytes at a physical address lie in memory, or nullptr. Addresses wrap within each memory's size, as
+// Dolphin's FIFO player masks them; bit 28 picks MEM2.
+uint8_t* locate(const sl_gx_dff_memory* memory, uint32_t address, size_t size) {
+    if (!memory)
+        return nullptr;
+    const bool mem2 = (address & 0x10000000u) != 0;
+    auto* base = static_cast<uint8_t*>(mem2 ? memory->mem2 : memory->mem1);
+    const size_t total = mem2 ? memory->mem2_size : memory->mem1_size;
+    if (!base || !std::has_single_bit(total))
+        return nullptr;
+    const size_t offset = address & (total - 1);
+    return size <= total - offset ? base + offset : nullptr;
+}
+
+// FifoPlayer::WriteFramePart: the FIFO bytes before each update's position decode, then the update writes. A
+// command cut short at a position waits there for the rest of its bytes; cut short at the frame's end, it fails.
+sl_gx_dl_result play(const sl_gx_dff& dff, const sl_gx_dff_frame& frame, sl_gx_dff_memory& memory,
+                     sl_gx_vertex_state& state, const sl_gx_dl_callbacks* callbacks, sl_gx_vertex* scratch,
+                     uint32_t scratch_count, size_t& failed) {
+    const auto* fifo = static_cast<const uint8_t*>(frame.fifo);
+    size_t start = 0; // the first byte not yet decoded
+    const auto decode_to = [&](size_t end, bool last) {
+        size_t offset = 0;
+        const sl_gx_dl_result r =
+            sl_gx_dl_decode(fifo + start, end - start, &state, callbacks, scratch, scratch_count, &offset);
+        if (r == SL_GX_DL_OK || (r == SL_GX_DL_TRUNCATED && !last)) {
+            start = r == SL_GX_DL_OK ? end : start + offset;
+            return SL_GX_DL_OK;
+        }
+        failed = start + offset;
+        return r;
+    };
+    for (uint32_t i = 0; i < frame.update_count; ++i) {
+        sl_gx_dff_update update;
+        const sl_gx_dff_result read = sl_gx_dff_update_get(&dff, &frame, i, &update);
+        if (read == SL_GX_DFF_OK && update.fifo_position > start) {
+            if (const sl_gx_dl_result r = decode_to(update.fifo_position, false); r != SL_GX_DL_OK)
+                return r;
+        }
+        if (read != SL_GX_DFF_OK || sl_gx_dff_memory_write(&memory, &update) != SL_GX_DFF_OK) {
+            failed = read == SL_GX_DFF_OK ? update.fifo_position : start;
+            return SL_GX_DL_BAD_ADDRESS;
+        }
+    }
+    return decode_to(frame.fifo_size, true);
 }
 
 } // namespace
@@ -183,4 +231,33 @@ sl_gx_dff_result sl_gx_dff_update_get(const sl_gx_dff* dff, const sl_gx_dff_fram
     u.data = u.size ? dff->data + data : nullptr;
     *update = u;
     return SL_GX_DFF_OK;
+}
+
+size_t sl_gx_dff_memory_size(uint32_t size) { return std::bit_ceil(size_t{size}); }
+
+const void* sl_gx_dff_memory_read(void* memory, uint32_t address, size_t size) {
+    return locate(static_cast<const sl_gx_dff_memory*>(memory), address, size);
+}
+
+sl_gx_dff_result sl_gx_dff_memory_write(sl_gx_dff_memory* memory, const sl_gx_dff_update* update) {
+    if (!memory || !update || (!update->data && update->size))
+        return SL_GX_DFF_INVALID_ARGUMENT;
+    uint8_t* p = locate(memory, update->address, update->size);
+    if (!p)
+        return SL_GX_DFF_BAD_UPDATE;
+    if (update->size)
+        std::memcpy(p, update->data, update->size);
+    return SL_GX_DFF_OK;
+}
+
+sl_gx_dl_result sl_gx_dff_play(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, sl_gx_dff_memory* memory,
+                               sl_gx_vertex_state* state, const sl_gx_dl_callbacks* callbacks, sl_gx_vertex* scratch,
+                               uint32_t scratch_count, size_t* error_offset) {
+    size_t failed = 0;
+    sl_gx_dl_result result = SL_GX_DL_INVALID_ARGUMENT;
+    if (dff && frame && (frame->fifo || frame->fifo_size == 0) && memory && state)
+        result = play(*dff, *frame, *memory, *state, callbacks, scratch, scratch_count, failed);
+    if (result != SL_GX_DL_OK && error_offset)
+        *error_offset = failed;
+    return result;
 }

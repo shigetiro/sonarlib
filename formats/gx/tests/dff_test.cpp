@@ -1,6 +1,6 @@
 // GX FIFO-log reading (dff.h): the header, register banks and texture memory of each version, frames and their
-// memory updates, decoding a frame's FIFO bytes against the memory its updates write, and the errors a damaged
-// log gives, at every length it can be cut to.
+// memory updates, decoding a frame's FIFO bytes against the memory its updates write, playing a frame as Dolphin's
+// FIFO player does, and the errors a damaged log gives, at every length it can be cut to.
 #include <sonar/gx/dff.h>
 
 #include "sl_test.hpp"
@@ -316,6 +316,123 @@ TEST_CASE("gx dff: a frame decodes against the memory its updates write") {
     CHECK_EQ(ram.drawn[0].position[0], 1.0f);
     CHECK_EQ(ram.drawn[1].position[0], -4.0f);
     CHECK_EQ(ram.drawn[2].position[2], -9.0f);
+}
+
+namespace {
+
+// What a played frame drew and wrote.
+struct Played {
+    sl_gx_dff_memory memory{};
+    std::vector<uint32_t> bp;
+    std::vector<sl_gx_vertex> drawn;
+};
+
+sl_gx_dl_result play(const sl_gx_dff& dff, uint32_t index, Played& played, size_t* offset = nullptr) {
+    sl_gx_dff_frame frame;
+    if (sl_gx_dff_frame_get(&dff, index, &frame) != SL_GX_DFF_OK)
+        return SL_GX_DL_INVALID_ARGUMENT;
+    sl_gx_vertex_state state;
+    sl_gx_dff_vertex_state(&dff, &state);
+    sl_gx_dl_callbacks callbacks{};
+    callbacks.user = &played;
+    callbacks.memory = [](void* user, uint32_t address, size_t size) {
+        return sl_gx_dff_memory_read(&static_cast<Played*>(user)->memory, address, size);
+    };
+    callbacks.bp = [](void* user, uint32_t value) {
+        static_cast<Played*>(user)->bp.push_back(value);
+        return 0;
+    };
+    callbacks.draw = [](void* user, const sl_gx_draw* draw) {
+        auto* p = static_cast<Played*>(user);
+        p->drawn.insert(p->drawn.end(), draw->vertices, draw->vertices + draw->vertex_count);
+        return 0;
+    };
+    sl_gx_vertex scratch[3];
+    return sl_gx_dff_play(&dff, &frame, &played.memory, &state, &callbacks, scratch, 3, offset);
+}
+
+} // namespace
+
+TEST_CASE("gx dff: a frame plays as Dolphin's FIFO player plays it") {
+    std::vector<uint8_t> mem1(0x10000), mem2(0x100);
+    // The update lands mid-draw: the draw waits for it. Its address wraps within the 64 KiB memory.
+    Log log = triangle_log();
+    log.frames[0].updates[0].position = 7;
+    log.frames[0].updates[0].address = 0x00011000;
+    Frame second = log.frames[0];
+    second.updates.insert(second.updates.begin(), Update{0, 0x10000080, SL_GX_DFF_TEXTURE, {1, 2, 3, 4}});
+    log.frames.push_back(second);
+    std::vector<uint8_t> bytes = log.bytes();
+    sl_gx_dff dff;
+    REQUIRE_EQ(sl_gx_dff_open(bytes.data(), bytes.size(), &dff), SL_GX_DFF_OK);
+    {
+        Played played;
+        played.memory = {mem1.data(), mem1.size(), nullptr, 0};
+        REQUIRE_EQ(play(dff, 0, played), SL_GX_DL_OK);
+        CHECK((played.bp == std::vector<uint32_t>{0x45000002}));
+        REQUIRE_EQ(played.drawn.size(), size_t{3});
+        CHECK_EQ(played.drawn[0].position[0], 1.0f);
+        CHECK_EQ(played.drawn[1].position[0], -4.0f);
+        CHECK_EQ(played.drawn[2].position[2], -9.0f);
+    }
+    {
+        // Bit 28 writes MEM2; without one, the update fails at its position, before any command decodes.
+        Played played;
+        played.memory = {mem1.data(), mem1.size(), mem2.data(), mem2.size()};
+        REQUIRE_EQ(play(dff, 1, played), SL_GX_DL_OK);
+        CHECK_EQ(mem2[0x80], 1);
+        CHECK_EQ(mem2[0x83], 4);
+        CHECK_EQ(played.drawn.size(), size_t{3});
+        Played gamecube;
+        gamecube.memory = {mem1.data(), mem1.size(), nullptr, 0};
+        size_t offset = 99;
+        CHECK_EQ(play(dff, 1, gamecube, &offset), SL_GX_DL_BAD_ADDRESS);
+        CHECK_EQ(offset, size_t{0});
+        CHECK(gamecube.bp.empty());
+    }
+    {
+        // An update past memory's end fails at its position, after the commands before it.
+        Played played;
+        played.memory = {mem1.data(), 0x10, nullptr, 0};
+        size_t offset = 99;
+        CHECK_EQ(play(dff, 0, played, &offset), SL_GX_DL_BAD_ADDRESS);
+        CHECK_EQ(offset, size_t{7});
+        CHECK_EQ(played.bp.size(), size_t{1});
+        CHECK(played.drawn.empty());
+    }
+    {
+        // A command the frame's end cuts short fails at its start.
+        log = triangle_log();
+        log.frames[0].fifo.pop_back();
+        bytes = log.bytes();
+        REQUIRE_EQ(sl_gx_dff_open(bytes.data(), bytes.size(), &dff), SL_GX_DFF_OK);
+        Played played;
+        played.memory = {mem1.data(), mem1.size(), nullptr, 0};
+        size_t offset = 99;
+        CHECK_EQ(play(dff, 0, played, &offset), SL_GX_DL_TRUNCATED);
+        CHECK_EQ(offset, size_t{5});
+        CHECK(played.drawn.empty());
+    }
+}
+
+TEST_CASE("gx dff: memory wraps addresses within its power-of-two sizes") {
+    CHECK_EQ(sl_gx_dff_memory_size(0x01800000), size_t{0x02000000});
+    CHECK_EQ(sl_gx_dff_memory_size(0x04000000), size_t{0x04000000});
+    std::vector<uint8_t> mem1(0x100), mem2(0x40);
+    sl_gx_dff_memory memory{mem1.data(), mem1.size(), mem2.data(), mem2.size()};
+    CHECK(sl_gx_dff_memory_read(&memory, 0x80000010, 0x10) == mem1.data() + 0x10); // cached addresses wrap too
+    CHECK(sl_gx_dff_memory_read(&memory, 0x100000F0, 0x10) == mem2.data() + 0x30);
+    CHECK(sl_gx_dff_memory_read(&memory, 0x000000F1, 0x10) == nullptr);
+    CHECK(sl_gx_dff_memory_read(&memory, 0x000000F0, 0x10) == mem1.data() + 0xF0);
+    CHECK(sl_gx_dff_memory_read(nullptr, 0, 0) == nullptr);
+    const uint8_t bytes[2] = {9, 8};
+    sl_gx_dff_update update{0, 0x000001FF, SL_GX_DFF_TEXTURE, bytes, 1};
+    CHECK_EQ(sl_gx_dff_memory_write(&memory, &update), SL_GX_DFF_OK);
+    CHECK_EQ(mem1[0xFF], 9);
+    update.size = 2;
+    CHECK_EQ(sl_gx_dff_memory_write(&memory, &update), SL_GX_DFF_BAD_UPDATE);
+    memory.mem1_size = 0xC0; // not a power of two
+    CHECK(sl_gx_dff_memory_read(&memory, 0, 1) == nullptr);
 }
 
 TEST_CASE("gx dff: damaged logs are refused") {

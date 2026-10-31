@@ -72,10 +72,10 @@ inline uint32_t texture_max_levels(uint32_t width, uint32_t height) {
     return levels;
 }
 
-// Whether sl_render_set_post takes a post chain: a known upscale and sharpen, a sharpness of 0 to 1.
+// Whether sl_render_set_post takes a post chain: a known antialias, upscale and sharpen, a sharpness of 0 to 1.
 inline bool valid_post(const sl_post_desc& post) {
-    return raw(post.upscale) <= SL_UPSCALE_FSR1 && raw(post.sharpen) <= SL_SHARPEN_RCAS && post.sharpness >= 0.0f &&
-           post.sharpness <= 1.0f;
+    return raw(post.antialias) <= SL_ANTIALIAS_SMAA && raw(post.upscale) <= SL_UPSCALE_FSR1 &&
+           raw(post.sharpen) <= SL_SHARPEN_RCAS && post.sharpness >= 0.0f && post.sharpness <= 1.0f;
 }
 
 // A level's side, from the largest level's.

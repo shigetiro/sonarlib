@@ -128,6 +128,24 @@ sl_mesh quad(float x0, float y0, float x1, float y1) {
     return m;
 }
 
+// Everything below a line rising half the height across the width, from a quarter up at the left: in 16 x 16 pixels,
+// a staircase of 4 steps 4 pixels long.
+sl_mesh slope() {
+    static const sl_vertex_attribute position[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    const float v[] = {-1.0f, -1.0f, 0.5f, 1.0f, -1.0f, 0.5f, 1.0f,  0.0f,  0.5f,
+                       -1.0f, -1.0f, 0.5f, 1.0f, 0.0f,  0.5f, -1.0f, -0.5f, 0.5f};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 6;
+    desc.vertex_stride = 12;
+    desc.attributes = position;
+    desc.attribute_count = 1;
+    desc.primitive = SL_PRIMITIVE_TRIANGLES;
+    desc.vertices = v;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
 sl_material opaque() {
     sl_material_desc desc{};
     desc.blend = SL_BLEND_OPAQUE;
@@ -153,11 +171,11 @@ void present(sl_window window) {
 }
 
 // The main target's logical columns 0 to 5 light and the rest dark, white and black unless given: one vertical edge,
-// off its middle.
+// off its middle. Or the mesh given, light on dark.
 class Edge {
   public:
-    explicit Edge(float light = 1.0f, float dark = 0.0f)
-        : mesh_(quad(-1.0f, -1.0f, -0.25f, 1.0f)), material_(opaque()), light_(light), dark_(dark) {}
+    explicit Edge(float light = 1.0f, float dark = 0.0f) : Edge(quad(-1.0f, -1.0f, -0.25f, 1.0f), light, dark) {}
+    Edge(sl_mesh mesh, float light, float dark) : mesh_(mesh), material_(opaque()), light_(light), dark_(dark) {}
 
     // Renders it into the target and presents it in the window, twice: the first submit makes the pipeline.
     void show(sl_window window) const {
@@ -179,8 +197,9 @@ class Edge {
     float light_, dark_;
 };
 
-void set_post(sl_upscale upscale, sl_sharpen sharpen = SL_SHARPEN_NONE) {
+void set_post(sl_upscale upscale, sl_sharpen sharpen = SL_SHARPEN_NONE, sl_antialias antialias = SL_ANTIALIAS_NONE) {
     sl_post_desc post{};
+    post.antialias = antialias;
     post.upscale = upscale;
     post.sharpen = sharpen;
     REQUIRE_EQ(sl_render_set_post(&post), SL_OK);
@@ -418,6 +437,54 @@ TEST_CASE("gpu window: the post chain averages a target larger than the window, 
     const Pixels sharpened(window, width, height);
     CHECK_PIXEL(sharpened, 1, 6, 255, 255, 255, 255);
     CHECK_PIXEL(sharpened, 8, 6, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu window: SMAA blends a staircase's steps and leaves the rest") {
+    Library lib;
+    Library::start_render();
+    const sl_window window = virtual_window(size, size); // 1:1
+    const Edge stairs(slope(), 1.0f, 0.0f);
+    const Edge straight;
+    stairs.show(window);
+    const Pixels hard(window, size, size);
+    straight.show(window);
+    const Pixels hard_straight(window, size, size);
+    CHECK_PIXEL(hard, 9, 9, 0, 0, 0, 255); // the step of row 9 starts at column 10
+    CHECK_PIXEL(hard, 10, 9, 255, 255, 255, 255);
+
+    // Each step of 4 becomes a ramp over 6 pixels, the same on every step. The rows above and below are untouched.
+    set_post(SL_UPSCALE_BILINEAR, SL_SHARPEN_NONE, SL_ANTIALIAS_SMAA);
+    stairs.show(window);
+    const Pixels smooth(window, size, size);
+    const uint8_t ramp[] = {6, 32, 91, 164, 223, 249};
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK_PIXEL(smooth, 7 + i, 9, ramp[i], ramp[i], ramp[i], 255);
+        CHECK_PIXEL(smooth, 3 + i, 10, ramp[i], ramp[i], ramp[i], 255);
+    }
+    for (uint32_t x = 0; x < size; ++x) {
+        CHECK_PIXEL(smooth, x, 7, 0, 0, 0, 255);
+        CHECK_PIXEL(smooth, x, 12, 255, 255, 255, 255);
+    }
+    // A straight edge has no steps to blend.
+    straight.show(window);
+    CHECK(Pixels(window, size, size) == hard_straight);
+
+    // A larger target remakes SMAA's textures: the same slope, the same ramps.
+    REQUIRE_EQ(sl_render_set_scale(2), SL_OK);
+    const sl_window large = virtual_window(2 * size, 2 * size);
+    stairs.show(large);
+    const Pixels doubled(large, 2 * size, 2 * size);
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_PIXEL(doubled, 15 + i, 19, ramp[i], ramp[i], ramp[i], 255);
+    REQUIRE_EQ(sl_render_set_scale(1), SL_OK);
+
+    // NULL: the hard steps again, which the main target held all along.
+    REQUIRE_EQ(sl_render_set_post(nullptr), SL_OK);
+    stairs.show(window);
+    CHECK(Pixels(window, size, size) == hard);
+    uint8_t target[size * size * 4];
+    REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
+    CHECK_EQ(target[(size_t{9} * size + 9) * 4], 0);
 }
 
 #if SONAR_TEST_UI

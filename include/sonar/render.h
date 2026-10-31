@@ -94,6 +94,13 @@ typedef enum sl_gpu_backend {
 /* sl_render_desc.flags */
 #define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
 
+/* What antialiases the GPU sink's main target before it is scaled, at its own resolution (rendering.md,
+   Post-processing and upscaling). */
+typedef enum sl_antialias {
+    SL_ANTIALIAS_NONE = 0,
+    SL_ANTIALIAS_SMAA = 1 /* Enhanced Subpixel Morphological Antialiasing, SMAA 1x at its high preset, luma edges */
+} sl_antialias;
+
 /* How the GPU sink's main target is scaled into each window, where it lands letterboxed (rendering.md,
    Post-processing and upscaling). */
 typedef enum sl_upscale {
@@ -115,8 +122,10 @@ typedef enum sl_sharpen {
     SL_SHARPEN_RCAS = 1 /* FSR 1's robust contrast-adaptive sharpening, after any upscale */
 } sl_sharpen;
 
-/* The GPU sink's post chain (sl_render_set_post). Zeroed: bilinear, no sharpening. */
+/* The GPU sink's post chain (sl_render_set_post), in the order its stages run. Zeroed: no antialiasing, bilinear,
+   no sharpening. */
 typedef struct sl_post_desc {
+    sl_antialias antialias;
     sl_upscale upscale;
     sl_sharpen sharpen;
     /* RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: 0.87, FSR 1's default of 0.2
@@ -1069,13 +1078,14 @@ SL_API sl_result sl_render_set_scale(uint32_t scale);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
 
-/* Sets the GPU sink's post chain, from each window's next present: how the main target is scaled into the
-   window's letterbox, then sharpened, before the 2D layer and the overlay draw over it at the window's resolution.
-   It changes only what windows show: the main target, sl_render_read_pixels and frame hashes stay as they were.
-   Sharpening, or an upscale other than bilinear, draws through the chain's shaders, which also make a texture of
-   the letterbox's size for each window size that sharpens; when the GPU cannot make them, that window shows the
-   target bilinear and the error is logged once. NULL: the defaults, bilinear with no sharpening.
-   SL_ERROR_INVALID_ARGUMENT for an unknown upscale or sharpen, or a sharpness that is not 0 to 1;
+/* Sets the GPU sink's post chain, from each window's next present: how the main target is antialiased, then
+   scaled into the window's letterbox, then sharpened, before the 2D layer and the overlay draw over it at the window's
+   resolution. It changes only what windows show: the main target, sl_render_read_pixels and frame hashes stay as they
+   were. Antialiasing, sharpening, or an upscale other than bilinear, draws through the chain's shaders, which also make
+   textures of the main target's size to antialias and of the letterbox's size for each window size that sharpens;
+   when the GPU cannot make them, that window shows the target bilinear and the error is logged once. NULL: the
+   defaults, no antialiasing, bilinear and no sharpening.
+   SL_ERROR_INVALID_ARGUMENT for an unknown antialias, upscale or sharpen, or a sharpness that is not 0 to 1;
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 

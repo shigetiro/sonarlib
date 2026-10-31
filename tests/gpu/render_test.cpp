@@ -1007,6 +1007,10 @@ TEST_CASE("gpu render: the post chain is checked, and set at init too") {
         std::memcpy(&post.sharpen, &bad, sizeof bad);
         CHECK_EQ(sl_render_set_post(&post), SL_ERROR_INVALID_ARGUMENT);
         post.sharpen = SL_SHARPEN_NONE;
+        std::memcpy(&post.antialias, &bad, sizeof bad);
+        CHECK_EQ(sl_render_set_post(&post), SL_ERROR_INVALID_ARGUMENT);
+        post.antialias = SL_ANTIALIAS_SMAA;
+        CHECK_EQ(sl_render_set_post(&post), SL_OK);
         // It changes only what windows show: the main target's hash stays.
         present(view(), {});
         const uint64_t hash = sl_render_frame_hash();
@@ -1036,6 +1040,7 @@ TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     desc.post.sharpness = 0.5f;
     desc.post.upscale = SL_UPSCALE_BICUBIC;
     desc.post.sharpen = SL_SHARPEN_RCAS;
+    desc.post.antialias = SL_ANTIALIAS_SMAA;
     CHECK_EQ(sl_render_init(&desc), SL_OK);
     sl_shutdown();
 }

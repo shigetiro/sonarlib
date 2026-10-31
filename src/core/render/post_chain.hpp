@@ -1,6 +1,11 @@
 // The GPU sink's post chain (render.h, sl_render_set_post; rendering.md, Post-processing and upscaling): draws the
-// main target into each window's letterbox through an upscale and an optional sharpen, in place of the swapchain's
-// linear blit. The GPU sink makes one on its device and calls it from its overlay's draw_image.
+// main target into each window's letterbox through an optional antialias, an upscale and an optional sharpen, in
+// place of the swapchain's linear blit. The GPU sink makes one on its device and calls it from its overlay's
+// draw_image.
+//
+// Antialiasing. SMAA (smaa_edges.frag, smaa_weights.frag, smaa_blend.frag) antialiases the main target at its own
+// size, into textures of that size kept while it is on, with SMAA's area and search textures, uploaded on first
+// use. It runs at each window's present, so two windows antialias the same image twice.
 //
 // Upscales. Point, bilinear, sharp bilinear, area and bicubic are upscale.frag's filters; FSR 1 is fsr_easu.frag,
 // which only upscales: a letterbox smaller than the target in either axis takes area instead.
@@ -26,7 +31,8 @@ namespace sonar::render {
 class PostChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"upscale.frag", "fsr_easu.frag", "fsr_rcas.frag"};
+    static constexpr const char* fragment_names[] = {"upscale.frag",    "fsr_easu.frag",     "fsr_rcas.frag",
+                                                     "smaa_edges.frag", "smaa_weights.frag", "smaa_blend.frag"};
 
     explicit PostChain(gpu::Device& device) : device_(device) {}
     PostChain(const PostChain&) = delete;
@@ -44,7 +50,15 @@ class PostChain {
     bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height);
 
   private:
-    enum Stage : uint32_t { stage_upscale, stage_easu, stage_rcas, stage_count };
+    enum Stage : uint32_t {
+        stage_upscale,
+        stage_easu,
+        stage_rcas,
+        stage_smaa_edges,
+        stage_smaa_weights,
+        stage_smaa_blend,
+        stage_count
+    };
     static constexpr uint32_t format_count = static_cast<uint32_t>(gpu::Format::count);
     static constexpr uint32_t intermediate_count = 4;
 
@@ -54,11 +68,38 @@ class PostChain {
         uint64_t used = 0; // the draw that used it last
     };
 
+    // SMAA's textures, of the main target's size.
+    struct Smaa {
+        gpu::Texture* edges = nullptr;
+        gpu::Texture* weights = nullptr;
+        gpu::Texture* output = nullptr;
+        uint32_t width = 0, height = 0;
+    };
+
+    // One fullscreen draw of a stage into rect of into, cleared first; uniforms go to fragment uniform buffer 0.
+    struct Pass {
+        gpu::Texture* into;
+        gpu::Rect rect;
+        gpu::Color clear;
+        gpu::GraphicsPipeline* pipeline;
+        gpu::Texture* const* textures; // bound with the chain's sampler, from fragment slot 0
+        uint32_t texture_count;
+        const void* uniforms;
+        uint32_t uniform_size;
+    };
+
     // The stage's pipeline for a target of the format, made on first use; null when it cannot be made.
     gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format);
     // A texture of width x height to upscale into before sharpening; null when it cannot be made.
     gpu::Texture* intermediate(uint32_t width, uint32_t height);
     void release_intermediates();
+    // SMAA's textures for an image of width x height, made or remade as needed; false when they cannot be made.
+    bool smaa_textures(uint32_t width, uint32_t height);
+    // Uploads SMAA's area and search textures in cmd the first time; false when they cannot be made.
+    bool smaa_lookups(gpu::CommandBuffer* cmd);
+    void release_smaa();
+    // Records the pass in cmd, for a draw into the window image target; false, logged, when it cannot begin.
+    bool record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass& pass);
     // Logs the message the first time only.
     void fail(const char* message);
 
@@ -70,6 +111,10 @@ class PostChain {
     gpu::GraphicsPipeline* pipelines_[stage_count][format_count] = {};
     bool pipeline_failed_[stage_count][format_count] = {};
     Intermediate intermediates_[intermediate_count];
+    Smaa smaa_;
+    gpu::Texture* smaa_area_ = nullptr;   // SMAA's AreaTex, RG8
+    gpu::Texture* smaa_search_ = nullptr; // SMAA's SearchTex, R8
+    bool smaa_lookups_failed_ = false;
     uint64_t draws_ = 0;
     sl_post_desc post_{};
     bool failed_logged_ = false;

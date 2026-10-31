@@ -99,10 +99,12 @@ if(SONAR_WITH_SDL3)
     if(SONAR_WITH_UI AND SONAR_BUILD_SHADERS)
         sl_add_test(gpu_ui TIER gpu SOURCES gpu/ui_renderer_test.cpp LIBRARIES sonar_core_internal sonar_gpu)
     endif()
+    # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
+    # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
     foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
-                "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")
+                "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
         endif()
     endforeach()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.

@@ -7,8 +7,12 @@
 #include <sonar/base/log.h>
 #include <sonar/shaders/builtin_shaders.hpp>
 
+#include <AreaTex.h>
+#include <SearchTex.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace sonar::render {
 namespace {
@@ -45,8 +49,31 @@ struct RcasUniforms {
 };
 static_assert(sizeof(RcasUniforms) == 32);
 
-constexpr const char* pipeline_names[] = {"post upscale", "post fsr1", "post rcas"};
+// smaa.hlsli's Smaa: SMAA_RT_METRICS.
+struct SmaaUniforms {
+    float metrics[4];
+};
+static_assert(sizeof(SmaaUniforms) == 16);
+
+constexpr const char* pipeline_names[] = {"post upscale",    "post fsr1",         "post rcas",
+                                          "post smaa edges", "post smaa weights", "post smaa blend"};
+static_assert(std::size(pipeline_names) == std::size(PostChain::fragment_names));
 constexpr gpu::Format intermediate_format = gpu::Format::rgba8_unorm;
+constexpr gpu::Format smaa_edges_format = gpu::Format::rg8_unorm;
+constexpr gpu::Color black = {0.0f, 0.0f, 0.0f, 1.0f};
+constexpr gpu::Color zero = {0.0f, 0.0f, 0.0f, 0.0f}; // SMAA's edges and weights, alpha too
+
+gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height,
+                            const char* name) {
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = format;
+    desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+    desc.width = width;
+    desc.height = height;
+    desc.debug_name = name;
+    return device.create_texture(desc);
+}
 
 Filter filter(sl_upscale upscale) {
     switch (upscale) {
@@ -62,6 +89,9 @@ Filter filter(sl_upscale upscale) {
 
 PostChain::~PostChain() {
     release_intermediates();
+    release_smaa();
+    device_.release(smaa_area_);
+    device_.release(smaa_search_);
     for (auto& stage : pipelines_)
         for (gpu::GraphicsPipeline* p : stage)
             device_.release(p);
@@ -96,6 +126,8 @@ void PostChain::set(const sl_post_desc& post) {
     post_ = post;
     if (post_.sharpen == SL_SHARPEN_NONE)
         release_intermediates();
+    if (post_.antialias == SL_ANTIALIAS_NONE)
+        release_smaa();
 }
 
 void PostChain::fail(const char* message) {
@@ -137,14 +169,7 @@ gpu::Texture* PostChain::intermediate(uint32_t width, uint32_t height) {
     }
     // The device defers the release until the GPU is done with it.
     device_.release(oldest->texture);
-    gpu::TextureDesc desc{};
-    desc.type = gpu::TextureType::tex2d;
-    desc.format = intermediate_format;
-    desc.usage = gpu::texture_color_target | gpu::texture_sampler;
-    desc.width = width;
-    desc.height = height;
-    desc.debug_name = "post upscale";
-    *oldest = {device_.create_texture(desc), width, height, draws_};
+    *oldest = {create_target(device_, intermediate_format, width, height, "post upscale"), width, height, draws_};
     if (!oldest->texture) {
         *oldest = {};
         fail("the GPU sink's post chain cannot make a texture to sharpen in: it shows the target bilinear");
@@ -159,101 +184,206 @@ void PostChain::release_intermediates() {
     }
 }
 
-bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                     uint32_t height) {
-    const bool sharpen = post_.sharpen == SL_SHARPEN_RCAS;
-    if (!ready_ || (post_.upscale == SL_UPSCALE_BILINEAR && !sharpen))
-        return false;
-    const gpu::TextureDesc& source = device_.texture_desc(image);
-    const Letterbox box = letterbox(source.width, source.height, width, height);
-    if (!box.width || !box.height)
-        return false;
-    ++draws_;
-    // EASU only upscales.
-    sl_upscale upscale = post_.upscale;
-    if (upscale == SL_UPSCALE_FSR1 && (box.width < source.width || box.height < source.height))
-        upscale = SL_UPSCALE_AREA;
-    const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
-    const gpu::Format target_format = device_.texture_desc(target).format;
+bool PostChain::smaa_textures(uint32_t width, uint32_t height) {
+    if (smaa_.output && smaa_.width == width && smaa_.height == height)
+        return true;
+    release_smaa();
+    smaa_ = {create_target(device_, smaa_edges_format, width, height, "post smaa edges"),
+             create_target(device_, intermediate_format, width, height, "post smaa weights"),
+             create_target(device_, intermediate_format, width, height, "post smaa"), width, height};
+    if (smaa_.edges && smaa_.weights && smaa_.output)
+        return true;
+    release_smaa();
+    fail("the GPU sink's post chain cannot make SMAA's textures: it shows the target bilinear");
+    return false;
+}
 
-    // Everything is made before anything is recorded, so a failure leaves the window to the swapchain.
-    gpu::GraphicsPipeline* first = pipeline(stage, sharpen ? intermediate_format : target_format);
-    gpu::GraphicsPipeline* rcas = sharpen ? pipeline(stage_rcas, target_format) : nullptr;
-    gpu::Texture* upscaled = sharpen ? intermediate(box.width, box.height) : nullptr;
-    if (!first || (sharpen && (!rcas || !upscaled)))
+bool PostChain::smaa_lookups(gpu::CommandBuffer* cmd) {
+    if (smaa_area_ && smaa_search_)
+        return true;
+    if (smaa_lookups_failed_)
         return false;
+    struct Lookup {
+        gpu::Texture** texture;
+        gpu::Format format;
+        uint32_t width, height;
+        const unsigned char* bytes;
+        uint32_t size;
+        const char* name;
+    };
+    const Lookup lookups[] = {
+        {&smaa_area_, gpu::Format::rg8_unorm, AREATEX_WIDTH, AREATEX_HEIGHT, areaTexBytes, AREATEX_SIZE, "smaa area"},
+        {&smaa_search_, gpu::Format::r8_unorm, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, searchTexBytes, SEARCHTEX_SIZE,
+         "smaa search"},
+    };
+    gpu::TransferBuffer* transfer =
+        device_.create_transfer_buffer({gpu::TransferUsage::upload, AREATEX_SIZE + SEARCHTEX_SIZE, "smaa lookups"});
+    auto* out = transfer ? static_cast<uint8_t*>(device_.map(transfer, false)) : nullptr;
+    gpu::CopyPass* pass = nullptr;
+    bool ok = out != nullptr;
+    if (out) {
+        for (const Lookup& l : lookups)
+            out = static_cast<uint8_t*>(std::memcpy(out, l.bytes, l.size)) + l.size;
+        device_.unmap(transfer);
+        pass = device_.begin_copy_pass(cmd);
+        ok = pass != nullptr;
+    }
+    uint32_t offset = 0;
+    for (const Lookup& l : lookups) {
+        gpu::TextureDesc desc{};
+        desc.type = gpu::TextureType::tex2d;
+        desc.format = l.format;
+        desc.usage = gpu::texture_sampler;
+        desc.width = l.width;
+        desc.height = l.height;
+        desc.debug_name = l.name;
+        *l.texture = ok ? device_.create_texture(desc) : nullptr;
+        gpu::TextureRegion region{};
+        region.texture = *l.texture;
+        region.width = l.width;
+        region.height = l.height;
+        ok = *l.texture && device_.upload(pass, {transfer, offset, 0, 0}, region, false);
+        offset += l.size;
+    }
+    if (pass)
+        device_.end_copy_pass(pass);
+    device_.release(transfer); // freed once the copy finished
+    if (ok)
+        return true;
+    device_.release(smaa_area_);
+    device_.release(smaa_search_);
+    smaa_area_ = smaa_search_ = nullptr;
+    smaa_lookups_failed_ = true;
+    fail("the GPU sink's post chain cannot upload SMAA's textures: it shows the target bilinear");
+    return false;
+}
 
-    const auto sw = static_cast<float>(source.width), sh = static_cast<float>(source.height);
-    const auto bw = static_cast<float>(box.width), bh = static_cast<float>(box.height);
-    // The first pass draws the letterbox, into the window or, to sharpen, at the origin of the texture.
+void PostChain::release_smaa() {
+    device_.release(smaa_.edges);
+    device_.release(smaa_.weights);
+    device_.release(smaa_.output);
+    smaa_ = {};
+}
+
+bool PostChain::record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass& p) {
     gpu::RenderPassDesc desc{};
-    desc.color[0].texture = sharpen ? upscaled : target;
-    desc.color[0].load = gpu::LoadOp::clear; // the bars
+    desc.color[0].texture = p.into;
+    desc.color[0].load = gpu::LoadOp::clear;
     desc.color[0].store = gpu::StoreOp::store;
-    desc.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};
-    desc.color[0].cycle = sharpen;
+    desc.color[0].clear = p.clear;
+    // The chain's own textures, which an earlier present may still read; never the window's image.
+    desc.color[0].cycle = p.into != target;
     desc.color_count = 1;
     gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
     if (!pass) {
         fail("the GPU sink's post chain cannot begin drawing into a window: it shows the target bilinear");
         return false;
     }
-    const auto x = static_cast<float>(sharpen ? 0 : box.x), y = static_cast<float>(sharpen ? 0 : box.y);
-    device_.bind_pipeline(pass, first);
-    device_.set_viewport(pass, {x, y, bw, bh, 0.0f, 1.0f});
-    device_.set_scissor(pass, {static_cast<int32_t>(x), static_cast<int32_t>(y), static_cast<int32_t>(box.width),
-                               static_cast<int32_t>(box.height)});
-    const gpu::TextureSamplerBinding binding{image, sampler_};
-    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, &binding, 1);
+    device_.bind_pipeline(pass, p.pipeline);
+    device_.set_viewport(pass, {static_cast<float>(p.rect.x), static_cast<float>(p.rect.y),
+                                static_cast<float>(p.rect.width), static_cast<float>(p.rect.height), 0.0f, 1.0f});
+    device_.set_scissor(pass, p.rect);
+    gpu::TextureSamplerBinding bindings[3];
+    for (uint32_t i = 0; i < p.texture_count; ++i)
+        bindings[i] = {p.textures[i], sampler_};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, p.texture_count);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, p.uniforms, p.uniform_size);
+    device_.draw(pass, 3, 1, 0, 0);
+    device_.end_render_pass(pass);
+    return true;
+}
+
+bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
+                     uint32_t height) {
+    const bool antialias = post_.antialias == SL_ANTIALIAS_SMAA;
+    const bool sharpen = post_.sharpen == SL_SHARPEN_RCAS;
+    if (!ready_ || (!antialias && post_.upscale == SL_UPSCALE_BILINEAR && !sharpen))
+        return false;
+    const gpu::TextureDesc& source = device_.texture_desc(image);
+    const uint32_t sw = source.width, sh = source.height;
+    const Letterbox box = letterbox(sw, sh, width, height);
+    if (!box.width || !box.height)
+        return false;
+    ++draws_;
+    // EASU only upscales.
+    sl_upscale upscale = post_.upscale;
+    if (upscale == SL_UPSCALE_FSR1 && (box.width < sw || box.height < sh))
+        upscale = SL_UPSCALE_AREA;
+    const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
+    const gpu::Format target_format = device_.texture_desc(target).format;
+
+    // Everything is made before anything is drawn, so a failure leaves the window to the swapchain.
+    gpu::GraphicsPipeline* first = pipeline(stage, sharpen ? intermediate_format : target_format);
+    gpu::GraphicsPipeline* rcas = sharpen ? pipeline(stage_rcas, target_format) : nullptr;
+    gpu::Texture* upscaled = sharpen ? intermediate(box.width, box.height) : nullptr;
+    if (!first || (sharpen && (!rcas || !upscaled)))
+        return false;
+    gpu::GraphicsPipeline* smaa[3] = {};
+    if (antialias) {
+        smaa[0] = pipeline(stage_smaa_edges, smaa_edges_format);
+        smaa[1] = pipeline(stage_smaa_weights, intermediate_format);
+        smaa[2] = pipeline(stage_smaa_blend, intermediate_format);
+        if (!smaa[0] || !smaa[1] || !smaa[2] || !smaa_textures(sw, sh) || !smaa_lookups(cmd))
+            return false;
+    }
+
+    const auto fw = static_cast<float>(sw), fh = static_cast<float>(sh);
+    const auto bw = static_cast<float>(box.width), bh = static_cast<float>(box.height);
+    if (antialias) {
+        const gpu::Rect whole = {0, 0, static_cast<int32_t>(sw), static_cast<int32_t>(sh)};
+        const SmaaUniforms u = {{1.0f / fw, 1.0f / fh, fw, fh}};
+        gpu::Texture* const edges_in[] = {image};
+        gpu::Texture* const weights_in[] = {smaa_.edges, smaa_area_, smaa_search_};
+        gpu::Texture* const blend_in[] = {image, smaa_.weights};
+        if (!record(cmd, target, {smaa_.edges, whole, zero, smaa[0], edges_in, 1, &u, sizeof u}) ||
+            !record(cmd, target, {smaa_.weights, whole, zero, smaa[1], weights_in, 3, &u, sizeof u}) ||
+            !record(cmd, target, {smaa_.output, whole, black, smaa[2], blend_in, 2, &u, sizeof u}))
+            return false;
+        image = smaa_.output;
+    }
+
+    // The upscale draws the letterbox, into the window or, to sharpen, at the origin of the texture.
+    const gpu::Rect boxed = {static_cast<int32_t>(box.x), static_cast<int32_t>(box.y), static_cast<int32_t>(box.width),
+                             static_cast<int32_t>(box.height)};
+    const gpu::Rect origin = {0, 0, boxed.width, boxed.height};
+    gpu::Texture* const scaled_in[] = {image};
+    bool recorded;
     if (stage == stage_easu) {
         // ffxFsrPopulateEasuConstants's con0, for the whole source.
         EasuUniforms u{};
-        u.scale[0] = sw / bw;
-        u.scale[1] = sh / bh;
+        u.scale[0] = fw / bw;
+        u.scale[1] = fh / bh;
         u.offset[0] = 0.5f * u.scale[0] - 0.5f;
         u.offset[1] = 0.5f * u.scale[1] - 0.5f;
-        u.source[0] = sw;
-        u.source[1] = sh;
+        u.source[0] = fw;
+        u.source[1] = fh;
         u.output[0] = bw;
         u.output[1] = bh;
-        device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+        recorded =
+            record(cmd, target,
+                   {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
     } else {
         UpscaleUniforms u{};
         u.mode = filter(upscale);
-        u.source[0] = sw;
-        u.source[1] = sh;
+        u.source[0] = fw;
+        u.source[1] = fh;
         u.output[0] = bw;
         u.output[1] = bh;
-        u.prescale[0] = static_cast<float>(std::max(1u, box.width / source.width));
-        u.prescale[1] = static_cast<float>(std::max(1u, box.height / source.height));
-        device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+        u.prescale[0] = static_cast<float>(std::max(1u, box.width / sw));
+        u.prescale[1] = static_cast<float>(std::max(1u, box.height / sh));
+        recorded =
+            record(cmd, target,
+                   {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
     }
-    device_.draw(pass, 3, 1, 0, 0);
-    device_.end_render_pass(pass);
-    if (!sharpen)
-        return true;
+    if (!recorded || !sharpen)
+        return recorded;
 
-    desc.color[0].texture = target;
-    desc.color[0].cycle = false;
-    pass = device_.begin_render_pass(cmd, desc);
-    if (!pass) {
-        fail("the GPU sink's post chain cannot begin drawing into a window: it shows the target bilinear");
-        return false;
-    }
-    device_.bind_pipeline(pass, rcas);
-    device_.set_viewport(pass, {static_cast<float>(box.x), static_cast<float>(box.y), bw, bh, 0.0f, 1.0f});
-    device_.set_scissor(pass, {static_cast<int32_t>(box.x), static_cast<int32_t>(box.y),
-                               static_cast<int32_t>(box.width), static_cast<int32_t>(box.height)});
-    const gpu::TextureSamplerBinding sharpened{upscaled, sampler_};
-    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, &sharpened, 1);
     RcasUniforms u{};
     u.sharpness = post_.sharpness > 0.0f ? post_.sharpness : std::exp2(-0.2f); // FSR 1's default, 0.2 stops
     u.source[0] = bw;
     u.source[1] = bh;
-    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
-    device_.draw(pass, 3, 1, 0, 0);
-    device_.end_render_pass(pass);
-    return true;
+    gpu::Texture* const sharpened_in[] = {upscaled};
+    return record(cmd, target, {target, boxed, black, rcas, sharpened_in, 1, &u, sizeof u});
 }
 
 } // namespace sonar::render

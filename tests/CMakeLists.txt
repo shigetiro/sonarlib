@@ -70,8 +70,9 @@ if(SONAR_WITH_SDL3)
         target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")
     endif()
     # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
+    # The GX scenes come through the front end, which sonarlib's tests may link (architecture.md rule 5).
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
-                LIBRARIES sonar::core ${SONAR_SDL3_TARGET})
+                scenes/gx_scenes.cpp LIBRARIES sonar::core sonar::gx_frontend ${SONAR_SDL3_TARGET})
     if(TARGET gpu_scenes)
         target_compile_definitions(gpu_scenes PRIVATE
             SONAR_SCENES_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/goldens"

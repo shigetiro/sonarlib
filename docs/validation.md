@@ -61,6 +61,13 @@ The oracle does not cover interpolation, widescreen, or anything the game decide
 
 Their goldens come from Dolphin's software renderer, by playing the same scenes as a recorded FIFO log, or from a reference rendering checked once by hand. They run in public CI on every backend.
 
+The harness is in place, with the basic fixed-function scenes M2 needs (`tests/scenes/basic_scenes.cpp`). They cover clears in viewports and scissors, winding and culling, depth, every blend mode, vertex colors with each index format and ranges, perspective, lines and points, the alpha cutoff, depth ranges, and blending between ticks. The GX scenes in the list above come with M3.
+
+- **Running.** Each scene is a case of `gpu_scenes`, in the GPU tier. A scene draws through the C API into a 160 × 120 main target. The harness reads it back and compares it with `tests/scenes/goldens/<name>.png`. `SONAR_SCENE_BACKEND` picks `sdlgpu` (the default) or `gl`.
+- **Tolerance.** A pixel differs when any channel is more than its threshold (2 by default) from the golden. A scene fails when more than its allowed share of pixels differ. Most scenes allow none; lines and points allow 3%, and the alpha cutoff's edge 1%.
+- **Failures.** A failing scene writes what it drew and a picture of the difference, with differing pixels in red, to `scenes/<backend>/` in the build's test directory.
+- **Goldens.** `SONAR_SCENES_UPDATE=1` writes the goldens instead of comparing. The current goldens were rendered on `sdlgpu` (Vulkan) and checked by eye. Review any new or changed golden before committing it.
+
 ## Port goldens
 
 A port records an input replay from boot, then captures frames at chosen ticks:

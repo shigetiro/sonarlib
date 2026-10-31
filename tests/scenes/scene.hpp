@@ -1,0 +1,88 @@
+// Synthetic scenes (validation.md, Synthetic scenes): each scene draws one targeted case through the C API into the
+// GPU sink's main target, which is read back and compared with the scene's golden, tests/scenes/goldens/<name>.png.
+//
+// The backend comes from SONAR_SCENE_BACKEND: sdlgpu (the default) or gl. A scene that differs writes what it drew
+// and a picture of the difference below the build's scenes/<backend>/ directory. SONAR_SCENES_UPDATE=1 writes the
+// goldens instead; a new or changed golden is reviewed by eye before it is committed.
+#pragma once
+
+#include <sonar/base/math.hpp>
+#include <sonar/render.h>
+
+#include "sl_test.hpp"
+
+#include <cstdint>
+#include <initializer_list>
+
+namespace sonar::scenes {
+
+// Every scene's main target: 4:3, small enough that goldens stay small, large enough to show edges.
+constexpr uint32_t width = 160, height = 120;
+
+// How far a scene may stray from its golden: the share of pixels allowed to differ by more than `channel` in any
+// channel. Interiors are exact across GPUs within rounding; lines, points and gradients get room.
+struct Tolerance {
+    int channel = 2;
+    double share = 0.0;
+};
+
+// Starts sonarlib with the GPU sink, calls draw, which must present at least once, and compares the main target
+// with the golden.
+void run(const char* name, Tolerance tolerance, void (*draw)());
+
+// ---- Drawing helpers ----------------------------------------------------------------------------------------
+
+struct Vertex {
+    float x, y, z;
+    float r, g, b, a;
+};
+
+// A mesh of position and color vertices, unindexed or with 16- or 32-bit indices.
+sl_mesh mesh(const Vertex* vertices, uint32_t vertex_count, const void* indices, uint32_t index_count,
+             sl_index_format format, sl_primitive primitive = SL_PRIMITIVE_TRIANGLES);
+sl_mesh mesh(std::initializer_list<Vertex> vertices, sl_primitive primitive = SL_PRIMITIVE_TRIANGLES);
+sl_mesh mesh(std::initializer_list<Vertex> vertices, std::initializer_list<uint16_t> indices,
+             sl_primitive primitive = SL_PRIMITIVE_TRIANGLES);
+sl_mesh mesh32(std::initializer_list<Vertex> vertices, std::initializer_list<uint32_t> indices,
+               sl_primitive primitive = SL_PRIMITIVE_TRIANGLES);
+// A rectangle at depth z in one color, wound counter-clockwise.
+sl_mesh rect(float x0, float y0, float x1, float y1, float z, sl_vec4 color = {1, 1, 1, 1});
+
+sl_material material(sl_blend blend = SL_BLEND_OPAQUE, sl_cull cull = SL_CULL_BACK, uint32_t flags = 0,
+                     float alpha_cutoff = 0.0f);
+
+// A view of the whole target that clears color and depth; with the identity camera, positions are clip space.
+sl_view_desc view(sl_vec4 clear = {0, 0, 0, 1});
+
+// A right-handed perspective projection looking down -z, depth 0 at near and 1 at far.
+Mat44 perspective(float fov_y_radians, float aspect, float near_z, float far_z);
+
+struct Draw {
+    sl_mesh mesh;
+    sl_material material;
+    sl_vec4 color = {1, 1, 1, 1};
+    sl_xform xform = {0};
+    sl_range range = {0, 0};
+};
+
+void draw(sl_frame* frame, sl_view view, const Draw& d);
+
+// Records one frame, submits it and presents it at alpha 1. record adds the views and draws.
+template <class F>
+void frame(F&& record) {
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f != nullptr);
+    record(f);
+    REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+}
+
+} // namespace sonar::scenes
+
+// Defines a scene: SCENE(name, tolerance...) { draw }, run as the test case "scene <name>".
+#define SCENE(name, ...)                                                                                               \
+    static void sl_scene_##name();                                                                                     \
+    TEST_CASE("scene " #name) {                                                                                        \
+        ::sonar::scenes::run(#name, ::sonar::scenes::Tolerance{__VA_ARGS__}, &sl_scene_##name);                        \
+    }                                                                                                                  \
+    static void sl_scene_##name()

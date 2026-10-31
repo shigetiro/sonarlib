@@ -61,7 +61,15 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
-    foreach(test gpu_device gpu_present gpu_render)
+    # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
+    sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
+                LIBRARIES sonar::core ${SONAR_SDL3_TARGET})
+    if(TARGET gpu_scenes)
+        target_compile_definitions(gpu_scenes PRIVATE
+            SONAR_SCENES_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/goldens"
+            SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes")
+    endif()
+    foreach(test gpu_device gpu_present gpu_render gpu_scenes)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")

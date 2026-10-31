@@ -220,7 +220,7 @@ SL_API void sl_material_release(sl_material material);
 /* The target a view renders to. */
 #define SL_TARGET_MAIN 0u
 
-/* In pixels of the target. */
+/* In pixels of the target, from its top-left corner. */
 typedef struct sl_viewport {
     float x, y, width, height; /* zero width: the whole target */
     float min_depth, max_depth;

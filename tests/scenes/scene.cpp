@@ -1,0 +1,211 @@
+#include "scene.hpp"
+
+#include "image.hpp"
+
+#include <sonar/sonar.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#ifndef SONAR_SCENES_GOLDEN_DIR
+#error "SONAR_SCENES_GOLDEN_DIR must name tests/scenes/goldens"
+#endif
+#ifndef SONAR_SCENES_OUT_DIR
+#error "SONAR_SCENES_OUT_DIR must name a directory below the build"
+#endif
+
+namespace sonar::scenes {
+namespace {
+
+struct Backend {
+    const char* name;
+    sl_gpu_backend backend;
+    bool known;
+};
+
+Backend backend_from_environment() {
+    const char* name = std::getenv("SONAR_SCENE_BACKEND");
+    if (!name || !*name || std::strcmp(name, "sdlgpu") == 0)
+        return {"sdlgpu", SL_GPU_BACKEND_SDLGPU, true};
+    if (std::strcmp(name, "gl") == 0)
+        return {"gl", SL_GPU_BACKEND_GL, true};
+    return {name, SL_GPU_BACKEND_AUTO, false};
+}
+
+bool updating() {
+    const char* update = std::getenv("SONAR_SCENES_UPDATE");
+    return update && std::strcmp(update, "1") == 0;
+}
+
+// Starts sonarlib and the GPU sink for one scene; stops both on scope exit, also when the scene aborts.
+class Library {
+  public:
+    explicit Library(sl_gpu_backend backend) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "gpu-scenes";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.backend = backend;
+        desc.width = width;
+        desc.height = height;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+void fail(const char* format, const char* name, const std::string& detail) {
+    char message[1024];
+    std::snprintf(message, sizeof(message), format, name, detail.c_str());
+    ::sonar::test::fail(__FILE__, __LINE__, message);
+}
+
+} // namespace
+
+void run(const char* name, Tolerance tolerance, void (*draw)()) {
+    const Backend backend = backend_from_environment();
+    REQUIRE(backend.known); // SONAR_SCENE_BACKEND is sdlgpu or gl
+
+    Image actual{width, height, std::vector<uint8_t>(size_t{width} * height * 4)};
+    {
+        Library lib(backend.backend);
+        draw();
+        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+    }
+
+    const std::string golden = std::string(SONAR_SCENES_GOLDEN_DIR) + "/" + name + ".png";
+    if (updating()) {
+        if (!save_png(golden.c_str(), actual))
+            fail("scene %s: could not write %s", name, golden);
+        std::printf("  scene %s: wrote %s; review it before committing\n", name, golden.c_str());
+        return;
+    }
+
+    Image expected;
+    if (!load_png(golden.c_str(), expected)) {
+        fail("scene %s: no golden at %s; run with SONAR_SCENES_UPDATE=1 and review it", name, golden);
+        return;
+    }
+    if (expected.width != width || expected.height != height) {
+        fail("scene %s: %s is not the scene's size", name, golden);
+        return;
+    }
+    const std::string out = std::string(SONAR_SCENES_OUT_DIR) + "/" + backend.name + "/" + name;
+    const Diff diff = compare(actual, expected, tolerance.channel);
+    if (diff.share <= tolerance.share) {
+        // A previous failure's pictures would mislead.
+        std::error_code ignored;
+        std::filesystem::remove(out + ".png", ignored);
+        std::filesystem::remove(out + ".diff.png", ignored);
+        return;
+    }
+
+    save_png((out + ".png").c_str(), actual);
+    save_png((out + ".diff.png").c_str(), diff_image(actual, expected, tolerance.channel));
+    char detail[512];
+    std::snprintf(detail, sizeof(detail),
+                  "%u pixels (%.3f%%, allowed %.3f%%) differ by more than %d; the largest difference is %d. See "
+                  "%s.png and %s.diff.png",
+                  diff.differing, diff.share * 100.0, tolerance.share * 100.0, tolerance.channel, diff.largest,
+                  out.c_str(), out.c_str());
+    fail("scene %s: %s", name, std::string("on ") + backend.name + ", " + detail);
+}
+
+sl_mesh mesh(std::initializer_list<Vertex> vertices, sl_primitive primitive) { return mesh32(vertices, {}, primitive); }
+
+namespace {
+
+const sl_vertex_attribute vertex_attributes[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+    {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12},
+};
+
+} // namespace
+
+sl_mesh mesh(const Vertex* vertices, uint32_t vertex_count, const void* indices, uint32_t index_count,
+             sl_index_format format, sl_primitive primitive) {
+    sl_mesh_desc desc{};
+    desc.vertex_count = vertex_count;
+    desc.vertex_stride = sizeof(Vertex);
+    desc.attributes = vertex_attributes;
+    desc.attribute_count = 2;
+    desc.index_count = index_count;
+    desc.index_format = index_count ? format : SL_INDEX_NONE;
+    desc.primitive = primitive;
+    desc.vertices = vertices;
+    desc.indices = index_count ? indices : nullptr;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+sl_mesh mesh(std::initializer_list<Vertex> vertices, std::initializer_list<uint16_t> indices, sl_primitive primitive) {
+    return mesh(vertices.begin(), static_cast<uint32_t>(vertices.size()), indices.begin(),
+                static_cast<uint32_t>(indices.size()), SL_INDEX_U16, primitive);
+}
+
+sl_mesh mesh32(std::initializer_list<Vertex> vertices, std::initializer_list<uint32_t> indices,
+               sl_primitive primitive) {
+    return mesh(vertices.begin(), static_cast<uint32_t>(vertices.size()), indices.begin(),
+                static_cast<uint32_t>(indices.size()), SL_INDEX_U32, primitive);
+}
+
+sl_mesh rect(float x0, float y0, float x1, float y1, float z, sl_vec4 c) {
+    return mesh({{x0, y0, z, c.x, c.y, c.z, c.w},
+                 {x1, y0, z, c.x, c.y, c.z, c.w},
+                 {x1, y1, z, c.x, c.y, c.z, c.w},
+                 {x0, y1, z, c.x, c.y, c.z, c.w}},
+                {0, 1, 2, 0, 2, 3});
+}
+
+sl_material material(sl_blend blend, sl_cull cull, uint32_t flags, float alpha_cutoff) {
+    sl_material_desc desc{};
+    desc.blend = blend;
+    desc.cull = cull;
+    desc.flags = flags;
+    desc.alpha_cutoff = alpha_cutoff;
+    const sl_material m = sl_material_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+sl_view_desc view(sl_vec4 clear) {
+    sl_view_desc v{};
+    v.camera.view = Mat34{};
+    v.camera.projection = Mat44{};
+    v.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    v.clear_color = clear;
+    v.clear_depth = 1.0f;
+    return v;
+}
+
+Mat44 perspective(float fov_y_radians, float aspect, float near_z, float far_z) {
+    const float f = 1.0f / std::tan(fov_y_radians * 0.5f);
+    const float depth = far_z / (near_z - far_z);
+    return {f / aspect, 0.0f, 0.0f,  0.0f,           0.0f, f,    0.0f,  0.0f,
+            0.0f,       0.0f, depth, depth * near_z, 0.0f, 0.0f, -1.0f, 0.0f};
+}
+
+void draw(sl_frame* frame, sl_view view, const Draw& d) {
+    sl_draw_desc desc{};
+    desc.mesh = d.mesh;
+    desc.material = d.material;
+    desc.color = d.color;
+    desc.range = d.range;
+    desc.xforms = d.xform.id ? &d.xform : nullptr;
+    desc.xform_count = d.xform.id ? 1 : 0;
+    REQUIRE_EQ(sl_draw(frame, view, &desc), SL_OK);
+}
+
+} // namespace sonar::scenes

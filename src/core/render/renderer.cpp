@@ -40,15 +40,6 @@ void copy_name(char (&out)[debug_name_max], const char* name) {
     out[n] = '\0';
 }
 
-// An enum from C, read as its bits: C may store any int in it, which C++ must not load as the enum.
-template <class E>
-uint32_t raw(const E& value) {
-    static_assert(sizeof(E) == sizeof(uint32_t));
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof bits);
-    return bits;
-}
-
 bool valid_indices(const sl_mesh_desc& desc) {
     const auto* bytes = static_cast<const unsigned char*>(desc.indices);
     for (uint32_t i = 0; i < desc.index_count; ++i) {
@@ -169,7 +160,8 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     if (initialized_)
         return SL_ERROR_ALREADY_INITIALIZED;
     if (raw(desc.sink) > SL_RENDER_SINK_GPU || raw(desc.backend) > SL_GPU_BACKEND_GL || !(desc.snap_distance >= 0.0f) ||
-        !std::isfinite(desc.snap_distance) || desc.render_scale > 16)
+        !std::isfinite(desc.snap_distance) || desc.render_scale > 16 ||
+        (desc.aspect_width == 0) != (desc.aspect_height == 0))
         return SL_ERROR_INVALID_ARGUMENT;
     caps_.views = or_default(desc.max_views, 16);
     caps_.draws = or_default(desc.max_draws, 4096);

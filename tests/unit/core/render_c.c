@@ -94,18 +94,21 @@ int sl_test_render_c(void) {
          resolved.copies[0].format == SL_COPY_RA8 && resolved.copies[0].filter[1] == 32 &&
          sl_render_frame_hash() != 0 && stats.frames_submitted == 2 && stats.problems == 0 && stats.textures == 2;
 
-    /* A wrap mode C can store in the enum, but C++ cannot: the sink reports it at submit. */
+    /* A wrap mode and anchors C can store in the enums, but C++ cannot: the sink reports them at submit. */
     sl_frame* frame = sl_frame_begin();
     sl_view_desc view_desc = {.viewport = {0, 0, 320, 240, 0, 1}};
     sl_view view = sl_frame_view(frame, &view_desc);
+    view_desc.anchor = (sl_anchor)4;
+    sl_frame_view(frame, &view_desc);
     binding.sampler.wrap_u = (sl_wrap)9;
-    sl_draw_desc draw = {.mesh = mesh, .material = material, .textures = &binding, .texture_count = 1};
+    sl_draw_desc draw = {
+        .mesh = mesh, .material = material, .textures = &binding, .texture_count = 1, .anchor = (sl_anchor)4};
     /* And a copy format no GX has, refused as it is recorded. */
     sl_copy_desc copy = {.view = view, .texture = target, .format = (sl_copy_format)99};
     ok = ok && sl_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_ERROR_INVALID_ARGUMENT &&
          sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
-    ok = ok && stats.problems == 2 && stats.frames_invalid == 1;
+    ok = ok && stats.problems == 4 && stats.frames_invalid == 1;
 
     sl_mesh_release(mesh);
     sl_material_release(material);

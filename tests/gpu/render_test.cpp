@@ -1,7 +1,8 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
 // formats, textures, interpolation at alpha, frame hashes equal to the null sink's, the pipeline list, a
-// combiner's pipeline included, and the render scale, at init and changed while running. Needs a GPU.
+// combiner's pipeline included, the render scale, at init and changed while running, and a display wider than the
+// logical size, with views, draws and copies placed by their anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -744,4 +745,238 @@ TEST_CASE("gpu render: the render scale is the GPU sink's, and only while runnin
     CHECK_EQ(sl_render_set_scale(2), SL_ERROR_NOT_INITIALIZED);
     Library lib(SL_RENDER_SINK_NULL);
     CHECK_EQ(sl_render_set_scale(2), SL_ERROR_UNSUPPORTED);
+}
+
+namespace {
+
+// The main target as read back, at whatever size it has.
+class Target {
+  public:
+    Target() {
+        REQUIRE_EQ(sl_render_get_target_size(&width_, &height_), SL_OK);
+        data_.resize(size_t{width_} * height_ * 4);
+        REQUIRE_EQ(sl_render_read_pixels(data_.data(), 0), SL_OK);
+    }
+    uint32_t width() const { return width_; }
+    Rgba at(uint32_t x, uint32_t y) const {
+        const uint8_t* p = &data_[(size_t{y} * width_ + x) * 4];
+        return {p[0], p[1], p[2], p[3]};
+    }
+
+  private:
+    uint32_t width_ = 0, height_ = 0;
+    std::vector<uint8_t> data_;
+};
+
+sl_view_desc anchored(sl_anchor anchor, sl_viewport viewport, sl_vec4 clear) {
+    sl_view_desc v = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, clear);
+    v.anchor = anchor;
+    v.viewport = viewport;
+    return v;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: on a wider display each view takes its anchor's place, at its size") {
+    Library lib;
+    const auto present_anchored = [] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc views[] = {anchored(SL_ANCHOR_CENTER, {}, {1, 0, 0, 1}),
+                                      anchored(SL_ANCHOR_LEFT, {0, 0, 16, 16, 0, 1}, {0, 1, 0, 1}),
+                                      anchored(SL_ANCHOR_RIGHT, {48, 48, 16, 16, 0, 1}, {0, 0, 1, 1})};
+        for (const sl_view_desc& v : views)
+            sl_frame_view(frame, &v);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return sl_render_frame_hash();
+    };
+    const uint64_t hash = present_anchored();
+    {
+        // As wide as the logical size, every anchor is the same place.
+        const Target t;
+        CHECK_EQ(t.width(), size);
+        CHECK_PIXEL(t, 8, 8, 0, 255, 0, 255);
+        CHECK_PIXEL(t, 32, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 56, 56, 0, 0, 255, 255);
+    }
+
+    // 2 : 1 at 64 x 64 is 64 more columns, 32 on each side, from the next present.
+    CHECK_EQ(sl_render_set_aspect(2, 1), SL_OK);
+    uint32_t w = 0, h = 0;
+    REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+    CHECK_EQ(w, size);
+    CHECK_EQ(present_anchored(), hash);
+    const Target t;
+    CHECK_EQ(t.width(), 2 * size);
+    CHECK_PIXEL(t, 8, 8, 0, 255, 0, 255); // left, at the left edge
+    CHECK_PIXEL(t, 20, 8, 0, 0, 0, 255);  // past it: the display's own black
+    CHECK_PIXEL(t, 31, 32, 0, 0, 0, 255); // the centered view's columns are 32 to 95
+    CHECK_PIXEL(t, 32, 32, 255, 0, 0, 255);
+    CHECK_PIXEL(t, 95, 32, 255, 0, 0, 255);
+    CHECK_PIXEL(t, 96, 32, 0, 0, 0, 255);
+    CHECK_PIXEL(t, 120, 56, 0, 0, 255, 255); // right, at the right edge
+    CHECK_PIXEL(t, 108, 56, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu render: a stretched view widens, and its draws keep their shapes where their anchors put them") {
+    Library lib;
+    CHECK_EQ(sl_render_set_aspect(2, 1), SL_OK);
+    const sl_material opaque = material();
+    // A band of rows each: the left quarter of the logical width, centered and then left; the right quarter, right;
+    // the left quarter again, stretched.
+    const struct {
+        sl_anchor anchor;
+        sl_mesh mesh;
+        sl_vec4 color;
+    } bands[] = {{SL_ANCHOR_CENTER, quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f), {1, 0, 0, 1}},
+                 {SL_ANCHOR_LEFT, quad(-1.0f, 0.0f, -0.5f, 0.5f, 0.5f), {0, 1, 0, 1}},
+                 {SL_ANCHOR_RIGHT, quad(0.5f, -0.5f, 1.0f, 0.0f, 0.5f), {0, 0, 1, 1}},
+                 {SL_ANCHOR_STRETCH, quad(-1.0f, -1.0f, -0.5f, -0.5f, 0.5f), {1, 1, 1, 1}}};
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view_desc stretched = anchored(SL_ANCHOR_STRETCH, {}, {0.5f, 0.5f, 0.5f, 1});
+    const sl_view v = sl_frame_view(frame, &stretched);
+    for (const auto& band : bands) {
+        sl_draw_desc d{};
+        d.mesh = band.mesh;
+        d.material = opaque;
+        d.color = band.color;
+        d.anchor = band.anchor;
+        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+    }
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+
+    const Target t;
+    REQUIRE_EQ(t.width(), 2 * size);
+    const Rgba gray{128, 128, 128, 255};
+    CHECK(near(t.at(0, 8), gray)); // the clear covers the whole display
+    CHECK(near(t.at(127, 8), gray));
+    CHECK_PIXEL(t, 31, 8, 128, 128, 128, 255); // centered: logical columns 0 to 15 at 32 to 47
+    CHECK_PIXEL(t, 32, 8, 255, 0, 0, 255);
+    CHECK_PIXEL(t, 47, 8, 255, 0, 0, 255);
+    CHECK_PIXEL(t, 48, 8, 128, 128, 128, 255);
+    CHECK_PIXEL(t, 0, 24, 0, 255, 0, 255); // left: at 0 to 15
+    CHECK_PIXEL(t, 15, 24, 0, 255, 0, 255);
+    CHECK_PIXEL(t, 16, 24, 128, 128, 128, 255);
+    CHECK_PIXEL(t, 111, 40, 128, 128, 128, 255); // right: logical 48 to 63 at 112 to 127
+    CHECK_PIXEL(t, 112, 40, 0, 0, 255, 255);
+    CHECK_PIXEL(t, 127, 40, 0, 0, 255, 255);
+    CHECK_PIXEL(t, 0, 56, 255, 255, 255, 255); // stretched: twice as wide, 0 to 31
+    CHECK_PIXEL(t, 31, 56, 255, 255, 255, 255);
+    CHECK_PIXEL(t, 32, 56, 128, 128, 128, 255);
+}
+
+TEST_CASE("gpu render: on a wider display a copy reads its view's place") {
+    Library lib;
+    CHECK_EQ(sl_render_set_aspect(2, 1), SL_OK);
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                              -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    sl_mesh_desc mesh_desc{};
+    mesh_desc.vertex_count = 6;
+    mesh_desc.vertex_stride = 20;
+    mesh_desc.attributes = attributes;
+    mesh_desc.attribute_count = 2;
+    mesh_desc.vertices = vertices;
+    const sl_mesh textured = sl_mesh_create(&mesh_desc);
+    REQUIRE(textured.id != 0);
+    const sl_material opaque = material();
+    sl_texture_desc texture_desc{};
+    texture_desc.width = texture_desc.height = size;
+    texture_desc.format = SL_TEXTURE_RGBA8;
+    texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copied = sl_texture_create(&texture_desc);
+    REQUIRE(copied.id != 0);
+
+    // Green across the display, the centered view's left half red, then that view's whole logical size copied:
+    // columns 32 to 95, red then green.
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view_desc wide = anchored(SL_ANCHOR_STRETCH, {}, {0, 1, 0, 1});
+    sl_frame_view(frame, &wide);
+    sl_view_desc half = anchored(SL_ANCHOR_CENTER, {}, {1, 0, 0, 1});
+    half.scissor = {0, 0, 32, 64};
+    sl_copy_desc copy{};
+    copy.view = sl_frame_view(frame, &half);
+    copy.texture = copied;
+    copy.format = SL_COPY_RGBA8;
+    REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+
+    // Drawn over a left-anchored view: columns 0 to 63.
+    frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view_desc left = anchored(SL_ANCHOR_LEFT, {}, {0, 0, 0, 1});
+    const sl_view v = sl_frame_view(frame, &left);
+    sl_texture_binding binding{};
+    binding.texture = copied;
+    sl_draw_desc d{};
+    d.mesh = textured;
+    d.material = opaque;
+    d.color = {1, 1, 1, 1};
+    d.textures = &binding;
+    d.texture_count = 1;
+    REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    const Target t;
+    CHECK_PIXEL(t, 0, 32, 255, 0, 0, 255);
+    CHECK_PIXEL(t, 31, 32, 255, 0, 0, 255);
+    CHECK_PIXEL(t, 32, 32, 0, 255, 0, 255);
+    CHECK_PIXEL(t, 63, 32, 0, 255, 0, 255);
+    CHECK_PIXEL(t, 64, 32, 0, 0, 0, 255);
+    sl_texture_release(copied);
+    present(view(), {});
+}
+
+TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init too") {
+    CHECK_EQ(sl_render_set_aspect(16, 9), SL_ERROR_NOT_INITIALIZED);
+    {
+        Library lib;
+        CHECK_EQ(sl_render_set_aspect(1, 0), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_set_aspect(0, 1), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_set_aspect(1024, 1), SL_ERROR_INVALID_ARGUMENT); // 65536 columns
+        // A scale and a ratio that fit apart but not together: the second is refused.
+        CHECK_EQ(sl_render_set_aspect(128, 1), SL_OK); // 8192 columns
+        CHECK_EQ(sl_render_set_scale(2), SL_OK);
+        CHECK_EQ(sl_render_set_scale(3), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_set_aspect(16, 9), SL_OK); // 64 + 2 * 25 = 114 columns
+        present(view(), {});
+        uint32_t w = 0, h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        CHECK_EQ(w, 114u * 2);
+        CHECK_EQ(h, size * 2);
+        // Narrower than the logical size, or 0 : 0: the logical size.
+        CHECK_EQ(sl_render_set_aspect(1, 2), SL_OK);
+        present(view(), {});
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        CHECK_EQ(w, size * 2);
+        CHECK_EQ(sl_render_set_aspect(0, 0), SL_OK);
+    }
+    {
+        Library lib(SL_RENDER_SINK_NULL);
+        CHECK_EQ(sl_render_set_aspect(16, 9), SL_ERROR_UNSUPPORTED);
+    }
+
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.width = desc.height = size;
+    desc.aspect_width = 2;
+    CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.aspect_height = 1;
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    uint32_t w = 0, h = 0;
+    REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+    CHECK_EQ(w, 2 * size);
+    CHECK_EQ(h, size);
+    sl_shutdown();
 }

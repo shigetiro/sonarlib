@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6535ull; // "slframe5"
+constexpr uint64_t hash_seed = 0x736c6672616d6536ull; // "slframe6"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -75,15 +75,6 @@ bool finite(const float* v, size_t count) {
     return true;
 }
 
-// An enum from C, read as its bits: C may store any value.
-template <class E>
-uint32_t raw(const E& value) {
-    static_assert(sizeof(E) == sizeof(uint32_t));
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof bits);
-    return bits;
-}
-
 bool valid_sampler(const sl_sampler_desc& s) {
     return raw(s.wrap_u) <= SL_WRAP_MIRROR && raw(s.wrap_v) <= SL_WRAP_MIRROR &&
            raw(s.min_filter) <= SL_FILTER_NEAREST && raw(s.mag_filter) <= SL_FILTER_NEAREST &&
@@ -138,6 +129,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.f32(v.clear_color.z);
         w.f32(v.clear_color.w);
         w.f32(v.clear_depth);
+        w.u32(raw(v.anchor));
         w.u32(f.cut[i]);
     }
     for (uint32_t i = 0; i < f.xform_count; ++i) {
@@ -163,6 +155,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.f32(d.desc.color.w);
         w.u32(raw(d.desc.cls)); // as its bits: a C caller may store any value
         w.u32(d.desc.flags);
+        w.u32(raw(d.desc.anchor));
         w.u32(d.desc.texture_count);
         for (uint32_t t = 0; t < d.desc.texture_count; ++t) {
             const sl_texture_binding& b = d.desc.textures[t];
@@ -245,6 +238,8 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         const sl_view_desc& v = f.views[i];
         if (v.target != SL_TARGET_MAIN && p.add())
             SL_WARN("render", "frame %llu: view %u renders to unknown target %u", serial, i + 1, v.target);
+        if (raw(v.anchor) > SL_ANCHOR_STRETCH && p.add())
+            SL_WARN("render", "frame %llu: view %u has unknown anchor %u", serial, i + 1, raw(v.anchor));
         if (!(v.viewport.width >= 0.0f && v.viewport.height >= 0.0f) && p.add())
             SL_WARN("render", "frame %llu: view %u has a negative or invalid viewport size", serial, i + 1);
         if ((!finite(&v.camera.view.m[0][0], 12) || !finite(&v.camera.projection.m[0][0], 16)) && p.add())
@@ -300,6 +295,11 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                             "or bias that is not finite",
                             serial, i, t);
             }
+        }
+        if (raw(d.anchor) > SL_ANCHOR_STRETCH) {
+            ok = false;
+            if (p.add())
+                SL_WARN("render", "frame %llu: draw %u has unknown anchor %u", serial, i, raw(d.anchor));
         }
         if (const sl_combiner_params* params = d.combiner_params;
             params && !(std::isfinite(params->fog_a) && std::isfinite(params->fog_c))) {

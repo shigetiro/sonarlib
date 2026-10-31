@@ -11,8 +11,18 @@
 #include <sonar/render.h>
 
 #include <cstdint>
+#include <cstring>
 
 namespace sonar::render {
+
+// An enum from C, read as its bits: C may store any int in it, which C++ must not load as the enum.
+template <class E>
+uint32_t raw(const E& value) {
+    static_assert(sizeof(E) == sizeof(uint32_t));
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
 
 // The per-frame capacities, from sl_render_desc with defaults applied.
 struct Capacities {

@@ -1465,7 +1465,7 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
 }
 
 TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {
-    auto record = [](float x, bool reverse_snaps, bool joint = true) {
+    auto record = [](float x, bool reverse_snaps, bool joint = true, sl_anchor anchor = SL_ANCHOR_LEFT) {
         const sl_mesh mesh = make_mesh();
         const sl_material material = make_material();
         const sl_texture copy_target = make_copy_target(64, 64);
@@ -1476,6 +1476,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         vd.clear_color = {0.25f, 0.5f, 0.75f, 1.0f};
         vd.clear_depth = 1.0f;
         vd.scissor = {-4, 8, 100, 50};
+        vd.anchor = SL_ANCHOR_STRETCH;
         const sl_view view = sl_frame_view(f, &vd);
         sl_owner_begin(f, 1);
         // Literals only, no sin or cos: the inputs must be the same on every host too.
@@ -1489,6 +1490,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         d.range = {6, 12};
         d.cls = SL_DRAW_CLASS_CHARACTER;
         d.flags = SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS;
+        d.anchor = anchor;
         CHECK_EQ(sl_draw(f, view, &d), SL_OK);
         d.xform_count = 1;
         d.color = {0.5f, 0, 0, 1};
@@ -1510,7 +1512,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         CHECK_EQ(stats().problems, 0u);
         return sl_render_frame_hash();
     };
-    uint64_t first, again, reversed, moved, unjointed;
+    uint64_t first, again, reversed, moved, unjointed, reanchored;
     {
         Library lib;
         REQUIRE_EQ(lib.started(), SL_OK);
@@ -1534,13 +1536,18 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         Library lib;
         unjointed = record(1.0f, false, false);
     }
+    {
+        Library lib;
+        reanchored = record(1.0f, false, true, SL_ANCHOR_RIGHT);
+    }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0x4c1d9b257742e04dull;
+    constexpr uint64_t expected = 0xebdbd5662a3da813ull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set
     CHECK(moved != first);     // one bit of one float
     CHECK(unjointed != first); // a joint's root
+    CHECK(reanchored != first);
     {
         Library lib(sl_render_desc{});
         (void)record(1.0f, false);

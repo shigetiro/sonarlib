@@ -37,6 +37,18 @@ constexpr uint32_t max_size = 16384; // the main target's largest side, which ev
 constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
+
+// The logical width of a display of aspect ratio aspect_width : aspect_height at the logical height: the logical
+// width plus the nearest even number of columns, or the logical width when the ratio is not wider (or 0 : 0).
+uint64_t display_width(uint32_t width, uint32_t height, uint32_t aspect_width, uint32_t aspect_height) {
+    if (!aspect_width || !aspect_height)
+        return width;
+    const uint64_t wide = uint64_t{height} * aspect_width, narrow = uint64_t{width} * aspect_height;
+    if (wide <= narrow)
+        return width;
+    return width + (wide - narrow + aspect_height) / (2 * uint64_t{aspect_height}) * 2;
+}
+
 constexpr uint32_t pipeline_slots = 1024; // a power of two
 constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
@@ -584,6 +596,7 @@ class GpuSink final : public RenderSink {
     void present(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result set_scale(uint32_t scale) override;
+    sl_result set_aspect(uint32_t width, uint32_t height) override;
     bool target_size(uint32_t& width, uint32_t& height) const override {
         const uint64_t size = target_size_.load(std::memory_order_acquire);
         width = static_cast<uint32_t>(size);
@@ -713,11 +726,30 @@ class GpuSink final : public RenderSink {
     // Begins the frame's pass on the main target: from black and far depth when first, otherwise from what it
     // holds. The depth is kept between passes when the frame has copies, which read it.
     gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth);
-    // Runs a copy that passed the checks, outside any pass. Main thread.
-    void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy);
-    // Main thread, at the start of a present: makes the main target at the pending scale and points the windows at
-    // it. False, keeping the old target, when the GPU cannot make it.
-    bool apply_scale(uint32_t scale);
+    // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
+    // Main thread.
+    void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32_t offset);
+    // Main thread, at the start of a present: makes the main target at a render scale and display width and points
+    // the windows at it. False, keeping the old target, when the GPU cannot make it.
+    bool apply_target(uint32_t scale, uint32_t display_width);
+    // Where a view lands on the display (sl_anchor). Its columns move right by `offset` logical pixels, or, when
+    // stretched, are display_width_ / width_ as wide; draws then move by their own anchors (draw_columns()).
+    struct Place {
+        uint32_t offset = 0;
+        bool stretched = false;
+    };
+    Place place(uint32_t anchor) const {
+        const uint32_t extra = display_width_ - width_;
+        return {anchor == SL_ANCHOR_LEFT    ? 0u
+                : anchor == SL_ANCHOR_RIGHT ? extra
+                                            : extra / 2,
+                anchor == SL_ANCHOR_STRETCH};
+    }
+    // Columns x0 to x1 of the logical size, at a place, in the target's pixels: outward to whole pixels.
+    gpu::Rect columns(const Place& at, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;
+    // Turns a clip-space matrix of a draw in a stretched view into one for the widened view: x shrinks by
+    // width_ / display_width_ and moves by the draw's anchor.
+    void draw_columns(Mat44& clip, uint32_t anchor) const;
     // Main thread, outside any pass: makes each copy target the frame uses again at the render scale where it is at
     // another, its texels resampled to the nearest, and forgets those of destroyed textures.
     void rescale_copy_targets(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
@@ -739,11 +771,13 @@ class GpuSink final : public RenderSink {
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
-    uint32_t scale_ = 1;        // the render scale: the main target's and copies' pixels a side per logical pixel
-    uint32_t target_width_ = 0; // width_ * scale_
+    uint32_t display_width_ = 0; // logical, widened to the display's aspect ratio: width_ plus an even number
+    uint32_t scale_ = 1;         // the render scale: the main target's and copies' pixels a side per logical pixel
+    uint32_t target_width_ = 0;  // display_width_ * scale_
     uint32_t target_height_ = 0;
     std::atomic<uint64_t> target_size_{0}; // target_width_ and target_height_ from bit 32, for any thread
     uint32_t pending_scale_ = 0;           // sl_render_set_scale's, for the next present; 0: none
+    uint32_t pending_display_ = 0;         // sl_render_set_aspect's display width, for the next present; 0: none
     std::atomic<uint32_t> copy_scale_{1};  // the scale the game thread makes copy targets at
     std::atomic<bool> rescaled_{false};    // the scale changed since init, so copy targets may be rescaled
     Vector<ScaledCopy> scaled_copies_;     // by handle index; main thread
@@ -826,10 +860,12 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     width_ = desc.width ? desc.width : default_width;
     height_ = desc.height ? desc.height : default_height;
     scale_ = desc.render_scale ? desc.render_scale : 1;
-    target_width_ = width_ * scale_;
-    target_height_ = height_ * scale_;
-    if (target_width_ > max_size || target_height_ > max_size)
+    const uint64_t display = display_width(width_, height_, desc.aspect_width, desc.aspect_height);
+    if (display * scale_ > max_size || uint64_t{height_} * scale_ > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
+    display_width_ = static_cast<uint32_t>(display);
+    target_width_ = display_width_ * scale_;
+    target_height_ = height_ * scale_;
     target_size_.store(target_width_ | uint64_t{target_height_} << 32, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
@@ -1550,19 +1586,29 @@ bool GpuSink::clear_target() {
     return device_->submit(cmd);
 }
 
+// Each checks against the other's pending value, which the same present applies.
 sl_result GpuSink::set_scale(uint32_t scale) {
-    if (scale == 0 || scale > 16 || width_ * scale > max_size || height_ * scale > max_size)
+    const uint32_t display = pending_display_ ? pending_display_ : display_width_;
+    if (scale == 0 || scale > 16 || display * scale > max_size || height_ * scale > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
     pending_scale_ = scale;
     return SL_OK;
 }
 
-bool GpuSink::apply_scale(uint32_t scale) {
+sl_result GpuSink::set_aspect(uint32_t width, uint32_t height) {
+    const uint64_t display = display_width(width_, height_, width, height);
+    if ((width == 0) != (height == 0) || display * (pending_scale_ ? pending_scale_ : scale_) > max_size)
+        return SL_ERROR_INVALID_ARGUMENT;
+    pending_display_ = static_cast<uint32_t>(display);
+    return SL_OK;
+}
+
+bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
     gpu::TextureDesc texture{};
     texture.type = gpu::TextureType::tex2d;
     texture.format = color_format;
     texture.usage = gpu::texture_color_target | gpu::texture_sampler;
-    texture.width = width_ * scale;
+    texture.width = display_width * scale;
     texture.height = height_ * scale;
     texture.debug_name = "main target";
     gpu::Texture* color = device_->create_texture(texture);
@@ -1579,17 +1625,21 @@ bool GpuSink::apply_scale(uint32_t scale) {
         depth_ = old_depth;
         device_->release(color);
         device_->release(depth);
-        SL_ERROR("render", "the GPU cannot make a target at render scale %u: it stays at %u", scale, scale_);
+        SL_ERROR("render", "the GPU cannot make a target of %u x %u: it stays at %u x %u", display_width * scale,
+                 height_ * scale, target_width_, target_height_);
         return false;
     }
     device_->release(old_color);
     device_->release(old_depth);
+    if (scale != scale_) {
+        copy_scale_.store(scale, std::memory_order_release);
+        rescaled_.store(true, std::memory_order_release);
+    }
     scale_ = scale;
-    target_width_ = width_ * scale;
+    display_width_ = display_width;
+    target_width_ = display_width * scale;
     target_height_ = height_ * scale;
     target_size_.store(target_width_ | uint64_t{target_height_} << 32, std::memory_order_release);
-    copy_scale_.store(scale, std::memory_order_release);
-    rescaled_.store(true, std::memory_order_release);
     if (WindowSystem* windows = window_system())
         windows->set_gpu_image(device_, color_, overlay());
     return true;
@@ -1603,6 +1653,28 @@ void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKi
     device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
     device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, fs, sizeof fs);
     device_->draw(pass, 3, 1, 0, 0);
+}
+
+gpu::Rect GpuSink::columns(const Place& at, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const {
+    const int64_t s = scale_;
+    int64_t left = (x0 + at.offset) * s, right = (x1 + at.offset) * s;
+    if (at.stretched) {
+        left = x0 * display_width_ * s / width_;
+        right = (x1 * display_width_ * s + width_ - 1) / width_;
+    }
+    return {static_cast<int32_t>(left), static_cast<int32_t>(y0 * s), static_cast<int32_t>(right - left),
+            static_cast<int32_t>((y1 - y0) * s)};
+}
+
+void GpuSink::draw_columns(Mat44& clip, uint32_t anchor) const {
+    if (anchor == SL_ANCHOR_STRETCH)
+        return;
+    // Clip x from -1 to 1 spans the widened view: the logical width is the middle `a` of it, which a left or right
+    // anchor moves against that edge, w times so perspective draws move on screen alike.
+    const float a = static_cast<float>(width_) / static_cast<float>(display_width_);
+    const float b = anchor == SL_ANCHOR_LEFT ? a - 1.0f : anchor == SL_ANCHOR_RIGHT ? 1.0f - a : 0.0f;
+    for (int c = 0; c < 4; ++c)
+        clip.m[0][c] = a * clip.m[0][c] + b * clip.m[3][c];
 }
 
 gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth) {
@@ -1676,7 +1748,7 @@ void GpuSink::release_retired() {
     retired_.clear();
 }
 
-void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
+void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32_t offset) {
     const TextureMirror& t = textures_[handle_index(copy.texture.id)];
     if (!t.texture || !t.copy_target || device_scale(t) != scale_)
         return; // reported when it was made or rescaled
@@ -1690,7 +1762,8 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
     // filter's rows are the scaled rows next to each, as Dolphin copies at its internal resolution.
     const bool whole = copy.source.width == 0;
     const int32_t s = static_cast<int32_t>(scale_);
-    const int32_t x = whole ? 0 : copy.source.x * s, y = whole ? 0 : copy.source.y * s;
+    const int32_t x = ((whole ? 0 : copy.source.x) + static_cast<int32_t>(offset)) * s,
+                  y = whole ? 0 : copy.source.y * s;
     const uint32_t w = (whole ? width_ : copy.source.width) * scale_,
                    h = (whole ? height_ : copy.source.height) * scale_;
     const bool half = (copy.flags & SL_COPY_HALF) != 0;
@@ -1730,9 +1803,11 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
 }
 
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
-    if (pending_scale_ && pending_scale_ != scale_)
-        (void)apply_scale(pending_scale_); // logs a failure
-    pending_scale_ = 0;
+    const uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
+    const uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
+    if (next_scale != scale_ || next_display != display_width_)
+        (void)apply_target(next_scale, next_display); // logs a failure
+    pending_scale_ = pending_display_ = 0;
     if (rescaled_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         for (uint32_t id : destroyed_copies_) {
@@ -1762,34 +1837,37 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
         return;
     }
 
-    // Views are in logical pixels; the target has scale_ pixels a side for each.
+    // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
+    // where each view is placed by its anchor.
     const float scale = static_cast<float>(scale_);
-    const float full_w = static_cast<float>(target_width_), full_h = static_cast<float>(target_height_);
-    const auto scaled = [&](int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
-        return gpu::Rect{static_cast<int32_t>(x0 * scale_), static_cast<int32_t>(y0 * scale_),
-                         static_cast<int32_t>((x1 - x0) * scale_), static_cast<int32_t>((y1 - y0) * scale_)};
-    };
+    const float full_h = static_cast<float>(target_height_);
+    const float logical_w = static_cast<float>(width_), display_w = static_cast<float>(display_width_);
     for (uint32_t v = 0; v < frame.view_count; ++v) {
         const sl_view_desc& view = frame.views[v];
         const sl_viewport& in = view.viewport;
-        if (view.target != SL_TARGET_MAIN ||
+        if (view.target != SL_TARGET_MAIN || raw(view.anchor) > SL_ANCHOR_STRETCH ||
             !(std::isfinite(in.x) && std::isfinite(in.y) && std::isfinite(in.width) && std::isfinite(in.height) &&
               std::isfinite(in.min_depth) && std::isfinite(in.max_depth) && in.width >= 0.0f && in.height >= 0.0f))
             continue; // reported at submit
-        gpu::Viewport vp{0.0f, 0.0f, full_w, full_h, 0.0f, 1.0f};
+        const Place at = place(raw(view.anchor));
+        // A logical column's place in the target: moved, or stretched across the display.
+        const auto column = [&](float x) {
+            return (at.stretched ? x * display_w / logical_w : x + static_cast<float>(at.offset)) * scale;
+        };
+        gpu::Viewport vp{column(0.0f), 0.0f, column(logical_w) - column(0.0f), full_h, 0.0f, 1.0f};
         if (in.width > 0.0f && in.height > 0.0f)
-            vp = {in.x * scale, in.y * scale, in.width * scale, in.height * scale, 0.0f, 1.0f};
+            vp = {column(in.x), in.y * scale, column(in.x + in.width) - column(in.x), in.height * scale, 0.0f, 1.0f};
         if (in.min_depth != 0.0f || in.max_depth != 0.0f) {
             vp.min_depth = std::clamp(in.min_depth, 0.0f, 1.0f);
             vp.max_depth = std::clamp(in.max_depth, 0.0f, 1.0f);
         }
-        gpu::Rect scissor = scaled(0, 0, width_, height_);
+        gpu::Rect scissor = columns(at, 0, 0, width_, height_);
         if (view.scissor.width > 0) {
             const int64_t x0 = std::clamp<int64_t>(view.scissor.x, 0, width_);
             const int64_t y0 = std::clamp<int64_t>(view.scissor.y, 0, height_);
             const int64_t x1 = std::clamp<int64_t>(int64_t{view.scissor.x} + view.scissor.width, x0, width_);
             const int64_t y1 = std::clamp<int64_t>(int64_t{view.scissor.y} + view.scissor.height, y0, height_);
-            scissor = scaled(x0, y0, x1, y1);
+            scissor = columns(at, x0, y0, x1, y1);
         }
         device_->set_scissor(pass, scissor);
 
@@ -1844,8 +1922,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             Mat34 world;
             if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count)
                 world = frame.xforms[d.xforms[0].id - 1];
+            Mat44 clip = clip_from_world * world;
+            if (at.stretched)
+                draw_columns(clip, raw(d.anchor));
             float vs[16];
-            store_columns(clip_from_world * world, vs);
+            store_columns(clip, vs);
             device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
             CombinerUniforms fs{};
             if (material.combiner) {
@@ -1878,7 +1959,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                     fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
                     fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
                                    uint32_t{params->fog_color[2]} << 16;
-                    fs.fog_range_center = params->fog_range_center * scale;
+                    fs.fog_range_center = column(params->fog_range_center);
                     fs.fog_range_scale = 2.0f / vp.width;
                     for (uint32_t n = 0; n < 10; ++n)
                         fs.fog_range_k[n] = params->fog_range_k[n];
@@ -1936,22 +2017,24 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             }
         }
 
-        // The view's copies, each between passes on the main target, then its clear in the next.
+        // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
+        // read the logical size in the middle.
+        const Place copied = at.stretched ? place(SL_ANCHOR_CENTER) : at;
         for (uint32_t c = 0; pass && c < frame.copy_count; ++c) {
             const sl_copy_desc& copy = frame.copies[c];
             if (copy.view.id != v + 1 || !current.copy_ok[c])
                 continue;
             device_->end_render_pass(pass);
-            run_copy(cmd, copy);
+            run_copy(cmd, copy, copied.offset);
             pass = begin_main_pass(cmd, false, keep_depth);
             const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
             if (pass && after) {
                 const bool whole = copy.source.width == 0;
-                device_->set_viewport(pass, {0.0f, 0.0f, full_w, full_h, 0.0f, 1.0f});
-                device_->set_scissor(pass, whole ? scaled(0, 0, width_, height_)
-                                                 : scaled(copy.source.x, copy.source.y,
-                                                          int64_t{copy.source.x} + copy.source.width,
-                                                          int64_t{copy.source.y} + copy.source.height));
+                device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(target_width_), full_h, 0.0f, 1.0f});
+                device_->set_scissor(pass, whole ? columns(copied, 0, 0, width_, height_)
+                                                 : columns(copied, copy.source.x, copy.source.y,
+                                                           int64_t{copy.source.x} + copy.source.width,
+                                                           int64_t{copy.source.y} + copy.source.height));
                 draw_clear(cmd, pass,
                            after == SL_COPY_CLEAR_COLOR   ? clear_color
                            : after == SL_COPY_CLEAR_DEPTH ? clear_depth

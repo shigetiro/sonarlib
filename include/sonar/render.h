@@ -113,19 +113,24 @@ typedef struct sl_render_desc {
     uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
     uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
                                a side; 0: 1. sl_render_set_scale changes it. */
-    uint32_t flags;         /* SL_RENDER_* */
-    float snap_distance;    /* a matched transform that moves further than this, times the larger of 1 and its largest
-                               scale, snaps; 0: never by distance */
+    /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
+       to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. */
+    uint32_t aspect_width, aspect_height;
+    uint32_t flags;      /* SL_RENDER_* */
+    float snap_distance; /* a matched transform that moves further than this, times the larger of 1 and its largest
+                            scale, snaps; 0: never by distance */
     const char* pipeline_cache; /* the GPU sink's pipeline list, a host path (rendering.md, Pipelines); NULL:
                                    "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
-   negative snap_distance or a render_scale above 16, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main
+   negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set,
+   SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main
    thread.
 
-   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale,
+   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale or a target
+   that its aspect ratio widens past 16384,
    SL_ERROR_UNSUPPORTED when the backend is not built or finds no GPU it can use. Start the window
    system first (sl_window_init), so the device shares its video driver, and create windows after this call:
    they then present through the device from the start. A window created before tries to move to the device and,
@@ -719,6 +724,21 @@ typedef struct sl_camera {
     sl_mat44 projection;
 } sl_camera;
 
+/* Where a view, or a draw in a stretched view, goes when the display is wider than the logical size
+   (sl_render_set_aspect). The logical size stays the game's: viewports, scissors and copies keep their logical
+   pixels, and the display adds columns on both sides. */
+typedef enum sl_anchor {
+    /* A view: at its size, in the middle of the display. A draw in a stretched view: as the widened projection
+       shows it, so 3D content sees further to the sides and 2D content keeps its shape in the middle. */
+    SL_ANCHOR_CENTER = 0,
+    SL_ANCHOR_LEFT = 1,  /* at its size, against the display's left edge */
+    SL_ANCHOR_RIGHT = 2, /* at its size, against the display's right edge */
+    /* A view: widened across the display, its viewport and scissor stretched and its projection widened, so its
+       vertical field of view and shapes stay as they were. A draw in a stretched view: stretched across it, as the
+       game drew it. */
+    SL_ANCHOR_STRETCH = 3
+} sl_anchor;
+
 /* sl_view_desc.flags. A view clears before its draws, only inside its viewport and scissor. Each present starts
    from a black target at far depth, so the first view need not clear. */
 #define SL_VIEW_CLEAR_COLOR 0x1u
@@ -734,6 +754,7 @@ typedef struct sl_view_desc {
     uint32_t flags; /* SL_VIEW_* */
     sl_vec4 clear_color;
     float clear_depth;
+    sl_anchor anchor; /* on a display wider than the logical size; 0: centered */
 } sl_view_desc;
 
 /* sl_xform_set flags */
@@ -794,6 +815,7 @@ typedef struct sl_draw_desc {
     uint32_t texture_count;
     /* The combiner's starting registers and konst colors, for a combiner material. Copied; NULL: all 0. */
     const sl_combiner_params* combiner_params;
+    sl_anchor anchor; /* in a view anchored SL_ANCHOR_STRETCH; other views ignore it. 0: centered */
 } sl_draw_desc;
 
 /* Begins the frame to record. NULL when the module is stopped or a frame is already being recorded. Game
@@ -984,8 +1006,9 @@ typedef struct sl_render_stats {
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
 SL_API void sl_render_get_stats(sl_render_stats* out);
 
-/* The GPU sink's main target in pixels: its logical size times the render scale. SL_ERROR_UNSUPPORTED on the null
-   sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL width or height. Any thread. */
+/* The GPU sink's main target in pixels: its logical size, widened to the display's aspect ratio
+   (sl_render_set_aspect), times the render scale. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
+   stopped, SL_ERROR_INVALID_ARGUMENT for a NULL width or height. Any thread. */
 SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
 
 /* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main
@@ -996,6 +1019,17 @@ SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
    SL_ERROR_INVALID_ARGUMENT for a scale of 0 or above 16, or one that makes the target larger than 16384 a side;
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_scale(uint32_t scale);
+
+/* Sets the GPU sink's display aspect ratio, width : height, from the start of the next sl_render_present: the main
+   target is made again with as many logical columns as that ratio needs at the logical height, added in equal
+   numbers on both sides, so the width grows by an even number. Each view is then placed by its anchor
+   (sl_anchor): by default in the middle, at the logical size, so a game that anchors nothing looks as before with
+   bars at the sides. A ratio no wider than the logical size's, or 0 : 0, shows the logical size. Copy targets keep
+   their size, and frames and their hashes do not change. When the GPU cannot make the new target it stays as it
+   was and the error is logged. SL_ERROR_INVALID_ARGUMENT when only one of width and height is 0, or for a ratio
+   that makes the target larger than 16384 a side at the render scale; SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
    (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).

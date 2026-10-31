@@ -169,6 +169,12 @@ class RenderSink {
         (void)scale;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_aspect, applied at the start of the next present().
+    virtual sl_result set_aspect(uint32_t width, uint32_t height) {
+        (void)width;
+        (void)height;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Any thread: the main target's size in pixels; false when the sink has none.
     virtual bool target_size(uint32_t& width, uint32_t& height) const {
         (void)width;

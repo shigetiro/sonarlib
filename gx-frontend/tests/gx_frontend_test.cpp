@@ -1131,6 +1131,128 @@ TEST_CASE("gx front end: a stage that reads a texture binds it, made once for ea
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: EFB copies run after the draws before them, and bind at their address") {
+    Library library;
+    // An 8 x 8 RGB565 or I8 texture's texels at 0x8000, which a copy there replaces.
+    std::vector<uint8_t> memory(0x80, 0x55);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
+        return address >= 0x8000 && address - 0x8000 + size <= bytes.size() ? bytes.data() + (address - 0x8000)
+                                                                            : nullptr;
+    };
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+
+    sl_gx_register_state r = standard_registers();
+    r.bp[0x00] |= 1u;                                     // one generator, one stage
+    r.bp[0x28] = 1u << 6;                                 // stage 0 reads map 0 at coordinates 0
+    r.bp[0xC0] = 8u | 15u << 4 | 15u << 8 | 15u << 12;    // color: the texture's (GX_REPLACE)
+    r.bp[0xC1] = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13; // alpha: the texture's
+    r.bp[0x88] = SL_GX_TF_RGB565 << 20 | 7u << 10 | 7u;   // 8 x 8 RGB565
+    r.bp[0x94] = 0x8000u >> 5;
+    r.bp[0x53] = 21u << 12 | 22u << 18; // GXSetCopyFilter's default: 0, 0, 21, 22, 21, 0, 0
+    r.bp[0x54] = 21u;
+    r.xf[0x3F] = 1;
+    r.xf[0x40] = SL_GX_ROW_TEX0 << 7;
+    sl_gx_vertex_state v = standard_vertex();
+    v.vcd_hi = 1;
+    v.vat_a[0] |= 1u << 21 | 4u << 22;
+    v.matrix_index_a = 30u << 6;
+    std::vector<uint32_t> xf = standard_xf_memory();
+    set_matrix(xf, 120, {1, 0, 0, 0, 0, 1, 0, 0});
+    sl_gxf_set_state(gxf, &r, &v, xf.data());
+
+    const auto triangle = [](List& list) {
+        list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).f32(0).f32(0);
+        list.vertex(1, 0, 0).f32(1).f32(0);
+        list.vertex(0, 1, 0).f32(0).f32(1);
+    };
+    // A copy of 16 x 16 pixels from (32, 16) to 0x8000, as GXCopyTex sets it up.
+    const auto copy = [](List& list, uint32_t trigger) {
+        list.bp(0x49u << 24 | 16u << 10 | 32u).bp(0x4Au << 24 | 15u << 10 | 15u);
+        list.bp(0x4Bu << 24 | 0x8000u >> 5).bp(0x4Du << 24 | 4u).bp(0x52u << 24 | trigger);
+    };
+    // RGB565 (format bits 8), halved, cleared, its top clamped, at gamma 1.7.
+    constexpr uint32_t rgb565 = 8u << 3, half = 1u << 9, clear = 1u << 11, clamp_top = 1u, gamma_17 = 1u << 7;
+    List list;
+    triangle(list);
+    copy(list, rgb565 | half | clear | clamp_top | gamma_17);
+    triangle(list); // the copy's texture, after it: a view of its own
+    list.bp(0x88u << 24 | SL_GX_TF_I8 << 20 | 7u << 10 | 7u);
+    triangle(list);                // read as another format: memory's
+    copy(list, rgb565 | 1u << 14); // to the XFB: left to record
+    copy(list, 11u << 3);          // format 13, which GX does not define
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.view_count, 2u);
+    REQUIRE_EQ(f.draw_count, 3u);
+    REQUIRE_EQ(f.copy_count, 1u);
+    const sl_copy_desc& c = f.copies[0];
+    CHECK_EQ(c.view.id, f.draws[0].view.id);
+    CHECK(f.draws[1].view.id != c.view.id);
+    CHECK_EQ(c.source.x, 32);
+    CHECK_EQ(c.source.y, 16);
+    CHECK_EQ(c.source.width, 16u);
+    CHECK_EQ(c.source.height, 16u);
+    CHECK_EQ(c.format, SL_COPY_RGB565);
+    CHECK_EQ(c.flags, SL_COPY_FILTER | SL_COPY_HALF | SL_COPY_NO_ALPHA | SL_COPY_CLAMP_TOP | SL_COPY_CLEAR_COLOR |
+                          SL_COPY_CLEAR_DEPTH);
+    CHECK_EQ(c.filter[0], 0);
+    CHECK_EQ(c.filter[1], 64);
+    CHECK_EQ(c.filter[2], 0);
+    CHECK_EQ(c.gamma, 1.7f);
+    CHECK_EQ(c.clear_color.x, 0x10 / 255.0f);
+    CHECK_EQ(c.clear_color.w, 0x80 / 255.0f);
+    CHECK_EQ(c.clear_depth, 1.0f);
+    const uint32_t memory_texture = f.draws[0].desc.textures[0].texture.id;
+    CHECK(memory_texture != 0);
+    CHECK(memory_texture != c.texture.id);
+    CHECK_EQ(f.draws[1].desc.textures[0].texture.id, c.texture.id);
+    CHECK(f.draws[2].desc.textures[0].texture.id != 0);
+    CHECK(f.draws[2].desc.textures[0].texture.id != c.texture.id);
+    CHECK_EQ(stats().textures, 3u);
+
+    // In the next frame the map reads the copy's texture before any copy: what the last one left.
+    List again;
+    again.bp(0x88u << 24 | SL_GX_TF_RGB565 << 20 | 7u << 10 | 7u);
+    triangle(again);
+    // Depth (the Z24 pixel format) as R8, read as I8, the filter's rows summed; a copy of another size is another
+    // texture, and RGBA6's alpha is read.
+    again.bp(0x43u << 24 | 3u)
+        .bp(0x53u << 24 | 1u | 2u << 6 | 3u << 12 | 4u << 18)
+        .bp(0x54u << 24 | 5u | 6u << 6 | 7u << 12);
+    copy(again, 1u << 3);
+    again.bp(0x43u << 24 | 1u);
+    copy(again, 12u << 3 | half);
+    REQUIRE_EQ(run(gxf, again), SL_GX_DL_OK);
+    f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 1u);
+    CHECK_EQ(f.draws[0].desc.textures[0].texture.id, c.texture.id);
+    REQUIRE_EQ(f.copy_count, 2u);
+    CHECK_EQ(f.copies[0].format, SL_COPY_R8);
+    CHECK_EQ(f.copies[0].flags, SL_COPY_FILTER | SL_COPY_DEPTH | SL_COPY_NO_ALPHA);
+    CHECK_EQ(f.copies[0].filter[0], 3);
+    CHECK_EQ(f.copies[0].filter[1], 12);
+    CHECK_EQ(f.copies[0].filter[2], 13);
+    CHECK_EQ(f.copies[0].gamma, 1.0f);
+    CHECK(f.copies[0].texture.id != c.texture.id);
+    CHECK_EQ(f.copies[1].format, SL_COPY_RGBA8);
+    CHECK_EQ(f.copies[1].flags, SL_COPY_FILTER | SL_COPY_HALF);
+    CHECK_EQ(f.copies[1].texture.id, c.texture.id);
+    CHECK_EQ(stats().textures, 4u);
+
+    // Copy targets no copy or draw uses for 30 records are released, as textures are, and
+    // destroyed once the frames recorded since are done.
+    for (uint32_t i = 0; i < 34; ++i)
+        record(gxf);
+    CHECK_EQ(stats().textures, 0u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: indirect texturing goes to the combiner, its lookups' textures bound") {
     // The lookups up to the count, past 4 taking 4, and each stage's use of one, field for field.
     sl_gx_material m = drawing_material();

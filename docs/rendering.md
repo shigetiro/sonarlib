@@ -153,7 +153,7 @@ sl_frame_submit(f);
 
 The presenter renders submitted frames as many times as the display needs, blending transforms and parameters between the two latest frames ([time-and-interpolation.md](time-and-interpolation.md)). Recording happens once per tick, so game draw code runs at the simulation rate and never per presented frame.
 
-`include/sonar/render.h` has the API. Views, transforms and draws, with up to `SL_DRAW_MAX_TEXTURES` (8) textures each and a combiner material's parameters, are recorded today. Lights, copies, queries, 2D items and render targets other than the main one come later.
+`include/sonar/render.h` has the API. Views, transforms and draws, with up to `SL_DRAW_MAX_TEXTURES` (8) textures each and a combiner material's parameters, and copies of a view's target into textures are recorded today. Lights, queries, 2D items and render targets other than the main one come later.
 
 **Threads.** Recording belongs to the game thread, presentation to the main thread. In callback mode both are the main thread.
 
@@ -378,6 +378,8 @@ Copies stay on the GPU. They scale with render scale by default. A kit can mark 
 - the channels and bits of the format, written back as a texture of that format decodes them.
 
 GX's depth formats are its color formats applied to the depth's bytes, so Z8 is R8 of a depth copy and Z16 is RG8. The null sink checks each copy's texture and source against the main target, and the frame's hash covers the copies. Copies are not yet scaled with render scale, and they read only the main target. The `copies` scene checks every format and flag against values worked out by hand.
+
+The transitional GX front end turns each EFB copy to a texture (BP 0x52) into a copy after the draws before it, with the source, format, clamps, gamma, halving, intensity, filter rows and clears from the copy registers, and depth for the Z24 pixel format. The draws after a copy start a view. It keeps one copy target per address and size, and a texture map at that address, of that size and in the format the copy is read back as (I8 for R8, IA8 for RG8 and so on), binds the target instead of decoding memory. Nothing tells it when a game writes over that memory, so the target wins until it is released, 30 frames after anything last used it. Copies to the XFB are left to `sl_gxf_record`.
 
 **Display copies.** The copy of the final image to the video output becomes presentation. Its vertical filter and gamma are applied in the Exact tier and are optional otherwise.
 

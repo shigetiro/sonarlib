@@ -26,6 +26,7 @@ constexpr float depth_scale = 16777215.0f;       // the EFB's 24-bit depth
 constexpr uint32_t texmap_count = 8;
 constexpr uint32_t max_levels = 11;                    // of a 1024 x 1024 texture, the largest GX takes
 constexpr uint64_t texture_records_kept = 30;          // records a texture no draw binds stays cached for
+constexpr int32_t efb_width = 640, efb_height = 528;   // the EFB's pixels, which a copy's source stays inside
 constexpr uint64_t texture_seed = 0x736c676674657832;  // "slgftex2"
 constexpr uint64_t material_seed = 0x736c67666d617431; // "slgfmat1"
 
@@ -124,13 +125,50 @@ struct CachedTexture {
     uint64_t used; // the record that last bound it
 };
 
+// A copy target: the native texture the EFB copies to an address, of one size, go to.
+struct CopyTarget {
+    uint32_t address;
+    uint32_t width, height;
+    uint32_t format; // sl_gx_texture_format, as the last copy wrote it
+    sl_texture handle;
+    uint64_t used; // the record that last copied to it or bound it
+};
+
+// An EFB copy, run after the draws of view `view`.
+struct PendingCopy {
+    uint32_t view;
+    sl_copy_desc desc; // its view left to record
+};
+
 // What a texture map's texture was found to be, kept until its registers, texture memory or the cache change.
 struct FoundTexture {
     uint64_t serial = 0; // the texture serial it was found at; 0: never
-    uint32_t cached = 0; // its index into the cache, when bound
+    uint32_t cached = 0; // its index into the cache, or into the copy targets, when bound
     bool bound = false;  // false: the slot is left empty, which the combiner reads as white
+    bool copy = false;   // a copy target's
     sl_sampler_desc sampler{};
 };
+
+// The texture format a copy of format is read back as, whose texels decode to what the copy writes: R4 to I4, the
+// single channels to I8, RA4 to IA4, two channels to IA8; -1 for XFB and the formats GX does not define.
+int copy_read_format(uint32_t format) {
+    switch (format) {
+    case SL_COPY_R4: return SL_GX_TF_I4;
+    case SL_COPY_R8_1:
+    case SL_COPY_A8:
+    case SL_COPY_R8:
+    case SL_COPY_G8:
+    case SL_COPY_B8: return SL_GX_TF_I8;
+    case SL_COPY_RA4: return SL_GX_TF_IA4;
+    case SL_COPY_RA8:
+    case SL_COPY_RG8:
+    case SL_COPY_GB8: return SL_GX_TF_IA8;
+    case SL_COPY_RGB565: return SL_GX_TF_RGB565;
+    case SL_COPY_RGB5A3: return SL_GX_TF_RGB5A3;
+    case SL_COPY_RGBA8: return SL_GX_TF_RGBA8;
+    }
+    return -1;
+}
 
 bool reads(const sl_gx_tev_combiner& c, uint32_t arg) { return c.a == arg || c.b == arg || c.c == arg || c.d == arg; }
 
@@ -496,6 +534,8 @@ struct sl_gxf {
     Vector<uint32_t> indices[mesh_kind_count];
     Vector<ViewKey> views;
     Vector<Draw> draws;
+    Vector<PendingCopy> copies;
+    bool view_break = false; // the next draw starts a view: a copy ran after the last one's draws
 
     // What the frame recorded last left behind.
     Vector<sl_gxf_vertex> recorded;
@@ -511,6 +551,7 @@ struct sl_gxf {
     uint64_t texture_serial = 1;
     uint64_t records = 0;
     Vector<uint8_t> decoded; // a texture's levels, decoded for sl_texture_create
+    Vector<CopyTarget> copy_targets;
 
     void textures_changed() { ++texture_serial; }
 
@@ -518,6 +559,9 @@ struct sl_gxf {
         for (const CachedTexture& t : textures)
             sl_texture_release(t.handle);
         textures.clear();
+        for (const CopyTarget& t : copy_targets)
+            sl_texture_release(t.handle);
+        copy_targets.clear();
         textures_changed();
     }
 
@@ -640,7 +684,7 @@ struct sl_gxf {
         FoundTexture& f = found[index];
         if (f.serial == texture_serial) {
             if (f.bound)
-                textures[f.cached].used = records;
+                (f.copy ? copy_targets[f.cached].used : textures[f.cached].used) = records;
             return f;
         }
         f = {};
@@ -649,6 +693,16 @@ struct sl_gxf {
         if (!sl_gx_texmap_decode(&registers, index, &map))
             return f;
         sl_gxf_sampler(&map, &f.sampler);
+        // A map at a copy's address, of its size and read as its format writes, is the copy's texture.
+        for (size_t i = 0; i < copy_targets.size() && !map.preloaded; ++i) {
+            CopyTarget& t = copy_targets[i];
+            if (t.address == map.address && t.width == map.width && t.height == map.height && t.format == map.format) {
+                t.used = records;
+                f.cached = static_cast<uint32_t>(i);
+                f.bound = f.copy = true;
+                return f;
+            }
+        }
         sl_gx_target target = sl_gx_native_target(static_cast<sl_gx_texture_format>(map.format));
         if (target > SL_GX_TARGET_BC1)
             target = SL_GX_TARGET_RGBA8;
@@ -748,8 +802,11 @@ struct sl_gxf {
         const uint32_t count = sl_gx_triangulate_count(draw.primitive, draw.vertex_count);
         if (count == 0)
             return 0;
-        if ((views.empty() || !(views.back() == view)) && !views.push_back(view))
-            return 1;
+        if (views.empty() || view_break || !(views.back() == view)) {
+            if (!views.push_back(view))
+                return 1;
+            view_break = false;
+        }
 
         Draw d{};
         d.view = static_cast<uint32_t>(views.size() - 1);
@@ -767,7 +824,7 @@ struct sl_gxf {
                 return;
             const FoundTexture& f = find_texture(map);
             if (f.bound) {
-                d.textures[map] = {textures[f.cached].handle, f.sampler};
+                d.textures[map] = {f.copy ? copy_targets[f.cached].handle : textures[f.cached].handle, f.sampler};
                 d.texture_count = std::max(d.texture_count, map + 1u);
             }
         };
@@ -871,6 +928,99 @@ struct sl_gxf {
         return draws.push_back(d) ? 0 : 1;
     }
 
+    // BP 0x52 for a copy to a texture, as Dolphin's BPStructs runs it: the source from BP 0x49 and 0x4A, inside the
+    // EFB; the address and stride from 0x4B and 0x4D; the format, clamps, gamma, halving, intensity and clear from
+    // 0x52 itself; depth for the Z24 pixel format (BP 0x43) and alpha 255 for those without alpha; the filter's
+    // seven coefficients (0x53 and 0x54) summed by row; and the clear of color and alpha when either is written,
+    // and of depth when it is written, to the clear registers. The copy runs after the draws gathered so far, and
+    // the draws after it start a view. A copy to the XFB is left to record. Nonzero when out of memory.
+    int efb_copy() {
+        const uint32_t trigger = registers.bp[0x52];
+        if ((trigger >> 14) & 1u)
+            return 0;
+        const uint32_t xy = registers.bp[0x49], wh = registers.bp[0x4A];
+        const int32_t left = static_cast<int32_t>(xy & 0x3FFu), top = static_cast<int32_t>((xy >> 10) & 0x3FFu);
+        if (left >= efb_width || top >= efb_height || (registers.bp[0x4D] & 0x3FFu) == 0)
+            return 0;
+        const int32_t right = std::min(left + static_cast<int32_t>(wh & 0x3FFu) + 1, efb_width);
+        const int32_t bottom = std::min(top + static_cast<int32_t>((wh >> 10) & 0x3FFu) + 1, efb_height);
+        const uint32_t bits = (trigger >> 3) & 0xFu, format = bits / 2 + (bits & 1u) * 8;
+        const int read_format = copy_read_format(format);
+        const bool half = ((trigger >> 9) & 1u) != 0;
+        const uint32_t width = static_cast<uint32_t>(right - left), height = static_cast<uint32_t>(bottom - top);
+        if (read_format < 0 || (half && (width < 2 || height < 2)))
+            return 0;
+
+        sl_copy_desc d{};
+        d.source = {left, top, width, height};
+        d.format = static_cast<sl_copy_format>(format);
+        const uint32_t pixel_format = registers.bp[0x43] & 7u;
+        d.flags = SL_COPY_FILTER | (half ? SL_COPY_HALF : 0u) | (pixel_format == 3 ? SL_COPY_DEPTH : 0u) |
+                  (pixel_format != 1 ? SL_COPY_NO_ALPHA : 0u) | ((trigger & 1u) ? SL_COPY_CLAMP_TOP : 0u) |
+                  ((trigger & 2u) ? SL_COPY_CLAMP_BOTTOM : 0u) |
+                  (((trigger >> 15) & (trigger >> 16) & 1u) ? SL_COPY_INTENSITY : 0u);
+        const uint32_t f0 = registers.bp[0x53], f1 = registers.bp[0x54];
+        const auto w = [](uint32_t word, uint32_t n) { return (word >> (6 * n)) & 0x3Fu; };
+        d.filter[0] = static_cast<uint8_t>(w(f0, 0) + w(f0, 1));
+        d.filter[1] = static_cast<uint8_t>(w(f0, 2) + w(f0, 3) + w(f1, 0));
+        d.filter[2] = static_cast<uint8_t>(w(f1, 1) + w(f1, 2));
+        static constexpr float gammas[4] = {1.0f, 1.7f, 2.2f, 2.2f};
+        d.gamma = gammas[(trigger >> 7) & 3u];
+        if ((trigger >> 11) & 1u) {
+            const uint32_t blend = registers.bp[0x41];
+            if (((blend >> 3) & 3u) != 0)
+                d.flags |= SL_COPY_CLEAR_COLOR;
+            if ((registers.bp[0x40] >> 4) & 1u)
+                d.flags |= SL_COPY_CLEAR_DEPTH;
+            d.clear_color = clear_color();
+            d.clear_depth = clear_depth();
+        }
+
+        // The copy target: one per address and size, kept while copies or draws use it.
+        const uint32_t address = (registers.bp[0x4B] & 0xFFFFFFu) << 5;
+        const uint32_t tw = half ? width / 2 : width, th = half ? height / 2 : height;
+        CopyTarget* target = nullptr;
+        for (CopyTarget& t : copy_targets)
+            if (t.address == address && t.width == tw && t.height == th)
+                target = &t;
+        if (!target) {
+            sl_texture_desc td{};
+            td.width = tw;
+            td.height = th;
+            td.format = SL_TEXTURE_RGBA8;
+            td.flags = SL_TEXTURE_COPY_TARGET;
+            td.debug_name = "gx copy";
+            const sl_texture handle = sl_texture_create(&td);
+            if (!handle.id)
+                return 0;
+            if (!copy_targets.push_back({address, tw, th, 0, handle, records})) {
+                sl_texture_release(handle);
+                return 1;
+            }
+            target = &copy_targets.back();
+        }
+        target->format = static_cast<uint32_t>(read_format);
+        target->used = records;
+        d.texture = target->handle;
+        textures_changed();
+
+        if (views.empty()) {
+            const ViewKey view{sl_gxf_projection(&registers), sl_gxf_viewport(&registers), sl_gxf_scissor(&registers)};
+            if (!views.push_back(view))
+                return 1;
+        }
+        view_break = true;
+        return copies.push_back({static_cast<uint32_t>(views.size() - 1), d}) ? 0 : 1;
+    }
+
+    // BP 0x4F to 0x51: the clear color and depth.
+    sl_vec4 clear_color() const {
+        const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50];
+        return {static_cast<float>(ar & 0xFFu) / 255.0f, static_cast<float>((gb >> 8) & 0xFFu) / 255.0f,
+                static_cast<float>(gb & 0xFFu) / 255.0f, static_cast<float>((ar >> 8) & 0xFFu) / 255.0f};
+    }
+    float clear_depth() const { return static_cast<float>(registers.bp[0x51] & 0xFFFFFFu) / depth_scale; }
+
     sl_gx_dl_callbacks callbacks() {
         sl_gx_dl_callbacks c{};
         c.user = this;
@@ -893,8 +1043,12 @@ struct sl_gxf {
                 self->textures_changed();
             if (reg == 0x63)
                 self->preload();
-            else if (value >> 24 == 0x65)
+            else if (reg == 0x65)
                 self->load_tlut();
+            else if (reg == 0x52 && self->efb_copy() != 0) {
+                self->out_of_memory = true;
+                return 1;
+            }
             return 0;
         };
         c.xf = [](void* user, uint32_t address, const void* values, uint32_t count) {
@@ -960,13 +1114,9 @@ struct sl_gxf {
             d.viewport = views[i].viewport;
             d.scissor = views[i].scissor;
             if (i == 0) {
-                // BP 0x4F to 0x51: the EFB copy's clear color and depth.
-                const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50];
                 d.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
-                d.clear_color = {
-                    static_cast<float>(ar & 0xFFu) / 255.0f, static_cast<float>((gb >> 8) & 0xFFu) / 255.0f,
-                    static_cast<float>(gb & 0xFFu) / 255.0f, static_cast<float>((ar >> 8) & 0xFFu) / 255.0f};
-                d.clear_depth = static_cast<float>(registers.bp[0x51] & 0xFFFFFFu) / depth_scale;
+                d.clear_color = clear_color();
+                d.clear_depth = clear_depth();
             }
             handles[i] = sl_frame_view(frame, &d);
             refused = refused || !handles[i].id;
@@ -1000,12 +1150,23 @@ struct sl_gxf {
             refused = sl_draw(frame, handles[draw.view], &d) != SL_OK || refused;
         }
 
+        for (PendingCopy& c : copies) {
+            if (!handles[c.view].id) {
+                refused = true;
+                continue;
+            }
+            c.desc.view = handles[c.view];
+            refused = sl_frame_copy(frame, &c.desc) != SL_OK || refused;
+        }
+
         recorded.swap(vertices);
         vertices.clear();
         for (Vector<uint32_t>& list : indices)
             list.clear();
         views.clear();
         draws.clear();
+        copies.clear();
+        view_break = false;
 
         // Textures no draw bound lately are released; the render module keeps each until the frames that drew it
         // are done with it.
@@ -1019,6 +1180,17 @@ struct sl_gxf {
         }
         if (kept != textures.size()) {
             (void)textures.resize(kept); // shrinking cannot fail
+            textures_changed();
+        }
+        kept = 0;
+        for (size_t i = 0; i < copy_targets.size(); ++i) {
+            if (records - copy_targets[i].used > texture_records_kept)
+                sl_texture_release(copy_targets[i].handle);
+            else
+                copy_targets[kept++] = copy_targets[i];
+        }
+        if (kept != copy_targets.size()) {
+            (void)copy_targets.resize(kept);
             textures_changed();
         }
         return refused ? SL_ERROR_NOT_FOUND : SL_OK;

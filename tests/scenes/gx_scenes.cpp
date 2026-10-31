@@ -425,3 +425,55 @@ SCENE(gx_lighting) {
     Memory memory;
     play(s, memory);
 }
+
+// EFB copies through the front end. Four 16-pixel quadrants from (8, 8), in 200, 100, 50, green, blue and white,
+// copied as GXCopyTex copies them with GXSetCopyFilter's default filter: as RGB565, then halved as RGBA8, then as
+// I8's intensity, then as RGBA8 again with a clear. The copies draw from their addresses after them, in a view of
+// their own: RGB565 at 1:1 from (56, 8), 200, 100, 50 kept to 206, 101, 49; the half copy magnified 2 times from
+// (104, 8); the intensity copy from (8, 64), Y of 123, 144, 41 and 235 in color and alpha; and the last from
+// (56, 64), the quadrants as drawn. Their source then shows the clear color, 32, 32, 48.
+SCENE(gx_copies) {
+    Memory memory;
+    Stream s;
+    textured_efb(s);
+    s.bp(0x53, 21u << 12 | 22u << 18).bp(0x54, 21u); // 0, 0, 21, 22, 21, 0, 0
+
+    s.bp(0x28, 0).bp(0xC0, color_pass).bp(0xC1, alpha_pass);
+    const auto square = [&](float x, float y, float w, uint32_t rgba) {
+        s.draw(0x80, 4)
+            .vertex(x, y, 0, rgba, 0, 0)
+            .vertex(x + w, y, 0, rgba, 0, 0)
+            .vertex(x + w, y + w, 0, rgba, 0, 0)
+            .vertex(x, y + w, 0, rgba, 0, 0);
+    };
+    square(8, 8, 16, 0xC86432FF);
+    square(24, 8, 16, 0x00FF00FF);
+    square(8, 24, 16, 0x0000FFFF);
+    square(24, 24, 16, 0xFFFFFFFF);
+
+    // The copy registers as GXCopyTex writes them: the source's corner and size less one, the address in 32-byte
+    // units, a stride and the trigger. Format bits 8 are RGB565, 12 RGBA8 and 1 R8.
+    const auto copy = [&](uint32_t address, uint32_t trigger) {
+        s.bp(0x49, 8u << 10 | 8u).bp(0x4A, 31u << 10 | 31u).bp(0x4B, address >> 5).bp(0x4D, 8u).bp(0x52, trigger);
+    };
+    constexpr uint32_t rgb565 = 0x00200000, half = 0x00210000, intensity = 0x00220000, cleared = 0x00230000;
+    copy(rgb565, 8u << 3);
+    copy(half, 12u << 3 | 1u << 9);
+    copy(intensity, 1u << 3 | 1u << 15 | 1u << 16);
+    copy(cleared, 12u << 3 | 1u << 11);
+
+    s.bp(0x28, 1u << 6).bp(0xC0, color_replace).bp(0xC1, alpha_replace);
+    const auto copied = [&](float x, float y, uint32_t w, sl_gx_texture_format format, uint32_t address) {
+        texmap(s, 0, 0, w, w, format, address);
+        s.draw(0x80, 4)
+            .vertex(x, y, 0, 0xFFFFFFFF, 0, 0)
+            .vertex(x + 32, y, 0, 0xFFFFFFFF, 1, 0)
+            .vertex(x + 32, y + 32, 0, 0xFFFFFFFF, 1, 1)
+            .vertex(x, y + 32, 0, 0xFFFFFFFF, 0, 1);
+    };
+    copied(56, 8, 32, SL_GX_TF_RGB565, rgb565);
+    copied(104, 8, 16, SL_GX_TF_RGBA8, half);
+    copied(8, 64, 32, SL_GX_TF_I8, intensity);
+    copied(56, 64, 32, SL_GX_TF_RGBA8, cleared);
+    play(s, memory);
+}

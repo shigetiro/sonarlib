@@ -11,7 +11,8 @@
 // release on the game thread.
 //
 // Preparation. At submit the game thread runs the sink's checks and hash, then hands the frame to a worker, which
-// decomposes its transforms, sorts its ids and orders its draws (prepare). The presenter waits for both frames of
+// decomposes its transforms, sorts its ids and orders its draws, then lets the sink work out what it can ahead of
+// presenting (prepare). The presenter waits for both frames of
 // its pair to be prepared, and the next recording into a slot for the slot's last frame, so neither ever reads a
 // frame being prepared; the worker has almost always finished by then.
 //
@@ -91,7 +92,7 @@ class Renderer {
     void stats(sl_render_stats& out) const;
 
   private:
-    static constexpr uint32_t slot_count = 5;
+    static constexpr uint32_t slot_count = frame_slots;
     static constexpr uint32_t none = UINT32_MAX;
 
     enum class Kind : uint8_t { mesh, material, texture };

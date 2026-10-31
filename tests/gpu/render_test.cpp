@@ -947,7 +947,8 @@ TEST_CASE("gpu render: a stretched view widens, and its draws keep their shapes 
 
 TEST_CASE("gpu render: order-independent draws, drawn as instances, look and move as when drawn in order") {
     // 120 overlapping quads, each at its own depth, in two colors: batches of 80 and 40, more than one push of
-    // transforms holds. Every anchor in a stretched view, and every seventeenth draw's unknown, so it is skipped.
+    // transforms holds. Every anchor in a stretched view. The first two draws' anchors are unknown, so each batch
+    // begins with a draw that is skipped, and every seventeenth draw's too, in a third color whose whole batch is.
     // Two frames, the second presented halfway, so each quad moves.
     const auto run = [](uint32_t flags, std::vector<uint8_t>& pixels, std::vector<float>& motion) {
         Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS);
@@ -970,9 +971,10 @@ TEST_CASE("gpu render: order-independent draws, drawn as instances, look and mov
                 d.material = opaque;
                 d.xforms = &x;
                 d.xform_count = 1;
-                d.color = i % 3 == 0 ? sl_vec4{1, 0, 0, 1} : sl_vec4{0, 1, 0, 1};
+                const bool skipped = i % 17 == 16;
+                d.color = skipped ? sl_vec4{0, 0, 1, 1} : i % 3 == 0 ? sl_vec4{1, 0, 0, 1} : sl_vec4{0, 1, 0, 1};
                 d.flags = flags;
-                const uint32_t anchor = i % 17 == 16 ? 9u : i % 4;
+                const uint32_t anchor = skipped || i < 2 ? 9u : i % 4;
                 std::memcpy(&d.anchor, &anchor, sizeof anchor);
                 REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
             }
@@ -993,16 +995,18 @@ TEST_CASE("gpu render: order-independent draws, drawn as instances, look and mov
     run(SL_DRAW_ORDER_INDEPENDENT, batched, batched_motion);
     CHECK(in_order == batched);
     CHECK(in_order_motion == batched_motion);
-    // Both colors are drawn, and they move.
-    size_t red = 0, green = 0, moving = 0;
+    // Both colors are drawn, and they move; the third is not.
+    size_t red = 0, green = 0, blue = 0, moving = 0;
     for (size_t p = 0; p < in_order.size(); p += 4) {
         red += in_order[p] == 255 && in_order[p + 1] == 0;
         green += in_order[p] == 0 && in_order[p + 1] == 255;
+        blue += in_order[p + 2] != 0;
     }
     for (size_t m = 0; m < in_order_motion.size(); m += 2)
         moving += in_order_motion[m] != 0.0f;
     CHECK(red > 100);
     CHECK(green > 100);
+    CHECK_EQ(blue, 0u);
     CHECK(moving > 200);
 }
 

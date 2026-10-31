@@ -1,8 +1,9 @@
 // Resources as the render module keeps them, and the sink interface frames go to (render.h, Sinks).
 //
 // A sink is where frames end: the null sink checks and hashes them; the GPU sink also mirrors resources into device
-// objects and draws resolved frames. The renderer calls a sink from two threads, never at once for the same call:
-// resource calls and submitted() on the game thread, present() and read_pixels() on the main thread.
+// objects and draws resolved frames. The renderer calls a sink from three threads, never at once for the same call:
+// resource calls and submitted() on the game thread, prepare() on the preparation worker, present() and
+// read_pixels() on the main thread.
 #pragma once
 
 #include "render/frame.hpp"
@@ -161,6 +162,10 @@ class RenderSink {
     // sorted) and before the presenter can see it. Checks the frame and sets frame.problems, frame.draw_ok, and
     // frame.hash when hashing is on.
     virtual void submitted(Frame& frame, const Resources& resources) = 0;
+    // The preparation worker, once the frame's derived data is ready: works out ahead of present() what it can for
+    // the frame, kept by its slot until the slot is reused. The game thread may meanwhile create resources and
+    // submit the next frame.
+    virtual void prepare(const Frame& frame) { (void)frame; }
 
     // Main thread: present the resolved frame, resolved from `current`. Draws that failed the checks at submit are
     // skipped: their handles may name resources the game thread is replacing.

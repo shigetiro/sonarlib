@@ -25,6 +25,9 @@ uint32_t raw(const E& value) {
     return bits;
 }
 
+// Frames a renderer holds (render.hpp, Frames).
+constexpr uint32_t frame_slots = 5;
+
 // The per-frame capacities, from sl_render_desc with defaults applied.
 struct Capacities {
     uint32_t views = 16;
@@ -58,6 +61,8 @@ struct OwnerEntry {
 } // namespace sonar::render
 
 struct sl_frame {
+    uint32_t slot = 0; // its index among the renderer's frame_slots, from init
+
     // ---- Recorded ----
     uint64_t serial = 0;          // from 1, in begin order
     uint64_t sim_ns = UINT64_MAX; // the latest tick's simulation time at begin; UINT64_MAX: no runtime ticked

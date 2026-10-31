@@ -421,6 +421,55 @@ struct CombinerUniforms {
 };
 static_assert(sizeof(CombinerUniforms) == 704);
 
+// A draw's texture bindings before present resolves them (GpuSink::device_texture()): each slot's texture, null for
+// the white texture, and sampler. A combiner draw binds every slot, another its first.
+struct SamplerSet {
+    const TextureMirror* textures[SL_DRAW_MAX_TEXTURES] = {};
+    gpu::Sampler* samplers[SL_DRAW_MAX_TEXTURES] = {};
+    uint32_t count = 0;
+    bool operator==(const SamplerSet&) const = default;
+};
+
+// Whether two uniform blocks, which have no padding, or two sampler sets are the same.
+template <class T>
+bool same_block(const T& a, const T& b) {
+    return std::memcmp(&a, &b, sizeof a) == 0;
+}
+bool same_block(const SamplerSet& a, const SamplerSet& b) { return a == b; }
+
+// A batch of a view as GpuSink::prepare_view() worked it out: what it binds, pushes and draws.
+struct PreparedBatch {
+    gpu::GraphicsPipeline* pipelines[2] = {}; // its passes'; the first null when the batch is skipped
+    const MeshMirror* mesh = nullptr;
+    uint32_t uniforms = 0; // its fragment uniforms, in PreparedDraws::combiner for a combiner draw, else plain
+    uint32_t samplers = 0; // its PreparedDraws::sampler_sets entry, when has_samplers
+    uint32_t first = 0, elements = 0;
+    uint8_t pass_count = 0;
+    bool combiner = false;
+    bool constant = false;     // its first pass writes the constant alpha (DrawPass)
+    bool has_samplers = false; // it binds textures
+    bool ranged = false;       // its fog range center is still in logical columns, mapped as the view is drawn
+};
+
+// Views' batches, each view's in order, with the uniforms and bindings they use. Consecutive batches that push or
+// bind the same share one entry, so the presenter skips a push or bind when the entry has not changed.
+struct PreparedDraws {
+    uint64_t serial = 0;         // the frame the main target's views are prepared for; 0: none
+    Vector<uint32_t> view_batch; // per view: its first batch, for a view of the main target
+    Vector<PreparedBatch> batches;
+    Vector<DrawUniforms> plain;
+    Vector<CombinerUniforms> combiner;
+    Vector<SamplerSet> sampler_sets;
+
+    void clear() {
+        serial = 0;
+        batches.clear();
+        plain.clear();
+        combiner.clear();
+        sampler_sets.clear();
+    }
+};
+
 // A combiner unit in one word: a, b, c and d in 4 bits each from bit 0, the op in 4 from bit 16, the bias and the
 // scale in 2 each from bit 20, the clamp at bit 24 and the destination in 2 from bit 25.
 uint32_t pack_unit(const sl_combiner_unit& u) {
@@ -741,6 +790,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void texture_created(uint32_t id, const Texture& texture, const void* data) override;
     void texture_destroyed(uint32_t id) override;
     void submitted(Frame& frame, const Resources& resources) override;
+    void prepare(const Frame& frame) override;
     void present(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result read_motion(void* out, uint32_t row_bytes) override;
@@ -861,10 +911,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void claim_pipeline(const PipelineKey& key);
     uint32_t make_claimed();
     gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key) const;
-    // A combiner draw's texture bindings, slot by slot: what the draw binds where the texture is on the device, the
-    // white texture elsewhere, and each texture's Swizzle. False when a sampler is missing: the draw is skipped.
-    bool combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBinding (&out)[SL_DRAW_MAX_TEXTURES],
-                           uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES], uint32_t& swizzles) const;
+    // The last sampler a run of lookups found, which the next mostly needs again.
+    struct LastSampler {
+        SamplerKey key;
+        gpu::Sampler* sampler = nullptr;
+        bool found = false;
+    };
+    gpu::Sampler* find_sampler(const sl_sampler_desc& desc, LastSampler& last) const {
+        const SamplerKey key = sampler_key(desc);
+        if (!last.found || !(key == last.key))
+            last = {key, find_sampler(key), true};
+        return last.sampler;
+    }
+    // A combiner draw's texture bindings, slot by slot: the draw's texture and sampler where the texture is on the
+    // device, the white texture elsewhere, and each texture's Swizzle. False when a sampler is missing: the draw is
+    // skipped.
+    bool combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES],
+                           uint32_t& swizzles, LastSampler& last) const;
     // The white texture and its sampler, for the slots a combiner draw does not bind.
     bool create_white();
     // The main target's textures at a size: each one, or none.
@@ -955,10 +1018,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::Rect columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;
     // Whether present() and draw_layer() draw the view: one the checks at submit did not report.
     static bool drawable(const sl_view_desc& view);
-    // Records view v of the frame into a pass begun on its target: its clears, then its draws. `target` is 0 for
-    // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
+    // Appends view v's batches to out: what each binds, pushes and draws into a target of `target`, as draw_view()
+    // takes it. The preparation worker's for the main target, whose pipelines submit made; the main thread's for the
+    // 2D layer's, whose window formats it alone knows. False when out of memory.
+    bool prepare_view(const Frame& frame, uint32_t v, uint8_t target, PreparedDraws& out) const;
+    // Records view v of the frame into a pass begun on its target: its clears, then its draws, from its batches in
+    // `prepared` from `first`. `target` is 0 for the main target, otherwise the gpu::Format of the window image the
+    // 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
-                   uint32_t v, const Mapping& map, uint8_t target);
+                   uint32_t v, const Mapping& map, uint8_t target, const PreparedDraws& prepared, uint32_t first);
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
     // main target is letterboxed. Main thread.
     void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
@@ -1017,6 +1085,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // next present. Null current: none yet. Main thread.
     sl_resolved_frame layer_frame_{};
     const Frame* layer_current_ = nullptr;
+    PreparedDraws prepared_[frame_slots]; // by the frame's slot: the preparation worker's, then the presenter's
+    PreparedDraws view_draws_;            // main thread: a view's batches prepared at present
     // Bit f: the 2D layer is drawn into window images of gpu::Format f, so submit makes its pipelines for f too.
     // Set by the main thread when a window of a new format presents; those draws wait for the next submit.
     std::atomic<uint64_t> layer_formats_{uint64_t{1} << static_cast<uint32_t>(gpu::Format::rgba8_unorm) |
@@ -1914,6 +1984,156 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         list_stale_ = true;
 }
 
+// The main target's views, ahead of present: the mirrors the frame names were written before its submit, and its
+// pipelines and samplers were made by it. A frame left unprepared, out of memory, is prepared view by view at
+// present instead.
+void GpuSink::prepare(const Frame& frame) {
+    PreparedDraws& out = prepared_[frame.slot];
+    out.clear();
+    if (!out.view_batch.resize(frame.view_count))
+        return;
+    for (uint32_t v = 0; v < frame.view_count; ++v) {
+        out.view_batch[v] = static_cast<uint32_t>(out.batches.size());
+        if (frame.views[v].target == SL_TARGET_MAIN && !prepare_view(frame, v, 0, out))
+            return;
+    }
+    out.serial = frame.serial;
+}
+
+bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, PreparedDraws& out) const {
+    // Appends a block unless it repeats the last, and sets index to its entry.
+    const auto add = [](auto& blocks, const auto& block, uint32_t& index) {
+        if ((blocks.empty() || !same_block(blocks.back(), block)) && !blocks.push_back(block))
+            return false;
+        index = static_cast<uint32_t>(blocks.size() - 1);
+        return true;
+    };
+    // Batches in a row mostly share their pipelines and samplers, which are slow to look up by key.
+    DrawPass last_passes[2];
+    gpu::GraphicsPipeline* last_pipelines[2] = {};
+    uint32_t last_pass_count = 0;
+    LastSampler last_sampler;
+    const uint32_t* order = frame.order.data();
+    for (uint32_t k = frame.view_first[v], end = frame.view_first[v + 1]; k < end; k += frame.batch[k]) {
+        // A batch: draws that differ only in their transforms and anchor.
+        PreparedBatch* batch = out.batches.emplace_back();
+        if (!batch)
+            return false;
+        // Its first draw that passed the checks stands for it: a draw that failed may name a resource the game
+        // thread is replacing.
+        uint32_t head = k;
+        while (head < k + frame.batch[k] && !frame.draw_ok[order[head]])
+            ++head;
+        if (head == k + frame.batch[k])
+            continue;
+        const sl_draw_desc& d = frame.draws[order[head]].desc;
+        const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
+        const MaterialMirror& material = materials_[handle_index(d.material.id)];
+        if (!mesh.vertices)
+            continue;
+        const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
+        SamplerSet set;
+        if (texture) {
+            set.textures[0] = texture;
+            set.samplers[0] = find_sampler(d.textures[0].sampler, last_sampler);
+            set.count = 1;
+            if (!set.samplers[0])
+                continue;
+        }
+        uint32_t sizes[SL_DRAW_MAX_TEXTURES] = {};
+        uint32_t swizzles = 0;
+        if (material.combiner && !combiner_bindings(d, set, sizes, swizzles, last_sampler))
+            continue;
+        DrawPass passes[2];
+        const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
+        for (uint32_t p = 0; p < pass_count; ++p) {
+            passes[p].key.target = target;
+            if (p >= last_pass_count || !(passes[p].key == last_passes[p].key)) {
+                last_passes[p] = passes[p];
+                last_pipelines[p] = find_pipeline(passes[p].key);
+            }
+        }
+        last_pass_count = pass_count;
+        gpu::GraphicsPipeline* const pipelines[2] = {last_pipelines[0], pass_count == 2 ? last_pipelines[1] : nullptr};
+        if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
+            continue;
+        uint32_t uniforms = 0, samplers = 0;
+        bool ranged = false;
+        if (material.combiner) {
+            CombinerUniforms fs{};
+            fs.stage_count = material.stage_count;
+            fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
+                        (mesh.layout.color1_format != no_color ? 2u : 0u) | (mesh.layout.uv_format != no_uv ? 4u : 0u);
+            for (uint32_t n = 0; n < extra_uvs; ++n)
+                if (mesh.layout.uv_formats[n] != no_uv)
+                    fs.inputs |= 8u << n;
+            fs.swap = material.swap;
+            fs.swizzles = swizzles;
+            fs.alpha_cutoff = material.alpha_cutoff;
+            fs.alpha_test = material.alpha_test;
+            for (uint32_t t = 0; t < d.texture_count; ++t)
+                fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
+            fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
+            fs.depth_texture = material.depth_texture;
+            fs.indirect_count = material.indirect_count;
+            std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
+            std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
+            if (const sl_combiner_params* params = d.combiner_params) {
+                for (uint32_t r = 0; r < 4; ++r)
+                    for (uint32_t ch = 0; ch < 4; ++ch) {
+                        fs.registers[r][ch] = register_value(params->registers[r][ch]);
+                        fs.konst[r][ch] = register_value(params->konst[r][ch]);
+                    }
+                fs.fog_a = params->fog_a;
+                fs.fog_c = params->fog_c;
+                fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
+                fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
+                               uint32_t{params->fog_color[2]} << 16;
+                fs.fog_range_center = params->fog_range_center; // mapped as the view is drawn, with its scale
+                ranged = true;
+                for (uint32_t n = 0; n < 10; ++n)
+                    fs.fog_range_k[n] = params->fog_range_k[n];
+                fs.depth_bias = params->depth_bias & 0xFFFFFFu;
+                for (uint32_t m = 0; m < 3; ++m)
+                    for (uint32_t r = 0; r < 2; ++r) {
+                        for (uint32_t col = 0; col < 3; ++col)
+                            fs.ind_matrix[2 * m + r][col] = register_value(params->ind_matrix[m][r][col]);
+                        fs.ind_matrix[2 * m + r][3] = -params->ind_scale_exp[m];
+                    }
+                for (uint32_t n = 0; n < 8; ++n)
+                    fs.coord_size[n] = uint32_t{params->texcoord_size[n][0]} | uint32_t{params->texcoord_size[n][1]}
+                                                                                   << 16;
+            }
+            std::memcpy(fs.stages, material.stages, sizeof fs.stages);
+            if (!add(out.combiner, fs, uniforms))
+                return false;
+        } else {
+            const DrawUniforms plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
+                                        material.alpha_cutoff,
+                                        texture ? d.textures[0].sampler.lod_bias : 0.0f,
+                                        texture ? texture->swizzle : uint32_t{swizzle_rgba},
+                                        target ? 1u : samples_};
+            if (!add(out.plain, plain, uniforms))
+                return false;
+        }
+        if (set.count && !add(out.sampler_sets, set, samplers))
+            return false;
+        batch->pipelines[0] = pipelines[0];
+        batch->pipelines[1] = pipelines[1];
+        batch->mesh = &mesh;
+        batch->uniforms = uniforms;
+        batch->samplers = samplers;
+        batch->first = d.range.first;
+        batch->elements = d.range.count ? d.range.count : mesh.elements - d.range.first; // checked at submit
+        batch->pass_count = static_cast<uint8_t>(pass_count);
+        batch->combiner = material.combiner;
+        batch->constant = passes[0].constant;
+        batch->has_samplers = set.count != 0;
+        batch->ranged = ranged;
+    }
+    return true;
+}
+
 bool GpuSink::clear_target() {
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     if (!cmd)
@@ -2195,11 +2415,19 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
     // where each view is placed by its anchor.
     const Mapping map = main_mapping();
     const float full_h = static_cast<float>(target_height_);
+    const PreparedDraws& prepared = prepared_[current.slot];
+    const bool ready = prepared.serial == current.serial;
     for (uint32_t v = 0; v < frame.view_count; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
             continue; // the 2D layer's are drawn in each window; the others were reported at submit
-        draw_view(cmd, pass, frame, current, v, map, 0);
+        if (ready) {
+            draw_view(cmd, pass, frame, current, v, map, 0, prepared, prepared.view_batch[v]);
+        } else {
+            view_draws_.clear();
+            if (prepare_view(current, v, 0, view_draws_))
+                draw_view(cmd, pass, frame, current, v, map, 0, view_draws_, 0);
+        }
         const Place at = place(raw(view.anchor));
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
@@ -2251,7 +2479,8 @@ bool GpuSink::drawable(const sl_view_desc& view) {
 }
 
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
-                        const Frame& current, uint32_t v, const Mapping& map, uint8_t target) {
+                        const Frame& current, uint32_t v, const Mapping& map, uint8_t target,
+                        const PreparedDraws& prepared, uint32_t first_batch) {
     const sl_view_desc& view = frame.views[v];
     const sl_viewport& in = view.viewport;
     const Place at = place(raw(view.anchor));
@@ -2299,13 +2528,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     gpu::GraphicsPipeline* bound = nullptr;
     const MeshMirror* bound_mesh = nullptr;
     // What this view last bound and pushed for its fragment shaders, which pipeline binds keep: a draw that would
-    // bind or push the same again skips it. Every real binding is non-null, so zeroes mean nothing yet.
+    // bind or push the same again skips it. Every real binding is non-null, so zeroes mean nothing yet. The push is
+    // its block's entry, kind and constant alpha bit (fragment_key()).
     gpu::TextureSamplerBinding bound_samplers[SL_DRAW_MAX_TEXTURES] = {};
-    union {
-        DrawUniforms plain;
-        CombinerUniforms combiner;
-    } pushed;
-    uint32_t pushed_size = 0;
+    uint32_t bound_set = UINT32_MAX;
+    uint64_t pushed = UINT64_MAX;
+    const auto fragment_key = [](uint32_t entry, bool combiner, bool constant) {
+        return uint64_t{entry} << 2 | (combiner ? 2u : 0u) | (constant ? 1u : 0u);
+    };
     // Each instance's transforms, as many as one push holds (mesh.hlsli).
     VertexUniforms vs;
     MotionUniforms ms;
@@ -2315,105 +2545,34 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     }
     const uint32_t per_push = motion ? max_motion_instances : max_instances;
     const uint32_t* order = current.order.data();
-    for (uint32_t k = current.view_first[v], end = current.view_first[v + 1]; k < end;) {
+    for (uint32_t k = current.view_first[v], end = current.view_first[v + 1], next = first_batch; k < end; ++next) {
         // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
         const uint32_t* batch = order + k;
         const uint32_t count = current.batch[k];
         k += count;
-        const uint32_t i = batch[0];
-        const sl_draw_desc& d = frame.draws[i].desc;
-        const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
-        const MaterialMirror& material = materials_[handle_index(d.material.id)];
-        if (!mesh.vertices)
+        const PreparedBatch& entry = prepared.batches[next];
+        if (!entry.pipelines[0])
             continue;
-        const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
-        gpu::TextureSamplerBinding sampled{};
-        if (texture) {
-            sampled = {device_texture(*texture), find_sampler(sampler_key(d.textures[0].sampler))};
-            if (!sampled.sampler)
-                continue;
-        }
-        gpu::TextureSamplerBinding combined[SL_DRAW_MAX_TEXTURES] = {};
-        uint32_t sizes[SL_DRAW_MAX_TEXTURES] = {};
-        uint32_t swizzles = 0;
-        if (material.combiner && !combiner_bindings(d, combined, sizes, swizzles))
-            continue;
-        DrawPass passes[2];
-        const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
-        gpu::GraphicsPipeline* pipelines[2] = {};
-        for (uint32_t p = 0; p < pass_count; ++p) {
-            passes[p].key.target = target;
-            pipelines[p] = find_pipeline(passes[p].key);
-        }
-        if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
-            continue;
-        CombinerUniforms fs{};
-        DrawUniforms plain{};
-        if (material.combiner) {
-            fs.stage_count = material.stage_count;
-            fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
-                        (mesh.layout.color1_format != no_color ? 2u : 0u) | (mesh.layout.uv_format != no_uv ? 4u : 0u);
-            for (uint32_t n = 0; n < extra_uvs; ++n)
-                if (mesh.layout.uv_formats[n] != no_uv)
-                    fs.inputs |= 8u << n;
-            fs.swap = material.swap;
-            fs.swizzles = swizzles;
-            fs.alpha_cutoff = material.alpha_cutoff;
-            fs.alpha_test = material.alpha_test;
-            for (uint32_t t = 0; t < d.texture_count; ++t)
-                fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
-            fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
-            fs.depth_texture = material.depth_texture;
-            fs.indirect_count = material.indirect_count;
-            std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
-            std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
-            if (const sl_combiner_params* params = d.combiner_params) {
-                for (uint32_t r = 0; r < 4; ++r)
-                    for (uint32_t ch = 0; ch < 4; ++ch) {
-                        fs.registers[r][ch] = register_value(params->registers[r][ch]);
-                        fs.konst[r][ch] = register_value(params->konst[r][ch]);
-                    }
-                fs.fog_a = params->fog_a;
-                fs.fog_c = params->fog_c;
-                fs.fog_b = (params->fog_b_magnitude & 0xFFFFFFu) | uint32_t{params->fog_b_shift & 31u} << 24;
-                fs.fog_color = uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
-                               uint32_t{params->fog_color[2]} << 16;
-                fs.fog_range_center = column(params->fog_range_center);
-                fs.fog_range_scale = 2.0f / vp.width;
-                for (uint32_t n = 0; n < 10; ++n)
-                    fs.fog_range_k[n] = params->fog_range_k[n];
-                fs.depth_bias = params->depth_bias & 0xFFFFFFu;
-                for (uint32_t m = 0; m < 3; ++m)
-                    for (uint32_t r = 0; r < 2; ++r) {
-                        for (uint32_t col = 0; col < 3; ++col)
-                            fs.ind_matrix[2 * m + r][col] = register_value(params->ind_matrix[m][r][col]);
-                        fs.ind_matrix[2 * m + r][3] = -params->ind_scale_exp[m];
-                    }
-                for (uint32_t n = 0; n < 8; ++n)
-                    fs.coord_size[n] = uint32_t{params->texcoord_size[n][0]} | uint32_t{params->texcoord_size[n][1]}
-                                                                                   << 16;
-            }
-            std::memcpy(fs.stages, material.stages, sizeof fs.stages);
-        } else {
-            plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
-                     material.alpha_cutoff,
-                     texture ? d.textures[0].sampler.lod_bias : 0.0f,
-                     texture ? texture->swizzle : uint32_t{swizzle_rgba},
-                     target ? 1u : samples_};
-        }
+        const MeshMirror& mesh = *entry.mesh;
+        gpu::GraphicsPipeline* const* pipelines = entry.pipelines;
         const auto push_fragment = [&](bool second) {
-            const void* data = &plain;
-            uint32_t size = sizeof plain;
-            if (material.combiner) {
-                fs.fog = (fs.fog & ~(1u << 12)) | (second || passes[0].constant ? 1u << 12 : 0u);
-                data = &fs;
-                size = sizeof fs;
-            }
-            if (size == pushed_size && std::memcmp(data, &pushed, size) == 0)
+            const bool constant = second || entry.constant;
+            const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant);
+            if (key == pushed)
                 return;
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, data, size);
-            std::memcpy(&pushed, data, size);
-            pushed_size = size;
+            pushed = key;
+            if (!entry.combiner) {
+                const DrawUniforms& plain = prepared.plain[entry.uniforms];
+                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
+                return;
+            }
+            CombinerUniforms fs = prepared.combiner[entry.uniforms];
+            fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u);
+            if (entry.ranged) {
+                fs.fog_range_center = column(fs.fog_range_center);
+                fs.fog_range_scale = 2.0f / vp.width;
+            }
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
         };
         if (pipelines[0] != bound) {
             device_->bind_pipeline(pass, pipelines[0]);
@@ -2427,18 +2586,20 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 device_->bind_index_buffer(pass, {mesh.indices, 0}, mesh.index_size);
             bound_mesh = &mesh;
         }
-        if (material.combiner) {
-            if (std::memcmp(combined, bound_samplers, sizeof combined) != 0) {
-                device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, combined, SL_DRAW_MAX_TEXTURES);
-                std::memcpy(bound_samplers, combined, sizeof combined);
+        // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.
+        if (entry.has_samplers && entry.samplers != bound_set) {
+            const SamplerSet& set = prepared.sampler_sets[entry.samplers];
+            gpu::TextureSamplerBinding bindings[SL_DRAW_MAX_TEXTURES];
+            for (uint32_t t = 0; t < set.count; ++t)
+                bindings[t] = {set.textures[t] ? device_texture(*set.textures[t]) : white_, set.samplers[t]};
+            if (std::memcmp(bindings, bound_samplers, set.count * sizeof bindings[0]) != 0) {
+                device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, set.count);
+                std::memcpy(bound_samplers, bindings, set.count * sizeof bindings[0]);
             }
-        } else if (texture &&
-                   (sampled.texture != bound_samplers[0].texture || sampled.sampler != bound_samplers[0].sampler)) {
-            device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, &sampled, 1);
-            bound_samplers[0] = sampled;
+            bound_set = entry.samplers;
         }
-        const uint32_t first = d.range.first;
-        const uint32_t elements = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
+        const uint32_t first = entry.first;
+        const uint32_t elements = entry.elements;
 
         for (uint32_t b = 0; b < count;) {
             uint32_t n = 0;
@@ -2485,7 +2646,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 push_fragment(false);
             }
             draw_range();
-            if (pass_count == 2) {
+            if (entry.pass_count == 2) {
                 device_->bind_pipeline(pass, pipelines[1]);
                 bound = pipelines[1];
                 push_fragment(true);
@@ -2539,25 +2700,32 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
     }
     // The letterbox holds display_width_ x height_ logical pixels.
     const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
-    for (uint32_t v = first; v < frame.view_count; ++v)
-        if (frame.views[v].target == SL_TARGET_LAYER && drawable(frame.views[v]))
-            draw_view(cmd, pass, frame, *layer_current_, v, map, f);
+    for (uint32_t v = first; v < frame.view_count; ++v) {
+        if (frame.views[v].target != SL_TARGET_LAYER || !drawable(frame.views[v]))
+            continue;
+        view_draws_.clear();
+        if (prepare_view(*layer_current_, v, f, view_draws_))
+            draw_view(cmd, pass, frame, *layer_current_, v, map, f, view_draws_, 0);
+    }
     device_->end_render_pass(pass);
 }
 
-bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBinding (&out)[SL_DRAW_MAX_TEXTURES],
-                                uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES], uint32_t& swizzles) const {
+bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES],
+                                uint32_t& swizzles, LastSampler& last) const {
     swizzles = 0;
+    out.count = SL_DRAW_MAX_TEXTURES;
     for (uint32_t t = 0; t < SL_DRAW_MAX_TEXTURES; ++t) {
-        out[t] = {white_, white_sampler_};
+        out.textures[t] = nullptr;
+        out.samplers[t] = white_sampler_;
         sizes[t] = 1u | 1u << 16;
         if (t >= d.texture_count || !d.textures[t].texture.id)
             continue; // an empty slot
         const TextureMirror& texture = textures_[handle_index(d.textures[t].texture.id)];
         if (!texture.texture)
             continue; // reported when it was made: it samples as white
-        out[t] = {device_texture(texture), find_sampler(sampler_key(d.textures[t].sampler))};
-        if (!out[t].sampler)
+        out.textures[t] = &texture;
+        out.samplers[t] = find_sampler(d.textures[t].sampler, last);
+        if (!out.samplers[t])
             return false;
         swizzles |= texture.swizzle << (2 * t);
         sizes[t] = texture.size;

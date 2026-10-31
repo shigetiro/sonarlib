@@ -300,6 +300,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     for (uint32_t i = 0; i < slot_count; ++i) {
         preparations_[i].renderer = this;
         preparations_[i].frame = &frames_[i];
+        frames_[i].slot = i;
     }
     // Without a worker, each submit prepares its frame before it returns.
     (void)jobs_.start(1, slot_count);
@@ -730,6 +731,7 @@ void Renderer::prepare(Frame& f) {
             cause[i] = SL_SNAP_ALL;
     }
     order_draws(f);
+    sink_->prepare(f);
     prepare_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
 }
 

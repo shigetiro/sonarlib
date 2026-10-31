@@ -22,7 +22,7 @@ int sl_test_gx_frontend_c(void) {
     if (sl_gxf_scissor(&registers).width != 1 || sl_gxf_viewport(&registers).width != 0.0f)
         return 4;
     sl_material_desc material;
-    if (sl_gxf_material(NULL, SL_GX_TRIANGLES, &material) != 0)
+    if (sl_gxf_material(NULL, SL_GX_TRIANGLES, &material, NULL) != 0)
         return 5;
     float uv[2] = {1.0f, 1.0f};
     sl_gxf_texcoord(NULL, NULL, NULL, NULL, 0, uv);

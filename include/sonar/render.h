@@ -519,7 +519,8 @@ typedef enum sl_draw_class {
 /* Most textures one draw binds. */
 #define SL_DRAW_MAX_TEXTURES 8
 
-/* A texture a draw binds, and how it samples it. */
+/* A texture a draw binds, and how it samples it. The zero handle leaves its slot empty: a combiner's stages read
+   it as white, and a draw without a combiner whose slot 0 is empty is drawn untextured. */
 typedef struct sl_texture_binding {
     sl_texture texture;
     sl_sampler_desc sampler;

@@ -1,7 +1,7 @@
 // The transitional GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views
 // each change of projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and
-// those dropped, the stand-in materials and textures, and the projection, viewport, scissor and texture coordinates
-// as Dolphin computes them.
+// those dropped, the materials, combiners and textures, and the projection, viewport, scissor and texture
+// coordinates as Dolphin computes them.
 #include <sonar/gx_frontend.h>
 
 #include "dff_log.hpp"
@@ -204,8 +204,9 @@ TEST_CASE("gx front end: a stream's draws record as views, meshes and transforme
     const sl_gxf_vertex* vertices = nullptr;
     REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 13u);
     CHECK_EQ(vertices[3].position[0], 2.0f); // model space: the draw's transform moves it
-    CHECK_EQ(vertices[0].color[0], 0x11);
-    CHECK_EQ(vertices[0].color[3], 0x44);
+    CHECK_EQ(vertices[0].color[0][0], 0x11);
+    CHECK_EQ(vertices[0].color[0][3], 0x44);
+    CHECK_EQ(vertices[0].color[1][0], 0x11); // without a channel, both colors are the vertex's
     CHECK_EQ(vertices[12].position[2], 2.0f);
     CHECK_EQ(stats().problems, 0u);
     CHECK_EQ(stats().materials, 2u);
@@ -251,7 +252,7 @@ TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, 
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: colors come from the vertex or the first channel's material register") {
+TEST_CASE("gx front end: colors come from the vertex or the channels' material registers") {
     Library library;
     sl_gxf* gxf = standard_frontend();
     List list;
@@ -265,13 +266,14 @@ TEST_CASE("gx front end: colors come from the vertex or the first channel's mate
     (void)record(gxf);
     const sl_gxf_vertex* v = nullptr;
     REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 3u);
-    CHECK_EQ(v[0].color[0], 0x11);
-    CHECK_EQ(v[0].color[2], 0x33);
-    CHECK_EQ(v[0].color[3], 0xDD);
+    CHECK_EQ(v[0].color[0][0], 0x11);
+    CHECK_EQ(v[0].color[0][2], 0x33);
+    CHECK_EQ(v[0].color[0][3], 0xDD);
+    CHECK_EQ(std::memcmp(v[0].color[1], v[0].color[0], 4), 0); // one channel stands in for COLOR1A1 too
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: the first stage's channel is lit, or picks COLOR1A1, or rasterizes zeros") {
+TEST_CASE("gx front end: both channels are lit, and a stage's channel picks one in its combiner") {
     Library library;
     sl_gxf* gxf = standard_frontend();
     List list;
@@ -284,26 +286,31 @@ TEST_CASE("gx front end: the first stage's channel is lit, or picks COLOR1A1, or
             {std::bit_cast<float>(7u), std::bit_cast<float>(0u), std::bit_cast<float>(1u), std::bit_cast<float>(1u)});
     list.xf(0x603, {std::bit_cast<float>(0x80FF4000u)});
     list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xC8643280).vertex(1, 0, 0).vertex(0, 1, 0);
-    // Stage 0 rasterizes COLOR1A1, then the reserved selection 7, zeros.
+    // Stage 0 rasterizes COLOR1A1, then the reserved selection 7, zeros: each its own material.
     list.bp(0x28u << 24 | 1u << 7);
     list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xC8643280).vertex(1, 0, 0).vertex(0, 1, 0);
     list.bp(0x28u << 24 | 7u << 7);
     list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xC8643280).vertex(1, 0, 0).vertex(0, 1, 0);
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
-    (void)record(gxf);
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 3u);
+    CHECK(f.draws[1].desc.material.id != f.draws[0].desc.material.id);
+    CHECK(f.draws[2].desc.material.id != f.draws[1].desc.material.id);
+    CHECK_EQ(stats().materials, 3u);
     const sl_gxf_vertex* v = nullptr;
     REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 9u);
     // Red: 200 scaled by 64 + 128 = 192, read as 193 256ths; green by 255, read as 256; blue by 64.
-    CHECK_EQ(v[0].color[0], 150);
-    CHECK_EQ(v[0].color[1], 100);
-    CHECK_EQ(v[0].color[2], 12);
-    CHECK_EQ(v[0].color[3], 0x80);
-    // COLOR1A1: the vertex has no color 1, so ALPHA1 reads its color 0.
-    CHECK_EQ(v[3].color[0], 0x11);
-    CHECK_EQ(v[3].color[2], 0x33);
-    CHECK_EQ(v[3].color[3], 0x80);
-    for (uint32_t c = 0; c < 4; ++c)
-        CHECK_EQ(v[6].color[c], 0);
+    for (uint32_t i : {0u, 3u, 6u}) {
+        CHECK_EQ(v[i].color[0][0], 150);
+        CHECK_EQ(v[i].color[0][1], 100);
+        CHECK_EQ(v[i].color[0][2], 12);
+        CHECK_EQ(v[i].color[0][3], 0x80);
+        // COLOR1A1: the vertex has no color 1, so ALPHA1 reads its color 0.
+        CHECK_EQ(v[i].color[1][0], 0x11);
+        CHECK_EQ(v[i].color[1][2], 0x33);
+        CHECK_EQ(v[i].color[1][3], 0x80);
+    }
+    CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);
 }
 
@@ -560,19 +567,19 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: materials stand in for GX's pixel state") {
+TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     sl_material_desc d;
     sl_gx_material m = drawing_material();
     m.cull = SL_GX_CULL_BACK;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
     CHECK_EQ(d.cull, SL_CULL_FRONT); // GX's back faces wind counter-clockwise on screen: core's front faces
     CHECK_EQ(d.flags, SL_MATERIAL_UNLIT);
     CHECK_EQ(d.alpha_cutoff, 0.0f);
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_LINE_STRIP, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_LINE_STRIP, &d, nullptr), 1);
     CHECK_EQ(d.cull, SL_CULL_NONE);
     m.cull = SL_GX_CULL_FRONT;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.cull, SL_CULL_BACK);
     m.cull = SL_GX_CULL_BACK;
 
@@ -592,57 +599,98 @@ TEST_CASE("gx front end: materials stand in for GX's pixel state") {
         m.blend_mode = SL_GX_BM_BLEND;
         m.blend_src = b.src;
         m.blend_dst = b.dst;
-        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
         CHECK_EQ(d.blend, b.blend);
     }
     m.blend_mode = SL_GX_BM_SUBTRACT;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
 
     m = drawing_material();
     m.depth_test = 0;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d, nullptr), 1);
     CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
     m.depth_test = 1;
     m.depth_func = SL_GX_ALWAYS;
     m.depth_write = 0;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d, nullptr), 1);
     CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
 
     // An alpha test one comparison decides becomes a cutoff; one both decide is not drawn as a test.
     m = drawing_material();
     m.alpha_comp0 = SL_GX_GEQUAL;
     m.alpha_ref0 = 128;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.alpha_cutoff, 128.0f / 255.0f);
     m.alpha_op = SL_GX_AOP_OR;
     m.alpha_comp0 = SL_GX_NEVER;
     m.alpha_comp1 = SL_GX_GREATER;
     m.alpha_ref1 = 9;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.alpha_cutoff, 10.0f / 255.0f);
     m.alpha_op = SL_GX_AOP_XOR;
-    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
     CHECK_EQ(d.alpha_cutoff, 0.0f);
 
     // Nothing on screen: no color write, ZERO and ONE blending, every triangle culled, a depth test never passing.
     m = drawing_material();
     m.color_write = 0;
     d.blend = SL_BLEND_ADD;
-    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 0);
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 0);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
     m = drawing_material();
     m.blend_mode = SL_GX_BM_BLEND;
     m.blend_dst = SL_GX_BL_ONE;
-    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 0);
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 0);
     m = drawing_material();
     m.cull = SL_GX_CULL_ALL;
-    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLE_STRIP, &d), 0);
-    CHECK_EQ(sl_gxf_material(&m, SL_GX_POINTS, &d), 1);
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLE_STRIP, &d, nullptr), 0);
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_POINTS, &d, nullptr), 1);
     m = drawing_material();
     m.depth_func = SL_GX_NEVER;
-    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 0);
-    CHECK_EQ(sl_gxf_material(nullptr, SL_GX_TRIANGLES, nullptr), 0);
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 0);
+    CHECK_EQ(sl_gxf_material(nullptr, SL_GX_TRIANGLES, nullptr, nullptr), 0);
+
+    // The combiner: the stages' fields as GX numbers them, a stage's texture map as its slot.
+    m = drawing_material();
+    m.stage_count = 2;
+    m.stages[0].color = {SL_GX_CC_ZERO, SL_GX_CC_TEXC, SL_GX_CC_RASC, SL_GX_CC_ZERO, 0, 0, 0, 1, 0};
+    m.stages[0].alpha = {SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_TEXA, 0, 0, 0, 1, 0};
+    m.stages[0].texmap = 3;
+    m.stages[0].texcoord = 1;
+    m.stages[0].channel = 5;
+    m.stages[1].texmap = SL_GX_TEXMAP_NULL;
+    m.stages[1].konst_color = 12;
+    m.stages[1].konst_alpha = 28;
+    m.stages[1].ras_swap = 2;
+    m.stages[1].tex_swap = 3;
+    m.swap[2][0] = 3;
+    sl_combiner_desc c;
+    std::memset(&c, 0xEE, sizeof c);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(d.combiner, &c);
+    CHECK_EQ(c.stage_count, 2u);
+    CHECK_EQ(c.stages[0].color.b, SL_GX_CC_TEXC);
+    CHECK_EQ(c.stages[0].color.clamp, 1u);
+    CHECK_EQ(c.stages[0].alpha.d, SL_GX_CA_TEXA);
+    CHECK_EQ(c.stages[0].texture, 3u);
+    CHECK_EQ(c.stages[0].texcoord, 1u);
+    CHECK_EQ(c.stages[0].channel, 5u);
+    CHECK_EQ(c.stages[1].texture, SL_COMBINER_NO_TEXTURE);
+    CHECK_EQ(c.stages[1].konst_color, 12u);
+    CHECK_EQ(c.stages[1].konst_alpha, 28u);
+    CHECK_EQ(c.stages[1].ras_swap, 2u);
+    CHECK_EQ(c.stages[1].tex_swap, 3u);
+    CHECK_EQ(c.stages[2].texture, 0u); // past the stages, zeroed
+    CHECK_EQ(c.swap[2][0], 3u);
+    // A material without stages draws its first; one that draws nothing zeroes the combiner.
+    m.stage_count = 0;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.stage_count, 1u);
+    m.color_write = 0;
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 0);
+    CHECK_EQ(c.stage_count, 0u);
+    CHECK(d.combiner == nullptr);
 }
 
 TEST_CASE("gx front end: projection, viewport and scissor follow Dolphin's") {
@@ -898,7 +946,7 @@ TEST_CASE("gx front end: texture coordinates generate as the XF unit generates t
     sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 0, nullptr);
 }
 
-TEST_CASE("gx front end: a first stage that reads a texture binds it, made once for each content") {
+TEST_CASE("gx front end: a stage that reads a texture binds it, made once for each content") {
     Library library;
     // Three 4 x 4 I8 textures of one tile each from 0x8000: the second a copy of the first, the third different.
     std::vector<uint8_t> memory(0x60, 0x55);
@@ -962,16 +1010,20 @@ TEST_CASE("gx front end: a first stage that reads a texture binds it, made once 
     REQUIRE_EQ(f.draws[1].desc.texture_count, 1u);
     CHECK(f.draws[1].desc.textures[0].texture.id != f.draws[0].desc.textures[0].texture.id);
     CHECK_EQ(f.draws[2].desc.texture_count, 0u);
+    CHECK(f.draws[2].desc.material.id != f.draws[1].desc.material.id);
     CHECK_EQ(stats().textures, 2u);
+    // The registers' starting values and konst colors, as the combiner's parameters.
+    REQUIRE(f.draws[0].desc.combiner_params != nullptr);
+    CHECK_EQ(f.draws[0].desc.combiner_params->registers[0][0], 0);
 
     const sl_gxf_vertex* vertices = nullptr;
     REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 12u);
-    CHECK_EQ(vertices[1].uv[0], 2.0f);
-    CHECK_EQ(vertices[2].uv[1], -1.0f);
-    CHECK_EQ(vertices[1].color[0], 0x11); // modulated: the vertex's color
-    CHECK_EQ(vertices[1].color[3], 255);  // replaced: the texture's alpha alone
-    CHECK_EQ(vertices[10].uv[0], 0.0f);
-    CHECK_EQ(vertices[10].color[3], 0x80);
+    CHECK_EQ(vertices[1].uv[0][0], 2.0f);
+    CHECK_EQ(vertices[2].uv[0][1], -1.0f);
+    CHECK_EQ(vertices[1].color[0][0], 0x11); // the vertex's: the combiner modulates it
+    CHECK_EQ(vertices[1].color[0][3], 0x80);
+    CHECK_EQ(vertices[1].uv[1][0], 0.0f); // coordinates no stage reads
+    CHECK_EQ(vertices[10].uv[0][0], 0.0f);
 
     // A texture no draw binds for 30 records is released.
     for (uint32_t i = 1; i < 30; ++i)
@@ -984,10 +1036,12 @@ TEST_CASE("gx front end: a first stage that reads a texture binds it, made once 
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: a texture's channels a stage leaves out are made white, in a texture of their own") {
+TEST_CASE("gx front end: the texture maps a material's stages read bind in their slots") {
     Library library;
     // A 4 x 4 I8 texture at 0x8000 and a 4 x 4 RGB565 one at 0x8020.
     std::vector<uint8_t> memory(0x40, 0x5A);
+    for (size_t i = 0x20; i < 0x40; ++i)
+        memory[i] = static_cast<uint8_t>(i);
     sl_gxf_desc desc{};
     desc.user = &memory;
     desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
@@ -998,60 +1052,83 @@ TEST_CASE("gx front end: a texture's channels a stage leaves out are made white,
     sl_gxf* gxf = sl_gxf_create(&desc);
     REQUIRE(gxf != nullptr);
 
+    // Two generators and three stages: stage 0 reads map 2 at coordinates 1, stage 1 map 0 at coordinates 0, and
+    // stage 2 only the rasterized color, though its order names map 1.
     sl_gx_register_state r = standard_registers();
-    r.bp[0x00] |= 1u;
-    r.bp[0x28] = 1u << 6;
-    r.bp[0x88] = SL_GX_TF_I8 << 20 | 3u << 10 | 3u;
+    r.bp[0x00] |= 2u | 2u << 10;
+    r.bp[0x28] = 2u | 1u << 3 | 1u << 6 | 0u << 12 | 0u << 15 | 1u << 18;
+    r.bp[0x29] = 1u;
+    constexpr uint32_t color_modulate = 15u | 10u << 4 | 8u << 8 | 15u << 12; // the texture times rasterized
+    constexpr uint32_t color_pass = 10u | 15u << 4 | 15u << 8 | 15u << 12;    // the rasterized color alone
+    constexpr uint32_t alpha_replace = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13;
+    constexpr uint32_t alpha_pass = 5u << 4 | 7u << 7 | 7u << 10 | 7u << 13;
+    r.bp[0xC0] = r.bp[0xC2] = color_modulate;
+    r.bp[0xC1] = r.bp[0xC3] = alpha_replace;
+    r.bp[0xC4] = color_pass;
+    r.bp[0xC5] = alpha_pass;
+    r.tev_color[0] = 0x123u | 1u << 12;             // register 0's red and alpha: 0x123, then 1
+    r.bp[0x88] = SL_GX_TF_I8 << 20 | 3u << 10 | 3u; // map 0
     r.bp[0x94] = 0x8000u >> 5;
-    r.xf[0x3F] = 1;
+    r.bp[0x8A] = SL_GX_TF_RGB565 << 20 | 3u << 10 | 3u; // map 2
+    r.bp[0x96] = 0x8020u >> 5;
+    r.xf[0x3F] = 2;
     r.xf[0x40] = SL_GX_ROW_TEX0 << 7;
+    r.xf[0x41] = SL_GX_ROW_TEX0 << 7;
     sl_gx_vertex_state v = standard_vertex();
     v.vcd_hi = 1;
     v.vat_a[0] |= 1u << 21 | 4u << 22;
-    v.matrix_index_a = 30u << 6;
+    v.matrix_index_a = 30u << 6 | 33u << 12; // TEX0's matrix at XF memory 120, TEX1's at 132
     std::vector<uint32_t> xf = standard_xf_memory();
     set_matrix(xf, 120, {1, 0, 0, 0, 0, 1, 0, 0});
+    set_matrix(xf, 132, {2, 0, 0, 0, 0, 2, 0, 0});
     sl_gxf_set_state(gxf, &r, &v, xf.data());
 
-    constexpr uint32_t color_modulate = 15u | 10u << 4 | 8u << 8 | 15u << 12;
-    constexpr uint32_t color_pass = 10u | 15u << 4 | 15u << 8 | 15u << 12; // the rasterized color alone
-    constexpr uint32_t color_texa = 15u | 10u << 4 | 9u << 8 | 15u << 12;  // the texture's alpha times it
-    constexpr uint32_t alpha_replace = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13;
-    constexpr uint32_t alpha_pass = 5u << 4 | 7u << 7 | 7u << 10 | 7u << 13; // the rasterized alpha alone
-    const auto triangle = [](List& list, uint32_t color, uint32_t alpha) {
-        list.bp(0xC0u << 24 | color).bp(0xC1u << 24 | alpha);
+    const auto triangle = [](List& list) {
         list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0x11223380).f32(0).f32(0);
         list.vertex(1, 0, 0, 0x11223380).f32(1).f32(0);
         list.vertex(0, 1, 0, 0x11223380).f32(0).f32(1);
     };
     List list;
-    triangle(list, color_modulate, alpha_replace); // every channel: I8's native texture
-    triangle(list, color_modulate, alpha_pass);    // its alpha left out
-    triangle(list, color_pass, alpha_replace);     // its color left out
-    triangle(list, color_texa, alpha_pass);        // its alpha as color, and no alpha
-    triangle(list, color_modulate, alpha_pass);    // the second again
-    // RGB565's alpha is 1 already: both draws take its native texture, and merge.
-    list.bp(0x88u << 24 | SL_GX_TF_RGB565 << 20 | 3u << 10 | 3u).bp(0x94u << 24 | 0x8020u >> 5);
-    triangle(list, color_modulate, alpha_replace);
-    triangle(list, color_modulate, alpha_pass);
+    triangle(list);
+    triangle(list); // the same textures and parameters: merged
+    // Other starting values in register 0 start a draw with the same material and textures.
+    list.bp(0xE0u << 24 | 0x044u);
+    triangle(list);
+    // Map 2 at an address it cannot be read from: its slot is left empty, and reads white.
+    list.bp(0x96u << 24 | 0x9000u >> 5);
+    triangle(list);
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
 
     const sl_resolved_frame f = record(gxf);
-    REQUIRE_EQ(f.draw_count, 6u);
-    uint64_t ids[6];
-    for (uint32_t i = 0; i < 6; ++i) {
-        REQUIRE_EQ(f.draws[i].desc.texture_count, 1u);
-        ids[i] = f.draws[i].desc.textures[0].texture.id;
-    }
-    CHECK(ids[0] != ids[1]);
-    CHECK(ids[2] != ids[0]);
-    CHECK(ids[2] != ids[1]);
-    CHECK(ids[3] != ids[0]);
-    CHECK(ids[3] != ids[1]);
-    CHECK(ids[3] != ids[2]);
-    CHECK_EQ(ids[4], ids[1]);
-    CHECK_EQ(f.draws[5].desc.range.count, 6u);
-    CHECK_EQ(stats().textures, 5u);
+    REQUIRE_EQ(f.draw_count, 3u);
+    const sl_draw_desc& d = f.draws[0].desc;
+    CHECK_EQ(d.range.count, 6u);
+    REQUIRE_EQ(d.texture_count, 3u);
+    CHECK(d.textures[0].texture.id != 0);
+    CHECK_EQ(d.textures[1].texture.id, 0u); // stage 2 reads no texture
+    CHECK(d.textures[2].texture.id != 0);
+    CHECK(d.textures[2].texture.id != d.textures[0].texture.id);
+    REQUIRE(d.combiner_params != nullptr);
+    CHECK_EQ(d.combiner_params->registers[0][0], 0x123);
+    CHECK_EQ(d.combiner_params->registers[0][3], 1);
+    CHECK_EQ(f.draws[1].desc.material.id, d.material.id);
+    CHECK_EQ(f.draws[1].desc.textures[2].texture.id, d.textures[2].texture.id);
+    REQUIRE(f.draws[1].desc.combiner_params != nullptr);
+    CHECK_EQ(f.draws[1].desc.combiner_params->registers[0][0], 0x44);
+    REQUIRE_EQ(f.draws[2].desc.texture_count, 1u);
+    CHECK_EQ(f.draws[2].desc.textures[0].texture.id, d.textures[0].texture.id);
+    CHECK_EQ(stats().textures, 2u);
+    CHECK_EQ(stats().materials, 1u);
+
+    // Each vertex carries the coordinates of both generators; the colors are the vertex's, untouched.
+    const sl_gxf_vertex* vertices = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 12u);
+    CHECK_EQ(vertices[1].uv[0][0], 1.0f);
+    CHECK_EQ(vertices[1].uv[1][0], 2.0f);
+    CHECK_EQ(vertices[2].uv[1][1], 2.0f);
+    CHECK_EQ(vertices[1].uv[2][0], 0.0f);
+    CHECK_EQ(vertices[1].color[0][1], 0x22);
+    CHECK_EQ(vertices[1].color[0][3], 0x80);
     CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);
 }

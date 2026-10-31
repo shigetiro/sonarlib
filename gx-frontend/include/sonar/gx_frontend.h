@@ -5,19 +5,19 @@
    native frame on request. Each draw keeps its position matrix as its transform when every vertex shares one;
    otherwise its positions are transformed on the CPU and it draws untransformed. Each change of projection,
    viewport or scissor starts a view, so a frame needs as many views as it makes changes. Consecutive draws with
-   the same view, transform and material merge into one. Draws that change nothing on screen are dropped: those
-   that write no color, cull every triangle, never pass the depth test, or fall outside an empty viewport or
-   scissor.
+   the same view, transform, material, textures and combiner parameters merge into one. Draws that change nothing on
+   screen are dropped: those that write no color, cull every triangle, never pass the depth test, or fall outside an
+   empty viewport or scissor.
 
-   Materials are fixed-function stand-ins until core takes TEV state (rendering.md, Materials): blending, culling,
-   the depth test and an alpha cutoff come from the registers, and colors from the lighting channel the first TEV
-   stage rasterizes, lit on the CPU (sl_gxf_channel_color), or from the vertex without a channel. A draw whose first TEV
-   stage reads a texture binds that stage's texture map as a native texture, sampled at the stage's texture coordinates
-   and multiplied by the vertex color. What the stage's color or alpha combiner leaves out is white: the vertex's color
-   or alpha, or the texture's, which then gets a texture of its own; a color combiner that reads the texture's alpha and
-   not its color takes the alpha in each channel. Textures are made once per content: their texels, palette and channels
-   are hashed, and a texture no draw binds for 30 records is released. The other stages and the rest of the combiners
-   are not drawn yet.
+   Materials are core's classic materials (rendering.md, Materials): blending, culling, the depth test and an alpha
+   cutoff come from the registers, and the fragment's color from the TEV stages, copied into a combiner
+   (sl_gxf_material), with the registers' starting values and konst colors as each draw's combiner parameters. The
+   rasterized colors are the two lighting channels, lit on the CPU (sl_gxf_channel_color), or the vertex's color
+   without a channel. Each texture map a stage reads is bound as a native texture in the slot of its number, sampled
+   at the stage's texture coordinates, generated on the CPU (sl_gxf_texcoord); a map whose texture is not found leaves
+   its slot empty, which reads white. Textures are made once per content: their texels and palette are hashed, and a
+   texture no draw binds for 30 records is released. Indirect texturing, fog and an alpha test that both comparisons
+   decide are not drawn yet.
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
    end belongs to the thread that created it; it calls the render module, so that is the game thread. */
@@ -92,20 +92,24 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
    what it took is recorded. */
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
-/* The native stand-in a front end draws a GX material's draws of a primitive with: blending, culling (triangles
+/* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles
    only, with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the
    depth test and write, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides. Blending
    that matches no native mode is opaque, and a depth function other than NEVER and ALWAYS passes the nearer
-   fragment. 0, with a zeroed out, when the draws change nothing on screen: no color write, ZERO and ONE blending,
-   every triangle culled, or a depth test that never passes. */
-SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out);
+   fragment. combiner, when not NULL, receives the material's stages and swap tables, each field as GX numbers it,
+   with a stage's texture map as its texture slot, and out->combiner points to it; NULL leaves out->combiner NULL.
+   0, with a zeroed out and combiner, when the draws change nothing on screen: no color write, ZERO and ONE
+   blending, every triangle culled, or a depth test that never passes. */
+SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
+                           sl_combiner_desc* combiner);
 
-/* A gathered vertex: its position (in view space when its draw is transformed on the CPU), color and, when its draw
-   binds a texture, the first TEV stage's texture coordinates (sl_gxf_texcoord), else 0. */
+/* A gathered vertex: its position (in view space when its draw is transformed on the CPU), the colors of lighting
+   channels 0 and 1 its stages rasterize, and the texture coordinates its stages read textures at
+   (sl_gxf_texcoord); coordinates no stage reads are 0. */
 typedef struct sl_gxf_vertex {
     float position[3];
-    uint8_t color[4];
-    float uv[2];
+    uint8_t color[2][4];
+    float uv[8][2];
 } sl_gxf_vertex;
 
 /* The native sampler for a texture map: its wrap modes (3 repeats), its filters, the nearer level or a blend of two

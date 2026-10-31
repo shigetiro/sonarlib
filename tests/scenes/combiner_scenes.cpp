@@ -325,8 +325,8 @@ SCENE(combiner_konst, 0) {
 }
 
 // Several stages: registers carried from one to the next, the output in registers other than PREV, two textures
-// through swap tables, the rasterized colors, the texture of a stage that reads none or of a slot the draw does not
-// bind, sixteen stages, and the alpha cutoff on the output's low 8 bits.
+// through swap tables, the rasterized colors, the texture of a stage that reads none, of a slot the draw does not
+// bind or of one it binds with the zero handle, sixteen stages, and the alpha cutoff on the output's low 8 bits.
 SCENE(combiner_stages, 0) {
     const uint8_t zero = SL_CC_ZERO, one = SL_CC_ONE, azero = SL_CA_ZERO;
     std::vector<Cell> cells;
@@ -440,12 +440,21 @@ SCENE(combiner_stages, 0) {
         cells.push_back(cut);
         cells.push_back(wrapped);
     }
+    // 159, 159, 159, 255: texture 2, which the draw binds with the zero handle, reads 255 as well, times 5/8, 159.
+    {
+        sl_combiner_stage s = stage(unit(zero, SL_CC_TEXC, SL_CC_KONST, zero), unit(azero, azero, azero, SL_CA_TEXA));
+        s.texture = 2;
+        s.konst_color = SL_KCSEL_5_8;
+        cells.push_back(cell(s));
+    }
 
-    // Texture 0 is one texel; texture 1 is two, black on the left, which the first coordinates would read.
+    // Texture 0 is one texel; texture 1 is two, black on the left, which the first coordinates would read; slot 2 is
+    // empty.
     const uint8_t one_texel[] = {200, 100, 50, 255};
     const uint8_t two_texels[] = {0, 0, 0, 0, 10, 20, 30, 40};
     const std::vector<sl_texture_binding> textures = {bind(texture(1, 1, SL_TEXTURE_RGBA8, one_texel)),
-                                                      bind(texture(2, 1, SL_TEXTURE_RGBA8, two_texels))};
+                                                      bind(texture(2, 1, SL_TEXTURE_RGBA8, two_texels)),
+                                                      bind(sl_texture{0})};
     draw_cells(cells, textures);
 }
 

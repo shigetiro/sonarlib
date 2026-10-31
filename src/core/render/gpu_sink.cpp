@@ -462,7 +462,7 @@ class GpuSink final : public RenderSink {
     // The texture a draw samples: its first binding's, when the mesh has texture coordinates and the texture is on
     // the device. Null otherwise: the draw is drawn untextured.
     const TextureMirror* draw_texture(const sl_draw_desc& d, const MeshMirror& mesh) const {
-        if (d.texture_count == 0 || mesh.layout.uv_format == no_uv)
+        if (d.texture_count == 0 || !d.textures[0].texture.id || mesh.layout.uv_format == no_uv)
             return nullptr;
         const TextureMirror& t = textures_[handle_index(d.textures[0].texture.id)];
         return t.texture ? &t : nullptr;
@@ -1191,7 +1191,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             claim_sampler(sampler_key(d.textures[0].sampler));
         if (material.combiner)
             for (uint32_t t = 0; t < d.texture_count; ++t)
-                if (textures_[handle_index(d.textures[t].texture.id)].texture)
+                if (d.textures[t].texture.id && textures_[handle_index(d.textures[t].texture.id)].texture)
                     claim_sampler(sampler_key(d.textures[t].sampler));
         const PipelineKey key = draw_key(mesh, material, textured);
         if (have_last && key == last)
@@ -1402,8 +1402,8 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBindin
     swizzles = 0;
     for (uint32_t t = 0; t < SL_DRAW_MAX_TEXTURES; ++t) {
         out[t] = {white_, white_sampler_};
-        if (t >= d.texture_count)
-            continue;
+        if (t >= d.texture_count || !d.textures[t].texture.id)
+            continue; // an empty slot
         const TextureMirror& texture = textures_[handle_index(d.textures[t].texture.id)];
         if (!texture.texture)
             continue; // reported when it was made: it samples as white

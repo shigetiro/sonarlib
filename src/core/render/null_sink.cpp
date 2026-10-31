@@ -246,6 +246,8 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         }
         for (uint32_t t = 0; t < d.texture_count; ++t) {
             const sl_texture_binding& b = d.textures[t];
+            if (!b.texture.id)
+                continue; // an empty slot
             if (!resources.texture(b.texture.id, f.serial)) {
                 ok = false;
                 if (p.add())

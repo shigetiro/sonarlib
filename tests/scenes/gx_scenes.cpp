@@ -57,6 +57,16 @@ struct Stream {
 // that guard-band pixels stay positive, and the scissor offset takes it back off.
 constexpr uint32_t origin = 342;
 
+// The TEV swap tables as GXInit sets them: RGBA, RRRA, GGGA and BBBA, each table's red and green in one konst
+// selection register and its blue and alpha in the next.
+Stream& swap_tables(Stream& s) {
+    for (uint32_t t = 0; t < 4; ++t) {
+        const uint32_t r = t ? t - 1 : 0, g = t ? t - 1 : 1, b = t ? t - 1 : 2;
+        s.bp(0xF6 + 2 * t, r | g << 2).bp(0xF7 + 2 * t, b | 3u << 2);
+    }
+    return s;
+}
+
 // A scissor of EFB pixels x0 to x1 and y0 to y1, inclusive.
 Stream& scissor(Stream& s, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     return s.bp(0x20, (origin + x0) << 12 | (origin + y0)).bp(0x21, (origin + x1) << 12 | (origin + y1));
@@ -117,7 +127,7 @@ struct Memory {
 };
 
 // The EFB as gx_stream sets it up, with its overlay's orthographic projection and the identity at matrix 6, so
-// positions are EFB pixels.
+// positions are EFB pixels, and GXInit's swap tables.
 void overlay_efb(Stream& s) {
     s.bp(0x59, (origin / 2) << 10 | origin / 2);
     scissor(s, 0, 0, 159, 119);
@@ -126,6 +136,7 @@ void overlay_efb(Stream& s) {
     s.xf(0x1020, {2.0f / 160.0f, -1.0f, -2.0f / 120.0f, 1.0f, -1.0f, -1.0f});
     s.xf(0x1026, {1u});
     matrix(s, 6, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+    swap_tables(s);
 }
 
 // overlay_efb's EFB for draws whose first TEV stage samples texture map 0 at ST coordinates from each vertex.
@@ -171,6 +182,8 @@ SCENE(gx_stream) {
     s.xf(0x101A, {80.0f, -60.0f, 16777215.0f, origin + 80.0f, origin + 60.0f, 16777215.0f});
     s.bp(0x4F, 0xFF20).bp(0x50, 0x2030).bp(0x51, 0xFFFFFF);
     s.bp(0x00, 1u << 14);
+    // One TEV stage, passing the rasterized color and alpha on.
+    swap_tables(s).bp(0xC0, color_pass).bp(0xC1, alpha_pass);
     // C_MTXPerspective(60 degrees, 4:3, 0.1, 10).
     const float cot = 1.7320508f;
     s.xf(0x1020, {cot / (4.0f / 3.0f), 0.0f, cot, 0.0f, -0.1f / 9.9f, -1.0f / 9.9f});
@@ -316,11 +329,10 @@ SCENE(gx_textures) {
     play(s, memory);
 }
 
-// What TEV stage 0's combiners take of an IA8 texture, its intensity rising to the right and its alpha downwards,
-// 8 pixels a texel, against orange vertices at alpha 0x80; written opaque, so the target keeps the alpha too. Top
-// left, both of the texture's channels: the stand-in's own case. Top right, its color and the vertex's alpha.
-// Bottom left, the vertex's color and the texture's alpha. Bottom right, the texture's alpha as color, times the
-// vertex's color, and the vertex's alpha.
+// What TEV stage 0's combiners take of an IA8 texture, its intensity rising to the right and its alpha downwards, 8
+// pixels a texel, against orange vertices at alpha 0x80; written opaque, so the target keeps the alpha too. Top left,
+// both of the texture's channels. Top right, its color and the vertex's alpha. Bottom left, the vertex's color and the
+// texture's alpha. Bottom right, the texture's alpha as color, times the vertex's color, and the vertex's alpha.
 SCENE(gx_texture_channels) {
     Memory memory;
     // One 4 x 4 tile of alpha and intensity pairs.
@@ -361,6 +373,7 @@ SCENE(gx_lighting) {
     s.xf(0x412, {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f});
     s.xf(0x1018, {6u}).cp(0x30, 6u);
     s.bp(0x00, 1u << 4).bp(0x40, depth_off).bp(0x41, opaque);
+    s.bp(0xC0, color_pass).bp(0xC1, alpha_pass);
     // One channel: COLOR0 the vertex's color lit over the ambient register's, ALPHA0 the vertex's.
     s.xf(0x1009, {1u}).xf(0x100A, {0x202040FFu}).xf(0x1010, {1u});
     // Light 0: warm white, far up and to the left in front. Light 1: white, pointing down at the plane, its

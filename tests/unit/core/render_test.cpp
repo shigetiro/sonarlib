@@ -461,21 +461,23 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     CHECK_EQ(r.draws[0].desc.textures[1].sampler.wrap_u, SL_WRAP_MIRROR);
     CHECK_EQ(r.draws[1].desc.textures[0].texture.id, 0x12345u);
 
-    // A zero, released or stale texture, and a sampler with values that are not finite, are problems at submit.
+    // A released or stale texture, and a sampler with values that are not finite, are problems at submit. The zero
+    // handle leaves its slot empty, and its sampler is not checked.
     f = sl_frame_begin();
     REQUIRE(f);
     (void)sl_frame_view(f, &vd);
     d.texture_count = 1;
     bindings[0] = binding(sl_texture{0});
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 1
+    bindings[0].sampler.lod_bias = NAN;
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
     bindings[0] = binding(released);
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 2
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 1
     bindings[0] = binding(texture);
     bindings[0].sampler.lod_bias = NAN;
-    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 3
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // problem 2
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     s = stats();
-    CHECK_EQ(s.problems, 6u);
+    CHECK_EQ(s.problems, 5u);
     CHECK_EQ(s.frames_invalid, 2u);
 
     // Without max_texture_refs, a frame takes as many as it takes draws.

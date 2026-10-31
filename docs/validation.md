@@ -8,13 +8,13 @@ sonarlib must show that it renders and sounds like the original before ports can
 |---|---|---|
 | Unit | Nothing | CI, every platform |
 | Synthetic | Generated test scenes and sounds, no game data | CI, every platform and backend, headless |
-| GPU | A GPU the `sdlgpu` backend can use. The present test also needs a display, or a Vulkan driver with headless surfaces such as lavapipe. | Local runs, and a Linux CI job on lavapipe. Not in the default tiers. |
+| GPU | A GPU the `sdlgpu` backend can use. The present test also needs a Vulkan driver with headless surfaces, such as lavapipe. | Local runs, and a Linux CI job on lavapipe. Not in the default tiers. |
 | Corpus | FIFO logs and audio captures from games the developer owns | Local and private CI only. Game data is never committed. |
 | Port | The developer's own copy of the game, built and imported as a player would ([porting-model.md](porting-model.md)) | Private CI and local runs only. Public CI runs the Unit, Synthetic and GPU tiers. |
 
 A test target registered with a tier that is not actually run fails the build. This keeps "test exists" from being mistaken for "test passes".
 
-The GPU tier's tests never skip. On a host without a GPU they fail, so the tier stays out of the default list (`SONAR_TEST_TIERS` is `unit;synthetic`). The `gpu` preset adds it: `cmake --preset gpu`, `cmake --build --preset gpu`, then `ctest --preset gpu`. `SONAR_GPU_TEST_VIDEO_DRIVER` names the present test's video driver. Unset, SDL picks the session's: Wayland or X11 on a desktop. CI sets `offscreen`, for lavapipe's headless surfaces.
+The GPU tier's tests never skip. On a host without a GPU they fail, so the tier stays out of the default list (`SONAR_TEST_TIERS` is `unit;synthetic`). The `gpu` preset adds it: `cmake --preset gpu`, `cmake --build --preset gpu`, then `ctest --preset gpu`. The present test's windows use SDL's `offscreen` driver, so none appears on the desktop. That driver needs a Vulkan driver with headless surfaces: on Linux the test runs on lavapipe (Mesa's `vulkan-swrast` or `mesa-vulkan-drivers`) when it is installed, and fails without it, since NVIDIA's driver has none. `SONAR_GPU_TEST_VIDEO_DRIVER` names another driver, such as `wayland`, to watch the windows on the GPU itself.
 
 `gpu_render` draws through the GPU sink at 64 × 64 and reads the pixels back. It covers clears, culling and winding, depth, each blend mode, the alpha cutoff, viewports and scissors, vertex colors, index formats, ranges, lines and points, and blending between ticks. It also checks that the GPU sink's frame hashes equal the null sink's. Pixels match within 1 per channel, for rounding.
 

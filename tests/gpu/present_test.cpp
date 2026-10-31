@@ -1,7 +1,8 @@
 // Windows presenting through a GPU swapchain: the swapchain target's swap modes and presents on a bare SDL window,
 // then window system windows created on a device, moved back to their software surface and to a device again. Needs a
-// GPU and a video driver that can present with it: SONAR_GPU_TEST_VIDEO_DRIVER names the driver, else SDL picks the
-// session's (wayland or x11 on a desktop; offscreen for a Vulkan driver with headless surfaces, such as lavapipe).
+// GPU and a video driver that can present with it: SDL's offscreen driver, which needs a Vulkan driver with headless
+// surfaces such as lavapipe, so that no window appears on the desktop. SONAR_GPU_TEST_VIDEO_DRIVER names another
+// (wayland or x11, to watch the windows).
 #include <sonar/runtime.h>
 #include <sonar/window.h>
 
@@ -23,7 +24,7 @@ namespace {
 
 const char* video_driver() {
     const char* name = std::getenv("SONAR_GPU_TEST_VIDEO_DRIVER");
-    return name && *name ? name : nullptr;
+    return name && *name ? name : "offscreen";
 }
 
 gpu::Device* open() {
@@ -39,8 +40,7 @@ gpu::Device* open() {
 } // namespace
 
 TEST_CASE("gpu present: a swapchain target's modes and presents") {
-    if (const char* name = video_driver())
-        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, name);
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, video_driver());
     REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
     SDL_Window* window = SDL_CreateWindow("gpu present test", 160, 120, 0);
     REQUIRE(window != nullptr);

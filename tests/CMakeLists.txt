@@ -83,6 +83,14 @@ if(SONAR_WITH_SDL3)
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
         endif()
     endforeach()
+    # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
+    # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver (validation.md, gpu tier).
+    if(TEST gpu_present AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
+        if(SONAR_LAVAPIPE_ICD)
+            set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
+        endif()
+    endif()
 endif()
 # State dumps read the test's own executable, so they run where dumps are written: ELF hosts.
 if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")

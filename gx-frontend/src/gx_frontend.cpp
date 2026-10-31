@@ -186,6 +186,7 @@ struct sl_gxf {
     sl_gx_register_state registers{};
     sl_gx_vertex_state vertex{};
     uint32_t xf_memory[SL_GXF_XF_MEMORY_WORDS]{};
+    uint8_t tmem[SL_GXF_TMEM_BYTES]{};
     Vector<sl_gx_vertex> scratch;
     bool out_of_memory = false;
 
@@ -217,6 +218,18 @@ struct sl_gxf {
             return {};
         }
         return handle;
+    }
+
+    // BP 0x65, after 0x64 named the source: copies a palette from memory into TMEM, as Dolphin's BPStructs does.
+    void load_tlut() {
+        const uint32_t dest = registers.bp[0x65];
+        // The GameCube ignores the address's top bits, which some games set.
+        const uint32_t source = ((registers.bp[0x64] & 0xFFFFFFu) << 5) & 0x01FFFFFFu;
+        const size_t offset = size_t{dest & 0x3FFu} << 9, size = size_t{(dest >> 10) & 0x7FFu} * 32;
+        if (!size || offset + size > SL_GXF_TMEM_BYTES || !desc.memory)
+            return;
+        if (const void* palette = desc.memory(desc.user, source, size))
+            std::memcpy(tmem + offset, palette, size);
     }
 
     void xf_write(uint32_t address, const void* values, uint32_t count) {
@@ -314,7 +327,10 @@ struct sl_gxf {
             return stop;
         };
         c.bp = [](void* user, uint32_t value) {
-            sl_gx_register_bp_write(&static_cast<sl_gxf*>(user)->registers, value);
+            auto* self = static_cast<sl_gxf*>(user);
+            sl_gx_register_bp_write(&self->registers, value);
+            if (value >> 24 == 0x65)
+                self->load_tlut();
             return 0;
         };
         c.xf = [](void* user, uint32_t address, const void* values, uint32_t count) {
@@ -472,7 +488,12 @@ void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff) {
     sl_gx_dff_vertex_state(dff, &gxf->vertex);
     for (uint32_t i = 0; i < SL_GXF_XF_MEMORY_WORDS; ++i)
         gxf->xf_memory[i] = sl_gx_dff_register(dff, SL_GX_DFF_XF, i);
+    std::memset(gxf->tmem, 0, sizeof gxf->tmem);
+    if (dff->tmem)
+        std::memcpy(gxf->tmem, dff->tmem, dff->tmem_size < sizeof gxf->tmem ? dff->tmem_size : sizeof gxf->tmem);
 }
+
+const uint8_t* sl_gxf_tmem(const sl_gxf* gxf) { return gxf ? gxf->tmem : nullptr; }
 
 sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset) {
     if (!gxf || (!commands && size)) {

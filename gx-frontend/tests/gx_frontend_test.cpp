@@ -325,6 +325,38 @@ TEST_CASE("gx front end: FIFO streams call display lists and skip opcodes GX doe
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: palette loads copy from memory into texture memory") {
+    Library library;
+    std::vector<uint8_t> memory(0x400);
+    for (size_t i = 0; i < memory.size(); ++i)
+        memory[i] = static_cast<uint8_t>(i + 1);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
+        return address >= 0x8000 && address - 0x8000 + size <= bytes.size() ? bytes.data() + (address - 0x8000)
+                                                                            : nullptr;
+    };
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+    const uint8_t* tmem = sl_gxf_tmem(gxf);
+    REQUIRE(tmem != nullptr);
+    // GXLoadTlut: 2 lines of 32 bytes from 0x8020, the address's top bits set as some games set them, to the
+    // SDK's TMEM 0xC0000. Palette offsets count from the palettes' half of TMEM, at 0x80000, and Dolphin keeps
+    // them at the start of its texture memory: 0x40000.
+    REQUIRE_EQ(run(gxf, List{}.bp(0x64u << 24 | 0xF00000u | 0x8020u >> 5).bp(0x65u << 24 | 2u << 10 | 0x200u)),
+               SL_GX_DL_OK);
+    CHECK_EQ(tmem[0x3FFFF], 0u);
+    CHECK_EQ(tmem[0x40000], 0x21u);
+    CHECK_EQ(tmem[0x4003F], 0x60u);
+    CHECK_EQ(tmem[0x40040], 0u);
+    // A load memory cannot serve copies nothing.
+    REQUIRE_EQ(run(gxf, List{}.bp(0x64u << 24 | 0x100u).bp(0x65u << 24 | 1u << 10 | 0x100u)), SL_GX_DL_OK);
+    CHECK_EQ(tmem[0x20000], 0u);
+    CHECK_EQ(sl_gxf_tmem(nullptr), nullptr);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") {
     Library library;
     using namespace sonar::gx_test;
@@ -355,6 +387,10 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
     sl_gxf* gxf = sl_gxf_create(nullptr);
     REQUIRE(gxf != nullptr);
     sl_gxf_load_dff_state(gxf, &dff);
+    // The log's texture memory, which its builder fills with each byte's offset times 7.
+    REQUIRE(sl_gxf_tmem(gxf) != nullptr);
+    CHECK_EQ(sl_gxf_tmem(gxf)[0x12345], static_cast<uint8_t>(0x12345 * 7));
+    CHECK_EQ(sl_gxf_tmem(gxf)[SL_GXF_TMEM_BYTES - 1], static_cast<uint8_t>((SL_GXF_TMEM_BYTES - 1) * 7));
     std::vector<uint8_t> mem1(0x10000);
     sl_gx_dff_memory memory{mem1.data(), mem1.size(), nullptr, 0};
     for (uint32_t index = 0; index < 2; ++index) {

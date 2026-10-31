@@ -659,6 +659,21 @@ TEST_CASE("gx material: indirect matrices decode with their scales") {
     CHECK_EQ(p.ind_matrix[2][0][2], 0);
 }
 
+TEST_CASE("gx material: coordinate scales decode as the texels each coordinate spans") {
+    sl_gx_register_state s = fresh();
+    // The scale minus one in bits 0 to 15; the bias, wrap and offset bits above it are not the size.
+    sl_gx_register_bp_write(&s, bp(0x30, 63 | 0xFu << 16));
+    sl_gx_register_bp_write(&s, bp(0x31, 31));
+    sl_gx_register_bp_write(&s, bp(0x3F, 0xFFFF));
+    sl_gx_material_params p;
+    std::memset(&p, 0xCD, sizeof p);
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.texcoord_size[0][0], 64u);
+    CHECK_EQ(p.texcoord_size[0][1], 32u);
+    CHECK_EQ(p.texcoord_size[3][0], 1u);
+    CHECK_EQ(p.texcoord_size[7][1], 65536u);
+}
+
 TEST_CASE("gx material: fog decodes as GXSetFog and GXSetFogRangeAdj set it") {
     sl_gx_register_state s = fresh();
     const fog_written w = set_fog(s, SL_GX_FOG_PERSP_EXP2, 10.0f, 300.0f, 0.5f, 1000.0f, 0x12, 0x34, 0x56);

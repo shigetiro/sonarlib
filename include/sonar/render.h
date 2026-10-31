@@ -26,7 +26,7 @@
    (sl_render_read_pixels).
 
    Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and a
-   classic material's state past its combiner (indirect texturing, coordinate generation and lighting). */
+   classic material's state past its combiner (coordinate generation and lighting). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -290,7 +290,7 @@ typedef enum sl_combiner_register {
 } sl_combiner_register;
 
 /* A stage's rasterized color: the mesh's color 0 or color 1, each channel clamped to 0 to 1 and rounded to 0 to
-   255, or zero. Without indirect texturing the bump alphas read 0 too. */
+   255, or zero, or the bump alpha in all four channels (sl_combiner_stage_indirect), 0 until a stage sets it. */
 typedef enum sl_combiner_channel {
     SL_COLOR0A0 = 4,
     SL_COLOR1A1 = 5,
@@ -339,6 +339,77 @@ typedef enum sl_combiner_konst {
 /* Most stages one combiner has. */
 #define SL_COMBINER_MAX_STAGES 16
 
+/* A stage's use of an indirect lookup, numbered as GXSetTevIndirect numbers it (render.h, sl_combiner_desc). */
+typedef enum sl_indirect_format { /* the bits of each of the lookup's components that offset */
+                                  SL_ITF_8 = 0,
+                                  SL_ITF_5 = 1,
+                                  SL_ITF_4 = 2,
+                                  SL_ITF_3 = 3
+} sl_indirect_format;
+
+typedef enum sl_indirect_bias { /* bit 0 biases s, bit 1 t and bit 2 u */
+                                SL_ITB_NONE = 0,
+                                SL_ITB_S = 1,
+                                SL_ITB_T = 2,
+                                SL_ITB_ST = 3,
+                                SL_ITB_U = 4,
+                                SL_ITB_SU = 5,
+                                SL_ITB_TU = 6,
+                                SL_ITB_STU = 7
+} sl_indirect_bias;
+
+typedef enum sl_indirect_alpha { /* the component the bump alpha comes from */
+                                 SL_ITBA_OFF = 0,
+                                 SL_ITBA_S = 1,
+                                 SL_ITBA_T = 2,
+                                 SL_ITBA_U = 3
+} sl_indirect_alpha;
+
+typedef enum sl_indirect_matrix { /* the offset's matrix: in bits 0 and 1 its number, 1 to 3, in bits 2 and 3 its kind
+                                   */
+                                  SL_ITM_OFF = 0,
+                                  SL_ITM_0 = 1,
+                                  SL_ITM_1 = 2,
+                                  SL_ITM_2 = 3,
+                                  SL_ITM_S0 = 5,
+                                  SL_ITM_S1 = 6,
+                                  SL_ITM_S2 = 7,
+                                  SL_ITM_T0 = 9,
+                                  SL_ITM_T1 = 10,
+                                  SL_ITM_T2 = 11
+} sl_indirect_matrix;
+
+typedef enum sl_indirect_wrap { /* the coordinate before its offset, wrapped to 256 to 16 texels, or 0 */
+                                SL_ITW_OFF = 0,
+                                SL_ITW_256 = 1,
+                                SL_ITW_128 = 2,
+                                SL_ITW_64 = 3,
+                                SL_ITW_32 = 4,
+                                SL_ITW_16 = 5,
+                                SL_ITW_0 = 6
+} sl_indirect_wrap;
+
+/* Most indirect lookups one combiner has. */
+#define SL_COMBINER_MAX_INDIRECTS 4
+
+/* An indirect lookup: the draw's texture `texture` sampled at the mesh's coordinates `texcoord`, divided by 2 to the
+   scale_s and scale_t (GXSetIndTexOrder, GXSetIndTexCoordScale). */
+typedef struct sl_combiner_indirect {
+    uint8_t texture;          /* 0 to 7 */
+    uint8_t texcoord;         /* 0 to 7 */
+    uint8_t scale_s, scale_t; /* 0 to 15 */
+} sl_combiner_indirect;
+
+typedef struct sl_combiner_stage_indirect {
+    uint8_t lookup;         /* the indirect lookup, 0 to 3; one past the combiner's count offsets nothing */
+    uint8_t format;         /* sl_indirect_format */
+    uint8_t bias;           /* sl_indirect_bias */
+    uint8_t bump_alpha;     /* sl_indirect_alpha */
+    uint8_t matrix;         /* sl_indirect_matrix, 0 to 15: a number of 0 or a kind of 3 offsets nothing */
+    uint8_t wrap_s, wrap_t; /* sl_indirect_wrap, 0 to 7: 7 wraps as 6 does */
+    uint8_t add_prev;       /* 1: the previous stage's coordinates are added */
+} sl_combiner_stage_indirect;
+
 /* A stage's color or alpha unit. */
 typedef struct sl_combiner_unit {
     uint8_t a, b, c, d; /* sl_combiner_color_input, or sl_combiner_alpha_input */
@@ -350,7 +421,20 @@ typedef struct sl_combiner_unit {
 } sl_combiner_unit;
 
 /* A stage samples the draw's texture `texture` at the mesh's coordinates `texcoord`. A texture the draw does not
-   bind reads 255, and coordinates or a color the mesh lacks read 0. */
+   bind reads 255, and coordinates or a color the mesh lacks read 0.
+
+   Coordinates are taken to texels, times the texels they span (sl_combiner_params.texcoord_size), and kept in 128ths
+   of a texel, rounded toward 0, as Dolphin keeps them. Each indirect lookup samples its texture at its coordinates
+   divided by 2 to its scales, rounded down; its s, t and u are the sample's alpha, blue and green, 0 to 255. A stage
+   whose lookup is below the combiner's count offsets its coordinates by it: the components, shifted right by 0, 3, 4
+   or 5 for ITF_8 to ITF_3, and biased by -128 for ITF_8 or by 1 for the others, go through the matrix. Matrix 0 to 2
+   takes its rows' dot products with s, t and u, shifted right by 3; S0 to S2 and T0 to T2 take the coordinates times
+   s or t, shifted right by 8. The offset is then shifted right by minus the matrix's ind_scale_exp, or left by it
+   where that is positive. The coordinates before the offset are wrapped to a multiple
+   of 256 to 16 texels, or 0, and the stage samples at their sum with the offset, plus the previous stage's coordinates
+   with add_prev, all wrapped to signed 24 bits. Its bump alpha, kept until a later stage sets it, is the component it
+   names shifted left by 0, 5, 4 or 3 for ITF_8 to ITF_3, in its top 5 of 8 bits; BUMPN repeats them in the low 3. The
+   level of detail always comes from the coordinates before their offset, whatever GX's utc_lod. */
 typedef struct sl_combiner_stage {
     sl_combiner_unit color, alpha;
     uint8_t texture;                  /* 0 to 7, or SL_COMBINER_NO_TEXTURE */
@@ -358,6 +442,7 @@ typedef struct sl_combiner_stage {
     uint8_t channel;                  /* sl_combiner_channel */
     uint8_t konst_color, konst_alpha; /* sl_combiner_konst, or 8 to 11 */
     uint8_t ras_swap, tex_swap;       /* the swap tables the rasterized color and the texture's sample go through */
+    sl_combiner_stage_indirect indirect;
 } sl_combiner_stage;
 
 /* An alpha test's comparisons of the combiner's alpha with a reference: alpha < reference for LESS, and so on. */
@@ -406,9 +491,11 @@ typedef struct sl_combiner_desc {
     uint8_t alpha_test;    /* 1: the alpha test below decides which fragments are kept; 0: off */
     uint8_t alpha_comp[2]; /* sl_compare */
     uint8_t alpha_ref[2];
-    uint8_t alpha_op;  /* sl_alpha_op */
-    uint8_t fog;       /* sl_fog */
-    uint8_t fog_range; /* 1: the fog's distance is adjusted across the viewport's width; 0: not */
+    uint8_t alpha_op;       /* sl_alpha_op */
+    uint8_t fog;            /* sl_fog */
+    uint8_t fog_range;      /* 1: the fog's distance is adjusted across the viewport's width; 0: not */
+    uint8_t indirect_count; /* 0 to SL_COMBINER_MAX_INDIRECTS */
+    sl_combiner_indirect indirects[SL_COMBINER_MAX_INDIRECTS]; /* those past the count are ignored */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's
@@ -423,9 +510,15 @@ typedef struct sl_combiner_params {
     uint32_t fog_b_magnitude; /* 24 bits */
     uint16_t fog_range_k[10]; /* in 64ths, 12 bits each */
     int16_t fog_range_center;
-    uint8_t fog_color[3]; /* RGB8 */
-    uint8_t fog_b_shift;  /* 0 to 31 */
-    uint8_t reserved[2];  /* 0 */
+    uint8_t fog_color[3];        /* RGB8 */
+    uint8_t fog_b_shift;         /* 0 to 31 */
+    uint8_t reserved[2];         /* 0 */
+    int16_t ind_matrix[3][2][3]; /* the indirect matrices' rows of three entries, signed 11 bits, in 1024ths */
+    int8_t ind_scale_exp[3];     /* each matrix scaled by 2 to this, -17 to 14 */
+    uint8_t reserved1;           /* 0 */
+    /* The texels each set of coordinates spans in s and t, as GX's coordinate scale holds them; 0: the size of the
+       texture they sample, or 0 for a stage that samples none. */
+    uint16_t texcoord_size[8][2];
 } sl_combiner_params;
 
 /* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE. */

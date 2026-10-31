@@ -17,7 +17,8 @@
    without a channel. Each texture map a stage reads is bound as a native texture in the slot of its number, sampled
    at the stage's texture coordinates, generated on the CPU (sl_gxf_texcoord); a map whose texture is not found leaves
    its slot empty, which reads white. Textures are made once per content: their texels and palette are hashed, and a
-   texture no draw binds for 30 records is released. Indirect texturing is not drawn yet.
+   texture no draw binds for 30 records is released. The stages' indirect lookups go to the combiner, their maps
+   bound with the rest, and each coordinate spans the texels its SU scale gives (BP 0x30 to 0x3F).
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
    end belongs to the thread that created it; it calls the render module, so that is the game thread. */

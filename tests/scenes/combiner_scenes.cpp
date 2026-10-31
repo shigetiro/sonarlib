@@ -570,6 +570,145 @@ SCENE(combiner_fog, 0) {
     draw_cells(cells);
 }
 
+// Indirect texturing, which offsets a stage's coordinates in 128ths of a texel by what a lookup reads: texture 0 is
+// 4 by 2, red, green, blue and 200, 100, 50 over yellow, cyan, magenta and gray, read from texel 0's center at 64,
+// 64 unless the cell says otherwise. Lookup textures 1 and 2 are one texel of s (alpha) 64, t (blue) 99 and u (green)
+// 32, and of s 200, t 0 and u 7; texture 3 is two, of s 64 then 128. Row 1, the matrices: matrix 0's 16 times s, 8
+// times too much, one texel right; s biased by -128 against -32, two; matrix 1's u at 16 in both rows, scaled up by
+// 1, a texel right and down; matrix 2 moving down only; ITF_5's s of 8 at 384, three right; ITF_3's s of 2 biased to
+// 3, at 640, 240 right; the S matrix, the coordinates times s over 256 scaled up by 3, and the T matrix from texel 1,
+// times t scaled up by 1. Row 2: wrapping to 0, so only the offset moves it; a 32-texel coordinate span wrapped at
+// 16; a second stage adding its offset to the first's and its color to theirs; lookup 3 at texel 1 and, with its s
+// coordinate shifted down by 1, at texel 0; and the bump alpha, which the rasterized color reads: s of 200 kept to
+// 5 bits, 200, then repeated in the low 3, 206, and ITF_5's u of 7 shifted up by 5, 224. Row 3: t of 99, 96, then
+// 99 again.
+SCENE(combiner_indirect, 0) {
+    const sl_combiner_unit color_tex = unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC);
+    const sl_combiner_unit alpha_tex = unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA);
+    const auto offset = [&](uint8_t texture, uint8_t matrix, uint8_t format = SL_ITF_8, uint8_t bias = SL_ITB_NONE) {
+        sl_combiner_stage s = stage(color_tex, alpha_tex);
+        s.texture = 0;
+        s.texcoord = 0;
+        s.indirect.format = format;
+        s.indirect.bias = bias;
+        s.indirect.matrix = matrix;
+        Cell c = cell(s);
+        c.uv0[0] = 0.125f;
+        c.uv0[1] = 0.25f;
+        c.combiner.indirect_count = 1;
+        c.combiner.indirects[0] = {texture, 1, 0, 0};
+        return c;
+    };
+    const auto bumped = [&](uint8_t texture, uint8_t alpha, uint8_t format, uint8_t channel) {
+        sl_combiner_stage s = stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC),
+                                    unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA));
+        s.channel = channel;
+        s.indirect.format = format;
+        s.indirect.bump_alpha = alpha;
+        Cell c = cell(s);
+        c.combiner.indirect_count = 1;
+        c.combiner.indirects[0] = {texture, 1, 0, 0};
+        return c;
+    };
+    const auto row = [](Cell& c, int m, int r, int s, int t, int u) {
+        c.params.ind_matrix[m][r][0] = static_cast<int16_t>(s);
+        c.params.ind_matrix[m][r][1] = static_cast<int16_t>(t);
+        c.params.ind_matrix[m][r][2] = static_cast<int16_t>(u);
+    };
+    std::vector<Cell> cells;
+    {
+        Cell c = offset(1, SL_ITM_0); // 0, 255, 0, 255: 128 right
+        row(c, 0, 0, 16, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_0, SL_ITF_8, SL_ITB_S); // 0, 0, 255, 255: -64 at -32, 256 right
+        row(c, 0, 0, -32, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_1); // 0, 255, 255, 255: 64 right and down, scaled to 128
+        row(c, 1, 0, 0, 0, 16);
+        row(c, 1, 1, 0, 0, 16);
+        c.params.ind_scale_exp[1] = 1;
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_2); // 255, 255, 0, 255: 128 down
+        row(c, 2, 1, 16, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_0, SL_ITF_5); // 200, 100, 50, 255: 384 right
+        row(c, 0, 0, 384, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_0, SL_ITF_3, SL_ITB_S); // 0, 0, 255, 255: 240 right, to 304
+        row(c, 0, 0, 640, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_S0); // 0, 255, 255, 255: 64 * 64 / 256, 16, scaled to 128 right and down
+        c.params.ind_scale_exp[0] = 3;
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_T0); // 0, 0, 255, 255: from 192, 64, right by 148 and down by 48, to 340, 112
+        c.uv0[0] = 0.375f;
+        c.params.ind_scale_exp[0] = 1;
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_0); // 0, 255, 0, 255: texel 3 wrapped to 0, then 192 right
+        c.uv0[0] = 0.875f;
+        c.combiner.stages[0].indirect.wrap_s = SL_ITW_0;
+        row(c, 0, 0, 24, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_OFF); // 255, 0, 0, 255: 2112 of a 32-texel span wrapped to 64
+        c.uv0[0] = 0.515625f;
+        c.combiner.stages[0].indirect.wrap_s = SL_ITW_16;
+        c.params.texcoord_size[0][0] = 32;
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(1, SL_ITM_0); // 0, 255, 255, 255: green at 192, then blue at 192 + 128
+        row(c, 0, 0, 16, 0, 0);
+        sl_combiner_stage s = c.combiner.stages[0];
+        s.color = unit(SL_CC_TEXC, SL_CC_ZERO, SL_CC_ZERO, SL_CC_CPREV);
+        s.indirect.wrap_s = s.indirect.wrap_t = SL_ITW_0;
+        s.indirect.add_prev = 1;
+        c.add(s);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(3, SL_ITM_0); // 0, 0, 255, 255: s of 128, 256 right
+        row(c, 0, 0, 16, 0, 0);
+        cells.push_back(c);
+    }
+    {
+        Cell c = offset(3, SL_ITM_0); // 0, 255, 0, 255: s of 64, 128 right
+        row(c, 0, 0, 16, 0, 0);
+        c.combiner.indirects[0].scale_s = 1;
+        cells.push_back(c);
+    }
+    cells.push_back(bumped(2, SL_ITBA_S, SL_ITF_8, SL_ALPHA_BUMP));  // 200, 200, 200, 200
+    cells.push_back(bumped(2, SL_ITBA_S, SL_ITF_8, SL_ALPHA_BUMPN)); // 206, 206, 206, 206
+    cells.push_back(bumped(2, SL_ITBA_U, SL_ITF_5, SL_ALPHA_BUMP));  // 224, 224, 224, 224
+    cells.push_back(bumped(1, SL_ITBA_T, SL_ITF_8, SL_ALPHA_BUMP));  // 96, 96, 96, 96
+    cells.push_back(bumped(1, SL_ITBA_T, SL_ITF_8, SL_ALPHA_BUMPN)); // 99, 99, 99, 99
+
+    const uint8_t target[] = {255, 0,   0, 255, 0, 255, 0,   255, 0,   0, 255, 255, 200, 100, 50,  255,
+                              255, 255, 0, 255, 0, 255, 255, 255, 255, 0, 255, 255, 128, 128, 128, 255};
+    const uint8_t first[] = {0, 32, 99, 64}, second[] = {0, 7, 0, 200}, pair[] = {0, 0, 0, 64, 0, 0, 0, 128};
+    const std::vector<sl_texture_binding> textures = {
+        bind(texture(4, 2, SL_TEXTURE_RGBA8, target)), bind(texture(1, 1, SL_TEXTURE_RGBA8, first)),
+        bind(texture(1, 1, SL_TEXTURE_RGBA8, second)), bind(texture(2, 1, SL_TEXTURE_RGBA8, pair))};
+    draw_cells(cells, textures);
+}
+
 // A row of single-pixel points whose combiner passes color 0 through: a point list on the combiner's pipeline,
 // whose mesh has no second color and no texture coordinates. Point i is 30 * i in red, 255 - 30 * i in green, 128
 // in blue and 255 in alpha.

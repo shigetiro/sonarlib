@@ -190,6 +190,15 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
             w.u16(static_cast<uint16_t>(params->fog_range_center));
             w.u32(uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
                   uint32_t{params->fog_color[2]} << 16 | uint32_t{params->fog_b_shift} << 24);
+            for (const auto& matrix : params->ind_matrix)
+                for (const auto& row : matrix)
+                    for (int16_t v : row)
+                        w.u16(static_cast<uint16_t>(v));
+            w.u32(uint32_t{static_cast<uint8_t>(params->ind_scale_exp[0])} |
+                  uint32_t{static_cast<uint8_t>(params->ind_scale_exp[1])} << 8 |
+                  uint32_t{static_cast<uint8_t>(params->ind_scale_exp[2])} << 16);
+            for (const auto& size : params->texcoord_size)
+                w.u32(uint32_t{size[0]} | uint32_t{size[1]} << 16);
         }
     }
     // Sorted at submit, so the order they were given in does not count.

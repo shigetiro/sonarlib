@@ -1131,6 +1131,99 @@ TEST_CASE("gx front end: a stage that reads a texture binds it, made once for ea
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: indirect texturing goes to the combiner, its lookups' textures bound") {
+    // The lookups up to the count, past 4 taking 4, and each stage's use of one, field for field.
+    sl_gx_material m = drawing_material();
+    m.stage_count = 2;
+    m.indirect_count = 6;
+    for (uint8_t j = 0; j < 4; ++j)
+        m.ind_stages[j] = {static_cast<uint8_t>(7 - j), static_cast<uint8_t>(j + 1), j, static_cast<uint8_t>(15 - j)};
+    m.stages[1].indirect = {3, SL_GX_ITF_5, 6, 2, 13, 4, 7, 1, 1};
+    sl_material_desc d;
+    sl_combiner_desc c;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.indirect_count, 4u);
+    CHECK_EQ(c.indirects[0].texture, 7u);
+    CHECK_EQ(c.indirects[0].texcoord, 1u);
+    CHECK_EQ(c.indirects[3].scale_s, 3u);
+    CHECK_EQ(c.indirects[3].scale_t, 12u);
+    const sl_combiner_stage_indirect& ind = c.stages[1].indirect;
+    CHECK_EQ(ind.lookup, 3u);
+    CHECK_EQ(ind.format, SL_ITF_5);
+    CHECK_EQ(ind.bias, 6u);
+    CHECK_EQ(ind.bump_alpha, 2u);
+    CHECK_EQ(ind.matrix, 13u);
+    CHECK_EQ(ind.wrap_s, 4u);
+    CHECK_EQ(ind.wrap_t, 7u);
+    CHECK_EQ(ind.add_prev, 1u);
+    CHECK_EQ(c.stages[0].indirect.matrix, 0u);
+    m.indirect_count = 1;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.indirect_count, 1u);
+    CHECK_EQ(c.indirects[1].texture, 0u);
+
+    // A stream whose one lookup reads texture map 1 at coordinates 1, which no stage samples.
+    Library library;
+    std::vector<uint8_t> memory(0x20, 0x77);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
+        return address >= 0x8000 && address - 0x8000 + size <= bytes.size() ? bytes.data() + (address - 0x8000)
+                                                                            : nullptr;
+    };
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+    sl_gx_register_state r = standard_registers();
+    r.bp[0x00] |= 2u | 1u << 16;                        // two generators, one stage, one lookup
+    r.bp[0x27] = 1u | 1u << 3;                          // lookup 0: map 1 at coordinates 1
+    r.bp[0x06] = 0x200u | 0x7FFu << 11 | 2u << 22;      // matrix 0's first column: 0.5 and -1/1024
+    r.bp[0x10] = 1u << 9;                               // stage 0 offsets by matrix 0
+    r.bp[0xC0] = 10u | 15u << 4 | 15u << 8 | 15u << 12; // color: the rasterized one alone
+    r.bp[0x81] = 0;                                     // map 1: clamped, nearest
+    r.bp[0x89] = SL_GX_TF_I8 << 20 | 3u << 10 | 7u;     // 8 x 4 I8
+    r.bp[0x95] = 0x8000u >> 5;
+    r.bp[0x32] = 31; // coordinates 1 span 32 x 16 texels
+    r.bp[0x33] = 15;
+    r.xf[0x3F] = 2; // two generators, both from TEX0
+    r.xf[0x40] = SL_GX_ROW_TEX0 << 7;
+    r.xf[0x41] = SL_GX_ROW_TEX0 << 7;
+    sl_gx_vertex_state v = standard_vertex();
+    v.vcd_hi = 1;
+    v.vat_a[0] |= 1u << 21 | 4u << 22;
+    v.matrix_index_a = 30u << 6 | 30u << 12; // both at XF memory 120
+    std::vector<uint32_t> xf = standard_xf_memory();
+    set_matrix(xf, 120, {1, 0, 0, 0, 0, 1, 0, 0});
+    sl_gxf_set_state(gxf, &r, &v, xf.data());
+    List list;
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0x11223380).f32(0).f32(0);
+    list.vertex(1, 0, 0, 0x11223380).f32(0.5f).f32(0);
+    list.vertex(0, 1, 0, 0x11223380).f32(0).f32(0.25f);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 1u);
+    REQUIRE_EQ(f.draws[0].desc.texture_count, 2u);
+    CHECK_EQ(f.draws[0].desc.textures[0].texture.id, 0u);
+    CHECK(f.draws[0].desc.textures[1].texture.id != 0u);
+    const sl_combiner_params* p = f.draws[0].desc.combiner_params;
+    REQUIRE(p != nullptr);
+    CHECK_EQ(p->ind_matrix[0][0][0], 512);
+    CHECK_EQ(p->ind_matrix[0][1][0], -1);
+    CHECK_EQ(p->ind_scale_exp[0], 2 - 17);
+    CHECK_EQ(p->texcoord_size[1][0], 32u);
+    CHECK_EQ(p->texcoord_size[1][1], 16u);
+    // Every stage's coordinates count with indirect texturing: stage 0's, 0, which spans the registers' 1 texel.
+    CHECK_EQ(p->texcoord_size[0][0], 1u);
+    const sl_gxf_vertex* vertices = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 3u);
+    CHECK_EQ(vertices[1].uv[1][0], 0.5f);
+    CHECK_EQ(vertices[2].uv[1][1], 0.25f);
+    CHECK_EQ(vertices[1].uv[0][0], 0.5f);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: the texture maps a material's stages read bind in their slots") {
     Library library;
     // A 4 x 4 I8 texture at 0x8000 and a 4 x 4 RGB565 one at 0x8020.

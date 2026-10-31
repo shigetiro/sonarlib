@@ -91,11 +91,11 @@ static_assert(sizeof(ViewKey) == sizeof(sl_mat44) + sizeof(sl_viewport) + sizeof
 struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
-    uint8_t pad[3];
+    uint8_t pad[2];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + 3, "MaterialKey has padding");
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + 2, "MaterialKey has padding");
 
 struct CachedMaterial {
     uint64_t hash; // of its key
@@ -177,7 +177,8 @@ bool keeps_every_alpha(const sl_gx_material& m) {
 // The combiner of a GX material's stages, alpha test and fog: core numbers every field as GX does (render.h), so
 // each copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that
 // keeps every fragment is off, so that materials that differ only in such tests are the same. Fog functions 1 and 3,
-// which GXSetFog never writes, are linear, as Dolphin draws them.
+// which GXSetFog never writes, are linear, as Dolphin draws them. Indirect counts past 4 take 4, as stages name only
+// four lookups.
 void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
     c = {};
     c.stage_count = static_cast<uint8_t>(std::clamp<uint32_t>(m.stage_count, 1, SL_COMBINER_MAX_STAGES));
@@ -193,6 +194,14 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
         out.konst_alpha = s.konst_alpha;
         out.ras_swap = s.ras_swap;
         out.tex_swap = s.tex_swap;
+        const sl_gx_tev_indirect& ind = s.indirect;
+        out.indirect = {ind.ind_stage, ind.format, ind.bias,   ind.bump_alpha,
+                        ind.matrix,    ind.wrap_s, ind.wrap_t, ind.add_prev};
+    }
+    c.indirect_count = static_cast<uint8_t>(std::min<uint32_t>(m.indirect_count, SL_COMBINER_MAX_INDIRECTS));
+    for (uint32_t j = 0; j < c.indirect_count; ++j) {
+        const sl_gx_ind_stage& ind = m.ind_stages[j];
+        c.indirects[j] = {ind.texmap, ind.texcoord, ind.scale_s, ind.scale_t};
     }
     std::memcpy(c.swap, m.swap, sizeof c.swap);
     if (!keeps_every_alpha(m)) {
@@ -209,6 +218,18 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
                                      (m.fog_type & uint32_t{SL_FOG_ORTHO}));
         c.fog_range = m.fog_range;
     }
+}
+
+// Whether a combiner's coordinates go through indirect texturing: it has lookups, or a stage wraps or adds them.
+bool uses_indirect(const sl_combiner_desc& c) {
+    if (c.indirect_count)
+        return true;
+    for (uint32_t i = 0; i < c.stage_count; ++i) {
+        const sl_combiner_stage_indirect& ind = c.stages[i].indirect;
+        if (ind.wrap_s || ind.wrap_t || ind.add_prev)
+            return true;
+    }
+    return false;
 }
 
 // A draw's fog values, its range table in the order core reads it: Dolphin reads each register's two entries high
@@ -736,26 +757,47 @@ struct sl_gxf {
         d.count = count;
         d.material = material(key);
 
-        // The textures the stages read, each in its texture map's slot, and the coordinates they read them at.
+        // The textures the stages and the indirect lookups read, each in its texture map's slot, and the
+        // coordinates they read them at. With indirect texturing every stage's coordinates count, as a later stage
+        // may add them to its own.
+        const bool indirect = uses_indirect(key.combiner);
         uint32_t coords = 0; // bit n: coordinates n
+        const auto bind = [&](uint32_t map) {
+            if (d.textures[map].texture.id)
+                return;
+            const FoundTexture& f = find_texture(map);
+            if (f.bound) {
+                d.textures[map] = {textures[f.cached].handle, f.sampler};
+                d.texture_count = std::max(d.texture_count, map + 1u);
+            }
+        };
         for (uint32_t i = 0; i < key.combiner.stage_count; ++i) {
             const sl_gx_tev_stage& s = m.stages[i];
+            if (indirect)
+                coords |= 1u << s.texcoord;
             if (!reads_texture(s))
                 continue;
             coords |= 1u << s.texcoord;
-            if (d.textures[s.texmap].texture.id)
-                continue;
-            const FoundTexture& f = find_texture(s.texmap);
-            if (f.bound) {
-                d.textures[s.texmap] = {textures[f.cached].handle, f.sampler};
-                d.texture_count = std::max(d.texture_count, s.texmap + 1u);
-            }
+            bind(s.texmap);
+        }
+        for (uint32_t j = 0; j < key.combiner.indirect_count; ++j) {
+            coords |= 1u << m.ind_stages[j].texcoord;
+            bind(m.ind_stages[j].texmap);
         }
 
         std::memcpy(d.params.registers, params.tev, sizeof d.params.registers);
         std::memcpy(d.params.konst, params.konst, sizeof d.params.konst);
         if (key.combiner.fog)
             fog_params(params, d.params);
+        for (uint32_t n = 0; n < 8; ++n)
+            if ((coords >> n) & 1u)
+                for (uint32_t st = 0; st < 2; ++st)
+                    d.params.texcoord_size[n][st] =
+                        static_cast<uint16_t>(std::min(params.texcoord_size[n][st], 0xFFFFu));
+        if (key.combiner.indirect_count) {
+            std::memcpy(d.params.ind_matrix, params.ind_matrix, sizeof d.params.ind_matrix);
+            std::memcpy(d.params.ind_scale_exp, params.ind_scale_exp, sizeof d.params.ind_scale_exp);
+        }
 
         // The rasterized colors: the lighting channels, lit on the CPU. Without a channel, both are the vertex's
         // color 0, and a single channel stands in for COLOR1A1 too. A vertex color 1 the vertex lacks is its color

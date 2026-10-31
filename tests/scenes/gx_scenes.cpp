@@ -90,12 +90,15 @@ constexpr uint32_t alpha_modulate = 7u << 4 | 5u << 7 | 4u << 10 | 7u << 13,
                    alpha_replace = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13,
                    alpha_pass = 5u << 4 | 7u << 7 | 7u << 10 | 7u << 13;
 
-// Texture map 0 with nearest filters: its wrap modes (0 clamps, 1 repeats, 2 mirrors), size, format and address.
+// Texture map 0 with nearest filters: its wrap modes (0 clamps, 1 repeats, 2 mirrors), size, format and address,
+// and coordinates 0's scale set to its size, as GX sets it for the coordinates a stage samples it at.
 Stream& texmap(Stream& s, uint32_t wrap_s, uint32_t wrap_t, uint32_t w, uint32_t h, sl_gx_texture_format format,
                uint32_t address) {
     return s.bp(0x80, wrap_s | wrap_t << 2)
         .bp(0x88, (w - 1) | (h - 1) << 10 | static_cast<uint32_t>(format) << 20)
-        .bp(0x94, address >> 5);
+        .bp(0x94, address >> 5)
+        .bp(0x30, w - 1)
+        .bp(0x31, h - 1);
 }
 
 // GameCube memory from base, a physical address as texture map registers hold them, for a stream's textures, each at a

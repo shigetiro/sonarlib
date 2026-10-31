@@ -615,6 +615,17 @@ TEST_CASE("combiners are checked when their materials are created") {
         c.fog_range = 1;
         CHECK(sl_material_create(&desc).id != 0);
     }
+    // Every indirect lookup at its largest values, and a stage's use of one, a lookup past the count included;
+    // lookups past the count are not read.
+    c = combiner_desc();
+    c.indirect_count = SL_COMBINER_MAX_INDIRECTS;
+    for (sl_combiner_indirect& ind : c.indirects)
+        ind = {SL_DRAW_MAX_TEXTURES - 1, 7, 15, 15};
+    c.stages[0].indirect = {3, SL_ITF_3, SL_ITB_STU, SL_ITBA_U, 15, 7, 7, 1};
+    CHECK(sl_material_create(&desc).id != 0);
+    c.indirect_count = 1;
+    c.indirects[1].texture = 99;
+    CHECK(sl_material_create(&desc).id != 0);
 
     const auto refused = [&desc](void (*change)(sl_combiner_desc&)) {
         sl_combiner_desc bad = combiner_desc();
@@ -666,13 +677,38 @@ TEST_CASE("combiners are checked when their materials are created") {
     CHECK(refused([](sl_combiner_desc& b) { b.fog = SL_FOG_ORTHO | 3; }));
     CHECK(refused([](sl_combiner_desc& b) { b.fog = 16 | SL_FOG_LINEAR; }));
     CHECK(refused([](sl_combiner_desc& b) { b.fog_range = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.indirect_count = SL_COMBINER_MAX_INDIRECTS + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.indirect_count = 2;
+        b.indirects[1].texture = SL_DRAW_MAX_TEXTURES;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.indirect_count = 1;
+        b.indirects[0].texcoord = 8;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.indirect_count = 1;
+        b.indirects[0].scale_s = 16;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.indirect_count = 1;
+        b.indirects[0].scale_t = 16;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.lookup = SL_COMBINER_MAX_INDIRECTS; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.format = SL_ITF_3 + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.bias = SL_ITB_STU + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.bump_alpha = SL_ITBA_U + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.matrix = 16; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.wrap_s = 8; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.wrap_t = 8; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].indirect.add_prev = 2; }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.stage_count = SL_COMBINER_MAX_STAGES;
         for (sl_combiner_stage& stage : b.stages)
             stage = b.stages[0];
         b.stages[SL_COMBINER_MAX_STAGES - 1].color.op = 2; // the last stage counts too
     }));
-    CHECK_EQ(stats().materials, 32u);
+    CHECK_EQ(stats().materials, 34u);
 }
 
 TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them") {
@@ -735,6 +771,10 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
     CHECK(changed([](sl_combiner_params& o) { o.fog_range_k[9] = 64; }));
     CHECK(changed([](sl_combiner_params& o) { o.fog_range_center = -1; }));
     CHECK(changed([](sl_combiner_params& o) { o.fog_color[2] = 1; }));
+    // And the indirect matrices and the coordinates' sizes.
+    CHECK(changed([](sl_combiner_params& o) { o.ind_matrix[2][1][2] = -1; }));
+    CHECK(changed([](sl_combiner_params& o) { o.ind_scale_exp[2] = 1; }));
+    CHECK(changed([](sl_combiner_params& o) { o.texcoord_size[7][1] = 64; }));
     // NULL reads as zeros, but the hash keeps what was recorded.
     const sl_combiner_params zeros{};
     CHECK(record(&zeros, nullptr) != record(nullptr, nullptr));

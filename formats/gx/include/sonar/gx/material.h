@@ -448,6 +448,10 @@ typedef struct sl_gx_material_params {
     uint8_t fog_color[3];     /* RGB8 */
     uint8_t fog_b_shift;      /* 0 to 31 */
     uint8_t reserved[3];      /* 0 */
+
+    /* The texels coordinates n span in s and t, 1 to 65536: the coordinate scale GX sets to the size of the texture
+       they sample, or GXSetTexCoordScaleManually's. */
+    uint32_t texcoord_size[8][2];
 } sl_gx_material_params;
 
 SL_API void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* material);

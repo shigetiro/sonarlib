@@ -1,6 +1,8 @@
 // The fragment shader of a combiner draw (rendering.md, Classic materials): it runs the material's stages one after
 // another with the GameCube's integer arithmetic, as Dolphin's pixel shader generator writes it out
-// (Source/Core/VideoCommon/PixelShaderGen.cpp), discards the fragment its alpha test fails, applies its fog, and discards the fragment below the material's alpha cutoff.
+// (Source/Core/VideoCommon/PixelShaderGen.cpp), discards the fragment its alpha test fails, applies its fog, and
+// discards the fragment below the material's alpha cutoff. Its coordinates are fixed point, in 128ths of a texel, as
+// Dolphin's are, so that the indirect lookups offset them as the hardware does.
 // Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
 // the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
 cbuffer Combiner : register(b0, space3) {
@@ -13,7 +15,7 @@ cbuffer Combiner : register(b0, space3) {
     // from bit 8 and the enable at bit 24.
     uint alpha_test;
     uint fog;           // the material's sl_fog in 4 bits, and its range adjustment at bit 4
-    float pad2;
+    uint indirect_count;
     float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
     int4 registers[4];  // PREV and REG0 to REG2 before the first stage
     int4 konst[4];
@@ -24,11 +26,22 @@ cbuffer Combiner : register(b0, space3) {
     uint fog_b, fog_color;
     float fog_range_center, fog_range_scale, pad3, pad4;
     float4 fog_range_k[3];
+    // Indirect lookup n in component n: its texture in 3 bits, its coordinates in 3 from bit 4, and its scales in 4
+    // each from bits 8 and 12.
+    uint4 indirects;
+    // Row r of indirect matrix m in ind_matrix[2m + r]: its entries, and in w the right shift its scale gives.
+    int4 ind_matrix[6];
+    // The texels coordinates n span (0: the size of the texture they sample) and texture n's size, s or width in
+    // 16 bits and t or height in 16 from bit 16, in component n % 4 of coord_size[n / 4] and texture_size[n / 4].
+    uint4 coord_size[2];
+    uint4 texture_size[2];
     // x: the color unit; y: the alpha unit. Each holds a, b, c and d in 4 bits each from bit 0, the op in 4 bits
     // from bit 16, the bias and the scale in 2 bits each from bit 20, the clamp at bit 24 and the destination in 2
     // bits from bit 25. z: the texture in 8 bits, the coordinates in 4 bits from bit 8, the channel in 4 bits from
     // bit 12, the konst selections in 5 bits each from bits 16 and 21, and the swap tables in 2 bits each from bits
-    // 26 and 28.
+    // 26 and 28. w: the indirect lookup in 2 bits, the format in 2 from bit 2, the bias in 3 from bit 4, the bump
+    // alpha in 2 from bit 7, the matrix in 4 from bit 9, the wraps in 3 each from bits 13 and 16, and the add at bit
+    // 19.
     uint4 stages[16];
 };
 
@@ -194,6 +207,40 @@ float4 sample_texture(uint n, float2 uv, float2 dx, float2 dy) {
     }
 }
 
+uint2 unpacked(uint v) { return uint2(v & 0xFFFFu, v >> 16); }
+
+uint2 texture_dims(uint map) { return unpacked(texture_size[map >> 2][map & 3u]); }
+
+// The texels coordinates n span for texture map: their own size, or the texture's.
+uint2 coord_dims(uint n, uint map) {
+    const uint2 size = unpacked(coord_size[n >> 2][n & 3u]);
+    const uint2 dims = texture_dims(map);
+    return uint2(size.x != 0u ? size.x : dims.x, size.y != 0u ? size.y : dims.y);
+}
+
+// Texture map's sample at coordinates in 128ths of its texels, as 0 to 255, its channels as its format maps them;
+// the gradients are those of the coordinates the level of detail comes from, in the texture's units.
+int4 sample_fixed(uint map, int2 coord, float2 dx, float2 dy) {
+    const float2 size = float2(texture_dims(map)) * 128.0;
+    const float scale = exp2(component(lod_bias[map >> 2], map & 3u));
+    float4 s = sample_texture(map, float2(coord) / size, dx * scale, dy * scale);
+    const uint swizzle = (swizzles >> (2u * map)) & 3u;
+    if (swizzle == 1u)
+        s = s.rrrr;
+    else if (swizzle == 2u)
+        s = s.rrrg;
+    return int4(round(saturate(s) * 255.0));
+}
+
+// A coordinate before its offset, wrapped as sl_indirect_wrap w wraps it.
+int wrapped(int v, uint w) {
+    if (w == 0u)
+        return v;
+    if (w >= 6u)
+        return 0;
+    return v & (((256 >> (w - 1u)) << 7) - 1);
+}
+
 // Whether an alpha passes comparison comp (sl_compare) with ref.
 bool compares(uint comp, int alpha, int ref) {
     switch (comp) {
@@ -262,6 +309,22 @@ float4 main(Input input) : SV_Target0 {
         dx[n] = ddx(uv[n]);
         dy[n] = ddy(uv[n]);
     }
+    // Each indirect lookup's s, t and u: its texture's alpha, blue and green.
+    int3 lookups[4];
+    [unroll]
+    for (uint j = 0u; j < 4u; ++j) {
+        lookups[j] = int3(0, 0, 0);
+        if (j < indirect_count) {
+            const uint ind = indirects[j];
+            const uint map = ind & 7u, coord = (ind >> 4) & 7u;
+            const uint2 shift = uint2((ind >> 8) & 15u, (ind >> 12) & 15u);
+            const float2 size = float2(coord_dims(coord, map));
+            const float2 grad = size / (float2(texture_dims(map)) * exp2(float2(shift)));
+            const int4 s = sample_fixed(map, int2(uv[coord] * size * 128.0) >> shift, dx[coord] * grad,
+                                        dy[coord] * grad);
+            lookups[j] = s.abg;
+        }
+    }
     const int4 color0 = int4(round(saturate(input.color) * 255.0)) * int((inputs & 1u) != 0u);
     const int4 color1 = int4(round(saturate(input.color1) * 255.0)) * int((inputs & 2u) != 0u);
 
@@ -269,23 +332,48 @@ float4 main(Input input) : SV_Target0 {
     for (uint r = 0u; r < 4u; ++r)
         reg[r] = registers[r];
     uint color_dest = 0u, alpha_dest = 0u;
+    int2 tevcoord = int2(0, 0);
+    int bump = 0;
     const uint count = min(stage_count, 16u);
     for (uint i = 0u; i < count; ++i) {
         const uint4 stage = stages[i];
-        const uint cu = stage.x, au = stage.y, misc = stage.z;
+        const uint cu = stage.x, au = stage.y, misc = stage.z, ind = stage.w;
 
+        // The stage's coordinates, offset by its indirect lookup (render.h, sl_combiner_stage_indirect), as Dolphin
+        // offsets them; they wrap at 24 bits.
         const uint map = misc & 255u;
+        const uint coord = (misc >> 8) & 7u;
+        const float2 size = float2(map < 8u ? coord_dims(coord, map) : unpacked(coord_size[coord >> 2][coord & 3u]));
+        const int2 fixpoint = int2(uv[coord] * size * 128.0);
+        const uint lookup = ind & 3u, format = (ind >> 2) & 3u, bias = (ind >> 4) & 7u;
+        const uint bump_alpha = (ind >> 7) & 3u, mtx = (ind >> 9) & 15u;
+        int2 offset = int2(0, 0);
+        if (lookup < indirect_count) {
+            const int3 l = lookups[lookup];
+            if (bump_alpha != 0u)
+                bump = (channel_of(int4(l, 0), bump_alpha - 1u) << (format == 0u ? 0 : 6 - int(format))) & 248;
+            const uint number = mtx & 3u, kind = mtx >> 2;
+            if (number != 0u && kind != 3u) {
+                int3 c = l >> (format == 0u ? 0 : int(format) + 2);
+                c += int3((bias & 1u) != 0u, (bias & 2u) != 0u, (bias & 4u) != 0u) * (format == 0u ? -128 : 1);
+                const int4 row0 = ind_matrix[2u * (number - 1u)], row1 = ind_matrix[2u * (number - 1u) + 1u];
+                if (kind == 0u)
+                    offset = int2(dot(row0.xyz, c), dot(row1.xyz, c)) >> 3;
+                else if (kind == 1u)
+                    offset = (fixpoint * c.xx) >> 8;
+                else
+                    offset = (fixpoint * c.yy) >> 8;
+                offset = row0.w >= 0 ? offset >> row0.w : offset << -row0.w;
+            }
+        }
+        const int2 base = int2(wrapped(fixpoint.x, (ind >> 13) & 7u), wrapped(fixpoint.y, (ind >> 16) & 7u));
+        tevcoord = ((ind >> 19) & 1u) != 0u ? tevcoord + base + offset : base + offset;
+        tevcoord = (tevcoord << 8) >> 8;
+
         tex = int4(255, 255, 255, 255);
         if (map < 8u) {
-            const uint coord = (misc >> 8) & 15u;
-            const float scale = exp2(component(lod_bias[map >> 2], map & 3u));
-            float4 s = sample_texture(map, uv[coord], dx[coord] * scale, dy[coord] * scale);
-            const uint swizzle = (swizzles >> (2u * map)) & 3u;
-            if (swizzle == 1u)
-                s = s.rrrr;
-            else if (swizzle == 2u)
-                s = s.rrrg;
-            tex = swapped(int4(round(saturate(s) * 255.0)), (misc >> 28) & 3u);
+            const float2 grad = size / float2(texture_dims(map));
+            tex = swapped(sample_fixed(map, tevcoord, dx[coord] * grad, dy[coord] * grad), (misc >> 28) & 3u);
         }
         const uint channel = (misc >> 12) & 15u;
         ras = int4(0, 0, 0, 0);
@@ -293,6 +381,10 @@ float4 main(Input input) : SV_Target0 {
             ras = color0;
         else if (channel == 5u)
             ras = color1;
+        else if (channel == 7u)
+            ras = int4(1, 1, 1, 1) * bump;
+        else if (channel == 8u)
+            ras = int4(1, 1, 1, 1) * (bump | (bump >> 5));
         ras = swapped(ras, (misc >> 26) & 3u);
         konst_rgb = select_konst_color((misc >> 16) & 31u);
         konst_a = select_konst_alpha((misc >> 21) & 31u);

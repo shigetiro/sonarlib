@@ -16,6 +16,7 @@ enum : uint32_t {
     ind_scale = 0x25,
     ind_order = 0x27,
     tev_order = 0x28,
+    su_scale = 0x30,
     z_mode = 0x40,
     blend_mode = 0x41,
     constant_alpha = 0x42,
@@ -54,7 +55,7 @@ static_assert(sizeof(sl_gx_tev_stage) == 34 && sizeof(sl_gx_ind_stage) == 4, "a 
 static_assert(sizeof(sl_gx_texgen) == 8 && sizeof(sl_gx_channel_ctrl) == 6, "a vertex-side struct has padding");
 static_assert(sizeof(sl_gx_material) == 704 && offsetof(sl_gx_material, ztex_bias) == 700,
               "sl_gx_material has padding");
-static_assert(sizeof(sl_gx_material_params) == 160 && offsetof(sl_gx_material_params, reserved) == 157,
+static_assert(sizeof(sl_gx_material_params) == 224 && offsetof(sl_gx_material_params, reserved) == 157,
               "sl_gx_material_params has padding");
 
 constexpr uint8_t bits(uint32_t v, uint32_t shift, uint32_t count) {
@@ -332,6 +333,10 @@ void sl_gx_material_params_decode(const sl_gx_register_state* state, sl_gx_mater
         }
         p.ind_scale_exp[i] = static_cast<int8_t>(static_cast<int32_t>(scale & 0x1F) - 17);
     }
+
+    for (uint32_t n = 0; n < 8; ++n)
+        for (uint32_t st = 0; st < 2; ++st)
+            p.texcoord_size[n][st] = (bp[su_scale + 2 * n + st] & 0xFFFFu) + 1u;
 
     p.fog_a = fog_float(bp[fog_a]);
     p.fog_c = fog_float(bp[fog_c]);

@@ -232,6 +232,7 @@ struct TextureMirror {
     uint32_t id = 0;
     gpu::Texture* texture = nullptr;
     uint32_t swizzle = swizzle_rgba;
+    uint32_t size = 0; // the width in 16 bits and the height in 16 from bit 16
 };
 
 struct MaterialMirror {
@@ -244,6 +245,8 @@ struct MaterialMirror {
     uint32_t swap = 0;
     uint32_t alpha_test = 0; // CombinerUniforms::alpha_test
     uint32_t fog = 0;        // CombinerUniforms::fog
+    uint32_t indirect_count = 0;
+    uint32_t indirects[SL_COMBINER_MAX_INDIRECTS] = {}; // CombinerUniforms::indirects
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
 };
 
@@ -267,7 +270,7 @@ struct CombinerUniforms {
     // from bit 8 and the enable at bit 24.
     uint32_t alpha_test;
     uint32_t fog; // the material's sl_fog in 4 bits, and its range adjustment at bit 4
-    float pad;
+    uint32_t indirect_count;
     float lod_bias[SL_DRAW_MAX_TEXTURES];
     int32_t registers[4][4];
     int32_t konst[4][4];
@@ -278,9 +281,19 @@ struct CombinerUniforms {
     uint32_t fog_b, fog_color;
     float fog_range_center, fog_range_scale, pad2[2];
     float fog_range_k[12];
-    uint32_t stages[SL_COMBINER_MAX_STAGES][4]; // the color unit, the alpha unit, then the rest of the stage
+    // Each indirect lookup: its texture in 3 bits, its coordinates in 3 from bit 4 and its scales in 4 each from
+    // bits 8 and 12.
+    uint32_t indirects[SL_COMBINER_MAX_INDIRECTS];
+    // Row r of indirect matrix m in ind_matrix[2m + r]: its entries, then the right shift its scale gives.
+    int32_t ind_matrix[6][4];
+    // The texels each set of coordinates spans and each texture's size, s or width in 16 bits and t or height in 16
+    // from bit 16.
+    uint32_t coord_size[8];
+    uint32_t texture_size[SL_DRAW_MAX_TEXTURES];
+    // The color unit, the alpha unit, the rest of the stage, then its indirect lookup's use.
+    uint32_t stages[SL_COMBINER_MAX_STAGES][4];
 };
-static_assert(sizeof(CombinerUniforms) == 528);
+static_assert(sizeof(CombinerUniforms) == 704);
 
 // A combiner unit in one word: a, b, c and d in 4 bits each from bit 0, the op in 4 from bit 16, the bias and the
 // scale in 2 each from bit 20, the clamp at bit 24 and the destination in 2 from bit 25.
@@ -294,6 +307,14 @@ uint32_t pack_unit(const sl_combiner_unit& u) {
 uint32_t pack_stage(const sl_combiner_stage& s) {
     return uint32_t{s.texture} | uint32_t{s.texcoord} << 8 | uint32_t{s.channel} << 12 | uint32_t{s.konst_color} << 16 |
            uint32_t{s.konst_alpha} << 21 | uint32_t{s.ras_swap} << 26 | uint32_t{s.tex_swap} << 28;
+}
+
+// A stage's use of its indirect lookup: the lookup in 2 bits, the format in 2 from bit 2, the bias in 3 from bit 4,
+// the bump alpha in 2 from bit 7, the matrix in 4 from bit 9, the wraps in 3 each from bits 13 and 16, and the add
+// at bit 19.
+uint32_t pack_indirect(const sl_combiner_stage_indirect& s) {
+    return uint32_t{s.lookup} | uint32_t{s.format} << 2 | uint32_t{s.bias} << 4 | uint32_t{s.bump_alpha} << 7 |
+           uint32_t{s.matrix} << 9 | uint32_t{s.wrap_s} << 13 | uint32_t{s.wrap_t} << 16 | uint32_t{s.add_prev} << 19;
 }
 
 // A parameter's low 11 bits as the signed value the hardware's registers hold.
@@ -513,7 +534,7 @@ class GpuSink final : public RenderSink {
     // A combiner draw's texture bindings, slot by slot: what the draw binds where the texture is on the device, the
     // white texture elsewhere, and each texture's Swizzle. False when a sampler is missing: the draw is skipped.
     bool combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBinding (&out)[SL_DRAW_MAX_TEXTURES],
-                           uint32_t& swizzles) const;
+                           uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES], uint32_t& swizzles) const;
     // The white texture and its sampler, for the slots a combiner draw does not bind.
     bool create_white();
     // Makes the pipelines the list at list_path_ names, at init.
@@ -791,6 +812,8 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.swap = 0;
     m.alpha_test = 0;
     m.fog = 0;
+    m.indirect_count = 0;
+    std::memset(m.indirects, 0, sizeof m.indirects);
     std::memset(m.stages, 0, sizeof m.stages);
     if (!material.has_combiner)
         return;
@@ -800,6 +823,13 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
         m.stages[i][0] = pack_unit(c.stages[i].color);
         m.stages[i][1] = pack_unit(c.stages[i].alpha);
         m.stages[i][2] = pack_stage(c.stages[i]);
+        m.stages[i][3] = pack_indirect(c.stages[i].indirect);
+    }
+    m.indirect_count = c.indirect_count;
+    for (uint32_t j = 0; j < c.indirect_count; ++j) {
+        const sl_combiner_indirect& ind = c.indirects[j];
+        m.indirects[j] = uint32_t{ind.texture} | uint32_t{ind.texcoord} << 4 | uint32_t{ind.scale_s} << 8 |
+                         uint32_t{ind.scale_t} << 12;
     }
     for (uint32_t t = 0; t < 4; ++t)
         for (uint32_t ch = 0; ch < 4; ++ch)
@@ -815,6 +845,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* d
     TextureMirror& t = textures_[handle_index(id)];
     t = {};
     t.id = id;
+    t.size = (texture.width & 0xFFFFu) | (texture.height & 0xFFFFu) << 16;
     // RGB565 and BC1 become RGBA8 where the device cannot sample them, and BC1 too where its sides are not whole
     // blocks, which not every backend takes.
     const gpu::Caps& caps = device_->caps();
@@ -1341,8 +1372,9 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                     continue;
             }
             gpu::TextureSamplerBinding combined[SL_DRAW_MAX_TEXTURES] = {};
+            uint32_t sizes[SL_DRAW_MAX_TEXTURES] = {};
             uint32_t swizzles = 0;
-            if (material.combiner && !combiner_bindings(d, combined, swizzles))
+            if (material.combiner && !combiner_bindings(d, combined, sizes, swizzles))
                 continue;
             gpu::GraphicsPipeline* pipeline = find_pipeline(draw_key(mesh, material, texture != nullptr));
             if (!pipeline)
@@ -1373,6 +1405,9 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                 for (uint32_t t = 0; t < d.texture_count; ++t)
                     fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
                 fs.fog = material.fog;
+                fs.indirect_count = material.indirect_count;
+                std::memcpy(fs.indirects, material.indirects, sizeof fs.indirects);
+                std::memcpy(fs.texture_size, sizes, sizeof fs.texture_size);
                 if (const sl_combiner_params* params = d.combiner_params) {
                     for (uint32_t r = 0; r < 4; ++r)
                         for (uint32_t ch = 0; ch < 4; ++ch) {
@@ -1388,6 +1423,15 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
                     fs.fog_range_scale = 2.0f / vp.width;
                     for (uint32_t n = 0; n < 10; ++n)
                         fs.fog_range_k[n] = params->fog_range_k[n];
+                    for (uint32_t m = 0; m < 3; ++m)
+                        for (uint32_t r = 0; r < 2; ++r) {
+                            for (uint32_t col = 0; col < 3; ++col)
+                                fs.ind_matrix[2 * m + r][col] = register_value(params->ind_matrix[m][r][col]);
+                            fs.ind_matrix[2 * m + r][3] = -params->ind_scale_exp[m];
+                        }
+                    for (uint32_t n = 0; n < 8; ++n)
+                        fs.coord_size[n] = uint32_t{params->texcoord_size[n][0]} | uint32_t{params->texcoord_size[n][1]}
+                                                                                       << 16;
                 }
                 std::memcpy(fs.stages, material.stages, sizeof fs.stages);
                 device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
@@ -1430,10 +1474,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
 }
 
 bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBinding (&out)[SL_DRAW_MAX_TEXTURES],
-                                uint32_t& swizzles) const {
+                                uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES], uint32_t& swizzles) const {
     swizzles = 0;
     for (uint32_t t = 0; t < SL_DRAW_MAX_TEXTURES; ++t) {
         out[t] = {white_, white_sampler_};
+        sizes[t] = 1u | 1u << 16;
         if (t >= d.texture_count || !d.textures[t].texture.id)
             continue; // an empty slot
         const TextureMirror& texture = textures_[handle_index(d.textures[t].texture.id)];
@@ -1443,6 +1488,7 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, gpu::TextureSamplerBindin
         if (!out[t].sampler)
             return false;
         swizzles |= texture.swizzle << (2 * t);
+        sizes[t] = texture.size;
     }
     return true;
 }

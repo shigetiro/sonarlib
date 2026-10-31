@@ -92,16 +92,28 @@ bool valid_unit(const sl_combiner_unit& u, uint32_t inputs) {
            u.clamp <= 1 && u.dest <= SL_TEVREG2;
 }
 
-// The stages up to the count and the swap tables; a konst selection may be one of the values that read 0.
+// A stage's use of an indirect lookup; a lookup past the combiner's count is taken, and offsets nothing.
+bool valid_stage_indirect(const sl_combiner_stage_indirect& s) {
+    return s.lookup < SL_COMBINER_MAX_INDIRECTS && s.format <= SL_ITF_3 && s.bias <= SL_ITB_STU &&
+           s.bump_alpha <= SL_ITBA_U && s.matrix <= 15 && s.wrap_s <= 7 && s.wrap_t <= 7 && s.add_prev <= 1;
+}
+
+// The stages up to the count, the indirect lookups up to theirs and the swap tables; a konst selection may be one of
+// the values that read 0.
 bool valid_combiner(const sl_combiner_desc& c) {
-    if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES)
+    if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES || c.indirect_count > SL_COMBINER_MAX_INDIRECTS)
         return false;
+    for (uint32_t j = 0; j < c.indirect_count; ++j) {
+        const sl_combiner_indirect& ind = c.indirects[j];
+        if (ind.texture >= SL_DRAW_MAX_TEXTURES || ind.texcoord > 7 || ind.scale_s > 15 || ind.scale_t > 15)
+            return false;
+    }
     for (uint32_t i = 0; i < c.stage_count; ++i) {
         const sl_combiner_stage& s = c.stages[i];
         if (!valid_unit(s.color, 16) || !valid_unit(s.alpha, 8) ||
             (s.texture >= SL_DRAW_MAX_TEXTURES && s.texture != SL_COMBINER_NO_TEXTURE) || s.texcoord > 7 ||
             s.channel < SL_COLOR0A0 || s.channel > SL_ALPHA_BUMPN || s.konst_color > SL_KCSEL_K3_A ||
-            s.konst_alpha > SL_KCSEL_K3_A || s.ras_swap > 3 || s.tex_swap > 3)
+            s.konst_alpha > SL_KCSEL_K3_A || s.ras_swap > 3 || s.tex_swap > 3 || !valid_stage_indirect(s.indirect))
             return false;
     }
     for (const auto& table : c.swap)
@@ -253,6 +265,9 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
         }
         m.combiner.fog = desc.combiner->fog;
         m.combiner.fog_range = desc.combiner->fog_range;
+        m.combiner.indirect_count = desc.combiner->indirect_count;
+        std::memcpy(m.combiner.indirects, desc.combiner->indirects,
+                    sizeof(sl_combiner_indirect) * desc.combiner->indirect_count);
     }
     copy_name(m.name, desc.debug_name);
     sink_->material_created(id, m);

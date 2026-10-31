@@ -1,0 +1,17 @@
+/* Compiled as C11: dff.h must be valid C, because C tools read FIFO logs. Refuses a buffer that is not a log
+   through the C API. */
+#include <sonar/gx/dff.h>
+
+int sl_test_gx_dff_c(void);
+
+int sl_test_gx_dff_c(void) {
+    static const unsigned char not_a_log[128];
+    sl_gx_dff dff;
+    if (sl_gx_dff_open(not_a_log, sizeof not_a_log, &dff) != SL_GX_DFF_NOT_A_LOG)
+        return 1;
+    sl_gx_vertex_state state;
+    sl_gx_dff_vertex_state(&dff, &state);
+    if (state.vcd_lo != 0 || sl_gx_dff_register(&dff, SL_GX_DFF_CP, 0x50) != 0)
+        return 2;
+    return 0;
+}

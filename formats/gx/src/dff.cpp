@@ -1,0 +1,150 @@
+// GX FIFO-log reading (dff.h). The layout is that of Dolphin's Source/Core/Core/FifoPlayer/FifoDataFile.cpp
+// (GPL-2.0-or-later): a 128-byte header, 64-byte frame records and 24-byte memory-update records, all packed.
+#include <sonar/gx/dff.h>
+
+#include <sonar/base/endian.h>
+
+#include <cstring>
+
+namespace {
+
+constexpr uint32_t magic = 0x0d01f1f0;
+constexpr uint32_t newest_version = 6;
+constexpr size_t header_size = 128;
+constexpr size_t frame_size = 64;
+constexpr size_t update_size = 24;
+constexpr uint32_t mem1_retail = 24u << 20;
+constexpr uint32_t mem2_retail = 64u << 20;
+constexpr size_t tmem_bytes = 1u << 20;
+
+// Each bank's offset and count fields in the header, and the most values it holds.
+struct BankField {
+    size_t offset, count;
+    uint32_t most;
+};
+constexpr BankField bank_fields[SL_GX_DFF_BANK_COUNT] = {{12, 20, 256}, {24, 32, 256}, {36, 44, 4096}, {48, 56, 88}};
+
+// Whether [offset, offset + size) lies within total bytes. Empty ranges always do, wherever they claim to be.
+bool within(uint64_t offset, uint64_t size, size_t total) {
+    return size == 0 || (offset <= total && size <= total - offset);
+}
+
+} // namespace
+
+sl_gx_dff_result sl_gx_dff_open(const void* data, size_t size, sl_gx_dff* dff) {
+    if (!dff || (!data && size))
+        return SL_GX_DFF_INVALID_ARGUMENT;
+    *dff = sl_gx_dff{};
+    const auto* p = static_cast<const unsigned char*>(data);
+    if (size < header_size || sl_load_le32(p) != magic)
+        return SL_GX_DFF_NOT_A_LOG;
+    if (sl_load_le32(p + 8) > newest_version)
+        return SL_GX_DFF_UNSUPPORTED;
+
+    sl_gx_dff d{};
+    d.data = p;
+    d.size = size;
+    d.version = sl_load_le32(p + 4);
+    d.frame_list = sl_load_le64(p + 60);
+    d.frame_count = sl_load_le32(p + 68);
+    d.flags = sl_load_le32(p + 72);
+    if (!within(d.frame_list, uint64_t{d.frame_count} * frame_size, size))
+        return SL_GX_DFF_TRUNCATED;
+    for (int b = 0; b < SL_GX_DFF_BANK_COUNT; ++b) {
+        const BankField& f = bank_fields[b];
+        const uint32_t count = sl_load_le32(p + f.count);
+        d.bank_offset[b] = sl_load_le64(p + f.offset);
+        d.bank_count[b] = count < f.most ? count : f.most;
+        if (!within(d.bank_offset[b], uint64_t{d.bank_count[b]} * 4, size))
+            return SL_GX_DFF_TRUNCATED;
+    }
+    if (d.version >= 4) {
+        const uint64_t offset = sl_load_le64(p + 76);
+        const uint32_t bytes = sl_load_le32(p + 84);
+        d.tmem_size = bytes < tmem_bytes ? bytes : tmem_bytes;
+        if (!within(offset, d.tmem_size, size))
+            return SL_GX_DFF_TRUNCATED;
+        d.tmem = d.tmem_size ? p + offset : nullptr;
+    }
+    if (d.version >= 5) {
+        d.mem1_size = sl_load_le32(p + 88);
+        d.mem2_size = sl_load_le32(p + 92);
+    } else {
+        d.mem1_size = mem1_retail;
+        d.mem2_size = mem2_retail;
+    }
+    if (d.version >= 6) {
+        std::memcpy(d.game_id, p + 96, 8);
+        d.game_id[8] = '\0';
+    }
+    *dff = d;
+    return SL_GX_DFF_OK;
+}
+
+uint32_t sl_gx_dff_register(const sl_gx_dff* dff, sl_gx_dff_bank bank, uint32_t index) {
+    if (!dff || !dff->data || static_cast<uint32_t>(bank) >= SL_GX_DFF_BANK_COUNT || index >= dff->bank_count[bank])
+        return 0;
+    return sl_load_le32(dff->data + dff->bank_offset[bank] + size_t{index} * 4);
+}
+
+void sl_gx_dff_vertex_state(const sl_gx_dff* dff, sl_gx_vertex_state* state) {
+    if (!state)
+        return;
+    const auto cp = [dff](uint32_t reg) { return sl_gx_dff_register(dff, SL_GX_DFF_CP, reg); };
+    state->vcd_lo = cp(0x50);
+    state->vcd_hi = cp(0x60);
+    state->matrix_index_a = cp(0x30);
+    state->matrix_index_b = cp(0x40);
+    for (uint32_t n = 0; n < 8; ++n) {
+        state->vat_a[n] = cp(0x70 + n);
+        state->vat_b[n] = cp(0x80 + n);
+        state->vat_c[n] = cp(0x90 + n);
+    }
+    for (uint32_t i = 0; i < 16; ++i) {
+        state->array_base[i] = cp(0xA0 + i);
+        state->array_stride[i] = cp(0xB0 + i);
+    }
+}
+
+sl_gx_dff_result sl_gx_dff_frame_get(const sl_gx_dff* dff, uint32_t index, sl_gx_dff_frame* frame) {
+    if (!dff || !dff->data || !frame || index >= dff->frame_count)
+        return SL_GX_DFF_INVALID_ARGUMENT;
+    *frame = sl_gx_dff_frame{};
+    const unsigned char* r = dff->data + dff->frame_list + size_t{index} * frame_size;
+    const uint64_t fifo = sl_load_le64(r);
+    sl_gx_dff_frame f{};
+    f.fifo_size = sl_load_le32(r + 8);
+    f.fifo_start = sl_load_le32(r + 12);
+    f.fifo_end = sl_load_le32(r + 16);
+    f.updates = sl_load_le64(r + 20);
+    f.update_count = sl_load_le32(r + 28);
+    if (!within(fifo, f.fifo_size, dff->size) || !within(f.updates, uint64_t{f.update_count} * update_size, dff->size))
+        return SL_GX_DFF_TRUNCATED;
+    f.fifo = f.fifo_size ? dff->data + fifo : nullptr;
+    *frame = f;
+    return SL_GX_DFF_OK;
+}
+
+sl_gx_dff_result sl_gx_dff_update_get(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, uint32_t index,
+                                      sl_gx_dff_update* update) {
+    if (!dff || !dff->data || !frame || !update || index >= frame->update_count)
+        return SL_GX_DFF_INVALID_ARGUMENT;
+    *update = sl_gx_dff_update{};
+    // The frame came from sl_gx_dff_frame_get, which checked its update list; check again for a frame made by hand.
+    if (!within(frame->updates, uint64_t{frame->update_count} * update_size, dff->size))
+        return SL_GX_DFF_TRUNCATED;
+    const unsigned char* r = dff->data + frame->updates + size_t{index} * update_size;
+    const uint64_t data = sl_load_le64(r + 8);
+    sl_gx_dff_update u{};
+    u.fifo_position = sl_load_le32(r);
+    u.address = sl_load_le32(r + 4);
+    u.size = sl_load_le32(r + 16);
+    u.type = r[20];
+    if (!within(data, u.size, dff->size))
+        return SL_GX_DFF_TRUNCATED;
+    if (u.fifo_position > frame->fifo_size)
+        return SL_GX_DFF_BAD_UPDATE;
+    u.data = u.size ? dff->data + data : nullptr;
+    *update = u;
+    return SL_GX_DFF_OK;
+}

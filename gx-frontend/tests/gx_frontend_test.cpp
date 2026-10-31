@@ -181,7 +181,7 @@ TEST_CASE("gx front end: a stream's draws record as views, meshes and transforme
     CHECK_EQ(f.views[0].clear_color.x, 16.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.y, 32.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.z, 48.0f / 255.0f);
-    CHECK_EQ(f.views[0].clear_color.w, 128.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.w, 1.0f); // RGB8 keeps no alpha: 255
     CHECK_EQ(f.views[0].clear_depth, 1.0f);
     CHECK_EQ(f.views[0].viewport.width, 640.0f);
     CHECK_EQ(f.views[0].scissor.height, 480u);
@@ -879,15 +879,15 @@ TEST_CASE("gx front end: the pixel format quantizes the combiner's output and th
 
     // The clear color 201, 102, 51, 128 and depth 0x123456, kept as the EFB keeps them: RGBA6's 6 bits a channel and
     // RGB565's 5, 6 and 5, read back with their top bits repeated below, and Z16's top 16 bits of depth, repeated
-    // in its low 8.
+    // in its low 8. The formats without alpha keep 255.
     const struct {
         uint32_t pixel_format;
         int r, g, b, a;
         uint32_t z;
     } clears[] = {
-        {SL_GX_PF_RGB8_Z24, 201, 102, 51, 128, 0x123456u},
+        {SL_GX_PF_RGB8_Z24, 201, 102, 51, 255, 0x123456u},
         {SL_GX_PF_RGBA6_Z24, 203, 101, 48, 130, 0x123456u},
-        {SL_GX_PF_RGB565_Z16, 206, 101, 49, 128, 0x123412u},
+        {SL_GX_PF_RGB565_Z16, 206, 101, 49, 255, 0x123412u},
     };
     Library library;
     sl_gxf* gxf = standard_frontend();
@@ -1325,7 +1325,7 @@ TEST_CASE("gx front end: EFB copies run after the draws before them, and bind at
     CHECK_EQ(c.filter[2], 0);
     CHECK_EQ(c.gamma, 1.7f);
     CHECK_EQ(c.clear_color.x, 0x10 / 255.0f);
-    CHECK_EQ(c.clear_color.w, 0x80 / 255.0f);
+    CHECK_EQ(c.clear_color.w, 1.0f);
     CHECK_EQ(c.clear_depth, 1.0f);
     const uint32_t memory_texture = f.draws[0].desc.textures[0].texture.id;
     CHECK(memory_texture != 0);

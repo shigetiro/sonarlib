@@ -1065,7 +1065,8 @@ struct sl_gxf {
 
     // BP 0x4F to 0x51: the clear color and depth, at the precision of the pixel format (BP 0x43) as Dolphin's
     // ClearScreen keeps them: 6 bits a channel for RGBA6, and RGB565's bits and 16 bits of depth for RGB565_Z16,
-    // each read back with its top bits repeated below.
+    // each read back with its top bits repeated below. A format without alpha keeps an alpha of 255, which Dolphin's
+    // EFB holds for it and never writes.
     sl_vec4 clear_color() const {
         const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50], pixel_format = registers.bp[0x43] & 7u;
         uint32_t c[4] = {ar & 0xFFu, (gb >> 8) & 0xFFu, gb & 0xFFu, (ar >> 8) & 0xFFu};
@@ -1073,7 +1074,9 @@ struct sl_gxf {
         if (pixel_format == SL_GX_PF_RGBA6_Z24)
             for (uint32_t& v : c)
                 v = keep(v, 6);
-        else if (pixel_format == SL_GX_PF_RGB565_Z16) {
+        else
+            c[3] = 255;
+        if (pixel_format == SL_GX_PF_RGB565_Z16) {
             c[0] = keep(c[0], 5);
             c[1] = keep(c[1], 6);
             c[2] = keep(c[2], 5);

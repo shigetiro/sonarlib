@@ -96,6 +96,15 @@ SL_API sl_viewport sl_gxf_viewport(const sl_gx_register_state* registers);
    scissor: the front end drops the draws it would clip away. */
 SL_API sl_rect sl_gxf_scissor(const sl_gx_register_state* registers);
 
+/* A vertex's texture coordinate texcoord, 0 to 7, as the XF unit generates it and the rasterizer divides it: 0 to
+   1 across the texture. A regular generator's source row times its texture matrix in xf_memory
+   (SL_GXF_XF_MEMORY_WORDS words) at the vertex's texture matrix index, then, when the material turns dual
+   texturing on, the post-transform matrix; a projected one is divided by q unless q is 0. An emboss generator
+   gives its source's coordinate without the light's offset, and a color generator the vertex's color 0 in place
+   of the lit color. (0, 0) for a generator past the material's count. */
+SL_API void sl_gxf_texcoord(const sl_gx_material* material, const uint32_t* xf_memory, const sl_gx_vertex* vertex,
+                            uint32_t texcoord, float out[2]);
+
 SL_EXTERN_C_END
 
 #endif

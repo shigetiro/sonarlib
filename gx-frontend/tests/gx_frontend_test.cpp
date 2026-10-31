@@ -1,12 +1,14 @@
 // The transitional GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views
 // each change of projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and
-// those dropped, the stand-in materials, and the projection, viewport and scissor as Dolphin computes them.
+// those dropped, the stand-in materials, and the projection, viewport, scissor and texture coordinates as Dolphin
+// computes them.
 #include <sonar/gx_frontend.h>
 
 #include "dff_log.hpp"
 #include "sl_test.hpp"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -527,6 +529,96 @@ TEST_CASE("gx front end: projection, viewport and scissor follow Dolphin's") {
     CHECK_EQ(s.width, 0u); // empty
     CHECK_EQ(sl_gxf_scissor(nullptr).width, 0u);
     CHECK_EQ(sl_gxf_viewport(nullptr).width, 0.0f);
+}
+
+namespace {
+
+// A row-major matrix of rows x 4 floats, written to XF memory at address.
+void set_matrix(std::vector<uint32_t>& xf, uint32_t address, std::initializer_list<float> values) {
+    for (float v : values)
+        xf[address++] = std::bit_cast<uint32_t>(v);
+}
+
+} // namespace
+
+TEST_CASE("gx front end: texture coordinates generate as the XF unit generates them") {
+    std::vector<uint32_t> xf(SL_GXF_XF_MEMORY_WORDS);
+    sl_gx_material m{};
+    m.xf_texgen_count = 4;
+    sl_gx_vertex v{};
+    v.position[0] = 2.0f;
+    v.position[1] = 3.0f;
+    v.position[2] = 4.0f;
+    v.texcoord[1][0] = 0.25f;
+    v.texcoord[1][1] = 0.75f;
+    v.color[0][0] = 255;
+    v.color[0][1] = 51;
+    float uv[2];
+
+    // Generator 0: TEX1 through a 2 x 4 matrix at index 30 that scales s by 2 and moves t by 0.5.
+    m.texgens[0].row = SL_GX_ROW_TEX0 + 1;
+    v.texture_matrix[0] = 30;
+    set_matrix(xf, 120, {2, 0, 0, 0, 0, 1, 0, 0.5f});
+    sl_gxf_texcoord(&m, xf.data(), &v, 0, uv);
+    CHECK_EQ(uv[0], 0.5f);
+    CHECK_EQ(uv[1], 1.25f);
+
+    // Generator 1: the position, ABC1, projected through a 3 x 4 matrix at index 33: (x, y, z) / z.
+    m.texgens[1].row = SL_GX_ROW_POSITION;
+    m.texgens[1].abc1 = 1;
+    m.texgens[1].projected = 1;
+    v.texture_matrix[1] = 33;
+    set_matrix(xf, 132, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+    sl_gxf_texcoord(&m, xf.data(), &v, 1, uv);
+    CHECK_EQ(uv[0], 0.5f);
+    CHECK_EQ(uv[1], 0.75f);
+    // AB11 reads the position's z as 1, so q is 1 too.
+    m.texgens[1].abc1 = 0;
+    sl_gxf_texcoord(&m, xf.data(), &v, 1, uv);
+    CHECK_EQ(uv[0], 2.0f);
+    CHECK_EQ(uv[1], 3.0f);
+    // A q of 0 is not divided by.
+    set_matrix(xf, 140, {0, 0, 0, 0});
+    sl_gxf_texcoord(&m, xf.data(), &v, 1, uv);
+    CHECK_EQ(uv[0], 2.0f);
+
+    // Generator 2 embosses generator 0, without the light's offset; generator 3 is color 0's red and green.
+    m.texgens[2].type = SL_GX_TEXGEN_EMBOSS;
+    m.texgens[2].emboss_source = 0;
+    m.texgens[3].type = SL_GX_TEXGEN_COLOR0;
+    sl_gxf_texcoord(&m, xf.data(), &v, 2, uv);
+    CHECK_EQ(uv[0], 0.5f);
+    CHECK_EQ(uv[1], 1.25f);
+    sl_gxf_texcoord(&m, xf.data(), &v, 3, uv);
+    CHECK_EQ(uv[0], 1.0f);
+    CHECK_EQ(uv[1], 0.2f);
+
+    // Dual texturing: generator 0's (0.5, 1.25, 1) normalized, then through post matrix 2 at 0x508, which swaps s
+    // and t and moves s by 1.
+    m.dual_texture = 1;
+    m.texgens[0].post_matrix = 2;
+    set_matrix(xf, 0x508, {0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0});
+    sl_gxf_texcoord(&m, xf.data(), &v, 0, uv);
+    CHECK_EQ(uv[0], 2.25f);
+    CHECK_EQ(uv[1], 0.5f);
+    m.texgens[0].post_normalize = 1;
+    const float length = std::sqrt(0.25f + 1.5625f + 1.0f);
+    sl_gxf_texcoord(&m, xf.data(), &v, 0, uv);
+    CHECK_NEAR(uv[0], 1.25f / length + 1.0f, 1e-6f);
+    CHECK_NEAR(uv[1], 0.5f / length, 1e-6f);
+
+    // Generators past the count, or past 7, and null arguments give (0, 0).
+    uv[0] = uv[1] = 9.0f;
+    sl_gxf_texcoord(&m, xf.data(), &v, 4, uv);
+    CHECK_EQ(uv[0], 0.0f);
+    CHECK_EQ(uv[1], 0.0f);
+    uv[0] = 9.0f;
+    sl_gxf_texcoord(&m, xf.data(), &v, 8, uv);
+    CHECK_EQ(uv[0], 0.0f);
+    uv[0] = 9.0f;
+    sl_gxf_texcoord(nullptr, xf.data(), &v, 0, uv);
+    CHECK_EQ(uv[0], 0.0f);
+    sl_gxf_texcoord(&m, xf.data(), &v, 0, nullptr);
 }
 
 TEST_CASE("gx front end: the header is valid C") {

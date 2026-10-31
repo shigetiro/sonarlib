@@ -1,5 +1,6 @@
 /* Compiled as C11: gx_frontend.h must be valid C, because C ports record GX streams through it. Creates a front
-   end, records nothing into no frame, and reads the native registers of an empty state. */
+   end, records nothing into no frame, and reads the native registers of an empty state and a texture coordinate of
+   nothing. */
 #include <sonar/gx_frontend.h>
 
 int sl_test_gx_frontend_c(void);
@@ -23,5 +24,9 @@ int sl_test_gx_frontend_c(void) {
     sl_material_desc material;
     if (sl_gxf_material(NULL, SL_GX_TRIANGLES, &material) != 0)
         return 5;
+    float uv[2] = {1.0f, 1.0f};
+    sl_gxf_texcoord(NULL, NULL, NULL, 0, uv);
+    if (uv[0] != 0.0f || uv[1] != 0.0f)
+        return 6;
     return 0;
 }

@@ -579,3 +579,98 @@ sl_rect sl_gxf_scissor(const sl_gx_register_state* registers) {
         return {left - xoff, top - yoff, 0, 0};
     return {left - xoff, top - yoff, static_cast<uint32_t>(right - left + 1), static_cast<uint32_t>(bottom - top + 1)};
 }
+
+namespace {
+
+// Row row of the 4-word-per-row matrix at XF memory address, times v.
+float xf_dot(const uint32_t* xf_memory, uint32_t address, uint32_t row, const float (&v)[4]) {
+    float sum = 0.0f;
+    for (uint32_t col = 0; col < 4; ++col) {
+        const uint32_t a = address + row * 4 + col;
+        sum += (a < SL_GXF_XF_MEMORY_WORDS ? std::bit_cast<float>(xf_memory[a]) : 0.0f) * v[col];
+    }
+    return sum;
+}
+
+// A generator's output before the rasterizer's divide, as Dolphin's vertex shader generator computes it. depth
+// bounds an emboss generator's chain of sources.
+void texgen_output(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v, uint32_t index,
+                   uint32_t depth, float (&out)[3]) {
+    out[0] = out[1] = 0.0f;
+    out[2] = 1.0f;
+    if (index >= m.xf_texgen_count || index >= 8 || depth > 8)
+        return;
+    const sl_gx_texgen& t = m.texgens[index];
+    if (t.type == SL_GX_TEXGEN_EMBOSS) {
+        // The light's offset along the normal is left out.
+        texgen_output(m, xf_memory, v, t.emboss_source, depth + 1, out);
+        return;
+    }
+    if (t.type == SL_GX_TEXGEN_COLOR0 || t.type == SL_GX_TEXGEN_COLOR1) {
+        // The vertex's color 0 stands in for the lit channel's.
+        out[0] = static_cast<float>(v.color[0][0]) / 255.0f;
+        out[1] = static_cast<float>(v.color[0][1]) / 255.0f;
+        return;
+    }
+    if (t.type != SL_GX_TEXGEN_REGULAR)
+        return;
+    float coord[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    const float* source = nullptr;
+    switch (t.row) {
+    case SL_GX_ROW_POSITION: source = v.position; break;
+    case SL_GX_ROW_NORMAL: source = v.normal; break;
+    case SL_GX_ROW_BINORMAL: source = v.binormal; break;
+    case SL_GX_ROW_TANGENT: source = v.tangent; break;
+    case SL_GX_ROW_COLORS:
+        for (uint32_t i = 0; i < 4; ++i)
+            coord[i] = static_cast<float>(v.color[0][i]) / 255.0f;
+        break;
+    default:
+        if (t.row >= SL_GX_ROW_TEX0 && t.row < SL_GX_ROW_TEX0 + 8) {
+            coord[0] = v.texcoord[t.row - SL_GX_ROW_TEX0][0];
+            coord[1] = v.texcoord[t.row - SL_GX_ROW_TEX0][1];
+        }
+        break;
+    }
+    if (source)
+        for (uint32_t i = 0; i < 3; ++i)
+            coord[i] = source[i];
+    if (!t.abc1)
+        coord[2] = 1.0f;
+
+    const uint32_t matrix = uint32_t{v.texture_matrix[index]} * 4;
+    out[0] = xf_dot(xf_memory, matrix, 0, coord);
+    out[1] = xf_dot(xf_memory, matrix, 1, coord);
+    out[2] = t.projected ? xf_dot(xf_memory, matrix, 2, coord) : 1.0f;
+    if (!m.dual_texture)
+        return;
+    float post[4] = {out[0], out[1], out[2], 1.0f};
+    if (t.post_normalize) {
+        const float length = std::sqrt(post[0] * post[0] + post[1] * post[1] + post[2] * post[2]);
+        if (length > 0.0f)
+            for (uint32_t i = 0; i < 3; ++i)
+                post[i] /= length;
+    }
+    // Post-transform matrices are 3 x 4, from XF memory 0x500.
+    const uint32_t post_matrix = 0x500 + uint32_t{t.post_matrix} * 4;
+    for (uint32_t row = 0; row < 3; ++row)
+        out[row] = xf_dot(xf_memory, post_matrix, row, post);
+}
+
+} // namespace
+
+void sl_gxf_texcoord(const sl_gx_material* material, const uint32_t* xf_memory, const sl_gx_vertex* vertex,
+                     uint32_t texcoord, float out[2]) {
+    if (!out)
+        return;
+    out[0] = out[1] = 0.0f;
+    if (!material || !xf_memory || !vertex)
+        return;
+    float stq[3];
+    texgen_output(*material, xf_memory, *vertex, texcoord, 0, stq);
+    const bool projected = texcoord < 8 && material->texgens[texcoord].projected &&
+                           material->texgens[texcoord].type == SL_GX_TEXGEN_REGULAR;
+    const float q = projected && stq[2] != 0.0f ? stq[2] : 1.0f;
+    out[0] = stq[0] / q;
+    out[1] = stq[1] / q;
+}

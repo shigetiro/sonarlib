@@ -49,6 +49,11 @@ constexpr unsigned max_pipeline_workers = 4;
 // Texture coordinate sets past the first, which a combiner alone reads.
 constexpr uint32_t extra_uvs = 7;
 
+bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
+    return a.color_src == b.color_src && a.color_dst == b.color_dst && a.color_op == b.color_op &&
+           a.alpha_src == b.alpha_src && a.alpha_dst == b.alpha_dst && a.alpha_op == b.alpha_op;
+}
+
 // What a mesh pipeline bakes: the mesh's primitive and vertex layout, whether the draw samples a texture or runs a
 // combiner, and the material's state.
 struct PipelineKey {
@@ -69,14 +74,18 @@ struct PipelineKey {
     uint8_t uv_formats[extra_uvs] = {no_uv, no_uv, no_uv, no_uv, no_uv, no_uv, no_uv};
     uint16_t color1_offset = 0;
     uint16_t uv_offsets[extra_uvs] = {};
+    // SL_BLEND_CUSTOM's equation, zeroed for the other blends, and the channels the draw leaves.
+    sl_blend_equation equation = {};
+    uint8_t writes = 0;   // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
+    uint8_t reserved = 0; // 0
 
     bool operator==(const PipelineKey&) const = default;
 };
-static_assert(sizeof(PipelineKey) == 40 && std::has_unique_object_representations_v<PipelineKey>);
+static_assert(sizeof(PipelineKey) == 48 && std::has_unique_object_representations_v<PipelineKey>);
 
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{3, 40};
+constexpr PipelineListHeader list_header{4, 48};
 
 void encode_key(const PipelineKey& key, uint8_t* out) {
     out[0] = key.primitive;
@@ -97,6 +106,14 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     sl_store_le16(out + 24, key.color1_offset);
     for (uint32_t i = 0; i < extra_uvs; ++i)
         sl_store_le16(out + 26 + 2 * i, key.uv_offsets[i]);
+    out[40] = key.equation.color_src;
+    out[41] = key.equation.color_dst;
+    out[42] = key.equation.color_op;
+    out[43] = key.equation.alpha_src;
+    out[44] = key.equation.alpha_dst;
+    out[45] = key.equation.alpha_op;
+    out[46] = key.writes;
+    out[47] = key.reserved;
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -119,6 +136,16 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     key.color1_offset = sl_load_le16(in + 24);
     for (uint32_t i = 0; i < extra_uvs; ++i)
         key.uv_offsets[i] = sl_load_le16(in + 26 + 2 * i);
+    key.equation = {in[40], in[41], in[42], in[43], in[44], in[45]};
+    key.writes = in[46];
+    key.reserved = in[47];
+    const sl_blend_equation& e = key.equation;
+    const bool equation =
+        key.blend == SL_BLEND_CUSTOM
+            ? e.color_src <= SL_BLEND_FACTOR_INV_DST_ALPHA && e.color_dst <= SL_BLEND_FACTOR_INV_DST_ALPHA &&
+                  e.alpha_src <= SL_BLEND_FACTOR_INV_DST_ALPHA && e.alpha_dst <= SL_BLEND_FACTOR_INV_DST_ALPHA &&
+                  e.color_op <= SL_BLEND_OP_SUBTRACT && e.alpha_op <= SL_BLEND_OP_SUBTRACT
+            : e == sl_blend_equation{};
     const auto fits = [&key](uint8_t format, uint16_t offset) {
         const uint32_t size = vertex_format_size(format);
         return size != 0 && format != SL_VERTEX_UINT8X4 && uint32_t{offset} + size <= key.stride;
@@ -136,8 +163,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     for (uint32_t i = 0; i < extra_uvs; ++i)
         extras =
             extras && uv_fits(key.uv_formats[i], key.uv_offsets[i]) && (key.combiner || key.uv_formats[i] == no_uv);
-    return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_MULTIPLY && key.cull <= SL_CULL_NONE &&
-           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+    return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_CUSTOM && equation &&
+           (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 && key.reserved == 0 &&
+           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
            uv_fits(key.uv_format, key.uv_offset) && extras;
@@ -239,6 +267,8 @@ struct TextureMirror {
 struct MaterialMirror {
     uint32_t id = 0;
     uint8_t blend = 0, cull = 0, depth = 0;
+    sl_blend_equation equation = {};
+    uint8_t writes = 0;    // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
     bool combiner = false; // drawn by mesh_combiner.frag
     float alpha_cutoff = 0.0f;
     // A combiner's stages and swap tables as mesh_combiner.frag reads them (CombinerUniforms).
@@ -403,8 +433,9 @@ gpu::CullMode cull_mode(uint32_t cull) {
     }
 }
 
-// The main target's alpha keeps coverage: ALPHA adds the fragment's, ADD and MULTIPLY leave it.
-gpu::ColorTarget color_target(uint32_t blend) {
+// The main target's alpha keeps coverage: ALPHA adds the fragment's, ADD and MULTIPLY leave it. CUSTOM's factors
+// are gpu::BlendFactor's first ten, in order.
+gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation = {}, uint32_t writes = 0) {
     using F = gpu::BlendFactor;
     gpu::ColorTarget t{};
     t.format = color_format;
@@ -426,8 +457,24 @@ gpu::ColorTarget color_target(uint32_t blend) {
         t.src_color = F::dst_color;
         t.dst_color = F::zero;
         break;
+    case SL_BLEND_CUSTOM: {
+        const auto op = [](uint8_t o) {
+            return o == SL_BLEND_OP_SUBTRACT ? gpu::BlendOp::reverse_subtract : gpu::BlendOp::add;
+        };
+        t.src_color = static_cast<F>(equation.color_src);
+        t.dst_color = static_cast<F>(equation.color_dst);
+        t.color_op = op(equation.color_op);
+        t.src_alpha = static_cast<F>(equation.alpha_src);
+        t.dst_alpha = static_cast<F>(equation.alpha_dst);
+        t.alpha_op = op(equation.alpha_op);
+        break;
+    }
     default: break;
     }
+    const uint8_t mask =
+        static_cast<uint8_t>(((writes & SL_MATERIAL_NO_COLOR_WRITE) ? 0 : gpu::write_r | gpu::write_g | gpu::write_b) |
+                             ((writes & SL_MATERIAL_NO_ALPHA_WRITE) ? 0 : gpu::write_a));
+    t.write_mask = mask == 0 ? gpu::write_none : mask == 15 ? 0 : mask;
     return t;
 }
 
@@ -539,6 +586,8 @@ class GpuSink final : public RenderSink {
             }
         }
         key.blend = material.blend;
+        key.equation = material.equation;
+        key.writes = material.writes;
         key.cull = mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES ? material.cull : uint8_t{SL_CULL_NONE};
         key.depth = material.depth;
         return key;
@@ -854,6 +903,8 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.blend = static_cast<uint8_t>(material.blend);
     m.cull = static_cast<uint8_t>(material.cull);
     m.depth = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE));
+    m.equation = material.blend_equation;
+    m.writes = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE));
     m.alpha_cutoff = material.alpha_cutoff;
     m.combiner = material.has_combiner;
     m.stage_count = 0;
@@ -1171,7 +1222,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.depth_stencil.depth_write = !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
     d.depth_stencil.depth_compare =
         key.depth & SL_MATERIAL_NO_DEPTH_TEST ? gpu::CompareOp::always : gpu::CompareOp::less_equal;
-    d.color_targets[0] = color_target(key.blend);
+    d.color_targets[0] = color_target(key.blend, key.equation, key.writes);
     d.color_target_count = 1;
     d.depth_format = depth_format_;
     d.debug_name = "mesh";

@@ -202,8 +202,39 @@ typedef struct sl_mesh_desc {
 } sl_mesh_desc;
 
 /* How a fragment's color c meets the target's d: OPAQUE replaces it, ALPHA gives c * c.a + d * (1 - c.a), ADD
-   c * c.a + d, and MULTIPLY c * d. */
-typedef enum sl_blend { SL_BLEND_OPAQUE = 0, SL_BLEND_ALPHA = 1, SL_BLEND_ADD = 2, SL_BLEND_MULTIPLY = 3 } sl_blend;
+   c * c.a + d, MULTIPLY c * d, and CUSTOM the material's blend_equation. */
+typedef enum sl_blend {
+    SL_BLEND_OPAQUE = 0,
+    SL_BLEND_ALPHA = 1,
+    SL_BLEND_ADD = 2,
+    SL_BLEND_MULTIPLY = 3,
+    SL_BLEND_CUSTOM = 4
+} sl_blend;
+
+/* What a blend equation scales the fragment's color (the source) or the target's (the destination) by: zero, one,
+   either's color or alpha, or one less it. A color factor scales the alpha by its alpha. */
+typedef enum sl_blend_factor {
+    SL_BLEND_FACTOR_ZERO = 0,
+    SL_BLEND_FACTOR_ONE = 1,
+    SL_BLEND_FACTOR_SRC_COLOR = 2,
+    SL_BLEND_FACTOR_INV_SRC_COLOR = 3,
+    SL_BLEND_FACTOR_DST_COLOR = 4,
+    SL_BLEND_FACTOR_INV_DST_COLOR = 5,
+    SL_BLEND_FACTOR_SRC_ALPHA = 6,
+    SL_BLEND_FACTOR_INV_SRC_ALPHA = 7,
+    SL_BLEND_FACTOR_DST_ALPHA = 8,
+    SL_BLEND_FACTOR_INV_DST_ALPHA = 9
+} sl_blend_factor;
+
+/* ADD gives source * src + destination * dst, SUBTRACT destination * dst - source * src, as GX subtracts; each is
+   clamped to 0 to 1. */
+typedef enum sl_blend_op { SL_BLEND_OP_ADD = 0, SL_BLEND_OP_SUBTRACT = 1 } sl_blend_op;
+
+/* SL_BLEND_CUSTOM's equation, one for red, green and blue and one for alpha. */
+typedef struct sl_blend_equation {
+    uint8_t color_src, color_dst, color_op; /* sl_blend_factor, sl_blend_factor, sl_blend_op */
+    uint8_t alpha_src, alpha_dst, alpha_op;
+} sl_blend_equation;
 
 /* Front faces wind counter-clockwise in clip space with y up. */
 typedef enum sl_cull { SL_CULL_BACK = 0, SL_CULL_FRONT = 1, SL_CULL_NONE = 2 } sl_cull;
@@ -522,10 +553,14 @@ typedef struct sl_combiner_params {
     uint16_t texcoord_size[8][2];
 } sl_combiner_params;
 
-/* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE. */
+/* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE.
+   NO_COLOR_WRITE leaves the target's red, green and blue, NO_ALPHA_WRITE its alpha; with both, a draw writes depth
+   alone. */
 #define SL_MATERIAL_NO_DEPTH_TEST 0x1u
 #define SL_MATERIAL_NO_DEPTH_WRITE 0x2u
 #define SL_MATERIAL_UNLIT 0x4u
+#define SL_MATERIAL_NO_COLOR_WRITE 0x8u
+#define SL_MATERIAL_NO_ALPHA_WRITE 0x10u
 
 /* A material: blend, cull and depth state, and where the fragment's color comes from: the fixed function described
    at sl_draw_desc or, when combiner is not NULL, a classic material's combiner (rendering.md, Materials). */
@@ -536,6 +571,7 @@ typedef struct sl_material_desc {
     float alpha_cutoff; /* fragments below this alpha are discarded; 0: none */
     const char* debug_name;
     const sl_combiner_desc* combiner; /* copied; NULL: the fixed function */
+    sl_blend_equation blend_equation; /* SL_BLEND_CUSTOM's; ignored for the other blends */
 } sl_material_desc;
 
 /* How a texture's texels are stored. The values equal formats/gx's sl_gx_target 0 to 4, so its decoders' output
@@ -590,7 +626,7 @@ SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
 SL_API void sl_mesh_release(sl_mesh mesh);
 /* Creates a material; the zero handle as for sl_mesh_create, and for a combiner whose stage count is outside 1 to
    SL_COMBINER_MAX_STAGES, whose stages or swap tables hold a value outside its field's range, or whose comparisons
-   have a bias or a scale. Game thread. */
+   have a bias or a scale, and for a custom blend whose factor or op is unknown. Game thread. */
 SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);

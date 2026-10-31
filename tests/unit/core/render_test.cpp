@@ -216,6 +216,20 @@ TEST_CASE("meshes and materials are checked when they are created") {
     material.alpha_cutoff = NAN;
     CHECK_EQ(sl_material_create(&material).id, 0u);
     material.alpha_cutoff = 0.5f;
+    material.blend = static_cast<sl_blend>(SL_BLEND_CUSTOM + 1);
+    CHECK_EQ(sl_material_create(&material).id, 0u);
+    // A custom blend's factors and ops must be known; the other blends ignore the equation.
+    material.blend = SL_BLEND_CUSTOM;
+    material.blend_equation = {SL_BLEND_FACTOR_INV_DST_ALPHA + 1,
+                               SL_BLEND_FACTOR_ZERO,
+                               SL_BLEND_OP_ADD,
+                               SL_BLEND_FACTOR_ONE,
+                               SL_BLEND_FACTOR_ZERO,
+                               SL_BLEND_OP_ADD};
+    CHECK_EQ(sl_material_create(&material).id, 0u);
+    material.blend_equation.color_src = SL_BLEND_FACTOR_ONE;
+    material.blend_equation.alpha_op = SL_BLEND_OP_SUBTRACT + 1;
+    CHECK_EQ(sl_material_create(&material).id, 0u);
     material.blend = SL_BLEND_ALPHA;
     CHECK(sl_material_create(&material).id != 0);
     CHECK_EQ(stats().meshes, 2u);

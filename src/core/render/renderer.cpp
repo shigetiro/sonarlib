@@ -128,9 +128,16 @@ bool valid_combiner(const sl_combiner_desc& c) {
                                  c.alpha_comp[1] <= SL_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
 }
 
+bool valid_equation(const sl_blend_equation& e) {
+    return e.color_src <= SL_BLEND_FACTOR_INV_DST_ALPHA && e.color_dst <= SL_BLEND_FACTOR_INV_DST_ALPHA &&
+           e.alpha_src <= SL_BLEND_FACTOR_INV_DST_ALPHA && e.alpha_dst <= SL_BLEND_FACTOR_INV_DST_ALPHA &&
+           e.color_op <= SL_BLEND_OP_SUBTRACT && e.alpha_op <= SL_BLEND_OP_SUBTRACT;
+}
+
 bool valid_material(const sl_material_desc& desc) {
-    return raw(desc.blend) <= SL_BLEND_MULTIPLY && raw(desc.cull) <= SL_CULL_NONE && std::isfinite(desc.alpha_cutoff) &&
-           (!desc.combiner || valid_combiner(*desc.combiner));
+    return raw(desc.blend) <= SL_BLEND_CUSTOM &&
+           (desc.blend != SL_BLEND_CUSTOM || valid_equation(desc.blend_equation)) && raw(desc.cull) <= SL_CULL_NONE &&
+           std::isfinite(desc.alpha_cutoff) && (!desc.combiner || valid_combiner(*desc.combiner));
 }
 
 // A texture's sides, format and levels; its data is read as data_bytes() of them. A copy target is RGBA8 with one
@@ -263,6 +270,7 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     m.cull = desc.cull;
     m.flags = desc.flags;
     m.alpha_cutoff = desc.alpha_cutoff;
+    m.blend_equation = desc.blend == SL_BLEND_CUSTOM ? desc.blend_equation : sl_blend_equation{};
     m.has_combiner = desc.combiner != nullptr;
     m.combiner = {};
     if (desc.combiner) {

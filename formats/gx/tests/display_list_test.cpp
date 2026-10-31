@@ -1,6 +1,6 @@
 // GX display-list decoding (display_list.h): register writes and the vertex state they change, direct and indexed
 // attributes in every component and color format, normal-binormal-tangent triples, matrix indices, the errors
-// that stop a decode, and triangulating each primitive.
+// that stop a decode, a FIFO stream's calls and unknown opcodes, and triangulating each primitive.
 #include <sonar/gx/display_list.h>
 
 #include "sl_test.hpp"
@@ -52,6 +52,10 @@ struct Seen {
     std::vector<std::pair<uint32_t, uint32_t>> cp;
     std::vector<std::vector<uint32_t>> xf; // address, then the values
     int stop_after = -1;                   // draws to see before stopping
+    // A FIFO stream's calls and unknown opcodes, when decoded with fifo_callbacks().
+    std::vector<std::pair<uint32_t, uint32_t>> calls;
+    std::vector<uint32_t> unknown;
+    sl_gx_vertex_state* state = nullptr; // calls decode the called list from memory into this state
 };
 
 sl_gx_dl_callbacks callbacks(Seen& seen) {
@@ -99,6 +103,33 @@ sl_gx_dl_result decode(const List& list, sl_gx_vertex_state& state, Seen& seen, 
     std::vector<sl_gx_vertex> vertices(scratch);
     const sl_gx_dl_callbacks c = callbacks(seen);
     return sl_gx_dl_decode(list.bytes.data(), list.bytes.size(), &state, &c, vertices.data(), scratch, offset);
+}
+
+// The callbacks a FIFO stream needs besides a display list's: calls and unknown opcodes, an unknown 0xFF stopping.
+sl_gx_dl_callbacks fifo_callbacks(Seen& seen) {
+    sl_gx_dl_callbacks c = callbacks(seen);
+    c.call = [](void* user, uint32_t address, uint32_t size) {
+        auto& s = *static_cast<Seen*>(user);
+        s.calls.emplace_back(address, size);
+        if (!s.state)
+            return 0;
+        const void* list = memory(&s.memory, address, size);
+        std::vector<sl_gx_vertex> vertices(64);
+        const sl_gx_dl_callbacks inner = callbacks(s);
+        return list && sl_gx_dl_decode(list, size, s.state, &inner, vertices.data(), 64, nullptr) == SL_GX_DL_OK ? 0
+                                                                                                                 : 1;
+    };
+    c.unknown = [](void* user, uint32_t opcode) {
+        static_cast<Seen*>(user)->unknown.push_back(opcode);
+        return opcode == 0xFF ? 1 : 0;
+    };
+    return c;
+}
+
+sl_gx_dl_result decode_fifo(const List& list, sl_gx_vertex_state& state, Seen& seen, size_t* offset = nullptr) {
+    std::vector<sl_gx_vertex> vertices(64);
+    const sl_gx_dl_callbacks c = fifo_callbacks(seen);
+    return sl_gx_dl_decode(list.bytes.data(), list.bytes.size(), &state, &c, vertices.data(), 64, offset);
 }
 
 // Vertex descriptor and format bits.
@@ -376,6 +407,58 @@ TEST_CASE("gx display list: errors stop the decode at the failing command") {
     const uint8_t nop = 0;
     CHECK_EQ(sl_gx_dl_decode(&nop, 1, nullptr, nullptr, &scratch, 1, nullptr), SL_GX_DL_INVALID_ARGUMENT);
     CHECK_EQ(sl_gx_dl_decode(&nop, 1, &state, nullptr, nullptr, 1, nullptr), SL_GX_DL_INVALID_ARGUMENT);
+}
+
+TEST_CASE("gx display list: a FIFO stream's calls and unknown opcodes reach their callbacks") {
+    sl_gx_vertex_state state{};
+    state.vat_a[0] = vat_pos(0, u8, 0);
+    {
+        // The called list turns on direct positions, which the stream's draw after the call then reads.
+        Seen seen;
+        List called;
+        called.cp(0x50, vcd_pos(direct));
+        called.bytes.resize(32);
+        seen.memory.bytes = called.bytes;
+        seen.state = &state;
+        List list;
+        list.u8(0x44).u8(0x01).u8(0x40).u32(seen.memory.base + 0x1F).u32(0x3F).bp(0x45000002);
+        list.draw(0xB8, 0, 1).u8(7).u8(8);
+        REQUIRE_EQ(decode_fifo(list, state, seen), SL_GX_DL_OK);
+        CHECK((seen.unknown == std::vector<uint32_t>{0x44, 0x01}));
+        REQUIRE_EQ(seen.calls.size(), size_t{1});
+        CHECK_EQ(seen.calls[0].first, seen.memory.base); // rounded down to 32 bytes
+        CHECK_EQ(seen.calls[0].second, 32u);
+        CHECK((seen.bp == std::vector<uint32_t>{0x45000002}));
+        REQUIRE_EQ(seen.vertices.size(), size_t{1});
+        CHECK_EQ(seen.vertices[0][0].position[1], 8.0f);
+    }
+    size_t offset = 99;
+    {
+        Seen seen; // an unknown callback returning nonzero stops at its opcode
+        List list;
+        list.u8(0x00).u8(0xFF).u8(0x41);
+        CHECK_EQ(decode_fifo(list, state, seen, &offset), SL_GX_DL_STOPPED);
+        CHECK_EQ(offset, size_t{1});
+        CHECK((seen.unknown == std::vector<uint32_t>{0xFF}));
+    }
+    {
+        Seen seen; // a call's 8 bytes must all be there
+        List list;
+        list.u8(0x40).u32(0).u16(0);
+        CHECK_EQ(decode_fifo(list, state, seen, &offset), SL_GX_DL_TRUNCATED);
+        CHECK_EQ(offset, size_t{0});
+        CHECK(seen.calls.empty());
+    }
+    {
+        Seen seen; // without a call callback, CALL_DL is not skipped as an unknown opcode
+        sl_gx_dl_callbacks c = fifo_callbacks(seen);
+        c.call = nullptr;
+        List list;
+        list.u8(0x40).u32(0).u32(32);
+        CHECK_EQ(sl_gx_dl_decode(list.bytes.data(), list.bytes.size(), &state, &c, nullptr, 0, &offset),
+                 SL_GX_DL_BAD_OPCODE);
+        CHECK(seen.unknown.empty());
+    }
 }
 
 TEST_CASE("gx display list: primitives triangulate keeping GX's winding") {

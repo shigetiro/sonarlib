@@ -194,8 +194,16 @@ class Decoder {
                 return SL_GX_DL_TRUNCATED;
             return stop_if(callbacks_.bp && callbacks_.bp(callbacks_.user, sl_load_be32(p)));
         }
+        if (op == 0x40 && callbacks_.call) {
+            const uint8_t* p = in.take(8);
+            if (!p)
+                return SL_GX_DL_TRUNCATED;
+            return stop_if(callbacks_.call(callbacks_.user, sl_load_be32(p) & ~31u, sl_load_be32(p + 4) & ~31u));
+        }
         if (op >= 0x80 && op <= 0xBF)
             return draw(in, op, start);
+        if (op != 0x40 && callbacks_.unknown)
+            return stop_if(callbacks_.unknown(callbacks_.user, op));
         return SL_GX_DL_BAD_OPCODE;
     }
 

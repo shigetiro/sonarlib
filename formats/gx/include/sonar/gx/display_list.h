@@ -108,6 +108,13 @@ typedef struct sl_gx_dl_callbacks {
        12 to 15, from the array at index). */
     int (*xf)(void* user, uint32_t address, const void* values, uint32_t count);
     int (*xf_indexed)(void* user, uint32_t array, uint32_t index, uint32_t address, const void* values, uint32_t count);
+    /* For decoding a FIFO stream rather than a display list. A CALL_DL command, its address and size rounded down
+       to 32 bytes as the GPU rounds them; the callback may decode the called list into the same vertex state.
+       Without it, CALL_DL is SL_GX_DL_BAD_OPCODE: display lists do not nest. */
+    int (*call)(void* user, uint32_t address, uint32_t size);
+    /* An opcode GX does not define, CALL_DL excepted, skipped as one byte as Dolphin skips it. Without it, such
+       an opcode is SL_GX_DL_BAD_OPCODE. */
+    int (*unknown)(void* user, uint32_t opcode);
 } sl_gx_dl_callbacks;
 
 /* Decodes size bytes of display list, updating state, with scratch for scratch_count vertices: a draw's

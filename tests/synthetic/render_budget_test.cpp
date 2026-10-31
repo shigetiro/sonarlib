@@ -1,9 +1,9 @@
-// The render module's CPU budgets (validation.md, Performance budgets): recording and preparing a tick of 5,000
-// draws, and presenting it blended with the tick before, once with every draw in order and once with every draw
-// order-independent, which sinks may batch. Built twice: on the null sink, and as gpu_render_budget on
-// the GPU sink, headless, where presenting also encodes and submits the frame. Every build measures and prints the
-// medians; only a build configured with SONAR_PERF_BUDGETS, the reference machine profile, fails when one is
-// exceeded.
+// The render module's CPU budgets (validation.md, Performance budgets): recording and submitting a tick of 5,000
+// draws, and presenting it blended with the tick before, which first waits for a worker to finish preparing it;
+// once with every draw in order and once with every draw order-independent, which sinks may batch. Built twice: on
+// the null sink, and as gpu_render_budget on the GPU sink, headless, where presenting also encodes and submits the
+// frame. Every build measures and prints the medians; only a build configured with SONAR_PERF_BUDGETS, the
+// reference machine profile, fails when one is exceeded.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -145,7 +145,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         const double recorded = median(record_ms, samples);
         const double presented = median(present_ms, samples);
         const char* kind = flags ? "order-independent" : "in order";
-        std::printf("  record and prepare, %u draws %s: %.3f ms median (budget %.1f ms)\n", draws, kind, recorded,
+        std::printf("  record and submit, %u draws %s: %.3f ms median (budget %.1f ms)\n", draws, kind, recorded,
                     record_budget_ms);
         std::printf("  present and blend, %u draws %s: %.3f ms median (budget %.1f ms)\n", draws, kind, presented,
                     present_budget_ms);

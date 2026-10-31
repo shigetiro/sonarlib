@@ -4,7 +4,7 @@
    Threads. Two roles share this header. The game thread creates and releases resources and records frames: every
    function from sl_mesh_create to sl_frame_submit. The presenter, on the main thread, calls sl_render_present.
    In callback mode (runtime.h) one thread plays both roles. The two meet only at submission: the presenter keeps
-   the two latest submitted frames, and neither thread ever waits for the other. sl_render_init and
+   the two latest submitted frames, and neither thread ever waits for the other's work. sl_render_init and
    sl_render_shutdown are for the main thread while no other render call runs; the queries marked "any thread"
    may run anywhere.
 
@@ -995,7 +995,7 @@ SL_API void sl_frame_snap_all(sl_frame* frame);
 SL_API sl_result sl_xform_forget(uint64_t owner);
 
 /* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first
-   (the sink). The frame pointer is invalid afterwards. SL_ERROR_INVALID_ARGUMENT for a frame that is not the one
+   (the sink), then leaves a worker to prepare it for presenting. The frame pointer is invalid afterwards. SL_ERROR_INVALID_ARGUMENT for a frame that is not the one
    being recorded. Game thread. */
 SL_API sl_result sl_frame_submit(sl_frame* frame);
 

@@ -3,17 +3,22 @@
 //
 // Frame slots. Five frames are allocated at init: one being recorded, the two latest submitted, and the two the
 // presenter resolved last, whose data its result still points at. The two pairs overlap whenever the presenter is
-// up to date. A slot is free when it is none of these, so sl_frame_begin always finds one and never waits. A small
-// mutex covers only the moves between these roles, never recording or resolving.
+// up to date. A slot is free when it is none of these, so sl_frame_begin always finds one and never waits for the
+// presenter. A small mutex covers only the moves between these roles, never recording or resolving.
 //
 // Deferred release. A released resource records the serial of the last frame begun, which may still draw it. It
 // is destroyed, and the sink told, once every frame in a slot is newer than that: at the next begin, submit or
 // release on the game thread.
 //
-// Matching. Submission sorts each frame's ids and decomposes its transforms. The presenter matches the current
-// frame's transforms with the previous frame's by merge-join once per pair of frames, decides which snap and
-// why, and then blends at each present's alpha. Two snaps are decided for the pair as a whole: a history gap,
-// from the simulation times the runtime's ticks stamp on each frame, and a camera cut detected per view.
+// Preparation. At submit the game thread runs the sink's checks and hash, then hands the frame to a worker, which
+// decomposes its transforms, sorts its ids and orders its draws (prepare). The presenter waits for both frames of
+// its pair to be prepared, and the next recording into a slot for the slot's last frame, so neither ever reads a
+// frame being prepared; the worker has almost always finished by then.
+//
+// Matching. The presenter matches the current frame's transforms with the previous frame's by merge-join once per
+// pair of frames, decides which snap and why, and then blends at each present's alpha. Two snaps are decided for the
+// pair as a whole: a history gap, from the simulation times the runtime's ticks stamp on each frame, and a camera cut
+// detected per view.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
 // Nothing allocates after init(), except creating resources.
@@ -22,6 +27,7 @@
 #include "render/frame.hpp"
 #include "render/sink.hpp"
 
+#include <sonar/base/jobs.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
 
@@ -99,8 +105,10 @@ class Renderer {
     void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
     // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids, each
-    // transform's own snap cause and the drawing order.
+    // transform's own snap cause and the drawing order. Counts and logs ids set more than once as the frame's
+    // problems. On a worker, or on a thread waiting for it; never on two threads for one frame.
     void prepare(Frame& frame);
+    static void prepare_job(void* preparation);
     // Destroys released resources no frame in a slot can still use.
     void collect();
     uint64_t oldest_in_use(); // the oldest serial in a slot; UINT64_MAX when none
@@ -166,6 +174,15 @@ class Renderer {
     Vector<sl_camera> previous_cameras_;
     Vector<uint8_t> view_history_;
 
+    // A slot's preparation, which its last submit queued.
+    struct Preparation {
+        Renderer* renderer = nullptr;
+        Frame* frame = nullptr;
+        JobGroup done;
+    };
+    Preparation preparations_[slot_count];
+    JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
+
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
     std::atomic<uint64_t> last_hash_{0};
@@ -178,6 +195,7 @@ class Renderer {
     std::atomic<uint32_t> materials_{0};
     std::atomic<uint32_t> textures_{0};
     std::atomic<uint32_t> pending_releases_{0};
+    std::atomic<uint32_t> duplicate_logs_{0}; // frames whose repeated ids were logged
 };
 
 } // namespace sonar::render

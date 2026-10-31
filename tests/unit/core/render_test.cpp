@@ -369,6 +369,8 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     layer.target = SL_TARGET_LAYER + 1;
     (void)sl_frame_view(f, &layer); // 9: no such target
     CHECK_EQ(sl_frame_submit(f), SL_OK);
+    // The repeated id counts once the frame is prepared, which the present waits for.
+    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
 
     const sl_render_stats s = stats();
     CHECK_EQ(s.frames_submitted, 2u);
@@ -1739,6 +1741,7 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
     record(a, ky, oi);       // 10
     record(b, kx, oi);       // 11
     REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // which waits for the frame to be prepared
 
     REQUIRE_EQ(f->view_first[0], 0u);
     REQUIRE_EQ(f->view_first[1], 9u);

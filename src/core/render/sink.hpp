@@ -157,8 +157,9 @@ class RenderSink {
     virtual void texture_created(uint32_t id, const Texture& texture, const void* data) = 0;
     virtual void texture_destroyed(uint32_t id) = 0;
 
-    // Game thread, at sl_frame_submit, after the frame's derived data is ready and before the presenter can see
-    // it. Checks the frame and sets frame.problems, frame.draw_ok, and frame.hash when hashing is on.
+    // Game thread, at sl_frame_submit, before the frame's derived data is ready (only its snaps and forgets are
+    // sorted) and before the presenter can see it. Checks the frame and sets frame.problems, frame.draw_ok, and
+    // frame.hash when hashing is on.
     virtual void submitted(Frame& frame, const Resources& resources) = 0;
 
     // Main thread: present the resolved frame, resolved from `current`. Draws that failed the checks at submit are

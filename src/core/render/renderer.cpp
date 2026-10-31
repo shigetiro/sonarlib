@@ -7,6 +7,7 @@
 #include <sonar/base/memory.hpp>
 
 #include <algorithm>
+#include <cinttypes>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
@@ -35,6 +36,7 @@ namespace sonar::render {
 namespace {
 
 constexpr uint32_t default_resources = 4096;
+constexpr uint32_t max_duplicate_logs = 32; // frames
 
 void copy_name(char (&out)[debug_name_max], const char* name) {
     size_t n = 0;
@@ -294,6 +296,12 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         if (!sink_)
             return SL_ERROR_OUT_OF_MEMORY;
     }
+    for (uint32_t i = 0; i < slot_count; ++i) {
+        preparations_[i].renderer = this;
+        preparations_[i].frame = &frames_[i];
+    }
+    // Without a worker, each submit prepares its frame before it returns.
+    (void)jobs_.start(1, slot_count);
     initialized_ = true;
     return SL_OK;
 }
@@ -301,6 +309,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
 void Renderer::shutdown() {
     if (!initialized_)
         return;
+    jobs_.stop(); // every frame prepared
     resources_.meshes.for_each([this](uint32_t id, Mesh&) { sink_->mesh_destroyed(id); });
     resources_.materials.for_each([this](uint32_t id, Material&) { sink_->material_destroyed(id); });
     resources_.textures.for_each([this](uint32_t id, Texture&) { sink_->texture_destroyed(id); });
@@ -504,6 +513,7 @@ Frame* Renderer::frame_begin() {
         recording_slot_ = slot;
     }
     SL_ASSERT(slot != none); // five slots, at most four others in use
+    jobs_.wait(preparations_[slot].done);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
     recording_->sim_ns = tick_sim_ns_.load(std::memory_order_acquire);
@@ -682,20 +692,32 @@ void Renderer::prepare(Frame& f) {
               [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
     f.sorted_count = n;
 
-    // Causes from this frame alone, the stronger overwriting the weaker: duplicate, cut, forget, explicit, all.
+    // Causes from this frame alone, the stronger overwriting the weaker: duplicate, cut, forget, explicit, all. Each
+    // id set more than once is also one of the frame's problems (rendering.md, Null render sink).
+    uint32_t repeated = 0;
     for (uint32_t k = 1; k < n; ++k)
-        if (sorted[k].id == sorted[k - 1].id)
+        if (sorted[k].id == sorted[k - 1].id) {
             cause[sorted[k].index] = cause[sorted[k - 1].index] = SL_SNAP_DUPLICATE;
+            if (k + 1 == n || sorted[k + 1].id != sorted[k].id)
+                ++repeated;
+        }
+    if (repeated) {
+        if (duplicate_logs_.fetch_add(1, std::memory_order_relaxed) < max_duplicate_logs)
+            SL_WARN("render", "frame %llu: %u transform ids are set more than once, the lowest %016" PRIx64,
+                    static_cast<unsigned long long>(f.serial), repeated, sorted[0].id);
+        if (f.problems == 0)
+            invalid_.fetch_add(1, std::memory_order_relaxed);
+        problems_.fetch_add(repeated, std::memory_order_relaxed);
+        f.problems += repeated;
+    }
     for (uint32_t d = 0; d < f.draw_count; ++d) {
         const sl_resolved_draw& draw = f.draws[d];
         if (f.cut[draw.view.id - 1])
             for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
                 cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
     }
-    uint64_t* snaps = f.snaps.data();
-    uint64_t* forgets = f.forgets.data();
-    std::sort(snaps, snaps + f.snap_count);
-    std::sort(forgets, forgets + f.forget_count);
+    const uint64_t* snaps = f.snaps.data();
+    const uint64_t* forgets = f.forgets.data();
     for (uint32_t i = 0; i < f.xform_count; ++i) {
         const XformRecord& x = f.xforms[i];
         if (x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
@@ -708,23 +730,32 @@ void Renderer::prepare(Frame& f) {
     order_draws(f);
 }
 
+void Renderer::prepare_job(void* preparation) {
+    Preparation& p = *static_cast<Preparation*>(preparation);
+    p.renderer->prepare(*p.frame);
+}
+
 sl_result Renderer::submit(Frame* frame) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
     std::memcpy(frame->forgets.data(), forgets_.data(), sizeof(uint64_t) * forget_count_);
     frame->forget_count = forget_count_;
     forget_count_ = 0;
-    prepare(*frame);
+    // The sink hashes snaps and forgets sorted, so the order they were given in does not count.
+    std::sort(frame->snaps.data(), frame->snaps.data() + frame->snap_count);
+    std::sort(frame->forgets.data(), frame->forgets.data() + frame->forget_count);
     sink_->submitted(*frame, resources_);
     if (frame->problems) {
         invalid_.fetch_add(1, std::memory_order_relaxed);
         problems_.fetch_add(frame->problems, std::memory_order_relaxed);
     }
     last_hash_.store(frame->hash, std::memory_order_relaxed);
+    const uint32_t slot = static_cast<uint32_t>(frame - frames_);
+    jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
     {
         std::lock_guard lock(mutex_);
         latest_[0] = latest_[1];
-        latest_[1] = static_cast<uint32_t>(frame - frames_);
+        latest_[1] = slot;
         recording_slot_ = none;
     }
     recording_ = nullptr;

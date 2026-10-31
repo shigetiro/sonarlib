@@ -2,8 +2,9 @@
 // presenter.
 //
 // Every array is sized at init to the descriptor's capacities and never grows; begin() only resets counts. The
-// game thread writes a frame while it records and submits it. From then on, until the slot is free again, the
-// frame is read-only: the presenter and the sink read it, nobody writes it.
+// game thread writes a frame while it records and submits it, and then a worker derives the rest (render.hpp,
+// Preparation). From then on, until the slot is free again, the frame is read-only: the presenter and the sink
+// read it, nobody writes it.
 #pragma once
 
 #include <sonar/base/math.hpp>
@@ -88,7 +89,7 @@ struct sl_frame {
     uint32_t owner_underflows = 0; // sl_owner_end without a begin
     uint32_t owner_overflows = 0;  // sl_owner_begin past max_owner_depth
 
-    // ---- Derived at submit ----
+    // ---- Derived at submit: by the sink (draw_ok, copy_ok, hash, problems), then by a worker (the rest) ----
     sonar::Vector<sonar::Trs> trs;                // each transform decomposed
     sonar::Vector<sonar::Trs> local;              // each joint's transform relative to its root, decomposed
     sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend

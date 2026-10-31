@@ -249,10 +249,6 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         if (!finite(&f.xforms[i].world.m[0][0], 12) && p.add())
             SL_WARN("render", "frame %llu: transform %u (id %016" PRIx64 ") is not finite", serial, i + 1,
                     f.xforms[i].id);
-    for (uint32_t k = 1; k < f.sorted_count; ++k)
-        if (f.sorted[k].id == f.sorted[k - 1].id && (k + 1 == f.sorted_count || f.sorted[k + 1].id != f.sorted[k].id) &&
-            p.add())
-            SL_WARN("render", "frame %llu: transform id %016" PRIx64 " is set more than once", serial, f.sorted[k].id);
 
     for (uint32_t i = 0; i < f.draw_count; ++i) {
         const sl_draw_desc& d = f.draws[i].desc;

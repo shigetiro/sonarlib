@@ -105,6 +105,9 @@ class Renderer {
     // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
     void detect_cuts(const Frame& cur);
     bool cut_detected(uint32_t view) const;
+    // After blending: each transform's and view's previous shown value against what the last present showed,
+    // then remembers this present's.
+    void track_motion(const Frame& cur);
 
     bool initialized_ = false;
     Capacities caps_;
@@ -138,6 +141,26 @@ class Renderer {
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
     Vector<sl_mat34> out_xforms_;
     Vector<sl_view_desc> out_views_;
+    // What the last present showed, for motion vectors: transforms with a unique id, sorted by id, and the views.
+    struct ShownXform {
+        uint64_t id;
+        sl_mat34 world;
+    };
+    struct ShownView {
+        uint64_t id; // 0: matched by place
+        sl_camera camera;
+    };
+    uint64_t shown_serial_ = 0; // the current frame's serial at the last present; 0: nothing shown yet
+    Vector<ShownXform> shown_xforms_;
+    uint32_t shown_xform_count_ = 0;
+    Vector<ShownView> shown_views_;
+    uint32_t shown_view_count_ = 0;
+    // The presenter's motion output: per transform and per view, what the last present showed and whether that
+    // is the same object's history.
+    Vector<sl_mat34> previous_xforms_;
+    Vector<uint8_t> xform_history_;
+    Vector<sl_camera> previous_cameras_;
+    Vector<uint8_t> view_history_;
 
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};

@@ -1475,6 +1475,123 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     }
 }
 
+TEST_CASE("each present has what the last one showed, and whether it is the same object's history") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t a = SL_ID(1, 0), b = SL_ID(2, 0), c = SL_ID(3, 0), d = SL_ID(4, 0);
+    const uint64_t first_ids[5] = {a, b, d, d, 0};
+    const Mat34 first[5] = {place(0, 0, 0), place(10, 0, 0), place(1, 0, 0), place(2, 0, 0), place(5, 5, 5)};
+    submit_frame(mesh, material, first_ids, first, 5);
+
+    // The first present has no history: previous is current, so nothing moves.
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t i = 0; i < 5; ++i) {
+        CHECK_EQ(r.xform_history[i], 0u);
+        CHECK(same(r.previous_xforms[i], r.xforms[i]));
+    }
+    // Again on the same pair: what has an id once continues; repeated ids and transforms without one never do.
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.xform_history[0], 1u);
+    CHECK_EQ(r.xform_history[1], 1u);
+    for (uint32_t i = 2; i < 5; ++i)
+        CHECK_EQ(r.xform_history[i], 0u);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK(same(r.previous_xforms[i], first[i]));
+
+    // a moves on, b turns half around and snaps, c is new.
+    const uint64_t second_ids[4] = {a, b, c, 0};
+    const Mat34 second[4] = {place(2, 0, 0), place(10, 0, 0, pi), place(3, 0, 0), place(6, 6, 6)};
+    submit_frame(mesh, material, second_ids, second, 4);
+    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 4u);
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_ROTATION});
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
+    CHECK_EQ(r.xform_history[0], 1u);
+    CHECK(same(r.previous_xforms[0], first[0]));
+    for (uint32_t i = 1; i < 4; ++i) {
+        CHECK_EQ(r.xform_history[i], 0u);
+        CHECK(same(r.previous_xforms[i], second[i]));
+    }
+    // Within the pair, the snapped and the new continue from what the last present showed.
+    REQUIRE_EQ(sl_render_present(0.75f, &r), SL_OK);
+    CHECK_NEAR(r.previous_xforms[0].m[0][3], 0.5, 1e-6);
+    CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
+    CHECK_EQ(r.xform_history[1], 1u);
+    CHECK_EQ(r.xform_history[2], 1u);
+    CHECK_EQ(r.xform_history[3], 0u);
+    CHECK(same(r.previous_xforms[1], second[1]));
+
+    // Across the next pair, from the last present's blend.
+    const Mat34 third[3] = {place(4, 0, 0), place(10, 0, 0, pi), place(3, 0, 0)};
+    submit_frame(mesh, material, second_ids, third, 3);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_NEAR(r.previous_xforms[0].m[0][3], 1.5, 1e-6);
+    CHECK_NEAR(r.xforms[0].m[0][3], 3.0, 1e-6);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(r.xform_history[i], 1u);
+}
+
+TEST_CASE("each present has every view's last shown camera, matched as views match") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_camera cams[3];
+    for (int i = 0; i < 3; ++i) {
+        Mat34 view;
+        REQUIRE(sonar::inverse_affine(place(float(i) * 2, 0, 10), view));
+        cams[i].view = view;
+        cams[i].projection = Mat44{};
+    }
+    // Views: one matched by place, one by id that moves to another place, and one by id that cuts.
+    auto submit = [&](int i, bool cut) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        sl_view_desc vd = view_desc();
+        vd.camera = cams[i];
+        (void)sl_frame_view(f, &vd);
+        vd.id = 9;
+        const sl_view nine = sl_frame_view(f, &vd);
+        if (cut)
+            CHECK_EQ(sl_camera_cut(f, nine), SL_OK);
+        if (i != 0) {
+            vd.id = 0;
+            (void)sl_frame_view(f, &vd);
+        }
+        vd.id = 77;
+        (void)sl_frame_view(f, &vd);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    submit(0, false);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 3u);
+    for (uint32_t v = 0; v < 3; ++v)
+        CHECK_EQ(r.view_history[v], 0u);
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    for (uint32_t v = 0; v < 3; ++v) {
+        CHECK_EQ(r.view_history[v], 1u);
+        CHECK(same(r.previous_cameras[v], cams[0]));
+    }
+
+    // Views 0 (by place) and 77 (now at 3) continue, 9 cuts, and the new one at 2 has no view there before.
+    submit(1, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 4u);
+    CHECK_EQ(r.view_history[0], 1u);
+    CHECK_EQ(r.view_history[1], 0u);
+    CHECK_EQ(r.view_history[2], 0u);
+    CHECK_EQ(r.view_history[3], 1u);
+    CHECK(same(r.previous_cameras[0], cams[0]));
+    CHECK(same(r.previous_cameras[1], cams[1]));
+    CHECK(same(r.previous_cameras[2], cams[1]));
+    CHECK(same(r.previous_cameras[3], cams[0]));
+    Mat34 eye;
+    REQUIRE(sonar::inverse_affine(Mat34(r.views[0].camera.view), eye));
+    CHECK_NEAR(eye.m[0][3], 1.0, 1e-5);
+}
+
 TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {
     auto record = [](float x, bool reverse_snaps, bool joint = true, sl_anchor anchor = SL_ANCHOR_LEFT) {
         const sl_mesh mesh = make_mesh();

@@ -172,6 +172,57 @@ bool Renderer::cut_detected(uint32_t view) const {
     return view_candidates_[view] >= min_cut_uses && view_jumps_[view] * 2 > view_candidates_[view];
 }
 
+void Renderer::track_motion(const Frame& cur) {
+    // The last present's values are this one's history while the pair is the same, or across a new pair for what
+    // the pair matched. A frame the display skipped is not judged: a snap inside it goes unseen.
+    const bool same_pair = shown_serial_ == cur.serial;
+    for (uint32_t i = 0; i < cur.xform_count; ++i) {
+        previous_xforms_[i] = out_xforms_[i];
+        xform_history_[i] = 0;
+    }
+    // Only ids the frame has once have history, and only they are remembered.
+    const auto repeated = [&cur](uint32_t k) {
+        return (k > 0 && cur.sorted[k - 1].id == cur.sorted[k].id) ||
+               (k + 1 < cur.sorted_count && cur.sorted[k + 1].id == cur.sorted[k].id);
+    };
+    uint32_t j = 0;
+    for (uint32_t k = 0; k < cur.sorted_count; ++k) {
+        const IdIndex& c = cur.sorted[k];
+        while (j < shown_xform_count_ && shown_xforms_[j].id < c.id)
+            ++j;
+        if (j == shown_xform_count_ || shown_xforms_[j].id != c.id || repeated(k) ||
+            !(same_pair || xform_match_[c.index] != none))
+            continue;
+        previous_xforms_[c.index] = shown_xforms_[j].world;
+        xform_history_[c.index] = 1;
+    }
+    shown_xform_count_ = 0;
+    for (uint32_t k = 0; k < cur.sorted_count; ++k)
+        if (!repeated(k))
+            shown_xforms_[shown_xform_count_++] = {cur.sorted[k].id, out_xforms_[cur.sorted[k].index]};
+
+    // Views as match() pairs them: by id, or by place when neither has one.
+    for (uint32_t v = 0; v < cur.view_count; ++v) {
+        const uint64_t id = cur.views[v].id;
+        uint32_t u = none;
+        if (id == 0) {
+            if (v < shown_view_count_ && shown_views_[v].id == 0)
+                u = v;
+        } else {
+            for (uint32_t w = 0; w < shown_view_count_ && u == none; ++w)
+                if (shown_views_[w].id == id)
+                    u = w;
+        }
+        const bool history = u != none && (same_pair || view_match_[v] != none);
+        previous_cameras_[v] = history ? shown_views_[u].camera : out_views_[v].camera;
+        view_history_[v] = history ? 1 : 0;
+    }
+    for (uint32_t v = 0; v < cur.view_count; ++v)
+        shown_views_[v] = {cur.views[v].id, out_views_[v].camera};
+    shown_view_count_ = cur.view_count;
+    shown_serial_ = cur.serial;
+}
+
 sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     uint32_t prev_slot, cur_slot;
     {
@@ -212,6 +263,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             t <= 0.0f ? prev->views[u].camera : blend_camera(prev->views[u].camera, cur.views[v].camera, t);
     }
 
+    track_motion(cur);
+
     sl_resolved_frame r{};
     r.serial = cur.serial;
     r.previous_serial = prev ? prev->serial : 0;
@@ -226,6 +279,10 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.xforms = out_xforms_.data();
     r.snaps = xform_cause_.data();
     std::copy(std::begin(snap_counts_), std::end(snap_counts_), r.snap_counts);
+    r.previous_xforms = previous_xforms_.data();
+    r.xform_history = xform_history_.data();
+    r.previous_cameras = previous_cameras_.data();
+    r.view_history = view_history_.data();
     sink_->present(r, cur);
     presented_.fetch_add(1, std::memory_order_relaxed);
     if (out)

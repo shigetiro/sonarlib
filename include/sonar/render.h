@@ -1022,6 +1022,14 @@ typedef struct sl_resolved_frame {
     const sl_mat34* xforms; /* blended, indexed by sl_xform.id - 1 */
     const uint8_t* snaps;   /* sl_snap_cause per transform */
     uint32_t snap_counts[SL_SNAP_CAUSE_COUNT];
+    /* For motion vectors: what the previous present showed, per transform and per view (by id, or by place when
+       the view has none). History 1: the same object, continuing. 0: no history, such as a snap, a cut, a
+       transform or view new since then, or a transform without identity; its previous is its current, so it has
+       no motion and is reactive. */
+    const sl_mat34* previous_xforms;
+    const uint8_t* xform_history;
+    const sl_camera* previous_cameras; /* indexed as views */
+    const uint8_t* view_history;
 } sl_resolved_frame;
 
 /* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)

@@ -140,6 +140,8 @@ A draw with no identity is drawn at its current-tick state, without blending.
 | `sl_camera_cut(frame, view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
 | Scene load, or a history gap longer than 250 ms | Snap everything |
 
+**Motion vectors.** A present also hands back what the last present showed for each transform and view, and whether that is the same object's history. A snap's first present has none, so temporal effects treat it as new content rather than smearing it ([rendering.md](rendering.md), Motion vectors).
+
 **Identity reuse.** Kits call `sl_xform_forget(owner)` when an object is destroyed, so a new object at a reused address is not blended with the old one. Keys also carry a generation number when the kit has one.
 
 ### Hierarchies

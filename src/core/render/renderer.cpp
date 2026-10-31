@@ -187,7 +187,10 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
         !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
-        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views))
+        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) || !shown_xforms_.resize(caps_.xforms) ||
+        !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
+        !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
+        !view_history_.resize(caps_.views))
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {

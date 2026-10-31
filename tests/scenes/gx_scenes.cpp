@@ -120,6 +120,19 @@ struct Memory {
         }
         return address;
     }
+    uint32_t add16(const std::vector<uint16_t>& texels) {
+        const uint32_t address = start();
+        for (uint16_t t : texels) {
+            bytes.push_back(static_cast<uint8_t>(t >> 8));
+            bytes.push_back(static_cast<uint8_t>(t));
+        }
+        return address;
+    }
+    uint32_t add8(const std::vector<uint8_t>& texels) {
+        const uint32_t address = start();
+        bytes.insert(bytes.end(), texels.begin(), texels.end());
+        return address;
+    }
     uint32_t add8(std::initializer_list<uint8_t> texels) {
         const uint32_t address = start();
         bytes.insert(bytes.end(), texels);
@@ -130,6 +143,14 @@ struct Memory {
         return base + static_cast<uint32_t>(bytes.size());
     }
 };
+
+// Loads count palette entries from address into TMEM at unit (512 bytes each), count a multiple of 16, and points
+// texture map 0's palette at them in a palette format.
+Stream& palette(Stream& s, uint32_t address, uint32_t count, uint32_t unit, sl_gx_tlut_format format) {
+    return s.bp(0x64, address >> 5)
+        .bp(0x65, unit | count / 16 << 10)
+        .bp(0x98, unit | static_cast<uint32_t>(format) << 10);
+}
 
 // The EFB as gx_stream sets it up, with its overlay's orthographic projection and the identity at matrix 6, so
 // positions are EFB pixels, and GXInit's TEV defaults.
@@ -477,5 +498,111 @@ SCENE(gx_copies) {
     copied(104, 8, 16, SL_GX_TF_RGBA8, half);
     copied(8, 64, 32, SL_GX_TF_I8, intensity);
     copied(56, 64, 32, SL_GX_TF_RGBA8, cleared);
+    play(s, memory);
+}
+
+// The texture formats gx_textures and gx_texture_channels leave out, and the palette formats, through the front end:
+// each texture across a 32-pixel square over the clear color, 32, 32, 48, sampled nearest with texel edges between
+// pixel centers, its color and alpha replacing the vertex's. Top row: I4, its 8 x 8 intensities (2x + y) mod 16,
+// drawn opaque; then blended by their alpha, IA4's 8 x 4, alpha 2x + 1 and intensity 15 - 5y in 4 bits; RGBA8's 4 x
+// 4, red 80x, green 80y, blue 200 and alpha 255 - 60y; and CMPR's four blocks: red and blue alternating, green and
+// transparent, white over black, and blue, yellow and transparent. Its blocks keep to their colors at the ends and
+// to the transparent texel of a block of two equal colors, as BC1 decodes the averaged texels a GPU's own way.
+// Bottom row: CI4 through 16 RGB565 entries, red 2i, green 63 - 4i and blue 16, drawn opaque; then blended, CI8's
+// indices 0x80 and up through IA8 entries, alpha 255 or 100 and intensity 8 per entry; CI14X2's 4 x 4 through
+// RGB5A3, its top two index bits ignored, entries 0x100 and up opaque red 8x and green 31, entries 0 to 3 white at
+// alpha 3 of 7; and CI4's indices again through another palette, IA8 white at alpha 255 - 16i, which is a texture
+// of its own.
+SCENE(gx_texture_formats) {
+    Memory memory;
+    std::vector<uint8_t> i4(32);
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; x += 2)
+            i4[y * 4 + x / 2] = static_cast<uint8_t>(((2 * x + y) % 16) << 4 | (2 * (x + 1) + y) % 16);
+    const uint32_t intensity4 = memory.add8(i4);
+    std::vector<uint8_t> ia4(32);
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 8; ++x)
+            ia4[y * 8 + x] = static_cast<uint8_t>((2 * x + 1) << 4 | (15 - 5 * y));
+    const uint32_t intensity_alpha4 = memory.add8(ia4);
+    std::vector<uint8_t> rgba8(64);
+    for (uint32_t i = 0; i < 16; ++i) {
+        const uint32_t x = i % 4, y = i / 4;
+        rgba8[2 * i] = static_cast<uint8_t>(255 - 60 * y);
+        rgba8[2 * i + 1] = static_cast<uint8_t>(80 * x);
+        rgba8[32 + 2 * i] = static_cast<uint8_t>(80 * y);
+        rgba8[32 + 2 * i + 1] = 200;
+    }
+    const uint32_t color8 = memory.add8(rgba8);
+    // Each block: its two colors, big-endian, then a byte a row, the leftmost texel's index in the top bits.
+    const uint32_t compressed = memory.add8({0xF8, 0x00, 0x00, 0x1F, 0x11, 0x44, 0x11, 0x44,   // red > blue
+                                             0x07, 0xE0, 0x07, 0xE0, 0x0F, 0x0F, 0x0F, 0x0F,   // green = green
+                                             0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x55, 0x55,   // white > black
+                                             0x00, 0x1F, 0xFF, 0xE0, 0x1F, 0x1F, 0xFF, 0x00}); // blue < yellow
+    std::vector<uint8_t> ci4(32);
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; x += 2)
+            ci4[y * 4 + x / 2] = static_cast<uint8_t>(((x + y) % 16) << 4 | (x + 1 + y) % 16);
+    const uint32_t indices4 = memory.add8(ci4);
+    std::vector<uint16_t> rgb565(16);
+    for (uint32_t i = 0; i < 16; ++i)
+        rgb565[i] = static_cast<uint16_t>((2 * i) << 11 | (63 - 4 * i) << 5 | 16);
+    const uint32_t palette565 = memory.add16(rgb565);
+    std::vector<uint8_t> ci8(32);
+    for (uint32_t i = 0; i < 32; ++i)
+        ci8[i] = static_cast<uint8_t>(0x80 + i);
+    const uint32_t indices8 = memory.add8(ci8);
+    std::vector<uint16_t> ia8(0xA0);
+    for (uint32_t k = 0; k < 32; ++k)
+        ia8[0x80 + k] = static_cast<uint16_t>((k % 8 < 4 ? 255u : 100u) << 8 | 8 * k);
+    const uint32_t palette_ia8 = memory.add16(ia8);
+    const uint32_t indices14 = memory.add16({0x0100, 0x0101, 0x0102, 0x0103, //
+                                             0xC100, 0xC101, 0xC102, 0xC103, //
+                                             0x0000, 0x0001, 0x0002, 0x0003, //
+                                             0x4103, 0x8002, 0x4101, 0x8000});
+    std::vector<uint16_t> rgb5a3(0x110);
+    for (uint32_t x = 0; x < 4; ++x) {
+        rgb5a3[0x100 + x] = static_cast<uint16_t>(0x8000u | (8 * x) << 10 | 31u << 5);
+        rgb5a3[x] = static_cast<uint16_t>(3u << 12 | 0xFFFu);
+    }
+    const uint32_t palette5a3 = memory.add16(rgb5a3);
+    std::vector<uint16_t> white(16);
+    for (uint32_t i = 0; i < 16; ++i)
+        white[i] = static_cast<uint16_t>((255 - 16 * i) << 8 | 255);
+    const uint32_t palette_white = memory.add16(white);
+
+    Stream s;
+    textured_efb(s);
+    s.bp(0xC0, color_replace).bp(0xC1, alpha_replace);
+    const auto square = [&s](float x, float y, uint32_t blend) {
+        s.bp(0x41, blend);
+        s.draw(0x80, 4)
+            .vertex(x, y, 0, 0xFFFFFFFF, 0, 0)
+            .vertex(x + 32, y, 0, 0xFFFFFFFF, 1, 0)
+            .vertex(x + 32, y + 32, 0, 0xFFFFFFFF, 1, 1)
+            .vertex(x, y + 32, 0, 0xFFFFFFFF, 0, 1);
+    };
+    texmap(s, 0, 0, 8, 8, SL_GX_TF_I4, intensity4);
+    square(8, 12, opaque);
+    texmap(s, 0, 0, 8, 4, SL_GX_TF_IA4, intensity_alpha4);
+    square(48, 12, blend_alpha);
+    texmap(s, 0, 0, 4, 4, SL_GX_TF_RGBA8, color8);
+    square(88, 12, blend_alpha);
+    texmap(s, 0, 0, 8, 8, SL_GX_TF_CMPR, compressed);
+    square(128, 12, blend_alpha);
+
+    texmap(s, 0, 0, 8, 8, SL_GX_TF_CI4, indices4);
+    palette(s, palette565, 16, 0x300, SL_GX_TL_RGB565);
+    square(8, 60, opaque);
+    texmap(s, 0, 0, 8, 4, SL_GX_TF_CI8, indices8);
+    palette(s, palette_ia8, 0xA0, 0x310, SL_GX_TL_IA8);
+    square(48, 60, blend_alpha);
+    texmap(s, 0, 0, 4, 4, SL_GX_TF_CI14X2, indices14);
+    palette(s, palette5a3, 0x110, 0x320, SL_GX_TL_RGB5A3);
+    square(88, 60, blend_alpha);
+    texmap(s, 0, 0, 8, 8, SL_GX_TF_CI4, indices4);
+    palette(s, palette_white, 16, 0x330, SL_GX_TL_IA8);
+    square(128, 60, blend_alpha);
+
     play(s, memory);
 }

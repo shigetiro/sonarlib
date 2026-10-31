@@ -25,7 +25,7 @@ int sl_test_gx_frontend_c(void) {
     if (sl_gxf_material(NULL, SL_GX_TRIANGLES, &material) != 0)
         return 5;
     float uv[2] = {1.0f, 1.0f};
-    sl_gxf_texcoord(NULL, NULL, NULL, 0, uv);
+    sl_gxf_texcoord(NULL, NULL, NULL, NULL, 0, uv);
     if (uv[0] != 0.0f || uv[1] != 0.0f)
         return 6;
     uint8_t color[4] = {1, 1, 1, 1};

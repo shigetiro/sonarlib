@@ -306,6 +306,11 @@ float light_scale(const uint32_t* xf_memory, uint32_t index, const float (&pos)[
     return attn * (c.diffuse == SL_GX_DF_SIGN ? diffuse : std::max(0.0f, diffuse));
 }
 
+// Texture coordinate texcoord's generated coordinates, divided by q, with colors as the lighting channels' colors
+// for the color generators: sl_gxf_texcoord.
+void texcoord_of(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v,
+                 const uint8_t (&colors)[2][4], uint32_t texcoord, float (&out)[2]);
+
 // Lighting channel channel's color and alpha for vertex v, taking vtx as its vertex color: sl_gxf_channel_color.
 void channel_color(const sl_gx_material& m, const sl_gx_material_params& params, const uint32_t* xf_memory,
                    const sl_gx_vertex& v, const uint8_t (&vtx)[4], uint32_t channel, uint8_t (&out)[4]) {
@@ -650,6 +655,11 @@ struct sl_gxf {
         const uint32_t channel = ras == SL_GX_COLOR1A1 && m.xf_channel_count > 1 ? 1 : 0;
         const bool lit = m.xf_channel_count > 0 && (ras == SL_GX_COLOR0A0 || ras == SL_GX_COLOR1A1);
         const bool zero = m.xf_channel_count > 0 && !lit;
+        // Color generators read both channels' lit colors.
+        bool color_texgen = false;
+        for (uint32_t t = 0; t < m.xf_texgen_count && t < 8; ++t)
+            color_texgen =
+                color_texgen || m.texgens[t].type == SL_GX_TEXGEN_COLOR0 || m.texgens[t].type == SL_GX_TEXGEN_COLOR1;
 
         // The first stage's texture, when it reads one that is found. A combiner that leaves the rasterized color
         // or alpha out takes the texture's alone: the vertex's is white.
@@ -680,7 +690,10 @@ struct sl_gxf {
             else
                 transform(position_matrix(xf_memory, in.position_matrix), in.position, out.position);
             static constexpr uint8_t white[4] = {255, 255, 255, 255};
-            const uint8_t (&vtx)[4] = has_color[channel] ? in.color[channel] : has_color[0] ? in.color[0] : white;
+            const auto vertex_color = [&](uint32_t c) -> const uint8_t (&)[4] {
+                return has_color[c] ? in.color[c] : has_color[0] ? in.color[0] : white;
+            };
+            const uint8_t (&vtx)[4] = vertex_color(channel);
             if (lit)
                 channel_color(m, params, xf_memory, in, vtx, channel, out.color);
             else if (zero)
@@ -689,7 +702,14 @@ struct sl_gxf {
                 std::memcpy(out.color, vtx, sizeof out.color);
             out.uv[0] = out.uv[1] = 0.0f;
             if (texture.id) {
-                sl_gxf_texcoord(&m, xf_memory, &in, m.stages[0].texcoord, out.uv);
+                uint8_t colors[2][4] = {};
+                for (uint32_t c = 0; c < 2 && color_texgen; ++c) {
+                    if (c < m.xf_channel_count)
+                        channel_color(m, params, xf_memory, in, vertex_color(c), c, colors[c]);
+                    else
+                        std::memcpy(colors[c], vertex_color(c), sizeof colors[c]);
+                }
+                texcoord_of(m, xf_memory, in, colors, m.stages[0].texcoord, out.uv);
                 if (!use.ras_color)
                     out.color[0] = out.color[1] = out.color[2] = 255;
                 if (!use.ras_alpha)
@@ -1078,8 +1098,8 @@ float xf_dot(const uint32_t* xf_memory, uint32_t address, uint32_t row, const fl
 
 // A generator's output before the rasterizer's divide, as Dolphin's vertex shader generator computes it. depth
 // bounds an emboss generator's chain of sources.
-void texgen_output(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v, uint32_t index,
-                   uint32_t depth, float (&out)[3]) {
+void texgen_output(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v,
+                   const uint8_t (&colors)[2][4], uint32_t index, uint32_t depth, float (&out)[3]) {
     out[0] = out[1] = 0.0f;
     out[2] = 1.0f;
     if (index >= m.xf_texgen_count || index >= 8 || depth > 8)
@@ -1087,13 +1107,14 @@ void texgen_output(const sl_gx_material& m, const uint32_t* xf_memory, const sl_
     const sl_gx_texgen& t = m.texgens[index];
     if (t.type == SL_GX_TEXGEN_EMBOSS) {
         // The light's offset along the normal is left out.
-        texgen_output(m, xf_memory, v, t.emboss_source, depth + 1, out);
+        texgen_output(m, xf_memory, v, colors, t.emboss_source, depth + 1, out);
         return;
     }
     if (t.type == SL_GX_TEXGEN_COLOR0 || t.type == SL_GX_TEXGEN_COLOR1) {
-        // The vertex's color 0 stands in for the lit channel's.
-        out[0] = static_cast<float>(v.color[0][0]) / 255.0f;
-        out[1] = static_cast<float>(v.color[0][1]) / 255.0f;
+        // The lit channel's red and green.
+        const uint8_t (&color)[4] = colors[t.type == SL_GX_TEXGEN_COLOR1 ? 1 : 0];
+        out[0] = static_cast<float>(color[0]) / 255.0f;
+        out[1] = static_cast<float>(color[1]) / 255.0f;
         return;
     }
     if (t.type != SL_GX_TEXGEN_REGULAR)
@@ -1141,22 +1162,37 @@ void texgen_output(const sl_gx_material& m, const uint32_t* xf_memory, const sl_
         out[row] = xf_dot(xf_memory, post_matrix, row, post);
 }
 
+void texcoord_of(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v,
+                 const uint8_t (&colors)[2][4], uint32_t texcoord, float (&out)[2]) {
+    float stq[3];
+    texgen_output(m, xf_memory, v, colors, texcoord, 0, stq);
+    const bool projected =
+        texcoord < 8 && m.texgens[texcoord].projected && m.texgens[texcoord].type == SL_GX_TEXGEN_REGULAR;
+    const float q = projected && stq[2] != 0.0f ? stq[2] : 1.0f;
+    out[0] = stq[0] / q;
+    out[1] = stq[1] / q;
+}
+
 } // namespace
 
-void sl_gxf_texcoord(const sl_gx_material* material, const uint32_t* xf_memory, const sl_gx_vertex* vertex,
-                     uint32_t texcoord, float out[2]) {
+void sl_gxf_texcoord(const sl_gx_material* material, const sl_gx_material_params* params, const uint32_t* xf_memory,
+                     const sl_gx_vertex* vertex, uint32_t texcoord, float out[2]) {
     if (!out)
         return;
     out[0] = out[1] = 0.0f;
     if (!material || !xf_memory || !vertex)
         return;
-    float stq[3];
-    texgen_output(*material, xf_memory, *vertex, texcoord, 0, stq);
-    const bool projected = texcoord < 8 && material->texgens[texcoord].projected &&
-                           material->texgens[texcoord].type == SL_GX_TEXGEN_REGULAR;
-    const float q = projected && stq[2] != 0.0f ? stq[2] : 1.0f;
-    out[0] = stq[0] / q;
-    out[1] = stq[1] / q;
+    uint8_t colors[2][4];
+    for (uint32_t c = 0; c < 2; ++c) {
+        if (params && c < material->xf_channel_count)
+            channel_color(*material, *params, xf_memory, *vertex, vertex->color[c], c, colors[c]);
+        else
+            std::memcpy(colors[c], vertex->color[c], sizeof colors[c]);
+    }
+    float uv[2];
+    texcoord_of(*material, xf_memory, *vertex, colors, texcoord, uv);
+    out[0] = uv[0];
+    out[1] = uv[1];
 }
 
 void sl_gxf_channel_color(const sl_gx_material* material, const sl_gx_material_params* params,

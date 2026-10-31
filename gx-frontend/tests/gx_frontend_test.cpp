@@ -821,7 +821,7 @@ TEST_CASE("gx front end: texture coordinates generate as the XF unit generates t
     m.texgens[0].row = SL_GX_ROW_TEX0 + 1;
     v.texture_matrix[0] = 30;
     set_matrix(xf, 120, {2, 0, 0, 0, 0, 1, 0, 0.5f});
-    sl_gxf_texcoord(&m, xf.data(), &v, 0, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 0, uv);
     CHECK_EQ(uv[0], 0.5f);
     CHECK_EQ(uv[1], 1.25f);
 
@@ -831,56 +831,71 @@ TEST_CASE("gx front end: texture coordinates generate as the XF unit generates t
     m.texgens[1].projected = 1;
     v.texture_matrix[1] = 33;
     set_matrix(xf, 132, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
-    sl_gxf_texcoord(&m, xf.data(), &v, 1, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 1, uv);
     CHECK_EQ(uv[0], 0.5f);
     CHECK_EQ(uv[1], 0.75f);
     // AB11 reads the position's z as 1, so q is 1 too.
     m.texgens[1].abc1 = 0;
-    sl_gxf_texcoord(&m, xf.data(), &v, 1, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 1, uv);
     CHECK_EQ(uv[0], 2.0f);
     CHECK_EQ(uv[1], 3.0f);
     // A q of 0 is not divided by.
     set_matrix(xf, 140, {0, 0, 0, 0});
-    sl_gxf_texcoord(&m, xf.data(), &v, 1, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 1, uv);
     CHECK_EQ(uv[0], 2.0f);
 
     // Generator 2 embosses generator 0, without the light's offset; generator 3 is color 0's red and green.
     m.texgens[2].type = SL_GX_TEXGEN_EMBOSS;
     m.texgens[2].emboss_source = 0;
     m.texgens[3].type = SL_GX_TEXGEN_COLOR0;
-    sl_gxf_texcoord(&m, xf.data(), &v, 2, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 2, uv);
     CHECK_EQ(uv[0], 0.5f);
     CHECK_EQ(uv[1], 1.25f);
-    sl_gxf_texcoord(&m, xf.data(), &v, 3, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 3, uv);
     CHECK_EQ(uv[0], 1.0f);
     CHECK_EQ(uv[1], 0.2f);
+    // With params and a channel, its lit color: here channel 0 unlit, its material register's. Without channel 1, a
+    // COLOR1 generator reads the vertex's color 1.
+    sl_gx_material_params params{};
+    params.material[0][0] = 51;
+    params.material[0][1] = 255;
+    m.xf_channel_count = 1;
+    sl_gxf_texcoord(&m, &params, xf.data(), &v, 3, uv);
+    CHECK_EQ(uv[0], 0.2f);
+    CHECK_EQ(uv[1], 1.0f);
+    m.texgens[3].type = SL_GX_TEXGEN_COLOR1;
+    v.color[1][1] = 255;
+    sl_gxf_texcoord(&m, &params, xf.data(), &v, 3, uv);
+    CHECK_EQ(uv[0], 0.0f);
+    CHECK_EQ(uv[1], 1.0f);
+    m.xf_channel_count = 0;
 
     // Dual texturing: generator 0's (0.5, 1.25, 1) normalized, then through post matrix 2 at 0x508, which swaps s
     // and t and moves s by 1.
     m.dual_texture = 1;
     m.texgens[0].post_matrix = 2;
     set_matrix(xf, 0x508, {0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0});
-    sl_gxf_texcoord(&m, xf.data(), &v, 0, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 0, uv);
     CHECK_EQ(uv[0], 2.25f);
     CHECK_EQ(uv[1], 0.5f);
     m.texgens[0].post_normalize = 1;
     const float length = std::sqrt(0.25f + 1.5625f + 1.0f);
-    sl_gxf_texcoord(&m, xf.data(), &v, 0, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 0, uv);
     CHECK_NEAR(uv[0], 1.25f / length + 1.0f, 1e-6f);
     CHECK_NEAR(uv[1], 0.5f / length, 1e-6f);
 
     // Generators past the count, or past 7, and null arguments give (0, 0).
     uv[0] = uv[1] = 9.0f;
-    sl_gxf_texcoord(&m, xf.data(), &v, 4, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 4, uv);
     CHECK_EQ(uv[0], 0.0f);
     CHECK_EQ(uv[1], 0.0f);
     uv[0] = 9.0f;
-    sl_gxf_texcoord(&m, xf.data(), &v, 8, uv);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 8, uv);
     CHECK_EQ(uv[0], 0.0f);
     uv[0] = 9.0f;
-    sl_gxf_texcoord(nullptr, xf.data(), &v, 0, uv);
+    sl_gxf_texcoord(nullptr, nullptr, xf.data(), &v, 0, uv);
     CHECK_EQ(uv[0], 0.0f);
-    sl_gxf_texcoord(&m, xf.data(), &v, 0, nullptr);
+    sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 0, nullptr);
 }
 
 TEST_CASE("gx front end: a first stage that reads a texture binds it, made once for each content") {

@@ -1,10 +1,12 @@
 // The transitional GX front end (gx_frontend.h): GX state from the stream, draws gathered into meshes per kind of
-// primitive, and fixed-function stand-ins for GX materials, recorded into native frames.
+// primitive, fixed-function stand-ins for GX materials and native textures for their first stage's texture map,
+// recorded into native frames.
 #include <sonar/gx_frontend.h>
 
 #include <sonar/gx/texture.h>
 
 #include <sonar/base/endian.h>
+#include <sonar/base/hash.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 
@@ -20,6 +22,10 @@ using sonar::Vector;
 
 constexpr uint32_t default_max_vertices = 65535; // the most one GX draw holds
 constexpr float depth_scale = 16777215.0f;       // the EFB's 24-bit depth
+constexpr uint32_t texmap_count = 8;
+constexpr uint32_t max_levels = 11;                   // of a 1024 x 1024 texture, the largest GX takes
+constexpr uint64_t texture_records_kept = 30;         // records a texture no draw binds stays cached for
+constexpr uint64_t texture_seed = 0x736c676674657831; // "slgftex1"
 
 // The kinds of mesh a frame's draws gather into, as sl_primitive numbers them.
 constexpr uint32_t mesh_kind_count = 3;
@@ -91,7 +97,7 @@ struct CachedMaterial {
     sl_material handle;
 };
 
-// A gathered draw: a range of one kind's indices, in one view, with one material and transform.
+// A gathered draw: a range of one kind's indices, in one view, with one material, transform and texture.
 struct Draw {
     uint32_t view; // index into the frame's views
     uint32_t kind;
@@ -99,7 +105,62 @@ struct Draw {
     sl_material material;
     bool transformed; // false: positions are in view space already
     sl_mat34 matrix;
+    sl_texture texture; // the zero handle: untextured
+    sl_sampler_desc sampler;
 };
+
+// A native texture made from a texture map's levels, found again by a hash of their texels and palette.
+struct CachedTexture {
+    uint64_t hash;
+    sl_texture handle;
+    uint64_t used; // the record that last bound it
+};
+
+// What a texture map's texture was found to be, kept until its registers, texture memory or the cache change.
+struct FoundTexture {
+    uint64_t serial = 0; // the texture serial it was found at; 0: never
+    uint32_t cached = 0; // its index into the cache, when bound
+    bool bound = false;  // false: the map's draws are drawn untextured
+    sl_sampler_desc sampler{};
+};
+
+// How a draw's first TEV stage uses its texture and its rasterized color, which the stand-in multiplies.
+struct StageUse {
+    bool texture;   // the color or the alpha combiner reads the texture
+    bool ras_color; // the color combiner reads the rasterized color or alpha
+    bool ras_alpha; // the alpha combiner reads the rasterized alpha
+};
+
+bool reads(const sl_gx_tev_combiner& c, uint32_t arg) { return c.a == arg || c.b == arg || c.c == arg || c.d == arg; }
+
+StageUse stage_use(const sl_gx_material& m) {
+    const sl_gx_tev_stage& s = m.stages[0];
+    StageUse use{};
+    use.texture = s.texmap < texmap_count &&
+                  (reads(s.color, SL_GX_CC_TEXC) || reads(s.color, SL_GX_CC_TEXA) || reads(s.alpha, SL_GX_CA_TEXA));
+    use.ras_color = reads(s.color, SL_GX_CC_RASC) || reads(s.color, SL_GX_CC_RASA);
+    use.ras_alpha = reads(s.alpha, SL_GX_CA_RASA);
+    return use;
+}
+
+sl_wrap native_wrap(uint32_t wrap) {
+    if (wrap == SL_GX_CLAMP)
+        return SL_WRAP_CLAMP;
+    return wrap == SL_GX_MIRROR ? SL_WRAP_MIRROR : SL_WRAP_REPEAT; // 3 repeats
+}
+
+// Bytes core takes one level of a texture in target in: sl_texture_desc's packing.
+size_t native_level_bytes(sl_gx_target target, uint32_t width, uint32_t height) {
+    const size_t w = width, h = height;
+    switch (target) {
+    case SL_GX_TARGET_RGBA8: return w * h * 4;
+    case SL_GX_TARGET_R8: return w * h;
+    case SL_GX_TARGET_RG8:
+    case SL_GX_TARGET_RGB565: return w * h * 2;
+    case SL_GX_TARGET_BC1: return ((w + 3) / 4) * ((h + 3) / 4) * 8;
+    default: return 0;
+    }
+}
 
 // The alpha cutoff an alpha test comes to when one comparison decides it: GEQUAL or GREATER against a reference.
 float cutoff_of(uint32_t comp, uint32_t ref) {
@@ -179,8 +240,9 @@ void transform(const sl_mat34& m, const float in[3], float out[3]) {
 const sl_vertex_attribute vertex_attributes[] = {
     {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_gxf_vertex, position)},
     {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(sl_gxf_vertex, color)},
+    {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(sl_gxf_vertex, uv)},
 };
-static_assert(sizeof(sl_gxf_vertex) == 16, "sl_gxf_vertex has padding");
+static_assert(sizeof(sl_gxf_vertex) == 24, "sl_gxf_vertex has padding");
 
 } // namespace
 
@@ -205,6 +267,24 @@ struct sl_gxf {
     sl_mesh meshes[mesh_kind_count]{};
 
     Vector<CachedMaterial> materials;
+
+    // Native textures by their contents, and what each texture map's texture was found to be. The serial moves at
+    // each write that may change a map's texture: its registers, a load into texture memory, new state or new
+    // commands, whose memory may have changed.
+    Vector<CachedTexture> textures;
+    FoundTexture found[texmap_count];
+    uint64_t texture_serial = 1;
+    uint64_t records = 0;
+    Vector<uint8_t> decoded; // a texture's levels, decoded for sl_texture_create
+
+    void textures_changed() { ++texture_serial; }
+
+    void release_textures() {
+        for (const CachedTexture& t : textures)
+            sl_texture_release(t.handle);
+        textures.clear();
+        textures_changed();
+    }
 
     sl_material material(const MaterialKey& key) {
         for (const CachedMaterial& m : materials)
@@ -316,6 +396,87 @@ struct sl_gxf {
         return true;
     }
 
+    // Texture map index's texture as a native texture and how the map samples it. Its levels decode to the format's
+    // native target, a CI format's to RGBA8 through its palette; the first level that is out of reach or does not
+    // decode ends them. Its texels and palette are hashed, and a texture of the same hash is bound again instead of
+    // made. Unbound when no level is found or the render module refuses the texture.
+    const FoundTexture& find_texture(uint32_t index) {
+        FoundTexture& f = found[index];
+        if (f.serial == texture_serial) {
+            if (f.bound)
+                textures[f.cached].used = records;
+            return f;
+        }
+        f = {};
+        f.serial = texture_serial;
+        sl_gx_texmap map;
+        if (!sl_gx_texmap_decode(&registers, index, &map))
+            return f;
+        sl_gxf_sampler(&map, &f.sampler);
+        sl_gx_target target = sl_gx_native_target(static_cast<sl_gx_texture_format>(map.format));
+        if (target > SL_GX_TARGET_BC1)
+            target = SL_GX_TARGET_RGBA8;
+
+        sl_gx_texture levels[max_levels];
+        uint32_t count = 0;
+        size_t total = 0;
+        while (count < map.levels && count < max_levels && texture_level(index, count, levels[count])) {
+            const size_t bytes = native_level_bytes(target, levels[count].width, levels[count].height);
+            if (sl_gx_texture_decoded_size(&levels[count], target) != bytes)
+                break;
+            total += bytes;
+            ++count;
+        }
+        if (count == 0)
+            return f;
+
+        sl_hash_state state;
+        sl_hash_reset(&state, texture_seed);
+        const sl_gx_texture& first = levels[0];
+        const uint32_t header[6] = {map.format,
+                                    first.width,
+                                    first.height,
+                                    count,
+                                    static_cast<uint32_t>(target),
+                                    first.tlut ? static_cast<uint32_t>(first.tlut_format) : 0u};
+        sl_hash_update(&state, header, sizeof header);
+        for (uint32_t i = 0; i < count; ++i)
+            sl_hash_update(&state, levels[i].data, levels[i].size);
+        if (first.tlut)
+            sl_hash_update(&state, first.tlut, size_t{first.tlut_count} * 2);
+        const uint64_t hash = sl_hash_digest(&state);
+
+        for (size_t i = 0; i < textures.size(); ++i)
+            if (textures[i].hash == hash) {
+                textures[i].used = records;
+                f.cached = static_cast<uint32_t>(i);
+                f.bound = true;
+                return f;
+            }
+        if (!decoded.resize(total))
+            return f;
+        size_t offset = 0;
+        for (uint32_t i = 0; i < count; ++i)
+            offset += sl_gx_texture_decode(&levels[i], target, decoded.data() + offset, total - offset);
+        sl_texture_desc d{};
+        d.width = first.width;
+        d.height = first.height;
+        d.format = static_cast<sl_texture_format>(target);
+        d.mip_count = count;
+        d.data = decoded.data();
+        d.debug_name = "gx texture";
+        const sl_texture handle = sl_texture_create(&d);
+        if (!handle.id)
+            return f;
+        if (!textures.push_back({hash, handle, records})) {
+            sl_texture_release(handle);
+            return f;
+        }
+        f.cached = static_cast<uint32_t>(textures.size() - 1);
+        f.bound = true;
+        return f;
+    }
+
     void xf_write(uint32_t address, const void* values, uint32_t count) {
         const auto* p = static_cast<const uint8_t*>(values);
         for (uint32_t i = 0; i < count && address + i < SL_GXF_XF_MEMORY_WORDS; ++i)
@@ -355,6 +516,19 @@ struct sl_gxf {
         const bool color_vtx = m.xf_channel_count == 0 || m.channels[0].material_src == SL_GX_SRC_VTX;
         const bool alpha_vtx = m.xf_channel_count == 0 || m.channels[2].material_src == SL_GX_SRC_VTX;
 
+        // The first stage's texture, when it reads one that is found. A combiner that leaves the rasterized color
+        // or alpha out takes the texture's alone: the vertex's is white.
+        const StageUse use = stage_use(m);
+        sl_texture texture{};
+        sl_sampler_desc sampler{};
+        if (use.texture) {
+            const FoundTexture& f = find_texture(m.stages[0].texmap);
+            if (f.bound) {
+                texture = textures[f.cached].handle;
+                sampler = f.sampler;
+            }
+        }
+
         bool shared = true;
         for (uint32_t i = 1; i < draw.vertex_count; ++i)
             shared = shared && draw.vertices[i].position_matrix == draw.vertices[0].position_matrix;
@@ -375,6 +549,14 @@ struct sl_gxf {
             for (uint32_t c = 0; c < 3; ++c)
                 out.color[c] = color_vtx ? vtx[c] : params.material[0][c];
             out.color[3] = alpha_vtx ? vtx[3] : params.material[0][3];
+            out.uv[0] = out.uv[1] = 0.0f;
+            if (texture.id) {
+                sl_gxf_texcoord(&m, xf_memory, &in, m.stages[0].texcoord, out.uv);
+                if (!use.ras_color)
+                    out.color[0] = out.color[1] = out.color[2] = 255;
+                if (!use.ras_alpha)
+                    out.color[3] = 255;
+            }
         }
 
         Vector<uint32_t>& list = indices[kind];
@@ -388,12 +570,14 @@ struct sl_gxf {
             Draw& last = draws.back();
             if (last.view == view_index && last.kind == kind && last.material.id == material_handle.id &&
                 last.transformed == shared && last.first + last.count == first &&
-                (!shared || std::memcmp(&last.matrix, &shared_matrix, sizeof shared_matrix) == 0)) {
+                (!shared || std::memcmp(&last.matrix, &shared_matrix, sizeof shared_matrix) == 0) &&
+                last.texture.id == texture.id && std::memcmp(&last.sampler, &sampler, sizeof sampler) == 0) {
                 last.count += count;
                 return 0;
             }
         }
-        Draw d{view_index, kind, static_cast<uint32_t>(first), count, material_handle, shared, shared_matrix};
+        Draw d{view_index, kind,   static_cast<uint32_t>(first), count, material_handle, shared, shared_matrix,
+               texture,    sampler};
         return draws.push_back(d) ? 0 : 1;
     }
 
@@ -413,7 +597,11 @@ struct sl_gxf {
         c.bp = [](void* user, uint32_t value) {
             auto* self = static_cast<sl_gxf*>(user);
             sl_gx_register_bp_write(&self->registers, value);
-            if (value >> 24 == 0x63)
+            // The loads into texture memory, 0x60 to 0x65, and the texture maps' registers, 0x80 to 0xBB.
+            const uint32_t reg = value >> 24;
+            if ((reg >= 0x60 && reg <= 0x65) || (reg >= 0x80 && reg <= 0xBB))
+                self->textures_changed();
+            if (reg == 0x63)
                 self->preload();
             else if (value >> 24 == 0x65)
                 self->load_tlut();
@@ -460,7 +648,7 @@ struct sl_gxf {
             d.vertex_count = static_cast<uint32_t>(vertices.size());
             d.vertex_stride = sizeof(sl_gxf_vertex);
             d.attributes = vertex_attributes;
-            d.attribute_count = 2;
+            d.attribute_count = 3;
             d.index_count = static_cast<uint32_t>(indices[kind].size());
             d.index_format = SL_INDEX_U32;
             d.primitive = static_cast<sl_primitive>(kind);
@@ -514,6 +702,11 @@ struct sl_gxf {
                 d.xform_count = 1;
             }
             d.color = {1.0f, 1.0f, 1.0f, 1.0f};
+            const sl_texture_binding binding{draw.texture, draw.sampler};
+            if (draw.texture.id) {
+                d.textures = &binding;
+                d.texture_count = 1;
+            }
             refused = sl_draw(frame, handles[draw.view], &d) != SL_OK || refused;
         }
 
@@ -523,6 +716,21 @@ struct sl_gxf {
             list.clear();
         views.clear();
         draws.clear();
+
+        // Textures no draw bound lately are released; the render module keeps each until the frames that drew it
+        // are done with it.
+        ++records;
+        size_t kept = 0;
+        for (size_t i = 0; i < textures.size(); ++i) {
+            if (records - textures[i].used > texture_records_kept)
+                sl_texture_release(textures[i].handle);
+            else
+                textures[kept++] = textures[i];
+        }
+        if (kept != textures.size()) {
+            (void)textures.resize(kept); // shrinking cannot fail
+            textures_changed();
+        }
         return refused ? SL_ERROR_NOT_FOUND : SL_OK;
     }
 };
@@ -547,6 +755,7 @@ void sl_gxf_destroy(sl_gxf* gxf) {
     if (!gxf)
         return;
     gxf->release_meshes();
+    gxf->release_textures();
     for (const CachedMaterial& m : gxf->materials)
         sl_material_release(m.handle);
     sonar::mem_delete(gxf);
@@ -565,6 +774,7 @@ void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const 
         std::memcpy(gxf->xf_memory, xf_memory, sizeof gxf->xf_memory);
     else
         std::memset(gxf->xf_memory, 0, sizeof gxf->xf_memory);
+    gxf->textures_changed();
 }
 
 void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff) {
@@ -577,6 +787,7 @@ void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff) {
     std::memset(gxf->tmem, 0, sizeof gxf->tmem);
     if (dff->tmem)
         std::memcpy(gxf->tmem, dff->tmem, dff->tmem_size < sizeof gxf->tmem ? dff->tmem_size : sizeof gxf->tmem);
+    gxf->textures_changed();
 }
 
 const uint8_t* sl_gxf_tmem(const sl_gxf* gxf) { return gxf ? gxf->tmem : nullptr; }
@@ -597,6 +808,7 @@ sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, 
     }
     const sl_gx_dl_callbacks callbacks = gxf->callbacks();
     gxf->out_of_memory = false;
+    gxf->textures_changed();
     return sl_gx_dl_decode(commands, size, &gxf->vertex, &callbacks, gxf->scratch.data(),
                            static_cast<uint32_t>(gxf->scratch.size()), error_offset);
 }
@@ -613,6 +825,7 @@ sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_
     gxf->out_of_memory = false;
     gxf->desc.user = memory;
     gxf->desc.memory = sl_gx_dff_memory_read;
+    gxf->textures_changed();
     const sl_gx_dl_callbacks callbacks = gxf->callbacks();
     const sl_gx_dl_result result = sl_gx_dff_play(dff, frame, memory, &gxf->vertex, &callbacks, gxf->scratch.data(),
                                                   static_cast<uint32_t>(gxf->scratch.size()), error_offset);
@@ -632,6 +845,24 @@ int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, s
     if (out)
         *out = draws ? d : sl_material_desc{};
     return draws ? 1 : 0;
+}
+
+void sl_gxf_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out) {
+    if (!out)
+        return;
+    *out = {};
+    if (!texmap)
+        return;
+    const uint32_t min = texmap->min_filter;
+    out->wrap_u = native_wrap(texmap->wrap_s);
+    out->wrap_v = native_wrap(texmap->wrap_t);
+    out->min_filter = min == SL_GX_NEAR || min == SL_GX_NEAR_MIP_NEAR || min == SL_GX_NEAR_MIP_LIN ? SL_FILTER_NEAREST
+                                                                                                   : SL_FILTER_LINEAR;
+    out->mag_filter = texmap->mag_filter == SL_GX_NEAR ? SL_FILTER_NEAREST : SL_FILTER_LINEAR;
+    out->mip_filter = min == SL_GX_NEAR_MIP_LIN || min == SL_GX_LIN_MIP_LIN ? SL_FILTER_LINEAR : SL_FILTER_NEAREST;
+    out->min_lod = texmap->min_lod;
+    out->max_lod = texmap->max_lod;
+    out->lod_bias = texmap->lod_bias;
 }
 
 uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices) {

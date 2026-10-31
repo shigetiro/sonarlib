@@ -1,7 +1,7 @@
 // The transitional GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views
 // each change of projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and
-// those dropped, the stand-in materials, and the projection, viewport, scissor and texture coordinates as Dolphin
-// computes them.
+// those dropped, the stand-in materials and textures, and the projection, viewport, scissor and texture coordinates
+// as Dolphin computes them.
 #include <sonar/gx_frontend.h>
 
 #include "dff_log.hpp"
@@ -760,6 +760,123 @@ TEST_CASE("gx front end: texture coordinates generate as the XF unit generates t
     sl_gxf_texcoord(nullptr, xf.data(), &v, 0, uv);
     CHECK_EQ(uv[0], 0.0f);
     sl_gxf_texcoord(&m, xf.data(), &v, 0, nullptr);
+}
+
+TEST_CASE("gx front end: a first stage that reads a texture binds it, made once for each content") {
+    Library library;
+    // Three 4 x 4 I8 textures of one tile each from 0x8000: the second a copy of the first, the third different.
+    std::vector<uint8_t> memory(0x60, 0x55);
+    for (size_t i = 0; i < 0x40; ++i)
+        memory[i] = static_cast<uint8_t>(i % 32 * 8);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
+        return address >= 0x8000 && address - 0x8000 + size <= bytes.size() ? bytes.data() + (address - 0x8000)
+                                                                            : nullptr;
+    };
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+
+    sl_gx_register_state r = standard_registers();
+    r.bp[0x00] |= 1u;                                     // one generator, one stage
+    r.bp[0x28] = 1u << 6;                                 // stage 0 reads map 0 at coordinates 0
+    r.bp[0xC0] = 15u | 10u << 4 | 8u << 8 | 15u << 12;    // color: texture times rasterized (GX_MODULATE)
+    r.bp[0xC1] = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13; // alpha: the texture's (GX_REPLACE)
+    r.bp[0x80] = 1u | 2u << 2 | 1u << 4 | 1u << 7;        // repeat s, mirror t, linear filters
+    r.bp[0x88] = SL_GX_TF_I8 << 20 | 3u << 10 | 3u;       // 4 x 4 I8
+    r.bp[0x94] = 0x8000u >> 5;
+    r.xf[0x3F] = 1;                   // one generator
+    r.xf[0x40] = SL_GX_ROW_TEX0 << 7; // regular, from TEX0
+    sl_gx_vertex_state v = standard_vertex();
+    v.vcd_hi = 1;                      // TEX0 direct
+    v.vat_a[0] |= 1u << 21 | 4u << 22; // ST floats
+    v.matrix_index_a = 30u << 6;       // TEX0's matrix at XF memory 120
+    std::vector<uint32_t> xf = standard_xf_memory();
+    set_matrix(xf, 120, {1, 0, 0, 0, 0, 1, 0, 0});
+    sl_gxf_set_state(gxf, &r, &v, xf.data());
+
+    const auto triangle = [](List& list) {
+        list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0x11223380).f32(0).f32(0);
+        list.vertex(1, 0, 0, 0x11223380).f32(2).f32(0);
+        list.vertex(0, 1, 0, 0x11223380).f32(0).f32(-1);
+    };
+    List list;
+    triangle(list);
+    // The copy is the same texture: the draws merge.
+    list.bp(0x94u << 24 | 0x8020u >> 5);
+    triangle(list);
+    list.bp(0x94u << 24 | 0x8040u >> 5);
+    triangle(list);
+    // A stage that reads no texture draws untextured.
+    list.bp(0x28u << 24);
+    triangle(list);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 3u);
+    REQUIRE_EQ(f.draws[0].desc.texture_count, 1u);
+    CHECK_EQ(f.draws[0].desc.range.count, 6u);
+    const sl_sampler_desc& s = f.draws[0].desc.textures[0].sampler;
+    CHECK_EQ(s.wrap_u, SL_WRAP_REPEAT);
+    CHECK_EQ(s.wrap_v, SL_WRAP_MIRROR);
+    CHECK_EQ(s.min_filter, SL_FILTER_LINEAR);
+    CHECK_EQ(s.mag_filter, SL_FILTER_LINEAR);
+    CHECK_EQ(s.mip_filter, SL_FILTER_NEAREST);
+    REQUIRE_EQ(f.draws[1].desc.texture_count, 1u);
+    CHECK(f.draws[1].desc.textures[0].texture.id != f.draws[0].desc.textures[0].texture.id);
+    CHECK_EQ(f.draws[2].desc.texture_count, 0u);
+    CHECK_EQ(stats().textures, 2u);
+
+    const sl_gxf_vertex* vertices = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 12u);
+    CHECK_EQ(vertices[1].uv[0], 2.0f);
+    CHECK_EQ(vertices[2].uv[1], -1.0f);
+    CHECK_EQ(vertices[1].color[0], 0x11); // modulated: the vertex's color
+    CHECK_EQ(vertices[1].color[3], 255);  // replaced: the texture's alpha alone
+    CHECK_EQ(vertices[10].uv[0], 0.0f);
+    CHECK_EQ(vertices[10].color[3], 0x80);
+
+    // A texture no draw binds for 30 records is released.
+    for (uint32_t i = 1; i < 30; ++i)
+        record(gxf);
+    CHECK_EQ(stats().textures, 2u);
+    for (uint32_t i = 0; i < 4; ++i)
+        record(gxf);
+    CHECK_EQ(stats().textures, 0u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: texture maps sample as native samplers") {
+    sl_gx_texmap map{};
+    map.wrap_s = 3;
+    map.wrap_t = SL_GX_CLAMP;
+    map.min_filter = SL_GX_NEAR_MIP_LIN;
+    map.mag_filter = SL_GX_NEAR;
+    map.min_lod = 1.0f;
+    map.max_lod = 4.0f;
+    map.lod_bias = -0.5f;
+    sl_sampler_desc s;
+    sl_gxf_sampler(&map, &s);
+    CHECK_EQ(s.wrap_u, SL_WRAP_REPEAT);
+    CHECK_EQ(s.wrap_v, SL_WRAP_CLAMP);
+    CHECK_EQ(s.min_filter, SL_FILTER_NEAREST);
+    CHECK_EQ(s.mag_filter, SL_FILTER_NEAREST);
+    CHECK_EQ(s.mip_filter, SL_FILTER_LINEAR);
+    CHECK_EQ(s.min_lod, 1.0f);
+    CHECK_EQ(s.max_lod, 4.0f);
+    CHECK_EQ(s.lod_bias, -0.5f);
+    map.wrap_s = SL_GX_MIRROR;
+    map.min_filter = SL_GX_LIN_MIP_NEAR;
+    sl_gxf_sampler(&map, &s);
+    CHECK_EQ(s.wrap_u, SL_WRAP_MIRROR);
+    CHECK_EQ(s.min_filter, SL_FILTER_LINEAR);
+    CHECK_EQ(s.mip_filter, SL_FILTER_NEAREST);
+    s.min_lod = 9.0f;
+    sl_gxf_sampler(nullptr, &s);
+    CHECK_EQ(s.min_lod, 0.0f);
+    sl_gxf_sampler(&map, nullptr);
 }
 
 TEST_CASE("gx front end: the header is valid C") {

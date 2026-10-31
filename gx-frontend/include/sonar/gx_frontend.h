@@ -11,7 +11,11 @@
 
    Materials are fixed-function stand-ins until core takes TEV state (rendering.md, Materials): blending, culling,
    the depth test and an alpha cutoff come from the registers, and colors from the vertex or the first lighting
-   channel's material register. Textures, lighting and the combiners are not drawn yet.
+   channel's material register. A draw whose first TEV stage reads a texture binds that stage's texture map as a
+   native texture, sampled at the stage's texture coordinates and multiplied by the vertex color; the vertex's color
+   or alpha is white when the stage's color or alpha combiner leaves the rasterized one out. Textures are made once
+   per content: their texels and palette are hashed, and a texture no draw binds for 30 records is released.
+   Lighting, the other stages and the rest of the combiners are not drawn yet.
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
    end belongs to the thread that created it; it calls the render module, so that is the game thread. */
@@ -35,7 +39,8 @@ SL_EXTERN_C_BEGIN
 typedef struct sl_gxf sl_gxf;
 
 typedef struct sl_gxf_desc {
-    /* GameCube memory, for the stream's arrays and indexed loads; as sl_gx_dl_callbacks.memory. */
+    /* GameCube memory, for the stream's arrays, indexed loads and textures; as sl_gx_dl_callbacks.memory. The bytes
+       it returns stay valid until sl_gxf_commands returns: a texture's levels are read together. */
     void* user;
     const void* (*memory)(void* user, uint32_t address, size_t size);
     uint32_t max_vertices; /* one decoded draw's; 0: 65535, the most a GX draw holds */
@@ -43,7 +48,7 @@ typedef struct sl_gxf_desc {
 
 /* A front end with every register 0 and no BP mask, or NULL when out of memory. */
 SL_API sl_gxf* sl_gxf_create(const sl_gxf_desc* desc);
-/* Releases the meshes and materials it made. NULL is ignored. */
+/* Releases the meshes, materials and textures it made. NULL is ignored. */
 SL_API void sl_gxf_destroy(sl_gxf* gxf);
 
 /* Replaces the GX state: the registers, the vertex state and XF memory (SL_GXF_XF_MEMORY_WORDS words, or NULL
@@ -93,11 +98,17 @@ SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
    every triangle culled, or a depth test that never passes. */
 SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out);
 
-/* A gathered vertex: its position (in view space when its draw is transformed on the CPU) and color. */
+/* A gathered vertex: its position (in view space when its draw is transformed on the CPU), color and, when its draw
+   binds a texture, the first TEV stage's texture coordinates (sl_gxf_texcoord), else 0. */
 typedef struct sl_gxf_vertex {
     float position[3];
     uint8_t color[4];
+    float uv[2];
 } sl_gxf_vertex;
+
+/* The native sampler for a texture map: its wrap modes (3 repeats), its filters, the nearer level or a blend of two
+   between levels as its MIP filter picks, and its LOD range and bias. Zeroed for a NULL texmap. */
+SL_API void sl_gxf_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out);
 
 /* The vertices of the frame recorded last, for tests and tools; valid until the next record or destroy. */
 SL_API uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices);

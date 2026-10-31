@@ -1,7 +1,7 @@
 // A window's GPU swapchain as a present target (runtime/pacer.hpp): what a window presents through once a GPU
 // device takes it (WindowSystem::set_gpu_device). Each present shows an image, the GPU sink's main target, scaled
 // to fit the window with black bars, or black while it has none; then an overlay, the in-game UI, drawn over the
-// whole window at its own resolution.
+// whole window at its own resolution. The overlay may draw the image itself, through the GPU sink's post chain.
 //
 // A virtual window (SL_WINDOW_VIRTUAL) has no platform window to claim: attach_offscreen gives it an image of its
 // own on the device instead, which each present draws the same way and read_pixels reads back. It presents
@@ -32,9 +32,20 @@ struct Letterbox {
 };
 Letterbox letterbox(uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height);
 
-// What a swapchain draws over its image each present. Main thread.
+// What a swapchain draws over its image each present, and may draw the image with. Main thread.
 class SwapchainOverlay {
   public:
+    // Records drawing image letterboxed into target, a swapchain image of width x height pixels, with the bars
+    // black, in cmd, which presents it. False to leave it to the swapchain, which blits it with linear filtering.
+    virtual bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
+                            uint32_t height) {
+        (void)cmd;
+        (void)image;
+        (void)target;
+        (void)width;
+        (void)height;
+        return false;
+    }
     // Records drawing into target, a swapchain image of width x height pixels that holds the letterboxed image,
     // in cmd, which presents it. Draws nothing to leave the image as it is.
     virtual void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) = 0;

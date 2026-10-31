@@ -94,6 +94,36 @@ typedef enum sl_gpu_backend {
 /* sl_render_desc.flags */
 #define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
 
+/* How the GPU sink's main target is scaled into each window, where it lands letterboxed (rendering.md,
+   Post-processing and upscaling). */
+typedef enum sl_upscale {
+    SL_UPSCALE_BILINEAR = 0, /* linear filtered */
+    SL_UPSCALE_POINT = 1,    /* each window pixel the target pixel under its center */
+    /* point scaled to the largest whole multiple of the target that fits, then linear: square pixels with soft
+       edges */
+    SL_UPSCALE_SHARP_BILINEAR = 2,
+    SL_UPSCALE_AREA = 3,    /* each window pixel the average of the target it covers: for a target larger than it */
+    SL_UPSCALE_BICUBIC = 4, /* Catmull-Rom */
+    /* AMD FidelityFX Super Resolution 1's edge-adaptive upsampling (EASU); area where the window shows the target
+       smaller */
+    SL_UPSCALE_FSR1 = 5
+} sl_upscale;
+
+/* What sharpens the upscaled image. */
+typedef enum sl_sharpen {
+    SL_SHARPEN_NONE = 0,
+    SL_SHARPEN_RCAS = 1 /* FSR 1's robust contrast-adaptive sharpening, after any upscale */
+} sl_sharpen;
+
+/* The GPU sink's post chain (sl_render_set_post). Zeroed: bilinear, no sharpening. */
+typedef struct sl_post_desc {
+    sl_upscale upscale;
+    sl_sharpen sharpen;
+    /* RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: 0.87, FSR 1's default of 0.2
+       stops */
+    float sharpness;
+} sl_post_desc;
+
 /* A zeroed field means its documented default. Per-frame capacities are fixed at init: every frame slot is
    allocated then. */
 typedef struct sl_render_desc {
@@ -116,6 +146,7 @@ typedef struct sl_render_desc {
     /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
        to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. */
     uint32_t aspect_width, aspect_height;
+    sl_post_desc post;   /* the GPU sink's post chain (sl_render_set_post) */
     uint32_t flags;      /* SL_RENDER_* */
     float snap_distance; /* a matched transform that moves further than this, times the larger of 1 and its largest
                             scale, snaps; 0: never by distance */
@@ -125,7 +156,8 @@ typedef struct sl_render_desc {
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
-   negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set,
+   negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set or a post
+   chain sl_render_set_post refuses,
    SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main
    thread.
 
@@ -1036,6 +1068,16 @@ SL_API sl_result sl_render_set_scale(uint32_t scale);
    that makes the target larger than 16384 a side at the render scale; SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
+
+/* Sets the GPU sink's post chain, from each window's next present: how the main target is scaled into the
+   window's letterbox, then sharpened, before the 2D layer and the overlay draw over it at the window's resolution.
+   It changes only what windows show: the main target, sl_render_read_pixels and frame hashes stay as they were.
+   Sharpening, or an upscale other than bilinear, draws through the chain's shaders, which also make a texture of
+   the letterbox's size for each window size that sharpens; when the GPU cannot make them, that window shows the
+   target bilinear and the error is logged once. NULL: the defaults, bilinear with no sharpening.
+   SL_ERROR_INVALID_ARGUMENT for an unknown upscale or sharpen, or a sharpness that is not 0 to 1;
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
    (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).

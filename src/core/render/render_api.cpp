@@ -217,6 +217,11 @@ sl_result sl_render_set_aspect(uint32_t width, uint32_t height) {
     return r ? r->set_aspect(width, height) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_set_post(const sl_post_desc* post) {
+    Use r;
+    return r ? r->set_post(post) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height) {
     Use r;
     return r ? r->target_size(width, height) : SL_ERROR_NOT_INITIALIZED;

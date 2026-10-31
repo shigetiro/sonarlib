@@ -5,6 +5,8 @@ add_library(sonar::shaders ALIAS sonar_shaders)
 sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     clear.vert.hlsl
     copy.frag.hlsl
+    fsr_easu.frag.hlsl
+    fsr_rcas.frag.hlsl
     fullscreen.vert.hlsl
     mesh.frag.hlsl
     mesh.vert.hlsl
@@ -26,6 +28,7 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     transform.vert.hlsl
     ui.frag.hlsl
     ui.vert.hlsl
+    upscale.frag.hlsl
     vertex_color.frag.hlsl
 )
 sl_target_defaults(sonar_shaders)

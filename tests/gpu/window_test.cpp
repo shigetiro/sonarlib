@@ -1,7 +1,7 @@
 // Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform
 // window opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the
-// sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, and the
-// overlay drawn over the letterboxed frame. Needs a GPU.
+// sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post
+// chain's upscales and sharpening (sl_render_set_post), and the overlay drawn over the letterboxed frame. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -152,6 +152,40 @@ void present(sl_window window) {
     REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
 }
 
+// The main target's logical columns 0 to 5 light and the rest dark, white and black unless given: one vertical edge,
+// off its middle.
+class Edge {
+  public:
+    explicit Edge(float light = 1.0f, float dark = 0.0f)
+        : mesh_(quad(-1.0f, -1.0f, -0.25f, 1.0f)), material_(opaque()), light_(light), dark_(dark) {}
+
+    // Renders it into the target and presents it in the window, twice: the first submit makes the pipeline.
+    void show(sl_window window) const {
+        for (int i = 0; i < 2; ++i) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc main = view({dark_, dark_, dark_, 1.0f});
+            const sl_view v = sl_frame_view(frame, &main);
+            draw(frame, v, mesh_, material_, {light_, light_, light_, 1.0f});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            present(window);
+        }
+    }
+
+  private:
+    sl_mesh mesh_;
+    sl_material material_;
+    float light_, dark_;
+};
+
+void set_post(sl_upscale upscale, sl_sharpen sharpen = SL_SHARPEN_NONE) {
+    sl_post_desc post{};
+    post.upscale = upscale;
+    post.sharpen = sharpen;
+    REQUIRE_EQ(sl_render_set_post(&post), SL_OK);
+}
+
 } // namespace
 
 TEST_CASE("gpu window: a virtual window shows the main target letterboxed") {
@@ -272,6 +306,118 @@ TEST_CASE("gpu window: the 2D layer is placed by its anchors on a wider display"
     CHECK_PIXEL(p, 34, 24, 255, 255, 0, 255); // the draw: display columns 16 to 20 of the stretched rows
     CHECK_PIXEL(p, 30, 24, 255, 0, 0, 255);
     CHECK_PIXEL(p, 42, 24, 255, 0, 0, 255);
+}
+
+TEST_CASE("gpu window: the post chain scales the main target into the letterbox by its filter") {
+    Library lib;
+    Library::start_render();
+    // The 16 x 16 target in the middle 64 x 64, four window pixels a texel: the edge falls between columns 31 and 32.
+    constexpr uint32_t width = 80, height = 64;
+    const sl_window window = virtual_window(width, height);
+    const Edge edge;
+    auto shown = [&](const Edge& e) {
+        e.show(window);
+        return Pixels(window, width, height);
+    };
+
+    // Bilinear without sharpening is the swapchain's blit: column 31 is 5.875 texels in, 3/8 past texel 5's center.
+    const Pixels bilinear = shown(edge);
+    CHECK_PIXEL(bilinear, 2, 32, 0, 0, 0, 255); // the bars
+    CHECK_PIXEL(bilinear, 20, 32, 255, 255, 255, 255);
+    CHECK(bilinear.at(31, 32).r > 140);
+    CHECK(bilinear.at(31, 32).r < 180);
+    CHECK(bilinear.at(32, 32).r > 76);
+    CHECK(bilinear.at(32, 32).r < 116);
+
+    set_post(SL_UPSCALE_POINT);
+    const Pixels point = shown(edge);
+    CHECK_PIXEL(point, 7, 32, 0, 0, 0, 255);
+    CHECK_PIXEL(point, 8, 32, 255, 255, 255, 255);
+    CHECK_PIXEL(point, 31, 32, 255, 255, 255, 255);
+    CHECK_PIXEL(point, 32, 32, 0, 0, 0, 255);
+    CHECK_PIXEL(point, 72, 32, 0, 0, 0, 255);
+    // At a whole multiple of the target, sharp bilinear is point.
+    set_post(SL_UPSCALE_SHARP_BILINEAR);
+    CHECK(shown(edge) == point);
+
+    // Catmull-Rom: 167 and 88, steeper than bilinear's 159 and 96.
+    set_post(SL_UPSCALE_BICUBIC);
+    const Pixels bicubic = shown(edge);
+    CHECK_PIXEL(bicubic, 20, 32, 255, 255, 255, 255);
+    CHECK_PIXEL(bicubic, 60, 32, 0, 0, 0, 255);
+    CHECK(near(bicubic.at(31, 32), {167, 167, 167, 255}));
+    CHECK(near(bicubic.at(32, 32), {88, 88, 88, 255}));
+
+    // FSR 1 steepens the edge: 237 and 87. With RCAS too, and RCAS alone, it keeps white and black exactly and the
+    // edge no shallower: they leave no room to sharpen without clipping.
+    set_post(SL_UPSCALE_FSR1);
+    const Pixels fsr1 = shown(edge);
+    CHECK(fsr1.at(31, 32).r > bilinear.at(31, 32).r + 4);
+    CHECK(fsr1.at(32, 32).r < bilinear.at(32, 32).r - 4);
+    for (const sl_upscale upscale : {SL_UPSCALE_BILINEAR, SL_UPSCALE_FSR1}) {
+        set_post(upscale, SL_SHARPEN_RCAS);
+        const Pixels p = shown(edge);
+        CHECK(p.at(2, 32).r == 0);
+        CHECK(p.at(20, 32).r == 255);
+        CHECK(p.at(20, 32).a == 255);
+        CHECK(p.at(60, 32).r == 0);
+        CHECK(p.at(31, 32).r >= bilinear.at(31, 32).r - 1);
+        CHECK(p.at(32, 32).r <= bilinear.at(32, 32).r + 1);
+    }
+
+    // Between greys RCAS has room: it steepens bilinear's edge and keeps the flat greys.
+    const Edge grey(0.75f, 0.25f);
+    set_post(SL_UPSCALE_BILINEAR);
+    const Pixels soft = shown(grey);
+    set_post(SL_UPSCALE_BILINEAR, SL_SHARPEN_RCAS);
+    const Pixels sharp = shown(grey);
+    CHECK(near(sharp.at(20, 32), soft.at(20, 32)));
+    CHECK(near(sharp.at(60, 32), soft.at(60, 32)));
+    CHECK(sharp.at(30, 32).r > soft.at(30, 32).r + 2);
+    CHECK(sharp.at(33, 32).r < soft.at(33, 32).r - 2);
+    // Sharpness near 0 is faint: 1 is the most, and 0 the default.
+    sl_post_desc least{};
+    least.sharpen = SL_SHARPEN_RCAS;
+    least.sharpness = 1.0f / 1024.0f;
+    REQUIRE_EQ(sl_render_set_post(&least), SL_OK);
+    const Pixels faint = shown(grey);
+    CHECK(sharp.at(30, 32).r > faint.at(30, 32).r);
+
+    // NULL: the defaults again. The main target never held any of it.
+    REQUIRE_EQ(sl_render_set_post(nullptr), SL_OK);
+    CHECK(shown(edge) == bilinear);
+    uint8_t target[size * size * 4];
+    REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
+    const uint8_t* white = target + (size_t{8} * size + 5) * 4;
+    CHECK(near({white[0], white[1], white[2], white[3]}, {255, 255, 255, 255}));
+    const uint8_t* black = target + (size_t{8} * size + 6) * 4;
+    CHECK(near({black[0], black[1], black[2], black[3]}, {0, 0, 0, 255}));
+}
+
+TEST_CASE("gpu window: the post chain averages a target larger than the window, for FSR 1 too") {
+    Library lib;
+    Library::start_render();
+    REQUIRE_EQ(sl_render_set_scale(2), SL_OK); // 32 x 32, white columns 0 to 11
+    // 32 / 12 texels a pixel: column 4 covers texels 10.67 to 13.33, half white.
+    constexpr uint32_t width = 12, height = 12;
+    const sl_window window = virtual_window(width, height);
+    const Edge edge;
+    set_post(SL_UPSCALE_AREA);
+    edge.show(window);
+    const Pixels area(window, width, height);
+    CHECK_PIXEL(area, 3, 6, 255, 255, 255, 255);
+    CHECK_PIXEL(area, 4, 6, 128, 128, 128, 255);
+    CHECK_PIXEL(area, 5, 6, 0, 0, 0, 255);
+
+    set_post(SL_UPSCALE_FSR1); // EASU only upscales: area
+    edge.show(window);
+    CHECK(Pixels(window, width, height) == area);
+
+    set_post(SL_UPSCALE_AREA, SL_SHARPEN_RCAS);
+    edge.show(window);
+    const Pixels sharpened(window, width, height);
+    CHECK_PIXEL(sharpened, 1, 6, 255, 255, 255, 255);
+    CHECK_PIXEL(sharpened, 8, 6, 0, 0, 0, 255);
 }
 
 #if SONAR_TEST_UI

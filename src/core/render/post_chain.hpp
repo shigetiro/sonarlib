@@ -1,0 +1,78 @@
+// The GPU sink's post chain (render.h, sl_render_set_post; rendering.md, Post-processing and upscaling): draws the
+// main target into each window's letterbox through an upscale and an optional sharpen, in place of the swapchain's
+// linear blit. The GPU sink makes one on its device and calls it from its overlay's draw_image.
+//
+// Upscales. Point, bilinear, sharp bilinear, area and bicubic are upscale.frag's filters; FSR 1 is fsr_easu.frag,
+// which only upscales: a letterbox smaller than the target in either axis takes area instead.
+//
+// Sharpening. RCAS (fsr_rcas.frag) reads the upscale at the letterbox's size, so a chain that sharpens upscales
+// into a texture of that size first. Those are kept by size, the 4 used last, and released when sharpening stops.
+//
+// Failures. Shaders, pipelines (made per stage and window format, on first use), textures and render passes the
+// device cannot make leave the window to the swapchain's blit, logged once. Main thread.
+#pragma once
+
+#include <gpu/types.hpp>
+#include <sonar/render.h>
+
+#include <cstdint>
+
+namespace sonar::gpu {
+class Device;
+}
+
+namespace sonar::render {
+
+class PostChain {
+  public:
+    // The fragment shaders, by Stage; with fullscreen.vert.
+    static constexpr const char* fragment_names[] = {"upscale.frag", "fsr_easu.frag", "fsr_rcas.frag"};
+
+    explicit PostChain(gpu::Device& device) : device_(device) {}
+    PostChain(const PostChain&) = delete;
+    PostChain& operator=(const PostChain&) = delete;
+    // Releases every object; the device must still exist.
+    ~PostChain();
+
+    // Creates the shaders and the sampler. False, logged, when the device cannot: draw() then draws nothing.
+    bool init();
+    // Takes a checked post chain (valid_post), for the next draw().
+    void set(const sl_post_desc& post);
+    // Records drawing image letterboxed into target, a window image of width x height pixels, with black bars, in
+    // cmd. False when it draws nothing, leaving it to the swapchain: the chain is bilinear without sharpening, or the
+    // device cannot make what it needs.
+    bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height);
+
+  private:
+    enum Stage : uint32_t { stage_upscale, stage_easu, stage_rcas, stage_count };
+    static constexpr uint32_t format_count = static_cast<uint32_t>(gpu::Format::count);
+    static constexpr uint32_t intermediate_count = 4;
+
+    struct Intermediate {
+        gpu::Texture* texture = nullptr;
+        uint32_t width = 0, height = 0;
+        uint64_t used = 0; // the draw that used it last
+    };
+
+    // The stage's pipeline for a target of the format, made on first use; null when it cannot be made.
+    gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format);
+    // A texture of width x height to upscale into before sharpening; null when it cannot be made.
+    gpu::Texture* intermediate(uint32_t width, uint32_t height);
+    void release_intermediates();
+    // Logs the message the first time only.
+    void fail(const char* message);
+
+    gpu::Device& device_;
+    gpu::Shader* vertex_shader_ = nullptr;
+    gpu::Shader* fragment_shaders_[stage_count] = {};
+    gpu::Sampler* sampler_ = nullptr; // linear, clamped
+    bool ready_ = false;              // init() succeeded
+    gpu::GraphicsPipeline* pipelines_[stage_count][format_count] = {};
+    bool pipeline_failed_[stage_count][format_count] = {};
+    Intermediate intermediates_[intermediate_count];
+    uint64_t draws_ = 0;
+    sl_post_desc post_{};
+    bool failed_logged_ = false;
+};
+
+} // namespace sonar::render

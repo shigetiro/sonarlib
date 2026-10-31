@@ -4,6 +4,7 @@
 #include "gpu/device.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
+#include "render/post_chain.hpp"
 #include "render/texture_convert.hpp"
 #include "runtime/swapchain_target.hpp"
 #include "runtime/window.hpp"
@@ -558,6 +559,8 @@ uint32_t library_formats() {
     };
     for (const char* name : shader_names)
         take(name);
+    for (const char* name : PostChain::fragment_names)
+        take(name);
 #if SONAR_WITH_UI
     for (const char* name : ui_shader_names)
         take(name);
@@ -616,6 +619,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
+    sl_result set_post(const sl_post_desc& post) override {
+        if (post_)
+            post_->set(post);
+        return SL_OK;
+    }
+    // Each window's present: the main target into its letterbox, through the post chain. Main thread.
+    bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
+                    uint32_t height) override {
+        return post_ && post_->draw(cmd, image, target, width, height);
+    }
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
     void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
@@ -865,6 +878,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool table_full_logged_ = false;     // game thread
     bool samplers_full_logged_ = false;  // game thread
     bool present_failed_logged_ = false; // main thread
+    PostChain* post_ = nullptr;          // null when it could not be made: windows show the target bilinear
 #if SONAR_WITH_UI
     UiRenderer* ui_ = nullptr; // null when it could not be made: the overlay is not drawn
 #endif
@@ -886,6 +900,7 @@ GpuSink::~GpuSink() {
 #if SONAR_WITH_UI
     mem_delete(ui_);
 #endif
+    mem_delete(post_);
     for (MeshMirror& m : meshes_) {
         device_->release(m.vertices);
         device_->release(m.indices);
@@ -1016,6 +1031,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     (void)jobs_.start(std::min(JobSystem::default_worker_count(), max_pipeline_workers));
     warm_pipelines();
 
+    // Without it windows show the target bilinear, as they do when its parts cannot be made.
+    post_ = mem_new<PostChain>(*device_);
+    if (post_) {
+        (void)post_->init();
+        post_->set(desc.post);
+    } else {
+        SL_WARN("render", "the GPU sink has no post chain: windows show the target bilinear");
+    }
 #if SONAR_WITH_UI
     // Without it the game still runs; only the overlay is not drawn.
     ui_ = mem_new<UiRenderer>(*device_);

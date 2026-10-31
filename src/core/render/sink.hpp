@@ -72,6 +72,12 @@ inline uint32_t texture_max_levels(uint32_t width, uint32_t height) {
     return levels;
 }
 
+// Whether sl_render_set_post takes a post chain: a known upscale and sharpen, a sharpness of 0 to 1.
+inline bool valid_post(const sl_post_desc& post) {
+    return raw(post.upscale) <= SL_UPSCALE_FSR1 && raw(post.sharpen) <= SL_SHARPEN_RCAS && post.sharpness >= 0.0f &&
+           post.sharpness <= 1.0f;
+}
+
 // A level's side, from the largest level's.
 inline uint32_t texture_level_side(uint32_t side, uint32_t level) {
     const uint32_t s = side >> level;
@@ -173,6 +179,11 @@ class RenderSink {
     virtual sl_result set_aspect(uint32_t width, uint32_t height) {
         (void)width;
         (void)height;
+        return SL_ERROR_UNSUPPORTED;
+    }
+    // Main thread: sl_render_set_post, checked, applied from each window's next present.
+    virtual sl_result set_post(const sl_post_desc& post) {
+        (void)post;
         return SL_ERROR_UNSUPPORTED;
     }
     // Any thread: the main target's size in pixels; false when the sink has none.

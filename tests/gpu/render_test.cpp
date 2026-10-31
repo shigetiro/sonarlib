@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -978,5 +979,63 @@ TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init to
     REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
     CHECK_EQ(w, 2 * size);
     CHECK_EQ(h, size);
+    sl_shutdown();
+}
+
+TEST_CASE("gpu render: the post chain is checked, and set at init too") {
+    sl_post_desc post{};
+    CHECK_EQ(sl_render_set_post(&post), SL_ERROR_NOT_INITIALIZED);
+    {
+        Library lib;
+        CHECK_EQ(sl_render_set_post(nullptr), SL_OK);
+        post.upscale = SL_UPSCALE_FSR1;
+        post.sharpen = SL_SHARPEN_RCAS;
+        post.sharpness = 1.0f;
+        CHECK_EQ(sl_render_set_post(&post), SL_OK);
+        post.sharpness = 0.0f;
+        CHECK_EQ(sl_render_set_post(&post), SL_OK);
+        for (const float sharpness : {-0.1f, 1.5f, std::numeric_limits<float>::quiet_NaN()}) {
+            post.sharpness = sharpness;
+            CHECK_EQ(sl_render_set_post(&post), SL_ERROR_INVALID_ARGUMENT);
+        }
+        post.sharpness = 0.0f;
+        uint32_t bad = 6;
+        std::memcpy(&post.upscale, &bad, sizeof bad);
+        CHECK_EQ(sl_render_set_post(&post), SL_ERROR_INVALID_ARGUMENT);
+        post.upscale = SL_UPSCALE_POINT;
+        bad = 2;
+        std::memcpy(&post.sharpen, &bad, sizeof bad);
+        CHECK_EQ(sl_render_set_post(&post), SL_ERROR_INVALID_ARGUMENT);
+        post.sharpen = SL_SHARPEN_NONE;
+        // It changes only what windows show: the main target's hash stays.
+        present(view(), {});
+        const uint64_t hash = sl_render_frame_hash();
+        CHECK_EQ(sl_render_set_post(&post), SL_OK);
+        present(view(), {});
+        CHECK_EQ(sl_render_frame_hash(), hash);
+    }
+    {
+        Library lib(SL_RENDER_SINK_NULL);
+        CHECK_EQ(sl_render_set_post(&post), SL_ERROR_UNSUPPORTED);
+        post.sharpness = 2.0f;
+        CHECK_EQ(sl_render_set_post(&post), SL_ERROR_INVALID_ARGUMENT);
+        post.sharpness = 0.0f;
+    }
+
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.width = desc.height = size;
+    desc.post.sharpness = 2.0f;
+    CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT); // for any sink
+    desc.sink = SL_RENDER_SINK_GPU;
+    CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.post.sharpness = 0.5f;
+    desc.post.upscale = SL_UPSCALE_BICUBIC;
+    desc.post.sharpen = SL_SHARPEN_RCAS;
+    CHECK_EQ(sl_render_init(&desc), SL_OK);
     sl_shutdown();
 }

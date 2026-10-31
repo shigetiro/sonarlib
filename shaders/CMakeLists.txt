@@ -40,7 +40,9 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     mesh_uv_points_motion.vert.hlsl
     smaa_blend.frag.hlsl
     smaa_edges.frag.hlsl
+    smaa_edges_ultra.frag.hlsl
     smaa_weights.frag.hlsl
+    smaa_weights_ultra.frag.hlsl
     solid_color.frag.hlsl
     solid_color_motion.frag.hlsl
     textured.frag.hlsl

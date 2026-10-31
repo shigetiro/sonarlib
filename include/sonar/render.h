@@ -101,7 +101,8 @@ typedef enum sl_gpu_backend {
    Post-processing and upscaling). */
 typedef enum sl_antialias {
     SL_ANTIALIAS_NONE = 0,
-    SL_ANTIALIAS_SMAA = 1 /* Enhanced Subpixel Morphological Antialiasing, SMAA 1x at its high preset, luma edges */
+    SL_ANTIALIAS_SMAA = 1, /* Enhanced Subpixel Morphological Antialiasing, SMAA 1x at its high preset, luma edges */
+    SL_ANTIALIAS_SMAA_ULTRA = 2 /* SMAA 1x at its ultra preset: edges of half the contrast, and longer searches */
 } sl_antialias;
 
 /* How the GPU sink's main target is scaled into each window, where it lands letterboxed (rendering.md,

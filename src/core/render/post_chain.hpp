@@ -3,9 +3,10 @@
 // place of the swapchain's linear blit. The GPU sink makes one on its device and calls it from its overlay's
 // draw_image.
 //
-// Antialiasing. SMAA (smaa_edges.frag, smaa_weights.frag, smaa_blend.frag) antialiases the main target at its own
-// size, into textures of that size kept while it is on, with SMAA's area and search textures, uploaded on first
-// use. It runs at each window's present, so two windows antialias the same image twice.
+// Antialiasing. SMAA (smaa_edges.frag, smaa_weights.frag, smaa_blend.frag; the first two at the ultra preset too,
+// as smaa_edges_ultra.frag and smaa_weights_ultra.frag) antialiases the main target at its own size, into textures
+// of that size kept while it is on, with SMAA's area and search textures, uploaded on first use. It runs at each
+// window's present, so two windows antialias the same image twice.
 //
 // Upscales. Point, bilinear, sharp bilinear, area and bicubic are upscale.frag's filters; FSR 1 is fsr_easu.frag,
 // which only upscales: a letterbox smaller than the target in either axis takes area instead.
@@ -31,8 +32,9 @@ namespace sonar::render {
 class PostChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"upscale.frag",    "fsr_easu.frag",     "fsr_rcas.frag",
-                                                     "smaa_edges.frag", "smaa_weights.frag", "smaa_blend.frag"};
+    static constexpr const char* fragment_names[] = {
+        "upscale.frag",      "fsr_easu.frag",   "fsr_rcas.frag",         "smaa_edges.frag",
+        "smaa_weights.frag", "smaa_blend.frag", "smaa_edges_ultra.frag", "smaa_weights_ultra.frag"};
 
     explicit PostChain(gpu::Device& device) : device_(device) {}
     PostChain(const PostChain&) = delete;
@@ -57,6 +59,8 @@ class PostChain {
         stage_smaa_edges,
         stage_smaa_weights,
         stage_smaa_blend,
+        stage_smaa_edges_ultra,
+        stage_smaa_weights_ultra,
         stage_count
     };
     static constexpr uint32_t format_count = static_cast<uint32_t>(gpu::Format::count);

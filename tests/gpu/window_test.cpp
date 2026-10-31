@@ -439,7 +439,7 @@ TEST_CASE("gpu window: the post chain averages a target larger than the window, 
     CHECK_PIXEL(sharpened, 8, 6, 0, 0, 0, 255);
 }
 
-TEST_CASE("gpu window: SMAA blends a staircase's steps and leaves the rest") {
+TEST_CASE("gpu window: SMAA blends a staircase's steps and leaves the rest, at both presets") {
     Library lib;
     Library::start_render();
     const sl_window window = virtual_window(size, size); // 1:1
@@ -477,6 +477,34 @@ TEST_CASE("gpu window: SMAA blends a staircase's steps and leaves the rest") {
     for (uint32_t i = 0; i < 6; ++i)
         CHECK_PIXEL(doubled, 15 + i, 19, ramp[i], ramp[i], ramp[i], 255);
     REQUIRE_EQ(sl_render_set_scale(1), SL_OK);
+
+    // Steps of 18 levels, 0.07, are below the high preset's edges, 0.1, and above the ultra one's, 0.05.
+    const Edge faint(slope(), 0.5f, 0.43f);
+    set_post(SL_UPSCALE_BILINEAR);
+    faint.show(window);
+    const Pixels faint_hard(window, size, size);
+    CHECK_PIXEL(faint_hard, 9, 9, 110, 110, 110, 255);
+    CHECK_PIXEL(faint_hard, 10, 9, 128, 128, 128, 255);
+    set_post(SL_UPSCALE_BILINEAR, SL_SHARPEN_NONE, SL_ANTIALIAS_SMAA);
+    faint.show(window);
+    CHECK(Pixels(window, size, size) == faint_hard);
+    set_post(SL_UPSCALE_BILINEAR, SL_SHARPEN_NONE, SL_ANTIALIAS_SMAA_ULTRA);
+    faint.show(window);
+    const Pixels faint_smooth(window, size, size);
+    CHECK(faint_smooth.at(9, 9).r > 110);
+    CHECK(faint_smooth.at(10, 9).r < 128);
+    for (uint32_t x = 0; x < size; ++x) {
+        CHECK_PIXEL(faint_smooth, x, 7, 110, 110, 110, 255);
+        CHECK_PIXEL(faint_smooth, x, 12, 128, 128, 128, 255);
+    }
+    // At the ultra preset the steps inside ramp as at the high one; only the ends at the image's edges differ, where
+    // the longer searches reach them.
+    stairs.show(window);
+    const Pixels ultra(window, size, size);
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK_PIXEL(ultra, 7 + i, 9, ramp[i], ramp[i], ramp[i], 255);
+        CHECK_PIXEL(ultra, 3 + i, 10, ramp[i], ramp[i], ramp[i], 255);
+    }
 
     // NULL: the hard steps again, which the main target held all along.
     REQUIRE_EQ(sl_render_set_post(nullptr), SL_OK);

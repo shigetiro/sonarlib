@@ -1,5 +1,5 @@
 // SMAA's configuration for the GPU sink's post chain (rendering.md, Post-processing and upscaling): the high preset,
-// luma edges, and SMAA's sampling functions in HLSL 5 terms. SMAA itself is third_party/smaa/SMAA.hlsl, unmodified:
+// or the ultra one where a pass defines SMAA_ULTRA first, luma edges, and SMAA's sampling functions in HLSL 5 terms. SMAA itself is third_party/smaa/SMAA.hlsl, unmodified:
 // Jorge Jimenez et al.'s Enhanced Subpixel Morphological Antialiasing, commit 71c806a of github.com/iryoku/smaa,
 // under the MIT license in third_party/smaa/LICENSE.txt.
 //
@@ -20,7 +20,11 @@ cbuffer Smaa : register(b0, space3) {
 SamplerState smaa_sampler : register(s0, space2);
 
 #define SMAA_RT_METRICS metrics
+#ifdef SMAA_ULTRA
+#define SMAA_PRESET_ULTRA 1
+#else
 #define SMAA_PRESET_HIGH 1
+#endif
 #define SMAA_CUSTOM_SL 1
 #define SMAATexture2D(tex) Texture2D tex
 #define SMAATexturePass2D(tex) tex

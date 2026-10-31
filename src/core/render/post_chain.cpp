@@ -55,8 +55,14 @@ struct SmaaUniforms {
 };
 static_assert(sizeof(SmaaUniforms) == 16);
 
-constexpr const char* pipeline_names[] = {"post upscale",    "post fsr1",         "post rcas",
-                                          "post smaa edges", "post smaa weights", "post smaa blend"};
+constexpr const char* pipeline_names[] = {"post upscale",
+                                          "post fsr1",
+                                          "post rcas",
+                                          "post smaa edges",
+                                          "post smaa weights",
+                                          "post smaa blend",
+                                          "post smaa edges ultra",
+                                          "post smaa weights ultra"};
 static_assert(std::size(pipeline_names) == std::size(PostChain::fragment_names));
 constexpr gpu::Format intermediate_format = gpu::Format::rgba8_unorm;
 constexpr gpu::Format smaa_edges_format = gpu::Format::rg8_unorm;
@@ -295,7 +301,8 @@ bool PostChain::record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass
 
 bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
                      uint32_t height) {
-    const bool antialias = post_.antialias == SL_ANTIALIAS_SMAA;
+    const bool antialias = post_.antialias != SL_ANTIALIAS_NONE;
+    const bool ultra = post_.antialias == SL_ANTIALIAS_SMAA_ULTRA;
     const bool sharpen = post_.sharpen == SL_SHARPEN_RCAS;
     if (!ready_ || (!antialias && post_.upscale == SL_UPSCALE_BILINEAR && !sharpen))
         return false;
@@ -320,8 +327,8 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture*
         return false;
     gpu::GraphicsPipeline* smaa[3] = {};
     if (antialias) {
-        smaa[0] = pipeline(stage_smaa_edges, smaa_edges_format);
-        smaa[1] = pipeline(stage_smaa_weights, intermediate_format);
+        smaa[0] = pipeline(ultra ? stage_smaa_edges_ultra : stage_smaa_edges, smaa_edges_format);
+        smaa[1] = pipeline(ultra ? stage_smaa_weights_ultra : stage_smaa_weights, intermediate_format);
         smaa[2] = pipeline(stage_smaa_blend, intermediate_format);
         if (!smaa[0] || !smaa[1] || !smaa[2] || !smaa_textures(sw, sh) || !smaa_lookups(cmd))
             return false;

@@ -286,7 +286,7 @@ The overlay (`sonar/ui.h`) starts with `sl_ui_init` after `sl_init`. It shows a 
 
 Either way, changes go through the settings API, so each applies when its apply mode says. Settings with `SL_SETTING_APPLY_TICK` show `[sim]` after their label. Hidden settings never show.
 
-Each presented frame, the port hands its input events to `sl_ui_handle_event` before the game sees them. Events the overlay takes go no further: not to `sl_input`, its recording or a replay. Then the port calls `sl_ui_frame` once the game's frame is presented. F1 toggles the overlay unless the port names another key or none.
+Each presented frame, the port hands its input events to `sl_ui_handle_event` before the game sees them. Events the overlay takes go no further: not to `sl_input`, its recording or a replay. Then the port calls `sl_ui_frame`, after `sl_render_present` and before `sl_window_present`. With the GPU sink, each window's present draws the overlay over the game's letterboxed frame at the window's own resolution, so its text stays sharp whatever the game's resolution; a window on its software surface shows no overlay. F1 toggles the overlay unless the port names another key or none.
 
 Command-line flags override any setting. Changes that need resources rebuilt, such as render scale or MSAA, apply as one transaction at the start of the next presented frame.
 

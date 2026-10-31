@@ -1,9 +1,11 @@
 /* The overlay (platform.md, Settings): sonarlib's in-game UI for settings, statistics and saves, built on Dear
    ImGui, which no C header names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_* symbols.
 
-   Frames. The port calls sl_ui_frame once per presented frame on the main thread, after the game's frame is
-   presented or recorded. It builds the overlay's UI and hands the result to the overlay's renderer, a
-   presentation layer of its own beside the render module. While the overlay is hidden a frame builds nothing.
+   Frames. The port calls sl_ui_frame once per presented frame on the main thread, after sl_render_present and
+   before sl_window_present. It builds the overlay's UI and hands the result to the overlay's renderer, a
+   presentation layer of its own beside the render module. With the GPU sink, each window's present then draws
+   the overlay over the game's letterboxed frame, at the window's own resolution; a window presenting through its
+   software surface shows no overlay. While the overlay is hidden a frame builds nothing.
 
    Pages. The overlay shows one page at a time, chosen by tabs. sonarlib adds three: "Settings" (every visible
    sonar.* setting, grouped by key prefix), "Statistics" (presented frames, renderer counters, snaps, heaps) and

@@ -23,6 +23,7 @@ struct State {
     std::mutex lifetime; // init and shutdown, one at a time
     std::atomic<Overlay*> instance{nullptr};
     std::atomic<uint32_t> users{0};
+    ui::Renderer* default_renderer = nullptr; // under lifetime
 };
 
 State& state() {
@@ -69,6 +70,20 @@ bool ui_set_renderer(ui::Renderer* renderer) {
     return true;
 }
 
+void ui_set_default_renderer(ui::Renderer* renderer) {
+    State& s = state();
+    std::lock_guard lock(s.lifetime);
+    ui::Renderer* old = s.default_renderer;
+    s.default_renderer = renderer;
+    if (Overlay* overlay = s.instance.load(); overlay && (!overlay->renderer() || overlay->renderer() == old))
+        overlay->set_renderer(renderer);
+}
+
+ui::Renderer* ui_renderer() {
+    Use u;
+    return u ? u->renderer() : nullptr;
+}
+
 bool ui_set_stats_source(ui::StatsSource* source) {
     Use u;
     if (!u)
@@ -109,6 +124,7 @@ sl_result sl_ui_init(const sl_ui_desc* desc) {
         mem_delete(overlay);
         return result;
     }
+    overlay->set_renderer(s.default_renderer);
     s.instance.store(overlay);
     return SL_OK;
 }

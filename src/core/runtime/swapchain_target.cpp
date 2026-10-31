@@ -66,6 +66,7 @@ void SwapchainTarget::detach() {
     device_ = nullptr;
     window_ = nullptr;
     image_ = nullptr;
+    overlay_ = nullptr;
     modes_ = 0;
 }
 
@@ -109,6 +110,8 @@ bool SwapchainTarget::present() {
         else
             SL_WARN(log_module, "cannot clear the swapchain image");
     }
+    if (image && overlay_)
+        overlay_->draw_over(cmd, image, width, height);
     return device_->submit(cmd);
 }
 

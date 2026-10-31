@@ -73,7 +73,11 @@ if(SONAR_WITH_SDL3)
             SONAR_SCENES_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/goldens"
             SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes")
     endif()
-    foreach(test gpu_device gpu_present gpu_render gpu_scenes)
+    # The overlay's renderer, drawing into an offscreen target as it draws over a swapchain image.
+    if(SONAR_WITH_UI AND SONAR_BUILD_SHADERS)
+        sl_add_test(gpu_ui TIER gpu SOURCES gpu/ui_renderer_test.cpp LIBRARIES sonar_core_internal sonar_gpu)
+    endif()
+    foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")

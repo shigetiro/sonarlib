@@ -53,7 +53,7 @@ SDL_GPU loads Vulkan through SDL's video subsystem, even for a headless device. 
 
 - A window presents through its software surface by default. The window system can give it a GPU swapchain instead: `WindowSystem::set_default_gpu_device` for new windows, `set_gpu_device` for an existing one.
 - The swapchain is a present target, like the surface. Its present modes map to the pacer's swap modes: vsync to FIFO, mailbox to mailbox, immediate to immediate. Pacing works the same on either target.
-- Until the GPU sink starts, each present clears the image to black. After, each present draws the sink's main target into it (see GPU sink below).
+- Until the GPU sink starts, each present clears the image to black. After, each present draws the sink's main target into it (see GPU sink below), then the overlay over it.
 - The platform hands the GPU layer a window as an opaque handle (`platform::native_window`).
 - On Wayland, a window that has made a software surface cannot take a swapchain. The surface's OpenGL state stays with the window, and NVIDIA's Vulkan driver then fails with a protocol error that ends the display connection. `set_gpu_device` refuses such a window, which keeps its surface. Create windows meant for the GPU with a default device.
 
@@ -246,6 +246,7 @@ Handles are hashed as their values, so the same sequence of creates gives the sa
 - **State.** The depth test is on unless `SL_MATERIAL_NO_DEPTH_TEST`, and passes nearer or equal fragments. `NO_DEPTH_TEST` still writes depth; `NO_DEPTH_WRITE` stops that. Culling applies to triangles only, with counter-clockwise front faces. `ALPHA` blends the target's alpha too; `ADD` and `MULTIPLY` keep it.
 - **Pipelines.** A pipeline bakes a primitive, the position and color formats, the stride and offsets, and the material's blend, cull and depth state. The sink makes each one at the first submit that needs it, on the game thread, and keeps it in a table of 1024. The presenter only looks pipelines up. Making a pipeline can take milliseconds, so a scene's first frame can hitch; building the table ahead is planned.
 - **Meshes.** `sl_mesh_create` copies the mesh's vertices and indices into device buffers through one upload. A mesh the sink cannot draw (no position, a `UINT8X4` position, or a stride above 2048) is still created and checked; its draws draw nothing.
+- **Overlay.** The sink owns the overlay's renderer (`src/core/render/ui_renderer.hpp`) and attaches it to the overlay while both run. `sl_ui_frame` uploads the overlay's geometry, and each window's present draws it over the letterboxed main target at the window's own resolution, blended by source alpha and clipped to its rectangles. Every window presenting through the device shows the same overlay, scaled to its size. The renderer's buffers grow to the largest frame's geometry and are kept. Without its shaders the game still draws, without the overlay.
 
 **Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
 

@@ -13,6 +13,8 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     solid_color.frag.hlsl
     textured.frag.hlsl
     transform.vert.hlsl
+    ui.frag.hlsl
+    ui.vert.hlsl
     vertex_color.frag.hlsl
 )
 sl_target_defaults(sonar_shaders)

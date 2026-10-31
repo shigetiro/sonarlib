@@ -110,6 +110,7 @@ void WindowSystem::shutdown() {
     platform::shutdown();
     default_gpu_ = image_device_ = nullptr;
     image_ = nullptr;
+    overlay_ = nullptr;
     initialized_ = false;
 }
 
@@ -186,7 +187,7 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     if (!w->swapchain.attached())
         w->surface.reset();
     else if (default_gpu_ == image_device_)
-        w->swapchain.set_image(image_);
+        w->swapchain.set_image(image_, overlay_);
     w->pacing = desc.pacing;
     w->frame_limit = desc.frame_limit;
     refresh_display(*w, true);
@@ -435,18 +436,23 @@ sl_result WindowSystem::move_to(Window& w, gpu::Device* device) {
     if (!w.swapchain.attached())
         w.surface.reset();
     else if (device == image_device_)
-        w.swapchain.set_image(image_);
+        w.swapchain.set_image(image_, overlay_);
     w.swap = 0; // the new target has no swap mode set
     replan(w);
     return result;
 }
 
-void WindowSystem::set_gpu_image(gpu::Device* device, gpu::Texture* image) {
-    image_device_ = image ? device : nullptr;
+void WindowSystem::set_gpu_image(gpu::Device* device, gpu::Texture* image, SwapchainOverlay* overlay) {
+    image_device_ = image || overlay ? device : nullptr;
     image_ = image_device_ ? image : nullptr;
+    overlay_ = image_device_ ? overlay : nullptr;
     windows_.for_each([&](uint32_t, Window& w) {
-        if (w.swapchain.attached())
-            w.swapchain.set_image(w.swapchain.device() == image_device_ ? image_ : nullptr);
+        if (!w.swapchain.attached())
+            return;
+        if (w.swapchain.device() == image_device_)
+            w.swapchain.set_image(image_, overlay_);
+        else
+            w.swapchain.set_image(nullptr);
     });
 }
 
@@ -470,6 +476,7 @@ void WindowSystem::drop_gpu_device(gpu::Device* device) {
     if (image_device_ == device) {
         image_device_ = nullptr;
         image_ = nullptr;
+        overlay_ = nullptr;
     }
 }
 

@@ -52,6 +52,7 @@ class Overlay {
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
 
     void set_renderer(Renderer* renderer);
+    Renderer* renderer() const { return renderer_; }
     void set_stats_source(StatsSource* source) { stats_ = source ? source : &live_stats(); }
     const UiDrawData& draw_data() const { return draw_; }
 

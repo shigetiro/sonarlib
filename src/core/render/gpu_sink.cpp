@@ -3,6 +3,10 @@
 #include "gpu/device.hpp"
 #include "render/null_sink.hpp"
 #include "runtime/window.hpp"
+#if SONAR_WITH_UI
+#include "render/ui_renderer.hpp"
+#include "ui/ui.hpp"
+#endif
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/log.h>
@@ -100,6 +104,8 @@ enum ShaderId : uint32_t {
 constexpr const char* shader_names[shader_count] = {
     "mesh.vert",  "mesh_color.vert", "mesh_points.vert", "mesh_color_points.vert",
     "clear.vert", "mesh.frag",       "solid_color.frag"};
+// The overlay's renderer's (render/ui_renderer.hpp), which the device must take too.
+constexpr const char* ui_shader_names[] = {"ui.vert", "ui.frag"};
 
 gpu::VertexFormat vertex_format(uint32_t format) {
     switch (format) {
@@ -162,7 +168,7 @@ gpu::ColorTarget color_target(uint32_t blend) {
 // The shader_* bits every built-in shader has a blob for.
 uint32_t library_formats() {
     uint32_t formats = gpu::shader_all;
-    for (const char* name : shader_names) {
+    auto take = [&formats](const char* name) {
         const sl_shader_blob_set* set = sl_shader_blob_library_find(&builtin_shaders, name);
         uint32_t has = 0;
         if (set && sl_shader_blob_set_find(set, SL_SHADER_BLOB_SPIRV))
@@ -172,7 +178,13 @@ uint32_t library_formats() {
         if (set && sl_shader_blob_set_find(set, SL_SHADER_BLOB_MSL))
             has |= gpu::shader_msl;
         formats &= has;
-    }
+    };
+    for (const char* name : shader_names)
+        take(name);
+#if SONAR_WITH_UI
+    for (const char* name : ui_shader_names)
+        take(name);
+#endif
     return formats;
 }
 
@@ -251,14 +263,25 @@ class GpuSink final : public RenderSink {
     PipelineSlot pipelines_[pipeline_slots];
     bool table_full_logged_ = false;     // game thread
     bool present_failed_logged_ = false; // main thread
+#if SONAR_WITH_UI
+    UiRenderer* ui_ = nullptr; // null when it could not be made: the overlay is not drawn
+#endif
 };
 
 GpuSink::~GpuSink() {
     if (!device_)
         return;
-    // The windows show color_: they go back to their surfaces before it is released.
+#if SONAR_WITH_UI
+    // The overlay forgets the renderer, destroying its textures there, before the renderer goes.
+    if (ui_)
+        ui_set_default_renderer(nullptr);
+#endif
+    // The windows show color_ and the overlay: they go back to their surfaces before either is released.
     if (WindowSystem* windows = window_system())
         windows->drop_gpu_device(device_);
+#if SONAR_WITH_UI
+    mem_delete(ui_);
+#endif
     for (MeshMirror& m : meshes_) {
         device_->release(m.vertices);
         device_->release(m.indices);
@@ -332,10 +355,26 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     if (!clear_target())
         return SL_ERROR_IO;
 
+    SwapchainOverlay* overlay = nullptr;
+#if SONAR_WITH_UI
+    // Without it the game still runs; only the overlay is not drawn.
+    ui_ = mem_new<UiRenderer>(*device_);
+    if (ui_ && !ui_->init()) {
+        mem_delete(ui_);
+        ui_ = nullptr;
+    }
+    if (!ui_)
+        SL_WARN("render", "the GPU sink has no renderer for the overlay: it is not drawn");
+    overlay = ui_;
+#endif
     if (WindowSystem* windows = window_system()) {
-        windows->set_gpu_image(device_, color_);
+        windows->set_gpu_image(device_, color_, overlay);
         windows->attach_gpu_device(device_);
     }
+#if SONAR_WITH_UI
+    if (ui_)
+        ui_set_default_renderer(ui_);
+#endif
     return SL_OK;
 }
 

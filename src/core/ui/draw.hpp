@@ -4,8 +4,8 @@
 // Geometry. Each frame the overlay hands over one vertex array, one 16-bit index array and a list of commands.
 // A command draws index_count indices from first_index, each added to vertex_offset, as triangles with the
 // texture `texture`, scissored to `clip` (x0, y0, x1, y1 in viewport units, relative to display_pos; multiply by
-// framebuffer_scale for pixels). Vertex positions are viewport units with the origin at the top left, uv is
-// normalized, color is RGBA8 (red in the low byte), not premultiplied: blend with source alpha.
+// framebuffer_scale for pixels). Vertex positions are viewport units, y down, with display_pos at the top left
+// corner; uv is normalized, color is RGBA8 (red in the low byte), not premultiplied: blend with source alpha.
 //
 // Textures. The overlay owns its textures' pixels; the renderer keeps GPU copies, by id. texture_update creates a
 // texture the first time it sees an id and otherwise rewrites the rectangle given; texture_destroy forgets one.

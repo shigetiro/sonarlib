@@ -61,7 +61,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | Module | Owns | Does not own |
 |---|---|---|
 | `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage, state dumps (`src/core/dump`) | Game state, and restoring it from a dump |
-| `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing; render sinks, the null and GPU ones in `src/core/render` | Console formats |
+| `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing; render sinks, the null and GPU ones in `src/core/render`, and the GPU sink's renderer for the overlay | Console formats |
 | `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
 | `input` | Devices, bindings, virtual controller profiles, per-tick and per-retrace input partitioning, rumble, recording and replay | Game-specific button meanings |
 | `fs` | Virtual file system mounts, async reads, packages, user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |

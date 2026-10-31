@@ -78,6 +78,10 @@ if(SONAR_WITH_UI)
         ui/ui_api.cpp)
     target_link_libraries(sonar_core PRIVATE sonar::imgui)
     target_compile_definitions(sonar_core PUBLIC SONAR_WITH_UI=1)
+    # The GPU sink draws the overlay over each window's swapchain image.
+    if(SONAR_BUILD_SHADERS)
+        target_sources(sonar_core PRIVATE render/ui_renderer.cpp)
+    endif()
 endif()
 
 # For the unit tests and host tools, which use core's internals; ports link sonar::core.

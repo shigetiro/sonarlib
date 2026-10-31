@@ -676,6 +676,40 @@ TEST_CASE("the overlay hands its renderer draw data while shown and nothing whil
     CHECK(second.live.empty());
 }
 
+TEST_CASE("the default renderer attaches to each overlay that starts, unless the port attached its own") {
+    RecordingRenderer sink, next, own;
+    sonar::ui_set_default_renderer(&sink);
+    {
+        Library library;
+        CHECK_EQ(sonar::ui_renderer(), &sink);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame();
+        CHECK_EQ(sink.draws, 1);
+        CHECK(!sink.live.empty());
+
+        // A new default takes over from the old one, textures and all.
+        sonar::ui_set_default_renderer(&next);
+        CHECK_EQ(sonar::ui_renderer(), &next);
+        CHECK(sink.live.empty());
+        CHECK_EQ(next.live.size(), size_t{1});
+
+        // One the port attached stays when the default changes.
+        REQUIRE(sonar::ui_set_renderer(&own));
+        sonar::ui_set_default_renderer(nullptr);
+        CHECK_EQ(sonar::ui_renderer(), &own);
+    }
+    CHECK_EQ(sonar::ui_renderer(), nullptr);
+    CHECK(own.live.empty());
+
+    // An overlay that started without one takes the next default.
+    Library library;
+    CHECK_EQ(sonar::ui_renderer(), nullptr);
+    sonar::ui_set_default_renderer(&sink);
+    CHECK_EQ(sonar::ui_renderer(), &sink);
+    sonar::ui_set_default_renderer(nullptr);
+    CHECK_EQ(sonar::ui_renderer(), nullptr);
+}
+
 namespace {
 
 int custom_draws = 0;

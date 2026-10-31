@@ -26,6 +26,8 @@ constexpr Expected expected_shaders[] = {
     {"solid_color.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1}},
     {"textured.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0}},
     {"transform.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"ui.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0}},
+    {"ui.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
     {"vertex_color.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 0}},
 };
 

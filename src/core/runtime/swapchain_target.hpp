@@ -1,6 +1,7 @@
 // A window's GPU swapchain as a present target (runtime/pacer.hpp): what a window presents through once a GPU
 // device takes it (WindowSystem::set_gpu_device). Each present shows an image, the GPU sink's main target, scaled
-// to fit the window with black bars, or black while it has none.
+// to fit the window with black bars, or black while it has none; then an overlay, the in-game UI, drawn over the
+// whole window at its own resolution.
 //
 // Swap modes are the device's present modes: Pacer::swap_fifo is present_vsync, swap_mailbox is present_mailbox and
 // swap_immediate is present_immediate. Main thread.
@@ -14,6 +15,7 @@
 
 namespace sonar::gpu {
 class Device;
+struct CommandBuffer;
 struct Texture;
 } // namespace sonar::gpu
 
@@ -25,6 +27,17 @@ struct Letterbox {
     uint32_t x, y, width, height;
 };
 Letterbox letterbox(uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height);
+
+// What a swapchain draws over its image each present. Main thread.
+class SwapchainOverlay {
+  public:
+    // Records drawing into target, a swapchain image of width x height pixels that holds the letterboxed image,
+    // in cmd, which presents it. Draws nothing to leave the image as it is.
+    virtual void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) = 0;
+
+  protected:
+    ~SwapchainOverlay() = default;
+};
 
 class SwapchainTarget final : public PresentTarget {
   public:
@@ -41,19 +54,24 @@ class SwapchainTarget final : public PresentTarget {
     bool attached() const { return device_ != nullptr; }
     gpu::Device* device() const { return device_; }
     // The image each present shows: a texture of the attached device with sampler usage, which must outlive its
-    // use here. Null: black. Detaching clears it.
-    void set_image(gpu::Texture* image) { image_ = image; }
+    // use here. Null: black. The overlay, when not null, draws over it and must outlive its use too. Detaching
+    // clears both.
+    void set_image(gpu::Texture* image, SwapchainOverlay* overlay = nullptr) {
+        image_ = image;
+        overlay_ = overlay;
+    }
 
     uint32_t swap_modes() const override { return modes_; }
     bool set_swap(uint32_t swap) override;
-    // Waits for a free swapchain image, draws the image into it, letterboxed, and presents it. With no swapchain
-    // image to draw (a minimized window) it presents nothing and succeeds.
+    // Waits for a free swapchain image, draws the image into it, letterboxed, then the overlay, and presents it.
+    // With no swapchain image to draw (a minimized window) it presents nothing and succeeds.
     bool present() override;
 
   private:
     gpu::Device* device_ = nullptr;
     void* window_ = nullptr;
     gpu::Texture* image_ = nullptr;
+    SwapchainOverlay* overlay_ = nullptr;
     uint32_t modes_ = 0;
 };
 

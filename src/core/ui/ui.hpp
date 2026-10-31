@@ -15,6 +15,13 @@ void ui_shutdown();
 // detaches it. False while the overlay is stopped.
 bool ui_set_renderer(ui::Renderer* renderer);
 
+// The renderer each started overlay attaches: the GPU sink's, or nullptr. Setting it moves a running overlay to it
+// when the overlay has none or the one set before, so a renderer attached with ui_set_renderer stays.
+void ui_set_default_renderer(ui::Renderer* renderer);
+
+// The running overlay's renderer; nullptr while stopped.
+ui::Renderer* ui_renderer();
+
 // Replaces the statistics page's source; nullptr restores the live one. False while the overlay is stopped.
 bool ui_set_stats_source(ui::StatsSource* source);
 

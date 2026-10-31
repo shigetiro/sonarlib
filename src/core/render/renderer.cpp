@@ -11,10 +11,10 @@
 
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
-           draws.resize(caps.draws) && refs.resize(caps.xform_refs) && texture_refs.resize(caps.texture_refs) &&
-           snaps.resize(caps.snaps) && forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) &&
-           trs.resize(caps.xforms) && local.resize(caps.xforms) && snap_cause.resize(caps.xforms) &&
-           sorted.resize(caps.xforms) && draw_ok.resize(caps.draws);
+           draws.resize(caps.draws) && combiner_params.resize(caps.draws) && refs.resize(caps.xform_refs) &&
+           texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) && forgets.resize(caps.snaps) &&
+           owners.resize(caps.owner_depth) && trs.resize(caps.xforms) && local.resize(caps.xforms) &&
+           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && draw_ok.resize(caps.draws);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -72,7 +72,7 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     for (uint32_t i = 0; i < desc.attribute_count; ++i) {
         const sl_vertex_attribute& a = desc.attributes[i];
         const uint32_t size = vertex_format_size(raw(a.format));
-        if (raw(a.semantic) > SL_VERTEX_WEIGHTS || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
+        if (raw(a.semantic) > SL_VERTEX_TEXCOORD7 || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
             return false;
     }
     switch (raw(desc.index_format)) {
@@ -83,8 +83,37 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     return false;
 }
 
+// A combiner unit: inputs below 16 (color) or 8 (alpha), an operation GX names, and a comparison without bias or
+// scale.
+bool valid_unit(const sl_combiner_unit& u, uint32_t inputs) {
+    const bool compare = u.op >= SL_TEV_COMP_R8_GT && u.op <= SL_TEV_COMP_RGB8_EQ;
+    return u.a < inputs && u.b < inputs && u.c < inputs && u.d < inputs && (u.op <= SL_TEV_SUB || compare) &&
+           u.bias <= SL_TB_SUBHALF && u.scale <= SL_CS_DIVIDE_2 && (!compare || (u.bias == 0 && u.scale == 0)) &&
+           u.clamp <= 1 && u.dest <= SL_TEVREG2;
+}
+
+// The stages up to the count and the swap tables; a konst selection may be one of the values that read 0.
+bool valid_combiner(const sl_combiner_desc& c) {
+    if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES)
+        return false;
+    for (uint32_t i = 0; i < c.stage_count; ++i) {
+        const sl_combiner_stage& s = c.stages[i];
+        if (!valid_unit(s.color, 16) || !valid_unit(s.alpha, 8) ||
+            (s.texture >= SL_DRAW_MAX_TEXTURES && s.texture != SL_COMBINER_NO_TEXTURE) || s.texcoord > 7 ||
+            s.channel < SL_COLOR0A0 || s.channel > SL_ALPHA_BUMPN || s.konst_color > SL_KCSEL_K3_A ||
+            s.konst_alpha > SL_KCSEL_K3_A || s.ras_swap > 3 || s.tex_swap > 3)
+            return false;
+    }
+    for (const auto& table : c.swap)
+        for (uint8_t source : table)
+            if (source > 3)
+                return false;
+    return true;
+}
+
 bool valid_material(const sl_material_desc& desc) {
-    return raw(desc.blend) <= SL_BLEND_MULTIPLY && raw(desc.cull) <= SL_CULL_NONE && std::isfinite(desc.alpha_cutoff);
+    return raw(desc.blend) <= SL_BLEND_MULTIPLY && raw(desc.cull) <= SL_CULL_NONE && std::isfinite(desc.alpha_cutoff) &&
+           (!desc.combiner || valid_combiner(*desc.combiner));
 }
 
 // A texture's sides, format and levels; its data is read as data_bytes() of them.
@@ -206,6 +235,13 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     m.cull = desc.cull;
     m.flags = desc.flags;
     m.alpha_cutoff = desc.alpha_cutoff;
+    m.has_combiner = desc.combiner != nullptr;
+    m.combiner = {};
+    if (desc.combiner) {
+        m.combiner.stage_count = desc.combiner->stage_count;
+        std::memcpy(m.combiner.stages, desc.combiner->stages, sizeof(sl_combiner_stage) * desc.combiner->stage_count);
+        std::memcpy(m.combiner.swap, desc.combiner->swap, sizeof m.combiner.swap);
+    }
     copy_name(m.name, desc.debug_name);
     sink_->material_created(id, m);
     materials_.fetch_add(1, std::memory_order_relaxed);
@@ -385,11 +421,17 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (desc.texture_count)
         std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
     frame->texture_ref_count += desc.texture_count;
+    sl_combiner_params* params = nullptr;
+    if (desc.combiner_params) {
+        params = &frame->combiner_params[frame->draw_count];
+        *params = *desc.combiner_params;
+    }
     sl_frame_draw& d = frame->draws[frame->draw_count++];
     d.view = view;
     d.desc = desc;
     d.desc.xforms = desc.xform_count ? refs : nullptr;
     d.desc.textures = desc.texture_count ? textures : nullptr;
+    d.desc.combiner_params = params;
     return SL_OK;
 }
 

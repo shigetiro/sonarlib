@@ -1,0 +1,488 @@
+// The combiner scenes: classic materials whose fragment color comes from their combiner's stages, which the GPU
+// sink runs with the GameCube's integer arithmetic. Each case is a flat 16-pixel square in a grid of 20-pixel cells,
+// eight to a row from the top left, so every pixel of a square is the same integer result; the comment on each cell
+// gives the red, green, blue and alpha it must come to, worked out from the inputs.
+#include "scene.hpp"
+
+#include <cstdint>
+#include <vector>
+
+using namespace sonar::scenes;
+
+namespace {
+
+const sl_vec4 white{1, 1, 1, 1};
+
+// Pixels from the target's top left to clip space.
+float clip_x(float px) { return px / (static_cast<float>(width) * 0.5f) - 1.0f; }
+float clip_y(float py) { return 1.0f - py / (static_cast<float>(height) * 0.5f); }
+
+sl_vec4 bytes(int r, int g, int b, int a) {
+    return {static_cast<float>(r) / 255.0f, static_cast<float>(g) / 255.0f, static_cast<float>(b) / 255.0f,
+            static_cast<float>(a) / 255.0f};
+}
+
+// A vertex with both colors and two sets of texture coordinates.
+struct CombinerVertex {
+    float x, y, z;
+    sl_vec4 color0, color1;
+    float u0, v0, u1, v1;
+};
+
+const sl_vertex_attribute combiner_attributes[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},   {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12},
+    {SL_VERTEX_COLOR1, SL_VERTEX_FLOAT4, 28},    {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 44},
+    {SL_VERTEX_TEXCOORD1, SL_VERTEX_FLOAT2, 52},
+};
+
+// The swap tables every scene uses: the identity, blue and red exchanged, alpha everywhere but in alpha, which takes
+// red, and green, blue and red rotated.
+constexpr uint8_t swaps[4][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 3, 3, 0}, {1, 2, 0, 3}};
+
+sl_combiner_unit unit(uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint8_t op = SL_TEV_ADD, uint8_t bias = SL_TB_ZERO,
+                      uint8_t scale = SL_CS_SCALE_1, uint8_t clamp = 1, uint8_t dest = SL_TEVPREV) {
+    return {a, b, c, d, op, bias, scale, clamp, dest};
+}
+
+// An alpha unit that reads its konst selection, 255 unless the stage chooses another.
+const sl_combiner_unit alpha_from_konst = unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST);
+
+// A stage of no texture and no rasterized color, whose KONST inputs read K0's color and 255.
+sl_combiner_stage stage(sl_combiner_unit color, sl_combiner_unit alpha = alpha_from_konst) {
+    sl_combiner_stage s{};
+    s.color = color;
+    s.alpha = alpha;
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR_ZERO;
+    s.konst_color = SL_KCSEL_K0;
+    s.konst_alpha = SL_KCSEL_1;
+    return s;
+}
+
+void set(int16_t (&out)[4], int r, int g, int b, int a = 255) {
+    out[0] = static_cast<int16_t>(r);
+    out[1] = static_cast<int16_t>(g);
+    out[2] = static_cast<int16_t>(b);
+    out[3] = static_cast<int16_t>(a);
+}
+
+struct Cell {
+    sl_combiner_desc combiner{};
+    sl_combiner_params params{};
+    sl_vec4 color0 = white, color1 = white;
+    float uv0[2] = {0.25f, 0.5f}, uv1[2] = {0.75f, 0.5f};
+    float alpha_cutoff = 0.0f;
+    bool empty = false; // leaves the cell to the clear color
+
+    Cell& add(const sl_combiner_stage& s) {
+        combiner.stages[combiner.stage_count++] = s;
+        return *this;
+    }
+    Cell& reg(int index, int r, int g, int b, int a = 255) {
+        set(params.registers[index], r, g, b, a);
+        return *this;
+    }
+    Cell& konst(int index, int r, int g, int b, int a = 255) {
+        set(params.konst[index], r, g, b, a);
+        return *this;
+    }
+};
+
+Cell cell(const sl_combiner_stage& s) {
+    Cell c;
+    for (int t = 0; t < 4; ++t)
+        for (int ch = 0; ch < 4; ++ch)
+            c.combiner.swap[t][ch] = swaps[t][ch];
+    c.add(s);
+    return c;
+}
+
+// Cell i's 16-pixel square, its top left 2 pixels into the cell.
+sl_mesh cell_mesh(int index, const Cell& c) {
+    const float x = static_cast<float>(index % 8 * 20 + 2), y = static_cast<float>(index / 8 * 20 + 2);
+    const float x0 = clip_x(x), x1 = clip_x(x + 16), y0 = clip_y(y + 16), y1 = clip_y(y);
+    const auto vertex = [&](float vx, float vy) {
+        return CombinerVertex{vx, vy, 0.5f, c.color0, c.color1, c.uv0[0], c.uv0[1], c.uv1[0], c.uv1[1]};
+    };
+    const CombinerVertex vertices[] = {vertex(x0, y0), vertex(x1, y0), vertex(x1, y1), vertex(x0, y1)};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 4;
+    desc.vertex_stride = sizeof(CombinerVertex);
+    desc.attributes = combiner_attributes;
+    desc.attribute_count = 5;
+    desc.index_count = 6;
+    desc.index_format = SL_INDEX_U16;
+    desc.vertices = vertices;
+    desc.indices = indices;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+sl_material combiner_material(const Cell& c) {
+    sl_material_desc desc{};
+    desc.alpha_cutoff = c.alpha_cutoff;
+    desc.combiner = &c.combiner;
+    const sl_material m = sl_material_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+sl_texture_binding bind(sl_texture texture) {
+    sl_texture_binding b{};
+    b.texture = texture;
+    b.sampler.wrap_u = b.sampler.wrap_v = SL_WRAP_CLAMP;
+    b.sampler.min_filter = b.sampler.mag_filter = b.sampler.mip_filter = SL_FILTER_NEAREST;
+    return b;
+}
+
+void draw_combined(sl_frame* frame, sl_view view, sl_mesh mesh, sl_material material, const sl_combiner_params* params,
+                   const std::vector<sl_texture_binding>& textures) {
+    sl_draw_desc desc{};
+    desc.mesh = mesh;
+    desc.material = material;
+    desc.color = white;
+    desc.textures = textures.empty() ? nullptr : textures.data();
+    desc.texture_count = static_cast<uint32_t>(textures.size());
+    desc.combiner_params = params;
+    REQUIRE_EQ(sl_draw(frame, view, &desc), SL_OK);
+}
+
+// Draws every cell over a clear color of 51, 77, 102, 255 in one frame, each binding the textures given.
+void draw_cells(const std::vector<Cell>& cells, const std::vector<sl_texture_binding>& textures = {}) {
+    std::vector<sl_mesh> meshes(cells.size(), sl_mesh{0});
+    std::vector<sl_material> materials(cells.size(), sl_material{0});
+    for (size_t i = 0; i < cells.size(); ++i)
+        if (!cells[i].empty) {
+            meshes[i] = cell_mesh(static_cast<int>(i), cells[i]);
+            materials[i] = combiner_material(cells[i]);
+        }
+    frame([&](sl_frame* f) {
+        const sl_view_desc desc = view(bytes(51, 77, 102, 255));
+        const sl_view v = sl_frame_view(f, &desc);
+        for (size_t i = 0; i < cells.size(); ++i)
+            if (!cells[i].empty)
+                draw_combined(f, v, meshes[i], materials[i], &cells[i].params, textures);
+    });
+}
+
+} // namespace
+
+// One stage of each kind of arithmetic on registers REG0 to REG2 as a, b, c and d. Rows 1 and 2 are the regular op:
+// the lerp's rounding, subtraction, the bias, the scales, halving and the 11-bit registers, then the same without the
+// clamp, where the result wraps to its low 8 bits. Rows 3 and 4 are the comparisons.
+SCENE(combiner_arithmetic, 0) {
+    const uint8_t C0 = SL_CC_C0, C1 = SL_CC_C1, C2 = SL_CC_C2, A0 = SL_CA_A0, A1 = SL_CA_A1, A2 = SL_CA_A2;
+    const uint8_t zero = SL_CC_ZERO, one = SL_CC_ONE, half = SL_CC_HALF, azero = SL_CA_ZERO;
+    std::vector<Cell> cells;
+    // 99, 150, 128, 255: lerp(C0, C1, 128 / 255), as (a * 256 + (b - a) * 129 + 128) / 256.
+    cells.push_back(cell(stage(unit(C0, C1, half, zero))).reg(1, 200, 100, 0).reg(2, 0, 200, 255));
+    // 140, 0, 30, 255: C0 - C1, clamped at 0.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_SUB))).reg(1, 200, 100, 50).reg(2, 60, 150, 20));
+    // 164, 44, 60, 255: (C0 - 128 + C1) * 2.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_ADD, SL_TB_SUBHALF, SL_CS_SCALE_2)))
+                        .reg(1, 200, 150, 128)
+                        .reg(2, 10, 0, 30));
+    // 120, 160, 200, 255: lerp(C0, C1, 64 / 255) * 4, a quarter of the way from 20, 40, 60 to 60, 40, 20.
+    cells.push_back(cell(stage(unit(C0, C1, C2, zero, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_4)))
+                        .reg(1, 20, 40, 60)
+                        .reg(2, 60, 40, 20)
+                        .reg(3, 64, 64, 64));
+    // 255, 75, 0, 255: (C0 + C1) / 2, rounded down.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_DIVIDE_2)))
+                        .reg(1, 255, 100, 1)
+                        .reg(2, 255, 51, 0));
+    // 191, 191, 191, 65: a subtraction's lerp rounds with 127 and an addition's with 128, so 128 * 129 = 16512 is 64
+    // taken from 255 but 65 added to 0. The alpha's c is the konst fraction 1/2, 128.
+    {
+        sl_combiner_stage s = stage(unit(zero, C1, half, one, SL_TEV_SUB), unit(azero, A1, SL_CA_KONST, azero));
+        s.konst_alpha = SL_KCSEL_1_2;
+        cells.push_back(cell(s).reg(2, 128, 128, 128, 128));
+    }
+    // 255, 0, 255, 255: d keeps all 11 bits but b only its low 8, so 300 - 44 clamps to 255, -1 - 0 to 0 and
+    // 256 - 0 to 255.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_SUB))).reg(1, 300, -1, 256).reg(2, 300, 0, 0));
+    // 0, 0, 100, 255: a register's starting value is its low 11 bits, signed: 2047 is -1, 1224 is -824 and 2148
+    // is 100.
+    cells.push_back(cell(stage(unit(zero, zero, zero, C0))).reg(1, 2047, 1224, 2148));
+
+    // 44, 254, 15, 255: C0 + C1 unclamped is 300, 510 and 15.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 0)))
+                        .reg(1, 200, 255, 10)
+                        .reg(2, 100, 255, 5));
+    // 246, 56, 50, 255: C0 - C1 unclamped is -10, -200 and 50.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_SUB, SL_TB_ZERO, SL_CS_SCALE_1, 0)))
+                        .reg(1, 10, 0, 100)
+                        .reg(2, 20, 200, 50));
+    // 255, 4, 184, 255: (C0 + 128 + C1) * 4 is 2552, held at 1023, then 516 and 952.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_ADD, SL_TB_ADDHALF, SL_CS_SCALE_4, 0)))
+                        .reg(1, 255, 1, 100)
+                        .reg(2, 255, 0, 10));
+    // 0, 32, 252, 255: (C0 - 128 - C1) * 4 is -1532, held at -1024, then 288 and -516.
+    cells.push_back(cell(stage(unit(zero, C1, one, C0, SL_TEV_SUB, SL_TB_SUBHALF, SL_CS_SCALE_4, 0)))
+                        .reg(1, 0, 200, 0)
+                        .reg(2, 255, 0, 1));
+    // 1, 2, 3, 236: an alpha unit unclamped, 10 - 30.
+    cells.push_back(cell(stage(unit(zero, zero, zero, C0), unit(azero, A1, SL_CA_KONST, A0, SL_TEV_SUB, 0, 0, 0)))
+                        .reg(1, 1, 2, 3, 10)
+                        .reg(2, 0, 0, 0, 30));
+    Cell blank;
+    blank.empty = true;
+    cells.resize(16, blank);
+
+    const auto compare = [&](uint8_t op, uint8_t d, uint8_t alpha_op = SL_TEV_ADD, uint8_t alpha_d = SL_CA_KONST) {
+        return stage(unit(C0, C1, C2, d, op),
+                     alpha_op == SL_TEV_ADD ? alpha_from_konst : unit(A0, A1, A2, alpha_d, alpha_op));
+    };
+    const uint8_t konst = SL_CC_KONST;
+    // 10, 20, 30, 33: R8_GT compares the reds, 100 > 99, and so does its alpha, which takes A2 although A0 < A1.
+    cells.push_back(cell(compare(SL_TEV_COMP_R8_GT, zero, SL_TEV_COMP_R8_GT, azero))
+                        .reg(1, 100, 0, 0, 0)
+                        .reg(2, 99, 255, 255, 200)
+                        .reg(3, 10, 20, 30, 33));
+    // 250, 150, 100, 255: R8_EQ, 5 = 5, so K0 + C2.
+    cells.push_back(cell(compare(SL_TEV_COMP_R8_EQ, konst))
+                        .reg(1, 5, 1, 2)
+                        .reg(2, 5, 3, 4)
+                        .reg(3, 200, 100, 50)
+                        .konst(0, 50, 50, 50));
+    // 60, 120, 180, 255: GR16_GT, 0 + 2 * 256 > 255 + 1 * 256, though red alone is not greater.
+    cells.push_back(cell(compare(SL_TEV_COMP_GR16_GT, zero)).reg(1, 0, 2, 0).reg(2, 255, 1, 9).reg(3, 60, 120, 180));
+    // 40, 40, 40, 64: GR16_GT the other way round, 511 > 512, so d alone: K0, and an alpha of the konst fraction 1/4.
+    {
+        sl_combiner_stage s = compare(SL_TEV_COMP_GR16_GT, konst, SL_TEV_COMP_GR16_GT, SL_CA_KONST);
+        s.konst_alpha = SL_KCSEL_1_4;
+        cells.push_back(cell(s).reg(1, 255, 1, 0).reg(2, 0, 2, 0).reg(3, 255, 255, 255).konst(0, 40, 40, 40));
+    }
+    // 255, 0, 128, 255: GR16_EQ, which leaves blue out.
+    cells.push_back(cell(compare(SL_TEV_COMP_GR16_EQ, zero)).reg(1, 7, 9, 1).reg(2, 7, 9, 200).reg(3, 255, 0, 128));
+    // 0, 255, 0, 255: BGR24_GT, 2 * 65536 > 255 + 255 * 256 + 65536.
+    cells.push_back(cell(compare(SL_TEV_COMP_BGR24_GT, zero)).reg(1, 0, 0, 2).reg(2, 255, 255, 1).reg(3, 0, 255, 0));
+    // 90, 90, 90, 255: BGR24_EQ with the blues apart, so K0.
+    cells.push_back(cell(compare(SL_TEV_COMP_BGR24_EQ, konst))
+                        .reg(1, 1, 2, 3)
+                        .reg(2, 1, 2, 4)
+                        .reg(3, 255, 255, 255)
+                        .konst(0, 90, 90, 90));
+    // 110, 10, 10, 77: RGB8_GT channel by channel, red alone greater, plus K0; A8_GT, 200 > 100, so A2.
+    cells.push_back(cell(compare(SL_TEV_COMP_RGB8_GT, konst, SL_TEV_COMP_A8_GT, azero))
+                        .reg(1, 10, 20, 30, 200)
+                        .reg(2, 5, 20, 40, 100)
+                        .reg(3, 100, 150, 200, 77)
+                        .konst(0, 10, 10, 10));
+    // 0, 150, 200, 199: RGB8_EQ, green and blue equal; A8_EQ, 50 = 50, so the konst alpha K0.a + A2.
+    {
+        sl_combiner_stage s = compare(SL_TEV_COMP_RGB8_EQ, zero, SL_TEV_COMP_A8_EQ, SL_CA_KONST);
+        s.konst_alpha = SL_KCSEL_K0_A;
+        cells.push_back(
+            cell(s).reg(1, 10, 20, 30, 50).reg(2, 5, 20, 30, 50).reg(3, 100, 150, 200, 99).konst(0, 0, 0, 0, 100));
+    }
+    // 0, 0, 255, 255: a comparison's a and b are 8 bits too, so 261 = 5.
+    cells.push_back(cell(compare(SL_TEV_COMP_R8_EQ, zero)).reg(1, 261, 0, 0).reg(2, 5, 0, 0).reg(3, 0, 0, 255));
+    // 44, 0, 0, 100: so is c, 300 as 44; A8_GT, 100 > 200 failing, gives d, A0.
+    cells.push_back(cell(compare(SL_TEV_COMP_R8_GT, zero, SL_TEV_COMP_A8_GT, A0))
+                        .reg(1, 1, 0, 0, 100)
+                        .reg(2, 0, 0, 0, 200)
+                        .reg(3, 300, 0, 0, 255));
+    draw_cells(cells);
+}
+
+// Each konst selection as d. Row 1: the fractions 1 to 1/8 in color and alpha alike. Row 2: K0 to K3 whole, then one
+// channel of one konst in every channel, the selections that read 0, a konst color as c, which is 8 bits, and as d,
+// which is 11.
+SCENE(combiner_konst, 0) {
+    const sl_combiner_unit color = unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_KONST);
+    const auto selected = [&](uint8_t konst_color, uint8_t konst_alpha) {
+        sl_combiner_stage s = stage(color);
+        s.konst_color = konst_color;
+        s.konst_alpha = konst_alpha;
+        return cell(s)
+            .konst(0, 250, 10, 20, 200)
+            .konst(1, 30, 240, 40, 150)
+            .konst(2, 50, 60, 230, 100)
+            .konst(3, 220, 210, 70, 50);
+    };
+    std::vector<Cell> cells;
+    // 255, 223, 191, 159, 128, 96, 64 and 32 in every channel.
+    for (uint8_t sel = SL_KCSEL_1; sel <= SL_KCSEL_1_8; ++sel)
+        cells.push_back(selected(sel, sel));
+    cells.push_back(selected(SL_KCSEL_K0, SL_KCSEL_K0_A));   // 250, 10, 20, 200
+    cells.push_back(selected(SL_KCSEL_K1, SL_KCSEL_K1_A));   // 30, 240, 40, 150
+    cells.push_back(selected(SL_KCSEL_K2, SL_KCSEL_K2_A));   // 50, 60, 230, 100
+    cells.push_back(selected(SL_KCSEL_K3, SL_KCSEL_K3_A));   // 220, 210, 70, 50
+    cells.push_back(selected(SL_KCSEL_K1_R, SL_KCSEL_K2_G)); // 30, 30, 30, 60
+    cells.push_back(selected(SL_KCSEL_K2_B, SL_KCSEL_K3_B)); // 230, 230, 230, 70
+    cells.push_back(selected(SL_KCSEL_K3_A, SL_KCSEL_K0_R)); // 50, 50, 50, 250
+    cells.push_back(selected(SL_KCSEL_K0_G, SL_KCSEL_K1_A)); // 10, 10, 10, 150
+    cells.push_back(selected(8, SL_KCSEL_K2_A));             // 0, 0, 0, 100
+    cells.push_back(selected(SL_KCSEL_K2, SL_KCSEL_K0));     // 50, 60, 230, 0
+    // 64, 128, 0, 255: lerp(0, 255, c) with c K0's low 8 bits, 64, 128 and 0.
+    cells.push_back(cell(stage(unit(SL_CC_ZERO, SL_CC_ONE, SL_CC_KONST, SL_CC_ZERO))).konst(0, 320, 128, 0));
+    // 108, 128, 138, 255: K0 + 128, with K0 -20, 0 and 2058, whose low 11 bits are 10.
+    cells.push_back(cell(stage(unit(SL_CC_ZERO, SL_CC_ONE, SL_CC_HALF, SL_CC_KONST))).konst(0, -20, 0, 2058));
+    draw_cells(cells);
+}
+
+// Several stages: registers carried from one to the next, the output in registers other than PREV, two textures
+// through swap tables, the rasterized colors, the texture of a stage that reads none or of a slot the draw does not
+// bind, sixteen stages, and the alpha cutoff on the output's low 8 bits.
+SCENE(combiner_stages, 0) {
+    const uint8_t zero = SL_CC_ZERO, one = SL_CC_ONE, azero = SL_CA_ZERO;
+    std::vector<Cell> cells;
+    // 205, 105, 55, 90: K0 to REG1 and K0.a to REG0; REG1 * 2 to REG2 and A0 + A0 * 128 / 255 = 90 to PREV; then
+    // REG2 + PREV's starting 5, 5, 5, and APREV.
+    {
+        sl_combiner_stage s0 = stage(unit(zero, zero, zero, SL_CC_KONST, SL_TEV_ADD, 0, 0, 1, SL_TEVREG1),
+                                     unit(azero, azero, azero, SL_CA_KONST, SL_TEV_ADD, 0, 0, 1, SL_TEVREG0));
+        s0.konst_alpha = SL_KCSEL_K0_A;
+        sl_combiner_stage s1 = stage(unit(zero, SL_CC_C1, one, SL_CC_C1, SL_TEV_ADD, 0, 0, 1, SL_TEVREG2),
+                                     unit(azero, SL_CA_A0, SL_CA_KONST, SL_CA_A0));
+        s1.konst_alpha = SL_KCSEL_1_2;
+        const sl_combiner_stage s2 =
+            stage(unit(zero, SL_CC_CPREV, one, SL_CC_C2), unit(azero, azero, azero, SL_CA_APREV));
+        cells.push_back(cell(s0).add(s1).add(s2).reg(0, 5, 5, 5, 0).konst(0, 100, 50, 25, 60));
+    }
+    // 70, 80, 90, 110: one stage whose color goes to REG1 and alpha to REG2, which are what draws, not PREV.
+    {
+        sl_combiner_stage s = stage(unit(zero, zero, zero, SL_CC_KONST, SL_TEV_ADD, 0, 0, 1, SL_TEVREG1),
+                                    unit(azero, azero, azero, SL_CA_KONST, SL_TEV_ADD, 0, 0, 1, SL_TEVREG2));
+        s.konst_alpha = SL_KCSEL_K0_A;
+        cells.push_back(cell(s).reg(0, 1, 2, 3, 4).konst(0, 70, 80, 90, 110));
+    }
+    // 90, 140, 240, 245: texture 0's 200, 100, 50, 255 through swap table 1 is 50, 100, 200, 255. Texture 1 at the
+    // second coordinates, its right texel's 10, 20, 30, 40, through table 2 is 40, 40, 40, 10, added to the color and
+    // taken from the alpha.
+    {
+        sl_combiner_stage s0 = stage(unit(zero, zero, zero, SL_CC_TEXC), unit(azero, azero, azero, SL_CA_TEXA));
+        s0.texture = 0;
+        s0.tex_swap = 1;
+        sl_combiner_stage s1 = stage(unit(zero, SL_CC_TEXC, one, SL_CC_CPREV),
+                                     unit(azero, SL_CA_TEXA, SL_CA_KONST, SL_CA_APREV, SL_TEV_SUB));
+        s1.texture = 1;
+        s1.texcoord = 1;
+        s1.tex_swap = 2;
+        cells.push_back(cell(s0).add(s1));
+    }
+    // 102, 204, 51, 153: color 0's 51, 102, 204, 153 through swap table 3.
+    {
+        sl_combiner_stage s = stage(unit(zero, zero, zero, SL_CC_RASC), unit(azero, azero, azero, SL_CA_RASA));
+        s.channel = SL_COLOR0A0;
+        s.ras_swap = 3;
+        Cell c = cell(s);
+        c.color0 = bytes(51, 102, 204, 153);
+        cells.push_back(c);
+    }
+    // 17, 34, 68, 85: color 1.
+    {
+        sl_combiner_stage s = stage(unit(zero, zero, zero, SL_CC_RASC), unit(azero, azero, azero, SL_CA_RASA));
+        s.channel = SL_COLOR1A1;
+        Cell c = cell(s);
+        c.color1 = bytes(17, 34, 68, 85);
+        cells.push_back(c);
+    }
+    // 101, 100, 0, 51: texture 0 times color 0, 128, 255, 0 and 51, as (t * (c + c / 128) + 128) / 256: 128 counts
+    // as 129.
+    {
+        sl_combiner_stage s =
+            stage(unit(zero, SL_CC_TEXC, SL_CC_RASC, zero), unit(azero, SL_CA_TEXA, SL_CA_RASA, azero));
+        s.texture = 0;
+        s.channel = SL_COLOR0A0;
+        Cell c = cell(s);
+        c.color0 = bytes(128, 255, 0, 51);
+        cells.push_back(c);
+    }
+    // 128, 128, 128, 64: a stage of no texture reads 255, here times the konst fractions 1/2 and 1/4.
+    {
+        sl_combiner_stage s =
+            stage(unit(zero, SL_CC_TEXC, SL_CC_HALF, zero), unit(azero, SL_CA_TEXA, SL_CA_KONST, azero));
+        s.konst_alpha = SL_KCSEL_1_4;
+        cells.push_back(cell(s));
+    }
+    // 96, 96, 96, 255: texture 3, which the draw does not bind, reads 255 too, here times 3/8 in color.
+    {
+        sl_combiner_stage s = stage(unit(zero, SL_CC_TEXC, SL_CC_KONST, zero), unit(azero, azero, azero, SL_CA_TEXA));
+        s.texture = 3;
+        s.konst_color = SL_KCSEL_3_8;
+        cells.push_back(cell(s));
+    }
+
+    // 128, 128, 128, 0: the zero channel's color and alpha are 0 although the mesh has color 0, so lerp(0, K0, 128)
+    // with K0 white, and an alpha of 0.
+    {
+        sl_combiner_stage s =
+            stage(unit(SL_CC_RASC, SL_CC_KONST, SL_CC_HALF, zero), unit(azero, azero, azero, SL_CA_RASA));
+        s.channel = SL_COLOR_ZERO;
+        cells.push_back(cell(s).konst(0, 255, 255, 255));
+    }
+    // 16, 32, 48, 64: sixteen stages, each adding K0, 1, 2, 3 and 4, to PREV.
+    {
+        sl_combiner_stage s =
+            stage(unit(SL_CC_KONST, zero, zero, SL_CC_CPREV), unit(SL_CA_KONST, azero, azero, SL_CA_APREV));
+        s.konst_alpha = SL_KCSEL_K0_A;
+        Cell c = cell(s);
+        while (c.combiner.stage_count < SL_COMBINER_MAX_STAGES)
+            c.add(s);
+        cells.push_back(c.reg(0, 0, 0, 0, 0).konst(0, 1, 2, 3, 4));
+    }
+    // 255, 128, 0, 200: K0 with a cutoff of 0.5, which an alpha of 200 passes.
+    // 51, 77, 102, 255: the same with an alpha of 100, which the cutoff discards, leaving the clear color.
+    // 10, 200, 10, 44: K0.a unclamped is 300, whose low 8 bits, 44, pass a cutoff of 0.1.
+    {
+        sl_combiner_stage s =
+            stage(unit(zero, zero, zero, SL_CC_KONST), unit(azero, azero, azero, SL_CA_KONST, SL_TEV_ADD, 0, 0, 0));
+        s.konst_alpha = SL_KCSEL_K0_A;
+        Cell kept = cell(s).konst(0, 255, 128, 0, 200), cut = cell(s).konst(0, 255, 128, 0, 100),
+             wrapped = cell(s).konst(0, 10, 200, 10, 300);
+        kept.alpha_cutoff = cut.alpha_cutoff = 0.5f;
+        wrapped.alpha_cutoff = 0.1f;
+        cells.push_back(kept);
+        cells.push_back(cut);
+        cells.push_back(wrapped);
+    }
+
+    // Texture 0 is one texel; texture 1 is two, black on the left, which the first coordinates would read.
+    const uint8_t one_texel[] = {200, 100, 50, 255};
+    const uint8_t two_texels[] = {0, 0, 0, 0, 10, 20, 30, 40};
+    const std::vector<sl_texture_binding> textures = {bind(texture(1, 1, SL_TEXTURE_RGBA8, one_texel)),
+                                                      bind(texture(2, 1, SL_TEXTURE_RGBA8, two_texels))};
+    draw_cells(cells, textures);
+}
+
+// A row of single-pixel points whose combiner passes color 0 through: a point list on the combiner's pipeline,
+// whose mesh has no second color and no texture coordinates. Point i is 30 * i in red, 255 - 30 * i in green, 128
+// in blue and 255 in alpha.
+SCENE(combiner_points, 0) {
+    struct PointVertex {
+        float x, y, z;
+        sl_vec4 color;
+    };
+    static const sl_vertex_attribute attributes[] = {
+        {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+        {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12},
+    };
+    std::vector<PointVertex> vertices;
+    for (int i = 0; i < 8; ++i)
+        vertices.push_back({clip_x(20.5f + 16.0f * static_cast<float>(i)), clip_y(60.5f), 0.5f,
+                            bytes(30 * i, 255 - 30 * i, 128, 255)});
+    sl_mesh_desc desc{};
+    desc.vertex_count = static_cast<uint32_t>(vertices.size());
+    desc.vertex_stride = sizeof(PointVertex);
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.primitive = SL_PRIMITIVE_POINTS;
+    desc.vertices = vertices.data();
+    const sl_mesh points = sl_mesh_create(&desc);
+    REQUIRE(points.id != 0);
+
+    sl_combiner_stage s = stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC),
+                                unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA));
+    s.channel = SL_COLOR0A0;
+    const Cell c = cell(s);
+    const sl_material m = combiner_material(c);
+    frame([&](sl_frame* f) {
+        const sl_view_desc vd = view();
+        const sl_view v = sl_frame_view(f, &vd);
+        draw_combined(f, v, points, m, nullptr, {});
+    });
+}

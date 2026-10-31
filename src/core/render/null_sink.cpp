@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6533ull; // "slframe3"
+constexpr uint64_t hash_seed = 0x736c6672616d6534ull; // "slframe4"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -26,6 +26,11 @@ class Writer {
     Writer(const Writer&) = delete;
     Writer& operator=(const Writer&) = delete;
 
+    void u16(uint16_t v) {
+        reserve(2);
+        sl_store_le16(buffer_ + size_, v);
+        size_ += 2;
+    }
     void u32(uint32_t v) {
         reserve(4);
         sl_store_le32(buffer_ + size_, v);
@@ -170,6 +175,13 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
             w.f32(b.sampler.max_lod);
             w.f32(b.sampler.lod_bias);
         }
+        const sl_combiner_params* params = d.desc.combiner_params;
+        w.u32(params ? 1 : 0); // NULL draws as zeros, but it is what was recorded
+        if (params)
+            for (const auto* values : {&params->registers, &params->konst})
+                for (const auto& color : *values)
+                    for (int16_t v : color)
+                        w.u16(static_cast<uint16_t>(v));
     }
     // Sorted at submit, so the order they were given in does not count.
     for (uint32_t i = 0; i < f.snap_count; ++i)

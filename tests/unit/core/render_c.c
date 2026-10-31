@@ -24,7 +24,18 @@ int sl_test_render_c(void) {
     const sl_vertex_attribute position = {.semantic = SL_VERTEX_POSITION, .format = SL_VERTEX_FLOAT3, .offset = 0};
     sl_mesh_desc mesh_desc = {
         .vertex_count = 3, .vertex_stride = 12, .attributes = &position, .attribute_count = 1, .debug_name = "tri"};
-    sl_material_desc material_desc = {.blend = SL_BLEND_OPAQUE, .debug_name = "flat"};
+    /* One stage that passes the konst color through: d = KONST, with a, b and c zero. */
+    sl_combiner_desc combiner = {
+        .stage_count = 1,
+        .stages = {{.color = {.a = SL_CC_ZERO, .b = SL_CC_ZERO, .c = SL_CC_ZERO, .d = SL_CC_KONST, .clamp = 1},
+                    .alpha = {.a = SL_CA_ZERO, .b = SL_CA_ZERO, .c = SL_CA_ZERO, .d = SL_CA_KONST, .clamp = 1},
+                    .texture = SL_COMBINER_NO_TEXTURE,
+                    .channel = SL_COLOR_ZERO,
+                    .konst_color = SL_KCSEL_K0,
+                    .konst_alpha = SL_KCSEL_K0_A}},
+        .swap = {{0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}}};
+    sl_combiner_params params = {.konst = {{300, -2, 0, 255}}};
+    sl_material_desc material_desc = {.blend = SL_BLEND_OPAQUE, .debug_name = "flat", .combiner = &combiner};
     sl_mesh mesh = sl_mesh_create(&mesh_desc);
     sl_material material = sl_material_create(&material_desc);
     const unsigned char texels[4] = {255, 128, 0, 255};
@@ -54,7 +65,8 @@ int sl_test_render_c(void) {
                              .xform_count = 1,
                              .color = {1, 1, 1, 1},
                              .textures = &binding,
-                             .texture_count = 1};
+                             .texture_count = 1,
+                             .combiner_params = &params};
         ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 && sl_draw(frame, view, &draw) == SL_OK &&
              sl_frame_submit(frame) == SL_OK;
     }
@@ -67,7 +79,9 @@ int sl_test_render_c(void) {
          fabsf(resolved.xforms[1].m[0][3] - 1.5f) < 1e-6f && resolved.snaps[0] == SL_SNAP_NONE &&
          resolved.draw_count == 1 && resolved.draws[0].desc.texture_count == 1 &&
          resolved.draws[0].desc.textures[0].texture.id == texture.id &&
-         resolved.draws[0].desc.textures[0].sampler.wrap_v == SL_WRAP_MIRROR && sl_render_frame_hash() != 0 &&
+         resolved.draws[0].desc.textures[0].sampler.wrap_v == SL_WRAP_MIRROR &&
+         resolved.draws[0].desc.combiner_params && resolved.draws[0].desc.combiner_params->konst[0][0] == 300 &&
+         resolved.draws[0].desc.combiner_params->konst[0][1] == -2 && sl_render_frame_hash() != 0 &&
          stats.frames_submitted == 2 && stats.problems == 0 && stats.textures == 1;
 
     /* A wrap mode C can store in the enum, but C++ cannot: the sink reports it at submit. */

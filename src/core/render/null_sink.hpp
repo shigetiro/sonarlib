@@ -11,9 +11,9 @@
 //   - no transform id appears twice.
 //
 // The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws
-// with their texture bindings, snaps and forgets. Each value is written little-endian at its own size, floats by their
-// bits (decisions.md D27), handles by their ids, and nothing else: no padding, no pointers, no serials. The same frame
-// hashes the same on every host.
+// with their texture bindings and combiner parameters, snaps and forgets. Each value is written little-endian at its
+// own size, floats by their bits (decisions.md D27), handles by their ids, and nothing else: no padding, no pointers,
+// no serials. The same frame hashes the same on every host.
 #pragma once
 
 #include "render/sink.hpp"

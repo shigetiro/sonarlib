@@ -1,9 +1,16 @@
 // The vertex shader of a mesh draw (rendering.md, GPU sink), one variant per vertex input set: the file that
 // includes this defines MESH_COLOR when the mesh has colors, MESH_UV when a textured draw reads its texture
-// coordinates, and MESH_POINTS for point lists, which must write a point size. Vertex uniform buffer 0 holds the
-// transform; attribute 0 is the position, attribute 1 the color and attribute 2 the texture coordinates.
+// coordinates, MESH_COMBINER for a combiner draw, which reads every set, and MESH_POINTS for point lists, which must
+// write a point size. Vertex uniform buffer 0 holds the transform; attribute 0 is the position, attribute 1 the color
+// and attribute 2 the texture coordinates. A combiner draw's attribute 3 is color 1, and attributes 4 to 10 are
+// texture coordinates 1 to 7.
 #ifndef SONAR_SHADERS_MESH_HLSLI
 #define SONAR_SHADERS_MESH_HLSLI
+
+#ifdef MESH_COMBINER
+#define MESH_COLOR
+#define MESH_UV
+#endif
 
 cbuffer Transform : register(b0, space1) {
     // Model space to clip space, stored column by column: element (row r, column c) is float c * 4 + r.
@@ -18,6 +25,16 @@ struct Input {
 #ifdef MESH_UV
     [[vk::location(2)]] float2 uv : TEXCOORD2;
 #endif
+#ifdef MESH_COMBINER
+    [[vk::location(3)]] float4 color1 : TEXCOORD3;
+    [[vk::location(4)]] float2 uv1 : TEXCOORD4;
+    [[vk::location(5)]] float2 uv2 : TEXCOORD5;
+    [[vk::location(6)]] float2 uv3 : TEXCOORD6;
+    [[vk::location(7)]] float2 uv4 : TEXCOORD7;
+    [[vk::location(8)]] float2 uv5 : TEXCOORD8;
+    [[vk::location(9)]] float2 uv6 : TEXCOORD9;
+    [[vk::location(10)]] float2 uv7 : TEXCOORD10;
+#endif
 };
 
 struct Output {
@@ -25,6 +42,16 @@ struct Output {
     [[vk::location(0)]] float4 color : TEXCOORD0;
 #ifdef MESH_UV
     [[vk::location(1)]] float2 uv : TEXCOORD1;
+#endif
+#ifdef MESH_COMBINER
+    [[vk::location(2)]] float4 color1 : TEXCOORD2;
+    [[vk::location(3)]] float2 uv1 : TEXCOORD3;
+    [[vk::location(4)]] float2 uv2 : TEXCOORD4;
+    [[vk::location(5)]] float2 uv3 : TEXCOORD5;
+    [[vk::location(6)]] float2 uv4 : TEXCOORD6;
+    [[vk::location(7)]] float2 uv5 : TEXCOORD7;
+    [[vk::location(8)]] float2 uv6 : TEXCOORD8;
+    [[vk::location(9)]] float2 uv7 : TEXCOORD9;
 #endif
 #ifdef MESH_POINTS
     [[vk::builtin("PointSize")]] float point_size : PSIZE;
@@ -41,6 +68,16 @@ Output main(Input input) {
 #endif
 #ifdef MESH_UV
     output.uv = input.uv;
+#endif
+#ifdef MESH_COMBINER
+    output.color1 = input.color1;
+    output.uv1 = input.uv1;
+    output.uv2 = input.uv2;
+    output.uv3 = input.uv3;
+    output.uv4 = input.uv4;
+    output.uv5 = input.uv5;
+    output.uv6 = input.uv6;
+    output.uv7 = input.uv7;
 #endif
 #ifdef MESH_POINTS
     output.point_size = 1.0;

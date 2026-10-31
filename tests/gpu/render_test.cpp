@@ -1,7 +1,7 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, textures, interpolation at alpha, frame hashes equal to the null sink's, and the pipeline list. Needs a
-// GPU.
+// formats, textures, interpolation at alpha, frame hashes equal to the null sink's, and the pipeline list, a
+// combiner's pipeline included. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -14,6 +14,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -491,4 +492,89 @@ TEST_CASE("gpu render: the pipeline list makes last run's pipelines at init") {
         CHECK_EQ(stats.pipelines, 0u);
     }
     CHECK(!std::filesystem::exists(dir));
+}
+
+TEST_CASE("gpu render: a combiner's pipeline goes in the pipeline list, and its frames hash as on the null sink") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "combiner_pipeline_list";
+    std::filesystem::remove_all(dir);
+    const std::string path = (dir / "pipelines.slpc").string();
+    // A clip-space square with both colors and two sets of texture coordinates, which the combiner's pipeline reads.
+    struct Vertex {
+        float x, y, z;
+        float r0, g0, b0, a0, r1, g1, b1, a1;
+        float u0, v0, u1, v1;
+    };
+    const Vertex vertices[] = {
+        {-1, -1, 0.5f, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1}, {1, -1, 0.5f, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1},
+        {1, 1, 0.5f, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0},   {-1, -1, 0.5f, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1},
+        {1, 1, 0.5f, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0},   {-1, 1, 0.5f, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0}};
+    const sl_vertex_attribute attributes[] = {
+        {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},   {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12},
+        {SL_VERTEX_COLOR1, SL_VERTEX_FLOAT4, 28},    {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 44},
+        {SL_VERTEX_TEXCOORD1, SL_VERTEX_FLOAT2, 52},
+    };
+    // One stage: K0 plus color 1, which is blue, and K0's alpha.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_RASC, SL_CC_ONE, SL_CC_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR1A1;
+    s.konst_color = SL_KCSEL_K0;
+    s.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_params params{};
+    params.konst[0][0] = 10;
+    params.konst[0][1] = 20;
+    params.konst[0][2] = 30;
+    params.konst[0][3] = 40;
+
+    // Draws the square and returns how many pipelines init made from the list, and the frame's hash.
+    const auto run = [&](sl_render_sink sink) {
+        Library lib(sink, path.c_str());
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        const uint32_t warmed = stats.pipelines_warmed;
+        sl_mesh_desc mesh_desc{};
+        mesh_desc.vertex_count = 6;
+        mesh_desc.vertex_stride = sizeof(Vertex);
+        mesh_desc.attributes = attributes;
+        mesh_desc.attribute_count = 5;
+        mesh_desc.vertices = vertices;
+        const sl_mesh m = sl_mesh_create(&mesh_desc);
+        sl_material_desc material_desc{};
+        material_desc.combiner = &combiner;
+        const sl_material mat = sl_material_create(&material_desc);
+        REQUIRE((m.id != 0 && mat.id != 0));
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = view();
+        const sl_view v = sl_frame_view(frame, &desc);
+        sl_draw_desc d{};
+        d.mesh = m;
+        d.material = mat;
+        d.combiner_params = &params;
+        REQUIRE_EQ(sl_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        if (sink == SL_RENDER_SINK_GPU) {
+            CHECK(near(Pixels().at(32, 32), Rgba{10, 20, 255, 40}, 0));
+            sl_render_get_stats(&stats);
+            CHECK_EQ(stats.pipelines, 1u);
+        }
+        return std::pair{warmed, sl_render_frame_hash()};
+    };
+
+    const auto [cold, hash] = run(SL_RENDER_SINK_GPU);
+    CHECK_EQ(cold, 0u);
+    REQUIRE(std::filesystem::exists(path));
+    const auto [warm, warm_hash] = run(SL_RENDER_SINK_GPU);
+    CHECK_EQ(warm, 1u);
+    CHECK(hash != 0);
+    CHECK_EQ(warm_hash, hash);
+    CHECK_EQ(run(SL_RENDER_SINK_NULL).second, hash);
+    std::filesystem::remove_all(dir);
 }

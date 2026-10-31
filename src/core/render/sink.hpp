@@ -101,6 +101,8 @@ struct Material {
     sl_cull cull = SL_CULL_BACK;
     uint32_t flags = 0;
     float alpha_cutoff = 0.0f;
+    bool has_combiner = false;
+    sl_combiner_desc combiner = {}; // its stages past the count zeroed
     char name[debug_name_max] = {};
     bool released = false;
     uint64_t last_serial = 0;

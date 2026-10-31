@@ -544,6 +544,148 @@ TEST_CASE("a frame's hash covers its draws' texture bindings") {
     CHECK_EQ(stats().problems, 0u);
 }
 
+// One stage that adds texture 0 to the rasterized color, and three swap tables past the identity.
+sl_combiner_desc combiner_desc() {
+    sl_combiner_desc c{};
+    c.stage_count = 1;
+    sl_combiner_stage& s = c.stages[0];
+    s.color = {SL_CC_TEXC, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR0A0;
+    s.konst_color = SL_KCSEL_1;
+    s.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            c.swap[t][ch] = static_cast<uint8_t>((ch + t) % 4);
+    return c;
+}
+
+TEST_CASE("combiners are checked when their materials are created") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_combiner_desc c = combiner_desc();
+    sl_material_desc desc{};
+    desc.combiner = &c;
+    CHECK(sl_material_create(&desc).id != 0);
+    // Every comparison, with neither bias nor scale, and the konst selections that read 0.
+    for (uint8_t op = SL_TEV_COMP_R8_GT; op <= SL_TEV_COMP_RGB8_EQ; ++op) {
+        c.stages[0].color.op = op;
+        c.stages[0].alpha.op = op;
+        CHECK(sl_material_create(&desc).id != 0);
+    }
+    c = combiner_desc();
+    c.stages[0].konst_color = 8;
+    c.stages[0].konst_alpha = SL_KCSEL_K3;
+    c.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    c.stages[0].channel = SL_ALPHA_BUMPN;
+    c.stage_count = SL_COMBINER_MAX_STAGES;
+    for (uint32_t i = 1; i < SL_COMBINER_MAX_STAGES; ++i)
+        c.stages[i] = c.stages[0];
+    CHECK(sl_material_create(&desc).id != 0);
+    // Stages past the count are not read.
+    c = combiner_desc();
+    c.stages[1].color.op = 99;
+    CHECK(sl_material_create(&desc).id != 0);
+
+    const auto refused = [&desc](void (*change)(sl_combiner_desc&)) {
+        sl_combiner_desc bad = combiner_desc();
+        change(bad);
+        desc.combiner = &bad;
+        const bool zero = sl_material_create(&desc).id == 0;
+        desc.combiner = nullptr;
+        return zero;
+    };
+    CHECK(refused([](sl_combiner_desc& b) { b.stage_count = 0; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stage_count = SL_COMBINER_MAX_STAGES + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].color.a = 16; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].color.d = 16; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].alpha.b = 8; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].alpha.c = 8; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].color.op = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].alpha.op = 16; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].color.bias = 3; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].alpha.scale = 4; }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.stages[0].color.op = SL_TEV_COMP_GR16_EQ;
+        b.stages[0].color.bias = SL_TB_ADDHALF;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.stages[0].alpha.op = SL_TEV_COMP_A8_GT;
+        b.stages[0].alpha.scale = SL_CS_SCALE_2;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].color.clamp = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].alpha.dest = 4; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].texture = SL_DRAW_MAX_TEXTURES; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].texcoord = 8; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].channel = 3; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].channel = 9; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].konst_color = 0x20; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].konst_alpha = 0x20; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].ras_swap = 4; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.stages[0].tex_swap = 4; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.swap[3][2] = 4; }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.stage_count = SL_COMBINER_MAX_STAGES;
+        for (sl_combiner_stage& stage : b.stages)
+            stage = b.stages[0];
+        b.stages[SL_COMBINER_MAX_STAGES - 1].color.op = 2; // the last stage counts too
+    }));
+    CHECK_EQ(stats().materials, 11u);
+}
+
+TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_combiner_desc c = combiner_desc();
+    sl_material_desc md{};
+    md.combiner = &c;
+    const sl_material material = sl_material_create(&md);
+    REQUIRE(material.id != 0);
+    auto record = [&](const sl_combiner_params* params, sl_resolved_frame* resolved) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        d.combiner_params = params;
+        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        d.combiner_params = nullptr;
+        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        const uint64_t hash = sl_render_frame_hash();
+        if (resolved)
+            REQUIRE_EQ(sl_render_present(1.0f, resolved), SL_OK);
+        return hash;
+    };
+    sl_combiner_params params{};
+    params.registers[2][1] = -1024;
+    params.konst[3][3] = 1023;
+    sl_resolved_frame r;
+    const uint64_t first = record(&params, &r);
+    REQUIRE_EQ(r.draw_count, 2u);
+    // Copied at sl_draw, into the frame: the caller's may change since.
+    REQUIRE(r.draws[0].desc.combiner_params != nullptr);
+    CHECK(r.draws[0].desc.combiner_params != &params);
+    CHECK_EQ(r.draws[0].desc.combiner_params->registers[2][1], -1024);
+    CHECK_EQ(r.draws[0].desc.combiner_params->konst[3][3], 1023);
+    CHECK_EQ(r.draws[0].desc.combiner_params->konst[0][0], 0);
+    CHECK(r.draws[1].desc.combiner_params == nullptr);
+
+    CHECK_EQ(record(&params, nullptr), first);
+    params.konst[3][3] = 1022;
+    CHECK(record(&params, nullptr) != first);
+    params.konst[3][3] = 1023;
+    params.registers[0][0] = 1;
+    CHECK(record(&params, nullptr) != first);
+    // NULL reads as zeros, but the hash keeps what was recorded.
+    const sl_combiner_params zeros{};
+    CHECK(record(&zeros, nullptr) != record(nullptr, nullptr));
+    CHECK_EQ(stats().problems, 0u);
+}
+
 TEST_CASE("RGB565 and BC1 convert to RGBA8 for GPUs that cannot sample them") {
     using sonar::render::bc1_to_rgba8;
     using sonar::render::rgb565_to_rgba8;
@@ -1062,7 +1204,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         unjointed = record(1.0f, false, false);
     }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0xa3967d8c66c0a6edull;
+    constexpr uint64_t expected = 0x0f3118388d774a95ull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set

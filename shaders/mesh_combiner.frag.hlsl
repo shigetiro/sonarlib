@@ -1,0 +1,275 @@
+// The fragment shader of a combiner draw (rendering.md, Classic materials): it runs the material's stages one after
+// another with the GameCube's integer arithmetic, as Dolphin's pixel shader generator writes it out
+// (Source/Core/VideoCommon/PixelShaderGen.cpp), and discards the fragment below the material's alpha cutoff.
+// Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
+// the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
+cbuffer Combiner : register(b0, space3) {
+    uint stage_count;
+    uint inputs;        // bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n
+    uint swap;          // swap table t's source for channel c in bits 8t + 2c
+    uint swizzles;      // texture n's channels in bits 2n: 0: r, g, b, a; 1: r, r, r, r; 2: r, r, r, g
+    float alpha_cutoff; // 0: keeps every fragment
+    float pad0, pad1, pad2;
+    float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
+    int4 registers[4];  // PREV and REG0 to REG2 before the first stage
+    int4 konst[4];
+    // x: the color unit; y: the alpha unit. Each holds a, b, c and d in 4 bits each from bit 0, the op in 4 bits
+    // from bit 16, the bias and the scale in 2 bits each from bit 20, the clamp at bit 24 and the destination in 2
+    // bits from bit 25. z: the texture in 8 bits, the coordinates in 4 bits from bit 8, the channel in 4 bits from
+    // bit 12, the konst selections in 5 bits each from bits 16 and 21, and the swap tables in 2 bits each from bits
+    // 26 and 28.
+    uint4 stages[16];
+};
+
+Texture2D<float4> texture0 : register(t0, space2);
+Texture2D<float4> texture1 : register(t1, space2);
+Texture2D<float4> texture2 : register(t2, space2);
+Texture2D<float4> texture3 : register(t3, space2);
+Texture2D<float4> texture4 : register(t4, space2);
+Texture2D<float4> texture5 : register(t5, space2);
+Texture2D<float4> texture6 : register(t6, space2);
+Texture2D<float4> texture7 : register(t7, space2);
+SamplerState sampler0 : register(s0, space2);
+SamplerState sampler1 : register(s1, space2);
+SamplerState sampler2 : register(s2, space2);
+SamplerState sampler3 : register(s3, space2);
+SamplerState sampler4 : register(s4, space2);
+SamplerState sampler5 : register(s5, space2);
+SamplerState sampler6 : register(s6, space2);
+SamplerState sampler7 : register(s7, space2);
+
+struct Input {
+    float4 position : SV_Position;
+    [[vk::location(0)]] float4 color : TEXCOORD0;
+    [[vk::location(1)]] float2 uv : TEXCOORD1;
+    [[vk::location(2)]] float4 color1 : TEXCOORD2;
+    [[vk::location(3)]] float2 uv1 : TEXCOORD3;
+    [[vk::location(4)]] float2 uv2 : TEXCOORD4;
+    [[vk::location(5)]] float2 uv3 : TEXCOORD5;
+    [[vk::location(6)]] float2 uv4 : TEXCOORD6;
+    [[vk::location(7)]] float2 uv5 : TEXCOORD7;
+    [[vk::location(8)]] float2 uv6 : TEXCOORD8;
+    [[vk::location(9)]] float2 uv7 : TEXCOORD9;
+};
+
+// The registers, and the stage's texture, rasterized and konst values, as the current stage reads them.
+static int4 reg[4];
+static int4 tex;
+static int4 ras;
+static int3 konst_rgb;
+static int konst_a;
+
+int channel_of(int4 v, uint c) { return c == 0u ? v.x : c == 1u ? v.y : c == 2u ? v.z : v.w; }
+
+float component(float4 v, uint c) { return c == 0u ? v.x : c == 1u ? v.y : c == 2u ? v.z : v.w; }
+
+// A value through swap table t.
+int4 swapped(int4 v, uint t) {
+    const uint table = swap >> (8u * t);
+    return int4(channel_of(v, table & 3u), channel_of(v, (table >> 2) & 3u), channel_of(v, (table >> 4) & 3u),
+                channel_of(v, (table >> 6) & 3u));
+}
+
+// 255, 223, 191, 159, 128, 96, 64 and 32, for selections 0 to 7.
+int fraction(uint sel) { return sel < 4u ? 255 - 32 * int(sel) : 32 * (8 - int(sel)); }
+
+int3 select_konst_color(uint sel) {
+    if (sel < 8u)
+        return int3(1, 1, 1) * fraction(sel);
+    if (sel < 12u)
+        return int3(0, 0, 0);
+    if (sel < 16u)
+        return konst[sel - 12u].rgb;
+    const int v = channel_of(konst[sel & 3u], (sel - 16u) >> 2);
+    return int3(v, v, v);
+}
+
+int select_konst_alpha(uint sel) {
+    if (sel < 8u)
+        return fraction(sel);
+    if (sel < 16u)
+        return 0;
+    return channel_of(konst[sel & 3u], (sel - 16u) >> 2);
+}
+
+int3 color_input(uint sel) {
+    if (sel < 8u) {
+        const int4 r = reg[sel >> 1];
+        if ((sel & 1u) != 0u)
+            return r.aaa;
+        return r.rgb;
+    }
+    switch (sel) {
+    case 8u: return tex.rgb;
+    case 9u: return tex.aaa;
+    case 10u: return ras.rgb;
+    case 11u: return ras.aaa;
+    case 12u: return int3(255, 255, 255);
+    case 13u: return int3(128, 128, 128);
+    case 14u: return konst_rgb;
+    default: return int3(0, 0, 0);
+    }
+}
+
+int alpha_input(uint sel) {
+    if (sel < 4u)
+        return reg[sel].a;
+    switch (sel) {
+    case 4u: return tex.a;
+    case 5u: return ras.a;
+    case 6u: return konst_a;
+    default: return 0;
+    }
+}
+
+// d + lerp(a, b, c) or d - lerp(a, b, c) with the bias and the scale: c is taken from 0 to 255 to 0 to 256, a scale
+// above 1 applies inside the lerp, and the lerp rounds before its divide unless the result is halved.
+int3 regular(int3 a, int3 b, int3 c, int3 d, uint op, uint bias, uint scale) {
+    const int shift = scale == 1u ? 1 : scale == 2u ? 2 : 0;
+    const int bias_value = bias == 1u ? 128 : bias == 2u ? -128 : 0;
+    const int round_bias = scale == 3u ? 0 : op == 1u ? 127 : 128;
+    const int3 lerp = ((((a << 8) + (b - a) * (c + (c >> 7))) << shift) + round_bias) >> 8;
+    int3 result = (d + bias_value) << shift;
+    if (op == 1u)
+        result -= lerp;
+    else
+        result += lerp;
+    if (scale == 3u)
+        result >>= 1;
+    return result;
+}
+
+// What a comparison compares in a and b: red, green and red as 16 bits, or blue, green and red as 24 bits.
+int compared(int3 v, uint mode) {
+    if (mode == 0u)
+        return v.r;
+    if (mode == 1u)
+        return v.r + (v.g << 8);
+    return v.r + (v.g << 8) + (v.b << 16);
+}
+
+int3 compare_color(uint op, int3 a, int3 b, int3 c) {
+    const uint mode = (op - 8u) >> 1;
+    const bool equal = (op & 1u) != 0u;
+    if (mode == 3u) {
+        if (equal)
+            return c * int3(a == b);
+        return c * int3(a > b);
+    }
+    const int x = compared(a, mode), y = compared(b, mode);
+    if (equal ? x == y : x > y)
+        return c;
+    return int3(0, 0, 0);
+}
+
+int compare_alpha(uint op, int3 a, int3 b, int alpha_a, int alpha_b, int c) {
+    const uint mode = (op - 8u) >> 1;
+    const bool equal = (op & 1u) != 0u;
+    const int x = mode == 3u ? alpha_a : compared(a, mode);
+    const int y = mode == 3u ? alpha_b : compared(b, mode);
+    return (equal ? x == y : x > y) ? c : 0;
+}
+
+float4 sample_texture(uint n, float2 uv, float2 dx, float2 dy) {
+    switch (n) {
+    case 0u: return texture0.SampleGrad(sampler0, uv, dx, dy);
+    case 1u: return texture1.SampleGrad(sampler1, uv, dx, dy);
+    case 2u: return texture2.SampleGrad(sampler2, uv, dx, dy);
+    case 3u: return texture3.SampleGrad(sampler3, uv, dx, dy);
+    case 4u: return texture4.SampleGrad(sampler4, uv, dx, dy);
+    case 5u: return texture5.SampleGrad(sampler5, uv, dx, dy);
+    case 6u: return texture6.SampleGrad(sampler6, uv, dx, dy);
+    default: return texture7.SampleGrad(sampler7, uv, dx, dy);
+    }
+}
+
+float4 main(Input input) : SV_Target0 {
+    // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0. The
+    // gradients carry the level bias, which not every backend's sampler can apply.
+    float2 uv[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
+    float2 dx[8], dy[8];
+    [unroll]
+    for (uint n = 0u; n < 8u; ++n) {
+        if ((inputs & (4u << n)) == 0u)
+            uv[n] = float2(0.0, 0.0);
+        dx[n] = ddx(uv[n]);
+        dy[n] = ddy(uv[n]);
+    }
+    const int4 color0 = int4(round(saturate(input.color) * 255.0)) * int((inputs & 1u) != 0u);
+    const int4 color1 = int4(round(saturate(input.color1) * 255.0)) * int((inputs & 2u) != 0u);
+
+    [unroll]
+    for (uint r = 0u; r < 4u; ++r)
+        reg[r] = registers[r];
+    uint color_dest = 0u, alpha_dest = 0u;
+    const uint count = min(stage_count, 16u);
+    for (uint i = 0u; i < count; ++i) {
+        const uint4 stage = stages[i];
+        const uint cu = stage.x, au = stage.y, misc = stage.z;
+
+        const uint map = misc & 255u;
+        tex = int4(255, 255, 255, 255);
+        if (map < 8u) {
+            const uint coord = (misc >> 8) & 15u;
+            const float scale = exp2(component(lod_bias[map >> 2], map & 3u));
+            float4 s = sample_texture(map, uv[coord], dx[coord] * scale, dy[coord] * scale);
+            const uint swizzle = (swizzles >> (2u * map)) & 3u;
+            if (swizzle == 1u)
+                s = s.rrrr;
+            else if (swizzle == 2u)
+                s = s.rrrg;
+            tex = swapped(int4(round(saturate(s) * 255.0)), (misc >> 28) & 3u);
+        }
+        const uint channel = (misc >> 12) & 15u;
+        ras = int4(0, 0, 0, 0);
+        if (channel == 4u)
+            ras = color0;
+        else if (channel == 5u)
+            ras = color1;
+        ras = swapped(ras, (misc >> 26) & 3u);
+        konst_rgb = select_konst_color((misc >> 16) & 31u);
+        konst_a = select_konst_alpha((misc >> 21) & 31u);
+
+        // Both units read their inputs before either writes; a, b and c take the low 8 bits.
+        const int3 ca = color_input(cu & 15u) & 255;
+        const int3 cb = color_input((cu >> 4) & 15u) & 255;
+        const int3 cc = color_input((cu >> 8) & 15u) & 255;
+        const int3 cd = color_input((cu >> 12) & 15u);
+        const int aa = alpha_input(au & 15u) & 255;
+        const int ab = alpha_input((au >> 4) & 15u) & 255;
+        const int ac = alpha_input((au >> 8) & 15u) & 255;
+        const int ad = alpha_input((au >> 12) & 15u);
+
+        const uint cop = (cu >> 16) & 15u;
+        int3 color;
+        if (cop >= 8u)
+            color = cd + compare_color(cop, ca, cb, cc);
+        else
+            color = regular(ca, cb, cc, cd, cop, (cu >> 20) & 3u, (cu >> 22) & 3u);
+        if (((cu >> 24) & 1u) != 0u)
+            color = clamp(color, int3(0, 0, 0), int3(255, 255, 255));
+        else
+            color = clamp(color, int3(-1024, -1024, -1024), int3(1023, 1023, 1023));
+        const uint aop = (au >> 16) & 15u;
+        int alpha;
+        if (aop >= 8u)
+            alpha = ad + compare_alpha(aop, ca, cb, aa, ab, ac);
+        else
+            alpha = regular(int3(aa, aa, aa), int3(ab, ab, ab), int3(ac, ac, ac), int3(ad, ad, ad), aop,
+                            (au >> 20) & 3u, (au >> 22) & 3u)
+                        .x;
+        alpha = ((au >> 24) & 1u) != 0u ? clamp(alpha, 0, 255) : clamp(alpha, -1024, 1023);
+
+        color_dest = (cu >> 25) & 3u;
+        alpha_dest = (au >> 25) & 3u;
+        reg[color_dest].rgb = color;
+        reg[alpha_dest].a = alpha;
+    }
+
+    // The last stage's outputs, in their low 8 bits.
+    const int4 out_value = int4(reg[color_dest].rgb, reg[alpha_dest].a) & 255;
+    const float4 result = float4(out_value) / 255.0;
+    if (result.a < alpha_cutoff)
+        discard;
+    return result;
+}

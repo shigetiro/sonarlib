@@ -25,8 +25,9 @@
    black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
    (sl_render_read_pixels).
 
-   Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and
-   textures past the first a draw binds (the GPU sink samples only texture 0). */
+   Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and a
+   classic material's state past its combiner (indirect texturing, coordinate generation, lighting, alpha test and
+   fog). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -135,14 +136,23 @@ SL_API int sl_render_is_initialized(void);
 
 /* ---- Resources --------------------------------------------------------------------------------------------- */
 
-/* What one vertex attribute means. */
+/* What one vertex attribute means. COLOR and TEXCOORD are color 0 and texture coordinates 0; a combiner also reads
+   color 1 and coordinates 1 to 7. */
 typedef enum sl_vertex_semantic {
     SL_VERTEX_POSITION = 0,
     SL_VERTEX_NORMAL = 1,
     SL_VERTEX_COLOR = 2,
     SL_VERTEX_TEXCOORD = 3,
     SL_VERTEX_JOINTS = 4, /* indices into the draw's transforms */
-    SL_VERTEX_WEIGHTS = 5
+    SL_VERTEX_WEIGHTS = 5,
+    SL_VERTEX_COLOR1 = 6,
+    SL_VERTEX_TEXCOORD1 = 7, /* to SL_VERTEX_TEXCOORD7, in order */
+    SL_VERTEX_TEXCOORD2 = 8,
+    SL_VERTEX_TEXCOORD3 = 9,
+    SL_VERTEX_TEXCOORD4 = 10,
+    SL_VERTEX_TEXCOORD5 = 11,
+    SL_VERTEX_TEXCOORD6 = 12,
+    SL_VERTEX_TEXCOORD7 = 13
 } sl_vertex_semantic;
 
 typedef enum sl_vertex_format {
@@ -157,7 +167,7 @@ typedef enum sl_vertex_format {
 } sl_vertex_format;
 
 /* Most attributes one mesh describes. */
-#define SL_MESH_MAX_ATTRIBUTES 8
+#define SL_MESH_MAX_ATTRIBUTES 16
 
 typedef struct sl_vertex_attribute {
     sl_vertex_semantic semantic;
@@ -176,8 +186,8 @@ typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, 
 /* A mesh's layout, sizes and data. The data pointers are read only during sl_mesh_create: the GPU sink copies the
    data to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or
    SNORM16), the color (FLOAT3, FLOAT4 or UNORM8X4, else white) and the first texture coordinates (FLOAT2 or
-   SNORM16X2, which needs a texture to show); it ignores the other attributes for now.
-   Lines and points are one pixel wide. */
+   SNORM16X2, which needs a texture to show). A combiner also reads color 1 and texture coordinates 1 to 7, in the
+   same formats; the GPU sink ignores the other attributes for now. Lines and points are one pixel wide. */
 typedef struct sl_mesh_desc {
     uint32_t vertex_count;
     uint32_t vertex_stride; /* bytes; at least the end of every attribute */
@@ -198,18 +208,187 @@ typedef enum sl_blend { SL_BLEND_OPAQUE = 0, SL_BLEND_ALPHA = 1, SL_BLEND_ADD = 
 /* Front faces wind counter-clockwise in clip space with y up. */
 typedef enum sl_cull { SL_CULL_BACK = 0, SL_CULL_FRONT = 1, SL_CULL_NONE = 2 } sl_cull;
 
+/* A classic material's combiner (rendering.md, Classic materials): up to 16 stages, each with a color unit for red,
+   green and blue and an alpha unit for alpha, that combine four inputs into a register as the GameCube's TEV does.
+   Every value is numbered as the GX API numbers it (GX_CC_*, GX_CA_*, GX_TEV_*, GX_TB_*, GX_CS_*, GX_KCSEL_*,
+   GX_KASEL_* and GX_COLOR*), and the structures keep the fields of formats/gx's sl_gx_tev_combiner,
+   sl_gx_tev_stage and swap tables in their meanings and order, so a format module copies them across as they are.
+
+   The GPU sink runs it with the hardware's integer precision. Inputs a, b and c are 8 bits: a register's value is
+   taken modulo 256. Input d and the registers are signed 11 bits, -1024 to 1023. A unit adds the bias to d,
+   scales, rounds and clamps as the hardware does. The fragment's color is the last stage's output registers modulo
+   256, over 255. */
+
+/* A color unit's inputs. */
+typedef enum sl_combiner_color_input {
+    SL_CC_CPREV = 0, /* PREV's red, green and blue */
+    SL_CC_APREV = 1, /* PREV's alpha in all three */
+    SL_CC_C0 = 2,
+    SL_CC_A0 = 3,
+    SL_CC_C1 = 4,
+    SL_CC_A1 = 5,
+    SL_CC_C2 = 6,
+    SL_CC_A2 = 7,
+    SL_CC_TEXC = 8,
+    SL_CC_TEXA = 9,
+    SL_CC_RASC = 10, /* the rasterized color */
+    SL_CC_RASA = 11,
+    SL_CC_ONE = 12,  /* 255 */
+    SL_CC_HALF = 13, /* 128 */
+    SL_CC_KONST = 14,
+    SL_CC_ZERO = 15
+} sl_combiner_color_input;
+
+/* An alpha unit's inputs. */
+typedef enum sl_combiner_alpha_input {
+    SL_CA_APREV = 0,
+    SL_CA_A0 = 1,
+    SL_CA_A1 = 2,
+    SL_CA_A2 = 3,
+    SL_CA_TEXA = 4,
+    SL_CA_RASA = 5,
+    SL_CA_KONST = 6,
+    SL_CA_ZERO = 7
+} sl_combiner_alpha_input;
+
+/* What a unit does: d + lerp(a, b, c) or d - lerp(a, b, c), where lerp(a, b, c) = (a * (256 - c') + b * c') / 256
+   with c' = c + c / 128; or d plus c where a comparison of a and b holds, plus 0 where it does not. The comparisons
+   are of red, of green and red as one 16-bit number, of blue, green and red as one 24-bit number, or of each
+   channel apart. In an alpha unit the first three compare the color inputs a and b, as on the hardware, and the
+   last compares alpha (GX_TEV_COMP_A8_*). */
+typedef enum sl_combiner_op {
+    SL_TEV_ADD = 0,
+    SL_TEV_SUB = 1,
+    SL_TEV_COMP_R8_GT = 8,
+    SL_TEV_COMP_R8_EQ = 9,
+    SL_TEV_COMP_GR16_GT = 10,
+    SL_TEV_COMP_GR16_EQ = 11,
+    SL_TEV_COMP_BGR24_GT = 12,
+    SL_TEV_COMP_BGR24_EQ = 13,
+    SL_TEV_COMP_RGB8_GT = 14, /* SL_TEV_COMP_A8_GT in an alpha unit */
+    SL_TEV_COMP_RGB8_EQ = 15  /* SL_TEV_COMP_A8_EQ in an alpha unit */
+} sl_combiner_op;
+
+#define SL_TEV_COMP_A8_GT SL_TEV_COMP_RGB8_GT
+#define SL_TEV_COMP_A8_EQ SL_TEV_COMP_RGB8_EQ
+
+/* Added to d: 0, 128 or -128. */
+typedef enum sl_combiner_bias { SL_TB_ZERO = 0, SL_TB_ADDHALF = 1, SL_TB_SUBHALF = 2 } sl_combiner_bias;
+
+typedef enum sl_combiner_scale {
+    SL_CS_SCALE_1 = 0,
+    SL_CS_SCALE_2 = 1,
+    SL_CS_SCALE_4 = 2,
+    SL_CS_DIVIDE_2 = 3
+} sl_combiner_scale;
+
+/* The registers: PREV, then REG0 to REG2, which the inputs C0 to C2 and A0 to A2 read. */
+typedef enum sl_combiner_register {
+    SL_TEVPREV = 0,
+    SL_TEVREG0 = 1,
+    SL_TEVREG1 = 2,
+    SL_TEVREG2 = 3
+} sl_combiner_register;
+
+/* A stage's rasterized color: the mesh's color 0 or color 1, each channel clamped to 0 to 1 and rounded to 0 to
+   255, or zero. Without indirect texturing the bump alphas read 0 too. */
+typedef enum sl_combiner_channel {
+    SL_COLOR0A0 = 4,
+    SL_COLOR1A1 = 5,
+    SL_COLOR_ZERO = 6,
+    SL_ALPHA_BUMP = 7,
+    SL_ALPHA_BUMPN = 8
+} sl_combiner_channel;
+
+/* sl_combiner_stage.texture of a stage that reads no texture: its texture inputs read 255. */
+#define SL_COMBINER_NO_TEXTURE 0xFFu
+
+/* What a stage's KONST input reads: a fraction of 255 (255, 223, 191, 159, 128, 96, 64 and 32), a whole konst
+   color, or one channel of one in every channel. An alpha unit's selections are the same values (GX_KASEL_*),
+   except that a whole konst color reads 0 there. 8 to 11 read 0 too, as on the hardware. */
+typedef enum sl_combiner_konst {
+    SL_KCSEL_1 = 0x00,
+    SL_KCSEL_7_8 = 0x01,
+    SL_KCSEL_3_4 = 0x02,
+    SL_KCSEL_5_8 = 0x03,
+    SL_KCSEL_1_2 = 0x04,
+    SL_KCSEL_3_8 = 0x05,
+    SL_KCSEL_1_4 = 0x06,
+    SL_KCSEL_1_8 = 0x07,
+    SL_KCSEL_K0 = 0x0C,
+    SL_KCSEL_K1 = 0x0D,
+    SL_KCSEL_K2 = 0x0E,
+    SL_KCSEL_K3 = 0x0F,
+    SL_KCSEL_K0_R = 0x10,
+    SL_KCSEL_K1_R = 0x11,
+    SL_KCSEL_K2_R = 0x12,
+    SL_KCSEL_K3_R = 0x13,
+    SL_KCSEL_K0_G = 0x14,
+    SL_KCSEL_K1_G = 0x15,
+    SL_KCSEL_K2_G = 0x16,
+    SL_KCSEL_K3_G = 0x17,
+    SL_KCSEL_K0_B = 0x18,
+    SL_KCSEL_K1_B = 0x19,
+    SL_KCSEL_K2_B = 0x1A,
+    SL_KCSEL_K3_B = 0x1B,
+    SL_KCSEL_K0_A = 0x1C,
+    SL_KCSEL_K1_A = 0x1D,
+    SL_KCSEL_K2_A = 0x1E,
+    SL_KCSEL_K3_A = 0x1F
+} sl_combiner_konst;
+
+/* Most stages one combiner has. */
+#define SL_COMBINER_MAX_STAGES 16
+
+/* A stage's color or alpha unit. */
+typedef struct sl_combiner_unit {
+    uint8_t a, b, c, d; /* sl_combiner_color_input, or sl_combiner_alpha_input */
+    uint8_t op;         /* sl_combiner_op */
+    uint8_t bias;       /* sl_combiner_bias; 0 for a comparison */
+    uint8_t scale;      /* sl_combiner_scale; 0 for a comparison */
+    uint8_t clamp;      /* 1: the result is clamped to 0 to 255; 0: to -1024 to 1023 */
+    uint8_t dest;       /* sl_combiner_register */
+} sl_combiner_unit;
+
+/* A stage samples the draw's texture `texture` at the mesh's coordinates `texcoord`. A texture the draw does not
+   bind reads 255, and coordinates or a color the mesh lacks read 0. */
+typedef struct sl_combiner_stage {
+    sl_combiner_unit color, alpha;
+    uint8_t texture;                  /* 0 to 7, or SL_COMBINER_NO_TEXTURE */
+    uint8_t texcoord;                 /* 0 to 7 */
+    uint8_t channel;                  /* sl_combiner_channel */
+    uint8_t konst_color, konst_alpha; /* sl_combiner_konst, or 8 to 11 */
+    uint8_t ras_swap, tex_swap;       /* the swap tables the rasterized color and the texture's sample go through */
+} sl_combiner_stage;
+
+typedef struct sl_combiner_desc {
+    uint8_t stage_count;                              /* 1 to SL_COMBINER_MAX_STAGES */
+    sl_combiner_stage stages[SL_COMBINER_MAX_STAGES]; /* those past the count are ignored */
+    uint8_t swap[4][4]; /* each swap table's sources for red, green, blue and alpha: 0 to 3, red to alpha */
+} sl_combiner_desc;
+
+/* A combiner's per-draw values, laid out as formats/gx's sl_gx_material_params keeps them: the registers' starting
+   values and the konst colors, red, green, blue and alpha, each signed 11 bits (-1024 to 1023). The GPU sink reads
+   the low 11 bits of each. */
+typedef struct sl_combiner_params {
+    int16_t registers[4][4]; /* PREV, REG0, REG1 and REG2 */
+    int16_t konst[4][4];     /* K0 to K3 */
+} sl_combiner_params;
+
 /* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE. */
 #define SL_MATERIAL_NO_DEPTH_TEST 0x1u
 #define SL_MATERIAL_NO_DEPTH_WRITE 0x2u
 #define SL_MATERIAL_UNLIT 0x4u
 
-/* A fixed-function material, until materials take the GameCube's TEV state (rendering.md, Materials). */
+/* A material: blend, cull and depth state, and where the fragment's color comes from: the fixed function described
+   at sl_draw_desc or, when combiner is not NULL, a classic material's combiner (rendering.md, Materials). */
 typedef struct sl_material_desc {
     sl_blend blend;
     sl_cull cull;
     uint32_t flags;     /* SL_MATERIAL_* */
     float alpha_cutoff; /* fragments below this alpha are discarded; 0: none */
     const char* debug_name;
+    const sl_combiner_desc* combiner; /* copied; NULL: the fixed function */
 } sl_material_desc;
 
 /* How a texture's texels are stored. The values equal formats/gx's sl_gx_target 0 to 4, so its decoders' output
@@ -256,7 +435,9 @@ SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
 /* Releases a mesh. Frames recorded after this call must not draw it. It is destroyed once no queued or presented
    frame can refer to it: later, never during the call. A stale or zero handle is ignored. Game thread. */
 SL_API void sl_mesh_release(sl_mesh mesh);
-/* Creates a material; the zero handle as for sl_mesh_create. Game thread. */
+/* Creates a material; the zero handle as for sl_mesh_create, and for a combiner whose stage count is outside 1 to
+   SL_COMBINER_MAX_STAGES, whose stages or swap tables hold a value outside its field's range, or whose comparisons
+   have a bias or a scale. Game thread. */
 SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);
@@ -344,9 +525,10 @@ typedef struct sl_texture_binding {
     sl_sampler_desc sampler;
 } sl_texture_binding;
 
-/* The GPU sink draws a fragment in the vertex color times the draw's color times, when the draw binds a texture
-   and the mesh has texture coordinates, the sample of texture 0 at the mesh's first coordinates. The material's
-   alpha cutoff then applies to that product. */
+/* Without a combiner, the GPU sink draws a fragment in the vertex color times the draw's color times, when the
+   draw binds a texture and the mesh has texture coordinates, the sample of texture 0 at the mesh's first
+   coordinates. A combiner material's draws ignore color: their stages read the textures they name and the
+   combiner's parameters. The material's alpha cutoff then applies to the fragment's alpha. */
 typedef struct sl_draw_desc {
     sl_mesh mesh;
     sl_range range;
@@ -360,6 +542,8 @@ typedef struct sl_draw_desc {
     /* The textures the draw binds, from slot 0: at most SL_DRAW_MAX_TEXTURES. Copied. */
     const sl_texture_binding* textures;
     uint32_t texture_count;
+    /* The combiner's starting registers and konst colors, for a combiner material. Copied; NULL: all 0. */
+    const sl_combiner_params* combiner_params;
 } sl_draw_desc;
 
 /* Begins the frame to record. NULL when the module is stopped or a frame is already being recorded. Game

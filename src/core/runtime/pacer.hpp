@@ -72,7 +72,8 @@ class Pacer {
     // wait_for_present() at the clock's now.
     uint64_t wait_for_present() { return wait_for_present(clock_.now()); }
     // Records the frame that last began: it was submitted to the target at submit_ns, the present returned at
-    // present_ns, and it showed the state at alpha.
+    // present_ns, and it showed the state at alpha. A frame presented without wait_for_present() begins at
+    // submit_ns, having waited for nothing.
     void presented(uint64_t submit_ns, uint64_t present_ns, float alpha);
 
     // The records of the latest frames, up to cap and SL_WINDOW_FRAME_RECORDS, oldest first. Returns how many it
@@ -89,6 +90,7 @@ class Pacer {
     uint64_t anchor_ = 0;
     uint64_t scheduled_ = 0; // frames since anchor_
     // The frame between wait_for_present() and presented().
+    bool begun_ = false;
     uint64_t begin_ns_ = 0;
     uint64_t wait_ns_ = 0;
     uint64_t last_present_ns_ = 0;

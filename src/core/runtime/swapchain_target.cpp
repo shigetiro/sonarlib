@@ -59,18 +59,41 @@ sl_result SwapchainTarget::attach(gpu::Device& device, void* native_window) {
     return SL_OK;
 }
 
+sl_result SwapchainTarget::attach_offscreen(gpu::Device& device, uint32_t width, uint32_t height) {
+    detach();
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = gpu::Format::rgba8_unorm;
+    desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+    desc.width = width;
+    desc.height = height;
+    desc.debug_name = "virtual display";
+    offscreen_ = device.create_texture(desc);
+    if (!offscreen_)
+        return SL_ERROR_OUT_OF_MEMORY;
+    device_ = &device;
+    modes_ = Pacer::swap_immediate;
+    return SL_OK;
+}
+
 void SwapchainTarget::detach() {
     if (!device_)
         return;
-    device_->release_window(window_);
+    if (window_)
+        device_->release_window(window_);
+    device_->release(offscreen_);
     device_ = nullptr;
     window_ = nullptr;
+    offscreen_ = nullptr;
+    drawn_ = false;
     image_ = nullptr;
     overlay_ = nullptr;
     modes_ = 0;
 }
 
 bool SwapchainTarget::set_swap(uint32_t swap) {
+    if (offscreen_)
+        return swap == Pacer::swap_immediate;
     const uint32_t mode = to_present(swap);
     return device_ && mode && device_->set_present_mode(window_, mode);
 }
@@ -81,27 +104,52 @@ bool SwapchainTarget::present() {
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     if (!cmd)
         return false;
+    if (offscreen_) {
+        const gpu::TextureDesc& desc = device_->texture_desc(offscreen_);
+        draw(cmd, offscreen_, desc.width, desc.height);
+        if (!device_->submit(cmd))
+            return false;
+        drawn_ = true;
+        return true;
+    }
     gpu::Texture* image = nullptr;
     uint32_t width = 0, height = 0;
     if (!device_->acquire_swapchain_texture(cmd, window_, true, &image, &width, &height)) {
         device_->cancel(cmd);
         return false;
     }
-    if (image && image_) {
+    if (image)
+        draw(cmd, image, width, height);
+    return device_->submit(cmd);
+}
+
+bool SwapchainTarget::read_pixels(void* out, uint32_t row_bytes) {
+    if (!offscreen_ || !drawn_)
+        return false;
+    const gpu::TextureDesc& desc = device_->texture_desc(offscreen_);
+    gpu::TextureRegion region{};
+    region.texture = offscreen_;
+    region.width = desc.width;
+    region.height = desc.height;
+    return gpu::read_texture(*device_, region, out, row_bytes) == SL_OK;
+}
+
+void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
+    if (image_) {
         const gpu::TextureDesc& source = device_->texture_desc(image_);
         const Letterbox box = letterbox(source.width, source.height, width, height);
         gpu::BlitDesc blit{};
         blit.source = {image_, 0, 0, 0, 0, 0, source.width, source.height, 1};
-        blit.destination = {image, 0, 0, box.x, box.y, 0, box.width, box.height, 1};
+        blit.destination = {target, 0, 0, box.x, box.y, 0, box.width, box.height, 1};
         blit.filter = gpu::Filter::linear;
         blit.load = gpu::LoadOp::clear; // the bars
         blit.clear = {0.0f, 0.0f, 0.0f, 1.0f};
         if (!box.width || !device_->blit(cmd, blit))
             SL_WARN(log_module, "cannot draw the image into the swapchain");
-    } else if (image) {
+    } else {
         gpu::RenderPassDesc pass{};
         pass.color_count = 1;
-        pass.color[0].texture = image;
+        pass.color[0].texture = target;
         pass.color[0].load = gpu::LoadOp::clear;
         pass.color[0].store = gpu::StoreOp::store;
         pass.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -110,9 +158,8 @@ bool SwapchainTarget::present() {
         else
             SL_WARN(log_module, "cannot clear the swapchain image");
     }
-    if (image && overlay_)
-        overlay_->draw_over(cmd, image, width, height);
-    return device_->submit(cmd);
+    if (overlay_)
+        overlay_->draw_over(cmd, target, width, height);
 }
 
 } // namespace sonar

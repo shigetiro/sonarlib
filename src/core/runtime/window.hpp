@@ -10,6 +10,10 @@
 // swapchain when the window has a GPU device (set_default_gpu_device, set_gpu_device). Its plan is rebuilt whenever
 // the pacing, the target, the window's display or that display's refresh rate changes.
 //
+// Virtual windows (SL_WINDOW_VIRTUAL) have no platform window: their platform id is 0, which no platform event
+// names, and their display is fixed at creation. Their surface presents nothing and their swapchain is an
+// offscreen image (SwapchainTarget::attach_offscreen).
+//
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules: the
 // main thread only. Nothing allocates after init() and the first create().
 #pragma once
@@ -51,6 +55,7 @@ class WindowSystem {
     uint64_t frame_begin(sl_window window);
     sl_result present(sl_window window, float alpha);
     uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const;
+    sl_result read_pixels(sl_window window, void* out, uint32_t row_bytes);
 
     // GPU presentation. A window presents through a swapchain on a device once it has one, else through its
     // software surface. The device must outlive the windows that use it, or be replaced in them first.
@@ -82,7 +87,8 @@ class WindowSystem {
   private:
     class SurfaceTarget final : public PresentTarget {
       public:
-        // Makes no surface until reset().
+        // Makes no surface until reset(). Window 0, a virtual window's, has none: it presents immediately, showing
+        // nothing.
         explicit SurfaceTarget(uint32_t window) : window_(window) {}
         // Makes the surface, if the window has none, and reads its swap modes.
         void reset();
@@ -100,9 +106,11 @@ class WindowSystem {
         PresentTarget& target() {
             return swapchain.attached() ? static_cast<PresentTarget&>(swapchain) : static_cast<PresentTarget&>(surface);
         }
-        uint32_t id;               // the platform's
-        SurfaceTarget surface;     // the target while no swapchain is attached
-        SwapchainTarget swapchain; // set_gpu_device's
+        uint32_t id; // the platform's; 0 for a virtual window
+        bool is_virtual = false;
+        uint32_t width = 0, height = 0; // a virtual window's, in pixels
+        SurfaceTarget surface;          // the target while no swapchain is attached
+        SwapchainTarget swapchain;      // set_gpu_device's
         Pacer pacer;
         uint32_t swap = 0; // set on the target; 0 before the first plan
         sl_pacing pacing = SL_PACING_VSYNC;
@@ -139,6 +147,8 @@ class WindowSystem {
     Device devices_[max_devices];
     // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.
     sl_result move_to(Window& w, gpu::Device* device);
+    // Attaches the window's swapchain to the device: claims its platform window, or makes a virtual window's image.
+    sl_result attach_swapchain(Window& w, gpu::Device& device);
 
     gpu::Device* default_gpu_ = nullptr;
     gpu::Device* image_device_ = nullptr; // set_gpu_image's

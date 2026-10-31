@@ -105,6 +105,12 @@ typedef enum sl_window_mode {
 /* sl_window_desc.flags */
 #define SL_WINDOW_NO_HIGH_DPI 0x1u /* render at the logical size on high-DPI displays, scaled up by the platform */
 #define SL_WINDOW_FIXED_SIZE 0x2u  /* the player cannot resize the window */
+/* A virtual display: no platform window, only an image of width x height pixels that each present draws and
+   sl_window_read_pixels reads back, for tests and goldens (validation.md). It opens nothing on the desktop, whatever
+   the video driver. Its sides are at most 16384 pixels. Mode, display and the other flags are ignored; the
+   display's refresh rate is refresh_rate. It presents immediately, so VSync and Mailbox pace with the limiter at
+   that rate. */
+#define SL_WINDOW_VIRTUAL 0x4u
 
 /* How each presented frame is paced (time-and-interpolation.md, Presentation and pacing). */
 typedef enum sl_pacing {
@@ -125,6 +131,7 @@ typedef struct sl_window_desc {
     uint32_t flags;      /* SL_WINDOW_* */
     sl_pacing pacing;    /* default VSync */
     sl_rate frame_limit; /* the limiter's target rate; {0, 0}: the display's refresh rate */
+    sl_rate refresh_rate; /* SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
 } sl_window_desc;
 
 /* Opens a window and shows it. The zero handle when the window system is stopped, SL_WINDOW_MAX windows are open,
@@ -135,9 +142,11 @@ SL_API void sl_window_destroy(sl_window window);
 
 /* Switches between windowed, borderless and exclusive, on `display` (0: the display the window is on).
    Fullscreen on another display moves the window there first. SL_ERROR_UNSUPPORTED when the platform refuses the
-   mode. Main thread. */
+   mode, and for a virtual window. Main thread. */
 SL_API sl_result sl_window_set_mode(sl_window window, sl_window_mode mode, sl_display display);
 
+/* A virtual window's info is its desc's: its size in pixels at a pixel density of 1, windowed, display 0, its
+   refresh rate, VRR off, focused, never minimized. */
 typedef struct sl_window_info {
     uint32_t width, height;             /* the window's size in screen coordinates */
     uint32_t pixel_width, pixel_height; /* the drawable size in pixels: what rendering uses */
@@ -194,6 +203,13 @@ typedef struct sl_frame_record {
     float alpha;          /* as given to sl_window_present */
     uint32_t reserved;
 } sl_frame_record;
+
+/* Reads the image a virtual window showed at its latest present into out: pixel_height rows of pixel_width RGBA8
+   pixels, top row first, row_bytes apart (0: pixel_width * 4). Black before the first present, and for presents
+   without a GPU device. Waits for the GPU: for tests and goldens. SL_ERROR_UNSUPPORTED for a window that is not
+   virtual, SL_ERROR_INVALID_ARGUMENT for a stale window, a null out or row_bytes below pixel_width * 4. Main
+   thread. */
+SL_API sl_result sl_window_read_pixels(sl_window window, void* out, uint32_t row_bytes);
 
 /* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
    returns how many it wrote. Main thread. */

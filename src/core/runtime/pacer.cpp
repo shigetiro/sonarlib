@@ -56,11 +56,17 @@ uint64_t Pacer::wait_for_present(uint64_t now) {
         }
         ++scheduled_;
     }
+    begun_ = true;
     begin_ns_ = begin;
     return begin;
 }
 
 void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha) {
+    if (!begun_) {
+        begin_ns_ = submit_ns;
+        wait_ns_ = 0;
+    }
+    begun_ = false;
     sl_frame_record& r = records_[frames_ % SL_WINDOW_FRAME_RECORDS];
     r = sl_frame_record{};
     r.index = frames_;

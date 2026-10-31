@@ -174,6 +174,27 @@ TEST_CASE("pacer: records hold each frame's times and alpha") {
     CHECK_EQ(r[1].index, 2u);
 }
 
+TEST_CASE("pacer: a frame presented without a begin begins at its submit") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    pacer.set_plan({Pacer::swap_immediate, {100, 1}});
+    pacer.wait_for_present();
+    fake.time.advance(3 * ms);
+    pacer.presented(fake.time.now(), fake.time.now(), 1.0f);
+    // The next frame skips wait_for_present: nothing of the last frame's begin carries over.
+    fake.time.advance(20 * ms);
+    const uint64_t submit = fake.time.now();
+    fake.time.advance(1 * ms);
+    pacer.presented(submit, fake.time.now(), 0.5f);
+    sl_frame_record r[2];
+    REQUIRE_EQ(pacer.records(r, 2), 2u);
+    CHECK_EQ(r[1].start_ns, submit);
+    CHECK_EQ(r[1].cpu_ns, 0u);
+    CHECK_EQ(r[1].wait_ns, 0u);
+    CHECK_EQ(r[1].present_ns, submit + 1 * ms);
+    CHECK_EQ(r[1].interval_ns, 21 * ms);
+}
+
 TEST_CASE("pacer: the records ring keeps the latest frames") {
     FakeClock fake;
     Pacer pacer(fake.clock());

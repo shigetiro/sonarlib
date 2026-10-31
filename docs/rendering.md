@@ -55,6 +55,7 @@ SDL_GPU loads Vulkan through SDL's video subsystem, even for a headless device. 
 - The swapchain is a present target, like the surface. Its present modes map to the pacer's swap modes: vsync to FIFO, mailbox to mailbox, immediate to immediate. Pacing works the same on either target.
 - Until the GPU sink starts, each present clears the image to black. After, each present draws the sink's main target into it (see GPU sink below), then the overlay over it.
 - The platform hands the GPU layer a window as an opaque handle (`platform::native_window`).
+- A virtual window (`SL_WINDOW_VIRTUAL`) has no platform window to claim. Its swapchain target makes an RGBA8 image of the window's size on the device instead and presents into it the same way: the main target letterboxed, then the overlay. It supports only the immediate swap mode. `sl_window_read_pixels` reads the image back with a fence; before the first present on a device it reads black.
 - On Wayland, a window that has made a software surface cannot take a swapchain. The surface's OpenGL state stays with the window, and NVIDIA's Vulkan driver then fails with a protocol error that ends the display connection. `set_gpu_device` refuses such a window, which keeps its surface. Create windows meant for the GPU with a default device.
 
 ### SDL_GPU gaps and the workarounds

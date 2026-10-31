@@ -139,6 +139,81 @@ TEST_CASE("window: create, query, pump, destroy") {
     sl_shutdown();
 }
 
+TEST_CASE("window: a virtual window has its desc's size and rate, and reads back black") {
+    start();
+    sl_window_desc bad{};
+    bad.flags = SL_WINDOW_VIRTUAL;
+    bad.refresh_rate = {0, 1};
+    CHECK_EQ(sl_window_create(&bad).id, 0u);
+    bad.refresh_rate = {0, 0};
+    bad.width = 16385;
+    CHECK_EQ(sl_window_create(&bad).id, 0u);
+
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 16;
+    desc.height = 9;
+    desc.refresh_rate = {50, 1};
+    desc.display = sl_display{0xDEAD}; // ignored: a virtual window has a display of its own
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    sl_window_info info{};
+    REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
+    CHECK_EQ(info.width, 16u);
+    CHECK_EQ(info.height, 9u);
+    CHECK_EQ(info.pixel_width, 16u);
+    CHECK_EQ(info.pixel_height, 9u);
+    CHECK_EQ(info.pixel_density, 1.0f);
+    CHECK_EQ(info.mode, SL_WINDOW_WINDOWED);
+    CHECK_EQ(info.display.id, 0u);
+    CHECK_EQ(info.refresh_rate.num, 50u);
+    CHECK_EQ(info.vrr, SL_DISPLAY_VRR_OFF);
+    CHECK(info.focused);
+    // It presents immediately: VSync is the limiter at its refresh rate.
+    CHECK_EQ(info.present_wait, uint8_t{0});
+    CHECK_EQ(info.frame_limit.num, 50u);
+    CHECK_EQ(sl_window_set_mode(window, SL_WINDOW_BORDERLESS, sl_display{0}), SL_ERROR_UNSUPPORTED);
+
+    // Without a GPU device it shows black, with rows where row_bytes puts them.
+    uint8_t pixels[9][80];
+    std::memset(pixels, 0x55, sizeof(pixels));
+    CHECK_EQ(sl_window_read_pixels(window, pixels, 63), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_read_pixels(window, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(sl_window_frame_begin(window) != 0);
+    CHECK_EQ(sl_window_present(window, 0.25f), SL_OK);
+    REQUIRE_EQ(sl_window_read_pixels(window, pixels, 80), SL_OK);
+    bool black = true;
+    for (uint32_t y = 0; y < 9; ++y) {
+        for (uint32_t x = 0; x < 16; ++x)
+            black = black && pixels[y][x * 4] == 0 && pixels[y][x * 4 + 1] == 0 && pixels[y][x * 4 + 2] == 0 &&
+                    pixels[y][x * 4 + 3] == 0xff;
+        for (uint32_t x = 64; x < 80; ++x)
+            black = black && pixels[y][x] == 0x55; // past the row: untouched
+    }
+    CHECK(black);
+
+    // A present without frame_begin still leaves a record.
+    CHECK_EQ(sl_window_present(window, 0.75f), SL_OK);
+    sl_frame_record records[4];
+    REQUIRE_EQ(sl_window_frame_records(window, records, 4), 2u);
+    CHECK_EQ(records[1].alpha, 0.75f);
+    CHECK_EQ(records[1].wait_ns, 0u);
+    CHECK(records[1].present_ns >= records[1].start_ns);
+
+    // A platform window has no pixels to read.
+    sl_window_desc plain{};
+    plain.width = 64;
+    const sl_window other = sl_window_create(&plain);
+    REQUIRE(other.id != 0);
+    CHECK_EQ(sl_window_read_pixels(other, pixels, 0), SL_ERROR_UNSUPPORTED);
+    sl_window_destroy(other);
+    sl_window_destroy(window);
+    CHECK_EQ(sl_window_read_pixels(window, pixels, 0), SL_ERROR_INVALID_ARGUMENT);
+    sl_shutdown();
+}
+
 TEST_CASE("window: limited frames leave records") {
     start();
     sl_window_desc desc{};

@@ -24,6 +24,8 @@ static_assert(Pacer::swap_fifo == platform::swap_fifo && Pacer::swap_mailbox == 
 // Events taken from the platform per poll, and the most polls per pump: a pump always ends, even under a flood.
 constexpr uint32_t poll_batch = 32;
 constexpr uint32_t max_polls = 64;
+// A virtual window's largest side: the largest 2D texture GPUs guarantee.
+constexpr uint32_t max_virtual_size = 16384;
 
 platform::WindowMode to_platform(sl_window_mode mode) {
     switch (mode) {
@@ -74,11 +76,15 @@ struct TimeMap {
 
 // ---- The surface target ---------------------------------------------------------------------------------------------
 
-void WindowSystem::SurfaceTarget::reset() { modes_ = platform::surface_swap_modes(window_); }
+void WindowSystem::SurfaceTarget::reset() {
+    modes_ = window_ ? platform::surface_swap_modes(window_) : Pacer::swap_immediate;
+}
 
-bool WindowSystem::SurfaceTarget::set_swap(uint32_t swap) { return platform::surface_set_swap(window_, swap); }
+bool WindowSystem::SurfaceTarget::set_swap(uint32_t swap) {
+    return window_ ? platform::surface_set_swap(window_, swap) : swap == Pacer::swap_immediate;
+}
 
-bool WindowSystem::SurfaceTarget::present() { return platform::surface_present(window_); }
+bool WindowSystem::SurfaceTarget::present() { return window_ ? platform::surface_present(window_) : true; }
 
 // ---- Lifetime -------------------------------------------------------------------------------------------------------
 
@@ -104,7 +110,8 @@ void WindowSystem::shutdown() {
     }
     windows_.for_each([](uint32_t, Window& w) {
         w.swapchain.detach();
-        platform::destroy_window(w.id);
+        if (!w.is_virtual)
+            platform::destroy_window(w.id);
     });
     windows_.clear();
     platform::shutdown();
@@ -150,14 +157,22 @@ sl_result WindowSystem::display_info(sl_display display, sl_display_info* out) c
 // ---- Windows --------------------------------------------------------------------------------------------------------
 
 sl_window WindowSystem::create(const sl_window_desc& desc) {
+    const bool is_virtual = (desc.flags & SL_WINDOW_VIRTUAL) != 0;
     if (!valid_mode(desc.mode) || !valid_pacing(desc.pacing) || !valid_limit(desc.frame_limit) ||
-        (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE)) != 0) {
+        !valid_limit(desc.refresh_rate) ||
+        (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE | SL_WINDOW_VIRTUAL)) != 0) {
         SL_ERROR(log_module, "invalid window descriptor");
+        return {0};
+    }
+    const uint32_t width = desc.width ? desc.width : 1280;
+    const uint32_t height = desc.height ? desc.height : desc.width ? desc.width * 3 / 4 : 960;
+    if (is_virtual && (width > max_virtual_size || height > max_virtual_size || !height)) {
+        SL_ERROR(log_module, "a virtual window of %u x %u pixels", width, height);
         return {0};
     }
     platform::DisplayInfo display;
     const uint32_t display_id = desc.display.id ? desc.display.id : platform::primary_display();
-    if (!platform::display_info(display_id, &display)) {
+    if (!is_virtual && !platform::display_info(display_id, &display)) {
         SL_ERROR(log_module, "no display %u", display_id);
         return {0};
     }
@@ -165,25 +180,40 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         SL_ERROR(log_module, "%u windows are open already", SL_WINDOW_MAX);
         return {0};
     }
-    platform::WindowDesc pd{};
-    pd.title = desc.title ? desc.title : "sonarlib";
-    pd.width = desc.width ? desc.width : 1280;
-    pd.height = desc.height ? desc.height : desc.width ? desc.width * 3 / 4 : 960;
-    pd.mode = to_platform(desc.mode);
-    pd.display = display_id;
-    pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
-    pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
-    const uint32_t platform_id = platform::create_window(pd);
-    if (!platform_id)
-        return {0};
+    uint32_t platform_id = 0;
+    if (!is_virtual) {
+        platform::WindowDesc pd{};
+        pd.title = desc.title ? desc.title : "sonarlib";
+        pd.width = width;
+        pd.height = height;
+        pd.mode = to_platform(desc.mode);
+        pd.display = display_id;
+        pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
+        pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
+        platform_id = platform::create_window(pd);
+        if (!platform_id)
+            return {0};
+    }
     const uint32_t id = windows_.create(platform_id);
     Window* w = windows_.get(id);
     if (!w) {
-        platform::destroy_window(platform_id);
+        if (platform_id)
+            platform::destroy_window(platform_id);
         return {0};
     }
-    if (default_gpu_ && w->swapchain.attach(*default_gpu_, platform::native_window(platform_id)) != SL_OK)
-        SL_WARN(log_module, "window %u: no swapchain, it presents through its surface", platform_id);
+    if (is_virtual) {
+        w->is_virtual = true;
+        w->width = width;
+        w->height = height;
+        w->refresh = sl_rate_is_valid(desc.refresh_rate) ? desc.refresh_rate : sl_rate{60, 1};
+        w->vrr = SL_DISPLAY_VRR_OFF;
+    }
+    // A new window has no surface to release before its swapchain claims it.
+    if (default_gpu_ &&
+        (is_virtual ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
+                    : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id))) != SL_OK)
+        SL_WARN(log_module, "%s %u: no swapchain, it presents through its surface",
+                is_virtual ? "virtual window" : "window", is_virtual ? id : platform_id);
     if (!w->swapchain.attached())
         w->surface.reset();
     else if (default_gpu_ == image_device_)
@@ -197,7 +227,8 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
 void WindowSystem::destroy(sl_window window) {
     if (Window* w = windows_.get(window)) {
         w->swapchain.detach();
-        platform::destroy_window(w->id);
+        if (!w->is_virtual)
+            platform::destroy_window(w->id);
         windows_.destroy(window);
     }
 }
@@ -206,6 +237,8 @@ sl_result WindowSystem::set_mode(sl_window window, sl_window_mode mode, sl_displ
     Window* w = windows_.get(window);
     if (!w || !valid_mode(mode))
         return SL_ERROR_INVALID_ARGUMENT;
+    if (w->is_virtual)
+        return SL_ERROR_UNSUPPORTED;
     platform::DisplayInfo info;
     if (display.id && !platform::display_info(display.id, &info))
         return SL_ERROR_NOT_FOUND;
@@ -218,9 +251,16 @@ sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
     const Window* w = windows_.get(window);
     if (!w || !out)
         return SL_ERROR_INVALID_ARGUMENT;
-    platform::WindowState state;
-    if (!platform::window_state(w->id, &state))
+    platform::WindowState state{};
+    if (w->is_virtual) {
+        state.width = state.pixel_width = w->width;
+        state.height = state.pixel_height = w->height;
+        state.pixel_density = 1.0f;
+        state.mode = platform::WindowMode::windowed;
+        state.focused = true;
+    } else if (!platform::window_state(w->id, &state)) {
         return SL_ERROR_INVALID_ARGUMENT;
+    }
     *out = sl_window_info{};
     out->width = state.width;
     out->height = state.height;
@@ -243,13 +283,18 @@ sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
 WindowSystem::Window* WindowSystem::find_platform_window(uint32_t id) {
     Window* found = nullptr;
     windows_.for_each([&](uint32_t, Window& w) {
-        if (w.id == id)
+        if (id && w.id == id)
             found = &w;
     });
     return found;
 }
 
 void WindowSystem::refresh_display(Window& w, bool force) {
+    if (w.is_virtual) { // its display never changes
+        if (force)
+            replan(w);
+        return;
+    }
     platform::WindowState state;
     uint32_t display = platform::window_state(w.id, &state) ? state.display : 0;
     if (!display)
@@ -413,6 +458,30 @@ uint32_t WindowSystem::frame_records(sl_window window, sl_frame_record* out, uin
     return w ? w->pacer.records(out, capacity) : 0;
 }
 
+sl_result WindowSystem::read_pixels(sl_window window, void* out, uint32_t row_bytes) {
+    Window* w = windows_.get(window);
+    if (!w || !out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!w->is_virtual)
+        return SL_ERROR_UNSUPPORTED;
+    const uint32_t tight = w->width * 4;
+    if (row_bytes == 0)
+        row_bytes = tight;
+    if (row_bytes < tight)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (w->swapchain.read_pixels(out, row_bytes))
+        return SL_OK;
+    // Nothing drawn on a device: black.
+    auto* rows = static_cast<uint8_t*>(out);
+    for (uint32_t y = 0; y < w->height; ++y) {
+        uint8_t* row = rows + size_t{y} * row_bytes;
+        std::memset(row, 0, tight);
+        for (uint32_t x = 0; x < w->width; ++x)
+            row[x * 4 + 3] = 0xff;
+    }
+    return SL_OK;
+}
+
 gpu::Device* WindowSystem::gpu_device(sl_window window) const {
     const Window* w = windows_.get(window);
     return w ? w->swapchain.device() : nullptr;
@@ -427,9 +496,7 @@ sl_result WindowSystem::move_to(Window& w, gpu::Device* device) {
     w.swapchain.detach();
     sl_result result = SL_OK;
     if (device) {
-        // A window presents through one of the two: the surface goes before the swapchain claims the window.
-        result = platform::surface_release(w.id) ? w.swapchain.attach(*device, platform::native_window(w.id))
-                                                 : SL_ERROR_UNSUPPORTED;
+        result = attach_swapchain(w, *device);
         if (result != SL_OK)
             SL_WARN(log_module, "window %u: no swapchain, it keeps its surface", w.id);
     }
@@ -440,6 +507,14 @@ sl_result WindowSystem::move_to(Window& w, gpu::Device* device) {
     w.swap = 0; // the new target has no swap mode set
     replan(w);
     return result;
+}
+
+sl_result WindowSystem::attach_swapchain(Window& w, gpu::Device& device) {
+    if (w.is_virtual)
+        return w.swapchain.attach_offscreen(device, w.width, w.height);
+    // A window presents through one of the two: the surface goes before the swapchain claims the window.
+    return platform::surface_release(w.id) ? w.swapchain.attach(device, platform::native_window(w.id))
+                                           : SL_ERROR_UNSUPPORTED;
 }
 
 void WindowSystem::set_gpu_image(gpu::Device* device, gpu::Texture* image, SwapchainOverlay* overlay) {

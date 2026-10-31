@@ -3,6 +3,10 @@
 // to fit the window with black bars, or black while it has none; then an overlay, the in-game UI, drawn over the
 // whole window at its own resolution.
 //
+// A virtual window (SL_WINDOW_VIRTUAL) has no platform window to claim: attach_offscreen gives it an image of its
+// own on the device instead, which each present draws the same way and read_pixels reads back. It presents
+// immediately: nothing waits for a display.
+//
 // Swap modes are the device's present modes: Pacer::swap_fifo is present_vsync, swap_mailbox is present_mailbox and
 // swap_immediate is present_immediate. Main thread.
 #pragma once
@@ -49,6 +53,9 @@ class SwapchainTarget final : public PresentTarget {
     // Claims the platform's native window for a swapchain on the device, which must outlive the attachment. The
     // device's errors: SL_ERROR_UNSUPPORTED when it cannot present to the window.
     sl_result attach(gpu::Device& device, void* native_window);
+    // Makes an image of width x height pixels on the device to present into, for a virtual window.
+    // SL_ERROR_OUT_OF_MEMORY when the device cannot make it.
+    sl_result attach_offscreen(gpu::Device& device, uint32_t width, uint32_t height);
     // Releases the swapchain. Before the window or the device is destroyed.
     void detach();
     bool attached() const { return device_ != nullptr; }
@@ -66,10 +73,18 @@ class SwapchainTarget final : public PresentTarget {
     // Waits for a free swapchain image, draws the image into it, letterboxed, then the overlay, and presents it.
     // With no swapchain image to draw (a minimized window) it presents nothing and succeeds.
     bool present() override;
+    // The offscreen image as read_texture reads it, into out with rows row_bytes apart: false when there is no
+    // offscreen image or nothing was presented into it since attach_offscreen, or the read fails.
+    bool read_pixels(void* out, uint32_t row_bytes);
 
   private:
+    // Draws the image letterboxed into target, of width x height, then the overlay.
+    void draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
+
     gpu::Device* device_ = nullptr;
-    void* window_ = nullptr;
+    void* window_ = nullptr;            // null for an offscreen image
+    gpu::Texture* offscreen_ = nullptr; // attach_offscreen's
+    bool drawn_ = false;                // a present drew into offscreen_
     gpu::Texture* image_ = nullptr;
     SwapchainOverlay* overlay_ = nullptr;
     uint32_t modes_ = 0;

@@ -77,11 +77,17 @@ if(SONAR_WITH_SDL3)
             SONAR_SCENES_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/goldens"
             SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes")
     endif()
+    # Virtual windows presenting the GPU sink's frames: no platform window opens.
+    sl_add_test(gpu_window TIER gpu SOURCES gpu/window_test.cpp LIBRARIES sonar::core)
+    if(TARGET gpu_window)
+        target_compile_definitions(gpu_window PRIVATE
+            SONAR_TEST_UI=$<AND:$<BOOL:${SONAR_WITH_UI}>,$<BOOL:${SONAR_BUILD_SHADERS}>>)
+    endif()
     # The overlay's renderer, drawing into an offscreen target as it draws over a swapchain image.
     if(SONAR_WITH_UI AND SONAR_BUILD_SHADERS)
         sl_add_test(gpu_ui TIER gpu SOURCES gpu/ui_renderer_test.cpp LIBRARIES sonar_core_internal sonar_gpu)
     endif()
-    foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui)
+    foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui gpu_window)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
@@ -93,6 +99,11 @@ if(SONAR_WITH_SDL3)
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
         if(SONAR_LAVAPIPE_ICD)
             set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
+            # The virtual window test needs no display server there either.
+            if(TEST gpu_window)
+                set_property(TEST gpu_window APPEND PROPERTY ENVIRONMENT
+                    "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SONAR_GPU_TEST_VIDEO_DRIVER=offscreen")
+            endif()
         endif()
     endif()
 endif()

@@ -14,7 +14,7 @@ sonarlib must show that it renders and sounds like the original before ports can
 
 A test target registered with a tier that is not actually run fails the build. This keeps "test exists" from being mistaken for "test passes".
 
-The GPU tier's tests never skip. On a host without a GPU they fail, so the tier stays out of the default list (`SONAR_TEST_TIERS` is `unit;synthetic`). The `gpu` preset adds it: `cmake --preset gpu`, `cmake --build --preset gpu`, then `ctest --preset gpu`. The present test's windows use SDL's `offscreen` driver, so none appears on the desktop. That driver needs a Vulkan driver with headless surfaces: on Linux the test runs on lavapipe (Mesa's `vulkan-swrast` or `mesa-vulkan-drivers`) when it is installed, and fails without it, since NVIDIA's driver has none. `SONAR_GPU_TEST_VIDEO_DRIVER` names another driver, such as `wayland`, to watch the windows on the GPU itself.
+The GPU tier's tests never skip. On a host without a GPU they fail, so the tier stays out of the default list (`SONAR_TEST_TIERS` is `unit;synthetic`). The `gpu` preset adds it: `cmake --preset gpu`, `cmake --build --preset gpu`, then `ctest --preset gpu`. The present test's windows use SDL's `offscreen` driver, so none appears on the desktop. That driver needs a Vulkan driver with headless surfaces: on Linux the test runs on lavapipe (Mesa's `vulkan-swrast` or `mesa-vulkan-drivers`) when it is installed, and fails without it, since NVIDIA's driver has none. `SONAR_GPU_TEST_VIDEO_DRIVER` names another driver, such as `wayland`, to watch the windows on the GPU itself. The virtual window test opens no window at all, so it runs on the platform's default driver, or on `offscreen` where lavapipe is installed; it cannot use `dummy`, which SDL's GPU device does not start under.
 
 `gpu_render` draws through the GPU sink at 64 × 64 and reads the pixels back. It covers clears, culling and winding, depth, each blend mode, the alpha cutoff, viewports and scissors, vertex colors, index formats, ranges, lines and points, and blending between ticks. It also checks that the GPU sink's frame hashes equal the null sink's. Pixels match within 1 per channel, for rounding.
 
@@ -74,7 +74,7 @@ A port records an input replay from boot, then captures frames at chosen ticks:
 
 - with enhancements off;
 - at 1x;
-- through a virtual display (rendering offscreen at a fixed size, with no window);
+- through a virtual display (a window with `SL_WINDOW_VIRTUAL`: rendering offscreen at a fixed size, read back with `sl_window_read_pixels`, with no window on the desktop);
 - with the null audio sink.
 
 The reference is Dolphin running the same input movie, dumping the same ticks. Port goldens check the whole chain: game code, kits, loading, and rendering.

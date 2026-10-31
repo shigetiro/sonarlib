@@ -14,6 +14,15 @@ namespace {
 // |dot| of two unit quaternions is cos(angle / 2): below cos(45 degrees), the rotation turned more than 90.
 constexpr float max_turn_dot = 0.70710678f;
 
+// More simulation time than this between two frames is a history gap: nothing blends across it.
+constexpr uint64_t max_gap_ns = 250'000'000;
+
+// A view's camera cut is detected when more than half of the uses of transforms the previous frame had turned
+// or moved too far, and there are at least this many uses: one or two jumping objects are not a cut.
+constexpr uint32_t min_cut_uses = 4;
+
+bool jumped(uint8_t cause) { return cause == SL_SNAP_ROTATION || cause == SL_SNAP_DISTANCE; }
+
 float largest_scale(const Vec3& s) { return std::max({std::fabs(s.x), std::fabs(s.y), std::fabs(s.z)}); }
 
 sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
@@ -48,6 +57,16 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         xform_match_[i] = none;
         xform_cause_[i] = cur.snap_cause[i];
     }
+    // A history gap, such as a load that drew nothing for a while, matches nothing. Frames recorded without a
+    // running runtime have no time and never gap.
+    const bool gap = prev && prev->sim_ns != UINT64_MAX && cur.sim_ns != UINT64_MAX && cur.sim_ns > prev->sim_ns &&
+                     cur.sim_ns - prev->sim_ns > max_gap_ns;
+    if (gap) {
+        for (uint32_t i = 0; i < cur.xform_count; ++i)
+            if (xform_cause_[i] == SL_SNAP_NONE)
+                xform_cause_[i] = SL_SNAP_GAP;
+        prev = nullptr;
+    }
     if (prev) {
         // Merge-join of the two sorted id lists. An id repeated in the current frame already snaps (its cause);
         // one repeated in the previous frame matches nothing for certain, so it snaps too.
@@ -75,6 +94,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             }
         }
     }
+    if (prev)
+        detect_cuts(cur);
     std::fill(std::begin(snap_counts_), std::end(snap_counts_), 0u);
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         if (xform_cause_[i] == SL_SNAP_NONE && xform_match_[i] == none)
@@ -85,7 +106,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
     // Views match by id, or by their place among the frame's views when both have none.
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         view_match_[v] = none;
-        if (!prev || cur.cut[v])
+        if (!prev || cur.cut[v] || cut_detected(v))
             continue;
         const uint64_t id = cur.views[v].id;
         if (id == 0) {
@@ -97,6 +118,39 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             if (prev->views[u].id == id)
                 view_match_[v] = u;
     }
+}
+
+void Renderer::detect_cuts(const Frame& cur) {
+    std::fill_n(view_candidates_.data(), cur.view_count, 0u);
+    std::fill_n(view_jumps_.data(), cur.view_count, 0u);
+    for (uint32_t d = 0; d < cur.draw_count; ++d) {
+        const sl_frame_draw& draw = cur.draws[d];
+        const uint32_t v = draw.view.id - 1;
+        for (uint32_t r = 0; r < draw.desc.xform_count; ++r) {
+            const uint32_t i = draw.desc.xforms[r].id - 1;
+            if (xform_match_[i] != none || jumped(xform_cause_[i])) {
+                ++view_candidates_[v];
+                view_jumps_[v] += jumped(xform_cause_[i]) ? 1u : 0u;
+            }
+        }
+    }
+    // Everything a cut view's draws use that would have blended, or jumped, snaps as the cut.
+    for (uint32_t d = 0; d < cur.draw_count; ++d) {
+        const sl_frame_draw& draw = cur.draws[d];
+        if (!cut_detected(draw.view.id - 1))
+            continue;
+        for (uint32_t r = 0; r < draw.desc.xform_count; ++r) {
+            const uint32_t i = draw.desc.xforms[r].id - 1;
+            if (xform_match_[i] != none || jumped(xform_cause_[i])) {
+                xform_match_[i] = none;
+                xform_cause_[i] = SL_SNAP_AUTO_CUT;
+            }
+        }
+    }
+}
+
+bool Renderer::cut_detected(uint32_t view) const {
+    return view_candidates_[view] >= min_cut_uses && view_jumps_[view] * 2 > view_candidates_[view];
 }
 
 sl_result Renderer::present(float alpha, sl_resolved_frame* out) {

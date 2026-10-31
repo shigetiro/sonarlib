@@ -189,6 +189,8 @@ At alpha 1 the result is the current frame bit for bit; at alpha 0 the previous 
 | `DUPLICATE` | Its id was set more than once in either frame |
 | `ROTATION` | It turned more than 90° since the previous frame |
 | `DISTANCE` | It moved further than `snap_distance` × its largest scale (at least 1). Off when `snap_distance` is 0. |
+| `GAP` | More than 250 ms of simulation time passed between the two frames, such as a load that drew nothing. Each tick of the runtime stamps the frames begun after it with its simulation time, which excludes pauses. Frames recorded without a running runtime never gap. |
+| `AUTO_CUT` | A camera cut nobody marked. Of the uses, by a view's draws, of transforms the previous frame also had, more than half turned or moved too far, and there are at least 4. Every such transform those draws use snaps with this cause, and the view's camera too. Ports should mark the cut with `sl_camera_cut` instead. |
 
 **Null render sink.** Headless runs and tests submit frames to a null render sink. It creates no GPU device. Recording costs the same as with a GPU, so simulation timing is unchanged. At each submit it checks the frame and counts every problem in `sl_render_stats.problems`. A frame with any of these counts in `frames_invalid`. It logs up to 4 problems per frame under the `render` module, for the first 32 frames with problems.
 

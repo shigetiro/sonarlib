@@ -1,6 +1,8 @@
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
 // capacities, the null sink's checks and hashes, matching and blending by identity, and the two threads meeting
 // only at submission.
+#include "render/render.hpp"
+
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -543,6 +545,66 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
     submit_frame(mesh, material, ids, worlds, 1);
     REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_DUPLICATE});
+}
+
+TEST_CASE("a history gap snaps everything, and a view whose transforms mostly jump is a detected cut") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t ids[5] = {SL_ID(40, 0), SL_ID(40, 1), SL_ID(40, 2), SL_ID(40, 3), SL_ID(40, 4)};
+    Mat34 still[5], turned[5], some_turned[5];
+    for (uint32_t i = 0; i < 5; ++i) {
+        still[i] = place(static_cast<float>(i), 0, 0);
+        turned[i] = place(static_cast<float>(i), 0, 0, pi); // half a turn: past 90 degrees
+    }
+    sl_resolved_frame r;
+
+    // Frames begun before any tick have no time, so they never gap.
+    submit_frame(mesh, material, ids, still, 5);
+    submit_frame(mesh, material, ids, still, 5);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
+
+    // 250 ms of simulation time between two frames still blends; a nanosecond more matches nothing.
+    sonar::render_tick_boundary(1'000'000'000);
+    submit_frame(mesh, material, ids, still, 5);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
+    sonar::render_tick_boundary(1'250'000'000);
+    submit_frame(mesh, material, ids, still, 5);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
+    sonar::render_tick_boundary(1'500'000'001);
+    submit_frame(mesh, material, ids, still, 5);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_GAP], 5u);
+    CHECK(same(r.xforms[4], still[4]));
+    CHECK_EQ(r.view_count, 1u);
+
+    // Two of five turning are two objects turning.
+    for (uint32_t i = 0; i < 5; ++i)
+        some_turned[i] = i < 2 ? turned[i] : still[i];
+    submit_frame(mesh, material, ids, some_turned, 5);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 2u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 3u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 0u);
+
+    // Three of five is most of the view: a cut, and everything it draws snaps as one.
+    submit_frame(mesh, material, ids, still, 5);
+    some_turned[2] = turned[2];
+    submit_frame(mesh, material, ids, some_turned, 5);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 5u);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK(same(r.xforms[i], some_turned[i]));
+
+    // Below four uses, even all of them jumping is not a cut.
+    submit_frame(mesh, material, ids, still, 3);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 3u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 0u);
 }
 
 TEST_CASE("cameras blend by their eye, and views without ids match by place") {

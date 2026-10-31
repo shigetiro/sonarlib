@@ -4,6 +4,7 @@
 // mode the thread driving ticks delivers it at a fixed point with the CPU held.
 #include "dump/dump.hpp"
 #include "input/input.hpp"
+#include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -154,6 +155,7 @@ void retrace_interrupt(void* user) {
 // A dump comes first, so it holds the state the game left at the end of the tick before.
 void run_tick_boundary(void*, const Runtime::Tick& tick) {
     dump_tick_boundary(tick.index);
+    render_tick_boundary(tick.sim_ns);
     settings_apply(SL_SETTING_APPLY_TICK);
     (void)sl_fs_dispatch();
 }

@@ -58,6 +58,11 @@ void render_shutdown() {
     mem_delete(renderer);
 }
 
+void render_tick_boundary(uint64_t sim_ns) {
+    if (Use r; r)
+        r->tick(sim_ns);
+}
+
 } // namespace sonar
 
 using namespace sonar;

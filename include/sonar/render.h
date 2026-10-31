@@ -325,7 +325,9 @@ typedef enum sl_snap_cause {
     SL_SNAP_DUPLICATE = 6, /* its id appears twice in one of the two frames */
     SL_SNAP_ROTATION = 7,  /* it turned more than 90 degrees */
     SL_SNAP_DISTANCE = 8,  /* it moved further than snap_distance allows */
-    SL_SNAP_CAUSE_COUNT = 9
+    SL_SNAP_GAP = 9,       /* more than 250 ms of simulation time passed since the previous frame */
+    SL_SNAP_AUTO_CUT = 10, /* most of a view's transforms turned or moved too far: a camera cut nobody marked */
+    SL_SNAP_CAUSE_COUNT = 11
 } sl_snap_cause;
 
 /* A draw of the current frame. desc.xforms points into the frame. */

@@ -126,6 +126,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
             return SL_ERROR_OUT_OF_MEMORY;
     if (!forgets_.resize(caps_.snaps) || !pending_.resize(size_t{max_meshes} + max_materials) ||
         !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
+        !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
         !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views))
         return SL_ERROR_OUT_OF_MEMORY;
     sink_ = mem_new<NullSink>((desc.flags & SL_RENDER_HASH_FRAMES) != 0);
@@ -268,6 +269,7 @@ Frame* Renderer::frame_begin() {
     SL_ASSERT(slot != none); // five slots, at most four others in use
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
+    recording_->sim_ns = tick_sim_ns_.load(std::memory_order_acquire);
     collect();
     return recording_;
 }

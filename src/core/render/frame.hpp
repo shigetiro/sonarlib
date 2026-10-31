@@ -45,7 +45,8 @@ struct OwnerEntry {
 
 struct sl_frame {
     // ---- Recorded ----
-    uint64_t serial = 0; // from 1, in begin order
+    uint64_t serial = 0;          // from 1, in begin order
+    uint64_t sim_ns = UINT64_MAX; // the latest tick's simulation time at begin; UINT64_MAX: no runtime ticked
     uint32_t view_count = 0;
     uint32_t xform_count = 0;
     uint32_t draw_count = 0;

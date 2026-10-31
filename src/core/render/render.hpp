@@ -12,7 +12,8 @@
 //
 // Matching. Submission sorts each frame's ids and decomposes its transforms. The presenter matches the current
 // frame's transforms with the previous frame's by merge-join once per pair of frames, decides which snap and
-// why, and then blends at each present's alpha.
+// why, and then blends at each present's alpha. Two snaps are decided for the pair as a whole: a history gap,
+// from the simulation times the runtime's ticks stamp on each frame, and a camera cut detected per view.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
 // Nothing allocates after init(), except creating resources.
@@ -62,6 +63,8 @@ class Renderer {
     sl_result present(float alpha, sl_resolved_frame* out);
 
     // ---- Any thread ----
+    // A tick began at sim_ns of simulation time: frames begun from now on are stamped with it.
+    void tick(uint64_t sim_ns) { tick_sim_ns_.store(sim_ns, std::memory_order_release); }
     uint64_t frame_hash() const { return last_hash_.load(std::memory_order_relaxed); }
     void stats(sl_render_stats& out) const;
 
@@ -86,6 +89,9 @@ class Renderer {
     uint64_t oldest_in_use(); // the oldest serial in a slot; UINT64_MAX when none
     // Presenter: matches the pair's transforms and views. prev may be null.
     void match(const Frame* prev, const Frame& cur);
+    // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
+    void detect_cuts(const Frame& cur);
+    bool cut_detected(uint32_t view) const;
 
     bool initialized_ = false;
     Capacities caps_;
@@ -113,11 +119,14 @@ class Renderer {
     Vector<uint32_t> xform_match_; // per current transform: the previous frame's, or none
     Vector<uint8_t> xform_cause_;
     Vector<uint32_t> view_match_;
+    Vector<uint32_t> view_candidates_; // per view, for cut detection: uses of transforms its previous frame had
+    Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
     Vector<sl_mat34> out_xforms_;
     Vector<sl_view_desc> out_views_;
 
     // Any thread.
+    std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
     std::atomic<uint64_t> last_hash_{0};
     std::atomic<uint64_t> submitted_{0};
     std::atomic<uint64_t> presented_{0};
@@ -135,5 +144,8 @@ namespace sonar {
 
 // The library's renderer, for sl_shutdown: shuts it down before the window system.
 void render_shutdown();
+// The runtime's tick boundary: stamps the frames begun from now on with the tick's simulation time, which the
+// history-gap snap compares. Any thread.
+void render_tick_boundary(uint64_t sim_ns);
 
 } // namespace sonar

@@ -1,7 +1,7 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, textures, interpolation at alpha, frame hashes equal to the null sink's, the pipeline list, a
-// combiner's pipeline included, the render scale, at init and changed while running, and a display wider than the
+// formats, textures, interpolation at alpha, motion vectors, frame hashes equal to the null sink's, the pipeline list,
+// a combiner's pipeline included, the render scale, at init and changed while running, and a display wider than the
 // logical size, with views, draws and copies placed by their anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
@@ -9,6 +9,7 @@
 
 #include "sl_test.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -34,7 +35,8 @@ struct Rgba {
 
 class Library {
   public:
-    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "", uint32_t scale = 0) {
+    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "", uint32_t scale = 0,
+                     uint32_t flags = 0) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
@@ -44,7 +46,7 @@ class Library {
         sl_render_desc desc{};
         desc.sink = sink;
         desc.width = desc.height = size;
-        desc.flags = SL_RENDER_HASH_FRAMES;
+        desc.flags = SL_RENDER_HASH_FRAMES | flags;
         desc.pipeline_cache = pipeline_cache;
         desc.render_scale = scale;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
@@ -56,15 +58,18 @@ class Library {
 
 class Pixels {
   public:
-    Pixels() { REQUIRE_EQ(sl_render_read_pixels(data_, 0), SL_OK); }
-    // Pixel (x, y), from the top-left.
+    explicit Pixels(uint32_t scale = 1) : scale_(scale), data_(size_t{size} * size * scale * scale * 4) {
+        REQUIRE_EQ(sl_render_read_pixels(data_.data(), 0), SL_OK);
+    }
+    // Logical pixel (x, y), from the top-left: the target's pixel at its top-left corner.
     Rgba at(uint32_t x, uint32_t y) const {
-        const uint8_t* p = data_ + (size_t{y} * size + x) * 4;
+        const uint8_t* p = &data_[(size_t{y * scale_} * size * scale_ + x * scale_) * 4];
         return {p[0], p[1], p[2], p[3]};
     }
 
   private:
-    uint8_t data_[size * size * 4];
+    uint32_t scale_;
+    std::vector<uint8_t> data_;
 };
 
 bool near(Rgba a, Rgba b, int tolerance = 1) {
@@ -440,6 +445,75 @@ TEST_CASE("gpu render: a transform blends between frames at the present's alpha"
     CHECK(!lit(16) && lit(32) && !lit(48));
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     CHECK(!lit(16) && !lit(32) && lit(48));
+}
+
+TEST_CASE("gpu render: motion vectors follow each draw's transform and camera from the last present") {
+    for (const sl_render_sink sink : {SL_RENDER_SINK_NULL, SL_RENDER_SINK_GPU}) {
+        Library lib(sink);
+        float none[2];
+        CHECK_EQ(sl_render_read_motion(none, 0), SL_ERROR_UNSUPPORTED);
+    }
+    for (const uint32_t scale : {1u, 2u}) {
+        Library lib(SL_RENDER_SINK_GPU, "", scale, SL_RENDER_MOTION_VECTORS);
+        const uint32_t side = size * scale;
+        std::vector<float> motion(size_t{side} * side * 2);
+        CHECK_EQ(sl_render_read_motion(nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_read_motion(motion.data(), side * 8 - 1), SL_ERROR_INVALID_ARGUMENT);
+        // Motion at logical pixel (x, y), in the target's pixels.
+        const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
+            const float* m = &motion[(size_t{y * scale} * side + x * scale) * 2];
+            return std::fabs(m[0] - mx * static_cast<float>(scale)) < 0.05f &&
+                   std::fabs(m[1] - my * static_cast<float>(scale)) < 0.05f;
+        };
+        const sl_mesh small = quad(-0.1f, -0.1f, 0.1f, 0.1f, 0.5f);
+        const sl_material opaque = material(), blended = material(SL_BLEND_ALPHA);
+        // An opaque quad and a blended one, each moving, under a camera that pans in the third frame; the fourth
+        // snaps the opaque quad.
+        const auto submit = [&](Vec3 at, Vec3 blended_at, float pan, bool snap) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            sl_view_desc full = view();
+            full.camera.view = Mat34::from_translation(Vec3{-pan, 0.0f, 0.0f});
+            const sl_view v = sl_frame_view(frame, &full);
+            const Mat34 world = Mat34::from_translation(at), blended_world = Mat34::from_translation(blended_at);
+            draw(frame, v, {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
+            draw(frame, v, {small, blended, {1, 1, 1, 0.5f}, sl_xform_set(frame, 8, &blended_world, 0)});
+            if (snap)
+                CHECK_EQ(sl_xform_snap(frame, 7), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        // The first present has no history: nothing moves.
+        submit({-0.5f, 0.0f, 0.0f}, {0.5f, -0.5f, 0.0f}, 0.0f, false);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        CHECK(moved(16, 32, 0.0f, 0.0f));
+
+        // Halfway to (0.5, 0.5) the quad is at pixel (32, 24), from (16, 32) at the last present. The blended quad
+        // writes none, so where it is shows the clear's.
+        submit({0.5f, 0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.0f, false);
+        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        CHECK_EQ(Pixels(scale).at(32, 24).r, 255);
+        CHECK(moved(32, 24, -16.0f, 8.0f));
+        CHECK(moved(32, 48, 0.0f, 0.0f));
+        CHECK(moved(16, 32, 0.0f, 0.0f));
+        CHECK(moved(2, 2, 0.0f, 0.0f));
+
+        // The quad stays and the camera pans right by half the view: shown at (32, 16), from (32, 24).
+        submit({0.5f, 0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.5f, false);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        CHECK_EQ(Pixels(scale).at(32, 16).r, 255);
+        CHECK(moved(32, 16, 0.0f, 8.0f));
+
+        // A snapped quad has no history, and the camera stood still.
+        submit({0.0f, -0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.5f, true);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        CHECK_EQ(Pixels(scale).at(16, 48).r, 255);
+        CHECK(moved(16, 48, 0.0f, 0.0f));
+        CHECK(moved(32, 16, 0.0f, 0.0f));
+    }
 }
 
 TEST_CASE("gpu render: frames hash as on the null sink") {

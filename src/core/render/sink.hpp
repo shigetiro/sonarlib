@@ -170,6 +170,12 @@ class RenderSink {
         (void)row_bytes;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_read_motion, with out checked.
+    virtual sl_result read_motion(void* out, uint32_t row_bytes) {
+        (void)out;
+        (void)row_bytes;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Main thread: sl_render_set_scale, applied at the start of the next present().
     virtual sl_result set_scale(uint32_t scale) {
         (void)scale;

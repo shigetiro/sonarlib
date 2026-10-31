@@ -330,6 +330,23 @@ struct MaterialMirror {
 };
 
 // mesh.frag's and mesh_textured.frag's uniform buffer; mesh.frag reads only color and alpha_cutoff.
+// A mesh draw's vertex uniform buffer with motion vectors (mesh.hlsli), laid out as the shader declares it.
+struct MotionUniforms {
+    float clip[16];
+    float previous_clip[16];
+    float pixels_per_clip[4];
+};
+
+// A motion target's value: half floats to floats.
+float from_half(uint16_t h) {
+    const int exponent = (h >> 10) & 31;
+    const float mantissa = static_cast<float>(h & 0x3FFu);
+    const float magnitude = exponent == 0    ? std::ldexp(mantissa, -24)
+                            : exponent == 31 ? (mantissa != 0.0f ? NAN : INFINITY)
+                                             : std::ldexp(mantissa + 1024.0f, exponent - 25);
+    return h & 0x8000u ? -magnitude : magnitude;
+}
+
 struct DrawUniforms {
     float color[4];
     float alpha_cutoff;
@@ -435,6 +452,17 @@ enum ShaderId : uint32_t {
     vs_mesh_color_uv_points,
     vs_mesh_combiner,
     vs_mesh_combiner_points,
+    // The same with motion vectors (motion.hlsli), in the same order.
+    vs_mesh_motion,
+    vs_mesh_color_motion,
+    vs_mesh_points_motion,
+    vs_mesh_color_points_motion,
+    vs_mesh_uv_motion,
+    vs_mesh_color_uv_motion,
+    vs_mesh_uv_points_motion,
+    vs_mesh_color_uv_points_motion,
+    vs_mesh_combiner_motion,
+    vs_mesh_combiner_points_motion,
     vs_clear,
     vs_fullscreen,
     fs_mesh,
@@ -442,10 +470,19 @@ enum ShaderId : uint32_t {
     fs_mesh_combiner,
     fs_mesh_combiner_early,
     fs_mesh_combiner_depth,
+    // The same with motion vectors, in the same order.
+    fs_mesh_motion,
+    fs_mesh_textured_motion,
+    fs_mesh_combiner_motion,
+    fs_mesh_combiner_early_motion,
+    fs_mesh_combiner_depth_motion,
     fs_solid_color,
+    fs_solid_color_motion,
     fs_copy,
     shader_count
 };
+constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
+constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color.vert",
                                                     "mesh_points.vert",
@@ -456,6 +493,16 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color_uv_points.vert",
                                                     "mesh_combiner.vert",
                                                     "mesh_combiner_points.vert",
+                                                    "mesh_motion.vert",
+                                                    "mesh_color_motion.vert",
+                                                    "mesh_points_motion.vert",
+                                                    "mesh_color_points_motion.vert",
+                                                    "mesh_uv_motion.vert",
+                                                    "mesh_color_uv_motion.vert",
+                                                    "mesh_uv_points_motion.vert",
+                                                    "mesh_color_uv_points_motion.vert",
+                                                    "mesh_combiner_motion.vert",
+                                                    "mesh_combiner_points_motion.vert",
                                                     "clear.vert",
                                                     "fullscreen.vert",
                                                     "mesh.frag",
@@ -463,7 +510,13 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_combiner.frag",
                                                     "mesh_combiner_early.frag",
                                                     "mesh_combiner_depth.frag",
+                                                    "mesh_motion.frag",
+                                                    "mesh_textured_motion.frag",
+                                                    "mesh_combiner_motion.frag",
+                                                    "mesh_combiner_early_motion.frag",
+                                                    "mesh_combiner_depth_motion.frag",
                                                     "solid_color.frag",
+                                                    "solid_color_motion.frag",
                                                     "copy.frag"};
 
 ShaderId mesh_vertex_shader(bool colored, bool points, bool uv) {
@@ -543,6 +596,22 @@ gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation 
     return t;
 }
 
+// The main target's motion vectors (rendering.md, Motion vectors): written by the draws that blend nothing and write
+// color and depth, the surfaces a temporal pass can follow; left as they are by the rest.
+constexpr gpu::Format motion_format = gpu::Format::rg16_float;
+
+bool writes_motion(const PipelineKey& key) {
+    return key.blend == SL_BLEND_OPAQUE && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE) &&
+           !(key.writes & SL_MATERIAL_NO_COLOR_WRITE);
+}
+
+gpu::ColorTarget motion_target(bool writes) {
+    gpu::ColorTarget t{};
+    t.format = motion_format;
+    t.write_mask = writes ? 0 : gpu::write_none;
+    return t;
+}
+
 // The shader_* bits every built-in shader has a blob for.
 uint32_t library_formats() {
     uint32_t formats = gpu::shader_all;
@@ -617,6 +686,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void submitted(Frame& frame, const Resources& resources) override;
     void present(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
+    sl_result read_motion(void* out, uint32_t row_bytes) override;
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
     sl_result set_post(const sl_post_desc& post) override {
@@ -739,6 +809,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                            uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES], uint32_t& swizzles) const;
     // The white texture and its sampler, for the slots a combiner draw does not bind.
     bool create_white();
+    gpu::Texture* create_motion(uint32_t width, uint32_t height);
     // Makes the pipelines the list at list_path_ names, at init.
     void warm_pipelines();
     // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read.
@@ -828,6 +899,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::Device* device_ = nullptr;
     gpu::Texture* color_ = nullptr;
     gpu::Texture* depth_ = nullptr;
+    gpu::Texture* motion_ = nullptr; // with motion_vectors_, the target's motion vectors; else null
+    bool motion_vectors_ = false;    // set by init: main-target pipelines then write motion_ too
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
@@ -928,6 +1001,7 @@ GpuSink::~GpuSink() {
         device_->release(s);
     device_->release(color_);
     device_->release(depth_);
+    device_->release(motion_);
     device_->destroy();
 }
 
@@ -1009,6 +1083,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     depth_ = device_->create_texture(texture);
     if (!color_ || !depth_)
         return SL_ERROR_OUT_OF_MEMORY;
+    if (desc.flags & SL_RENDER_MOTION_VECTORS) {
+        if (!device_->supports_format(motion_format, gpu::TextureType::tex2d,
+                                      gpu::texture_color_target | gpu::texture_sampler))
+            SL_WARN("render", "the GPU cannot draw motion vectors: the GPU sink draws without them");
+        else if (!(motion_ = create_motion(target_width_, target_height_)))
+            return SL_ERROR_OUT_OF_MEMORY;
+        motion_vectors_ = motion_ != nullptr;
+    }
     for (uint32_t k = 0; k < clear_kinds; ++k)
         if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)))
             return SL_ERROR_UNSUPPORTED;
@@ -1468,6 +1550,10 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     const bool colored = key.color_format != no_color;
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
+    // The 2D layer has no depth and no motion.
+    const bool layer = key.target != 0;
+    const bool moves = motion_vectors_ && !layer && writes_motion(key);
+    const uint32_t vs = moves ? motion_vertex : 0, fs = moves ? motion_fragment : 0;
     gpu::GraphicsPipelineDesc d{};
     d.vertex_layout.buffers[0].stride = key.stride;
     d.vertex_layout.buffer_count = 1;
@@ -1476,8 +1562,8 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shader ignores (inputs).
-        d.vertex = shaders_[points ? vs_mesh_combiner_points : vs_mesh_combiner];
-        d.fragment = shaders_[fs_mesh_combiner + (key.combiner - combiner_plain)];
+        d.vertex = shaders_[(points ? vs_mesh_combiner_points : vs_mesh_combiner) + vs];
+        d.fragment = shaders_[fs_mesh_combiner + (key.combiner - combiner_plain) + fs];
         const auto add = [&d, &key](uint32_t location, uint8_t format, uint16_t offset, bool missing) {
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {
                 location, 0, vertex_format(missing ? key.position_format : format),
@@ -1489,8 +1575,8 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
         for (uint32_t i = 0; i < extra_uvs; ++i)
             add(4 + i, key.uv_formats[i], key.uv_offsets[i], key.uv_formats[i] == no_uv);
     } else {
-        d.vertex = shaders_[mesh_vertex_shader(colored, points, textured)];
-        d.fragment = shaders_[textured ? fs_mesh_textured : fs_mesh];
+        d.vertex = shaders_[mesh_vertex_shader(colored, points, textured) + vs];
+        d.fragment = shaders_[(textured ? fs_mesh_textured : fs_mesh) + fs];
         if (colored)
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {1, 0, vertex_format(key.color_format),
                                                                              key.color_offset};
@@ -1501,9 +1587,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.primitive = primitive(key.primitive);
     d.rasterizer.cull = cull_mode(key.cull);
     d.rasterizer.front_face = gpu::FrontFace::counter_clockwise;
-    // Without its test a draw still writes depth unless told not to, so the test stays on and always passes. The
-    // 2D layer has no depth.
-    const bool layer = key.target != 0;
+    // Without its test a draw still writes depth unless told not to, so the test stays on and always passes.
     d.depth_stencil.depth_test = !layer;
     d.depth_stencil.depth_write = !layer && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
     d.depth_stencil.depth_compare =
@@ -1511,12 +1595,25 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.color_targets[0] =
         color_target(key.blend, key.equation, key.writes, layer ? static_cast<gpu::Format>(key.target) : color_format);
     d.color_target_count = 1;
+    if (motion_vectors_ && !layer)
+        d.color_targets[d.color_target_count++] = motion_target(moves);
     d.depth_format = layer ? gpu::Format::invalid : depth_format_;
     d.debug_name = layer ? "layer" : "mesh";
     gpu::GraphicsPipeline* pipeline = device_->create_pipeline(d);
     if (!pipeline)
         SL_WARN("render", "the GPU sink could not create a pipeline: its draws are skipped");
     return pipeline;
+}
+
+gpu::Texture* GpuSink::create_motion(uint32_t width, uint32_t height) {
+    gpu::TextureDesc texture{};
+    texture.type = gpu::TextureType::tex2d;
+    texture.format = motion_format;
+    texture.usage = gpu::texture_color_target | gpu::texture_sampler;
+    texture.width = width;
+    texture.height = height;
+    texture.debug_name = "main motion";
+    return device_->create_texture(texture);
 }
 
 bool GpuSink::create_white() {
@@ -1550,9 +1647,11 @@ bool GpuSink::create_white() {
 }
 
 gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth) {
+    // A color clear of the main target clears its motion too.
+    const bool motion = motion_vectors_ && depth;
     gpu::GraphicsPipelineDesc d{};
     d.vertex = shaders_[vs_clear];
-    d.fragment = shaders_[fs_solid_color];
+    d.fragment = shaders_[motion && kind != clear_depth ? fs_solid_color_motion : fs_solid_color];
     d.rasterizer.cull = gpu::CullMode::none;
     d.depth_stencil.depth_test = kind != clear_color;
     d.depth_stencil.depth_write = kind != clear_color;
@@ -1561,6 +1660,8 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Forma
     if (kind == clear_depth)
         d.color_targets[0].write_mask = gpu::write_none;
     d.color_target_count = 1;
+    if (motion)
+        d.color_targets[d.color_target_count++] = motion_target(kind != clear_depth);
     d.depth_format = depth ? depth_format_ : gpu::Format::invalid;
     d.debug_name = depth ? "view clear" : "layer clear";
     return device_->create_pipeline(d);
@@ -1681,6 +1782,8 @@ bool GpuSink::clear_target() {
     pass.color[0].store = gpu::StoreOp::store;
     pass.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};
     pass.color_count = 1;
+    if (motion_)
+        pass.color[pass.color_count++] = {motion_, 0, 0, gpu::LoadOp::clear, gpu::StoreOp::store, {}, nullptr, false};
     pass.depth.texture = depth_;
     pass.depth.load = gpu::LoadOp::clear;
     pass.depth.store = gpu::StoreOp::store;
@@ -1726,21 +1829,27 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
     texture.usage = gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u);
     texture.debug_name = "main depth";
     gpu::Texture* depth = device_->create_texture(texture);
+    gpu::Texture* motion = motion_vectors_ ? create_motion(texture.width, texture.height) : nullptr;
     gpu::Texture* const old_color = color_;
     gpu::Texture* const old_depth = depth_;
+    gpu::Texture* const old_motion = motion_;
     color_ = color;
     depth_ = depth;
-    if (!color || !depth || !clear_target()) {
+    motion_ = motion;
+    if (!color || !depth || (motion_vectors_ && !motion) || !clear_target()) {
         color_ = old_color;
         depth_ = old_depth;
+        motion_ = old_motion;
         device_->release(color);
         device_->release(depth);
+        device_->release(motion);
         SL_ERROR("render", "the GPU cannot make a target of %u x %u: it stays at %u x %u", display_width * scale,
                  height_ * scale, target_width_, target_height_);
         return false;
     }
     device_->release(old_color);
     device_->release(old_depth);
+    device_->release(old_motion);
     if (scale != scale_) {
         copy_scale_.store(scale, std::memory_order_release);
         rescaled_.store(true, std::memory_order_release);
@@ -1797,6 +1906,9 @@ gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, b
         color_,  0,    0, first ? gpu::LoadOp::clear : gpu::LoadOp::load, gpu::StoreOp::store, {0.0f, 0.0f, 0.0f, 1.0f},
         nullptr, first};
     desc.color_count = 1;
+    if (motion_)
+        desc.color[desc.color_count++] = {
+            motion_, 0, 0, first ? gpu::LoadOp::clear : gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, first};
     desc.depth = {depth_,
                   first ? gpu::LoadOp::clear : gpu::LoadOp::load,
                   keep_depth ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
@@ -2052,6 +2164,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     device_->set_viewport(pass, vp);
 
     const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
+    // With motion vectors, every main-target draw takes the last present's transform too: the pipelines that write
+    // none read only the first.
+    const bool motion = motion_ && target == 0;
+    const sl_camera& previous_camera = frame.previous_cameras ? frame.previous_cameras[v] : view.camera;
+    const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
     gpu::GraphicsPipeline* bound = nullptr;
     const MeshMirror* bound_mesh = nullptr;
     gpu::TextureSamplerBinding bound_texture{};
@@ -2088,15 +2205,25 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             device_->bind_pipeline(pass, pipelines[0]);
             bound = pipelines[0];
         }
-        Mat34 world;
-        if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count)
+        Mat34 world, previous;
+        if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count) {
             world = frame.xforms[d.xforms[0].id - 1];
+            previous = frame.previous_xforms ? frame.previous_xforms[d.xforms[0].id - 1] : world;
+        }
         Mat44 clip = clip_from_world * world;
         if (at.stretched)
             draw_columns(clip, raw(d.anchor));
-        float vs[16];
-        store_columns(clip, vs);
-        device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
+        MotionUniforms vs;
+        store_columns(clip, vs.clip);
+        if (motion) {
+            Mat44 previous_clip = previous_clip_from_world * previous;
+            if (at.stretched)
+                draw_columns(previous_clip, raw(d.anchor));
+            store_columns(previous_clip, vs.previous_clip);
+            const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
+            std::memcpy(vs.pixels_per_clip, pixels, sizeof pixels);
+        }
+        device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs, motion ? sizeof vs : sizeof vs.clip);
         CombinerUniforms fs{};
         if (material.combiner) {
             fs.stage_count = material.stage_count;
@@ -2264,6 +2391,32 @@ sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
     region.height = target_height_;
     const sl_result result = gpu::read_texture(*device_, region, out, row_bytes);
     return result == SL_OK || result == SL_ERROR_INVALID_ARGUMENT ? result : SL_ERROR_IO;
+}
+
+sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
+    if (!motion_)
+        return SL_ERROR_UNSUPPORTED;
+    const uint32_t row = row_bytes ? row_bytes : target_width_ * 8;
+    if (row < target_width_ * 8)
+        return SL_ERROR_INVALID_ARGUMENT;
+    // Each row lands in the first half of its place as half floats, then widens from its end.
+    gpu::TextureRegion region{};
+    region.texture = motion_;
+    region.width = target_width_;
+    region.height = target_height_;
+    const sl_result result = gpu::read_texture(*device_, region, out, row);
+    if (result != SL_OK)
+        return SL_ERROR_IO;
+    for (uint32_t y = 0; y < target_height_; ++y) {
+        uint8_t* bytes = static_cast<uint8_t*>(out) + size_t{y} * row;
+        for (uint32_t i = target_width_ * 2; i-- > 0;) {
+            uint16_t h;
+            std::memcpy(&h, bytes + size_t{i} * 2, sizeof h);
+            const float f = from_half(h);
+            std::memcpy(bytes + size_t{i} * 4, &f, sizeof f);
+        }
+    }
+    return SL_OK;
 }
 
 } // namespace

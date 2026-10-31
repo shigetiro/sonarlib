@@ -65,6 +65,9 @@ class Renderer {
     // ---- Main thread ----
     sl_result present(float alpha, sl_resolved_frame* out);
     sl_result read_pixels(void* out, uint32_t row_bytes);
+    sl_result read_motion(void* out, uint32_t row_bytes) {
+        return out ? sink_->read_motion(out, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
+    }
     sl_result target_size(uint32_t* width, uint32_t* height) const;
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }

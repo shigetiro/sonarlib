@@ -93,6 +93,9 @@ typedef enum sl_gpu_backend {
 
 /* sl_render_desc.flags */
 #define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
+/* The GPU sink draws motion vectors beside the main target (sl_render_read_motion); without a GPU that can, it draws
+   without them, logged. The null sink ignores it. */
+#define SL_RENDER_MOTION_VECTORS 0x2u
 
 /* What antialiases the GPU sink's main target before it is scaled, at its own resolution (rendering.md,
    Post-processing and upscaling). */
@@ -1103,6 +1106,17 @@ SL_API sl_result sl_render_set_post(const sl_post_desc* post);
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4,
    SL_ERROR_IO when the GPU fails. Main thread. */
 SL_API sl_result sl_render_read_pixels(void* out, uint32_t row_bytes);
+
+/* Copies the GPU sink's motion vectors, as the latest sl_render_present left them, to out: for each pixel of the
+   main target, two floats, x then y, from the top row down, row_bytes apart (0: width * 8). Each is how far the
+   surface the pixel shows moved back since the previous present: where it was, less where it is, in the target's
+   pixels, y down. Draws that blend nothing and write color and depth write them; the rest leave them, and clears
+   and pixels nothing drew have none (0, 0). A transform without history (sl_resolved_frame) moves with its view's
+   camera alone, and a view without history not at all.
+   Like sl_render_read_pixels, it waits for the GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU
+   that draws them, or on the null sink; SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 8;
+   SL_ERROR_IO when the GPU fails. Main thread. */
+SL_API sl_result sl_render_read_motion(void* out, uint32_t row_bytes);
 
 SL_EXTERN_C_END
 

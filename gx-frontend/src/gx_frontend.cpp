@@ -2,6 +2,8 @@
 // primitive, and fixed-function stand-ins for GX materials, recorded into native frames.
 #include <sonar/gx_frontend.h>
 
+#include <sonar/gx/texture.h>
+
 #include <sonar/base/endian.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
@@ -189,6 +191,7 @@ struct sl_gxf {
     uint32_t xf_memory[SL_GXF_XF_MEMORY_WORDS]{};
     uint8_t tmem[SL_GXF_TMEM_BYTES]{};
     Vector<sl_gx_vertex> scratch;
+    Vector<uint8_t> rgba8_tiles; // a preloaded RGBA8 texture's tiles, put back together
     bool out_of_memory = false;
 
     // The frame being gathered.
@@ -256,6 +259,61 @@ struct sl_gxf {
             std::memcpy(tmem + even, texels + size_t{i} * 64, 32);
             std::memcpy(tmem + odd, texels + size_t{i} * 64 + 32, 32);
         }
+    }
+
+    // A texture map's level, as Dolphin's texture cache finds it. Main memory holds the levels one after another;
+    // preloaded ones alternate between TMEM's even and odd banks, each bank's levels one after another.
+    bool texture_level(uint32_t index, uint32_t level, sl_gx_texture& out) {
+        out = {};
+        sl_gx_texmap map;
+        if (!sl_gx_texmap_decode(&registers, index, &map) || level >= map.levels)
+            return false;
+        const auto format = static_cast<sl_gx_texture_format>(map.format);
+        const auto size = [&](uint32_t n) {
+            return sl_gx_texture_size(format, std::max(map.width >> n, 1u), std::max(map.height >> n, 1u));
+        };
+        out.format = format;
+        out.width = std::max(map.width >> level, 1u);
+        out.height = std::max(map.height >> level, 1u);
+        out.size = size(level);
+        if (!out.size)
+            return false;
+        if (!map.preloaded) {
+            uint64_t address = map.address;
+            for (uint32_t n = 0; n < level; ++n)
+                address += size(n);
+            out.data = address <= UINT32_MAX && desc.memory
+                           ? desc.memory(desc.user, static_cast<uint32_t>(address), out.size)
+                           : nullptr;
+        } else if (format == SL_GX_TF_RGBA8) {
+            // Each 64-byte tile's AR line is in the even bank and its GB line in the odd one. Only the first level
+            // is put back together, as Dolphin does.
+            if (level || map.tmem_even + out.size / 2 > SL_GXF_TMEM_BYTES ||
+                map.tmem_odd + out.size / 2 > SL_GXF_TMEM_BYTES || !rgba8_tiles.resize(out.size))
+                return false;
+            for (size_t tile = 0; tile < out.size / 64; ++tile) {
+                std::memcpy(rgba8_tiles.data() + tile * 64, tmem + map.tmem_even + tile * 32, 32);
+                std::memcpy(rgba8_tiles.data() + tile * 64 + 32, tmem + map.tmem_odd + tile * 32, 32);
+            }
+            out.data = rgba8_tiles.data();
+        } else {
+            uint64_t offset = level % 2 ? map.tmem_odd : map.tmem_even;
+            for (uint32_t n = level % 2; n < level; n += 2)
+                offset += size(n);
+            out.data = offset + out.size <= SL_GXF_TMEM_BYTES ? tmem + offset : nullptr;
+        }
+        if (!out.data)
+            return false;
+        if (format == SL_GX_TF_CI4 || format == SL_GX_TF_CI8 || format == SL_GX_TF_CI14X2) {
+            // The palette's entries, 2 bytes each, as many as the indices reach and TMEM holds.
+            const uint32_t entries = format == SL_GX_TF_CI4 ? 16u : format == SL_GX_TF_CI8 ? 256u : 16384u;
+            if (map.tlut_address >= SL_GXF_TMEM_BYTES)
+                return false;
+            out.tlut = tmem + map.tlut_address;
+            out.tlut_format = static_cast<sl_gx_tlut_format>(map.tlut_format);
+            out.tlut_count = std::min(entries, (SL_GXF_TMEM_BYTES - map.tlut_address) / 2);
+        }
+        return true;
     }
 
     void xf_write(uint32_t address, const void* values, uint32_t count) {
@@ -522,6 +580,14 @@ void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff) {
 }
 
 const uint8_t* sl_gxf_tmem(const sl_gxf* gxf) { return gxf ? gxf->tmem : nullptr; }
+
+int sl_gxf_texture(sl_gxf* gxf, uint32_t texmap, uint32_t level, sl_gx_texture* out) {
+    sl_gx_texture t{};
+    const bool found = gxf && gxf->texture_level(texmap, level, t);
+    if (out)
+        *out = found ? t : sl_gx_texture{};
+    return found ? 1 : 0;
+}
 
 sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset) {
     if (!gxf || (!commands && size)) {

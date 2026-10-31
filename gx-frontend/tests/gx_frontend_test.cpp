@@ -379,6 +379,89 @@ TEST_CASE("gx front end: preloads and palette loads copy from memory into textur
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: texture maps find their levels in memory and texture memory") {
+    Library library;
+    std::vector<uint8_t> memory(0x400);
+    for (size_t i = 0; i < memory.size(); ++i)
+        memory[i] = static_cast<uint8_t>(i + 1);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
+        return address >= 0x8000 && address - 0x8000 + size <= bytes.size() ? bytes.data() + (address - 0x8000)
+                                                                            : nullptr;
+    };
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    REQUIRE(gxf != nullptr);
+    const uint8_t* tmem = sl_gxf_tmem(gxf);
+    sl_gx_texture t;
+
+    // Map 0: an 8 x 4 I8 texture at 0x8000 with mipmaps to LOD 3, 4 levels of one 32-byte tile each.
+    REQUIRE_EQ(run(gxf, List{}
+                            .bp(0x80u << 24 | 1u << 5)
+                            .bp(0x84u << 24 | 48u << 8)
+                            .bp(0x88u << 24 | SL_GX_TF_I8 << 20 | 3u << 10 | 7u)
+                            .bp(0x94u << 24 | 0x8000u >> 5)),
+               SL_GX_DL_OK);
+    REQUIRE_EQ(sl_gxf_texture(gxf, 0, 0, &t), 1);
+    CHECK_EQ(t.format, SL_GX_TF_I8);
+    CHECK_EQ(t.width, 8u);
+    CHECK_EQ(t.height, 4u);
+    CHECK_EQ(t.size, size_t{32});
+    CHECK_EQ(t.data, static_cast<const void*>(memory.data()));
+    CHECK_EQ(t.tlut, nullptr);
+    REQUIRE_EQ(sl_gxf_texture(gxf, 0, 2, &t), 1);
+    CHECK_EQ(t.width, 2u);
+    CHECK_EQ(t.height, 1u);
+    CHECK_EQ(t.data, static_cast<const void*>(memory.data() + 64));
+    CHECK_EQ(sl_gxf_texture(gxf, 0, 4, &t), 0);
+    CHECK_EQ(t.data, nullptr);
+    // Out of memory's reach.
+    REQUIRE_EQ(run(gxf, List{}.bp(0x94u << 24 | 0x9000u >> 5)), SL_GX_DL_OK);
+    CHECK_EQ(sl_gxf_texture(gxf, 0, 0, &t), 0);
+
+    // Preloaded: the levels alternate between the even bank at 0x1000 and the odd one at 0x2000.
+    REQUIRE_EQ(run(gxf, List{}.bp(0x8Cu << 24 | 1u << 21 | 0x1000u >> 5).bp(0x90u << 24 | 0x2000u >> 5)), SL_GX_DL_OK);
+    const uint8_t* expected[] = {tmem + 0x1000, tmem + 0x2000, tmem + 0x1020, tmem + 0x2020};
+    for (uint32_t level = 0; level < 4; ++level) {
+        REQUIRE_EQ(sl_gxf_texture(gxf, 0, level, &t), 1);
+        CHECK_EQ(t.data, static_cast<const void*>(expected[level]));
+    }
+
+    // Map 1: a preloaded 4 x 4 RGBA8 texture, its one tile's AR line in the even bank and GB line in the odd.
+    REQUIRE_EQ(run(gxf, List{}
+                            .bp(0x60u << 24 | 0x8000u >> 5)
+                            .bp(0x61u << 24 | 0x4000u >> 5)
+                            .bp(0x62u << 24 | 0x30000u >> 5)
+                            .bp(0x63u << 24 | 3u << 15 | 1u)
+                            .bp(0x81u << 24 | 1u << 5)
+                            .bp(0x85u << 24 | 16u << 8)
+                            .bp(0x89u << 24 | SL_GX_TF_RGBA8 << 20 | 3u << 10 | 3u)
+                            .bp(0x8Du << 24 | 1u << 21 | 0x4000u >> 5)
+                            .bp(0x91u << 24 | 0x30000u >> 5)),
+               SL_GX_DL_OK);
+    REQUIRE_EQ(sl_gxf_texture(gxf, 1, 0, &t), 1);
+    REQUIRE_EQ(t.size, size_t{64});
+    CHECK_EQ(std::memcmp(t.data, memory.data(), 64), 0);
+    CHECK_EQ(sl_gxf_texture(gxf, 1, 1, &t), 0); // only the first level is put back together
+
+    // Map 2: a CI8 texture, its RGB5A3 palette at the palettes' offset 0x40000.
+    REQUIRE_EQ(run(gxf, List{}
+                            .bp(0x8Au << 24 | SL_GX_TF_CI8 << 20 | 3u << 10 | 7u)
+                            .bp(0x96u << 24 | 0x8000u >> 5)
+                            .bp(0x9Au << 24 | SL_GX_TL_RGB5A3 << 10 | 0x200u)),
+               SL_GX_DL_OK);
+    REQUIRE_EQ(sl_gxf_texture(gxf, 2, 0, &t), 1);
+    CHECK_EQ(t.tlut, static_cast<const void*>(tmem + 0x40000));
+    CHECK_EQ(t.tlut_format, SL_GX_TL_RGB5A3);
+    CHECK_EQ(t.tlut_count, 256u);
+
+    CHECK_EQ(sl_gxf_texture(gxf, 8, 0, &t), 0);
+    CHECK_EQ(sl_gxf_texture(nullptr, 0, 0, &t), 0);
+    CHECK_EQ(sl_gxf_texture(gxf, 0, 0, nullptr), 1);
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") {
     Library library;
     using namespace sonar::gx_test;

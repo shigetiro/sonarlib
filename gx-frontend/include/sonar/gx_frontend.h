@@ -22,6 +22,7 @@
 #include <sonar/gx/dff.h>
 #include <sonar/gx/display_list.h>
 #include <sonar/gx/material.h>
+#include <sonar/gx/texture.h>
 #include <sonar/render.h>
 
 SL_EXTERN_C_BEGIN
@@ -56,6 +57,14 @@ SL_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
    and palette load (BP 0x65) copies from memory into it, and loading a FIFO log's state replaces it. Valid until
    destroy. */
 SL_API const uint8_t* sl_gxf_tmem(const sl_gxf* gxf);
+
+/* Level level of texture map texmap, 0 to 7, as the BP registers set it up, ready for the texture decoders: its
+   texels from memory, through the desc's callback or a FIFO log's memory, or from texture memory when preloaded,
+   and a CI format's palette from texture memory. Memory holds the levels one after another; texture memory
+   alternates them between its even and odd banks. Of a preloaded RGBA8 texture, whose tiles are split between the
+   banks, only the first level is found. 0, with a zeroed out, for a level past the map's, a format the decoders
+   do not know, or texels or a palette out of reach. Valid until the next call or the next GX commands. */
+SL_API int sl_gxf_texture(sl_gxf* gxf, uint32_t texmap, uint32_t level, sl_gx_texture* out);
 
 /* Decodes size bytes of GX commands, updating the state and gathering their draws. error_offset as for
    sl_gx_dl_decode; SL_GX_DL_TOO_MANY_VERTICES past max_vertices, SL_GX_DL_STOPPED when out of memory or when a

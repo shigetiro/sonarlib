@@ -119,13 +119,16 @@ elseif(NOT SONAR_FETCH_SHADER_TOOLS)
 endif()
 
 # sl-shader-cross, with the pinned SPIRV-Cross. BUILD_ALWAYS so edits to its source rebuild it; the shaders
-# rebuild only when its executable changes.
+# rebuild only when its executable changes. The build step installs it too, so that the step that declares the
+# executable is the one that writes it, and the shaders rebuild in the same build as the tool.
 set(SONAR_SHADER_CROSS "${_sl_tools_dir}/bin/sl-shader-cross${_sl_exe}")
 ExternalProject_Add(sonar_shader_cross
     SOURCE_DIR "${PROJECT_SOURCE_DIR}/tools/shader_cross"
     PREFIX "${CMAKE_BINARY_DIR}/_deps/shader_cross"
     CMAKE_ARGS ${_sl_host_args} -DSONAR_WARNINGS_AS_ERRORS=${SONAR_WARNINGS_AS_ERRORS} ${_sl_spirv_cross_args}
-    ${_sl_host_steps}
+    BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release
+          COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release --target install
+    INSTALL_COMMAND ""
     BUILD_ALWAYS TRUE
     BUILD_BYPRODUCTS "${SONAR_SHADER_CROSS}"
     EXCLUDE_FROM_ALL TRUE)

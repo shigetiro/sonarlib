@@ -1,0 +1,747 @@
+// The render module through its C API (render.h): resources and deferred release, frame recording and its
+// capacities, the null sink's checks and hashes, matching and blending by identity, and the two threads meeting
+// only at submission.
+#include <sonar/base/math.hpp>
+#include <sonar/render.h>
+
+#include "sl_test.hpp"
+
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+extern "C" int sl_test_render_c(void);
+
+namespace {
+
+using sonar::Mat34;
+using sonar::Mat44;
+using sonar::Quat;
+using sonar::Vec3;
+
+constexpr float pi = 3.14159265f;
+
+// sl_init and sl_render_init for one test case; sl_shutdown at its end.
+class Library {
+  public:
+    explicit Library(sl_render_desc desc = hashing()) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "render-test";
+        init.log_level = SL_LOG_ERROR; // the cases below provoke the sink's warnings on purpose
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        started_ = sl_render_init(&desc);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+
+    sl_result started() const { return started_; }
+
+    static sl_render_desc hashing() {
+        sl_render_desc desc{};
+        desc.flags = SL_RENDER_HASH_FRAMES;
+        return desc;
+    }
+
+  private:
+    sl_result started_;
+};
+
+const sl_vertex_attribute cube_attributes[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+    {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12},
+};
+
+sl_mesh_desc cube_desc() {
+    sl_mesh_desc desc{};
+    desc.vertex_count = 24;
+    desc.vertex_stride = 24;
+    desc.attributes = cube_attributes;
+    desc.attribute_count = 2;
+    desc.index_count = 36;
+    desc.index_format = SL_INDEX_U16;
+    desc.debug_name = "cube";
+    return desc;
+}
+
+sl_mesh make_mesh() {
+    const sl_mesh_desc desc = cube_desc();
+    return sl_mesh_create(&desc);
+}
+
+sl_material make_material() {
+    sl_material_desc desc{};
+    desc.debug_name = "plain";
+    return sl_material_create(&desc);
+}
+
+sl_render_stats stats() {
+    sl_render_stats s;
+    sl_render_get_stats(&s);
+    return s;
+}
+
+Mat34 place(float x, float y, float z, float turn_y = 0.0f) {
+    Mat34 m = Mat34::from_axis_angle({0.0f, 1.0f, 0.0f}, turn_y);
+    m.set_column(3, {x, y, z});
+    return m;
+}
+
+sl_view_desc view_desc(uint64_t id = 0) {
+    sl_view_desc desc{};
+    desc.camera.view = Mat34{};
+    desc.camera.projection = Mat44{};
+    desc.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    desc.id = id;
+    return desc;
+}
+
+sl_draw_desc draw_desc(sl_mesh mesh, sl_material material, const sl_xform* xforms, uint32_t count) {
+    sl_draw_desc desc{};
+    desc.mesh = mesh;
+    desc.material = material;
+    desc.xforms = xforms;
+    desc.xform_count = count;
+    desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    return desc;
+}
+
+bool same(const sl_mat34& a, const sl_mat34& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+bool same(const sl_camera& a, const sl_camera& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
+// Records one frame of the given transforms, one draw each, in one view, and submits it.
+void submit_frame(sl_mesh mesh, sl_material material, const uint64_t* ids, const Mat34* worlds, uint32_t count) {
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    for (uint32_t i = 0; i < count; ++i) {
+        const sl_xform x = sl_xform_set(f, ids[i], &worlds[i], 0);
+        const sl_draw_desc dd = draw_desc(mesh, material, &x, 1);
+        CHECK_EQ(sl_draw(f, view, &dd), SL_OK);
+    }
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+}
+
+} // namespace
+
+TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
+    CHECK_EQ(sl_render_init(nullptr), SL_ERROR_NOT_INITIALIZED);
+    sl_render_desc bad{};
+    bad.snap_distance = -1.0f;
+    {
+        Library lib(bad);
+        CHECK_EQ(lib.started(), SL_ERROR_INVALID_ARGUMENT);
+        bad.snap_distance = INFINITY; // an unknown sink is render_c.c's: C++ cannot store one
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        CHECK(!sl_render_is_initialized());
+        CHECK(!sl_frame_begin());
+        CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_INITIALIZED);
+        REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+        CHECK_EQ(sl_render_init(nullptr), SL_ERROR_ALREADY_INITIALIZED);
+        CHECK(sl_render_is_initialized());
+        CHECK(make_mesh().id != 0);
+        CHECK(sl_frame_begin() != nullptr);
+    }
+    // sl_shutdown stopped it, the open frame and the mesh with it.
+    CHECK(!sl_render_is_initialized());
+    CHECK_EQ(stats().meshes, 0u);
+    Library again;
+    CHECK_EQ(again.started(), SL_OK);
+    CHECK_EQ(stats().meshes, 0u);
+    sl_render_shutdown();
+    CHECK(!sl_render_is_initialized());
+}
+
+TEST_CASE("meshes and materials are checked when they are created") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_mesh_desc desc = cube_desc();
+    CHECK(sl_mesh_create(&desc).id != 0);
+    CHECK_EQ(sl_mesh_create(nullptr).id, 0u);
+
+    desc.attribute_count = 0;
+    CHECK_EQ(sl_mesh_create(&desc).id, 0u);
+    desc = cube_desc();
+    desc.vertex_stride = 20; // the normal ends at 24
+    CHECK_EQ(sl_mesh_create(&desc).id, 0u);
+    desc = cube_desc();
+    desc.index_count = 0;
+    CHECK_EQ(sl_mesh_create(&desc).id, 0u);
+    desc = cube_desc();
+    desc.index_format = SL_INDEX_NONE; // with an index count
+    CHECK_EQ(sl_mesh_create(&desc).id, 0u);
+
+    const uint16_t indices[3] = {0, 23, 24};
+    desc = cube_desc();
+    desc.index_count = 3;
+    desc.indices = indices;
+    CHECK_EQ(sl_mesh_create(&desc).id, 0u); // 24 is past the vertices
+    desc.index_count = 2;
+    CHECK(sl_mesh_create(&desc).id != 0);
+
+    sl_material_desc material{};
+    material.alpha_cutoff = NAN;
+    CHECK_EQ(sl_material_create(&material).id, 0u);
+    material.alpha_cutoff = 0.5f;
+    material.blend = SL_BLEND_ALPHA;
+    CHECK(sl_material_create(&material).id != 0);
+    CHECK_EQ(stats().meshes, 2u);
+    CHECK_EQ(stats().materials, 1u);
+}
+
+TEST_CASE("a frame records within its capacities and refuses what does not fit") {
+    sl_render_desc desc{};
+    desc.max_views = 2;
+    desc.max_draws = 3;
+    desc.max_xforms = 4;
+    desc.max_xform_refs = 5;
+    desc.max_snaps = 1;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    CHECK(!sl_frame_begin()); // one frame records at a time
+    const sl_view_desc vd = view_desc();
+    const sl_view v1 = sl_frame_view(f, &vd);
+    const sl_view v2 = sl_frame_view(f, &vd);
+    CHECK_EQ(v1.id, 1u);
+    CHECK_EQ(v2.id, 2u);
+    CHECK_EQ(sl_frame_view(f, &vd).id, 0u); // overflow 1
+
+    sl_xform x[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+        const Mat34 m = place(static_cast<float>(i), 0.0f, 0.0f);
+        x[i] = sl_xform_set(f, 0, &m, 0);
+        CHECK_EQ(x[i].id, i + 1);
+    }
+    const Mat34 extra;
+    CHECK_EQ(sl_xform_set(f, 0, &extra, 0).id, 0u); // overflow 2
+    CHECK_EQ(sl_xform_set(f, 0, nullptr, 0).id, 0u);
+
+    const sl_draw_desc two = draw_desc(mesh, material, x, 2);
+    const sl_draw_desc one = draw_desc(mesh, material, x + 2, 1);
+    CHECK_EQ(sl_draw(f, v1, &two), SL_OK);
+    CHECK_EQ(sl_draw(f, v2, &two), SL_OK);
+    CHECK_EQ(sl_draw(f, v1, &two), SL_ERROR_BUSY); // overflow 3: six references
+    CHECK_EQ(sl_draw(f, v1, &one), SL_OK);
+    const sl_draw_desc none{};
+    CHECK_EQ(sl_draw(f, v1, &none), SL_ERROR_BUSY); // overflow 4: four draws
+
+    const sl_xform stale[1] = {{9}};
+    const sl_draw_desc bad_xform = draw_desc(mesh, material, stale, 1);
+    CHECK_EQ(sl_draw(f, v1, &bad_xform), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_draw(f, sl_view{3}, &one), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_draw(f, v1, nullptr), SL_ERROR_INVALID_ARGUMENT);
+
+    CHECK_EQ(sl_xform_snap(f, SL_ID(1, 0)), SL_OK);
+    CHECK_EQ(sl_xform_snap(f, SL_ID(1, 1)), SL_ERROR_BUSY); // overflow 5
+    CHECK_EQ(sl_xform_snap(f, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_camera_cut(f, sl_view{5}), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_forget(3), SL_OK);
+    CHECK_EQ(sl_xform_forget(4), SL_ERROR_BUSY); // overflow 6
+
+    CHECK_EQ(sl_frame_submit(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    // The pointer is spent: the frame is the presenter's now.
+    CHECK_EQ(sl_draw(f, v1, &one), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_submit(f), SL_ERROR_INVALID_ARGUMENT);
+
+    const sl_render_stats s = stats();
+    CHECK_EQ(s.overflows, 6u);
+    CHECK_EQ(s.frames_submitted, 1u);
+    CHECK_EQ(s.frames_invalid, 0u); // the refused calls left nothing wrong in the frame
+    // Refused as invalid: the stale transform, the view, the snap of id 0, the cut, then the spent frame twice and
+    // the NULL frame.
+    CHECK_EQ(s.problems, 7u);
+
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    CHECK_EQ(r.view_count, 2u);
+    CHECK_EQ(r.xform_count, 4u);
+    CHECK_EQ(r.draw_count, 3u);
+    CHECK_EQ(r.draws[1].view.id, 2u);
+    CHECK_EQ(r.draws[2].desc.xform_count, 1u);
+    CHECK_EQ(r.draws[2].desc.xforms[0].id, 3u);
+}
+
+TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unbalanced owners") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t ids[2] = {SL_ID(1, 0), SL_ID(2, 0)};
+    const Mat34 worlds[2] = {place(0, 0, 0), place(1, 0, 0)};
+    submit_frame(mesh, material, ids, worlds, 2);
+    CHECK_EQ(stats().frames_invalid, 0u);
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 m;
+    const sl_xform x = sl_xform_set(f, SL_ID(5, 0), &m, 0);
+    (void)sl_xform_set(f, SL_ID(5, 0), &m, 0); // 1: a repeated id
+    sl_draw_desc d = draw_desc(sl_mesh{0x12345}, material, &x, 1);
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 2: a stale mesh
+    d = draw_desc(mesh, sl_material{0}, &x, 1);
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 3: no material
+    d = draw_desc(mesh, material, &x, 1);
+    d.range = {30, 10};
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 4: past the 36 indices
+    d.range = {36, 0};
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // 5: empty
+    d.range = {30, 6};
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK); // fine: the last six
+    sl_owner_end(f);                       // 6: no owner open
+    sl_owner_begin(f, 9);                  // 7: never ended
+    Mat34 broken;
+    broken.m[1][3] = NAN;
+    (void)sl_xform_set(f, 0, &broken, 0); // 8: not finite
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+
+    const sl_render_stats s = stats();
+    CHECK_EQ(s.frames_submitted, 2u);
+    CHECK_EQ(s.frames_invalid, 1u);
+    CHECK_EQ(s.problems, 8u);
+}
+
+TEST_CASE("a released resource lives until no queued or presented frame can use it") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh kept = make_mesh();
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(1, 0);
+    const Mat34 world;
+
+    // Released while the frame that draws it records: that frame may still use it.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const sl_xform x = sl_xform_set(f, id, &world, 0);
+    const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    sl_mesh_release(mesh);
+    sl_mesh_release(mesh);               // twice is harmless
+    CHECK_EQ(sl_frame_submit(f), SL_OK); // frame 1
+    CHECK_EQ(stats().problems, 0u);
+    CHECK_EQ(stats().meshes, 2u);
+    CHECK_EQ(stats().pending_releases, 1u);
+
+    submit_frame(kept, material, &id, &world, 1); // frame 2; frame 1 is still the presenter's previous
+    CHECK_EQ(stats().pending_releases, 1u);
+    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // holds frames 1 and 2
+    submit_frame(kept, material, &id, &world, 1);        // frame 3
+    submit_frame(kept, material, &id, &world, 1);        // frame 4: the latest are 3 and 4, but 1 is still held
+    CHECK_EQ(stats().pending_releases, 1u);
+    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // lets go of 1 and 2
+    submit_frame(kept, material, &id, &world, 1);        // frame 5: its begin destroys the mesh
+    CHECK_EQ(stats().pending_releases, 0u);
+    CHECK_EQ(stats().meshes, 1u);
+    CHECK_EQ(stats().problems, 0u);
+
+    // Drawing a mesh released before the frame began is a problem, and so is drawing a destroyed one.
+    const sl_mesh late = make_mesh();
+    sl_mesh_release(late);
+    submit_frame(late, material, &id, &world, 1);
+    CHECK_EQ(stats().problems, 1u);
+    submit_frame(mesh, material, &id, &world, 1);
+    CHECK_EQ(stats().problems, 2u);
+
+    // Released between frames, a resource waits for the frames in use, then for none.
+    sl_material_release(material);
+    CHECK_EQ(stats().materials, 1u);
+    CHECK_EQ(stats().pending_releases, 2u);              // the material and `late`
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // lets go of 3 and 4, holds 6 and 7
+    sl_frame* next = sl_frame_begin();                   // frame 8: frame 7 still draws the material
+    REQUIRE(next);
+    CHECK_EQ(stats().pending_releases, 1u);
+    CHECK_EQ(stats().meshes, 1u);
+    CHECK_EQ(sl_frame_submit(next), SL_OK);
+}
+
+TEST_CASE("transforms blend by identity between the two latest frames") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_FOUND);
+
+    const uint64_t a = SL_ID(1, 0), b = SL_ID(2, 0), c = SL_ID(3, 0);
+    const uint64_t first_ids[4] = {a, b, 0, SL_ID(4, 0)};
+    const Mat34 first[4] = {place(0, 0, 0), place(10, 0, 0), place(5, 5, 5), place(7, 0, 0)};
+    submit_frame(mesh, material, first_ids, first, 4);
+
+    // One frame: nothing to blend with.
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.serial, 1u);
+    CHECK_EQ(r.previous_serial, 0u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 4u);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK(same(r.xforms[i], first[i]));
+
+    // a moves and turns, b teleports, c is new, the fourth has no id, and SL_ID(4, 0) is gone.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 second[4] = {place(2, 0, 0, pi / 3), place(-10, 0, 0), place(1, 1, 1), place(6, 6, 6)};
+    const uint64_t second_ids[4] = {a, b, c, 0};
+    sl_xform x[4];
+    for (uint32_t i = 0; i < 4; ++i)
+        x[i] = sl_xform_set(f, second_ids[i], &second[i], 0);
+    CHECK_EQ(sl_xform_snap(f, b), SL_OK);
+    const sl_draw_desc d = draw_desc(mesh, material, x, 4);
+    CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+
+    // Alpha 1 is the current frame, bit for bit.
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    CHECK_EQ(r.serial, 2u);
+    CHECK_EQ(r.previous_serial, 1u);
+    CHECK_EQ(r.alpha, 1.0f);
+    REQUIRE_EQ(r.xform_count, 4u);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK(same(r.xforms[i], second[i]));
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_EXPLICIT});
+    CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_EQ(r.snaps[3], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 1u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 2u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_EXPLICIT], 1u);
+    // Past 1 is clamped.
+    REQUIRE_EQ(sl_render_present(3.0f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 1.0f);
+    CHECK(same(r.xforms[0], second[0]));
+
+    // Alpha 0 is the previous frame, bit for bit, where matched; the snapped show the current frame.
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    CHECK(same(r.xforms[0], first[0]));
+    for (uint32_t i = 1; i < 4; ++i)
+        CHECK(same(r.xforms[i], second[i]));
+    REQUIRE_EQ(sl_render_present(-1.0f, &r), SL_OK);
+    CHECK(same(r.xforms[0], first[0]));
+
+    // Halfway: translation lerped, rotation slerped.
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    const Mat34 mid = r.xforms[0];
+    CHECK_NEAR(mid.m[0][3], 1.0, 1e-6);
+    CHECK_NEAR(mid.m[0][0], std::cos(pi / 6), 1e-5);
+    CHECK_NEAR(mid.m[0][2], std::sin(pi / 6), 1e-5);
+    CHECK_NEAR(mid.m[1][1], 1.0, 1e-5);
+    CHECK(same(r.xforms[1], second[1]));
+    CHECK_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].desc.xform_count, 4u);
+}
+
+TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repeated ids") {
+    sl_render_desc desc = Library::hashing();
+    desc.snap_distance = 5.0f;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t flagged = SL_ID(20, 0), turned = SL_ID(21, 0), moved = SL_ID(22, 0), grown = SL_ID(23, 0);
+    const uint64_t cut_one = SL_ID(24, 0);
+
+    // Records: owners 7 and 8 with two and one transforms by ordinal, then the transforms above. The camera views
+    // are cut when `cut` is set.
+    auto record = [&](float step, bool cut, bool snap_everything, bool explicit_owner_ids) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view main_view = sl_frame_view(f, &vd);
+        const sl_view other = sl_frame_view(f, &vd);
+        sl_xform x[8];
+        const Mat34 at = place(step, 0, 0);
+        if (explicit_owner_ids) {
+            x[0] = sl_xform_set(f, SL_ID(7, 0), &at, 0);
+            x[1] = sl_xform_set(f, SL_ID(7, 1), &at, 0);
+            x[2] = sl_xform_set(f, SL_ID(8, 0), &at, 0);
+        } else {
+            sl_owner_begin(f, 7);
+            x[0] = sl_xform_set(f, 0, &at, 0);
+            sl_owner_begin(f, 8);
+            x[2] = sl_xform_set(f, 0, &at, 0);
+            sl_owner_end(f);
+            x[1] = sl_xform_set(f, 0, &at, 0);
+            sl_owner_end(f);
+        }
+        x[3] = sl_xform_set(f, flagged, &at, step > 0 ? SL_XF_SNAP : 0);
+        const Mat34 turn = place(0, 0, 0, step * 2 * pi / 3); // 120 degrees per step
+        x[4] = sl_xform_set(f, turned, &turn, 0);
+        const Mat34 away = place(step * 6, 0, 0); // 6 units per step: past 5
+        x[5] = sl_xform_set(f, moved, &away, 0);
+        Mat34 big = Mat34::from_scale({2, 2, 2});
+        big.set_column(3, {step * 6, 0, 0}); // 6 units, but scale 2 allows 10
+        x[6] = sl_xform_set(f, grown, &big, 0);
+        x[7] = sl_xform_set(f, cut_one, &at, 0);
+        const sl_draw_desc main_draw = draw_desc(mesh, material, x, 7);
+        const sl_draw_desc other_draw = draw_desc(mesh, material, x + 7, 1);
+        CHECK_EQ(sl_draw(f, main_view, &main_draw), SL_OK);
+        CHECK_EQ(sl_draw(f, other, &other_draw), SL_OK);
+        if (cut)
+            CHECK_EQ(sl_camera_cut(f, other), SL_OK);
+        if (snap_everything)
+            sl_frame_snap_all(f);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+
+    record(0, false, false, false);
+    CHECK_EQ(sl_xform_forget(7), SL_OK); // between frames: applies to the next submitted
+    record(1, true, false, false);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 8u);
+    // Set in the order SL_ID(7, 0), SL_ID(8, 0), SL_ID(7, 1).
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_FORGET});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE}); // owner 8, nested in 7, keeps its ids
+    CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_FORGET});
+    CHECK_EQ(r.snaps[3], uint8_t{SL_SNAP_EXPLICIT});
+    CHECK_EQ(r.snaps[4], uint8_t{SL_SNAP_ROTATION});
+    CHECK_EQ(r.snaps[5], uint8_t{SL_SNAP_DISTANCE});
+    CHECK_EQ(r.snaps[6], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[7], uint8_t{SL_SNAP_CUT});
+    CHECK_NEAR(r.xforms[1].m[0][3], 0.5, 1e-6);
+    CHECK_NEAR(r.xforms[6].m[0][3], 3.0, 1e-6);
+
+    // The owners' ordinals gave SL_ID(owner, n): the same ids given explicitly, in another order, match them.
+    record(2, false, false, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_NONE});
+    CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
+
+    record(3, false, true, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ALL], 8u);
+
+    // An id set twice snaps both, in the frame it repeats in and in the next.
+    const uint64_t ids[3] = {SL_ID(30, 0), SL_ID(30, 0), SL_ID(31, 0)};
+    const Mat34 worlds[3] = {place(0, 0, 0), place(1, 0, 0), place(2, 0, 0)};
+    submit_frame(mesh, material, ids, worlds, 3);
+    submit_frame(mesh, material, ids + 2, worlds + 2, 1);
+    submit_frame(mesh, material, ids, worlds, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+    submit_frame(mesh, material, ids, worlds, 3);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_DUPLICATE});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_DUPLICATE});
+    submit_frame(mesh, material, ids, worlds, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_DUPLICATE});
+}
+
+TEST_CASE("cameras blend by their eye, and views without ids match by place") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_camera cams[2];
+    Mat34 eyes[2] = {place(0, 0, 10), place(4, 0, 10, pi / 4)};
+    for (int i = 0; i < 2; ++i) {
+        Mat34 view;
+        REQUIRE(sonar::inverse_affine(eyes[i], view));
+        cams[i].view = view;
+        cams[i].projection = Mat44{};
+        cams[i].projection.m[0][0] = i ? 2.0f : 1.0f;
+    }
+    for (int i = 0; i < 2; ++i) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        sl_view_desc vd = view_desc();
+        vd.camera = cams[i];
+        (void)sl_frame_view(f, &vd);
+        vd.id = 77; // by id, in another place
+        (void)sl_frame_view(f, &vd);
+        if (i == 1) {
+            vd.id = 0;
+            (void)sl_frame_view(f, &vd); // new: no view in this place before
+        }
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 3u);
+    for (uint32_t v = 0; v < 3; ++v)
+        CHECK(same(r.views[v].camera, cams[1]));
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    CHECK(same(r.views[0].camera, cams[0]));
+    CHECK(same(r.views[1].camera, cams[0]));
+    CHECK(same(r.views[2].camera, cams[1]));
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t v = 0; v < 2; ++v) {
+        Mat34 eye;
+        REQUIRE(sonar::inverse_affine(Mat34(r.views[v].camera.view), eye));
+        CHECK_NEAR(eye.m[0][3], 2.0, 1e-5);
+        CHECK_NEAR(eye.m[2][3], 10.0, 1e-5);
+        CHECK_NEAR(eye.m[0][0], std::cos(pi / 8), 1e-5);
+        CHECK_NEAR(r.views[v].camera.projection.m[0][0], 1.5, 1e-6);
+    }
+}
+
+TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {
+    auto record = [](float x, bool reverse_snaps) {
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        sl_view_desc vd = view_desc(5);
+        vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        vd.clear_color = {0.25f, 0.5f, 0.75f, 1.0f};
+        vd.clear_depth = 1.0f;
+        vd.scissor = {-4, 8, 100, 50};
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_owner_begin(f, 1);
+        // Literals only, no sin or cos: the inputs must be the same on every host too.
+        const Mat34 a(0.6f, 0.0f, 0.8f, x, 0.0f, 1.0f, 0.0f, 2.0f, -0.8f, 0.0f, 0.6f, 3.0f);
+        const Mat34 b = Mat34::from_scale({1, 2, 3});
+        const sl_xform xs[2] = {sl_xform_set(f, 0, &a, 0), sl_xform_set(f, 0, &b, SL_XF_LERP)};
+        sl_owner_end(f);
+        sl_draw_desc d = draw_desc(mesh, material, xs, 2);
+        d.range = {6, 12};
+        d.cls = SL_DRAW_CLASS_CHARACTER;
+        d.flags = SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS;
+        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        d.xform_count = 1;
+        d.color = {0.5f, 0, 0, 1};
+        CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_xform_snap(f, reverse_snaps ? SL_ID(1, 1) : SL_ID(1, 0)), SL_OK);
+        CHECK_EQ(sl_xform_snap(f, reverse_snaps ? SL_ID(1, 0) : SL_ID(1, 1)), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        CHECK_EQ(stats().problems, 0u);
+        return sl_render_frame_hash();
+    };
+    uint64_t first, again, reversed, moved;
+    {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        CHECK_EQ(sl_render_frame_hash(), 0u);
+        first = record(1.0f, false);
+    }
+    {
+        // Fresh, so the handles come out the same.
+        Library lib;
+        again = record(1.0f, false);
+    }
+    {
+        Library lib;
+        reversed = record(1.0f, true);
+    }
+    {
+        Library lib;
+        moved = record(std::nextafter(1.0f, 2.0f), false);
+    }
+    // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
+    constexpr uint64_t expected = 0xd51dbf9e44a0ba2full;
+    CHECK_EQ(first, expected);
+    CHECK_EQ(again, first);
+    CHECK_EQ(reversed, first); // snaps are a set
+    CHECK(moved != first);     // one bit of one float
+    {
+        Library lib(sl_render_desc{});
+        (void)record(1.0f, false);
+        CHECK_EQ(sl_render_frame_hash(), 0u); // hashing is off
+    }
+}
+
+TEST_CASE("recording, submitting and presenting allocate nothing after warm-up") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    auto frame = [&](uint32_t n) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        for (uint32_t i = 0; i < 200; ++i) {
+            sl_owner_begin(f, i);
+            const Mat34 m = place(static_cast<float>(n + i), 0, 0, 0.01f * static_cast<float>(n));
+            const sl_xform x = sl_xform_set(f, 0, &m, 0);
+            const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+            CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+            sl_owner_end(f);
+        }
+        if (n % 7 == 0)
+            CHECK_EQ(sl_xform_snap(f, SL_ID(3, 0)), SL_OK);
+        if (n % 11 == 0)
+            CHECK_EQ(sl_xform_forget(4), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        CHECK_EQ(sl_render_present(0.25f, nullptr), SL_OK);
+        CHECK_EQ(sl_render_present(0.75f, nullptr), SL_OK);
+    };
+    for (uint32_t n = 0; n < 8; ++n)
+        frame(n);
+    sl_mem_thread_reset();
+    for (uint32_t n = 8; n < 108; ++n)
+        frame(n);
+    CHECK_EQ(sl_mem_thread_allocations(), uint64_t{0});
+    CHECK_EQ(stats().problems, 0u);
+    CHECK(sl_render_frame_hash() != 0);
+}
+
+TEST_CASE("the game thread records while the main thread presents, and neither waits") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    constexpr uint32_t frames = 3000;
+    std::atomic<bool> done{false};
+    std::atomic<uint32_t> game_failures{0};
+
+    // Frame n puts its transform at x = n, so any image shows which frames it came from.
+    std::thread game([&] {
+        for (uint32_t n = 1; n <= frames; ++n) {
+            sl_frame* f = sl_frame_begin();
+            if (!f) {
+                game_failures.fetch_add(1);
+                continue;
+            }
+            const sl_view_desc vd = view_desc();
+            const sl_view view = sl_frame_view(f, &vd);
+            const Mat34 m = place(static_cast<float>(n), 0, 0);
+            const sl_xform x = sl_xform_set(f, SL_ID(1, 0), &m, 0);
+            const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+            if (sl_draw(f, view, &d) != SL_OK || sl_frame_submit(f) != SL_OK)
+                game_failures.fetch_add(1);
+        }
+        done.store(true);
+    });
+
+    uint64_t last_serial = 0;
+    uint32_t presents = 0, torn = 0;
+    while (!done.load() || last_serial < frames) {
+        const float alpha = presents % 2 ? 1.0f : 0.5f;
+        sl_resolved_frame r;
+        if (sl_render_present(alpha, &r) != SL_OK)
+            continue; // nothing submitted yet
+        ++presents;
+        const float x = r.xforms[0].m[0][3];
+        const float expected = r.previous_serial == 0 || alpha == 1.0f ? static_cast<float>(r.serial)
+                                                                       : static_cast<float>(r.serial) - 0.5f;
+        if (r.serial < last_serial || (r.previous_serial && r.previous_serial + 1 != r.serial) || x != expected ||
+            r.draw_count != 1 || r.draws[0].desc.xforms[0].id != 1)
+            ++torn;
+        last_serial = r.serial;
+    }
+    game.join();
+    CHECK_EQ(game_failures.load(), 0u);
+    CHECK_EQ(torn, 0u);
+    CHECK_EQ(last_serial, uint64_t{frames});
+    CHECK_EQ(stats().frames_submitted, uint64_t{frames});
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("the render header compiles and works as C") { CHECK_EQ(sl_test_render_c(), 0); }

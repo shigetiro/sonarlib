@@ -1,0 +1,188 @@
+// The C API of render.h over the library's one Renderer.
+//
+// Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a
+// shutdown clears the pointer before it waits for `users` to reach zero, so a call on another thread either sees
+// no instance or finishes with it before it is freed.
+#include "render/render.hpp"
+
+#include <sonar/base/memory.hpp>
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+namespace sonar {
+namespace {
+
+using render::Renderer;
+
+struct State {
+    std::mutex lifetime; // init and shutdown, one at a time
+    std::atomic<Renderer*> instance{nullptr};
+    std::atomic<uint32_t> users{0};
+};
+
+State& state() {
+    static State instance;
+    return instance;
+}
+
+// The instance for one call, or null before init and after shutdown.
+class Use {
+  public:
+    Use() {
+        state().users.fetch_add(1);
+        renderer_ = state().instance.load();
+    }
+    ~Use() { state().users.fetch_sub(1); }
+    Use(const Use&) = delete;
+    Use& operator=(const Use&) = delete;
+
+    explicit operator bool() const { return renderer_ != nullptr; }
+    Renderer* operator->() const { return renderer_; }
+
+  private:
+    Renderer* renderer_ = nullptr;
+};
+
+} // namespace
+
+void render_shutdown() {
+    State& s = state();
+    std::lock_guard lock(s.lifetime);
+    Renderer* renderer = s.instance.exchange(nullptr);
+    if (!renderer)
+        return;
+    while (s.users.load() != 0)
+        std::this_thread::yield();
+    mem_delete(renderer);
+}
+
+} // namespace sonar
+
+using namespace sonar;
+
+extern "C" {
+
+sl_result sl_render_init(const sl_render_desc* desc) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    const sl_render_desc defaults{};
+    State& s = state();
+    std::lock_guard lock(s.lifetime);
+    if (s.instance.load())
+        return SL_ERROR_ALREADY_INITIALIZED;
+    Renderer* renderer = mem_new<Renderer>();
+    if (!renderer)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const sl_result result = renderer->init(desc ? *desc : defaults);
+    if (result != SL_OK) {
+        mem_delete(renderer);
+        return result;
+    }
+    s.instance.store(renderer);
+    return SL_OK;
+}
+
+void sl_render_shutdown(void) { render_shutdown(); }
+
+int sl_render_is_initialized(void) { return state().instance.load() ? 1 : 0; }
+
+sl_mesh sl_mesh_create(const sl_mesh_desc* desc) {
+    Use r;
+    return r && desc ? r->mesh_create(*desc) : sl_mesh{0};
+}
+
+void sl_mesh_release(sl_mesh mesh) {
+    if (Use r; r)
+        r->mesh_release(mesh);
+}
+
+sl_material sl_material_create(const sl_material_desc* desc) {
+    Use r;
+    return r && desc ? r->material_create(*desc) : sl_material{0};
+}
+
+void sl_material_release(sl_material material) {
+    if (Use r; r)
+        r->material_release(material);
+}
+
+sl_frame* sl_frame_begin(void) {
+    Use r;
+    return r ? r->frame_begin() : nullptr;
+}
+
+sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc) {
+    Use r;
+    return r && desc ? r->frame_view(frame, *desc) : sl_view{0};
+}
+
+sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint32_t flags) {
+    Use r;
+    return r && world ? r->xform_set(frame, id, *world, flags) : sl_xform{0};
+}
+
+sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc) {
+    Use r;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? r->draw(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+void sl_owner_begin(sl_frame* frame, uint64_t owner) {
+    if (Use r; r)
+        r->owner_begin(frame, owner);
+}
+
+void sl_owner_end(sl_frame* frame) {
+    if (Use r; r)
+        r->owner_end(frame);
+}
+
+sl_result sl_xform_snap(sl_frame* frame, uint64_t id) {
+    Use r;
+    return r ? r->xform_snap(frame, id) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_camera_cut(sl_frame* frame, sl_view view) {
+    Use r;
+    return r ? r->camera_cut(frame, view) : SL_ERROR_NOT_INITIALIZED;
+}
+
+void sl_frame_snap_all(sl_frame* frame) {
+    if (Use r; r)
+        r->snap_all(frame);
+}
+
+sl_result sl_xform_forget(uint64_t owner) {
+    Use r;
+    return r ? r->forget(owner) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_frame_submit(sl_frame* frame) {
+    Use r;
+    return r ? r->submit(frame) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_present(float alpha, sl_resolved_frame* out) {
+    Use r;
+    return r ? r->present(alpha, out) : SL_ERROR_NOT_INITIALIZED;
+}
+
+uint64_t sl_render_frame_hash(void) {
+    Use r;
+    return r ? r->frame_hash() : 0;
+}
+
+void sl_render_get_stats(sl_render_stats* out) {
+    if (!out)
+        return;
+    Use r;
+    if (r)
+        r->stats(*out);
+    else
+        *out = {};
+}
+
+} // extern "C"

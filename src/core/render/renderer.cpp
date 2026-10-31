@@ -1,0 +1,465 @@
+#include "render/null_sink.hpp"
+#include "render/render.hpp"
+
+#include <sonar/base/log.h>
+#include <sonar/base/memory.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+bool sl_frame::allocate(const sonar::render::Capacities& caps) {
+    return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
+           draws.resize(caps.draws) && refs.resize(caps.xform_refs) && snaps.resize(caps.snaps) &&
+           forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
+           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms);
+}
+
+void sl_frame::begin(uint64_t frame_serial) {
+    serial = frame_serial;
+    view_count = xform_count = draw_count = ref_count = snap_count = forget_count = 0;
+    snap_all = false;
+    owner_depth = owner_underflows = owner_overflows = 0;
+    sorted_count = 0;
+    hash = 0;
+    problems = 0;
+}
+
+namespace sonar::render {
+namespace {
+
+constexpr uint32_t default_resources = 4096;
+
+void copy_name(char (&out)[debug_name_max], const char* name) {
+    size_t n = 0;
+    for (; name && name[n] && n + 1 < debug_name_max; ++n)
+        out[n] = name[n];
+    out[n] = '\0';
+}
+
+// An enum from C, read as its bits: C may store any int in it, which C++ must not load as the enum.
+template <class E>
+uint32_t raw(const E& value) {
+    static_assert(sizeof(E) == sizeof(uint32_t));
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+uint32_t format_size(uint32_t format) {
+    switch (format) {
+    case SL_VERTEX_FLOAT1: return 4;
+    case SL_VERTEX_FLOAT2: return 8;
+    case SL_VERTEX_FLOAT3: return 12;
+    case SL_VERTEX_FLOAT4: return 16;
+    case SL_VERTEX_UNORM8X4:
+    case SL_VERTEX_UINT8X4:
+    case SL_VERTEX_SNORM16X2: return 4;
+    case SL_VERTEX_SNORM16X4: return 8;
+    }
+    return 0;
+}
+
+bool valid_indices(const sl_mesh_desc& desc) {
+    const auto* bytes = static_cast<const unsigned char*>(desc.indices);
+    for (uint32_t i = 0; i < desc.index_count; ++i) {
+        uint32_t index;
+        if (raw(desc.index_format) == SL_INDEX_U16) {
+            uint16_t v;
+            std::memcpy(&v, bytes + size_t{i} * 2, 2);
+            index = v;
+        } else {
+            std::memcpy(&index, bytes + size_t{i} * 4, 4);
+        }
+        if (index >= desc.vertex_count)
+            return false;
+    }
+    return true;
+}
+
+bool valid_mesh(const sl_mesh_desc& desc) {
+    if (desc.vertex_count == 0 || desc.vertex_stride == 0 || !desc.attributes || desc.attribute_count == 0 ||
+        desc.attribute_count > SL_MESH_MAX_ATTRIBUTES || raw(desc.primitive) > SL_PRIMITIVE_POINTS)
+        return false;
+    for (uint32_t i = 0; i < desc.attribute_count; ++i) {
+        const sl_vertex_attribute& a = desc.attributes[i];
+        const uint32_t size = format_size(raw(a.format));
+        if (raw(a.semantic) > SL_VERTEX_WEIGHTS || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
+            return false;
+    }
+    switch (raw(desc.index_format)) {
+    case SL_INDEX_NONE: return desc.index_count == 0 && !desc.indices;
+    case SL_INDEX_U16:
+    case SL_INDEX_U32: return desc.index_count > 0 && (!desc.indices || valid_indices(desc));
+    }
+    return false;
+}
+
+bool valid_material(const sl_material_desc& desc) {
+    return raw(desc.blend) <= SL_BLEND_MULTIPLY && raw(desc.cull) <= SL_CULL_NONE && std::isfinite(desc.alpha_cutoff);
+}
+
+uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : fallback; }
+
+} // namespace
+
+sl_result Renderer::init(const sl_render_desc& desc) {
+    if (initialized_)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    if (raw(desc.sink) != SL_RENDER_SINK_NULL || !(desc.snap_distance >= 0.0f) || !std::isfinite(desc.snap_distance))
+        return SL_ERROR_INVALID_ARGUMENT;
+    caps_.views = or_default(desc.max_views, 16);
+    caps_.draws = or_default(desc.max_draws, 4096);
+    caps_.xforms = or_default(desc.max_xforms, 4096);
+    caps_.xform_refs = or_default(desc.max_xform_refs,
+                                  static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
+    caps_.snaps = or_default(desc.max_snaps, 256);
+    caps_.owner_depth = or_default(desc.max_owner_depth, 16);
+    snap_distance_ = desc.snap_distance;
+    const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
+    const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
+    resources_.meshes = HandlePool<Mesh, 256>(max_meshes);
+    resources_.materials = HandlePool<Material, 256>(max_materials);
+
+    for (Frame& frame : frames_)
+        if (!frame.allocate(caps_))
+            return SL_ERROR_OUT_OF_MEMORY;
+    if (!forgets_.resize(caps_.snaps) || !pending_.resize(size_t{max_meshes} + max_materials) ||
+        !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
+        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views))
+        return SL_ERROR_OUT_OF_MEMORY;
+    sink_ = mem_new<NullSink>((desc.flags & SL_RENDER_HASH_FRAMES) != 0);
+    if (!sink_)
+        return SL_ERROR_OUT_OF_MEMORY;
+    initialized_ = true;
+    return SL_OK;
+}
+
+void Renderer::shutdown() {
+    if (!initialized_)
+        return;
+    resources_.meshes.for_each([this](uint32_t id, Mesh&) { sink_->mesh_destroyed(id); });
+    resources_.materials.for_each([this](uint32_t id, Material&) { sink_->material_destroyed(id); });
+    resources_.meshes.clear();
+    resources_.materials.clear();
+    sink_->destroy();
+    sink_ = nullptr;
+    recording_ = nullptr;
+    pending_count_ = forget_count_ = 0;
+    recording_slot_ = latest_[0] = latest_[1] = held_[0] = held_[1] = none;
+    initialized_ = false;
+}
+
+// ---- Resources ------------------------------------------------------------------------------------------------
+
+sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
+    if (!valid_mesh(desc))
+        return {0};
+    collect();
+    const uint32_t id = resources_.meshes.create();
+    if (!id)
+        return {0};
+    Mesh& m = *resources_.meshes.get(id);
+    m.vertex_count = desc.vertex_count;
+    m.vertex_stride = desc.vertex_stride;
+    m.index_count = desc.index_count;
+    m.index_format = desc.index_format;
+    m.primitive = desc.primitive;
+    m.attribute_count = desc.attribute_count;
+    std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
+    copy_name(m.name, desc.debug_name);
+    sink_->mesh_created(id, m);
+    meshes_.fetch_add(1, std::memory_order_relaxed);
+    return {id};
+}
+
+void Renderer::mesh_release(sl_mesh mesh) {
+    Mesh* m = resources_.meshes.get(mesh.id);
+    if (!m || m->released)
+        return;
+    m->released = true;
+    m->last_serial = serial_;
+    pending_[pending_count_++] = {mesh.id, Kind::mesh};
+    collect();
+}
+
+sl_material Renderer::material_create(const sl_material_desc& desc) {
+    if (!valid_material(desc))
+        return {0};
+    collect();
+    const uint32_t id = resources_.materials.create();
+    if (!id)
+        return {0};
+    Material& m = *resources_.materials.get(id);
+    m.blend = desc.blend;
+    m.cull = desc.cull;
+    m.flags = desc.flags;
+    m.alpha_cutoff = desc.alpha_cutoff;
+    copy_name(m.name, desc.debug_name);
+    sink_->material_created(id, m);
+    materials_.fetch_add(1, std::memory_order_relaxed);
+    return {id};
+}
+
+void Renderer::material_release(sl_material material) {
+    Material* m = resources_.materials.get(material.id);
+    if (!m || m->released)
+        return;
+    m->released = true;
+    m->last_serial = serial_;
+    pending_[pending_count_++] = {material.id, Kind::material};
+    collect();
+}
+
+uint64_t Renderer::oldest_in_use() {
+    uint64_t oldest = UINT64_MAX;
+    std::lock_guard lock(mutex_);
+    for (const uint32_t slot : {recording_slot_, latest_[0], latest_[1], held_[0], held_[1]})
+        if (slot != none)
+            oldest = std::min(oldest, frames_[slot].serial);
+    return oldest;
+}
+
+void Renderer::collect() {
+    if (pending_count_ == 0)
+        return;
+    const uint64_t oldest = oldest_in_use();
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < pending_count_; ++i) {
+        const Pending p = pending_[i];
+        const uint64_t last = p.kind == Kind::mesh ? resources_.meshes.get(p.id)->last_serial
+                                                   : resources_.materials.get(p.id)->last_serial;
+        if (last >= oldest) {
+            pending_[kept++] = p;
+        } else if (p.kind == Kind::mesh) {
+            (void)resources_.meshes.destroy(p.id);
+            sink_->mesh_destroyed(p.id);
+            meshes_.fetch_sub(1, std::memory_order_relaxed);
+        } else {
+            (void)resources_.materials.destroy(p.id);
+            sink_->material_destroyed(p.id);
+            materials_.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+    pending_count_ = kept;
+    pending_releases_.store(kept, std::memory_order_relaxed);
+}
+
+// ---- Recording ------------------------------------------------------------------------------------------------
+
+bool Renderer::recording(const Frame* frame) {
+    if (frame && frame == recording_)
+        return true;
+    count_problem();
+    return false;
+}
+
+Frame* Renderer::frame_begin() {
+    if (recording_)
+        return nullptr;
+    uint32_t slot = none;
+    {
+        std::lock_guard lock(mutex_);
+        for (uint32_t i = 0; i < slot_count && slot == none; ++i)
+            if (i != latest_[0] && i != latest_[1] && i != held_[0] && i != held_[1])
+                slot = i;
+        recording_slot_ = slot;
+    }
+    SL_ASSERT(slot != none); // five slots, at most four others in use
+    recording_ = &frames_[slot];
+    recording_->begin(++serial_);
+    collect();
+    return recording_;
+}
+
+sl_view Renderer::frame_view(Frame* frame, const sl_view_desc& desc) {
+    if (!recording(frame))
+        return {0};
+    if (frame->view_count == caps_.views) {
+        count_overflow();
+        return {0};
+    }
+    frame->views[frame->view_count] = desc;
+    frame->cut[frame->view_count] = 0;
+    return {++frame->view_count};
+}
+
+sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags) {
+    if (!recording(frame))
+        return {0};
+    if (frame->xform_count == caps_.xforms) {
+        count_overflow();
+        return {0};
+    }
+    // Past max_owner_depth the owner is not kept, so its transforms get no identity.
+    if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
+        OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
+        id = sl_id_make(owner.owner, owner.next++);
+    }
+    frame->xforms[frame->xform_count] = {world, id, flags};
+    return {++frame->xform_count};
+}
+
+sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms);
+    for (uint32_t i = 0; valid && i < desc.xform_count; ++i)
+        valid = desc.xforms[i].id != 0 && desc.xforms[i].id <= frame->xform_count;
+    if (!valid) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (frame->draw_count == caps_.draws || desc.xform_count > caps_.xform_refs - frame->ref_count) {
+        count_overflow();
+        return SL_ERROR_BUSY;
+    }
+    sl_xform* refs = frame->refs.data() + frame->ref_count;
+    if (desc.xform_count)
+        std::memcpy(refs, desc.xforms, sizeof(sl_xform) * desc.xform_count);
+    frame->ref_count += desc.xform_count;
+    sl_frame_draw& d = frame->draws[frame->draw_count++];
+    d.view = view;
+    d.desc = desc;
+    d.desc.xforms = desc.xform_count ? refs : nullptr;
+    return SL_OK;
+}
+
+void Renderer::owner_begin(Frame* frame, uint64_t owner) {
+    if (!recording(frame))
+        return;
+    if (frame->owner_depth < caps_.owner_depth)
+        frame->owners[frame->owner_depth] = {owner, 0};
+    else
+        ++frame->owner_overflows;
+    ++frame->owner_depth;
+}
+
+void Renderer::owner_end(Frame* frame) {
+    if (!recording(frame))
+        return;
+    if (frame->owner_depth == 0)
+        ++frame->owner_underflows;
+    else
+        --frame->owner_depth;
+}
+
+sl_result Renderer::xform_snap(Frame* frame, uint64_t id) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (id == 0) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (frame->snap_count == caps_.snaps) {
+        count_overflow();
+        return SL_ERROR_BUSY;
+    }
+    frame->snaps[frame->snap_count++] = id;
+    return SL_OK;
+}
+
+sl_result Renderer::camera_cut(Frame* frame, sl_view view) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (view.id == 0 || view.id > frame->view_count) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    frame->cut[view.id - 1] = 1;
+    return SL_OK;
+}
+
+void Renderer::snap_all(Frame* frame) {
+    if (recording(frame))
+        frame->snap_all = true;
+}
+
+sl_result Renderer::forget(uint64_t owner) {
+    if (forget_count_ == caps_.snaps) {
+        count_overflow();
+        return SL_ERROR_BUSY;
+    }
+    forgets_[forget_count_++] = owner_prefix(sl_id_make(owner, 0));
+    return SL_OK;
+}
+
+// ---- Submission -----------------------------------------------------------------------------------------------
+
+void Renderer::prepare(Frame& f) {
+    uint8_t* cause = f.snap_cause.data();
+    IdIndex* sorted = f.sorted.data();
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < f.xform_count; ++i) {
+        f.trs[i] = decompose(f.xforms[i].world);
+        cause[i] = SL_SNAP_NONE;
+        if (f.xforms[i].id)
+            sorted[n++] = {f.xforms[i].id, i};
+    }
+    std::sort(sorted, sorted + n,
+              [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
+    f.sorted_count = n;
+
+    // Causes from this frame alone, the stronger overwriting the weaker: duplicate, cut, forget, explicit, all.
+    for (uint32_t k = 1; k < n; ++k)
+        if (sorted[k].id == sorted[k - 1].id)
+            cause[sorted[k].index] = cause[sorted[k - 1].index] = SL_SNAP_DUPLICATE;
+    for (uint32_t d = 0; d < f.draw_count; ++d) {
+        const sl_frame_draw& draw = f.draws[d];
+        if (f.cut[draw.view.id - 1])
+            for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
+                cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
+    }
+    uint64_t* snaps = f.snaps.data();
+    uint64_t* forgets = f.forgets.data();
+    std::sort(snaps, snaps + f.snap_count);
+    std::sort(forgets, forgets + f.forget_count);
+    for (uint32_t i = 0; i < f.xform_count; ++i) {
+        const XformRecord& x = f.xforms[i];
+        if (x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
+            cause[i] = SL_SNAP_FORGET;
+        if ((x.flags & SL_XF_SNAP) || (x.id && std::binary_search(snaps, snaps + f.snap_count, x.id)))
+            cause[i] = SL_SNAP_EXPLICIT;
+        if (f.snap_all)
+            cause[i] = SL_SNAP_ALL;
+    }
+}
+
+sl_result Renderer::submit(Frame* frame) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::memcpy(frame->forgets.data(), forgets_.data(), sizeof(uint64_t) * forget_count_);
+    frame->forget_count = forget_count_;
+    forget_count_ = 0;
+    prepare(*frame);
+    sink_->submitted(*frame, resources_);
+    if (frame->problems) {
+        invalid_.fetch_add(1, std::memory_order_relaxed);
+        problems_.fetch_add(frame->problems, std::memory_order_relaxed);
+    }
+    last_hash_.store(frame->hash, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(mutex_);
+        latest_[0] = latest_[1];
+        latest_[1] = static_cast<uint32_t>(frame - frames_);
+        recording_slot_ = none;
+    }
+    recording_ = nullptr;
+    submitted_.fetch_add(1, std::memory_order_relaxed);
+    collect();
+    return SL_OK;
+}
+
+void Renderer::stats(sl_render_stats& out) const {
+    out = {};
+    out.frames_submitted = submitted_.load(std::memory_order_relaxed);
+    out.frames_presented = presented_.load(std::memory_order_relaxed);
+    out.frames_invalid = invalid_.load(std::memory_order_relaxed);
+    out.problems = problems_.load(std::memory_order_relaxed);
+    out.overflows = overflows_.load(std::memory_order_relaxed);
+    out.meshes = meshes_.load(std::memory_order_relaxed);
+    out.materials = materials_.load(std::memory_order_relaxed);
+    out.pending_releases = pending_releases_.load(std::memory_order_relaxed);
+}
+
+} // namespace sonar::render

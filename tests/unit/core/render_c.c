@@ -1,0 +1,61 @@
+/* Compiled as C11: the render header is valid C, and a C caller can record, submit and present a frame. */
+#include <sonar/render.h>
+
+#include <string.h>
+
+int sl_test_render_c(void);
+
+int sl_test_render_c(void) {
+    if (sl_render_init(NULL) != SL_ERROR_NOT_INITIALIZED || sl_render_is_initialized())
+        return 4;
+    sl_init_desc init = {
+        .api_version = SL_API_VERSION, .app_name = "render-c", .log_level = SL_LOG_WARN, .flags = SL_INIT_NO_LOG_FILE};
+    if (sl_init(&init) != SL_OK)
+        return 1;
+    /* A sink C can store in the enum, but C++ cannot. */
+    sl_render_desc unknown = {.sink = (sl_render_sink)77};
+    sl_render_desc desc = {.max_draws = 8, .flags = SL_RENDER_HASH_FRAMES};
+    if (sl_render_init(&unknown) != SL_ERROR_INVALID_ARGUMENT || sl_render_init(&desc) != SL_OK) {
+        sl_shutdown();
+        return 3;
+    }
+
+    const sl_vertex_attribute position = {.semantic = SL_VERTEX_POSITION, .format = SL_VERTEX_FLOAT3, .offset = 0};
+    sl_mesh_desc mesh_desc = {
+        .vertex_count = 3, .vertex_stride = 12, .attributes = &position, .attribute_count = 1, .debug_name = "tri"};
+    sl_material_desc material_desc = {.blend = SL_BLEND_OPAQUE, .debug_name = "flat"};
+    sl_mesh mesh = sl_mesh_create(&mesh_desc);
+    sl_material material = sl_material_create(&material_desc);
+
+    int ok = mesh.id != 0 && material.id != 0 && SL_ID(1, 0) != 0 && SL_ID(1, 0) != SL_ID(1, 1) &&
+             SL_ID(1, 0) != SL_ID(2, 0);
+    for (int n = 1; n <= 2; ++n) {
+        sl_frame* frame = sl_frame_begin();
+        sl_view_desc view_desc = {.camera = {.view = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}},
+                                             .projection = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}}},
+                                  .viewport = {0, 0, 320, 240, 0, 1}};
+        sl_view view = sl_frame_view(frame, &view_desc);
+        sl_mat34 world = {{{1, 0, 0, (float)n}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        sl_owner_begin(frame, 42);
+        sl_xform xform = sl_xform_set(frame, 0, &world, 0);
+        sl_owner_end(frame);
+        sl_draw_desc draw = {
+            .mesh = mesh, .material = material, .xforms = &xform, .xform_count = 1, .color = {1, 1, 1, 1}};
+        ok = ok && frame && view.id == 1 && xform.id == 1 && sl_draw(frame, view, &draw) == SL_OK &&
+             sl_frame_submit(frame) == SL_OK;
+    }
+    sl_resolved_frame resolved;
+    memset(&resolved, 0, sizeof resolved);
+    sl_render_stats stats;
+    sl_render_get_stats(&stats);
+    ok = ok && sl_render_present(0.5f, &resolved) == SL_OK && resolved.serial == 2 && resolved.previous_serial == 1 &&
+         resolved.xform_count == 1 && resolved.xforms[0].m[0][3] == 1.5f && resolved.snaps[0] == SL_SNAP_NONE &&
+         resolved.draw_count == 1 && sl_render_frame_hash() != 0 && stats.frames_submitted == 2 && stats.problems == 0;
+
+    sl_mesh_release(mesh);
+    sl_material_release(material);
+    sl_shutdown();
+    sl_render_get_stats(&stats);
+    ok = ok && !sl_render_is_initialized() && stats.frames_submitted == 0 && sl_frame_begin() == NULL;
+    return ok ? 0 : 2;
+}

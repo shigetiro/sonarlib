@@ -3,6 +3,7 @@
 #include <sonar/dump.h>
 #include <sonar/fs.h>
 #include <sonar/input.h>
+#include <sonar/render.h>
 
 #include <string.h>
 
@@ -141,6 +142,90 @@ static const scripted_event script[] = {
 };
 #define SCRIPT_LENGTH (sizeof script / sizeof script[0])
 
+/* ---- The frame ------------------------------------------------------------------------------------------- */
+
+/* Identities: the player is owner 1's first transform, and owner 2 numbers the balls in order. */
+#define OWNER_PLAYER 1u
+#define OWNER_BALLS 2u
+
+static const float quad_vertices[4][3] = {
+    {-0.5f, 0.0f, 0.0f}, {0.5f, 0.0f, 0.0f}, {0.5f, 1.0f, 0.0f}, {-0.5f, 1.0f, 0.0f}};
+static const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+
+static sl_result start_render(sl_mesh* quad, sl_material* flat) {
+    sl_render_desc desc;
+    memset(&desc, 0, sizeof desc);
+    desc.max_views = 1;
+    desc.max_draws = TICK30_BALLS + 1;
+    desc.max_xforms = TICK30_BALLS + 1;
+    desc.flags = SL_RENDER_HASH_FRAMES;
+    sl_result result = sl_render_init(&desc);
+    if (result != SL_OK)
+        return result;
+    const sl_vertex_attribute position = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    sl_mesh_desc mesh;
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 4;
+    mesh.vertex_stride = sizeof quad_vertices[0];
+    mesh.attributes = &position;
+    mesh.attribute_count = 1;
+    mesh.index_count = 6;
+    mesh.index_format = SL_INDEX_U16;
+    mesh.vertices = quad_vertices;
+    mesh.indices = quad_indices;
+    mesh.debug_name = "quad";
+    sl_material_desc material;
+    memset(&material, 0, sizeof material);
+    material.cull = SL_CULL_NONE;
+    material.flags = SL_MATERIAL_UNLIT;
+    material.debug_name = "flat";
+    *quad = sl_mesh_create(&mesh);
+    *flat = sl_material_create(&material);
+    return quad->id && flat->id ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+}
+
+static void draw_body(sl_frame* frame, sl_view view, sl_mesh quad, sl_material flat, uint64_t id, const tick30_body* b,
+                      sl_vec4 color) {
+    const sl_mat34 world = {{{1.0f, 0.0f, 0.0f, b->x}, {0.0f, 1.0f, 0.0f, b->y}, {0.0f, 0.0f, 1.0f, 0.0f}}};
+    const sl_xform xform = sl_xform_set(frame, id, &world, 0);
+    sl_draw_desc draw;
+    memset(&draw, 0, sizeof draw);
+    draw.mesh = quad;
+    draw.material = flat;
+    draw.xforms = &xform;
+    draw.xform_count = 1;
+    draw.color = color;
+    draw.cls = SL_DRAW_CLASS_CHARACTER;
+    (void)sl_draw(frame, view, &draw);
+}
+
+/* Records the game's state as a frame and submits it; the frame's hash, or 0 when no frame could begin. */
+static uint64_t record_frame(sl_mesh quad, sl_material flat) {
+    sl_frame* frame = sl_frame_begin();
+    if (!frame)
+        return 0;
+    /* The arena from above, x -22 to 22 and y -2 to 22, in an orthographic camera. */
+    sl_view_desc desc;
+    memset(&desc, 0, sizeof desc);
+    desc.camera.view = (sl_mat34){{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}}};
+    desc.camera.projection = (sl_mat44){{{1.0f / 22.0f, 0.0f, 0.0f, 0.0f},
+                                         {0.0f, 1.0f / 12.0f, 0.0f, -10.0f / 12.0f},
+                                         {0.0f, 0.0f, -0.5f, 0.5f},
+                                         {0.0f, 0.0f, 0.0f, 1.0f}}};
+    desc.viewport = (sl_viewport){0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    desc.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    desc.clear_color = (sl_vec4){0.1f, 0.1f, 0.15f, 1.0f};
+    desc.clear_depth = 1.0f;
+    const sl_view view = sl_frame_view(frame, &desc);
+    draw_body(frame, view, quad, flat, SL_ID(OWNER_PLAYER, 0), &tick30_player, (sl_vec4){1.0f, 0.8f, 0.2f, 1.0f});
+    sl_owner_begin(frame, OWNER_BALLS);
+    for (int i = 0; i < TICK30_BALLS; ++i)
+        draw_body(frame, view, quad, flat, 0, &tick30_balls[i], (sl_vec4){0.3f, 0.6f, 1.0f, 1.0f});
+    sl_owner_end(frame);
+    (void)sl_frame_submit(frame);
+    return sl_render_frame_hash();
+}
+
 /* ---- The loop's callbacks --------------------------------------------------------------------------------- */
 
 typedef struct run_context {
@@ -151,8 +236,8 @@ typedef struct run_context {
     sl_input_device pad;
     uint64_t next_event; /* index into the endless script */
     uint32_t pending_presses;
-    tick30_body previous[TICK30_BALLS + 1];
-    tick30_body current[TICK30_BALLS + 1];
+    sl_mesh quad;
+    sl_material flat;
     uint64_t current_tick;
     double last_presented; /* in ticks: the image's place in simulation time */
 } run_context;
@@ -191,11 +276,6 @@ static void on_retrace(void* user, uint64_t retrace) {
     }
 }
 
-static void snapshot(tick30_body* out) {
-    out[0] = tick30_player;
-    memcpy(out + 1, tick30_balls, sizeof tick30_balls);
-}
-
 static void tick(void* user, const sl_tick_info* info) {
     run_context* c = (run_context*)user;
     sl_input_gc_pad pad;
@@ -205,12 +285,12 @@ static void tick(void* user, const sl_tick_info* info) {
     c->pending_presses = 0;
     if (c->options->plant_tick && info->index == c->options->plant_tick)
         ++tick30_jumps;
-    memcpy(c->previous, c->current, sizeof c->current);
-    snapshot(c->current);
+    const uint64_t frame_hash = record_frame(c->quad, c->flat);
     c->current_tick = info->index;
     c->result->dropped += info->dropped;
     if (info->index < TICK30_MAX_TICKS) {
         c->result->hashes[info->index] = hash_state();
+        c->result->frame_hashes[info->index] = frame_hash;
         c->result->tick_count = (uint32_t)info->index + 1;
     }
     if (info->index >= c->options->ticks)
@@ -222,12 +302,13 @@ static volatile float presented_sink;
 static void present(void* user, double alpha, uint64_t present_ns) {
     run_context* c = (run_context*)user;
     tick30_result* r = c->result;
-    const float a = (float)alpha;
     float sum = 0.0f;
     (void)present_ns;
-    /* State sampling: every body between its previous and current tick. */
-    for (int i = 0; i < TICK30_BALLS + 1; ++i)
-        sum += c->previous[i].x + (c->current[i].x - c->previous[i].x) * a;
+    /* State sampling: every body between the frames of its previous and current tick, matched by identity. */
+    sl_resolved_frame frame;
+    if (sl_render_present((float)alpha, &frame) == SL_OK)
+        for (uint32_t i = 0; i < frame.xform_count; ++i)
+            sum += frame.xforms[i].m[0][3];
     presented_sink = sum;
     const double place = (double)c->current_tick - 1.0 + alpha;
     if (r->presents && place < c->last_presented)
@@ -277,6 +358,8 @@ static sl_result start(const tick30_options* options, run_context* c) {
         return result;
     if ((result = sl_input_init(NULL)) != SL_OK)
         return result;
+    if ((result = start_render(&c->quad, &c->flat)) != SL_OK)
+        return result;
     sl_runtime_desc rd;
     memset(&rd, 0, sizeof rd);
     rd.tick_rate = c->tick_rate;
@@ -312,13 +395,12 @@ sl_result tick30_run(const tick30_options* options, tick30_result* result) {
     c->options = options;
     c->result = result;
     c->tick_rate = sl_rate_divide((sl_rate){60000, 1001}, 2);
-    snapshot(c->previous);
-    snapshot(c->current);
     result->hashes[0] = hash_state(); /* tick 0 began in sl_runtime_start, before the game ran */
     result->tick_count = 1;
 
     sl_result status = start(options, c);
     if (status == SL_OK) {
+        result->frame_hashes[0] = record_frame(c->quad, c->flat); /* the first image's previous frame */
         sl_loop_desc loop;
         memset(&loop, 0, sizeof loop);
         loop.tick = tick;
@@ -331,6 +413,11 @@ sl_result tick30_run(const tick30_options* options, tick30_result* result) {
     }
     if (status == SL_OK && options->record)
         status = sl_input_record_stop();
+    sl_render_stats stats;
+    sl_render_get_stats(&stats);
+    result->render_problems = (uint32_t)(stats.problems + stats.overflows);
+    sl_mesh_release(c->quad);
+    sl_material_release(c->flat);
     sl_runtime_stop();
     if (options->dump_dir)
         sl_fs_shutdown();

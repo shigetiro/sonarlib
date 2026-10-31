@@ -1,0 +1,91 @@
+// A frame's storage (render.h, Recording): what the game recorded, and what submission derives from it for the
+// presenter.
+//
+// Every array is sized at init to the descriptor's capacities and never grows; begin() only resets counts. The
+// game thread writes a frame while it records and submits it. From then on, until the slot is free again, the
+// frame is read-only: the presenter and the sink read it, nobody writes it.
+#pragma once
+
+#include <sonar/base/math.hpp>
+#include <sonar/base/vector.hpp>
+#include <sonar/render.h>
+
+#include <cstdint>
+
+namespace sonar::render {
+
+// The per-frame capacities, from sl_render_desc with defaults applied.
+struct Capacities {
+    uint32_t views = 16;
+    uint32_t draws = 4096;
+    uint32_t xforms = 4096;
+    uint32_t xform_refs = 8192;
+    uint32_t snaps = 256;
+    uint32_t owner_depth = 16;
+};
+
+struct XformRecord {
+    sl_mat34 world;
+    uint64_t id; // 0: none
+    uint32_t flags;
+};
+
+// An id and the transform that has it, for matching by merge-join.
+struct IdIndex {
+    uint64_t id;
+    uint32_t index;
+};
+
+struct OwnerEntry {
+    uint64_t owner;
+    uint32_t next; // the next ordinal for an id-0 transform
+};
+
+} // namespace sonar::render
+
+struct sl_frame {
+    // ---- Recorded ----
+    uint64_t serial = 0; // from 1, in begin order
+    uint32_t view_count = 0;
+    uint32_t xform_count = 0;
+    uint32_t draw_count = 0;
+    uint32_t ref_count = 0;
+    uint32_t snap_count = 0;
+    uint32_t forget_count = 0;
+    bool snap_all = false;
+    sonar::Vector<sl_view_desc> views;
+    sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
+    sonar::Vector<sonar::render::XformRecord> xforms;
+    sonar::Vector<sl_frame_draw> draws; // desc.xforms points into refs
+    sonar::Vector<sl_xform> refs;
+    sonar::Vector<uint64_t> snaps;   // ids, as sl_xform_snap gave them
+    sonar::Vector<uint64_t> forgets; // owner prefixes (the id >> 24), from sl_xform_forget before submit
+
+    // Owners while recording.
+    sonar::Vector<sonar::render::OwnerEntry> owners;
+    uint32_t owner_depth = 0;
+    uint32_t owner_underflows = 0; // sl_owner_end without a begin
+    uint32_t owner_overflows = 0;  // sl_owner_begin past max_owner_depth
+
+    // ---- Derived at submit ----
+    sonar::Vector<sonar::Trs> trs;                // each transform decomposed
+    sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend
+    sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
+    uint32_t sorted_count = 0;
+    uint64_t hash = 0;
+    uint32_t problems = 0;
+
+    // Sizes every array; false when out of memory.
+    bool allocate(const sonar::render::Capacities& caps);
+    // Starts recording frame `serial`.
+    void begin(uint64_t serial);
+};
+
+namespace sonar::render {
+
+using Frame = sl_frame;
+
+// The prefix of every id SL_ID(owner, n) gives: bits 24 to 63.
+constexpr uint64_t owner_prefix(uint64_t id) { return id >> 24; }
+
+} // namespace sonar::render

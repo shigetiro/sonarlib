@@ -1,0 +1,139 @@
+// The render module (include/sonar/render.h): resources with deferred release, frame slots, recording,
+// submission, and the presenter's interpolation.
+//
+// Frame slots. Five frames are allocated at init: one being recorded, the two latest submitted, and the two the
+// presenter resolved last, whose data its result still points at. The two pairs overlap whenever the presenter is
+// up to date. A slot is free when it is none of these, so sl_frame_begin always finds one and never waits. A small
+// mutex covers only the moves between these roles, never recording or resolving.
+//
+// Deferred release. A released resource records the serial of the last frame begun, which may still draw it. It
+// is destroyed, and the sink told, once every frame in a slot is newer than that: at the next begin, submit or
+// release on the game thread.
+//
+// Matching. Submission sorts each frame's ids and decomposes its transforms. The presenter matches the current
+// frame's transforms with the previous frame's by merge-join once per pair of frames, decides which snap and
+// why, and then blends at each present's alpha.
+//
+// The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
+// Nothing allocates after init(), except creating resources.
+#pragma once
+
+#include "render/frame.hpp"
+#include "render/sink.hpp"
+
+#include <sonar/base/vector.hpp>
+#include <sonar/render.h>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+
+namespace sonar::render {
+
+class Renderer {
+  public:
+    Renderer() = default;
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+    ~Renderer() { shutdown(); }
+
+    sl_result init(const sl_render_desc& desc);
+    void shutdown();
+
+    // ---- Game thread ----
+    sl_mesh mesh_create(const sl_mesh_desc& desc);
+    void mesh_release(sl_mesh mesh);
+    sl_material material_create(const sl_material_desc& desc);
+    void material_release(sl_material material);
+
+    Frame* frame_begin();
+    sl_view frame_view(Frame* frame, const sl_view_desc& desc);
+    sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags);
+    sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
+    void owner_begin(Frame* frame, uint64_t owner);
+    void owner_end(Frame* frame);
+    sl_result xform_snap(Frame* frame, uint64_t id);
+    sl_result camera_cut(Frame* frame, sl_view view);
+    void snap_all(Frame* frame);
+    sl_result forget(uint64_t owner);
+    sl_result submit(Frame* frame);
+
+    // ---- Main thread ----
+    sl_result present(float alpha, sl_resolved_frame* out);
+
+    // ---- Any thread ----
+    uint64_t frame_hash() const { return last_hash_.load(std::memory_order_relaxed); }
+    void stats(sl_render_stats& out) const;
+
+  private:
+    static constexpr uint32_t slot_count = 5;
+    static constexpr uint32_t none = UINT32_MAX;
+
+    enum class Kind : uint8_t { mesh, material };
+    struct Pending {
+        uint32_t id;
+        Kind kind;
+    };
+
+    // The frame being recorded, when `frame` is it; counts a refused call otherwise.
+    bool recording(const Frame* frame);
+    void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
+    void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
+    // Submission's derived data: decomposed transforms, sorted ids and each transform's own snap cause.
+    void prepare(Frame& frame);
+    // Destroys released resources no frame in a slot can still use.
+    void collect();
+    uint64_t oldest_in_use(); // the oldest serial in a slot; UINT64_MAX when none
+    // Presenter: matches the pair's transforms and views. prev may be null.
+    void match(const Frame* prev, const Frame& cur);
+
+    bool initialized_ = false;
+    Capacities caps_;
+    float snap_distance_ = 0.0f;
+    RenderSink* sink_ = nullptr;
+    Resources resources_;
+    Frame frames_[slot_count];
+
+    // Game thread.
+    Frame* recording_ = nullptr;
+    uint64_t serial_ = 0; // the last frame begun
+    Vector<uint64_t> forgets_;
+    uint32_t forget_count_ = 0;
+    Vector<Pending> pending_;
+    uint32_t pending_count_ = 0;
+
+    // Slot roles, under mutex_. latest_[1] is the newest submitted frame, held_ the presenter's pair.
+    std::mutex mutex_;
+    uint32_t recording_slot_ = none;
+    uint32_t latest_[2] = {none, none};
+    uint32_t held_[2] = {none, none};
+
+    // Main thread: the pair last matched, and the presenter's output.
+    uint64_t matched_[2] = {0, 0}; // serials of (prev, cur); {0, 0}: nothing matched yet
+    Vector<uint32_t> xform_match_; // per current transform: the previous frame's, or none
+    Vector<uint8_t> xform_cause_;
+    Vector<uint32_t> view_match_;
+    uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
+    Vector<sl_mat34> out_xforms_;
+    Vector<sl_view_desc> out_views_;
+
+    // Any thread.
+    std::atomic<uint64_t> last_hash_{0};
+    std::atomic<uint64_t> submitted_{0};
+    std::atomic<uint64_t> presented_{0};
+    std::atomic<uint64_t> invalid_{0};
+    std::atomic<uint64_t> problems_{0};
+    std::atomic<uint64_t> overflows_{0};
+    std::atomic<uint32_t> meshes_{0};
+    std::atomic<uint32_t> materials_{0};
+    std::atomic<uint32_t> pending_releases_{0};
+};
+
+} // namespace sonar::render
+
+namespace sonar {
+
+// The library's renderer, for sl_shutdown: shuts it down before the window system.
+void render_shutdown();
+
+} // namespace sonar

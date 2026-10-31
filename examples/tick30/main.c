@@ -1,9 +1,9 @@
 /* tick30 [--rate HZ] [--uncapped] [--ticks N] [--deterministic] [--dump DIR --dump-tick N] [--plant N]
 
-   Runs the scene (scene.h) and prints each tick's state hash. The hashes are the same at every --rate, which is
-   what the frame-rate sweep checks; --rate 0 presents once per tick with interpolation off. --dump writes a state
-   dump (dump.h) of tick N into DIR, and --plant N changes the state on tick N, so sl-dump-compare has a divergence
-   to find. */
+   Runs the scene (scene.h) and prints each tick's state hash and the hash of the frame it recorded. Both are the same
+   at every --rate, which is what the frame-rate sweep checks; --rate 0 presents once per tick with interpolation off.
+   --dump writes a state dump (dump.h) of tick N into DIR, and --plant N changes the state on tick N, so sl-dump-compare
+   has a divergence to find. */
 #include "scene.h"
 
 #include <inttypes.h>
@@ -48,8 +48,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     for (uint32_t i = 0; i < result.tick_count; ++i)
-        printf("tick %4" PRIu32 "  %016" PRIx64 "\n", i, result.hashes[i]);
-    printf("%" PRIu32 " images, alpha %.3f to %.3f, %" PRIu32 " A presses, %" PRIu32 " ticks dropped\n",
-           result.presents, result.alpha_min, result.alpha_max, result.presses, result.dropped);
+        printf("tick %4" PRIu32 "  state %016" PRIx64 "  frame %016" PRIx64 "\n", i, result.hashes[i],
+               result.frame_hashes[i]);
+    printf("%" PRIu32 " images, alpha %.3f to %.3f, %" PRIu32 " A presses, %" PRIu32 " ticks dropped, %" PRIu32
+           " render problems\n",
+           result.presents, result.alpha_min, result.alpha_max, result.presses, result.dropped, result.render_problems);
     return 0;
 }

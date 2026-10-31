@@ -115,7 +115,7 @@ The renderer is retained. During a tick, the game, through kits, records a **fra
 - **2D layer items.** Screen-space draws with anchors.
 
 ```c
-sl_frame* f = sl_frame_begin(rt);
+sl_frame* f = sl_frame_begin();
 sl_view v = sl_frame_view(f, &(sl_view_desc){ .target = SL_TARGET_MAIN, .camera = cam, .viewport = vp });
 sl_xform x = sl_xform_set(f, SL_ID(model, joint), &world_mtx, 0);
 sl_draw(f, v, &(sl_draw_desc){ .mesh = mesh, .range = r, .material = mat, .xforms = &x, .xform_count = 1 });
@@ -124,7 +124,91 @@ sl_frame_submit(f);
 
 The presenter renders submitted frames as many times as the display needs, blending transforms and parameters between the two latest frames ([time-and-interpolation.md](time-and-interpolation.md)). Recording happens once per tick, so game draw code runs at the simulation rate and never per presented frame.
 
-**Null render sink.** Headless runs and tests submit frames to a null render sink. It creates no GPU device, checks each frame's handles and structure, and can write a hash per frame. Recording costs the same as with a GPU, so simulation timing is unchanged.
+`include/sonar/render.h` has the API. Views, transforms and draws are recorded today. Lights, copies, queries, 2D items, textures and render targets other than the main one come later.
+
+**Threads.** Recording belongs to the game thread, presentation to the main thread. In callback mode both are the main thread.
+
+| Calls | Thread |
+|---|---|
+| `sl_render_init`, `sl_render_shutdown` | Main |
+| Mesh and material create and release, `sl_frame_*`, `sl_xform_*`, `sl_draw`, `sl_owner_*`, `sl_camera_cut` | Game, one at a time |
+| `sl_render_present` | Main |
+| `sl_render_frame_hash`, `sl_render_get_stats` | Any |
+
+`sl_shutdown` stops the module before it closes windows.
+
+**Frame slots.** The module allocates five frames at `sl_render_init`:
+
+| Slot | Holds |
+|---|---|
+| 1 | The frame being recorded |
+| 2 | The two latest submitted frames |
+| 2 | The pair the presenter last took |
+
+`sl_frame_begin` takes a slot no one else uses. `sl_frame_submit` publishes the frame as the latest. `sl_render_present` takes the two latest. Each step holds one short lock to swap slot numbers and nothing else, so neither thread waits for the other's work. One frame records at a time; `sl_frame_begin` returns NULL while another is open.
+
+**Capacities.** Every frame has fixed capacities, set in `sl_render_desc`. A call past one returns `SL_ERROR_BUSY` or a zero handle and counts an overflow. The frame stays valid without that item. Recording, submitting and presenting allocate nothing.
+
+| Field | Default |
+|---|---|
+| `max_views` | 16 |
+| `max_draws` | 4096 |
+| `max_xforms` | 4096 |
+| `max_xform_refs` (transform handles across all draws) | 2 × `max_draws` |
+| `max_snaps` (snap calls per frame, and forgets between frames) | 256 |
+| `max_owner_depth` | 16 |
+| `max_meshes`, `max_materials` | 4096 each |
+
+**Handles.** Mesh and material handles are 32 bits: a 20-bit slot and a 12-bit generation. A stale handle never reaches a reused slot. View and transform handles are positions within one frame.
+
+**Deferred release.** A released mesh or material lives on while a frame that may use it is still in a slot. That is any frame up to the one recording when it was released. The module destroys it at a later begin, submit, create or release, once every such frame has left the slots. A frame that begins after the release must not use it; the null sink reports it if it does.
+
+**Identity.** `SL_ID(owner, ordinal)` is a 64-bit key. Its top bit is set, so it is never 0. The owner is mixed into 39 bits and the ordinal takes the low 24. Between `sl_owner_begin` and `sl_owner_end`, a transform set with id 0 gets the owner's next ordinal, which is `SL_ID(owner, n)`. Transforms with id 0 outside an owner have no identity.
+
+**Blending.** `sl_render_present(alpha)` matches the current frame's transforms with the previous frame's by id, then blends:
+
+| Item | Rule |
+|---|---|
+| Matched transform | Decomposed: translation and scale lerped, rotation slerped. `SL_XF_LERP` lerps the matrix elements instead. |
+| Unmatched or snapped transform | The current matrix |
+| Camera of a matched view | The eye (the view's inverse) blended as a transform; the projection lerped element by element |
+| Views | Match by id, or by place when both ids are 0 |
+| Draws and other view fields | The current frame's |
+
+At alpha 1 the result is the current frame bit for bit; at alpha 0 the previous frame's matched values bit for bit. Alpha is clamped to 0..1, and NaN counts as 1.
+
+**Snap causes.** `sl_resolved_frame.snaps` gives each transform's cause, and `snap_counts` the totals. The overlay will show these.
+
+| Cause | When |
+|---|---|
+| `UNMATCHED` | No transform with its id in the previous frame, or no id |
+| `EXPLICIT` | `SL_XF_SNAP`, or `sl_xform_snap(frame, id)` |
+| `FORGET` | Its owner was forgotten (`sl_xform_forget`) since the last submit |
+| `CUT` | A draw in a view marked by `sl_camera_cut` uses it. The view's camera snaps too. |
+| `ALL` | `sl_frame_snap_all` |
+| `DUPLICATE` | Its id was set more than once in either frame |
+| `ROTATION` | It turned more than 90° since the previous frame |
+| `DISTANCE` | It moved further than `snap_distance` × its largest scale (at least 1). Off when `snap_distance` is 0. |
+
+**Null render sink.** Headless runs and tests submit frames to a null render sink. It creates no GPU device. Recording costs the same as with a GPU, so simulation timing is unchanged. At each submit it checks the frame and counts every problem in `sl_render_stats.problems`. A frame with any of these counts in `frames_invalid`. It logs up to 4 problems per frame under the `render` module, for the first 32 frames with problems.
+
+| Check | Problem |
+|---|---|
+| Mesh and material handles | Stale, invalid, or released before the frame began |
+| Draw ranges | Empty, or past the mesh's indices (vertices when unindexed). A count of 0 means "to the end". |
+| Owners | `sl_owner_end` without a begin, owners left open, nesting past `max_owner_depth` |
+| Transform ids | Set more than once |
+| Values | Transforms or cameras that are not finite; negative or NaN viewport sizes; a target other than `SL_TARGET_MAIN` |
+
+Recording calls that cannot be kept also count as problems: a handle or view that is not in the frame, a frame that is not the one recording, and an id of 0 for `sl_xform_snap`.
+
+With `SL_RENDER_HASH_FRAMES`, the sink hashes each frame; `sl_render_frame_hash` returns the latest. The hash is the same on every host ([decisions.md](decisions.md) D27). It covers the recorded values only:
+
+- XXH3-64, seeded with the encoding's version;
+- integers little-endian, floats as their bits, no pointers, no padding;
+- the counts, then each view, transform and draw in recorded order, then the sorted snap ids and forgotten owners.
+
+Handles are hashed as their values, so the same sequence of creates gives the same hash. The frame-rate sweep compares the tick30 example's frame hashes at every presentation rate.
 
 **Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
 

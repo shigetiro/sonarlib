@@ -27,7 +27,7 @@ Every module also has a home in the repository:
 
 ```
 include/sonar/      public C headers: one header per core module, plus kit and format headers
-src/core/           runtime, render, audio, input, fs, os, mod, ui
+src/core/           runtime, render (frame recording, blending, the null render sink), audio, input, fs, os, mod, ui
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI), with sdlgpu/ and gl/
 src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
@@ -59,7 +59,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | Module | Owns | Does not own |
 |---|---|---|
 | `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage, state dumps (`src/core/dump`) | Game state, and restoring it from a dump |
-| `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing | Console formats |
+| `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing; render sinks, the null one in `src/core/render` | Console formats |
 | `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
 | `input` | Devices, bindings, virtual controller profiles, per-tick and per-retrace input partitioning, rumble, recording and replay | Game-specific button meanings |
 | `fs` | Virtual file system mounts, async reads, packages, user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |

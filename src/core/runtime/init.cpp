@@ -1,6 +1,7 @@
 #include "dump/dump.hpp"
 #include "input/input.hpp"
 #include "log/log.hpp"
+#include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 #include "runtime/window.hpp"
@@ -50,6 +51,7 @@ void sl_shutdown(void) {
     if (!initialized.exchange(false))
         return;
     sonar::input_shutdown();
+    sonar::render_shutdown();
     sonar::window_shutdown();
     sonar::runtime_shutdown();
     sonar::settings_shutdown();

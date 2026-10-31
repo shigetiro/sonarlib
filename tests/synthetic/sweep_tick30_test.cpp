@@ -1,6 +1,7 @@
 // The frame-rate sweep (validation.md) on the tick30 example: the same input sequence at every presentation rate
-// gives the same simulation state per tick (requirement 1), live and replayed, and presented images never step
-// back in simulation time. Deterministic mode runs the rates in virtual time; one uncapped run uses the host's.
+// gives the same simulation state and the same recorded frame per tick (requirement 1), live and replayed, and
+// presented images never step back in simulation time. Deterministic mode runs the rates in virtual time; one uncapped
+// run uses the host's.
 #include "scene.h"
 
 #include "sl_test.hpp"
@@ -44,7 +45,7 @@ uint64_t fnv1a(const uint8_t* data, size_t size) {
     return h;
 }
 
-// The first tick whose hash differs, or tick_count when none does.
+// The first tick whose state hash differs, or count when none does.
 uint32_t first_difference(const tick30_result& a, const tick30_result& b, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i)
         if (a.hashes[i] != b.hashes[i])
@@ -52,8 +53,17 @@ uint32_t first_difference(const tick30_result& a, const tick30_result& b, uint32
     return count;
 }
 
+// The first tick whose frame hash differs, or count when none does.
+uint32_t first_frame_difference(const tick30_result& a, const tick30_result& b, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (a.frame_hashes[i] != b.frame_hashes[i])
+            return i;
+    return count;
+}
+
 void check_presentation(const Rate& r, const tick30_result& result) {
     CHECK_EQ(result.backward, 0u);
+    CHECK_EQ(result.render_problems, 0u);
     CHECK(result.alpha_min >= 0.0);
     CHECK(result.alpha_max <= 1.0);
     if (r.rate.num == 0) {
@@ -88,8 +98,12 @@ TEST_CASE("the same input gives the same simulation at every presentation rate")
         const uint32_t differs = first_difference(*reference, *live, ticks + 1);
         if (differs <= ticks)
             std::printf("  %s: live input first differs at tick %u\n", r.name, differs);
+        const uint32_t frame_differs = first_frame_difference(*reference, *live, ticks + 1);
+        if (frame_differs <= ticks)
+            std::printf("  %s: the recorded frame first differs at tick %u\n", r.name, frame_differs);
         CHECK_EQ(live->tick_count, ticks + 1);
         CHECK_EQ(differs, ticks + 1);
+        CHECK_EQ(frame_differs, ticks + 1);
         CHECK_EQ(live->presses, reference->presses);
         check_presentation(r, *live);
 
@@ -98,6 +112,7 @@ TEST_CASE("the same input gives the same simulation at every presentation rate")
         if (replay_differs <= ticks)
             std::printf("  %s: the replay first differs at tick %u\n", r.name, replay_differs);
         CHECK_EQ(replay_differs, ticks + 1);
+        CHECK_EQ(first_frame_difference(*reference, *replayed, ticks + 1), ticks + 1);
     }
 }
 
@@ -117,6 +132,7 @@ TEST_CASE("uncapped presentation in real time simulates the same ticks") {
         return;
     }
     CHECK_EQ(first_difference(*reference, *result, real_ticks + 1), real_ticks + 1);
+    CHECK_EQ(first_frame_difference(*reference, *result, real_ticks + 1), real_ticks + 1);
 
     // Virtual time moves only to deadlines, and an uncapped loop has none.
     options.deterministic = 1;
@@ -126,11 +142,14 @@ TEST_CASE("uncapped presentation in real time simulates the same ticks") {
 TEST_CASE("the reference run is the same on every host") {
     // Deterministic mode takes nothing from the host, and contraction is off (decisions.md D27), so every host and
     // compiler gives these values. A change to the scene, the input script or the recording format changes them
-    // on purpose: update them in the same commit.
+    // on purpose: update them in the same commit. The frame hash changes with the scene's frame too, and with the
+    // null render sink's encoding (rendering.md, Null render sink).
     constexpr uint64_t final_state = 0xd0e9706a62baa6f3ull;
+    constexpr uint64_t final_frame = 0x36cad907f4c9208bull;
     constexpr uint64_t recording = 0xd44ad4d79c80d1a5ull;
     const auto reference = run(rates[1].rate, nullptr, 1);
     REQUIRE_EQ(reference->tick_count, ticks + 1);
     CHECK_EQ(reference->hashes[ticks], final_state);
+    CHECK_EQ(reference->frame_hashes[ticks], final_frame);
     CHECK_EQ(fnv1a(reference->recording, reference->recording_size), recording);
 }

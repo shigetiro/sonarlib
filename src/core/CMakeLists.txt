@@ -33,6 +33,10 @@ add_library(sonar_core STATIC
     os/retrace_clock.cpp
     os/thread.cpp
     os/time.cpp
+    render/null_sink.cpp
+    render/render_api.cpp
+    render/renderer.cpp
+    render/resolve.cpp
     runtime/init.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp

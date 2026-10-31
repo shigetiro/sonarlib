@@ -1,0 +1,382 @@
+/* Rendering (rendering.md): resources, frame recording, and the presenter's interpolation between the two latest
+   frames (time-and-interpolation.md, Interpolation).
+
+   Threads. Two roles share this header. The game thread creates and releases resources and records frames: every
+   function from sl_mesh_create to sl_frame_submit. The presenter, on the main thread, calls sl_render_present.
+   In callback mode (runtime.h) one thread plays both roles. The two meet only at submission: the presenter keeps
+   the two latest submitted frames, and neither thread ever waits for the other. sl_render_init and
+   sl_render_shutdown are for the main thread while no other render call runs; the queries marked "any thread"
+   may run anywhere.
+
+   Frames. sl_frame_begin hands out the frame to record. Views, transforms and draws go into it in any order the
+   game likes, and sl_frame_submit hands it to the presenter. Each frame holds at most the counts its descriptor
+   sets: recording allocates nothing, and a full frame drops the call and counts an overflow (SL_ERROR_BUSY or a
+   zero handle) instead of growing.
+
+   Identity. A transform's 64-bit id matches it with the same transform in the previous frame. The presenter blends
+   each matched pair at alpha, decomposed: rotation slerped, scale and translation lerped. A transform without a
+   match, or one that snaps, shows the current frame's matrix. At alpha 1 every transform and camera is bit-identical
+   to the current frame's.
+
+   Sinks. Frames go to a sink. The null sink (SL_RENDER_SINK_NULL) has no GPU device: it checks each submitted
+   frame's handles and structure, logs and counts what is wrong, and can hash each frame. GPU sinks come with the
+   render device (M2).
+
+   Not covered yet: textures, render targets other than the main one, lights, copies, queries, 2D items and
+   instancing. */
+#ifndef SONAR_RENDER_H
+#define SONAR_RENDER_H
+
+#include <sonar/base/math.h>
+#include <sonar/sonar.h>
+
+SL_EXTERN_C_BEGIN
+
+/* A mesh or a material. A zero handle is invalid; a released one is stale. */
+typedef struct sl_mesh {
+    uint32_t id;
+} sl_mesh;
+
+typedef struct sl_material {
+    uint32_t id;
+} sl_material;
+
+/* A view or a transform of one frame: valid in that frame only. A zero handle is invalid. */
+typedef struct sl_view {
+    uint32_t id;
+} sl_view;
+
+typedef struct sl_xform {
+    uint32_t id;
+} sl_xform;
+
+/* The frame being recorded. */
+typedef struct sl_frame sl_frame;
+
+/* ---- Identity ---------------------------------------------------------------------------------------------- */
+
+/* A transform's identity from an owner and an ordinal within it. The owner is a pointer or an integer: an
+   object, a model, an actor. The ordinal, below 2^24, tells the owner's transforms apart: a joint, a part. Never
+   0. The owner fills bits 24 to 62, the ordinal bits 0 to 23, and bit 63 is set. Pure: any thread.
+
+   A pointer owner makes ids, and so frame hashes, differ from run to run; integer owners keep them stable. */
+static inline uint64_t sl_id_make(uint64_t owner, uint32_t ordinal) {
+    uint64_t x = owner + 0x9e3779b97f4a7c15ull; /* splitmix64 */
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return (1ull << 63) | ((x >> 25) << 24) | (uint64_t)(ordinal & 0xffffffu);
+}
+
+#define SL_ID(owner, ordinal) sl_id_make((uint64_t)(uintptr_t)(owner), (uint32_t)(ordinal))
+
+/* ---- Lifetime ---------------------------------------------------------------------------------------------- */
+
+typedef enum sl_render_sink {
+    SL_RENDER_SINK_NULL = 0 /* no GPU device: checks and hashes frames */
+} sl_render_sink;
+
+/* sl_render_desc.flags */
+#define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
+
+/* A zeroed field means its documented default. Per-frame capacities are fixed at init: every frame slot is
+   allocated then. */
+typedef struct sl_render_desc {
+    uint32_t max_meshes;      /* live and pending release at once; 0: 4096 */
+    uint32_t max_materials;   /* 0: 4096 */
+    uint32_t max_views;       /* per frame; 0: 16 */
+    uint32_t max_draws;       /* per frame; 0: 4096 */
+    uint32_t max_xforms;      /* per frame; 0: 4096 */
+    uint32_t max_xform_refs;  /* per frame: the transforms all draws name together; 0: 2 * max_draws */
+    uint32_t max_snaps;       /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    uint32_t max_owner_depth; /* sl_owner_begin nesting; 0: 16 */
+    sl_render_sink sink;
+    uint32_t flags;      /* SL_RENDER_* */
+    float snap_distance; /* a matched transform that moves further than this, times the larger of 1 and its largest
+                            scale, snaps; 0: never by distance */
+} sl_render_desc;
+
+/* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
+   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or a negative
+   snap_distance, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread. */
+SL_API sl_result sl_render_init(const sl_render_desc* desc);
+/* Drops every frame, destroys every resource still alive and stops. sl_shutdown does this too, before it stops the
+   window system. Main thread, while no other render call runs. */
+SL_API void sl_render_shutdown(void);
+/* Nonzero while started. Any thread. */
+SL_API int sl_render_is_initialized(void);
+
+/* ---- Resources --------------------------------------------------------------------------------------------- */
+
+/* What one vertex attribute means. */
+typedef enum sl_vertex_semantic {
+    SL_VERTEX_POSITION = 0,
+    SL_VERTEX_NORMAL = 1,
+    SL_VERTEX_COLOR = 2,
+    SL_VERTEX_TEXCOORD = 3,
+    SL_VERTEX_JOINTS = 4, /* indices into the draw's transforms */
+    SL_VERTEX_WEIGHTS = 5
+} sl_vertex_semantic;
+
+typedef enum sl_vertex_format {
+    SL_VERTEX_FLOAT1 = 0,
+    SL_VERTEX_FLOAT2 = 1,
+    SL_VERTEX_FLOAT3 = 2,
+    SL_VERTEX_FLOAT4 = 3,
+    SL_VERTEX_UNORM8X4 = 4,
+    SL_VERTEX_UINT8X4 = 5,
+    SL_VERTEX_SNORM16X2 = 6,
+    SL_VERTEX_SNORM16X4 = 7
+} sl_vertex_format;
+
+/* Most attributes one mesh describes. */
+#define SL_MESH_MAX_ATTRIBUTES 8
+
+typedef struct sl_vertex_attribute {
+    sl_vertex_semantic semantic;
+    sl_vertex_format format;
+    uint32_t offset; /* bytes into the vertex */
+} sl_vertex_attribute;
+
+typedef enum sl_index_format {
+    SL_INDEX_NONE = 0, /* unindexed: ranges count vertices */
+    SL_INDEX_U16 = 1,
+    SL_INDEX_U32 = 2
+} sl_index_format;
+
+typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, SL_PRIMITIVE_POINTS = 2 } sl_primitive;
+
+/* A mesh's layout and sizes. The data pointers are optional and read only during sl_mesh_create: no sink keeps
+   them yet. */
+typedef struct sl_mesh_desc {
+    uint32_t vertex_count;
+    uint32_t vertex_stride; /* bytes; at least the end of every attribute */
+    const sl_vertex_attribute* attributes;
+    uint32_t attribute_count; /* 1 to SL_MESH_MAX_ATTRIBUTES */
+    uint32_t index_count;     /* 0 with SL_INDEX_NONE */
+    sl_index_format index_format;
+    sl_primitive primitive;
+    const void* vertices; /* vertex_count * vertex_stride bytes, or NULL */
+    const void* indices;  /* index_count indices, or NULL; when given, every index must be below vertex_count */
+    const char* debug_name;
+} sl_mesh_desc;
+
+typedef enum sl_blend { SL_BLEND_OPAQUE = 0, SL_BLEND_ALPHA = 1, SL_BLEND_ADD = 2, SL_BLEND_MULTIPLY = 3 } sl_blend;
+
+typedef enum sl_cull { SL_CULL_BACK = 0, SL_CULL_FRONT = 1, SL_CULL_NONE = 2 } sl_cull;
+
+/* sl_material_desc.flags */
+#define SL_MATERIAL_NO_DEPTH_TEST 0x1u
+#define SL_MATERIAL_NO_DEPTH_WRITE 0x2u
+#define SL_MATERIAL_UNLIT 0x4u
+
+/* A fixed-function material, until materials take the GameCube's TEV state (rendering.md, Materials). */
+typedef struct sl_material_desc {
+    sl_blend blend;
+    sl_cull cull;
+    uint32_t flags;     /* SL_MATERIAL_* */
+    float alpha_cutoff; /* fragments below this alpha are discarded; 0: none */
+    const char* debug_name;
+} sl_material_desc;
+
+/* Creates a mesh. The zero handle when the module is stopped, the desc is invalid (no attributes, an attribute
+   past the stride, an index format without indices, or an index past the vertices) or max_meshes are alive.
+   Game thread. */
+SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
+/* Releases a mesh. Frames recorded after this call must not draw it. It is destroyed once no queued or presented
+   frame can refer to it: later, never during the call. A stale or zero handle is ignored. Game thread. */
+SL_API void sl_mesh_release(sl_mesh mesh);
+/* Creates a material; the zero handle as for sl_mesh_create. Game thread. */
+SL_API sl_material sl_material_create(const sl_material_desc* desc);
+/* Releases a material, as sl_mesh_release. Game thread. */
+SL_API void sl_material_release(sl_material material);
+
+/* ---- Recording --------------------------------------------------------------------------------------------- */
+
+/* The target a view renders to. */
+#define SL_TARGET_MAIN 0u
+
+/* In pixels of the target. */
+typedef struct sl_viewport {
+    float x, y, width, height; /* zero width: the whole target */
+    float min_depth, max_depth;
+} sl_viewport;
+
+typedef struct sl_rect {
+    int32_t x, y;
+    uint32_t width, height; /* zero width: no scissor */
+} sl_rect;
+
+/* World to eye, then eye to clip. */
+typedef struct sl_camera {
+    sl_mat34 view;
+    sl_mat44 projection;
+} sl_camera;
+
+/* sl_view_desc.flags */
+#define SL_VIEW_CLEAR_COLOR 0x1u
+#define SL_VIEW_CLEAR_DEPTH 0x2u
+
+typedef struct sl_view_desc {
+    uint32_t target; /* SL_TARGET_MAIN */
+    sl_camera camera;
+    sl_viewport viewport;
+    sl_rect scissor;
+    /* Matches the view with the previous frame's to blend the camera; 0: its place among the frame's views. */
+    uint64_t id;
+    uint32_t flags; /* SL_VIEW_* */
+    sl_vec4 clear_color;
+    float clear_depth;
+} sl_view_desc;
+
+/* sl_xform_set flags */
+#define SL_XF_LERP 0x1u /* blend the matrix element by element instead of decomposed: for shear */
+#define SL_XF_SNAP 0x2u /* show this frame's matrix unblended, as sl_xform_snap */
+
+/* A range of a mesh: indices, or vertices for an unindexed mesh. */
+typedef struct sl_range {
+    uint32_t first;
+    uint32_t count; /* 0: to the end */
+} sl_range;
+
+/* What a draw is, for the passes that read scenes (rendering.md, Scene understanding). */
+typedef enum sl_draw_class {
+    SL_DRAW_CLASS_UNKNOWN = 0,
+    SL_DRAW_CLASS_WORLD = 1,
+    SL_DRAW_CLASS_CHARACTER = 2,
+    SL_DRAW_CLASS_SKY = 3,
+    SL_DRAW_CLASS_WATER = 4,
+    SL_DRAW_CLASS_EFFECT = 5,
+    SL_DRAW_CLASS_BLOB_SHADOW = 6,
+    SL_DRAW_CLASS_HUD = 7
+} sl_draw_class;
+
+/* sl_draw_desc.flags */
+#define SL_DRAW_STATIC 0x1u
+#define SL_DRAW_LIT 0x2u
+#define SL_DRAW_CASTS_SHADOWS 0x4u
+#define SL_DRAW_RECEIVES_SHADOWS 0x8u
+#define SL_DRAW_REFLECTIVE 0x10u
+
+typedef struct sl_draw_desc {
+    sl_mesh mesh;
+    sl_range range;
+    sl_material material;
+    /* The draw's transforms in this frame: one for a rigid mesh, one per joint for a skinned one. Copied. */
+    const sl_xform* xforms;
+    uint32_t xform_count;
+    sl_vec4 color; /* a constant color for the material, used as given */
+    sl_draw_class cls;
+    uint32_t flags; /* SL_DRAW_* */
+} sl_draw_desc;
+
+/* Begins the frame to record. NULL when the module is stopped or a frame is already being recorded. Game
+   thread. */
+SL_API sl_frame* sl_frame_begin(void);
+
+/* Adds a view. The zero handle when the frame is NULL, desc is NULL or the frame has max_views views. Game
+   thread. */
+SL_API sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc);
+
+/* Sets a world transform for this frame and returns its handle for draws. `id` is its identity: 0 inside an owner
+   gives SL_ID(owner, n) with n counting that owner's transforms from 0, and 0 outside any owner gives none, so the
+   transform never blends. An id may appear once per frame; a repeated id snaps every transform that has it. The
+   zero handle when the frame is NULL, world is NULL or the frame has max_xforms transforms. Game thread. */
+SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint32_t flags);
+
+/* Adds a draw in a view of this frame. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view or transform
+   not of this frame, or xform_count without xforms; SL_ERROR_BUSY when the frame's draws or transform references
+   are full. Meshes, materials and ranges are checked by the sink at submit. Game thread. */
+SL_API sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
+
+/* Opens an owner: transforms set with id 0 until the matching sl_owner_end get SL_ID(owner, 0), (owner, 1) and
+   so on. Owners nest; each counts its own. Begin each owner once per frame, or its ids repeat. An unmatched
+   begin or end is reported at submit. Game thread. */
+SL_API void sl_owner_begin(sl_frame* frame, uint64_t owner);
+SL_API void sl_owner_end(sl_frame* frame);
+
+/* The transform with this id shows this frame's matrix unblended: a teleport, a respawn. Applies wherever the id
+   is set in the frame, before or after this call. SL_ERROR_BUSY past max_snaps. Game thread. */
+SL_API sl_result sl_xform_snap(sl_frame* frame, uint64_t id);
+/* The view's camera jumped: its camera, and every transform its draws use, show this frame unblended. Game
+   thread. */
+SL_API sl_result sl_camera_cut(sl_frame* frame, sl_view view);
+/* Nothing in this frame blends: a scene load. Game thread. */
+SL_API void sl_frame_snap_all(sl_frame* frame);
+/* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform of SL_ID(owner, n)
+   matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between submits. Game thread. */
+SL_API sl_result sl_xform_forget(uint64_t owner);
+
+/* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first
+   (the sink). The frame pointer is invalid afterwards. SL_ERROR_INVALID_ARGUMENT for a frame that is not the one
+   being recorded. Game thread. */
+SL_API sl_result sl_frame_submit(sl_frame* frame);
+
+/* ---- Presentation ------------------------------------------------------------------------------------------ */
+
+/* Why a transform shows the current frame unblended. */
+typedef enum sl_snap_cause {
+    SL_SNAP_NONE = 0,      /* blended */
+    SL_SNAP_UNMATCHED = 1, /* no id, or no transform with its id in the previous frame */
+    SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap or SL_XF_SNAP */
+    SL_SNAP_FORGET = 3,    /* sl_xform_forget on its owner */
+    SL_SNAP_CUT = 4,       /* a draw in a cut view uses it */
+    SL_SNAP_ALL = 5,       /* sl_frame_snap_all */
+    SL_SNAP_DUPLICATE = 6, /* its id appears twice in one of the two frames */
+    SL_SNAP_ROTATION = 7,  /* it turned more than 90 degrees */
+    SL_SNAP_DISTANCE = 8,  /* it moved further than snap_distance allows */
+    SL_SNAP_CAUSE_COUNT = 9
+} sl_snap_cause;
+
+/* A draw of the current frame. desc.xforms points into the frame. */
+typedef struct sl_frame_draw {
+    sl_view view;
+    sl_draw_desc desc;
+} sl_frame_draw;
+
+/* The current frame blended with the previous one at alpha. Every pointer stays valid until the next
+   sl_render_present or sl_render_shutdown. */
+typedef struct sl_resolved_frame {
+    uint64_t serial;          /* the current frame's: submitted frames count from 1 */
+    uint64_t previous_serial; /* 0: no previous frame, so nothing blends */
+    float alpha;              /* clamped to 0 to 1 */
+    uint32_t view_count;
+    const sl_view_desc* views; /* cameras blended; the rest as the current frame has it */
+    uint32_t draw_count;
+    const sl_frame_draw* draws;
+    uint32_t xform_count;
+    const sl_mat34* xforms; /* blended, indexed by sl_xform.id - 1 */
+    const uint8_t* snaps;   /* sl_snap_cause per transform */
+    uint32_t snap_counts[SL_SNAP_CAUSE_COUNT];
+} sl_resolved_frame;
+
+/* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)
+   and hands the result to the sink, which presents it. Out, when not NULL, receives the result. With one frame
+   submitted so far it shows that frame unblended. SL_ERROR_NOT_FOUND before the first submit,
+   SL_ERROR_NOT_INITIALIZED while stopped. Never allocates. Main thread. */
+SL_API sl_result sl_render_present(float alpha, sl_resolved_frame* out);
+
+/* ---- Checks ------------------------------------------------------------------------------------------------ */
+
+/* The hash of the frame submitted last: its values in a defined order, little-endian, floats by their bits, no
+   pointers. The same on every host. 0 before the first submit or without SL_RENDER_HASH_FRAMES. Any thread. */
+SL_API uint64_t sl_render_frame_hash(void);
+
+typedef struct sl_render_stats {
+    uint64_t frames_submitted;
+    uint64_t frames_presented;
+    uint64_t frames_invalid; /* submitted frames with at least one problem */
+    uint64_t problems;       /* every problem the sink found, and every recording call refused as invalid */
+    uint64_t overflows;      /* recording calls dropped because a frame was full */
+    uint32_t meshes;         /* alive, counting those pending release */
+    uint32_t materials;
+    uint32_t pending_releases; /* released resources not destroyed yet */
+    uint32_t reserved;
+} sl_render_stats;
+
+/* Counters since sl_render_init. Zeroed while stopped. Any thread. */
+SL_API void sl_render_get_stats(sl_render_stats* out);
+
+SL_EXTERN_C_END
+
+#endif

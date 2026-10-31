@@ -190,7 +190,7 @@ for (;;) {
 sl_retrace_wait(rt);
 
 /* inside kits or seam files */
-sl_xform x = sl_xform_set(f, SL_ID(jobj, 0), &mtx, SL_XF_DECOMPOSE);
+sl_xform x = sl_xform_set(f, SL_ID(jobj, 0), &mtx, 0);  /* decomposed; SL_XF_LERP for element lerp */
 sl_owner_begin(f, actor);  /* ... draws ... */  sl_owner_end(f);
 sl_xform_snap(f, SL_ID(player, 0));
 sl_camera_cut(f, view);

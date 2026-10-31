@@ -2,8 +2,9 @@
 
    It runs in callback mode (runtime.h): the loop pumps a scripted gamepad into input, ticks the simulation and
    presents by state sampling at a chosen rate. A retrace callback counts A presses per retrace, as a console pad
-   manager did, so presses shorter than a tick still count. Each tick ends with a hash of the game's state, which the
-   frame-rate sweep (validation.md) compares across presentation rates.
+   manager did, so presses shorter than a tick still count. Each tick ends with a hash of the game's state and records
+   a frame of the player and the balls for the null render sink (render.h), which hashes it. The frame-rate sweep
+   (validation.md) compares both hashes across presentation rates; the images blend the two latest frames by identity.
 
    The game's state is plain globals named tick30_*, so a state dump can find each one by name. */
 #ifndef SONAR_EXAMPLE_TICK30_SCENE_H
@@ -38,11 +39,13 @@ typedef struct tick30_options {
 } tick30_options;
 
 typedef struct tick30_result {
-    uint64_t hashes[TICK30_MAX_TICKS]; /* the state hash after each tick, tick 0 first */
+    uint64_t hashes[TICK30_MAX_TICKS];       /* the state hash after each tick, tick 0 first */
+    uint64_t frame_hashes[TICK30_MAX_TICKS]; /* the hash of the frame each tick recorded (sl_render_frame_hash) */
     uint32_t tick_count;
     uint32_t dropped; /* ticks the catch-up limit dropped: simulation slowed, so timing-based checks do not hold */
     uint32_t presents;
-    uint32_t backward; /* images that showed a body earlier in time than the image before */
+    uint32_t backward;        /* images that showed a body earlier in time than the image before */
+    uint32_t render_problems; /* sl_render_stats.problems + overflows at the end: zero when every frame was valid */
     double alpha_min;
     double alpha_max;
     uint32_t presses; /* A presses seen per retrace */

@@ -70,10 +70,11 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
 /* The native stand-in a front end draws a GX material's draws of a primitive with: blending, culling (triangles
-   only), the depth test and write, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides.
-   Blending that matches no native mode is opaque, and a depth function other than NEVER and ALWAYS passes the
-   nearer fragment. 0, with a zeroed out, when the draws change nothing on screen: no color write, ZERO and ONE
-   blending, every triangle culled, or a depth test that never passes. */
+   only, with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the
+   depth test and write, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides. Blending
+   that matches no native mode is opaque, and a depth function other than NEVER and ALWAYS passes the nearer
+   fragment. 0, with a zeroed out, when the draws change nothing on screen: no color write, ZERO and ONE blending,
+   every triangle culled, or a depth test that never passes. */
 SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out);
 
 /* A gathered vertex: its position (in view space when its draw is transformed on the CPU) and color. */

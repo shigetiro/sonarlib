@@ -142,11 +142,11 @@ bool stand_in(const sl_gx_material& m, bool triangles, sl_material_desc& d) {
     if (triangles) {
         if (m.cull == SL_GX_CULL_ALL)
             return false;
-        // GX's front faces wind clockwise on screen, as core's do.
+        // GX's front faces wind clockwise on screen, core's counter-clockwise: GX's back faces are core's front.
         if (m.cull == SL_GX_CULL_BACK)
-            d.cull = SL_CULL_BACK;
-        else if (m.cull == SL_GX_CULL_FRONT)
             d.cull = SL_CULL_FRONT;
+        else if (m.cull == SL_GX_CULL_FRONT)
+            d.cull = SL_CULL_BACK;
     }
     if (!m.depth_test)
         d.flags |= SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;

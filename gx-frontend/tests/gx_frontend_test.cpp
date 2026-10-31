@@ -387,11 +387,15 @@ TEST_CASE("gx front end: materials stand in for GX's pixel state") {
     m.cull = SL_GX_CULL_BACK;
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
     CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
-    CHECK_EQ(d.cull, SL_CULL_BACK);
+    CHECK_EQ(d.cull, SL_CULL_FRONT); // GX's back faces wind counter-clockwise on screen: core's front faces
     CHECK_EQ(d.flags, SL_MATERIAL_UNLIT);
     CHECK_EQ(d.alpha_cutoff, 0.0f);
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_LINE_STRIP, &d), 1);
     CHECK_EQ(d.cull, SL_CULL_NONE);
+    m.cull = SL_GX_CULL_FRONT;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    CHECK_EQ(d.cull, SL_CULL_BACK);
+    m.cull = SL_GX_CULL_BACK;
 
     const struct {
         uint8_t src, dst;

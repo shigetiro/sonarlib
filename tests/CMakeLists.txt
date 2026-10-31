@@ -25,8 +25,9 @@ sl_add_test(core_settings TIER unit SOURCES unit/core/settings_test.cpp LIBRARIE
 sl_add_test(core_fs TIER unit SOURCES unit/core/fs_test.cpp unit/core/fs_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_save TIER unit SOURCES unit/core/save_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_log TIER unit SOURCES unit/core/log_test.cpp LIBRARIES sonar_core_internal)
-# The file system, save, settings and log tests write only below the build directory.
-foreach(test core_fs core_save core_settings core_log)
+sl_add_test(core_pipeline_list TIER unit SOURCES unit/core/pipeline_list_test.cpp LIBRARIES sonar_core_internal)
+# The file system, save, settings, log and pipeline list tests write only below the build directory.
+foreach(test core_fs core_save core_settings core_log core_pipeline_list)
     if(TARGET ${test})
         target_compile_definitions(${test} PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/${test}")
     endif()
@@ -65,6 +66,9 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
+    if(TARGET gpu_render)
+        target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")
+    endif()
     # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
                 LIBRARIES sonar::core ${SONAR_SDL3_TARGET})

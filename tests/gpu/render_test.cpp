@@ -1,6 +1,6 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, interpolation at alpha, and frame hashes equal to the null sink's. Needs a GPU.
+// formats, interpolation at alpha, frame hashes equal to the null sink's, and the pipeline list. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -9,7 +9,10 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <string>
 
 namespace {
 
@@ -25,7 +28,7 @@ struct Rgba {
 
 class Library {
   public:
-    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU) {
+    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "") {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
@@ -36,6 +39,7 @@ class Library {
         desc.sink = sink;
         desc.width = desc.height = size;
         desc.flags = SL_RENDER_HASH_FRAMES;
+        desc.pipeline_cache = pipeline_cache;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -362,4 +366,53 @@ TEST_CASE("gpu render: frames hash as on the null sink") {
     const uint64_t on_null = scene_hash(SL_RENDER_SINK_NULL);
     CHECK(on_null != 0);
     CHECK_EQ(scene_hash(SL_RENDER_SINK_GPU), on_null);
+}
+
+TEST_CASE("gpu render: the pipeline list makes last run's pipelines at init") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "pipeline_list";
+    std::filesystem::remove_all(dir);
+    const std::string path = (dir / "cache/pipelines.slpc").string();
+    sl_render_stats stats{};
+    // Three pipelines: two blends of one mesh, and a mesh of lines.
+    const auto run = [&path, &stats] {
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        sl_render_get_stats(&stats);
+        const uint32_t warmed = stats.pipelines_warmed;
+        const float line[] = {-1, 0, 0, 1, 0, 0};
+        present(view(), {{fullscreen(), material(), {0, 1, 0, 1}},
+                         {fullscreen(0.25f), material(SL_BLEND_ALPHA), {1, 0, 0, 0.5f}},
+                         {mesh(line, 2, SL_PRIMITIVE_LINES), material(), {0, 0, 1, 1}}});
+        const Pixels p;
+        CHECK_PIXEL(p, 8, 8, 128, 128, 0, 255);
+        sl_render_get_stats(&stats);
+        CHECK_EQ(stats.pipelines, 3u);
+        CHECK_EQ(stats.pipelines_warmed, warmed);
+        return warmed;
+    };
+
+    CHECK_EQ(run(), 0u);
+    REQUIRE(std::filesystem::exists(path));
+    CHECK_EQ(run(), 3u);
+
+    // A damaged list is rebuilt.
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << "damaged";
+    CHECK_EQ(run(), 0u);
+    CHECK_EQ(run(), 3u);
+
+    // "" keeps none, and the null sink makes no pipelines.
+    std::filesystem::remove_all(dir);
+    {
+        Library lib(SL_RENDER_SINK_GPU, "");
+        present(view(), {{fullscreen(), material(), {1, 1, 1, 1}}});
+        sl_render_get_stats(&stats);
+        CHECK_EQ(stats.pipelines, 1u);
+        CHECK_EQ(stats.pipelines_warmed, 0u);
+    }
+    {
+        Library lib(SL_RENDER_SINK_NULL, path.c_str());
+        present(view(), {{fullscreen(), material(), {1, 1, 1, 1}}});
+        sl_render_get_stats(&stats);
+        CHECK_EQ(stats.pipelines, 0u);
+    }
+    CHECK(!std::filesystem::exists(dir));
 }

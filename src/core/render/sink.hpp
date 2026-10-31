@@ -16,6 +16,21 @@ namespace sonar::render {
 
 constexpr uint32_t debug_name_max = 32; // including the NUL
 
+// Bytes of one attribute of an sl_vertex_format; 0 for an unknown format.
+inline uint32_t vertex_format_size(uint32_t format) {
+    switch (format) {
+    case SL_VERTEX_FLOAT1: return 4;
+    case SL_VERTEX_FLOAT2: return 8;
+    case SL_VERTEX_FLOAT3: return 12;
+    case SL_VERTEX_FLOAT4: return 16;
+    case SL_VERTEX_UNORM8X4:
+    case SL_VERTEX_UINT8X4:
+    case SL_VERTEX_SNORM16X2: return 4;
+    case SL_VERTEX_SNORM16X4: return 8;
+    }
+    return 0;
+}
+
 struct Mesh {
     uint32_t vertex_count = 0;
     uint32_t vertex_stride = 0;
@@ -88,6 +103,8 @@ class RenderSink {
         (void)row_bytes;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Any thread: fills the sink's own fields of out, which the renderer filled before.
+    virtual void stats(sl_render_stats& out) const { (void)out; }
 };
 
 } // namespace sonar::render

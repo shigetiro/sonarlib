@@ -5,12 +5,14 @@
 // Drawing. Each present clears the main target to black and its depth to far, then takes the views in their
 // order: a view sets its viewport and scissor, clears what its flags ask inside them, and draws its draws in
 // recording order. A draw uses its first transform, blended, or none, and its material's blend, cull and depth
-// state. Pipelines are made on first use and kept, keyed by the state they bake.
+// state. Pipelines are made on first use and kept, keyed by the state they bake; the keys go to the pipeline list
+// at shutdown, and the next init makes the pipelines it names on worker threads before the first frame.
 //
 // Threads. Resource calls and submitted() run on the game thread, present() and read_pixels() on the main thread.
 // The mesh and material tables are written on the game thread and read by present(): a mesh is written before the
 // submit of any frame that draws it, which hands the frame over through the renderer's lock, and destroyed only
-// after no frame the presenter holds refers to it. The pipeline table is the main thread's alone.
+// after no frame the presenter holds refers to it. The game thread inserts into the pipeline table, which present()
+// reads; the slot's comment says how.
 #pragma once
 
 #include "render/sink.hpp"

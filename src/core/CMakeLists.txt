@@ -34,6 +34,7 @@ add_library(sonar_core STATIC
     os/thread.cpp
     os/time.cpp
     render/null_sink.cpp
+    render/pipeline_list.cpp
     render/render_api.cpp
     render/renderer.cpp
     render/resolve.cpp

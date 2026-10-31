@@ -48,20 +48,6 @@ uint32_t raw(const E& value) {
     return bits;
 }
 
-uint32_t format_size(uint32_t format) {
-    switch (format) {
-    case SL_VERTEX_FLOAT1: return 4;
-    case SL_VERTEX_FLOAT2: return 8;
-    case SL_VERTEX_FLOAT3: return 12;
-    case SL_VERTEX_FLOAT4: return 16;
-    case SL_VERTEX_UNORM8X4:
-    case SL_VERTEX_UINT8X4:
-    case SL_VERTEX_SNORM16X2: return 4;
-    case SL_VERTEX_SNORM16X4: return 8;
-    }
-    return 0;
-}
-
 bool valid_indices(const sl_mesh_desc& desc) {
     const auto* bytes = static_cast<const unsigned char*>(desc.indices);
     for (uint32_t i = 0; i < desc.index_count; ++i) {
@@ -85,7 +71,7 @@ bool valid_mesh(const sl_mesh_desc& desc) {
         return false;
     for (uint32_t i = 0; i < desc.attribute_count; ++i) {
         const sl_vertex_attribute& a = desc.attributes[i];
-        const uint32_t size = format_size(raw(a.format));
+        const uint32_t size = vertex_format_size(raw(a.format));
         if (raw(a.semantic) > SL_VERTEX_WEIGHTS || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
             return false;
     }
@@ -487,6 +473,8 @@ void Renderer::stats(sl_render_stats& out) const {
     out.meshes = meshes_.load(std::memory_order_relaxed);
     out.materials = materials_.load(std::memory_order_relaxed);
     out.pending_releases = pending_releases_.load(std::memory_order_relaxed);
+    if (sink_)
+        sink_->stats(out);
 }
 
 } // namespace sonar::render

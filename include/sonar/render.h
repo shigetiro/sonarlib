@@ -107,6 +107,8 @@ typedef struct sl_render_desc {
     uint32_t flags;         /* SL_RENDER_* */
     float snap_distance;    /* a matched transform that moves further than this, times the larger of 1 and its largest
                                scale, snaps; 0: never by distance */
+    const char* pipeline_cache; /* the GPU sink's pipeline list, a host path (rendering.md, Pipelines); NULL:
+                                   "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
@@ -408,6 +410,8 @@ typedef struct sl_render_stats {
     uint32_t meshes;         /* alive, counting those pending release */
     uint32_t materials;
     uint32_t pending_releases; /* released resources not destroyed yet */
+    uint32_t pipelines;        /* mesh pipelines the GPU sink made */
+    uint32_t pipelines_warmed; /* of those, made at sl_render_init from the pipeline list */
     uint32_t reserved;
 } sl_render_stats;
 

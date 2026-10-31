@@ -1,18 +1,23 @@
 #include "render/gpu_sink.hpp"
 
+#include "fs/path.hpp"
 #include "gpu/device.hpp"
 #include "render/null_sink.hpp"
+#include "render/pipeline_list.hpp"
 #include "runtime/window.hpp"
 #if SONAR_WITH_UI
 #include "render/ui_renderer.hpp"
 #include "ui/ui.hpp"
 #endif
 
+#include <sonar/base/endian.h>
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/base/jobs.hpp>
 #include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/fs.h>
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include <algorithm>
@@ -32,6 +37,9 @@ constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
 constexpr uint32_t max_stride = 2048;
 constexpr uint32_t pipeline_slots = 1024; // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
+// Pipelines are made on these many workers besides the calling thread: drivers compile in parallel, and more would
+// take cores from the game.
+constexpr unsigned max_pipeline_workers = 4;
 
 // What a mesh pipeline bakes: the mesh's primitive and vertex layout, and the material's state.
 struct PipelineKey {
@@ -58,13 +66,52 @@ uint32_t hash_key(const PipelineKey& key) {
     return h;
 }
 
-// A slot of the pipeline table. The game thread alone inserts: it writes key and pipeline, then sets used with
-// release. The main thread reads key and pipeline only after loading used with acquire. Slots are never removed,
-// so a key the reader looks for, inserted before the frame that needs it was handed over, has only used slots
-// before it in its probe sequence, and a slot being filled meanwhile is never one of them.
+// The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
+// when a field changes meaning.
+constexpr PipelineListHeader list_header{1, 12};
+
+void encode_key(const PipelineKey& key, uint8_t* out) {
+    out[0] = key.primitive;
+    out[1] = key.position_format;
+    out[2] = key.color_format;
+    out[3] = key.blend;
+    out[4] = key.cull;
+    out[5] = key.depth;
+    sl_store_le16(out + 6, key.stride);
+    sl_store_le16(out + 8, key.position_offset);
+    sl_store_le16(out + 10, key.color_offset);
+}
+
+// False for a key no mesh and material could make, which a damaged or foreign list may hold.
+bool decode_key(const uint8_t* in, PipelineKey& key) {
+    key.primitive = in[0];
+    key.position_format = in[1];
+    key.color_format = in[2];
+    key.blend = in[3];
+    key.cull = in[4];
+    key.depth = in[5];
+    key.stride = sl_load_le16(in + 6);
+    key.position_offset = sl_load_le16(in + 8);
+    key.color_offset = sl_load_le16(in + 10);
+    const auto fits = [&key](uint8_t format, uint16_t offset) {
+        const uint32_t size = vertex_format_size(format);
+        return size != 0 && format != SL_VERTEX_UINT8X4 && uint32_t{offset} + size <= key.stride;
+    };
+    return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_MULTIPLY && key.cull <= SL_CULL_NONE &&
+           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 &&
+           key.stride <= max_stride && fits(key.position_format, key.position_offset) &&
+           (key.color_format == no_color ? key.color_offset == 0 : fits(key.color_format, key.color_offset));
+}
+
+// A slot of the pipeline table. The game thread alone inserts: it claims a slot by writing its key, makes the
+// pipeline, then sets used with release. The main thread reads key and pipeline only after loading used with
+// acquire. Slots are never removed, and every slot claimed during a submit is used before the submit hands its
+// frame over, so a key the reader looks for has only used slots before it in its probe sequence.
 struct PipelineSlot {
     PipelineKey key;
     gpu::GraphicsPipeline* pipeline = nullptr; // null when creating it failed: its draws are skipped
+    bool claimed = false;                      // the inserting thread's alone
     std::atomic<bool> used{false};
 };
 
@@ -225,6 +272,10 @@ class GpuSink final : public RenderSink {
     void submitted(Frame& frame, const Resources& resources) override;
     void present(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
+    void stats(sl_render_stats& out) const override {
+        out.pipelines = made_.load(std::memory_order_relaxed);
+        out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
+    }
 
   private:
     // Clear pipelines, by what they write.
@@ -239,9 +290,15 @@ class GpuSink final : public RenderSink {
     }
     // Main thread: the key's pipeline, or null when it was never made or making it failed.
     gpu::GraphicsPipeline* find_pipeline(const PipelineKey& key) const;
-    // Game thread: makes the key's pipeline unless the table has it.
-    void add_pipeline(const PipelineKey& key);
-    gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key);
+    // Game thread: claims a slot for the key unless the table has it; make_claimed() makes what was claimed, on the
+    // workers when there is more than one, and returns how many it made.
+    void claim_pipeline(const PipelineKey& key);
+    uint32_t make_claimed();
+    gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key) const;
+    // Makes the pipelines the list at list_path_ names, at init.
+    void warm_pipelines();
+    // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read.
+    void save_pipelines();
     gpu::GraphicsPipeline* create_clear_pipeline(ClearKind kind);
     // Fills new buffers with data, or zeros where data is null, and submits the copy. Game thread.
     bool upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
@@ -261,6 +318,12 @@ class GpuSink final : public RenderSink {
     Vector<MeshMirror> meshes_;        // by handle index
     Vector<MaterialMirror> materials_; // by handle index
     PipelineSlot pipelines_[pipeline_slots];
+    Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
+    JobSystem jobs_;           // makes pipelines
+    fs::PathBuf list_path_;    // the pipeline list; empty: none
+    bool list_stale_ = false;  // the list lacks a pipeline made, or names one that failed or is invalid
+    std::atomic<uint32_t> made_{0};
+    std::atomic<uint32_t> warmed_{0};
     bool table_full_logged_ = false;     // game thread
     bool present_failed_logged_ = false; // main thread
 #if SONAR_WITH_UI
@@ -269,8 +332,10 @@ class GpuSink final : public RenderSink {
 };
 
 GpuSink::~GpuSink() {
+    jobs_.stop();
     if (!device_)
         return;
+    save_pipelines();
 #if SONAR_WITH_UI
     // The overlay forgets the renderer, destroying its textures there, before the renderer goes.
     if (ui_)
@@ -303,8 +368,18 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     height_ = desc.height ? desc.height : default_height;
     if (width_ > max_size || height_ > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials))
+    if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !claimed_.reserve(pipeline_slots))
         return SL_ERROR_OUT_OF_MEMORY;
+    if (desc.pipeline_cache) {
+        if (!list_path_.assign(desc.pipeline_cache))
+            return SL_ERROR_INVALID_ARGUMENT;
+    } else {
+        char dir[fs::max_host_path];
+        size_t size = 0;
+        if (sl_fs_user_dir(SL_USER_DIR_CACHE, dir, sizeof dir, &size) == SL_OK &&
+            !(list_path_.assign(dir, size) && list_path_.append_raw("/pipelines.slpc", 15)))
+            (void)list_path_.assign(""); // too long: none
+    }
 
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
@@ -354,6 +429,9 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
             return SL_ERROR_UNSUPPORTED;
     if (!clear_target())
         return SL_ERROR_IO;
+    // Without workers, pipelines are made on the calling thread.
+    (void)jobs_.start(std::min(JobSystem::default_worker_count(), max_pipeline_workers));
+    warm_pipelines();
 
     SwapchainOverlay* overlay = nullptr;
 #if SONAR_WITH_UI
@@ -490,14 +568,15 @@ gpu::GraphicsPipeline* GpuSink::find_pipeline(const PipelineKey& key) const {
     return nullptr;
 }
 
-void GpuSink::add_pipeline(const PipelineKey& key) {
+void GpuSink::claim_pipeline(const PipelineKey& key) {
     uint32_t i = hash_key(key);
     for (uint32_t probe = 0; probe < pipeline_slots; ++probe, ++i) {
-        PipelineSlot& slot = pipelines_[i & (pipeline_slots - 1)];
-        if (!slot.used.load(std::memory_order_relaxed)) { // this thread alone writes the table
+        const uint32_t index = i & (pipeline_slots - 1);
+        PipelineSlot& slot = pipelines_[index];
+        if (!slot.claimed) {
             slot.key = key;
-            slot.pipeline = create_pipeline(key);
-            slot.used.store(true, std::memory_order_release);
+            slot.claimed = true;
+            (void)claimed_.push_back(index); // reserved for every slot
             return;
         }
         if (slot.key == key)
@@ -509,7 +588,67 @@ void GpuSink::add_pipeline(const PipelineKey& key) {
     }
 }
 
-gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) {
+uint32_t GpuSink::make_claimed() {
+    const auto make = [this](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            PipelineSlot& slot = pipelines_[claimed_[i]];
+            slot.pipeline = create_pipeline(slot.key);
+        }
+    };
+    if (claimed_.size() == 1)
+        make(0, 1);
+    else
+        jobs_.parallel_for(claimed_.size(), 1, make);
+    uint32_t made = 0;
+    for (uint32_t index : claimed_) {
+        made += pipelines_[index].pipeline != nullptr;
+        pipelines_[index].used.store(true, std::memory_order_release);
+    }
+    claimed_.clear();
+    made_.fetch_add(made, std::memory_order_relaxed);
+    return made;
+}
+
+void GpuSink::warm_pipelines() {
+    if (list_path_.empty())
+        return;
+    ByteBuffer records;
+    const sl_result result = read_pipeline_list(list_path_.c_str(), list_header, pipeline_slots, records);
+    if (result != SL_OK) {
+        // A missing list is the first start; another is rewritten at shutdown.
+        list_stale_ = result != SL_ERROR_NOT_FOUND;
+        if (list_stale_)
+            SL_INFO("render", "the pipeline list %s is damaged or of another version: it is rebuilt",
+                    list_path_.c_str());
+        return;
+    }
+    const uint32_t count = static_cast<uint32_t>(records.size() / list_header.record_size);
+    for (uint32_t r = 0; r < count; ++r) {
+        PipelineKey key;
+        if (decode_key(records.data() + size_t{r} * list_header.record_size, key))
+            claim_pipeline(key);
+    }
+    const uint32_t made = make_claimed();
+    warmed_.store(made, std::memory_order_relaxed);
+    list_stale_ = made != count;
+    SL_INFO("render", "the GPU sink made %u pipelines from its list of %u", made, count);
+}
+
+void GpuSink::save_pipelines() {
+    if (list_path_.empty() || !list_stale_)
+        return;
+    uint8_t records[pipeline_slots * 12];
+    uint32_t count = 0;
+    for (const PipelineSlot& slot : pipelines_)
+        if (slot.claimed && slot.pipeline)
+            encode_key(slot.key, records + size_t{count++} * list_header.record_size);
+    const sl_result result = write_pipeline_list(list_path_.c_str(), list_header, records, count);
+    if (result != SL_OK)
+        SL_WARN("render", "the pipeline list %s could not be written (%s): the next start makes pipelines as they "
+                "are needed", list_path_.c_str(), sl_result_string(result));
+}
+
+gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     const bool colored = key.color_format != no_color;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
     gpu::GraphicsPipelineDesc d{};
@@ -562,7 +701,8 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind) {
 
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
     checks_.submitted(frame, resources);
-    // Every pipeline the frame needs exists before the presenter can see it. Draws in a row mostly share one.
+    // Every pipeline the frame needs exists before the presenter can see it, the new ones made together. Draws in
+    // a row mostly share one.
     PipelineKey last;
     bool have_last = false;
     for (uint32_t i = 0; i < frame.draw_count; ++i) {
@@ -575,10 +715,12 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         const PipelineKey key = draw_key(mesh, materials_[handle_index(d.material.id)]);
         if (have_last && key == last)
             continue;
-        add_pipeline(key);
+        claim_pipeline(key);
         last = key;
         have_last = true;
     }
+    if (!claimed_.empty() && make_claimed() != 0)
+        list_stale_ = true;
 }
 
 bool GpuSink::clear_target() {

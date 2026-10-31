@@ -3,11 +3,15 @@
    A front end keeps the GX state a stream builds up: the BP and XF registers, XF memory's matrices and the vertex
    state. It gathers a frame's draws into meshes of its own, one per kind of primitive, and records them into a
    native frame on request. Each draw keeps its position matrix as its transform when every vertex shares one;
-   otherwise its positions are transformed on the CPU and it draws untransformed. Each change of projection,
+   otherwise its positions are transformed on the CPU and it draws untransformed. Lines and points are drawn as
+   triangles, expanded on the CPU in view space as Dolphin expands them: a line by half its width (BP 0x22) each
+   side, across when it is taller on screen than wide and up and down otherwise, a point to a square of its size,
+   and the coordinates that take GX's line and point offsets (BP 0x30 to 0x3F) offset on the line's right or lower
+   side and the square's right and lower corners. A width or size of 0 draws nothing. Each change of projection,
    viewport or scissor starts a view, so a frame needs as many views as it makes changes. Consecutive draws with
    the same view, transform, material, textures and combiner parameters merge into one. Draws that change nothing on
    screen are dropped: those that write no color, cull every triangle, never pass the depth test, or fall outside an
-   empty viewport or scissor.
+   empty viewport or scissor, and lines and points of width or size 0.
 
    Materials are core's classic materials (rendering.md, Materials): blending, culling and the depth test come from
    the registers, and the fragment's color, alpha test and fog from the TEV stages, the alpha compare and the fog

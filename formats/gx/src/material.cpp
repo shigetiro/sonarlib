@@ -13,6 +13,7 @@ enum : uint32_t {
     gen_mode = 0x00,
     ind_matrix = 0x06,
     tev_indirect = 0x10,
+    line_point_width = 0x22,
     ind_scale = 0x25,
     ind_order = 0x27,
     tev_order = 0x28,
@@ -55,7 +56,8 @@ static_assert(sizeof(sl_gx_tev_stage) == 34 && sizeof(sl_gx_ind_stage) == 4, "a 
 static_assert(sizeof(sl_gx_texgen) == 8 && sizeof(sl_gx_channel_ctrl) == 6, "a vertex-side struct has padding");
 static_assert(sizeof(sl_gx_material) == 704 && offsetof(sl_gx_material, ztex_bias) == 700,
               "sl_gx_material has padding");
-static_assert(sizeof(sl_gx_material_params) == 224 && offsetof(sl_gx_material_params, reserved) == 157,
+static_assert(sizeof(sl_gx_material_params) == 232 && offsetof(sl_gx_material_params, reserved) == 157 &&
+                  offsetof(sl_gx_material_params, reserved2) == 231,
               "sl_gx_material_params has padding");
 
 constexpr uint8_t bits(uint32_t v, uint32_t shift, uint32_t count) {
@@ -337,6 +339,16 @@ void sl_gx_material_params_decode(const sl_gx_register_state* state, sl_gx_mater
     for (uint32_t n = 0; n < 8; ++n)
         for (uint32_t st = 0; st < 2; ++st)
             p.texcoord_size[n][st] = (bp[su_scale + 2 * n + st] & 0xFFFFu) + 1u;
+    const uint32_t width = bp[line_point_width];
+    p.line_width = bits(width, 0, 8);
+    p.point_size = bits(width, 8, 8);
+    p.line_tex_offset = bits(width, 16, 3);
+    p.point_tex_offset = bits(width, 19, 3);
+    p.line_aspect = bits(width, 22, 1);
+    for (uint32_t n = 0; n < 8; ++n) {
+        p.line_texcoords = static_cast<uint8_t>(p.line_texcoords | bits(bp[su_scale + 2 * n], 18, 1) << n);
+        p.point_texcoords = static_cast<uint8_t>(p.point_texcoords | bits(bp[su_scale + 2 * n], 19, 1) << n);
+    }
 
     p.fog_a = fog_float(bp[fog_a]);
     p.fog_c = fog_float(bp[fog_c]);

@@ -674,6 +674,35 @@ TEST_CASE("gx material: coordinate scales decode as the texels each coordinate s
     CHECK_EQ(p.texcoord_size[7][1], 65536u);
 }
 
+TEST_CASE("gx material: line width, point size and their coordinate offsets decode as GX sets them") {
+    sl_gx_register_state s = fresh();
+    sl_gx_material_params p;
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.line_width, 0);
+    CHECK_EQ(p.point_texcoords, 0);
+    // GXSetLineWidth(18, GX_TO_EIGHTH) and GXSetPointSize(255, GX_TO_ONE), with the aspect-ratio bit; 0x22
+    // writes both, as GX keeps them in one register.
+    sl_gx_register_bp_write(&s, bp(0x22, 18 | 255u << 8 | 2u << 16 | 5u << 19 | 1u << 22));
+    // GXEnableTexOffsets: coordinates 1 take the line's offset, 2 and 7 the point's, 4 both. The odd registers
+    // are T's, whose bits 18 and 19 mean nothing.
+    sl_gx_register_bp_write(&s, bp(0x32, 1u << 18 | 15));
+    sl_gx_register_bp_write(&s, bp(0x34, 1u << 19));
+    sl_gx_register_bp_write(&s, bp(0x38, 3u << 18));
+    sl_gx_register_bp_write(&s, bp(0x3E, 1u << 19));
+    sl_gx_register_bp_write(&s, bp(0x33, 3u << 18));
+    std::memset(&p, 0xCD, sizeof p);
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.line_width, 18);
+    CHECK_EQ(p.point_size, 255);
+    CHECK_EQ(p.line_tex_offset, SL_GX_TO_EIGHTH);
+    CHECK_EQ(p.point_tex_offset, SL_GX_TO_ONE);
+    CHECK_EQ(p.line_aspect, 1);
+    CHECK_EQ(p.line_texcoords, 0x12);
+    CHECK_EQ(p.point_texcoords, 0x94);
+    CHECK_EQ(p.reserved2, 0);
+    CHECK_EQ(p.texcoord_size[1][0], 16u);
+}
+
 TEST_CASE("gx material: fog decodes as GXSetFog and GXSetFogRangeAdj set it") {
     sl_gx_register_state s = fresh();
     const fog_written w = set_fog(s, SL_GX_FOG_PERSP_EXP2, 10.0f, 300.0f, 0.5f, 1000.0f, 0x12, 0x34, 0x56);

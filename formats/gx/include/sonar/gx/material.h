@@ -227,6 +227,15 @@ typedef enum sl_gx_pixel_format {
     SL_GX_PF_YUV420 = 7
 } sl_gx_pixel_format;
 
+typedef enum sl_gx_tex_offset {
+    SL_GX_TO_ZERO = 0,
+    SL_GX_TO_SIXTEENTH = 1,
+    SL_GX_TO_EIGHTH = 2,
+    SL_GX_TO_FOURTH = 3,
+    SL_GX_TO_HALF = 4,
+    SL_GX_TO_ONE = 5
+} sl_gx_tex_offset;
+
 typedef enum sl_gx_ztex_op { SL_GX_ZT_DISABLE = 0, SL_GX_ZT_ADD = 1, SL_GX_ZT_REPLACE = 2 } sl_gx_ztex_op;
 
 typedef enum sl_gx_ztex_format { SL_GX_ZTF_Z8 = 0, SL_GX_ZTF_Z16 = 1, SL_GX_ZTF_Z24X8 = 2 } sl_gx_ztex_format;
@@ -452,6 +461,16 @@ typedef struct sl_gx_material_params {
     /* The texels coordinates n span in s and t, 1 to 65536: the coordinate scale GX sets to the size of the texture
        they sample, or GXSetTexCoordScaleManually's. */
     uint32_t texcoord_size[8][2];
+
+    /* GXSetLineWidth and GXSetPointSize: the width and size in sixths of a pixel, the offsets added to the
+       coordinates that take them across a line's width and a point's square, and the aspect-ratio flag, which
+       Dolphin ignores. Coordinates n take a line's or a point's offset when bit n of line_texcoords or
+       point_texcoords is set, as GXEnableTexOffsets sets it. */
+    uint8_t line_width, point_size;
+    uint8_t line_tex_offset, point_tex_offset; /* sl_gx_tex_offset; 6 and 7 are kept as written */
+    uint8_t line_texcoords, point_texcoords;
+    uint8_t line_aspect; /* 1 when the width is adjusted for the aspect ratio */
+    uint8_t reserved2;   /* 0 */
 } sl_gx_material_params;
 
 SL_API void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* material);

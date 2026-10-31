@@ -64,7 +64,7 @@ SDL_GPU loads Vulkan through SDL's video subsystem, even for a headless device. 
 |---|---|
 | No logic-op blending | Kits turn known logic-op uses into named passes, such as Twilight Princess's OR shadow packing. Any remaining use goes through a copy-and-combine pass that reads the destination as a texture. `gl` uses `glLogicOp` on desktop GL; GLES has no logic ops either. |
 | Mip LOD bias is ignored on Metal | Every backend applies LOD bias in the shader. |
-| No geometry shaders | Wide lines and sized points expand to quads in the vertex shader through vertex pulling. GX line width and point size are used by debug drawing and some particle systems. |
+| No geometry shaders | Wide lines and sized points expand to quads. The transitional GX front end expands them on the CPU, as Dolphin's geometry shader does, with GX's line and point coordinate offsets; the vertex shader will expand them through vertex pulling when draws keep their vertices on the GPU. GX line width and point size are used by debug drawing and some particle systems. |
 | No GPU timestamp queries | Dynamic resolution measures GPU time with fence intervals. |
 | No sampling of multisampled depth | Effects that need scene depth use a resolved or separate depth target. |
 | Fence and file-descriptor exhaustion during bulk texture creation (seen with SDL 3.4) | Uploads are batched into a bounded number of copy passes per frame. |
@@ -306,7 +306,7 @@ The decoders are in `formats/gx` (`sonar/gx/texture.h`). They take one mip level
 
 `sl_gx_texmap_decode` reads one of the eight texture maps from the BP registers: its address, size, format and level count, its TMEM and palette state, and its sampler state as the hardware encodes it.
 
-The transitional GX front end binds each texture map its TEV stages read in the draw's slot of the map's number. It finds the map's levels in memory or TMEM, decodes them to the native format (a CI format to RGBA8 through its palette), and makes a texture once per content hash of texels and palette. A map it cannot find leaves its slot empty, which the combiner reads as white. It maps the map's sampler state with `sl_gxf_sampler` and generates each vertex's coordinates on the CPU. Textures that no draw binds for 30 frames are released.
+The transitional GX front end binds each texture map its TEV stages read in the draw's slot of the map's number. It finds the map's levels in memory or TMEM, decodes them to the native format (a CI format to RGBA8 through its palette), and makes a texture once per content hash of texels and palette. A map it cannot find leaves its slot empty, which the combiner reads as white. It maps the map's sampler state with `sl_gxf_sampler` and generates each vertex's coordinates on the CPU. Textures that no draw binds for 30 frames are released. It draws GX's lines and points as quads of their width and size, expanded on the CPU, and offsets the coordinates GX offsets across a line and a point: by 1/16 to 1 on a line's right or lower side and a point's right and lower corners. GX's aspect-ratio flag for the width is decoded and ignored, as Dolphin ignores it.
 
 ## Materials
 

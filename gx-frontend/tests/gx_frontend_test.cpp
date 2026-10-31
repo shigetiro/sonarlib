@@ -224,30 +224,69 @@ TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, 
     Library library;
     sl_gxf* gxf = standard_frontend(true);
     List list;
-    // A vertex's own matrix index comes first: matrices 0 and 1 (XF row 3) move x by 1 and 2.
+    // A vertex's own matrix index comes first: matrices 0 and 1 (XF row 3) move x by 1 and 2, and z by -5.
     list.draw(SL_GX_TRIANGLES, 3).u8(0).vertex(0, 0, 0).u8(3).vertex(1, 0, 0).u8(3).vertex(0, 1, 0);
-    list.draw(SL_GX_LINES, 2).u8(0).vertex(0, 0, 0).u8(0).vertex(1, 0, 0);
-    list.draw(SL_GX_POINTS, 1).u8(3).vertex(5, 5, 5);
+    list.draw(SL_GX_TRIANGLES, 3).u8(0).vertex(0, 0, 0).u8(0).vertex(1, 0, 0).u8(0).vertex(0, 1, 0);
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
 
     const sl_resolved_frame f = record(gxf);
     REQUIRE_EQ(f.view_count, 1u);
-    REQUIRE_EQ(f.draw_count, 3u);
+    REQUIRE_EQ(f.draw_count, 2u);
     CHECK_EQ(f.draws[0].desc.xform_count, 0u); // positions are in view space already
-    CHECK_EQ(f.draws[1].desc.xform_count, 1u); // both line vertices share matrix 0
-    CHECK(f.draws[1].desc.mesh.id != f.draws[0].desc.mesh.id);
-    CHECK(f.draws[2].desc.mesh.id != f.draws[1].desc.mesh.id);
-    CHECK_EQ(f.draws[1].desc.range.count, 2u);
-    CHECK_EQ(f.draws[2].desc.range.first, 0u);
-    CHECK_EQ(f.draws[2].desc.range.count, 1u);
-    CHECK(f.draws[0].desc.material.id != f.draws[1].desc.material.id); // lines are not culled
-    CHECK_EQ(stats().meshes, 3u);
+    CHECK_EQ(f.draws[1].desc.xform_count, 1u); // all three share matrix 0
+    CHECK_EQ(f.draws[1].desc.mesh.id, f.draws[0].desc.mesh.id);
     const sl_gxf_vertex* v = nullptr;
     REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 6u);
     CHECK_EQ(v[0].position[0], 1.0f);
     CHECK_EQ(v[0].position[2], -5.0f);
     CHECK_EQ(v[1].position[0], 3.0f);
-    CHECK_EQ(v[3].position[0], 0.0f); // the line keeps model space
+    CHECK_EQ(v[4].position[0], 1.0f); // the shared draw keeps model space
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: lines and points draw as quads of their width and size, as Dolphin expands them") {
+    Library library;
+    sl_gxf* gxf = standard_frontend(true);
+    List list;
+    // Width and size 0 draw nothing. Then lines 2 pixels wide and points 3 pixels across.
+    list.draw(SL_GX_LINES, 2).u8(0).vertex(0, 0, 0).u8(0).vertex(1, 0, 0);
+    list.draw(SL_GX_POINTS, 1).u8(0).vertex(0, 0, 0);
+    list.bp(0x22u << 24 | 12u | 18u << 8);
+    // A line wider on screen than tall widens up and down, one taller than wide left and right. The point's
+    // matrix 1 moves its x by 2.
+    list.draw(SL_GX_LINES, 4).u8(0).vertex(0, 0, 0).u8(0).vertex(1, 0, 0).u8(0).vertex(0, 0, 0).u8(0).vertex(0, 1, 0);
+    list.draw(SL_GX_POINTS, 1).u8(3).vertex(5, 5, 0);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.view_count, 1u);
+    REQUIRE_EQ(f.draw_count, 1u); // lines and points are view-space triangles, not culled, so they merge
+    CHECK_EQ(f.draws[0].desc.xform_count, 0u);
+    CHECK_EQ(f.draws[0].desc.range.count, 18u);
+    const sl_gxf_vertex* v = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 12u);
+    // At w = 5, through a 640 x 480 viewport and a projection scaling x by 1.5 and y by 2, a pixel is 5 / 480
+    // of view space across and 5 / 480 up. Up on screen is +y in view space.
+    const float px = 5.0f / 480.0f, py = 5.0f / 480.0f;
+    const auto at = [&](uint32_t i, float x, float y) {
+        CHECK(std::fabs(v[i].position[0] - x) < 1e-5f);
+        CHECK(std::fabs(v[i].position[1] - y) < 1e-5f);
+        CHECK_EQ(v[i].position[2], -5.0f);
+    };
+    at(0, 1.0f, py); // the left end, above and below
+    at(1, 1.0f, -py);
+    at(2, 2.0f, py); // the right end
+    at(3, 2.0f, -py);
+    at(4, 1.0f - px, 0.0f); // the lower end, left and right
+    at(5, 1.0f + px, 0.0f);
+    at(6, 1.0f - px, 1.0f);
+    at(7, 1.0f + px, 1.0f);
+    at(8, 7.0f - 1.5f * px, 5.0f + 1.5f * py); // the point's top left, top right, bottom left and bottom right
+    at(9, 7.0f + 1.5f * px, 5.0f + 1.5f * py);
+    at(10, 7.0f - 1.5f * px, 5.0f - 1.5f * py);
+    at(11, 7.0f + 1.5f * px, 5.0f - 1.5f * py);
+    CHECK_EQ(v[11].color[0][0], 0xFF);
     CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);
 }

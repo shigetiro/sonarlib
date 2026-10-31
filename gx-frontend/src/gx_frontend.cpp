@@ -538,10 +538,10 @@ float light_scale(const uint32_t* xf_memory, uint32_t index, const float (&pos)[
     return attn * (c.diffuse == SL_GX_DF_SIGN ? diffuse : std::max(0.0f, diffuse));
 }
 
-// Texture coordinate texcoord's generated coordinates, divided by q, with colors as the lighting channels' colors
-// for the color generators: sl_gxf_texcoord.
+// Texture coordinate texcoord's generated coordinates, plus offset and divided by q, with colors as the lighting
+// channels' colors for the color generators: sl_gxf_texcoord.
 void texcoord_of(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v,
-                 const uint8_t (&colors)[2][4], uint32_t texcoord, float (&out)[2]);
+                 const uint8_t (&colors)[2][4], uint32_t texcoord, const float (&offset)[2], float (&out)[2]);
 
 // Lighting channel channel's color and alpha for vertex v, taking vtx as its vertex color: sl_gxf_channel_color.
 void channel_color(const sl_gx_material& m, const sl_gx_material_params& params, const uint32_t* xf_memory,
@@ -634,6 +634,7 @@ struct sl_gxf {
     // The frame being gathered.
     Vector<sl_gxf_vertex> vertices;
     Vector<uint32_t> indices[mesh_kind_count];
+    Vector<uint32_t> primitives; // a wide line or point draw's vertices, by primitive
     Vector<ViewKey> views;
     Vector<Draw> draws;
     Vector<PendingCopy> copies;
@@ -903,8 +904,12 @@ struct sl_gxf {
         scissor_corners(registers, left, top, right, bottom);
         if (!(view.viewport.width > 0.0f && view.viewport.height > 0.0f) || right < left || bottom < top)
             return 0; // nothing on screen
-        const uint32_t count = sl_gx_triangulate_count(draw.primitive, draw.vertex_count);
-        if (count == 0)
+        // Lines and points are drawn as quads, of their width and size in sixths of a pixel: none at 0.
+        const bool quads = kind != SL_PRIMITIVE_TRIANGLES;
+        const uint32_t sixths = kind == SL_PRIMITIVE_LINES ? params.line_width : params.point_size;
+        const uint32_t primitive_count = sl_gx_triangulate_count(draw.primitive, draw.vertex_count);
+        const uint32_t count = quads ? primitive_count / (kind == SL_PRIMITIVE_LINES ? 2u : 1u) * 6u : primitive_count;
+        if (count == 0 || (quads && sixths == 0))
             return 0;
         if (views.empty() || view_break || !(views.back() == view)) {
             if (!views.push_back(view))
@@ -914,7 +919,7 @@ struct sl_gxf {
 
         Draw d{};
         d.view = static_cast<uint32_t>(views.size() - 1);
-        d.kind = kind;
+        d.kind = quads ? uint32_t{SL_PRIMITIVE_TRIANGLES} : kind;
         d.count = count;
         d.material = material(key);
 
@@ -973,22 +978,9 @@ struct sl_gxf {
             color_texgen =
                 color_texgen || m.texgens[t].type == SL_GX_TEXGEN_COLOR0 || m.texgens[t].type == SL_GX_TEXGEN_COLOR1;
 
-        bool shared = true;
-        for (uint32_t i = 1; i < draw.vertex_count; ++i)
-            shared = shared && draw.vertices[i].position_matrix == draw.vertices[0].position_matrix;
-        d.transformed = shared;
-        d.matrix = position_matrix(xf_memory, draw.vertices[0].position_matrix);
-
-        const size_t base = vertices.size();
-        if (base + draw.vertex_count > UINT32_MAX || !vertices.resize(base + draw.vertex_count))
-            return 1;
-        for (uint32_t i = 0; i < draw.vertex_count; ++i) {
-            const sl_gx_vertex& in = draw.vertices[i];
-            sl_gxf_vertex& out = vertices[base + i];
-            if (shared)
-                std::memcpy(out.position, in.position, sizeof out.position);
-            else
-                transform(position_matrix(xf_memory, in.position_matrix), in.position, out.position);
+        // Each vertex's colors and coordinates, those in offset_coords offset by tex_offset.
+        const auto shade = [&](const sl_gx_vertex& in, uint32_t offset_coords, const float (&tex_offset)[2],
+                               sl_gxf_vertex& out) {
             static constexpr uint8_t white[4] = {255, 255, 255, 255};
             const auto vertex_color = [&](uint32_t c) -> const uint8_t (&)[4] {
                 return has_color[c] ? in.color[c] : has_color[0] ? in.color[0] : white;
@@ -1008,23 +1000,107 @@ struct sl_gxf {
                 uint8_t colors[2][4] = {};
                 for (uint32_t c = 0; c < 2 && color_texgen; ++c)
                     std::memcpy(colors[c], c < channels ? out.color[c] : vertex_color(c), sizeof colors[c]);
+                static constexpr float none[2] = {0.0f, 0.0f};
                 for (uint32_t n = 0; n < 8; ++n)
                     if ((coords >> n) & 1u)
-                        texcoord_of(m, xf_memory, in, colors, n, out.uv[n]);
+                        texcoord_of(m, xf_memory, in, colors, n, (offset_coords >> n) & 1u ? tex_offset : none,
+                                    out.uv[n]);
             }
-        }
+        };
 
-        Vector<uint32_t>& list = indices[kind];
+        Vector<uint32_t>& list = indices[d.kind];
         const size_t first = list.size();
         if (first + count > UINT32_MAX || !list.resize(first + count))
             return 1;
-        sl_gx_triangulate(draw.primitive, draw.vertex_count, static_cast<uint32_t>(base), list.data() + first, count);
         d.first = static_cast<uint32_t>(first);
+        const size_t base = vertices.size();
+        bool shared = !quads;
+        for (uint32_t i = 1; i < draw.vertex_count && shared; ++i)
+            shared = draw.vertices[i].position_matrix == draw.vertices[0].position_matrix;
+        d.transformed = shared;
+        d.matrix = position_matrix(xf_memory, draw.vertices[0].position_matrix);
+        if (!quads) {
+            if (base + draw.vertex_count > UINT32_MAX || !vertices.resize(base + draw.vertex_count))
+                return 1;
+            for (uint32_t i = 0; i < draw.vertex_count; ++i) {
+                const sl_gx_vertex& in = draw.vertices[i];
+                sl_gxf_vertex& out = vertices[base + i];
+                if (shared)
+                    std::memcpy(out.position, in.position, sizeof out.position);
+                else
+                    transform(position_matrix(xf_memory, in.position_matrix), in.position, out.position);
+                shade(in, 0, {0.0f, 0.0f}, out);
+            }
+            sl_gx_triangulate(draw.primitive, draw.vertex_count, static_cast<uint32_t>(base), list.data() + first,
+                              count);
+        } else {
+            // Dolphin's expansion, in view space: a line's ends move by half its width across it, left and right
+            // when it is taller on screen than wide, else up and down, and a point's corners by half its size each
+            // way. A line's right or lower side and a point's right and lower corners take the coordinate offsets.
+            // A move of the screen's x moves view space's alone, as a GX projection's x depends on x and z alone,
+            // and likewise y.
+            const bool lines = kind == SL_PRIMITIVE_LINES;
+            const uint32_t quad_count = count / 6;
+            if (base + uint64_t{quad_count} * 4 > UINT32_MAX || !vertices.resize(base + size_t{quad_count} * 4) ||
+                !primitives.resize(primitive_count))
+                return 1;
+            sl_gx_triangulate(draw.primitive, draw.vertex_count, 0, primitives.data(), primitive_count);
+            static constexpr float tex_divisors[8] = {0, 16, 8, 4, 2, 1, 1, 1};
+            const uint32_t code = lines ? params.line_tex_offset : params.point_tex_offset;
+            const float tex = tex_divisors[code & 7u] != 0.0f ? 1.0f / tex_divisors[code & 7u] : 0.0f;
+            const uint32_t offset_coords = tex != 0.0f ? (lines ? params.line_texcoords : params.point_texcoords) : 0u;
+            const float half = static_cast<float>(sixths) / 12.0f; // pixels
+            const sl_mat44& p = view.projection;
+            const float to_x = p.m[0][0] != 0.0f ? 2.0f / (view.viewport.width * p.m[0][0]) : 0.0f;
+            const float to_y = p.m[1][1] != 0.0f ? -2.0f / (view.viewport.height * p.m[1][1]) : 0.0f;
+            const auto clip = [&](const float (&v)[3], uint32_t row) {
+                return p.m[row][0] * v[0] + p.m[row][1] * v[1] + p.m[row][2] * v[2] + p.m[row][3];
+            };
+            const auto corner = [&](const sl_gx_vertex& in, const float (&v)[3], float x, float y, float s_offset,
+                                    float t_offset, sl_gxf_vertex& out) {
+                const float w = clip(v, 3);
+                out.position[0] = v[0] + x * to_x * w;
+                out.position[1] = v[1] + y * to_y * w;
+                out.position[2] = v[2];
+                shade(in, offset_coords, {s_offset, t_offset}, out);
+            };
+            for (uint32_t q = 0; q < quad_count; ++q) {
+                const uint32_t at = static_cast<uint32_t>(base) + 4 * q;
+                sl_gxf_vertex* out = &vertices[at];
+                if (lines) {
+                    const sl_gx_vertex& a = draw.vertices[primitives[2 * q]];
+                    const sl_gx_vertex& b = draw.vertices[primitives[2 * q + 1]];
+                    float va[3], vb[3];
+                    transform(position_matrix(xf_memory, a.position_matrix), a.position, va);
+                    transform(position_matrix(xf_memory, b.position_matrix), b.position, vb);
+                    const float dx = std::fabs(clip(va, 0) / clip(va, 3) - clip(vb, 0) / clip(vb, 3));
+                    const float dy = std::fabs(clip(va, 1) / clip(va, 3) - clip(vb, 1) / clip(vb, 3));
+                    const bool tall = view.viewport.height * dy > view.viewport.width * dx;
+                    const float x = tall ? half : 0.0f, y = tall ? 0.0f : half;
+                    corner(a, va, -x, -y, 0.0f, 0.0f, out[0]);
+                    corner(a, va, x, y, tex, 0.0f, out[1]);
+                    corner(b, vb, -x, -y, 0.0f, 0.0f, out[2]);
+                    corner(b, vb, x, y, tex, 0.0f, out[3]);
+                } else {
+                    const sl_gx_vertex& c = draw.vertices[primitives[q]];
+                    float vc[3];
+                    transform(position_matrix(xf_memory, c.position_matrix), c.position, vc);
+                    corner(c, vc, -half, -half, 0.0f, 0.0f, out[0]);
+                    corner(c, vc, half, -half, tex, 0.0f, out[1]);
+                    corner(c, vc, -half, half, 0.0f, tex, out[2]);
+                    corner(c, vc, half, half, tex, tex, out[3]);
+                }
+                uint32_t* tri = list.data() + first + 6 * q;
+                const uint32_t order[6] = {0, 1, 2, 1, 3, 2};
+                for (uint32_t k = 0; k < 6; ++k)
+                    tri[k] = at + order[k];
+            }
+        }
 
         if (!draws.empty()) {
             Draw& last = draws.back();
-            if (last.view == d.view && last.kind == kind && last.material.id == d.material.id &&
-                last.transformed == shared && last.first + last.count == first &&
+            if (last.view == d.view && last.kind == d.kind && last.material.id == d.material.id &&
+                last.transformed == d.transformed && last.first + last.count == first &&
                 (!shared || std::memcmp(&last.matrix, &d.matrix, sizeof d.matrix) == 0) && same_textures(last, d) &&
                 std::memcmp(&last.params, &d.params, sizeof d.params) == 0) {
                 last.count += count;
@@ -1602,14 +1678,14 @@ void texgen_output(const sl_gx_material& m, const uint32_t* xf_memory, const sl_
 }
 
 void texcoord_of(const sl_gx_material& m, const uint32_t* xf_memory, const sl_gx_vertex& v,
-                 const uint8_t (&colors)[2][4], uint32_t texcoord, float (&out)[2]) {
+                 const uint8_t (&colors)[2][4], uint32_t texcoord, const float (&offset)[2], float (&out)[2]) {
     float stq[3];
     texgen_output(m, xf_memory, v, colors, texcoord, 0, stq);
     const bool projected =
         texcoord < 8 && m.texgens[texcoord].projected && m.texgens[texcoord].type == SL_GX_TEXGEN_REGULAR;
     const float q = projected && stq[2] != 0.0f ? stq[2] : 1.0f;
-    out[0] = stq[0] / q;
-    out[1] = stq[1] / q;
+    out[0] = (stq[0] + offset[0]) / q;
+    out[1] = (stq[1] + offset[1]) / q;
 }
 
 } // namespace
@@ -1629,7 +1705,7 @@ void sl_gxf_texcoord(const sl_gx_material* material, const sl_gx_material_params
             std::memcpy(colors[c], vertex->color[c], sizeof colors[c]);
     }
     float uv[2];
-    texcoord_of(*material, xf_memory, *vertex, colors, texcoord, uv);
+    texcoord_of(*material, xf_memory, *vertex, colors, texcoord, {0.0f, 0.0f}, uv);
     out[0] = uv[0];
     out[1] = uv[1];
 }

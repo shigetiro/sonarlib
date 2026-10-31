@@ -606,3 +606,72 @@ SCENE(gx_texture_formats) {
 
     play(s, memory);
 }
+
+// Lines and points through the front end, drawn as Dolphin expands them, on textured_efb's EFB with back faces
+// culled, which leaves them alone. Lines 1, 2, 3 and 6 pixels wide across, and 1, 2 and 3 down; a strip 4 wide
+// whose steep segments widen across and whose shallow one widens up and down, its corners red, green, blue and
+// yellow; points 1, 2, 3, 4 and 8 pixels across. Then an 8 x 8 RGB565 texture of red, green, blue and white
+// quarters on lines 8 wide and points 16 across: the lines' coordinates offset by one across their width, the
+// points' by one, by a half from the texture's middle, and not at all for coordinates without the offset.
+SCENE(gx_lines_and_points, 2, 0.01) {
+    Memory memory;
+    std::vector<uint16_t> quarters(64);
+    const uint16_t colors[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+    for (uint32_t tile = 0; tile < 4; ++tile)
+        for (uint32_t i = 0; i < 16; ++i)
+            quarters[16 * tile + i] = colors[tile];
+    const uint32_t texture = memory.add16(quarters);
+
+    Stream s;
+    textured_efb(s);
+    s.bp(0xC0, color_pass).bp(0xC1, alpha_pass);
+    // GXSetLineWidth and GXSetPointSize, in sixths of a pixel, with their coordinate offsets.
+    const auto widths = [&s](uint32_t line, uint32_t point, sl_gx_tex_offset line_offset = SL_GX_TO_ZERO,
+                             sl_gx_tex_offset point_offset = SL_GX_TO_ZERO) {
+        s.bp(0x22,
+             line | point << 8 | static_cast<uint32_t>(line_offset) << 16 | static_cast<uint32_t>(point_offset) << 19);
+    };
+    const auto line = [&s](float x0, float y0, float x1, float y1, uint32_t rgba) {
+        s.draw(0xA8, 2).vertex(x0, y0, 0, rgba, 0, 0).vertex(x1, y1, 0, rgba, 0, 0);
+    };
+    const auto point = [&s](float x, float y, uint32_t rgba) { s.draw(0xB8, 1).vertex(x, y, 0, rgba, 0, 0); };
+
+    widths(6, 6);
+    line(8, 6.5f, 72, 6.5f, 0xFF4040FF);
+    line(80.5f, 4, 80.5f, 40, 0xFF4040FF);
+    point(10.5f, 52.5f, 0xFFFFFFFF);
+    widths(12, 12);
+    line(8, 12, 72, 12, 0x40FF40FF);
+    line(86, 4, 86, 40, 0x40FF40FF);
+    point(20, 52, 0xFFFFFFFF);
+    widths(18, 18);
+    line(8, 18.5f, 72, 18.5f, 0x4040FFFF);
+    line(93.5f, 4, 93.5f, 40, 0x4040FFFF);
+    point(30.5f, 52.5f, 0xFFFFFFFF);
+    widths(36, 24);
+    line(8, 28, 72, 28, 0xFFFF40FF);
+    point(42, 52, 0xFFFF40FF);
+    widths(24, 48);
+    s.draw(0xB0, 4)
+        .vertex(102, 8, 0, 0xFF0000FF, 0, 0)
+        .vertex(120, 36, 0, 0x00FF00FF, 0, 0)
+        .vertex(130, 8, 0, 0x0000FFFF, 0, 0)
+        .vertex(156, 20, 0, 0xFFFF00FF, 0, 0);
+    point(60, 52, 0x40FFFFFF);
+
+    texmap(s, 1, 1, 8, 8, SL_GX_TF_RGB565, texture);
+    s.bp(0x30, 7u | 1u << 18 | 1u << 19);
+    s.bp(0xC0, color_replace).bp(0xC1, alpha_pass);
+    // Across the width the offset runs s from 0 to 1, top to bottom or left to right; t runs along each line.
+    widths(48, 96, SL_GX_TO_ONE, SL_GX_TO_ONE);
+    s.draw(0xA8, 2).vertex(96, 64, 0, 0xFFFFFFFF, 0, 0).vertex(152, 64, 0, 0xFFFFFFFF, 0, 7);
+    s.draw(0xA8, 2).vertex(124, 76, 0, 0xFFFFFFFF, 0, 0).vertex(124, 116, 0, 0xFFFFFFFF, 0, 5);
+    s.draw(0xB8, 1).vertex(24, 80, 0, 0xFFFFFFFF, 0, 0);
+    widths(48, 96, SL_GX_TO_ONE, SL_GX_TO_HALF);
+    s.draw(0xB8, 1).vertex(48, 80, 0, 0xFFFFFFFF, 0.25f, 0.25f);
+    s.bp(0x30, 7u);
+    s.draw(0xB8, 1).vertex(72, 80, 0, 0xFFFFFFFF, 0.75f, 0.25f);
+    s.draw(0xB8, 1).vertex(72, 104, 0, 0xFFFFFFFF, 0.25f, 0.75f);
+
+    play(s, memory);
+}

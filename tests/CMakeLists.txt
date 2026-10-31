@@ -134,6 +134,15 @@ if(TARGET sonar_shaders)
                 -DSPIRV_VAL=${SONAR_SPIRV_VAL} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_shaders.cmake")
 endif()
 
+if(SONAR_INSTALL)
+    # The installed package, found by a port's build (tests/package, cmake/SonarInstall.cmake).
+    sl_add_test(package TIER unit COMMAND "${CMAKE_COMMAND}" -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/package "-DGENERATOR=${CMAKE_GENERATOR}"
+                -DC_COMPILER=${CMAKE_C_COMPILER} -DCXX_COMPILER=${CMAKE_CXX_COMPILER} "-DC_FLAGS=${CMAKE_C_FLAGS}"
+                "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DLINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_package.cmake")
+endif()
+
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}

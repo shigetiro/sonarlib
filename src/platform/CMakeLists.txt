@@ -8,7 +8,7 @@ else()
     add_library(sonar_platform STATIC null_platform.cpp)
 endif()
 target_include_directories(sonar_platform
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     # The input.h types the events carry; the backend calls nothing in core.
     PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(sonar_platform PUBLIC sonar::base)

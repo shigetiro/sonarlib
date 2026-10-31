@@ -1,0 +1,57 @@
+# Installs sonarlib as the CMake package sonarlib (architecture.md, Dependencies): find_package(sonarlib) provides
+# sonar::base, sonar::core, sonar::fmt_gx, sonar::gx_frontend and, with the overlay, sonar::imgui. The libraries
+# are static, so the private ones they link (the platform and GPU backends, the built-in shaders) install too,
+# without headers, and the package finds SDL3 the way this build did. SDL built from source installs beside
+# sonarlib (cmake/SonarSdl3.cmake). sonar_add_shaders and the host tools are not part of the package.
+
+include(CMakePackageConfigHelpers)
+set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
+
+set(_sl_install_targets sonar_base sonar_platform sonar_gpu sonar_core sonar_fmt_gx sonar_gx_frontend)
+set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
+set_target_properties(sonar_platform PROPERTIES EXPORT_NAME platform)
+set_target_properties(sonar_gpu PROPERTIES EXPORT_NAME gpu)
+set_target_properties(sonar_core PROPERTIES EXPORT_NAME core)
+set_target_properties(sonar_fmt_gx PROPERTIES EXPORT_NAME fmt_gx)
+set_target_properties(sonar_gx_frontend PROPERTIES EXPORT_NAME gx_frontend)
+if(TARGET sonar_shaders)
+    set_target_properties(sonar_shaders PROPERTIES EXPORT_NAME shaders)
+    list(APPEND _sl_install_targets sonar_shaders)
+endif()
+if(TARGET sonar_imgui)
+    set_target_properties(sonar_imgui PROPERTIES EXPORT_NAME imgui)
+    list(APPEND _sl_install_targets sonar_imgui)
+endif()
+
+install(TARGETS ${_sl_install_targets} EXPORT sonarlibTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(EXPORT sonarlibTargets NAMESPACE sonar:: DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
+
+# The public headers: core's, base's, the format modules' and the front end's.
+foreach(dir include src/base/include formats/gx/include gx-frontend/include)
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/${dir}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+endforeach()
+if(TARGET sonar_imgui)
+    # ImGui's headers with sonarlib's configuration, for ports that draw their own overlay pages.
+    install(FILES
+        "${imgui_SOURCE_DIR}/imgui.h"
+        "${imgui_SOURCE_DIR}/imconfig.h"
+        "${PROJECT_SOURCE_DIR}/src/imgui/sonar_imconfig.h"
+        "${PROJECT_SOURCE_DIR}/src/imgui/sonar_imgui_hooks.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/sonar/imgui")
+endif()
+
+if(SONAR_WITH_SDL3)
+    set(SONAR_PACKAGE_SDL3 "${SONAR_SDL3_TARGET}")
+else()
+    set(SONAR_PACKAGE_SDL3 "")
+endif()
+configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/sonarlibConfig.cmake.in"
+    "${PROJECT_BINARY_DIR}/sonarlibConfig.cmake" INSTALL_DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
+write_basic_package_version_file("${PROJECT_BINARY_DIR}/sonarlibConfigVersion.cmake"
+    COMPATIBILITY SameMinorVersion)
+install(FILES "${PROJECT_BINARY_DIR}/sonarlibConfig.cmake" "${PROJECT_BINARY_DIR}/sonarlibConfigVersion.cmake"
+    DESTINATION "${SONAR_INSTALL_CMAKEDIR}")

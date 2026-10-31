@@ -2,7 +2,8 @@
 # (architecture.md rule 5).
 add_library(sonar_gx_frontend STATIC src/gx_frontend.cpp)
 add_library(sonar::gx_frontend ALIAS sonar_gx_frontend)
-target_include_directories(sonar_gx_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(sonar_gx_frontend PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+                                                   "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(sonar_gx_frontend PUBLIC sonar::core sonar::fmt_gx)
 sl_target_defaults(sonar_gx_frontend)
 

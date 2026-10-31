@@ -1,0 +1,12 @@
+# sonarlib's CMake package (cmake/SonarInstall.cmake).
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+# The SDL3 the backends linked, from this prefix when sonarlib built it from source.
+if(NOT "@SONAR_PACKAGE_SDL3@" STREQUAL "")
+    find_dependency(SDL3 3.4 CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/sonarlibTargets.cmake")
+check_required_components(sonarlib)

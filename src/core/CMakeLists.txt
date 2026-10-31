@@ -52,7 +52,7 @@ add_library(sonar_core STATIC
 )
 add_library(sonar::core ALIAS sonar_core)
 target_include_directories(sonar_core
-    PUBLIC "${PROJECT_SOURCE_DIR}/include"
+    PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
 # The GPU sink draws with the built-in shaders; without them it is a stub that fails to start.

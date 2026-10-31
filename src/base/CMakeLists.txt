@@ -12,7 +12,7 @@ add_library(sonar_base STATIC
 )
 add_library(sonar::base ALIAS sonar_base)
 target_include_directories(sonar_base
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE "${PROJECT_SOURCE_DIR}/third_party/xxhash")
 target_link_libraries(sonar_base PUBLIC Threads::Threads)
 sl_target_defaults(sonar_base)

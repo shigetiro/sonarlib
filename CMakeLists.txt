@@ -11,12 +11,15 @@ if(SONAR_HOST_BIG_ENDIAN)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(GNUInstallDirs)
 include(SonarTargets)
 include(SonarTools)
 
 option(SONAR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (the CI presets enable this)" OFF)
 option(SONAR_BUILD_TESTS "Build sonarlib's tests" ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL})
+option(SONAR_INSTALL "Install sonarlib as the CMake package sonarlib, for find_package (cmake/SonarInstall.cmake)"
+       ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_BUILD_TOOLS "Build sonarlib's host tools: sl-symbols, sl-dump-compare" ON)
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers to run (unit, synthetic, gpu, corpus, port); check-tests fails if any of their tests did not run")
@@ -78,6 +81,10 @@ endif()
 # The tests run the examples, so they build with either.
 if(SONAR_BUILD_EXAMPLES OR SONAR_BUILD_TESTS)
     add_subdirectory(examples)
+endif()
+
+if(SONAR_INSTALL)
+    include(SonarInstall)
 endif()
 
 if(SONAR_BUILD_TESTS)

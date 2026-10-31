@@ -2,7 +2,8 @@
 add_library(sonar_fmt_gx STATIC src/dff.cpp src/display_list.cpp src/material.cpp src/mesh.cpp
     src/texture.cpp)
 add_library(sonar::fmt_gx ALIAS sonar_fmt_gx)
-target_include_directories(sonar_fmt_gx PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(sonar_fmt_gx PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+                                              "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(sonar_fmt_gx PUBLIC sonar::base)
 sl_target_defaults(sonar_fmt_gx)
 

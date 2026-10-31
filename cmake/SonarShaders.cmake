@@ -313,7 +313,7 @@ const sl_shader_blob_library ${library} = {sets, ${count}u};
     file(CONFIGURE OUTPUT "${out_dir}/manifest.txt" CONTENT "${manifest_text}\n" @ONLY)
 
     target_sources(${target} PRIVATE ${sources} "${out_dir}/${library}.cpp")
-    target_include_directories(${target} PUBLIC "${out_dir}/include")
+    target_include_directories(${target} PUBLIC "$<BUILD_INTERFACE:${out_dir}/include>")
     target_link_libraries(${target} PUBLIC sonar::base)
     set_property(TARGET ${target} APPEND PROPERTY SONAR_SHADER_MANIFESTS "${out_dir}/manifest.txt")
 endfunction()

@@ -29,7 +29,9 @@ add_library(sonar_imgui STATIC
 add_library(sonar::imgui ALIAS sonar_imgui)
 # ImGui's headers are system headers to sonarlib, so its warnings never fail sonarlib's -Werror build; its own
 # sources build without sonarlib's warning set. Floating-point contraction stays off, as everywhere else.
-target_include_directories(sonar_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/src/imgui")
+target_include_directories(sonar_imgui SYSTEM PUBLIC
+    "$<BUILD_INTERFACE:${imgui_SOURCE_DIR}>" "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/imgui>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/sonar/imgui>")
 target_compile_definitions(sonar_imgui PUBLIC IMGUI_USER_CONFIG="sonar_imconfig.h")
 target_link_libraries(sonar_imgui PRIVATE sonar::base)
 set_target_properties(sonar_imgui PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

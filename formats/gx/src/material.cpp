@@ -5,11 +5,16 @@
 #include <sonar/base/endian.h>
 
 #include <cstddef>
+#include <cstring>
 
 namespace {
 
 enum : uint32_t {
     gen_mode = 0x00,
+    ind_matrix = 0x06,
+    tev_indirect = 0x10,
+    ind_scale = 0x25,
+    ind_order = 0x27,
     tev_order = 0x28,
     z_mode = 0x40,
     blend_mode = 0x41,
@@ -17,6 +22,12 @@ enum : uint32_t {
     pe_control = 0x43,
     tev_color_env = 0xC0,
     tev_color = 0xE0,
+    fog_range = 0xE8,
+    fog_a = 0xEE,
+    fog_b_magnitude = 0xEF,
+    fog_b_shift = 0xF0,
+    fog_c = 0xF1,
+    fog_color = 0xF2,
     alpha_compare = 0xF3,
     ztex_bias = 0xF4,
     ztex_mode = 0xF5,
@@ -39,10 +50,12 @@ enum : uint32_t {
 constexpr uint32_t all_bits = 0xFFFFFF;
 constexpr uint32_t xf_first = 0x1000;
 
-static_assert(sizeof(sl_gx_tev_stage) == 25, "sl_gx_tev_stage has padding");
+static_assert(sizeof(sl_gx_tev_stage) == 34 && sizeof(sl_gx_ind_stage) == 4, "a TEV struct has padding");
 static_assert(sizeof(sl_gx_texgen) == 8 && sizeof(sl_gx_channel_ctrl) == 6, "a vertex-side struct has padding");
-static_assert(sizeof(sl_gx_material) == 540 && offsetof(sl_gx_material, ztex_bias) == 536,
+static_assert(sizeof(sl_gx_material) == 704 && offsetof(sl_gx_material, ztex_bias) == 700,
               "sl_gx_material has padding");
+static_assert(sizeof(sl_gx_material_params) == 160 && offsetof(sl_gx_material_params, reserved) == 157,
+              "sl_gx_material_params has padding");
 
 constexpr uint8_t bits(uint32_t v, uint32_t shift, uint32_t count) {
     return static_cast<uint8_t>((v >> shift) & ((1u << count) - 1));
@@ -72,6 +85,29 @@ sl_gx_tev_combiner combiner(uint32_t v, uint32_t input_bits, uint32_t input_shif
     c.clamp = bits(v, 19, 1);
     c.dest = bits(v, 22, 2);
     return c;
+}
+
+// GXSetTevIndirect's matrix selection is the GPU's matrix and its kind, side by side.
+sl_gx_tev_indirect tev_indirect_of(uint32_t v) {
+    sl_gx_tev_indirect t{};
+    t.ind_stage = bits(v, 0, 2);
+    t.format = bits(v, 2, 2);
+    t.bias = bits(v, 4, 3);
+    t.bump_alpha = bits(v, 7, 2);
+    t.matrix = bits(v, 9, 4);
+    t.wrap_s = bits(v, 13, 3);
+    t.wrap_t = bits(v, 16, 3);
+    t.utc_lod = bits(v, 19, 1);
+    t.add_prev = bits(v, 20, 1);
+    return t;
+}
+
+// The fog's A and C: a float's sign, exponent and top 11 mantissa bits.
+float fog_float(uint32_t v) {
+    const uint32_t f = (v >> 19 & 1) << 31 | (v >> 11 & 0xFF) << 23 | (v & 0x7FF) << 12;
+    float out;
+    std::memcpy(&out, &f, sizeof out);
+    return out;
 }
 
 // The rasterized color a stage's order selects; the reserved selections read as zero.
@@ -186,6 +222,17 @@ void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* ma
         const uint32_t ksel = bp[tev_ksel + s / 2];
         stage.konst_color = bits(ksel, (s & 1) ? 14 : 4, 5);
         stage.konst_alpha = bits(ksel, (s & 1) ? 19 : 9, 5);
+
+        stage.indirect = tev_indirect_of(bp[tev_indirect + s]);
+    }
+    // Indirect stage n's order is 6 bits from bit 6n; its scales, 8 bits from bit 8n of the register for its pair.
+    for (uint32_t n = 0; n < m.indirect_count && n < 4; ++n) {
+        sl_gx_ind_stage& ind = m.ind_stages[n];
+        ind.texmap = bits(bp[ind_order], 6 * n, 3);
+        ind.texcoord = bits(bp[ind_order], 6 * n + 3, 3);
+        const uint32_t scale = bp[ind_scale + n / 2], shift = (n & 1) * 8;
+        ind.scale_s = bits(scale, shift, 4);
+        ind.scale_t = bits(scale, shift + 4, 4);
     }
     // Swap table n takes red and green from ksel 2n, blue and alpha from ksel 2n + 1.
     for (uint32_t n = 0; n < 4; ++n) {
@@ -232,6 +279,8 @@ void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* ma
     m.ztex_bias = bp[ztex_bias] & all_bits;
     m.ztex_format = bits(bp[ztex_mode], 0, 2);
     m.ztex_op = bits(bp[ztex_mode], 2, 2);
+    m.fog_type = static_cast<uint8_t>(bits(bp[fog_c], 21, 3) | bits(bp[fog_c], 20, 1) << 3);
+    m.fog_range = bits(bp[fog_range], 10, 1);
 
     const uint32_t* xf = state->xf;
     m.xf_texgen_count = bits(xf[xf_texgen_count], 0, 4);
@@ -246,12 +295,14 @@ void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* ma
     *material = m;
 }
 
-void sl_gx_material_colors_decode(const sl_gx_register_state* state, sl_gx_material_colors* colors) {
-    if (!colors)
+void sl_gx_material_params_decode(const sl_gx_register_state* state, sl_gx_material_params* params) {
+    if (!params)
         return;
-    *colors = sl_gx_material_colors{};
-    if (!state)
+    sl_gx_material_params p{};
+    if (!state) {
+        *params = p;
         return;
+    }
     const auto unpack = [](const uint32_t (&regs)[8], int16_t (&out)[4][4]) {
         for (uint32_t i = 0; i < 4; ++i) {
             const uint32_t ra = regs[2 * i], bg = regs[2 * i + 1];
@@ -261,10 +312,38 @@ void sl_gx_material_colors_decode(const sl_gx_register_state* state, sl_gx_mater
             out[i][3] = signed11(ra, 12);
         }
     };
-    unpack(state->tev_color, colors->tev);
-    unpack(state->konst_color, colors->konst);
+    unpack(state->tev_color, p.tev);
+    unpack(state->konst_color, p.konst);
     for (uint32_t i = 0; i < 2; ++i) {
-        rgba8(state->xf[xf_ambient + i], colors->ambient[i]);
-        rgba8(state->xf[xf_material + i], colors->material[i]);
+        rgba8(state->xf[xf_ambient + i], p.ambient[i]);
+        rgba8(state->xf[xf_material + i], p.material[i]);
     }
+
+    const uint32_t* bp = state->bp;
+    // Each matrix is three registers, one per column, with two bits of the scale's exponent atop each. The GPU
+    // ignores the last register's second bit, which GX sets only for exponents it does not take.
+    for (uint32_t i = 0; i < 3; ++i) {
+        uint32_t scale = 0;
+        for (uint32_t col = 0; col < 3; ++col) {
+            const uint32_t v = bp[ind_matrix + 3 * i + col];
+            p.ind_matrix[i][0][col] = signed11(v, 0);
+            p.ind_matrix[i][1][col] = signed11(v, 11);
+            scale |= uint32_t{bits(v, 22, 2)} << (2 * col);
+        }
+        p.ind_scale_exp[i] = static_cast<int8_t>(static_cast<int32_t>(scale & 0x1F) - 17);
+    }
+
+    p.fog_a = fog_float(bp[fog_a]);
+    p.fog_c = fog_float(bp[fog_c]);
+    p.fog_b_magnitude = bp[fog_b_magnitude] & all_bits;
+    p.fog_b_shift = bits(bp[fog_b_shift], 0, 5);
+    for (uint32_t i = 0; i < 3; ++i)
+        p.fog_color[i] = bits(bp[fog_color], 16 - 8 * i, 8);
+    p.fog_range_center = static_cast<int16_t>(static_cast<int32_t>(bp[fog_range] & 0x3FF) - 342);
+    for (uint32_t i = 0; i < 5; ++i) {
+        const uint32_t k = bp[fog_range + 1 + i];
+        p.fog_range_k[2 * i] = static_cast<uint16_t>(k & 0xFFF);
+        p.fog_range_k[2 * i + 1] = static_cast<uint16_t>(k >> 12 & 0xFFF);
+    }
+    *params = p;
 }

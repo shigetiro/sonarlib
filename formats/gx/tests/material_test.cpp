@@ -1,11 +1,12 @@
 // GX materials from register state (material.h): BP writes and their mask, the combiner registers and konst colors
-// sharing their addresses, XF register writes, and decoding the combiner, pixel-engine, texture-coordinate and
-// lighting-channel state GX's own register-writing functions set. The BP writes are encoded as the SDK's GD library
-// encodes them, the XF writes as GXSetTexCoordGen2 and GXSetChanCtrl do.
+// sharing their addresses, XF register writes, and decoding the combiner, indirect, fog, pixel-engine,
+// texture-coordinate and lighting-channel state GX's own register-writing functions set. The BP writes are encoded as
+// the SDK's GD library encodes them, the XF writes as GXSetTexCoordGen2 and GXSetChanCtrl do.
 #include <sonar/gx/material.h>
 
 #include "sl_test.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -38,6 +39,72 @@ uint32_t tev_order(uint32_t even_stage, uint32_t map0, uint32_t coord0, uint32_t
 
 uint32_t gen_mode(uint32_t texgens, uint32_t channels, uint32_t stages, uint32_t hw_cull, uint32_t indirect) {
     return bp(0x00, texgens | channels << 4 | (stages - 1) << 10 | hw_cull << 14 | indirect << 16);
+}
+
+// GXSetTevIndirect's.
+uint32_t tev_indirect(uint32_t stage, uint32_t ind_stage, uint32_t format, uint32_t bias, uint32_t matrix,
+                      uint32_t wrap_s, uint32_t wrap_t, uint32_t add_prev, uint32_t utc_lod, uint32_t alpha) {
+    return bp(0x10 + stage, ind_stage | format << 2 | bias << 4 | alpha << 7 | matrix << 9 | wrap_s << 13 |
+                                wrap_t << 16 | utc_lod << 19 | add_prev << 20);
+}
+
+// GXSetIndTexMtx's three writes.
+void ind_matrix(sl_gx_register_state& s, uint32_t id, const float (&offset)[2][3], int scale_exp) {
+    const auto scale = static_cast<uint32_t>(scale_exp + 17);
+    for (uint32_t col = 0; col < 3; ++col) {
+        const uint32_t m0 = static_cast<uint32_t>(static_cast<int>(1024.0f * offset[0][col])) & 0x7FF;
+        const uint32_t m1 = static_cast<uint32_t>(static_cast<int>(1024.0f * offset[1][col])) & 0x7FF;
+        sl_gx_register_bp_write(&s, bp(0x06 + 3 * id + col, m0 | m1 << 11 | (scale >> (2 * col) & 3) << 22));
+    }
+}
+
+// A float as GXSetFog writes it: sign, exponent and the top 11 mantissa bits.
+uint32_t fog_float(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    return (u >> 12 & 0x7FF) | (u >> 23 & 0xFF) << 11 | (u >> 31) << 19;
+}
+
+float truncated(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    u &= ~0xFFFu;
+    std::memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+struct fog_written {
+    float a, c;
+    uint32_t b_magnitude, b_shift;
+};
+
+// GXSetFog's, with the projection in bit 20 as the later SDKs write it.
+fog_written set_fog(sl_gx_register_state& s, uint32_t type, float startz, float endz, float nearz, float farz,
+                    uint32_t r, uint32_t g, uint32_t b) {
+    const float A = (farz * nearz) / ((farz - nearz) * (endz - startz));
+    const float B = farz / (farz - nearz);
+    const float C = startz / (endz - startz);
+    float b_mant = B;
+    int b_expn = 0;
+    while (b_mant > 1.0f) {
+        b_mant *= 0.5f;
+        ++b_expn;
+    }
+    while (b_mant > 0.0f && b_mant < 0.5f) {
+        b_mant *= 2.0f;
+        --b_expn;
+    }
+    fog_written w{};
+    w.a = A / static_cast<float>(1 << (b_expn + 1));
+    w.c = C;
+    w.b_magnitude = static_cast<uint32_t>(8.388638e6f * b_mant);
+    w.b_shift = static_cast<uint32_t>(b_expn + 1);
+    sl_gx_register_bp_write(&s, bp(0xEE, fog_float(w.a)));
+    sl_gx_register_bp_write(&s, bp(0xEF, w.b_magnitude & 0xFFFFFF));
+    sl_gx_register_bp_write(&s, bp(0xF0, w.b_shift & 0x1F));
+    sl_gx_register_bp_write(&s, bp(0xF1, fog_float(w.c) | (type >> 3) << 20 | (type & 7) << 21));
+    sl_gx_register_bp_write(&s, bp(0xF2, b | g << 8 | r << 16));
+    return w;
 }
 
 // GXSetChanCtrl's: the diffuse function is dropped for specular attenuation, and the attenuation bits say not NONE
@@ -122,9 +189,9 @@ TEST_CASE("gx material: combiner registers and konst colors share their addresse
     sl_gx_register_bp_write(&s, bp(0xE5, 1u << 23 | 0xFF << 12 | 0x0B)); // konst green 255, blue 11
     CHECK_EQ(s.bp[0xE4], 1u << 23 | 0x0C << 12 | 0x0Au);
 
-    sl_gx_material_colors c;
+    sl_gx_material_params c;
     std::memset(&c, 0x55, sizeof c);
-    sl_gx_material_colors_decode(&s, &c);
+    sl_gx_material_params_decode(&s, &c);
     CHECK_EQ(c.tev[2][0], -1024);
     CHECK_EQ(c.tev[2][1], 1023);
     CHECK_EQ(c.tev[2][2], 16);
@@ -146,7 +213,7 @@ TEST_CASE("gx material: combiner registers and konst colors share their addresse
     sl_gx_register_bp_write(&s, bp(0xE6, 0x000123));
     sl_gx_register_bp_write(&s, bp(0xFE, 0x0007FF));
     sl_gx_register_bp_write(&s, bp(0xE4, 0x000005));
-    sl_gx_material_colors_decode(&s, &c);
+    sl_gx_material_params_decode(&s, &c);
     CHECK_EQ(c.tev[3][0], 0x123);
     CHECK_EQ(c.konst[2][0], 5);
     CHECK_EQ(c.konst[2][3], 12);
@@ -377,7 +444,7 @@ TEST_CASE("gx material: texture coordinate generators decode as GX set them") {
     const sl_gx_material m = decode(s);
     CHECK_EQ(m.xf_texgen_count, 5);
     CHECK_EQ(m.dual_texture, 1);
-    CHECK_EQ(m.reserved, 0);
+    CHECK_EQ(m.reserved[0] | m.reserved[1] | m.reserved[2], 0);
     const sl_gx_texgen* t = m.texgens;
     CHECK_EQ(t[0].type, SL_GX_TEXGEN_REGULAR);
     CHECK_EQ(t[0].projected, 1);
@@ -474,9 +541,9 @@ TEST_CASE("gx material: ambient and material colors decode as RGBA8") {
     xf(s, 0x100B, 0x55667788);
     xf(s, 0x100C, 0x99AABBCC);
     xf(s, 0x100D, 0xDDEEFF01);
-    sl_gx_material_colors c;
+    sl_gx_material_params c;
     std::memset(&c, 0xCD, sizeof c);
-    sl_gx_material_colors_decode(&s, &c);
+    sl_gx_material_params_decode(&s, &c);
     const uint8_t ambient[2][4] = {{0x11, 0x22, 0x33, 0x44}, {0x55, 0x66, 0x77, 0x88}};
     const uint8_t material[2][4] = {{0x99, 0xAA, 0xBB, 0xCC}, {0xDD, 0xEE, 0xFF, 0x01}};
     CHECK(std::memcmp(c.ambient, ambient, sizeof ambient) == 0);
@@ -484,12 +551,167 @@ TEST_CASE("gx material: ambient and material colors decode as RGBA8") {
     CHECK_EQ(c.tev[0][0], 0);
 }
 
+TEST_CASE("gx material: indirect stages decode as GX set them") {
+    sl_gx_register_state s = fresh();
+    const uint32_t writes[] = {
+        gen_mode(2, 1, 3, 0, 3),
+        // GXSetIndTexOrder for the four stages, the last past the count, then GXSetIndTexCoordScale.
+        bp(0x27, 3 | 1 << 3 | 7 << 6 | 6 << 9 | 2 << 12 | 0 << 15 | 5 << 18 | 4 << 21),
+        bp(0x25, SL_GX_ITS_2 | SL_GX_ITS_4 << 4 | SL_GX_ITS_256 << 8 | 15 << 12),
+        bp(0x26, SL_GX_ITS_8 | SL_GX_ITS_1 << 4 | SL_GX_ITS_16 << 8 | SL_GX_ITS_32 << 12),
+        // GXSetTevIndBumpST(0, GX_INDTEXSTAGE1, GX_ITM_1): stages 0 to 2.
+        tev_indirect(0, 1, SL_GX_ITF_8, SL_GX_ITB_ST, SL_GX_ITM_S1, SL_GX_ITW_0, SL_GX_ITW_0, 0, 0, SL_GX_ITBA_OFF),
+        tev_indirect(1, 1, SL_GX_ITF_8, SL_GX_ITB_ST, SL_GX_ITM_T1, SL_GX_ITW_0, SL_GX_ITW_0, 1, 0, SL_GX_ITBA_OFF),
+        tev_indirect(2, 0, SL_GX_ITF_3, SL_GX_ITB_STU, SL_GX_ITM_2, SL_GX_ITW_16, SL_GX_ITW_256, 1, 1, SL_GX_ITBA_U),
+        // Past the stage count.
+        tev_indirect(3, 2, SL_GX_ITF_5, SL_GX_ITB_U, SL_GX_ITM_0, SL_GX_ITW_64, SL_GX_ITW_32, 1, 1, SL_GX_ITBA_T),
+    };
+    for (uint32_t w : writes)
+        sl_gx_register_bp_write(&s, w);
+
+    sl_gx_material m = decode(s);
+    CHECK_EQ(m.indirect_count, 3);
+    const sl_gx_ind_stage* ind = m.ind_stages;
+    CHECK_EQ(ind[0].texmap, 3);
+    CHECK_EQ(ind[0].texcoord, 1);
+    CHECK_EQ(ind[0].scale_s, SL_GX_ITS_2);
+    CHECK_EQ(ind[0].scale_t, SL_GX_ITS_4);
+    CHECK_EQ(ind[1].texmap, 7);
+    CHECK_EQ(ind[1].texcoord, 6);
+    CHECK_EQ(ind[1].scale_s, SL_GX_ITS_256);
+    CHECK_EQ(ind[1].scale_t, 15);
+    CHECK_EQ(ind[2].texmap, 2);
+    CHECK_EQ(ind[2].texcoord, 0);
+    CHECK_EQ(ind[2].scale_s, SL_GX_ITS_8);
+    CHECK_EQ(ind[2].scale_t, SL_GX_ITS_1);
+    const sl_gx_ind_stage no_stage{};
+    CHECK(std::memcmp(&ind[3], &no_stage, sizeof no_stage) == 0);
+
+    const sl_gx_tev_indirect* t0 = &m.stages[0].indirect;
+    CHECK_EQ(t0->ind_stage, 1);
+    CHECK_EQ(t0->format, SL_GX_ITF_8);
+    CHECK_EQ(t0->bias, SL_GX_ITB_ST);
+    CHECK_EQ(t0->matrix, SL_GX_ITM_S1);
+    CHECK_EQ(t0->wrap_s, SL_GX_ITW_0);
+    CHECK_EQ(t0->wrap_t, SL_GX_ITW_0);
+    CHECK_EQ(t0->add_prev, 0);
+    CHECK_EQ(m.stages[1].indirect.matrix, SL_GX_ITM_T1);
+    CHECK_EQ(m.stages[1].indirect.add_prev, 1);
+    CHECK_EQ(m.stages[1].indirect.utc_lod, 0);
+    const sl_gx_tev_indirect* t2 = &m.stages[2].indirect;
+    CHECK_EQ(t2->ind_stage, 0);
+    CHECK_EQ(t2->format, SL_GX_ITF_3);
+    CHECK_EQ(t2->bias, SL_GX_ITB_STU);
+    CHECK_EQ(t2->bump_alpha, SL_GX_ITBA_U);
+    CHECK_EQ(t2->matrix, SL_GX_ITM_2);
+    CHECK_EQ(t2->wrap_s, SL_GX_ITW_16);
+    CHECK_EQ(t2->wrap_t, SL_GX_ITW_256);
+    CHECK_EQ(t2->add_prev, 1);
+    CHECK_EQ(t2->utc_lod, 1);
+    const sl_gx_tev_indirect no_lookup{};
+    CHECK(std::memcmp(&m.stages[3].indirect, &no_lookup, sizeof no_lookup) == 0);
+
+    // All four stages, and every field at its widest.
+    sl_gx_register_bp_write(&s, gen_mode(2, 1, 4, 0, 7));
+    sl_gx_register_bp_write(&s, bp(0x13, 0xFFFFFF));
+    m = decode(s);
+    CHECK_EQ(m.indirect_count, 7);
+    CHECK_EQ(m.ind_stages[3].texmap, 5);
+    CHECK_EQ(m.ind_stages[3].texcoord, 4);
+    CHECK_EQ(m.ind_stages[3].scale_s, SL_GX_ITS_16);
+    CHECK_EQ(m.ind_stages[3].scale_t, SL_GX_ITS_32);
+    const sl_gx_tev_indirect* t3 = &m.stages[3].indirect;
+    CHECK_EQ(t3->ind_stage, 3);
+    CHECK_EQ(t3->format, 3);
+    CHECK_EQ(t3->bias, 7);
+    CHECK_EQ(t3->bump_alpha, 3);
+    CHECK_EQ(t3->matrix, 15);
+    CHECK_EQ(t3->wrap_s, 7);
+    CHECK_EQ(t3->wrap_t, 7);
+    CHECK_EQ(t3->utc_lod, 1);
+    CHECK_EQ(t3->add_prev, 1);
+}
+
+TEST_CASE("gx material: indirect matrices decode with their scales") {
+    sl_gx_register_state s = fresh();
+    const float m0[2][3] = {{0.5f, -0.25f, 1023.0f / 1024}, {-1.0f, 0.0f, 0.125f}};
+    const float m2[2][3] = {{-0.5f, 1.0f / 1024, 0.0f}, {0.75f, -1.0f / 1024, -0.375f}};
+    ind_matrix(s, 0, m0, -3);
+    ind_matrix(s, 1, m2, 14);
+    ind_matrix(s, 2, m2, -17);
+    sl_gx_material_params p;
+    std::memset(&p, 0xCD, sizeof p);
+    sl_gx_material_params_decode(&s, &p);
+    const int16_t e0[2][3] = {{512, -256, 1023}, {-1024, 0, 128}};
+    const int16_t e2[2][3] = {{-512, 1, 0}, {768, -1, -384}};
+    CHECK(std::memcmp(p.ind_matrix[0], e0, sizeof e0) == 0);
+    CHECK(std::memcmp(p.ind_matrix[1], e2, sizeof e2) == 0);
+    CHECK(std::memcmp(p.ind_matrix[2], e2, sizeof e2) == 0);
+    CHECK_EQ(p.ind_scale_exp[0], -3);
+    CHECK_EQ(p.ind_scale_exp[1], 14);
+    CHECK_EQ(p.ind_scale_exp[2], -17);
+    CHECK_EQ(p.reserved[0] | p.reserved[1] | p.reserved[2], 0);
+
+    // The GPU reads five bits of the exponent: GX's 6-bit field loses its top bit.
+    sl_gx_register_bp_write(&s, bp(0x0E, 3u << 22));
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.ind_scale_exp[2], 16 - 17);
+    CHECK_EQ(p.ind_matrix[2][0][2], 0);
+}
+
+TEST_CASE("gx material: fog decodes as GXSetFog and GXSetFogRangeAdj set it") {
+    sl_gx_register_state s = fresh();
+    const fog_written w = set_fog(s, SL_GX_FOG_PERSP_EXP2, 10.0f, 300.0f, 0.5f, 1000.0f, 0x12, 0x34, 0x56);
+    // GXSetFogRangeAdj(GX_TRUE, 320, table)
+    const uint16_t k[10] = {0x100, 0x123, 0x456, 0x789, 0xABC, 0xDEF, 0xFFF, 0x001, 0x800, 0x7FF};
+    for (uint32_t i = 0; i < 10; i += 2)
+        sl_gx_register_bp_write(&s, bp(0xE9 + i / 2, k[i] | uint32_t{k[i + 1]} << 12));
+    sl_gx_register_bp_write(&s, bp(0xE8, (320 + 342) | 1 << 10));
+
+    sl_gx_material m = decode(s);
+    CHECK_EQ(m.fog_type, SL_GX_FOG_PERSP_EXP2);
+    CHECK_EQ(m.fog_range, 1);
+    sl_gx_material_params p;
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.fog_a, truncated(w.a));
+    CHECK_EQ(p.fog_c, truncated(w.c));
+    CHECK(p.fog_a > 0.0f && p.fog_c > 0.0f);
+    CHECK_EQ(p.fog_b_magnitude, w.b_magnitude);
+    CHECK_EQ(p.fog_b_shift, w.b_shift);
+    // B is the far plane over the planes' distance.
+    const double b = std::ldexp(static_cast<double>(p.fog_b_magnitude) / 8388638.0, p.fog_b_shift - 1);
+    CHECK(std::fabs(b - 1000.0 / 999.5) < 1e-6);
+    const uint8_t color[3] = {0x12, 0x34, 0x56};
+    CHECK(std::memcmp(p.fog_color, color, sizeof color) == 0);
+    CHECK_EQ(p.fog_range_center, 320);
+    CHECK(std::memcmp(p.fog_range_k, k, sizeof k) == 0);
+
+    // Orthographic fog sets bit 3 of the type; a negative C keeps its sign; the range adjustment turns off.
+    set_fog(s, SL_GX_FOG_ORTHO_REVEXP, -50.0f, 50.0f, 1.0f, 100.0f, 0, 0, 0);
+    sl_gx_register_bp_write(&s, bp(0xE8, 0));
+    m = decode(s);
+    CHECK_EQ(m.fog_type, SL_GX_FOG_ORTHO_REVEXP);
+    CHECK_EQ(m.fog_range, 0);
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.fog_c, -0.5f);
+    CHECK_EQ(p.fog_range_center, -342);
+    sl_gx_register_bp_write(&s, bp(0xE8, 0x3FF));
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.fog_range_center, 681);
+    CHECK_EQ(decode(s).fog_range, 0); // the center's bits are not the enable
+    sl_gx_register_bp_write(&s, bp(0xF0, 0xFFFFFF));
+    sl_gx_material_params_decode(&s, &p);
+    CHECK_EQ(p.fog_b_shift, 31);
+    sl_gx_register_bp_write(&s, bp(0xF1, 0));
+    CHECK_EQ(decode(s).fog_type, SL_GX_FOG_NONE);
+}
+
 TEST_CASE("gx material: missing arguments are ignored") {
     sl_gx_register_state_init(nullptr);
     sl_gx_register_bp_write(nullptr, 0);
     sl_gx_register_xf_write(nullptr, 0x1000, nullptr, 0);
     sl_gx_material_decode(nullptr, nullptr);
-    sl_gx_material_colors_decode(nullptr, nullptr);
+    sl_gx_material_params_decode(nullptr, nullptr);
     sl_gx_material m;
     std::memset(&m, 0xCD, sizeof m);
     sl_gx_material_decode(nullptr, &m);

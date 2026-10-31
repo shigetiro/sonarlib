@@ -6,12 +6,13 @@
    feed them directly. A FIFO log's starting state is its BP bank written register by register, as Dolphin's FIFO
    player loads it.
 
-   sl_gx_material_decode() turns the state into a material: the combiner, the pixel engine's state and the lighting
-   channels, with values numbered as the GX API numbers them, and the texture coordinate generators, as the XF unit
-   holds them. Two states describe the same material when their materials' bytes are equal: the struct has no
-   padding, and the decode writes every byte, zeroing the stages, generators and channels past their counts. The
-   colors a material's draws use (the combiner registers' starting values, the konst colors, and the lighting
-   channels' ambient and material colors) are per-draw parameters, decoded apart by sl_gx_material_colors_decode().
+   sl_gx_material_decode() turns the state into a material: the combiner and its indirect lookups, fog, the pixel
+   engine's state and the lighting channels, with values numbered as the GX API numbers them, and the texture
+   coordinate generators, as the XF unit holds them. Two states describe the same material when their materials'
+   bytes are equal: the struct has no padding, and the decode writes every byte, zeroing the stages, generators and
+   channels past their counts. The values a material's draws use (the combiner registers' starting values, the
+   konst colors, the lighting channels' ambient and material colors, the indirect matrices and the fog's
+   coefficients) are per-draw parameters, decoded apart by sl_gx_material_params_decode().
 
    Every function is pure and thread-safe, and never allocates. */
 #ifndef SONAR_GX_MATERIAL_H
@@ -274,6 +275,96 @@ typedef struct sl_gx_channel_ctrl {
     uint8_t attenuation;  /* sl_gx_attn_fn; the GPU's fourth setting attenuates as NONE */
 } sl_gx_channel_ctrl;
 
+/* An indirect lookup, before the stages that use it: GXSetIndTexOrder and GXSetIndTexCoordScale. */
+typedef enum sl_gx_ind_scale { /* the coordinate divided by 1 to 256 */
+                               SL_GX_ITS_1 = 0,
+                               SL_GX_ITS_2 = 1,
+                               SL_GX_ITS_4 = 2,
+                               SL_GX_ITS_8 = 3,
+                               SL_GX_ITS_16 = 4,
+                               SL_GX_ITS_32 = 5,
+                               SL_GX_ITS_64 = 6,
+                               SL_GX_ITS_128 = 7,
+                               SL_GX_ITS_256 = 8
+} sl_gx_ind_scale;
+
+typedef struct sl_gx_ind_stage {
+    uint8_t texmap, texcoord; /* 0 to 7 */
+    uint8_t scale_s, scale_t; /* sl_gx_ind_scale; up to 15 */
+} sl_gx_ind_stage;
+
+/* A TEV stage's use of an indirect lookup: GXSetTevIndirect. */
+typedef enum sl_gx_ind_format { SL_GX_ITF_8 = 0, SL_GX_ITF_5 = 1, SL_GX_ITF_4 = 2, SL_GX_ITF_3 = 3 } sl_gx_ind_format;
+
+typedef enum sl_gx_ind_bias {
+    SL_GX_ITB_NONE = 0, /* bit 0 biases S, bit 1 T, bit 2 U */
+    SL_GX_ITB_S = 1,
+    SL_GX_ITB_T = 2,
+    SL_GX_ITB_ST = 3,
+    SL_GX_ITB_U = 4,
+    SL_GX_ITB_SU = 5,
+    SL_GX_ITB_TU = 6,
+    SL_GX_ITB_STU = 7
+} sl_gx_ind_bias;
+
+typedef enum sl_gx_ind_alpha {
+    SL_GX_ITBA_OFF = 0,
+    SL_GX_ITBA_S = 1,
+    SL_GX_ITBA_T = 2,
+    SL_GX_ITBA_U = 3
+} sl_gx_ind_alpha;
+
+/* The offset matrix: one of the three, or one built from the S or T coordinate scaled as the matrix of that
+   number is. */
+typedef enum sl_gx_ind_mtx {
+    SL_GX_ITM_OFF = 0,
+    SL_GX_ITM_0 = 1,
+    SL_GX_ITM_1 = 2,
+    SL_GX_ITM_2 = 3,
+    SL_GX_ITM_S0 = 5,
+    SL_GX_ITM_S1 = 6,
+    SL_GX_ITM_S2 = 7,
+    SL_GX_ITM_T0 = 9,
+    SL_GX_ITM_T1 = 10,
+    SL_GX_ITM_T2 = 11
+} sl_gx_ind_mtx;
+
+typedef enum sl_gx_ind_wrap {
+    SL_GX_ITW_OFF = 0,
+    SL_GX_ITW_256 = 1,
+    SL_GX_ITW_128 = 2,
+    SL_GX_ITW_64 = 3,
+    SL_GX_ITW_32 = 4,
+    SL_GX_ITW_16 = 5,
+    SL_GX_ITW_0 = 6
+} sl_gx_ind_wrap;
+
+typedef struct sl_gx_tev_indirect {
+    uint8_t ind_stage;      /* 0 to 3 */
+    uint8_t format;         /* sl_gx_ind_format */
+    uint8_t bias;           /* sl_gx_ind_bias */
+    uint8_t bump_alpha;     /* sl_gx_ind_alpha */
+    uint8_t matrix;         /* sl_gx_ind_mtx; the others up to 15 are kept as written */
+    uint8_t wrap_s, wrap_t; /* sl_gx_ind_wrap; 7 is kept as written */
+    uint8_t add_prev;       /* 1 to add the previous stage's coordinate */
+    uint8_t utc_lod;        /* 1 to pick the level of detail from the coordinate before its offset */
+} sl_gx_tev_indirect;
+
+/* Fog, as GXSetFog numbers it: bit 3 for an orthographic projection, then the function. */
+typedef enum sl_gx_fog_type {
+    SL_GX_FOG_NONE = 0,
+    SL_GX_FOG_PERSP_LIN = 2,
+    SL_GX_FOG_PERSP_EXP = 4,
+    SL_GX_FOG_PERSP_EXP2 = 5,
+    SL_GX_FOG_PERSP_REVEXP = 6,
+    SL_GX_FOG_PERSP_REVEXP2 = 7,
+    SL_GX_FOG_ORTHO_LIN = 10,
+    SL_GX_FOG_ORTHO_EXP = 12,
+    SL_GX_FOG_ORTHO_EXP2 = 13,
+    SL_GX_FOG_ORTHO_REVEXP = 14,
+    SL_GX_FOG_ORTHO_REVEXP2 = 15
+} sl_gx_fog_type;
+
 typedef struct sl_gx_tev_combiner {
     uint8_t a, b, c, d; /* sl_gx_tev_color_arg, or sl_gx_tev_alpha_arg */
     uint8_t op;         /* sl_gx_tev_op */
@@ -290,6 +381,7 @@ typedef struct sl_gx_tev_stage {
     uint8_t channel;                  /* sl_gx_channel */
     uint8_t konst_color, konst_alpha; /* sl_gx_konst_sel */
     uint8_t ras_swap, tex_swap;       /* swap tables, 0 to 3 */
+    sl_gx_tev_indirect indirect;
 } sl_gx_tev_stage;
 
 typedef struct sl_gx_material {
@@ -299,7 +391,8 @@ typedef struct sl_gx_material {
     uint8_t indirect_count; /* 0 to 7; GX sets 0 to 4 */
     uint8_t cull;           /* sl_gx_cull */
     sl_gx_tev_stage stages[16];
-    uint8_t swap[4][4]; /* each swap table's sources for red, green, blue and alpha: 0 to 3, red to alpha */
+    uint8_t swap[4][4];            /* each swap table's sources for red, green, blue and alpha: 0 to 3, red to alpha */
+    sl_gx_ind_stage ind_stages[4]; /* those past the indirect count are zeroed */
 
     /* The alpha test passes when comp0 against ref0, op, comp1 against ref1 holds. */
     uint8_t alpha_comp0, alpha_ref0, alpha_op, alpha_comp1, alpha_ref1; /* sl_gx_compare, sl_gx_alpha_op */
@@ -317,31 +410,49 @@ typedef struct sl_gx_material {
     uint8_t pixel_format;                        /* sl_gx_pixel_format */
     uint8_t depth_format;                        /* the compressed depth format of RGB565_Z16: 0 linear to 3 far */
     uint8_t ztex_op, ztex_format;                /* sl_gx_ztex_op, sl_gx_ztex_format */
+    uint8_t fog_type;                            /* sl_gx_fog_type; 1, 3, 8, 9 and 11 are kept as written */
+    uint8_t fog_range;                           /* 1 when fog is adjusted across the screen's width */
 
     /* The vertex side, from the XF registers, which count generators and channels apart from the BP's. The
        generators and channels past their counts are zeroed. */
     uint8_t xf_texgen_count;  /* 0 to 15; GX sets 0 to 8 */
     uint8_t xf_channel_count; /* 0 to 3; GX sets 0 to 2 */
     uint8_t dual_texture;     /* 1 when the generators' post-transform matrices apply */
-    uint8_t reserved;         /* 0 */
+    uint8_t reserved[3];      /* 0 */
     sl_gx_texgen texgens[8];
     sl_gx_channel_ctrl channels[4]; /* COLOR0, COLOR1, ALPHA0, ALPHA1 */
     uint32_t ztex_bias;             /* 24 bits, added to a depth texture's value */
 } sl_gx_material;
 
-/* The colors a material's draws use. The combiner's are signed 11-bit RGBA, -1024 to 1023: the registers'
+/* The values a material's draws use. The combiner's colors are signed 11-bit RGBA, -1024 to 1023: the registers'
    starting values, and the konst colors, to which GX writes 0 to 255; other values are kept as written. The
    lighting channels' are RGBA8. */
-typedef struct sl_gx_material_colors {
+typedef struct sl_gx_material_params {
     int16_t tev[4][4]; /* PREV, REG0, REG1 and REG2 */
     int16_t konst[4][4];
     uint8_t ambient[2][4]; /* channels 0 and 1: COLOR0 and ALPHA0's, COLOR1 and ALPHA1's */
     uint8_t material[2][4];
-} sl_gx_material_colors;
+
+    /* Fog as GXSetFog and GXSetFogRangeAdj write it. GXSetFog's A, B and C become a = A / 2 to the b_shift,
+       b_magnitude = B's mantissa, 0.5 to 1, in 2^23ths, b_shift = B's exponent + 1, and c = C. a and c are floats
+       with their low 12 mantissa bits cleared. */
+    float fog_a, fog_c;
+    uint32_t fog_b_magnitude; /* 24 bits */
+
+    /* The indirect matrices, ITM_0 to ITM_2: each row's three entries in 1024ths, -1024 to 1023, scaled by 2 to the
+       ind_scale_exp. */
+    int16_t ind_matrix[3][2][3];
+    uint16_t fog_range_k[10]; /* GXFogAdjTable's, 12 bits each */
+    int16_t fog_range_center; /* GXSetFogRangeAdj's center, -342 to 681 */
+    int8_t ind_scale_exp[3];  /* -17 to 14 */
+    uint8_t fog_color[3];     /* RGB8 */
+    uint8_t fog_b_shift;      /* 0 to 31 */
+    uint8_t reserved[3];      /* 0 */
+} sl_gx_material_params;
 
 SL_API void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* material);
 
-SL_API void sl_gx_material_colors_decode(const sl_gx_register_state* state, sl_gx_material_colors* colors);
+SL_API void sl_gx_material_params_decode(const sl_gx_register_state* state, sl_gx_material_params* params);
 
 SL_EXTERN_C_END
 

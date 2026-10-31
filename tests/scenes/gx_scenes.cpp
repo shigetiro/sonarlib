@@ -7,6 +7,7 @@
 #include "scene.hpp"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <vector>
@@ -115,9 +116,9 @@ struct Memory {
     }
 };
 
-// The EFB as gx_stream sets it up, with its overlay's orthographic projection, so positions are EFB pixels, for
-// draws whose first TEV stage samples texture map 0 at ST coordinates from each vertex.
-void textured_efb(Stream& s) {
+// The EFB as gx_stream sets it up, with its overlay's orthographic projection and the identity at matrix 6, so
+// positions are EFB pixels.
+void overlay_efb(Stream& s) {
     s.bp(0x59, (origin / 2) << 10 | origin / 2);
     scissor(s, 0, 0, 159, 119);
     s.xf(0x101A, {80.0f, -60.0f, 16777215.0f, origin + 80.0f, origin + 60.0f, 16777215.0f});
@@ -125,6 +126,11 @@ void textured_efb(Stream& s) {
     s.xf(0x1020, {2.0f / 160.0f, -1.0f, -2.0f / 120.0f, 1.0f, -1.0f, -1.0f});
     s.xf(0x1026, {1u});
     matrix(s, 6, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+}
+
+// overlay_efb's EFB for draws whose first TEV stage samples texture map 0 at ST coordinates from each vertex.
+void textured_efb(Stream& s) {
+    overlay_efb(s);
     // Format 0: direct XYZ float positions, RGBA8 colors and ST float coordinates, the colors from the vertex.
     // Coordinates 0 come from TEX0 through the identity texture matrix at XF memory 120.
     s.cp(0x50, 1u << 9 | 1u << 13).cp(0x60, 1u);
@@ -339,5 +345,65 @@ SCENE(gx_texture_channels) {
     quad(96, 16, color_modulate, alpha_pass);
     quad(32, 72, color_pass, alpha_replace);
     quad(96, 72, color_texa, alpha_pass);
+    play(s, memory);
+}
+
+// Vertex lighting through the front end on overlay_efb's EFB, in pixels: a white hemisphere of rings facing the
+// viewer, lit by a distant warm light up and to the left over a dark blue ambient color, its diffuse function
+// clamped; and a grey plane under a white spotlight 40 pixels above its middle with a 30 degree cutoff, which
+// lights a disc of it. Lighting is per vertex, so the light is interpolated across each triangle.
+SCENE(gx_lighting) {
+    Stream s;
+    overlay_efb(s);
+    // Format 0: direct XYZ float positions and normals, and RGBA8 colors, through matrix 6 and its normal matrix.
+    s.cp(0x50, 1u << 9 | 1u << 11 | 1u << 13);
+    s.cp(0x70, 1u | 4u << 1 | 4u << 10 | 1u << 13 | 5u << 14);
+    s.xf(0x412, {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f});
+    s.xf(0x1018, {6u}).cp(0x30, 6u);
+    s.bp(0x00, 1u << 4).bp(0x40, depth_off).bp(0x41, opaque);
+    // One channel: COLOR0 the vertex's color lit over the ambient register's, ALPHA0 the vertex's.
+    s.xf(0x1009, {1u}).xf(0x100A, {0x202040FFu}).xf(0x1010, {1u});
+    // Light 0: warm white, far up and to the left in front. Light 1: white, pointing down at the plane, its
+    // angle attenuation as GXInitLightSpot(30, GX_SP_COS) sets it and no distance attenuation.
+    s.xf(0x603, {0xFFE0C0FFu});
+    s.xf(0x60A, {40.0f - 10000.0f, 60.0f - 10000.0f, 14000.0f});
+    const float cutoff = 0.8660254f;
+    s.xf(0x613, {0xFFFFFFFFu});
+    s.xf(0x614, {-cutoff / (1.0f - cutoff), 1.0f / (1.0f - cutoff), 0.0f, 1.0f, 0.0f, 0.0f, 120.0f, 60.0f, 40.0f, 0.0f,
+                 0.0f, 1.0f});
+
+    const auto vertex = [&s](float x, float y, float nx, float ny, float nz, uint32_t rgba) {
+        s.f32(x).f32(y).f32(0.0f).f32(nx).f32(ny).f32(nz).u32(rgba);
+    };
+    // The hemisphere: 8 rings of 24 quads around (40, 60), radius 32, each vertex's normal the sphere's there.
+    // Light 0, NONE attenuation, CLAMP diffuse.
+    s.xf(0x100E, {1u | 1u << 1 | 1u << 2 | 2u << 7});
+    constexpr uint32_t rings = 8, segments = 24;
+    constexpr float radius = 32.0f, pi = 3.14159265f;
+    s.draw(0x80, rings * segments * 4);
+    for (uint32_t ring = 0; ring < rings; ++ring)
+        for (uint32_t segment = 0; segment < segments; ++segment) {
+            const uint32_t corners[4][2] = {
+                {ring, segment}, {ring, segment + 1}, {ring + 1, segment + 1}, {ring + 1, segment}};
+            for (const auto& c : corners) {
+                const float polar = static_cast<float>(c[0]) * (pi / 2.0f) / rings;
+                const float around = static_cast<float>(c[1]) * 2.0f * pi / segments;
+                const float nx = std::sin(polar) * std::cos(around), ny = std::sin(polar) * std::sin(around);
+                vertex(40.0f + radius * nx, 60.0f + radius * ny, nx, ny, std::cos(polar), 0xFFFFFFFF);
+            }
+        }
+    // The plane: a 12 x 12 grid of 6 pixel quads from (84, 24), facing the viewer. Light 1, SPOT attenuation.
+    s.xf(0x100E, {1u | 1u << 1 | 1u << 3 | 2u << 7 | 3u << 9});
+    constexpr uint32_t cells = 12;
+    s.draw(0x80, cells * cells * 4);
+    for (uint32_t y = 0; y < cells; ++y)
+        for (uint32_t x = 0; x < cells; ++x) {
+            const uint32_t corners[4][2] = {{x, y}, {x + 1, y}, {x + 1, y + 1}, {x, y + 1}};
+            for (const auto& c : corners)
+                vertex(84.0f + 6.0f * static_cast<float>(c[0]), 24.0f + 6.0f * static_cast<float>(c[1]), 0.0f, 0.0f,
+                       1.0f, 0xC0C0C0FF);
+        }
+
+    Memory memory;
     play(s, memory);
 }

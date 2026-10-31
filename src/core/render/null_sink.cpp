@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6536ull; // "slframe6"
+constexpr uint64_t hash_seed = 0x736c6672616d6537ull; // "slframe7"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -68,6 +68,52 @@ class Writer {
     size_t size_ = 0;
 };
 
+// A frame mesh's vertices by value, attribute by attribute, so the hash is the same on hosts of either byte order;
+// bytes no attribute covers are left out.
+void write_vertices(Writer& w, const sl_mesh_desc& m) {
+    const auto* vertex = static_cast<const unsigned char*>(m.vertices);
+    for (uint32_t v = 0; v < m.vertex_count; ++v, vertex += m.vertex_stride)
+        for (uint32_t a = 0; a < m.attribute_count; ++a) {
+            const unsigned char* at = vertex + m.attributes[a].offset;
+            switch (const uint32_t format = raw(m.attributes[a].format)) {
+            case SL_VERTEX_UNORM8X4:
+            case SL_VERTEX_UINT8X4:
+                w.u32(uint32_t{at[0]} | uint32_t{at[1]} << 8 | uint32_t{at[2]} << 16 | uint32_t{at[3]} << 24);
+                break;
+            case SL_VERTEX_SNORM16X2:
+            case SL_VERTEX_SNORM16X4:
+                for (uint32_t n = 0; n < vertex_format_size(format) / 2; ++n) {
+                    uint16_t value;
+                    std::memcpy(&value, at + n * 2, 2);
+                    w.u16(value);
+                }
+                break;
+            default: // the floats
+                for (uint32_t n = 0; n < vertex_format_size(format) / 4; ++n) {
+                    float value;
+                    std::memcpy(&value, at + n * 4, 4);
+                    w.f32(value);
+                }
+            }
+        }
+}
+
+void write_indices(Writer& w, const sl_mesh_desc& m) {
+    const auto* index = static_cast<const unsigned char*>(m.indices);
+    const bool wide = raw(m.index_format) == SL_INDEX_U32;
+    for (uint32_t i = 0; index && i < m.index_count; ++i) {
+        if (wide) {
+            uint32_t value;
+            std::memcpy(&value, index + size_t{i} * 4, 4);
+            w.u32(value);
+        } else {
+            uint16_t value;
+            std::memcpy(&value, index + size_t{i} * 2, 2);
+            w.u16(value);
+        }
+    }
+}
+
 bool finite(const float* v, size_t count) {
     for (size_t i = 0; i < count; ++i)
         if (!std::isfinite(v[i]))
@@ -106,6 +152,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
     w.u32(f.snap_count);
     w.u32(f.forget_count);
     w.u32(f.copy_count);
+    w.u32(f.mesh_count);
     w.u32(f.snap_all ? 1 : 0);
     for (uint32_t i = 0; i < f.view_count; ++i) {
         const sl_view_desc& v = f.views[i];
@@ -214,6 +261,23 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.f32(c.clear_color.w);
         w.f32(c.clear_depth);
     }
+    for (uint32_t i = 0; i < f.mesh_count; ++i) {
+        const sl_mesh_desc& m = f.mesh_descs[i];
+        w.u64(f.mesh_ids[i]);
+        w.u32(m.vertex_count);
+        w.u32(m.vertex_stride);
+        w.u32(m.attribute_count);
+        for (uint32_t a = 0; a < m.attribute_count; ++a) {
+            w.u32(raw(m.attributes[a].semantic));
+            w.u32(raw(m.attributes[a].format));
+            w.u32(m.attributes[a].offset);
+        }
+        w.u32(m.index_count);
+        w.u32(raw(m.index_format));
+        w.u32(raw(m.primitive));
+        write_vertices(w, m);
+        write_indices(w, m);
+    }
     // Sorted at submit, so the order they were given in does not count.
     for (uint32_t i = 0; i < f.snap_count; ++i)
         w.u64(f.snaps[i]);
@@ -252,20 +316,26 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
 
     for (uint32_t i = 0; i < f.draw_count; ++i) {
         const sl_draw_desc& d = f.draws[i].desc;
-        const Mesh* mesh = resources.mesh(d.mesh.id, f.serial);
-        bool ok = mesh != nullptr;
-        if (!mesh) {
-            if (p.add())
+        // A frame mesh is one of the frame's own.
+        const bool own = is_frame_mesh(d.mesh.id);
+        const Mesh* mesh = own ? nullptr : resources.mesh(d.mesh.id, f.serial);
+        bool ok = own ? d.mesh.id <= f.mesh_count : mesh != nullptr;
+        if (!ok) {
+            if (own && p.add())
+                SL_WARN("render", "frame %llu: draw %u uses frame mesh %u, which the frame does not have", serial, i,
+                        d.mesh.id);
+            else if (!own && p.add())
                 SL_WARN("render", "frame %llu: draw %u uses mesh %08x, which is %s", serial, i, d.mesh.id,
                         resources.meshes.valid(d.mesh.id) ? "released" : "stale or invalid");
         } else {
-            const uint64_t total = mesh->element_count();
+            const uint64_t total = own ? element_count(f.mesh_descs[d.mesh.id - 1]) : mesh->element_count();
             const uint64_t first = d.range.first;
             const uint64_t count = d.range.count ? d.range.count : (first < total ? total - first : 0);
             ok = count != 0 && first + count <= total;
             if (!ok && p.add())
                 SL_WARN("render", "frame %llu: draw %u range %u+%u is outside mesh \"%s\" (%llu)", serial, i,
-                        d.range.first, d.range.count, mesh->name, static_cast<unsigned long long>(total));
+                        d.range.first, d.range.count, own ? "frame mesh" : mesh->name,
+                        static_cast<unsigned long long>(total));
         }
         if (!resources.material(d.material.id, f.serial)) {
             ok = false;

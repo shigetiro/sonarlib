@@ -21,15 +21,19 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && xform_draw.resize(caps.xforms) &&
            next_draw.resize(caps.draws) && order.resize(caps.draws) && batch.resize(caps.draws) &&
            draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) &&
-           copies.resize(caps.copies) && copy_ok.resize(caps.copies);
+           copies.resize(caps.copies) && copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
+           mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
+           mesh_ids.resize(caps.frame_meshes) && mesh_data.resize(caps.frame_mesh_bytes) &&
+           mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
+    mesh_count = mesh_data_bytes = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
-    sorted_count = 0;
+    sorted_count = mesh_sorted_count = 0;
     hash = 0;
     problems = 0;
 }
@@ -268,6 +272,9 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     caps_.snaps = or_default(desc.max_snaps, 256);
     caps_.copies = or_default(desc.max_copies, 64);
     caps_.owner_depth = or_default(desc.max_owner_depth, 16);
+    // A frame mesh's handle is its index + 1, which must fit a handle's index bits.
+    caps_.frame_meshes = std::min(or_default(desc.max_frame_meshes, 256), handle_max_slots - 1);
+    caps_.frame_mesh_bytes = std::min(or_default(desc.max_frame_mesh_bytes, 1u << 20), 1u << 30);
     snap_distance_ = desc.snap_distance;
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
     const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
@@ -287,7 +294,9 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
         !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
         !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
-        !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws))
+        !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
+        !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
+        !previous_meshes_.resize(caps_.frame_meshes))
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {
@@ -598,6 +607,49 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     return SL_OK;
 }
 
+sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
+    if (!recording(frame))
+        return {0};
+    if (!valid_mesh(desc) || !desc.vertices || (desc.index_count && !desc.indices)) {
+        count_problem();
+        return {0};
+    }
+    const auto aligned = [](uint64_t n) {
+        return (n + frame_mesh_alignment - 1) & ~uint64_t{frame_mesh_alignment - 1};
+    };
+    const uint64_t vertex_bytes = uint64_t{desc.vertex_count} * desc.vertex_stride;
+    const uint64_t index_bytes = uint64_t{desc.index_count} * (raw(desc.index_format) == SL_INDEX_U32 ? 4 : 2);
+    const uint64_t bytes = aligned(vertex_bytes) + aligned(index_bytes);
+    if (frame->mesh_count == caps_.frame_meshes || bytes > caps_.frame_mesh_bytes - frame->mesh_data_bytes) {
+        count_overflow();
+        return {0};
+    }
+    if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
+        OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
+        id = sl_id_make(owner.owner, owner.next_mesh++);
+    }
+    // The data, its padding zeroed: the GPU sink uploads all of it.
+    uint8_t* vertices = frame->mesh_data.data() + frame->mesh_data_bytes;
+    uint8_t* indices = vertices + aligned(vertex_bytes);
+    std::memcpy(vertices, desc.vertices, vertex_bytes);
+    std::memset(vertices + vertex_bytes, 0, aligned(vertex_bytes) - vertex_bytes);
+    if (index_bytes)
+        std::memcpy(indices, desc.indices, index_bytes);
+    std::memset(indices + index_bytes, 0, aligned(index_bytes) - index_bytes);
+    frame->mesh_data_bytes += static_cast<uint32_t>(bytes);
+    const uint32_t i = frame->mesh_count++;
+    sl_vertex_attribute* attributes = frame->mesh_attributes.data() + size_t{i} * SL_MESH_MAX_ATTRIBUTES;
+    std::memcpy(attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
+    sl_mesh_desc& m = frame->mesh_descs[i];
+    m = desc;
+    m.attributes = attributes;
+    m.vertices = vertices;
+    m.indices = index_bytes ? indices : nullptr;
+    m.debug_name = nullptr;
+    frame->mesh_ids[i] = id;
+    return {i + 1};
+}
+
 sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -618,7 +670,7 @@ void Renderer::owner_begin(Frame* frame, uint64_t owner) {
     if (!recording(frame))
         return;
     if (frame->owner_depth < caps_.owner_depth)
-        frame->owners[frame->owner_depth] = {owner, 0};
+        frame->owners[frame->owner_depth] = {owner, 0, 0};
     else
         ++frame->owner_overflows;
     ++frame->owner_depth;
@@ -697,29 +749,55 @@ void Renderer::prepare(Frame& f) {
               [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
     f.sorted_count = n;
 
+    // Frame meshes likewise.
+    uint8_t* mesh_cause = f.mesh_snap_cause.data();
+    IdIndex* mesh_sorted = f.mesh_sorted.data();
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < f.mesh_count; ++i) {
+        mesh_cause[i] = SL_SNAP_NONE;
+        if (f.mesh_ids[i])
+            mesh_sorted[m++] = {f.mesh_ids[i], i};
+    }
+    std::sort(mesh_sorted, mesh_sorted + m,
+              [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
+    f.mesh_sorted_count = m;
+
     // Causes from this frame alone, the stronger overwriting the weaker: duplicate, cut, forget, explicit, all. Each
     // id set more than once is also one of the frame's problems (rendering.md, Null render sink).
-    uint32_t repeated = 0;
-    for (uint32_t k = 1; k < n; ++k)
-        if (sorted[k].id == sorted[k - 1].id) {
-            cause[sorted[k].index] = cause[sorted[k - 1].index] = SL_SNAP_DUPLICATE;
-            if (k + 1 == n || sorted[k + 1].id != sorted[k].id)
-                ++repeated;
+    const auto mark_repeats = [](const IdIndex* ids, uint32_t count, uint8_t* causes) {
+        uint32_t repeated = 0;
+        for (uint32_t k = 1; k < count; ++k)
+            if (ids[k].id == ids[k - 1].id) {
+                causes[ids[k].index] = causes[ids[k - 1].index] = SL_SNAP_DUPLICATE;
+                if (k + 1 == count || ids[k + 1].id != ids[k].id)
+                    ++repeated;
+            }
+        return repeated;
+    };
+    const uint32_t repeated = mark_repeats(sorted, n, cause);
+    const uint32_t repeated_meshes = mark_repeats(mesh_sorted, m, mesh_cause);
+    if (repeated || repeated_meshes) {
+        if (duplicate_logs_.fetch_add(1, std::memory_order_relaxed) < max_duplicate_logs) {
+            if (repeated)
+                SL_WARN("render", "frame %llu: %u transform ids are set more than once, the lowest %016" PRIx64,
+                        static_cast<unsigned long long>(f.serial), repeated, sorted[0].id);
+            if (repeated_meshes)
+                SL_WARN("render", "frame %llu: %u frame mesh ids are given more than once, the lowest %016" PRIx64,
+                        static_cast<unsigned long long>(f.serial), repeated_meshes, mesh_sorted[0].id);
         }
-    if (repeated) {
-        if (duplicate_logs_.fetch_add(1, std::memory_order_relaxed) < max_duplicate_logs)
-            SL_WARN("render", "frame %llu: %u transform ids are set more than once, the lowest %016" PRIx64,
-                    static_cast<unsigned long long>(f.serial), repeated, sorted[0].id);
         if (f.problems == 0)
             invalid_.fetch_add(1, std::memory_order_relaxed);
-        problems_.fetch_add(repeated, std::memory_order_relaxed);
-        f.problems += repeated;
+        problems_.fetch_add(repeated + repeated_meshes, std::memory_order_relaxed);
+        f.problems += repeated + repeated_meshes;
     }
     for (uint32_t d = 0; d < f.draw_count; ++d) {
         const sl_resolved_draw& draw = f.draws[d];
-        if (f.cut[draw.view.id - 1])
-            for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
-                cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
+        if (!f.cut[draw.view.id - 1])
+            continue;
+        for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
+            cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
+        if (is_frame_mesh(draw.desc.mesh.id) && draw.desc.mesh.id <= f.mesh_count)
+            mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
     }
     uint32_t* first_draw = f.xform_draw.data();
     std::fill(first_draw, first_draw + f.xform_count, UINT32_MAX);
@@ -742,6 +820,15 @@ void Renderer::prepare(Frame& f) {
             cause[i] = SL_SNAP_EXPLICIT;
         if (f.snap_all)
             cause[i] = SL_SNAP_ALL;
+    }
+    for (uint32_t i = 0; i < f.mesh_count; ++i) {
+        const uint64_t id = f.mesh_ids[i];
+        if (id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(id)))
+            mesh_cause[i] = SL_SNAP_FORGET;
+        if (id && std::binary_search(snaps, snaps + f.snap_count, id))
+            mesh_cause[i] = SL_SNAP_EXPLICIT;
+        if (f.snap_all)
+            mesh_cause[i] = SL_SNAP_ALL;
     }
     order_draws(f);
     sink_->prepare(f);

@@ -2,7 +2,8 @@
 // first problems it finds and counts all of them, and can hash the frame.
 //
 // Checks, per frame:
-//   - every draw's mesh, material and textures are alive and were not released before the frame began;
+//   - every draw's mesh, material and textures are alive and were not released before the frame began, or its mesh
+//     is one of the frame's own;
 //   - every texture binding's sampler has known wrap modes and filters, and finite levels and bias;
 //   - every draw's range lies inside its mesh, and is not empty;
 //   - every view renders to SL_TARGET_MAIN, with a viewport of no negative size;
@@ -10,10 +11,11 @@
 //     at least 2 x 2 for a half copy, and has finite clear values;
 //   - every transform and camera holds finite values;
 //   - owners balance: no sl_owner_end without a begin, none left open, none nested past max_owner_depth;
-//   - no transform id appears twice.
+//   - no transform id, and no frame mesh id, appears twice.
 //
 // The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws
-// with their texture bindings and combiner parameters, copies, snaps and forgets. Each value is written little-endian
+// with their texture bindings and combiner parameters, copies, frame meshes with their vertices' attribute values
+// and their indices, snaps and forgets. Each value is written little-endian
 // at its own size, floats by their bits (decisions.md D27), handles by their ids, and nothing else: no padding, no
 // pointers, no serials. The same frame hashes the same on every host.
 #pragma once

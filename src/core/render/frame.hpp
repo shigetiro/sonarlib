@@ -7,6 +7,7 @@
 // read it, nobody writes it.
 #pragma once
 
+#include <sonar/base/handle_pool.hpp>
 #include <sonar/base/math.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
@@ -38,7 +39,12 @@ struct Capacities {
     uint32_t snaps = 256;
     uint32_t copies = 64;
     uint32_t owner_depth = 16;
+    uint32_t frame_meshes = 256;
+    uint32_t frame_mesh_bytes = 1u << 20;
 };
+
+// Where each frame mesh's data starts in the frame's mesh_data: vertices, then indices, each at a multiple of this.
+constexpr uint32_t frame_mesh_alignment = 16;
 
 struct XformRecord {
     sl_mat34 world;
@@ -55,7 +61,8 @@ struct IdIndex {
 
 struct OwnerEntry {
     uint64_t owner;
-    uint32_t next; // the next ordinal for an id-0 transform
+    uint32_t next;      // the next ordinal for an id-0 transform
+    uint32_t next_mesh; // and for an id-0 frame mesh
 };
 
 } // namespace sonar::render
@@ -74,6 +81,8 @@ struct sl_frame {
     uint32_t snap_count = 0;
     uint32_t forget_count = 0;
     uint32_t copy_count = 0;
+    uint32_t mesh_count = 0;      // frame meshes
+    uint32_t mesh_data_bytes = 0; // of mesh_data
     bool snap_all = false;
     sonar::Vector<sl_view_desc> views;
     sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
@@ -87,6 +96,12 @@ struct sl_frame {
     sonar::Vector<sl_copy_desc> copies;
     sonar::Vector<uint64_t> snaps;   // ids, as sl_xform_snap gave them
     sonar::Vector<uint64_t> forgets; // owner prefixes (the id >> 24), from sl_xform_forget before submit
+    // The frame's own meshes (sl_frame_mesh), each with its id. mesh_descs[i].attributes points at
+    // mesh_attributes[i * SL_MESH_MAX_ATTRIBUTES], its data into mesh_data; its debug_name is NULL.
+    sonar::Vector<sl_mesh_desc> mesh_descs;
+    sonar::Vector<sl_vertex_attribute> mesh_attributes;
+    sonar::Vector<uint64_t> mesh_ids; // 0: none
+    sonar::Vector<uint8_t> mesh_data;
 
     // Owners while recording.
     sonar::Vector<sonar::render::OwnerEntry> owners;
@@ -100,6 +115,9 @@ struct sl_frame {
     sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend
     sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
     uint32_t sorted_count = 0;
+    sonar::Vector<uint8_t> mesh_snap_cause;            // per frame mesh, as snap_cause
+    sonar::Vector<sonar::render::IdIndex> mesh_sorted; // frame meshes with an id, as sorted
+    uint32_t mesh_sorted_count = 0;
     // The draws whose first transform each transform is, in recorded order: xform_draw[x] is the first and
     // next_draw[d] the one after d, UINT32_MAX ending the list. Draws match the previous frame's through them.
     sonar::Vector<uint32_t> xform_draw;
@@ -129,5 +147,13 @@ using Frame = sl_frame;
 
 // The prefix of every id SL_ID(owner, n) gives: bits 24 to 63.
 constexpr uint64_t owner_prefix(uint64_t id) { return id >> 24; }
+
+// A frame mesh's handle is its index + 1 with generation 0, which no pooled handle has: resource lookups refuse it.
+constexpr bool is_frame_mesh(uint32_t id) { return id != 0 && handle_generation(id) == 0; }
+
+// What a mesh's ranges count: indices, or vertices for an unindexed mesh.
+inline uint32_t element_count(const sl_mesh_desc& mesh) {
+    return raw(mesh.index_format) == SL_INDEX_NONE ? mesh.vertex_count : mesh.index_count;
+}
 
 } // namespace sonar::render

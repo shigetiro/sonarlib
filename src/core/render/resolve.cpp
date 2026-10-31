@@ -68,6 +68,13 @@ int64_t lerp_int(int64_t a, int64_t b, float t) {
 
 // Whether both draws have combiner parameters, which then blend; a draw that gains or loses them takes the
 // current frame's.
+// Whether a frame mesh's vertices line up with another's, so they can blend: the same count, stride and attributes.
+bool same_vertices(const sl_mesh_desc& a, const sl_mesh_desc& b) {
+    return a.vertex_count == b.vertex_count && a.vertex_stride == b.vertex_stride &&
+           a.attribute_count == b.attribute_count &&
+           std::memcmp(a.attributes, b.attributes, sizeof(sl_vertex_attribute) * a.attribute_count) == 0;
+}
+
 bool both_params(const sl_draw_desc& a, const sl_draw_desc& b) { return a.combiner_params && b.combiner_params; }
 
 // Whether a draw's blendable values differ between two frames, so blending them shows something new.
@@ -186,6 +193,42 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         for (uint32_t u = 0; u < prev->view_count && view_match_[v] == none; ++u)
             if (prev->views[u].id == id)
                 view_match_[v] = u;
+    }
+
+    // Frame meshes match by id as transforms do, when their vertices line up, and snap with what their draws' views
+    // cut.
+    for (uint32_t i = 0; i < cur.mesh_count; ++i) {
+        mesh_match_[i] = none;
+        mesh_cause_[i] = cur.mesh_snap_cause[i];
+        if (gap && mesh_cause_[i] == SL_SNAP_NONE)
+            mesh_cause_[i] = SL_SNAP_GAP;
+    }
+    if (prev) {
+        uint32_t j = 0;
+        for (uint32_t k = 0; k < cur.mesh_sorted_count; ++k) {
+            const IdIndex& c = cur.mesh_sorted[k];
+            while (j < prev->mesh_sorted_count && prev->mesh_sorted[j].id < c.id)
+                ++j;
+            if (mesh_cause_[c.index] != SL_SNAP_NONE || j == prev->mesh_sorted_count || prev->mesh_sorted[j].id != c.id)
+                continue;
+            if (j + 1 < prev->mesh_sorted_count && prev->mesh_sorted[j + 1].id == c.id)
+                mesh_cause_[c.index] = SL_SNAP_DUPLICATE;
+            else if (same_vertices(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index]))
+                mesh_match_[c.index] = prev->mesh_sorted[j].index;
+        }
+        for (uint32_t d = 0; d < cur.draw_count; ++d) {
+            const uint32_t id = cur.draws[d].desc.mesh.id;
+            if (is_frame_mesh(id) && id <= cur.mesh_count && mesh_match_[id - 1] != none &&
+                cut_detected(cur.draws[d].view.id - 1)) {
+                mesh_match_[id - 1] = none;
+                mesh_cause_[id - 1] = SL_SNAP_AUTO_CUT;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < cur.mesh_count; ++i) {
+        if (mesh_cause_[i] == SL_SNAP_NONE && mesh_match_[i] == none)
+            mesh_cause_[i] = SL_SNAP_UNMATCHED;
+        previous_meshes_[i] = mesh_match_[i] == none ? sl_mesh_desc{} : prev->mesh_descs[mesh_match_[i]];
     }
 
     // A draw matches through its first transform, when that blends: the nth draw of a transform with the nth of
@@ -383,6 +426,10 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.draw_blends = blends ? draw_blends_.data() : nullptr;
     r.copy_count = cur.copy_count;
     r.copies = cur.copies.data();
+    r.frame_mesh_count = cur.mesh_count;
+    r.frame_meshes = cur.mesh_descs.data();
+    r.previous_frame_meshes = previous_meshes_.data();
+    r.frame_mesh_snaps = mesh_cause_.data();
     r.xform_count = cur.xform_count;
     r.xforms = out_xforms_.data();
     r.snaps = xform_cause_.data();

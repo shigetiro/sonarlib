@@ -226,20 +226,20 @@ At alpha 1 the result is the current frame bit for bit; at alpha 0 the previous 
 
 | Check | Problem |
 |---|---|
-| Mesh, material and texture handles | Stale, invalid, or released before the frame began; a texture binding's handle of 0 leaves its slot empty, and its sampler is not checked |
+| Mesh, material and texture handles | Stale, invalid, or released before the frame began; a frame mesh the frame does not have; a texture binding's handle of 0 leaves its slot empty, and its sampler is not checked |
 | Samplers | A wrap mode or filter the enums do not name; a LOD or LOD bias that is not finite |
 | Draw ranges | Empty, or past the mesh's indices (vertices when unindexed). A count of 0 means "to the end". |
 | Owners | `sl_owner_end` without a begin, owners left open, nesting past `max_owner_depth` |
-| Transform ids | Set more than once; counted, and logged for the first 32 frames, once the frame is prepared, by its first present at the latest |
+| Transform and frame mesh ids | Given more than once; counted, and logged for the first 32 frames, once the frame is prepared, by its first present at the latest |
 | Values | Transforms or cameras that are not finite; negative or NaN viewport sizes; a target other than `SL_TARGET_MAIN` |
 
-Recording calls that cannot be kept also count as problems: a handle or view that is not in the frame, a frame that is not the one recording, a draw with more than `SL_DRAW_MAX_TEXTURES` texture bindings or a count without bindings, and an id of 0 for `sl_xform_snap`.
+Recording calls that cannot be kept also count as problems: a handle or view that is not in the frame, a frame that is not the one recording, a draw with more than `SL_DRAW_MAX_TEXTURES` texture bindings or a count without bindings, a frame mesh without its vertices or indices, and an id of 0 for `sl_xform_snap`.
 
 With `SL_RENDER_HASH_FRAMES`, the sink hashes each frame; `sl_render_frame_hash` returns the latest. The hash is the same on every host ([decisions.md](decisions.md) D27). It covers the recorded values only:
 
 - XXH3-64, seeded with the encoding's version;
 - integers little-endian, floats as their bits, no pointers, no padding;
-- the counts, then each view, transform and draw in recorded order, each draw with its texture bindings and their samplers and its combiner parameters, or that it has none, then the sorted snap ids and forgotten owners.
+- the counts, then each view, transform and draw in recorded order, each draw with its texture bindings and their samplers and its combiner parameters, or that it has none, then each copy, then each frame mesh with its id, layout, vertices by attribute and indices, then the sorted snap ids and forgotten owners.
 
 Handles are hashed as their values, so the same sequence of creates gives the same hash. The frame-rate sweep compares the tick30 example's frame hashes at every presentation rate.
 
@@ -274,7 +274,9 @@ The display-list decoder is in `formats/gx` (`sonar/gx/display_list.h`). It deco
 
 The mesh builder (`sonar/gx/mesh.h`) welds the decoded vertices of any number of draws into one indexed mesh. Vertices identical bit for bit become one vertex, and each kind of primitive gets its own index list: triangles, lines and points. Triangles that welding makes degenerate, as in strips stitched with repeated vertices, are dropped. Vertices no primitive uses, such as the last of a triangle list whose count is not a multiple of 3, are not kept.
 
-**Immediate geometry.** Vertices written during recording, for game code that builds geometry every tick: particles, trails, weather, debug drawing. Immediate geometry carries an identity like a transform, so positions can be blended between ticks on the GPU.
+**Immediate geometry.** Vertices written during recording, for game code that builds geometry every tick: particles, trails, weather, debug drawing. `sl_frame_mesh` adds a mesh the frame owns. Its descriptor is a pooled mesh's, and its vertices and indices are copied into the frame, each rounded up to 16 bytes, within `max_frame_meshes` meshes and `max_frame_mesh_bytes` per frame. The handle it returns draws it in that frame only. The GPU sink keeps one buffer per frame slot for all of a frame's meshes, copies them into it on the preparation worker, and binds each at its offset.
+
+Immediate geometry carries an identity like a transform, so positions can be blended between ticks on the GPU. A frame mesh matches the previous frame's mesh of the same id and vertex layout ([time-and-interpolation.md](time-and-interpolation.md), Model), and the resolved frame has both. For now the GPU sink draws a frame mesh as the current frame has it.
 
 **Textures.** `sl_texture_create` takes a 2D texture: its size (1 to 16384 a side), its format, its level count and every level's texels, the largest first and tightly packed. The formats are those the GX decoders produce, with the same values: RGBA8, R8 (sampled in every channel, alpha included), RG8 (sampled as r, r, r, g), RGB565 and BC1. A draw binds up to `SL_DRAW_MAX_TEXTURES` of them, each with a sampler description, and `sl_frame_draw` copies the bindings into the frame.
 

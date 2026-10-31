@@ -150,6 +150,11 @@ sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc)
     return desc ? r->draw(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
 }
 
+sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {
+    Use r;
+    return r && desc ? r->frame_mesh(frame, id, *desc) : sl_mesh{0};
+}
+
 sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
     Use r;
     if (!r)

@@ -283,6 +283,8 @@ struct MeshMirror {
     uint32_t id = 0; // its handle; 0: none
     gpu::Buffer* vertices = nullptr;
     gpu::Buffer* indices = nullptr;
+    uint32_t vertex_offset = 0; // bytes into vertices; a frame mesh's place in its slot's buffer
+    uint32_t index_offset = 0;
     gpu::IndexSize index_size = gpu::IndexSize::u16;
     uint32_t elements = 0; // Mesh::element_count()
     PipelineKey layout;    // the mesh's fields of its pipelines' key, the texture coordinates' among them
@@ -785,6 +787,57 @@ const sl_vertex_attribute* find_attribute(const Mesh& mesh, sl_vertex_semantic s
     return nullptr;
 }
 
+// A mesh's layout as its mirror keeps it, with its elements and index size; what keeps it from being drawn, or
+// null. Leaves the buffers alone.
+const char* mirror_layout(const Mesh& mesh, MeshMirror& m) {
+    const sl_vertex_attribute* position = find_attribute(mesh, SL_VERTEX_POSITION);
+    const sl_vertex_attribute* color = find_attribute(mesh, SL_VERTEX_COLOR);
+    if (color && color->format == SL_VERTEX_UINT8X4)
+        color = nullptr; // integers cannot feed the shader's float color
+    const sl_vertex_attribute* uv = find_attribute(mesh, SL_VERTEX_TEXCOORD);
+    if (uv && uv->format != SL_VERTEX_FLOAT2 && uv->format != SL_VERTEX_SNORM16X2)
+        uv = nullptr;
+    const uint64_t vertex_bytes = uint64_t{mesh.vertex_count} * mesh.vertex_stride;
+    const uint64_t index_bytes = mesh.index_format == SL_INDEX_NONE
+                                     ? 0
+                                     : uint64_t{mesh.index_count} * (mesh.index_format == SL_INDEX_U32 ? 4 : 2);
+    if (!position || position->format == SL_VERTEX_UINT8X4)
+        return "has no position the GPU sink can draw";
+    if (mesh.vertex_stride > max_stride)
+        return "has a vertex stride above 2048 bytes";
+    if (vertex_bytes + index_bytes > UINT32_MAX - 8)
+        return "is larger than 4 GiB";
+    m.index_size = mesh.index_format == SL_INDEX_U32 ? gpu::IndexSize::u32 : gpu::IndexSize::u16;
+    m.elements = mesh.element_count();
+    m.layout.primitive = static_cast<uint8_t>(mesh.primitive);
+    m.layout.stride = static_cast<uint16_t>(mesh.vertex_stride);
+    m.layout.position_format = static_cast<uint8_t>(position->format);
+    m.layout.position_offset = static_cast<uint16_t>(position->offset);
+    if (color) {
+        m.layout.color_format = static_cast<uint8_t>(color->format);
+        m.layout.color_offset = static_cast<uint16_t>(color->offset);
+    }
+    if (uv) {
+        m.layout.uv_format = static_cast<uint8_t>(uv->format);
+        m.layout.uv_offset = static_cast<uint16_t>(uv->offset);
+    }
+    // What a combiner reads past those, in the same formats.
+    const sl_vertex_attribute* color1 = find_attribute(mesh, SL_VERTEX_COLOR1);
+    if (color1 && color1->format != SL_VERTEX_UINT8X4) {
+        m.layout.color1_format = static_cast<uint8_t>(color1->format);
+        m.layout.color1_offset = static_cast<uint16_t>(color1->offset);
+    }
+    for (uint32_t i = 0; i < extra_uvs; ++i) {
+        const sl_vertex_attribute* set =
+            find_attribute(mesh, static_cast<sl_vertex_semantic>(SL_VERTEX_TEXCOORD1 + static_cast<int>(i)));
+        if (set && (set->format == SL_VERTEX_FLOAT2 || set->format == SL_VERTEX_SNORM16X2)) {
+            m.layout.uv_formats[i] = static_cast<uint8_t>(set->format);
+            m.layout.uv_offsets[i] = static_cast<uint16_t>(set->offset);
+        }
+    }
+    return nullptr;
+}
+
 gpu::AddressMode address_mode(uint32_t wrap) {
     switch (wrap) {
     case SL_WRAP_CLAMP: return gpu::AddressMode::clamp_to_edge;
@@ -984,6 +1037,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::Sampler* find_sampler(const SamplerKey& key) const;
     void claim_sampler(const SamplerKey& key);
     // Fills new buffers with data, or zeros where data is null, and submits the copy. Game thread.
+    // A draw's mesh: a pooled one's mirror, or the frame's own from its slot. no_mesh_ when there is none.
+    const MeshMirror& mesh_mirror(const Frame& frame, sl_mesh mesh) const {
+        if (!is_frame_mesh(mesh.id))
+            return meshes_[handle_index(mesh.id)];
+        const FrameMeshes& s = frame_meshes_[frame.slot];
+        return mesh.id <= s.count ? s.meshes[mesh.id - 1] : no_mesh_;
+    }
+    void mirror_frame_meshes(const Frame& frame);
+    void upload_frame_meshes(const Frame& frame);
     bool upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
                 uint32_t index_bytes, const void* index_data);
     // Fills a new texture's levels from a texture's data, converted to format, or zeros where data is null, through
@@ -1123,8 +1185,20 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool depth_copy_logged_ = false;     // main thread
     bool rescale_failed_logged_ = false; // main thread
     Vector<MeshMirror> meshes_;          // by handle index
-    Vector<MaterialMirror> materials_;   // by handle index
-    Vector<TextureMirror> textures_;     // by handle index
+    // A frame's own meshes, by its slot: mirrored by submit, which sizes the buffers, and copied to the GPU by
+    // prepare. All of a frame's meshes share one buffer, at the places they have in its mesh_data.
+    struct FrameMeshes {
+        Vector<MeshMirror> meshes;
+        uint32_t count = 0; // of meshes drawn; 0 when the frame's could not be mirrored or copied
+        gpu::Buffer* data = nullptr;
+        gpu::TransferBuffer* transfer = nullptr;
+        uint32_t capacity = 0; // bytes of both
+    };
+    FrameMeshes frame_meshes_[frame_slots];
+    MeshMirror no_mesh_;
+    std::atomic<bool> frame_mesh_logged_{false};
+    Vector<MaterialMirror> materials_; // by handle index
+    Vector<TextureMirror> textures_;   // by handle index
     PipelineSlot pipelines_[pipeline_slots];
     SamplerSlot samplers_[sampler_slots];
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
@@ -1162,6 +1236,10 @@ GpuSink::~GpuSink() {
     for (MeshMirror& m : meshes_) {
         device_->release(m.vertices);
         device_->release(m.indices);
+    }
+    for (FrameMeshes& s : frame_meshes_) {
+        device_->release(s.data);
+        device_->release(s.transfer);
     }
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
@@ -1336,27 +1414,15 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
     MeshMirror& m = meshes_[handle_index(id)];
     m = {};
     m.id = id;
-    const sl_vertex_attribute* position = find_attribute(mesh, SL_VERTEX_POSITION);
-    const sl_vertex_attribute* color = find_attribute(mesh, SL_VERTEX_COLOR);
-    if (color && color->format == SL_VERTEX_UINT8X4)
-        color = nullptr; // integers cannot feed the shader's float color
-    const sl_vertex_attribute* uv = find_attribute(mesh, SL_VERTEX_TEXCOORD);
-    if (uv && uv->format != SL_VERTEX_FLOAT2 && uv->format != SL_VERTEX_SNORM16X2)
-        uv = nullptr;
-    const uint64_t vertex_bytes = uint64_t{mesh.vertex_count} * mesh.vertex_stride;
-    const uint32_t index_size = mesh.index_format == SL_INDEX_U32 ? 4 : 2;
-    const uint64_t index_bytes = mesh.index_format == SL_INDEX_NONE ? 0 : uint64_t{mesh.index_count} * index_size;
-    const char* problem = nullptr;
-    if (!position || position->format == SL_VERTEX_UINT8X4)
-        problem = "has no position the GPU sink can draw";
-    else if (mesh.vertex_stride > max_stride)
-        problem = "has a vertex stride above 2048 bytes";
-    else if (vertex_bytes + index_bytes > UINT32_MAX - 8)
-        problem = "is larger than 4 GiB";
-    if (problem) {
+    MeshMirror made = m;
+    if (const char* problem = mirror_layout(mesh, made)) {
         SL_WARN("render", "mesh \"%s\" %s: it is not drawn", mesh.name, problem);
         return;
     }
+    const uint64_t vertex_bytes = uint64_t{mesh.vertex_count} * mesh.vertex_stride;
+    const uint64_t index_bytes = mesh.index_format == SL_INDEX_NONE
+                                     ? 0
+                                     : uint64_t{mesh.index_count} * (made.index_size == gpu::IndexSize::u32 ? 4 : 2);
 
     // Copies and buffers work in multiples of 4 bytes.
     const auto round4 = [](uint64_t n) { return static_cast<uint32_t>((n + 3) & ~uint64_t{3}); };
@@ -1370,36 +1436,9 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         device_->release(ib);
         return;
     }
+    m = made;
     m.vertices = vb;
     m.indices = ib;
-    m.index_size = index_size == 4 ? gpu::IndexSize::u32 : gpu::IndexSize::u16;
-    m.elements = mesh.element_count();
-    m.layout.primitive = static_cast<uint8_t>(mesh.primitive);
-    m.layout.stride = static_cast<uint16_t>(mesh.vertex_stride);
-    m.layout.position_format = static_cast<uint8_t>(position->format);
-    m.layout.position_offset = static_cast<uint16_t>(position->offset);
-    if (color) {
-        m.layout.color_format = static_cast<uint8_t>(color->format);
-        m.layout.color_offset = static_cast<uint16_t>(color->offset);
-    }
-    if (uv) {
-        m.layout.uv_format = static_cast<uint8_t>(uv->format);
-        m.layout.uv_offset = static_cast<uint16_t>(uv->offset);
-    }
-    // What a combiner reads past those, in the same formats.
-    const sl_vertex_attribute* color1 = find_attribute(mesh, SL_VERTEX_COLOR1);
-    if (color1 && color1->format != SL_VERTEX_UINT8X4) {
-        m.layout.color1_format = static_cast<uint8_t>(color1->format);
-        m.layout.color1_offset = static_cast<uint16_t>(color1->offset);
-    }
-    for (uint32_t i = 0; i < extra_uvs; ++i) {
-        const sl_vertex_attribute* set =
-            find_attribute(mesh, static_cast<sl_vertex_semantic>(SL_VERTEX_TEXCOORD1 + static_cast<int>(i)));
-        if (set && (set->format == SL_VERTEX_FLOAT2 || set->format == SL_VERTEX_SNORM16X2)) {
-            m.layout.uv_formats[i] = static_cast<uint8_t>(set->format);
-            m.layout.uv_offsets[i] = static_cast<uint16_t>(set->offset);
-        }
-    }
 }
 
 void GpuSink::mesh_destroyed(uint32_t id) {
@@ -1968,6 +2007,7 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
     checks_.submitted(frame, resources);
+    mirror_frame_meshes(frame);
     // Every pipeline the frame needs exists before the presenter can see it, the new ones made together. Draws in
     // a row mostly share one.
     PipelineKey last;
@@ -1976,7 +2016,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         if (!frame.draw_ok[i])
             continue;
         const sl_draw_desc& d = frame.draws[i].desc;
-        const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
+        const MeshMirror& mesh = mesh_mirror(frame, d.mesh);
         if (!mesh.vertices)
             continue;
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
@@ -2011,10 +2051,100 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         list_stale_ = true;
 }
 
+// The frame's own meshes, mirrored at the places their data has in the slot's buffer, which grows to hold them.
+// Game thread: the slot's last frame is done with.
+void GpuSink::mirror_frame_meshes(const Frame& frame) {
+    FrameMeshes& s = frame_meshes_[frame.slot];
+    s.count = 0;
+    if (frame.mesh_count == 0)
+        return;
+    const char* problem = nullptr;
+    if (s.meshes.size() < frame.mesh_count && !s.meshes.resize(frame.mesh_count))
+        problem = "out of memory";
+    if (!problem && frame.mesh_data_bytes > s.capacity) {
+        device_->release(s.data);
+        device_->release(s.transfer);
+        s.capacity = std::bit_ceil(std::max(frame.mesh_data_bytes, 64u << 10)); // at most 1 GiB
+        s.data = device_->create_buffer({gpu::buffer_vertex | gpu::buffer_index, s.capacity, "frame meshes"});
+        s.transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, s.capacity, "frame mesh upload"});
+        if (!s.data || !s.transfer) {
+            device_->release(s.data);
+            device_->release(s.transfer);
+            s.data = nullptr;
+            s.transfer = nullptr;
+            s.capacity = 0;
+            problem = "could not have a buffer";
+        }
+    }
+    for (uint32_t i = 0; !problem && i < frame.mesh_count; ++i) {
+        const sl_mesh_desc& desc = frame.mesh_descs[i];
+        Mesh mesh;
+        mesh.vertex_count = desc.vertex_count;
+        mesh.vertex_stride = desc.vertex_stride;
+        mesh.index_count = desc.index_count;
+        mesh.index_format = desc.index_format;
+        mesh.primitive = desc.primitive;
+        mesh.attribute_count = desc.attribute_count;
+        std::memcpy(mesh.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
+        MeshMirror& m = s.meshes[i];
+        m = {};
+        if (const char* skipped = mirror_layout(mesh, m)) {
+            m = {};
+            if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
+                SL_WARN("render", "a frame mesh %s: such frame meshes are not drawn", skipped);
+            continue;
+        }
+        const uint8_t* base = frame.mesh_data.data();
+        m.id = i + 1;
+        m.vertices = s.data;
+        m.vertex_offset = static_cast<uint32_t>(static_cast<const uint8_t*>(desc.vertices) - base);
+        if (desc.index_format != SL_INDEX_NONE) {
+            m.indices = s.data;
+            m.index_offset = static_cast<uint32_t>(static_cast<const uint8_t*>(desc.indices) - base);
+        }
+    }
+    if (!problem) {
+        s.count = frame.mesh_count;
+        return;
+    }
+    if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
+        SL_WARN("render", "the GPU sink's frame meshes are not drawn: %s", problem);
+}
+
+// The frame's own meshes to its slot's buffer, the copy submitted ahead of the frame's draws. Preparation worker.
+void GpuSink::upload_frame_meshes(const Frame& frame) {
+    FrameMeshes& s = frame_meshes_[frame.slot];
+    if (s.count == 0)
+        return;
+    // Copies work in multiples of 4 bytes; each mesh's data starts at a multiple of 16.
+    const uint32_t bytes = (frame.mesh_data_bytes + 3) & ~3u;
+    bool ok = false;
+    if (auto* mapped = static_cast<uint8_t*>(device_->map(s.transfer, true))) {
+        std::memcpy(mapped, frame.mesh_data.data(), frame.mesh_data_bytes);
+        std::memset(mapped + frame.mesh_data_bytes, 0, bytes - frame.mesh_data_bytes);
+        device_->unmap(s.transfer);
+        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
+            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
+            ok = pass != nullptr;
+            if (pass) {
+                ok = device_->upload(pass, s.transfer, 0, {s.data, 0, bytes}, true);
+                device_->end_copy_pass(pass);
+            }
+            ok = device_->submit(cmd) && ok;
+        }
+    }
+    if (ok)
+        return;
+    s.count = 0;
+    if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
+        SL_WARN("render", "the GPU sink could not copy a frame's meshes: they are not drawn");
+}
+
 // The main target's views, ahead of present: the mirrors the frame names were written before its submit, and its
 // pipelines and samplers were made by it. A frame left unprepared, out of memory, is prepared view by view at
 // present instead.
 void GpuSink::prepare(const Frame& frame) {
+    upload_frame_meshes(frame);
     PreparedDraws& out = prepared_[frame.slot];
     out.clear();
     if (!out.view_batch.resize(frame.view_count))
@@ -2054,7 +2184,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         if (head == k + frame.batch[k])
             continue;
         const sl_draw_desc& d = frame.draws[order[head]].desc;
-        const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
+        const MeshMirror& mesh = mesh_mirror(frame, d.mesh);
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
         if (!mesh.vertices)
             continue;
@@ -2595,10 +2725,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         push_fragment(false, nullptr);
         if (&mesh != bound_mesh) {
-            const gpu::BufferBinding binding{mesh.vertices, 0};
+            const gpu::BufferBinding binding{mesh.vertices, mesh.vertex_offset};
             device_->bind_vertex_buffers(pass, 0, &binding, 1);
             if (mesh.indices)
-                device_->bind_index_buffer(pass, {mesh.indices, 0}, mesh.index_size);
+                device_->bind_index_buffer(pass, {mesh.indices, mesh.index_offset}, mesh.index_size);
             bound_mesh = &mesh;
         }
         // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.

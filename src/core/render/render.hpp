@@ -20,7 +20,7 @@
 // pair of frames, decides which snap and why, and then blends at each present's alpha. Two snaps are decided for the
 // pair as a whole: a history gap, from the simulation times the runtime's ticks stamp on each frame, and a camera cut
 // detected per view. Draws match through their first transform, and those whose color or combiner parameters
-// changed blend them too.
+// changed blend them too. Frame meshes match by id, as transforms do.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
 // Nothing allocates after init(), except creating resources.
@@ -61,6 +61,7 @@ class Renderer {
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
     sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
+    sl_mesh frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
     sl_result copy(Frame* frame, const sl_copy_desc& desc);
     void owner_begin(Frame* frame, uint64_t owner);
     void owner_end(Frame* frame);
@@ -165,6 +166,11 @@ class Renderer {
     Vector<uint8_t> draw_blends_; // per current draw: 1 when blended
     Vector<sl_resolved_draw> out_draws_;
     Vector<sl_combiner_params> out_params_;
+    // Per current frame mesh: the previous frame's it matched, or none; its snap cause; and the previous frame's
+    // description when matched, zeroed when not.
+    Vector<uint32_t> mesh_match_;
+    Vector<uint8_t> mesh_cause_;
+    Vector<sl_mesh_desc> previous_meshes_;
     // What the last present showed, for motion vectors: transforms with a unique id, sorted by id, and the views.
     struct ShownXform {
         uint64_t id;

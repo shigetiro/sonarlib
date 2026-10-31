@@ -10,6 +10,7 @@
 
 #include "sl_test.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -349,6 +350,86 @@ TEST_CASE("gpu render: vertex colors, indices, lines and points") {
     CHECK_PIXEL(drawn, 33, 33, 0, 0, 0, 255);
     CHECK_PIXEL(drawn, 20, 16, 255, 255, 255, 255);
     CHECK_PIXEL(drawn, 20, 18, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu render: frame meshes draw what each frame gave them, beside pooled meshes") {
+    Library lib;
+    // Pooled meshes at handle indices 0 and 1, the frame's first mesh being {1}: a draw of it draws the frame's.
+    const sl_mesh left = quad(-1.0f, -1.0f, 0.0f, 1.0f, 0.5f);
+    const sl_mesh whole_target = fullscreen();
+    REQUIRE_EQ(whole_target.id & 0xfffffu, 1u);
+    const sl_material opaque = material();
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    // A quarter of the target, as four corners and six indices.
+    auto corners = [](float x0, float y0) {
+        return std::array<float, 12>{x0, y0, 0.5f, x0 + 1, y0, 0.5f, x0 + 1, y0 + 1, 0.5f, x0, y0 + 1, 0.5f};
+    };
+    auto frame_mesh = [&](sl_frame* frame, uint64_t id, const float* vertices, uint32_t count, const uint16_t* idx) {
+        sl_mesh_desc desc{};
+        desc.vertex_count = count;
+        desc.vertex_stride = 12;
+        desc.attributes = position3;
+        desc.attribute_count = 1;
+        desc.vertices = vertices;
+        if (idx) {
+            desc.index_count = 6;
+            desc.index_format = SL_INDEX_U16;
+            desc.indices = idx;
+        }
+        const sl_mesh m = sl_frame_mesh(frame, id, &desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    const sl_view_desc full = view();
+
+    // Upper right indexed, lower right not: two meshes at their places in one buffer. Frames alternate which way
+    // round, past the frame slots, so each slot's buffer has its own frame's.
+    for (uint32_t i = 0; i < 8; ++i) {
+        const bool flip = i % 2 != 0;
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view v = sl_frame_view(frame, &full);
+        const std::array<float, 12> upper = corners(0.0f, flip ? -1.0f : 0.0f);
+        const std::array<float, 12> lower = corners(0.0f, flip ? 0.0f : -1.0f);
+        const float lower_list[] = {lower[0], lower[1], lower[2], lower[3], lower[4],  lower[5],
+                                    lower[6], lower[7], lower[8], lower[0], lower[1],  lower[2],
+                                    lower[6], lower[7], lower[8], lower[9], lower[10], lower[11]};
+        const sl_mesh a = frame_mesh(frame, SL_ID(1, 0), upper.data(), 4, indices);
+        const sl_mesh b = frame_mesh(frame, SL_ID(2, 0), lower_list, 6, nullptr);
+        draw(frame, v, {left, opaque, {0, 1, 0, 1}});
+        draw(frame, v, {a, opaque, {1, 0, 0, 1}});
+        draw(frame, v, {b, opaque, {0, 0, 1, 1}});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Pixels p;
+        CHECK_PIXEL(p, 16, 16, 0, 255, 0, 255);
+        CHECK_PIXEL(p, 16, 48, 0, 255, 0, 255);
+        CHECK_PIXEL(p, 48, flip ? 48 : 16, 255, 0, 0, 255);
+        CHECK_PIXEL(p, 48, flip ? 16 : 48, 0, 0, 255, 255);
+    }
+
+    // A frame whose meshes pass 64 KiB: the slots' buffers grow.
+    std::vector<float> many(6000 * 3, 0.0f); // past the quad, triangles of no area
+    const std::array<float, 12> whole = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
+    const uint32_t order[] = {0, 1, 2, 0, 2, 3};
+    for (uint32_t k = 0; k < 6; ++k)
+        for (uint32_t c = 0; c < 3; ++c)
+            many[k * 3 + c] = whole[order[k] * 3 + c];
+    for (uint32_t i = 0; i < 6; ++i) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view v = sl_frame_view(frame, &full);
+        draw(frame, v, {frame_mesh(frame, 0, many.data(), 6000, nullptr), opaque, {1, 1, 0, 1}});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Pixels p;
+        CHECK_PIXEL(p, 8, 8, 255, 255, 0, 255);
+        CHECK_PIXEL(p, 56, 56, 255, 255, 0, 255);
+    }
+    sl_render_stats st;
+    sl_render_get_stats(&st);
+    CHECK_EQ(st.problems, 0u);
+    CHECK_EQ(st.frames_invalid, 0u);
 }
 
 TEST_CASE("gpu render: textures sample through texture 0, also those converted on the CPU") {

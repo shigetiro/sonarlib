@@ -35,7 +35,8 @@
 
 SL_EXTERN_C_BEGIN
 
-/* A mesh, a texture or a material. A zero handle is invalid; a released one is stale. */
+/* A mesh, a texture or a material. A zero handle is invalid; a released one is stale. A frame's own mesh
+   (sl_frame_mesh) is valid in that frame only. */
 typedef struct sl_mesh {
     uint32_t id;
 } sl_mesh;
@@ -151,6 +152,10 @@ typedef struct sl_render_desc {
     uint32_t max_snaps;        /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
     uint32_t max_copies;       /* per frame: sl_frame_copy calls; 0: 64 */
     uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
+    uint32_t max_frame_meshes; /* per frame: sl_frame_mesh calls; 0: 256 */
+    /* per frame: the vertices and indices of its meshes (sl_frame_mesh) together, each rounded up to 16 bytes;
+       0: 1 MiB; at most 1 GiB */
+    uint32_t max_frame_mesh_bytes;
     sl_render_sink sink;
     sl_gpu_backend backend; /* the GPU sink's */
     uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
@@ -911,6 +916,18 @@ SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34*
    full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
 SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
+/* Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing
+   (rendering.md, Immediate geometry). The desc is as sl_mesh_create's, except that the vertices, and the indices
+   of an indexed mesh, are required; both are copied into the frame. The handle draws it in this frame only, as
+   sl_draw_desc.mesh. `id` is its identity, as a transform's: 0 inside an owner gives SL_ID(owner, n), n counting
+   that owner's frame meshes from 0 apart from its transforms, and 0 outside any owner gives none. The presenter
+   matches it with the previous frame's mesh of the same id, vertex count, stride and attributes
+   (sl_resolved_frame.previous_frame_meshes). sl_xform_snap, sl_xform_forget, sl_frame_snap_all and a cut of a view
+   that draws it snap it as they snap a transform. The zero handle when the frame is not the one being recorded or
+   the desc is NULL or invalid, and, counted as an overflow, when the frame has max_frame_meshes meshes or its data
+   would pass max_frame_mesh_bytes. Game thread. */
+SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
+
 /* What a copy converts the target's pixels to: GX's copy formats, with the values its copy register gives them
    (rendering.md, Copies). Each writes RGBA8 texels holding what a texture of that format samples: R4 and R8 red
    in all four channels, R4 in its top 4 bits; RA4 and RA8 red, red, red and alpha, RA4 in 4 bits; RGB565 red,
@@ -982,16 +999,18 @@ SL_API sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc);
 SL_API void sl_owner_begin(sl_frame* frame, uint64_t owner);
 SL_API void sl_owner_end(sl_frame* frame);
 
-/* The transform with this id shows this frame's matrix unblended: a teleport, a respawn. Applies wherever the id
-   is set in the frame, before or after this call. SL_ERROR_BUSY past max_snaps. Game thread. */
+/* The transform with this id shows this frame's matrix unblended: a teleport, a respawn. So does a frame mesh
+   with it, this frame's vertices. Applies wherever the id is set in the frame, before or after this call.
+   SL_ERROR_BUSY past max_snaps. Game thread. */
 SL_API sl_result sl_xform_snap(sl_frame* frame, uint64_t id);
-/* The view's camera jumped: its camera, and every transform its draws use, show this frame unblended. Game
-   thread. */
+/* The view's camera jumped: its camera, and every transform and frame mesh its draws use, show this frame
+   unblended. Game thread. */
 SL_API sl_result sl_camera_cut(sl_frame* frame, sl_view view);
 /* Nothing in this frame blends, cameras included: a scene load. Game thread. */
 SL_API void sl_frame_snap_all(sl_frame* frame);
-/* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform of SL_ID(owner, n)
-   matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between submits. Game thread. */
+/* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform or frame mesh of
+   SL_ID(owner, n) matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between submits.
+   Game thread. */
 SL_API sl_result sl_xform_forget(uint64_t owner);
 
 /* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first
@@ -1004,7 +1023,7 @@ SL_API sl_result sl_frame_submit(sl_frame* frame);
 /* Why a transform shows the current frame unblended. */
 typedef enum sl_snap_cause {
     SL_SNAP_NONE = 0,      /* blended */
-    SL_SNAP_UNMATCHED = 1, /* no id, or no transform with its id in the previous frame */
+    SL_SNAP_UNMATCHED = 1, /* no id, or nothing with its id in the previous frame (a frame mesh: and its layout) */
     SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap or SL_XF_SNAP */
     SL_SNAP_FORGET = 3,    /* sl_xform_forget on its owner */
     SL_SNAP_CUT = 4,       /* a draw in a cut view uses it */
@@ -1038,6 +1057,13 @@ typedef struct sl_resolved_frame {
     const uint8_t* draw_blends;
     uint32_t copy_count;
     const sl_copy_desc* copies; /* as the current frame has them */
+    uint32_t frame_mesh_count;
+    /* The current frame's meshes (sl_frame_mesh), indexed by sl_mesh.id - 1, their data in the frame. */
+    const sl_mesh_desc* frame_meshes;
+    /* Per frame mesh: the previous frame's mesh its vertices blend from, of the same vertex count, stride and
+       attributes; one of no vertices when it shows this frame's. */
+    const sl_mesh_desc* previous_frame_meshes;
+    const uint8_t* frame_mesh_snaps; /* sl_snap_cause per frame mesh */
     uint32_t xform_count;
     const sl_mat34* xforms; /* blended, indexed by sl_xform.id - 1 */
     const uint8_t* snaps;   /* sl_snap_cause per transform */

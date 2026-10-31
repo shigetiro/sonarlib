@@ -1765,6 +1765,284 @@ TEST_CASE("each present has every view's last shown camera, matched as views mat
     CHECK_NEAR(eye.m[0][3], 1.0, 1e-5);
 }
 
+const sl_vertex_attribute quad_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+const float quad_vertices[12] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
+const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+
+// A frame mesh: a quad of four positions and six indices, 64 bytes in the frame.
+sl_mesh_desc quad_desc() {
+    sl_mesh_desc desc{};
+    desc.vertex_count = 4;
+    desc.vertex_stride = 12;
+    desc.attributes = quad_attributes;
+    desc.attribute_count = 1;
+    desc.index_count = 6;
+    desc.index_format = SL_INDEX_U16;
+    desc.vertices = quad_vertices;
+    desc.indices = quad_indices;
+    return desc;
+}
+
+// Unindexed lines through the quad's first `count` corners: 12 bytes each, rounded up to 16 in the frame.
+sl_mesh_desc lines_desc(uint32_t count) {
+    sl_mesh_desc desc = quad_desc();
+    desc.vertex_count = count;
+    desc.index_count = 0;
+    desc.index_format = SL_INDEX_NONE;
+    desc.indices = nullptr;
+    desc.primitive = SL_PRIMITIVE_LINES;
+    return desc;
+}
+
+TEST_CASE("frame meshes record within their caps and keep a copy of their data") {
+    sl_render_desc desc = Library::hashing();
+    desc.max_frame_meshes = 3;
+    desc.max_frame_mesh_bytes = 160;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    float vertices[12];
+    std::memcpy(vertices, quad_vertices, sizeof vertices);
+    sl_mesh_desc quad = quad_desc();
+    quad.vertices = vertices;
+    const sl_mesh a = sl_frame_mesh(f, SL_ID(1, 0), &quad);
+    CHECK_EQ(a.id, 1u);
+    vertices[0] = 5.0f; // the frame has the first quad as it was
+    const sl_mesh b = sl_frame_mesh(f, SL_ID(2, 0), &quad);
+    CHECK_EQ(b.id, 2u);
+    CHECK_EQ(sl_frame_mesh(f, SL_ID(3, 0), &quad).id, 0u); // overflow 1: 192 bytes
+    const sl_mesh_desc two = lines_desc(2);
+    const sl_mesh c = sl_frame_mesh(f, 0, &two); // 32 bytes: 160 in all
+    CHECK_EQ(c.id, 3u);
+    const sl_mesh_desc one = lines_desc(1);
+    CHECK_EQ(sl_frame_mesh(f, 0, &one).id, 0u); // overflow 2: a fourth mesh
+    CHECK_EQ(sl_frame_mesh(f, 0, nullptr).id, 0u);
+    sl_mesh_desc bad = quad;
+    bad.vertices = nullptr;
+    CHECK_EQ(sl_frame_mesh(f, 0, &bad).id, 0u); // problem 1
+    bad = quad;
+    bad.indices = nullptr;
+    CHECK_EQ(sl_frame_mesh(f, 0, &bad).id, 0u); // problem 2
+    bad = quad;
+    bad.vertex_stride = 0;
+    CHECK_EQ(sl_frame_mesh(f, 0, &bad).id, 0u); // problem 3
+    const Mat34 at = place(0, 0, 0);
+    const sl_xform x = sl_xform_set(f, SL_ID(9, 0), &at, 0);
+    for (const sl_mesh mesh : {a, b, c}) {
+        const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    }
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.frame_mesh_count, 3u);
+    CHECK_EQ(r.frame_meshes[0].vertex_count, 4u);
+    CHECK_EQ(static_cast<const float*>(r.frame_meshes[0].vertices)[0], 0.0f);
+    CHECK_EQ(static_cast<const float*>(r.frame_meshes[1].vertices)[0], 5.0f);
+    CHECK(r.frame_meshes[0].vertices != vertices);
+    CHECK_EQ(std::memcmp(r.frame_meshes[1].indices, quad_indices, sizeof quad_indices), 0);
+    CHECK_EQ(r.frame_meshes[2].primitive, SL_PRIMITIVE_LINES);
+    CHECK(!r.frame_meshes[2].indices);
+    CHECK(!r.frame_meshes[0].debug_name);
+    CHECK_EQ(r.frame_meshes[0].attributes[0].format, SL_VERTEX_FLOAT3);
+    // Nothing was before them.
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK(!r.previous_frame_meshes[0].vertices);
+
+    const sl_render_stats st = stats();
+    CHECK_EQ(st.overflows, 2u);
+    CHECK_EQ(st.problems, 3u);
+    CHECK_EQ(st.frames_invalid, 0u);
+}
+
+TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    const uint64_t kept = SL_ID(50, 0), cut = SL_ID(52, 0), snapped = SL_ID(53, 0), reshaped = SL_ID(54, 0);
+
+    // Meshes in this order: kept, cut (drawn in the other view), snapped, reshaped (lines through two corners, or
+    // through `corners`), owner 55's first, and one without an id.
+    auto record = [&](bool second, bool snap_everything, uint32_t corners) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view main_view = sl_frame_view(f, &vd);
+        const sl_view other = sl_frame_view(f, &vd);
+        const sl_mesh_desc quad = quad_desc();
+        const sl_mesh_desc lines = lines_desc(corners);
+        sl_mesh m[6];
+        m[0] = sl_frame_mesh(f, kept, &quad);
+        m[1] = sl_frame_mesh(f, cut, &quad);
+        m[2] = sl_frame_mesh(f, snapped, &quad);
+        m[3] = sl_frame_mesh(f, reshaped, &lines);
+        sl_owner_begin(f, 55);
+        const Mat34 at = place(0, 0, 0);
+        const sl_xform x = sl_xform_set(f, 0, &at, 0); // SL_ID(55, 0) too: they are counted apart
+        m[4] = sl_frame_mesh(f, 0, &quad);
+        sl_owner_end(f);
+        m[5] = sl_frame_mesh(f, 0, &quad);
+        for (uint32_t i = 0; i < 6; ++i) {
+            const sl_draw_desc d = draw_desc(m[i], material, &x, 1);
+            CHECK_EQ(sl_frame_draw(f, i == 1 ? other : main_view, &d), SL_OK);
+        }
+        if (second) {
+            CHECK_EQ(sl_xform_snap(f, snapped), SL_OK);
+            CHECK_EQ(sl_camera_cut(f, other), SL_OK);
+        }
+        if (snap_everything)
+            sl_frame_snap_all(f);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+
+    record(false, false, 2);
+    CHECK_EQ(sl_xform_forget(55), SL_OK);
+    record(true, false, 4);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.frame_mesh_count, 6u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_CUT});
+    CHECK_EQ(r.frame_mesh_snaps[2], uint8_t{SL_SNAP_EXPLICIT});
+    CHECK_EQ(r.frame_mesh_snaps[3], uint8_t{SL_SNAP_UNMATCHED}); // four corners where there were two
+    CHECK_EQ(r.frame_mesh_snaps[4], uint8_t{SL_SNAP_FORGET});
+    CHECK_EQ(r.frame_mesh_snaps[5], uint8_t{SL_SNAP_UNMATCHED});
+    // Only a match has a previous mesh: the last frame's, in that frame's storage.
+    CHECK_EQ(r.previous_frame_meshes[0].vertex_count, 4u);
+    CHECK(r.previous_frame_meshes[0].vertices);
+    CHECK(r.previous_frame_meshes[0].vertices != r.frame_meshes[0].vertices);
+    for (uint32_t i = 1; i < 6; ++i)
+        CHECK(!r.previous_frame_meshes[i].vertices);
+
+    // The owner's ordinal gave SL_ID(55, 0): forgotten for one frame only, it matches again.
+    record(false, false, 4);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.frame_mesh_snaps[5], uint8_t{SL_SNAP_UNMATCHED});
+
+    record(false, true, 4);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_ALL});
+
+    // An id given twice snaps both, in the frame it repeats in and in the next.
+    auto record_ids = [&](const uint64_t* ids, uint32_t count) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_mesh_desc quad = quad_desc();
+        for (uint32_t i = 0; i < count; ++i)
+            CHECK(sl_frame_mesh(f, ids[i], &quad).id);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    const uint64_t ids[2] = {SL_ID(56, 0), SL_ID(56, 0)};
+    record_ids(ids, 1);
+    record_ids(ids, 2);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_DUPLICATE});
+    CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_DUPLICATE});
+    record_ids(ids, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_DUPLICATE});
+    record_ids(ids, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+
+    // A history gap.
+    sonar::render_tick_boundary(1'000'000'000);
+    record_ids(ids, 1);
+    sonar::render_tick_boundary(1'500'000'001);
+    record_ids(ids, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_GAP});
+    CHECK(!r.previous_frame_meshes[0].vertices);
+}
+
+TEST_CASE("a frame mesh drawn in a view detected as cut snaps with it") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    auto record = [&](float turn) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const sl_mesh_desc quad = quad_desc();
+        const sl_mesh mesh = sl_frame_mesh(f, SL_ID(60, 0), &quad);
+        sl_xform x[4];
+        for (uint32_t i = 0; i < 4; ++i) {
+            const Mat34 at = place(static_cast<float>(i), 0, 0, turn);
+            x[i] = sl_xform_set(f, SL_ID(61, i), &at, 0);
+        }
+        const sl_draw_desc d = draw_desc(mesh, material, x, 4);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    record(0);
+    record(0);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    record(pi);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 4u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_AUTO_CUT});
+    CHECK(!r.previous_frame_meshes[0].vertices);
+}
+
+TEST_CASE("the null sink checks draws of frame meshes, and a frame's hash covers the meshes") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    const sl_mesh pooled = make_mesh();
+    auto record = [&](uint64_t id, const float* vertices, const uint16_t* indices, sl_mesh drawn, sl_range range) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_mesh_desc quad = quad_desc();
+        quad.vertices = vertices;
+        quad.indices = indices;
+        const sl_mesh mesh = sl_frame_mesh(f, id, &quad);
+        sl_draw_desc d = draw_desc(drawn.id ? drawn : mesh, material, nullptr, 0);
+        d.range = range;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        d = draw_desc(pooled, material, nullptr, 0);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_render_frame_hash();
+    };
+    const uint64_t first = record(SL_ID(1, 0), quad_vertices, quad_indices, {}, {});
+    CHECK_EQ(record(SL_ID(1, 0), quad_vertices, quad_indices, {}, {}), first);
+    CHECK(record(SL_ID(2, 0), quad_vertices, quad_indices, {}, {}) != first);
+    float vertices[12];
+    std::memcpy(vertices, quad_vertices, sizeof vertices);
+    vertices[4] = std::nextafter(0.0f, 1.0f); // one bit of one position
+    CHECK(record(SL_ID(1, 0), vertices, quad_indices, {}, {}) != first);
+    uint16_t indices[6];
+    std::memcpy(indices, quad_indices, sizeof indices);
+    indices[5] = 1;
+    CHECK(record(SL_ID(1, 0), quad_vertices, indices, {}, {}) != first);
+    CHECK_EQ(stats().frames_invalid, 0u);
+    CHECK_EQ(stats().problems, 0u);
+
+    (void)record(SL_ID(1, 0), quad_vertices, quad_indices, {}, {0, 7}); // past the six indices
+    CHECK_EQ(stats().frames_invalid, 1u);
+    (void)record(SL_ID(1, 0), quad_vertices, quad_indices, {}, {0, 6});
+    CHECK_EQ(stats().frames_invalid, 1u);
+    (void)record(SL_ID(1, 0), quad_vertices, quad_indices, sl_mesh{2}, {}); // the frame has one
+    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(stats().frames_invalid, 2u);
+    CHECK_EQ(stats().problems, 2u);
+}
+
 TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {
     auto record = [](float x, bool reverse_snaps, bool joint = true, sl_anchor anchor = SL_ANCHOR_LEFT) {
         const sl_mesh mesh = make_mesh();
@@ -1842,7 +2120,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         reanchored = record(1.0f, false, true, SL_ANCHOR_RIGHT);
     }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0xebdbd5662a3da813ull;
+    constexpr uint64_t expected = 0xfb75fd430397a284ull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set

@@ -103,7 +103,7 @@ Each tick's frame keeps the identity of everything that moves. When rendering a 
 | Object transforms | Decomposed. Rotation is slerped, scale and translation are lerped. Decomposition avoids the flattening ("paper") artifact that component-wise matrix lerp causes under large rotations. A transform may request component lerp instead. |
 | Cameras | View decomposed as above. Projection parameters are lerped. |
 | Per-draw parameters | Colors, fog, light parameters lerped. Texture-matrix translation lerped by the shortest path modulo the wrap period, so scrolling textures do not run backward when they wrap. Today: the draw color, the combiner registers and konst colors, the fog values and the indirect matrices; texture matrices and light parameters come with coordinate generation and lighting. |
-| Immediate and CPU-deformed vertices | Both streams are uploaded once per tick. The vertex shader lerps positions when identity and vertex count match. |
+| Immediate and CPU-deformed vertices | Both streams are uploaded once per tick. The vertex shader lerps positions when identity and vertex count match. Today: frame meshes (`sl_frame_mesh`) match by id when their vertex count, stride and attributes agree, and snap as transforms do; the resolved frame has each match's previous mesh. The GPU sink does not lerp them yet. |
 | Particles | Per-particle identity from the particle kit (emitter plus particle index). Unmatched particles appear without blending. |
 | 2D layer items | Position, scale and color, when the item has an identity |
 

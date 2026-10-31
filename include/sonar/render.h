@@ -844,6 +844,11 @@ typedef enum sl_draw_class {
 #define SL_DRAW_CASTS_SHADOWS 0x4u
 #define SL_DRAW_RECEIVES_SHADOWS 0x8u
 #define SL_DRAW_REFLECTIVE 0x10u
+/* The draw may be drawn in any order among the order-independent draws recorded next to it in its view, with no
+   other draw of the view between them; draws without it keep their place. Sinks draw such a run's draws that
+   differ only in their transforms and anchor together, the GPU sink as instances of one draw (rendering.md,
+   Ordering). For draws whose result does not depend on order, such as opaque ones that test and write depth. */
+#define SL_DRAW_ORDER_INDEPENDENT 0x20u
 
 /* Most textures one draw binds. */
 #define SL_DRAW_MAX_TEXTURES 8

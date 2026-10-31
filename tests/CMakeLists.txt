@@ -89,6 +89,12 @@ if(SONAR_WITH_SDL3)
         target_include_directories(oracle PRIVATE scenes)
         target_compile_definitions(oracle PRIVATE SONAR_ORACLE_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/oracle-frames")
     endif()
+    # The render budgets on the GPU sink, headless (synthetic/render_budget_test.cpp).
+    sl_add_test(gpu_render_budget TIER gpu SOURCES synthetic/render_budget_test.cpp LIBRARIES sonar::core)
+    if(TARGET gpu_render_budget)
+        target_compile_definitions(gpu_render_budget PRIVATE SL_TEST_SINK=SL_RENDER_SINK_GPU
+                                   SL_TEST_ENFORCE_BUDGETS=$<BOOL:${SONAR_PERF_BUDGETS}>)
+    endif()
     # Virtual windows presenting the GPU sink's frames: no platform window opens.
     sl_add_test(gpu_window TIER gpu SOURCES gpu/window_test.cpp LIBRARIES sonar::core)
     if(TARGET gpu_window)
@@ -101,7 +107,7 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_device gpu_present gpu_render gpu_scenes gpu_ui gpu_window oracle)
+    foreach(test gpu_device gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")

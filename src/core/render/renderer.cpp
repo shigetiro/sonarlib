@@ -2,20 +2,23 @@
 #include "render/null_sink.hpp"
 #include "render/render.hpp"
 
+#include <sonar/base/hash.h>
 #include <sonar/base/log.h>
 #include <sonar/base/memory.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
            draws.resize(caps.draws) && combiner_params.resize(caps.draws) && refs.resize(caps.xform_refs) &&
            texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) && forgets.resize(caps.snaps) &&
            owners.resize(caps.owner_depth) && trs.resize(caps.xforms) && local.resize(caps.xforms) &&
-           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && draw_ok.resize(caps.draws) &&
-           copies.resize(caps.copies) && copy_ok.resize(caps.copies);
+           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && order.resize(caps.draws) &&
+           batch.resize(caps.draws) && draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) &&
+           draw_ok.resize(caps.draws) && copies.resize(caps.copies) && copy_ok.resize(caps.copies);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -153,6 +156,94 @@ bool valid_copy(const sl_copy_desc& desc) {
 }
 
 uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : fallback; }
+
+// What a batch's draws share: everything but their transforms and anchor, the color as its bits.
+struct DrawState {
+    uint32_t mesh, first, count, material, xform_count, texture_count, cls, flags, params, color[4];
+};
+static_assert(std::has_unique_object_representations_v<DrawState>);
+
+DrawState draw_state(const sl_draw_desc& d) {
+    DrawState s{d.mesh.id,
+                d.range.first,
+                d.range.count,
+                d.material.id,
+                d.xform_count,
+                d.texture_count,
+                raw(d.cls),
+                d.flags,
+                d.combiner_params != nullptr,
+                {}};
+    std::memcpy(s.color, &d.color, sizeof s.color);
+    return s;
+}
+
+bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
+    const DrawState sa = draw_state(a), sb = draw_state(b);
+    return std::memcmp(&sa, &sb, sizeof sa) == 0 &&
+           (!a.texture_count ||
+            std::memcmp(a.textures, b.textures, sizeof(sl_texture_binding) * a.texture_count) == 0) &&
+           (!a.combiner_params || std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) == 0);
+}
+
+uint64_t state_hash(const sl_draw_desc& d) {
+    const DrawState state = draw_state(d);
+    uint64_t h = sl_hash64(&state, sizeof state, 0);
+    if (d.texture_count)
+        h = sl_hash64(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+    if (d.combiner_params)
+        h = sl_hash64(d.combiner_params, sizeof(sl_combiner_params), h);
+    return h;
+}
+
+// The frame's drawing order (frame.hpp, order). Each run of order-independent draws is sorted by a hash of their
+// state, then by index, so draws of one state are next to each other and every host orders them alike.
+void order_draws(Frame& f) {
+    uint32_t* first = f.view_first.data();
+    uint32_t* order = f.order.data();
+    std::fill(first, first + f.view_count + 1, 0u);
+    for (uint32_t d = 0; d < f.draw_count; ++d)
+        ++first[f.draws[d].view.id];
+    for (uint32_t v = 1; v <= f.view_count; ++v)
+        first[v] += first[v - 1];
+    // Each view's start counts up past its draws to the next view's, then moves back.
+    for (uint32_t d = 0; d < f.draw_count; ++d)
+        order[first[f.draws[d].view.id - 1]++] = d;
+    for (uint32_t v = f.view_count; v > 0; --v)
+        first[v] = first[v - 1];
+    first[0] = 0;
+
+    const auto independent = [&](uint32_t k) {
+        return (f.draws[order[k]].desc.flags & SL_DRAW_ORDER_INDEPENDENT) != 0;
+    };
+    IdIndex* keys = f.draw_keys.data();
+    const auto before = [](const IdIndex& a, const IdIndex& b) {
+        return a.id != b.id ? a.id < b.id : a.index < b.index;
+    };
+    for (uint32_t v = 0; v < f.view_count; ++v) {
+        for (uint32_t k = first[v]; k < first[v + 1];) {
+            if (!independent(k)) {
+                f.batch[k++] = 1;
+                continue;
+            }
+            uint32_t end = k + 1;
+            while (end < first[v + 1] && independent(end))
+                ++end;
+            for (uint32_t j = k; j < end; ++j)
+                keys[j] = {state_hash(f.draws[order[j]].desc), order[j]};
+            std::sort(keys + k, keys + end, before);
+            for (uint32_t j = k; j < end; ++j)
+                order[j] = keys[j].index;
+            while (k < end) {
+                uint32_t n = 1;
+                while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc))
+                    ++n;
+                f.batch[k] = n;
+                k += n;
+            }
+        }
+    }
+}
 
 } // namespace
 
@@ -614,6 +705,7 @@ void Renderer::prepare(Frame& f) {
         if (f.snap_all)
             cause[i] = SL_SNAP_ALL;
     }
+    order_draws(f);
 }
 
 sl_result Renderer::submit(Frame* frame) {

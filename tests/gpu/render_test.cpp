@@ -1,9 +1,9 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
 // target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
-// formats, textures, interpolation at alpha, motion vectors, multisampling, frame hashes equal to the null sink's,
-// the pipeline list,
-// a combiner's pipeline included, the render scale, at init and changed while running, and a display wider than the
-// logical size, with views, draws and copies placed by their anchors. Needs a GPU.
+// formats, textures, interpolation at alpha, motion vectors, multisampling, order-independent draws as instances,
+// frame hashes equal to the null sink's, the pipeline list, a combiner's pipeline included, the render scale, at init
+// and changed while running, and a display wider than the logical size, with views, draws and copies placed by their
+// anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -943,6 +943,67 @@ TEST_CASE("gpu render: a stretched view widens, and its draws keep their shapes 
     CHECK_PIXEL(t, 0, 56, 255, 255, 255, 255); // stretched: twice as wide, 0 to 31
     CHECK_PIXEL(t, 31, 56, 255, 255, 255, 255);
     CHECK_PIXEL(t, 32, 56, 128, 128, 128, 255);
+}
+
+TEST_CASE("gpu render: order-independent draws, drawn as instances, look and move as when drawn in order") {
+    // 120 overlapping quads, each at its own depth, in two colors: batches of 80 and 40, more than one push of
+    // transforms holds. Every anchor in a stretched view, and every seventeenth draw's unknown, so it is skipped.
+    // Two frames, the second presented halfway, so each quad moves.
+    const auto run = [](uint32_t flags, std::vector<uint8_t>& pixels, std::vector<float>& motion) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS);
+        REQUIRE_EQ(sl_render_set_aspect(2, 1), SL_OK);
+        const sl_mesh cell = quad(0.0f, 0.0f, 0.3f, 0.3f, 0.0f);
+        const sl_material opaque = material();
+        for (uint32_t frame_index = 0; frame_index < 2; ++frame_index) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc stretched = anchored(SL_ANCHOR_STRETCH, {}, {0, 0, 0, 1});
+            const sl_view v = sl_frame_view(frame, &stretched);
+            for (uint32_t i = 0; i < 120; ++i) {
+                const float step = 0.05f * static_cast<float>(frame_index);
+                const Mat34 world = Mat34::from_translation(Vec3{-1.0f + 0.2f * static_cast<float>(i % 10) + step,
+                                                                 -1.0f + 0.16f * static_cast<float>(i / 10) - step,
+                                                                 0.1f + 0.007f * static_cast<float>(i)});
+                const sl_xform x = sl_xform_set(frame, SL_ID(1, i), &world, 0);
+                sl_draw_desc d{};
+                d.mesh = cell;
+                d.material = opaque;
+                d.xforms = &x;
+                d.xform_count = 1;
+                d.color = i % 3 == 0 ? sl_vec4{1, 0, 0, 1} : sl_vec4{0, 1, 0, 1};
+                d.flags = flags;
+                const uint32_t anchor = i % 17 == 16 ? 9u : i % 4;
+                std::memcpy(&d.anchor, &anchor, sizeof anchor);
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f, nullptr), SL_OK);
+        }
+        uint32_t w = 0, h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        REQUIRE_EQ(w, 2 * size);
+        pixels.resize(size_t{w} * h * 4);
+        motion.resize(size_t{w} * h * 2);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+    };
+    std::vector<uint8_t> in_order, batched;
+    std::vector<float> in_order_motion, batched_motion;
+    run(0, in_order, in_order_motion);
+    run(SL_DRAW_ORDER_INDEPENDENT, batched, batched_motion);
+    CHECK(in_order == batched);
+    CHECK(in_order_motion == batched_motion);
+    // Both colors are drawn, and they move.
+    size_t red = 0, green = 0, moving = 0;
+    for (size_t p = 0; p < in_order.size(); p += 4) {
+        red += in_order[p] == 255 && in_order[p + 1] == 0;
+        green += in_order[p] == 0 && in_order[p + 1] == 255;
+    }
+    for (size_t m = 0; m < in_order_motion.size(); m += 2)
+        moving += in_order_motion[m] != 0.0f;
+    CHECK(red > 100);
+    CHECK(green > 100);
+    CHECK(moving > 200);
 }
 
 TEST_CASE("gpu render: on a wider display a copy reads its view's place") {

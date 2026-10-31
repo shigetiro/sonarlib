@@ -329,12 +329,21 @@ struct MaterialMirror {
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
 };
 
-// A mesh draw's vertex uniform buffer with motion vectors (mesh.hlsli), laid out as the shader declares it.
-struct MotionUniforms {
-    float clip[16];
-    float previous_clip[16];
-    float pixels_per_clip[4];
+// A mesh draw's vertex uniform buffer (mesh.hlsli), laid out as the shader declares it: each instance's transform,
+// or with motion vectors the viewport's half size, then each instance's transform and the last present's.
+constexpr uint32_t max_instances = 64, max_motion_instances = 31;
+struct VertexUniforms {
+    float clip[max_instances][16];
 };
+struct MotionUniforms {
+    float pixels_per_clip[4];
+    struct {
+        float clip[16];
+        float previous_clip[16];
+    } instances[max_motion_instances];
+};
+// Within the 4 KiB SDL_GPU binds of a uniform buffer on Vulkan.
+static_assert(sizeof(VertexUniforms) <= 4096 && sizeof(MotionUniforms) <= 4096);
 
 // A motion target's value: half floats to floats.
 float from_half(uint16_t h) {
@@ -2290,9 +2299,21 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     gpu::GraphicsPipeline* bound = nullptr;
     const MeshMirror* bound_mesh = nullptr;
     gpu::TextureSamplerBinding bound_texture{};
-    for (uint32_t i = 0; i < frame.draw_count; ++i) {
-        if (frame.draws[i].view.id != v + 1 || !current.draw_ok[i])
-            continue;
+    // Each instance's transforms, as many as one push holds (mesh.hlsli).
+    VertexUniforms vs;
+    MotionUniforms ms;
+    if (motion) {
+        const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
+        std::memcpy(ms.pixels_per_clip, pixels, sizeof pixels);
+    }
+    const uint32_t per_push = motion ? max_motion_instances : max_instances;
+    const uint32_t* order = current.order.data();
+    for (uint32_t k = current.view_first[v], end = current.view_first[v + 1]; k < end;) {
+        // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
+        const uint32_t* batch = order + k;
+        const uint32_t count = current.batch[k];
+        k += count;
+        const uint32_t i = batch[0];
         const sl_draw_desc& d = frame.draws[i].desc;
         const MeshMirror& mesh = meshes_[handle_index(d.mesh.id)];
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
@@ -2319,30 +2340,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
             continue;
-        if (pipelines[0] != bound) {
-            device_->bind_pipeline(pass, pipelines[0]);
-            bound = pipelines[0];
-        }
-        Mat34 world, previous;
-        if (d.xform_count && d.xforms[0].id && d.xforms[0].id <= frame.xform_count) {
-            world = frame.xforms[d.xforms[0].id - 1];
-            previous = frame.previous_xforms ? frame.previous_xforms[d.xforms[0].id - 1] : world;
-        }
-        Mat44 clip = clip_from_world * world;
-        if (at.stretched)
-            draw_columns(clip, raw(d.anchor));
-        MotionUniforms vs;
-        store_columns(clip, vs.clip);
-        if (motion) {
-            Mat44 previous_clip = previous_clip_from_world * previous;
-            if (at.stretched)
-                draw_columns(previous_clip, raw(d.anchor));
-            store_columns(previous_clip, vs.previous_clip);
-            const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
-            std::memcpy(vs.pixels_per_clip, pixels, sizeof pixels);
-        }
-        device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs, motion ? sizeof vs : sizeof vs.clip);
         CombinerUniforms fs{};
+        DrawUniforms plain{};
         if (material.combiner) {
             fs.stage_count = material.stage_count;
             fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
@@ -2388,15 +2387,26 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                                                                    << 16;
             }
             std::memcpy(fs.stages, material.stages, sizeof fs.stages);
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
         } else {
-            const DrawUniforms plain{{d.color.x, d.color.y, d.color.z, d.color.w},
-                                     material.alpha_cutoff,
-                                     texture ? d.textures[0].sampler.lod_bias : 0.0f,
-                                     texture ? texture->swizzle : uint32_t{swizzle_rgba},
-                                     target ? 1u : samples_};
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
+            plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
+                     material.alpha_cutoff,
+                     texture ? d.textures[0].sampler.lod_bias : 0.0f,
+                     texture ? texture->swizzle : uint32_t{swizzle_rgba},
+                     target ? 1u : samples_};
         }
+        const auto push_fragment = [&](bool second) {
+            if (!material.combiner) {
+                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
+                return;
+            }
+            fs.fog = (fs.fog & ~(1u << 12)) | (second || passes[0].constant ? 1u << 12 : 0u);
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+        };
+        if (pipelines[0] != bound) {
+            device_->bind_pipeline(pass, pipelines[0]);
+            bound = pipelines[0];
+        }
+        push_fragment(false);
         if (&mesh != bound_mesh) {
             const gpu::BufferBinding binding{mesh.vertices, 0};
             device_->bind_vertex_buffers(pass, 0, &binding, 1);
@@ -2412,20 +2422,59 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             bound_texture = sampled;
         }
         const uint32_t first = d.range.first;
-        const uint32_t count = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
-        const auto draw_range = [&] {
-            if (mesh.indices)
-                device_->draw_indexed(pass, count, 1, first, 0, 0);
+        const uint32_t elements = d.range.count ? d.range.count : mesh.elements - first; // checked at submit
+
+        for (uint32_t b = 0; b < count;) {
+            uint32_t n = 0;
+            for (; b < count && n < per_push; ++b) {
+                const uint32_t j = batch[b];
+                if (!current.draw_ok[j])
+                    continue;
+                const sl_draw_desc& instance = frame.draws[j].desc;
+                Mat34 world, previous;
+                if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
+                    world = frame.xforms[instance.xforms[0].id - 1];
+                    previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
+                }
+                Mat44 clip = clip_from_world * world;
+                if (at.stretched)
+                    draw_columns(clip, raw(instance.anchor));
+                if (!motion) {
+                    store_columns(clip, vs.clip[n++]);
+                    continue;
+                }
+                Mat44 previous_clip = previous_clip_from_world * previous;
+                if (at.stretched)
+                    draw_columns(previous_clip, raw(instance.anchor));
+                store_columns(clip, ms.instances[n].clip);
+                store_columns(previous_clip, ms.instances[n++].previous_clip);
+            }
+            if (!n)
+                continue;
+            if (motion)
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &ms,
+                                       static_cast<uint32_t>(sizeof ms.pixels_per_clip + n * sizeof ms.instances[0]));
             else
-                device_->draw(pass, count, 1, first, 0);
-        };
-        draw_range();
-        if (pass_count == 2) {
-            device_->bind_pipeline(pass, pipelines[1]);
-            bound = pipelines[1];
-            fs.fog |= 1u << 12;
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs,
+                                       static_cast<uint32_t>(n * sizeof vs.clip[0]));
+            const auto draw_range = [&] {
+                if (mesh.indices)
+                    device_->draw_indexed(pass, elements, n, first, 0, 0);
+                else
+                    device_->draw(pass, elements, n, first, 0);
+            };
+            if (bound != pipelines[0]) {
+                device_->bind_pipeline(pass, pipelines[0]);
+                bound = pipelines[0];
+                push_fragment(false);
+            }
             draw_range();
+            if (pass_count == 2) {
+                device_->bind_pipeline(pass, pipelines[1]);
+                bound = pipelines[1];
+                push_fragment(true);
+                draw_range();
+            }
         }
     }
 }

@@ -1,6 +1,9 @@
-// The render module's CPU budgets (validation.md, Performance budgets) on the null sink: recording and preparing a
-// tick of 5,000 draws, and presenting it blended with the tick before. Every build measures and prints the medians;
-// only a build configured with SONAR_PERF_BUDGETS, the reference machine profile, fails when one is exceeded.
+// The render module's CPU budgets (validation.md, Performance budgets): recording and preparing a tick of 5,000
+// draws, and presenting it blended with the tick before, once with every draw in order and once with every draw
+// order-independent, which sinks may batch. Built twice: on the null sink, and as gpu_render_budget on
+// the GPU sink, headless, where presenting also encodes and submits the frame. Every build measures and prints the
+// medians; only a build configured with SONAR_PERF_BUDGETS, the reference machine profile, fails when one is
+// exceeded.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -12,6 +15,9 @@
 
 #ifndef SL_TEST_ENFORCE_BUDGETS
 #define SL_TEST_ENFORCE_BUDGETS 0
+#endif
+#ifndef SL_TEST_SINK
+#define SL_TEST_SINK SL_RENDER_SINK_NULL
 #endif
 
 namespace {
@@ -53,7 +59,7 @@ void place(uint32_t tick, Mat34* world) {
     }
 }
 
-void record(const Mat34* world, const sl_mesh* mesh, const sl_material* material) {
+void record(const Mat34* world, const sl_mesh* mesh, const sl_material* material, uint32_t flags) {
     sl_frame* f = sl_frame_begin();
     REQUIRE(f);
     sl_view view[views];
@@ -74,6 +80,7 @@ void record(const Mat34* world, const sl_mesh* mesh, const sl_material* material
         desc.xforms = &x;
         desc.xform_count = 1;
         desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        desc.flags = flags;
         CHECK_EQ(sl_frame_draw(f, view[i % views], &desc), SL_OK);
         sl_owner_end(f);
     }
@@ -89,6 +96,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_render_desc desc{};
+    desc.sink = SL_TEST_SINK;
     desc.max_draws = draws;
     desc.max_xforms = draws;
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
@@ -113,39 +121,44 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
     }
 
     static Mat34 world[draws];
-    for (uint32_t tick = 0; tick < warm_up; ++tick) {
-        place(tick, world);
-        record(world, mesh, material);
-        CHECK_EQ(sl_render_present(0.5f, nullptr), SL_OK);
-    }
-    double record_ms[samples], present_ms[samples];
-    for (uint32_t n = 0; n < samples; ++n) {
-        place(warm_up + n, world);
-        Clock::time_point start = Clock::now();
-        record(world, mesh, material);
-        record_ms[n] = ms_since(start);
-        // The first present after a submit is the costly one: it matches the new frame against the one before.
-        sl_resolved_frame out;
-        start = Clock::now();
-        CHECK_EQ(sl_render_present(0.5f, &out), SL_OK);
-        present_ms[n] = ms_since(start);
-        CHECK_EQ(out.previous_serial + 1, out.serial);
+    uint32_t tick = 0;
+    for (const uint32_t flags : {0u, uint32_t{SL_DRAW_ORDER_INDEPENDENT}}) {
+        for (uint32_t n = 0; n < warm_up; ++n, ++tick) {
+            place(tick, world);
+            record(world, mesh, material, flags);
+            CHECK_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        }
+        double record_ms[samples], present_ms[samples];
+        for (uint32_t n = 0; n < samples; ++n, ++tick) {
+            place(tick, world);
+            Clock::time_point start = Clock::now();
+            record(world, mesh, material, flags);
+            record_ms[n] = ms_since(start);
+            // The first present after a submit is the costly one: it matches the new frame against the one before.
+            sl_resolved_frame out;
+            start = Clock::now();
+            CHECK_EQ(sl_render_present(0.5f, &out), SL_OK);
+            present_ms[n] = ms_since(start);
+            CHECK_EQ(out.previous_serial + 1, out.serial);
+        }
+
+        const double recorded = median(record_ms, samples);
+        const double presented = median(present_ms, samples);
+        const char* kind = flags ? "order-independent" : "in order";
+        std::printf("  record and prepare, %u draws %s: %.3f ms median (budget %.1f ms)\n", draws, kind, recorded,
+                    record_budget_ms);
+        std::printf("  present and blend, %u draws %s: %.3f ms median (budget %.1f ms)\n", draws, kind, presented,
+                    present_budget_ms);
+        if (SL_TEST_ENFORCE_BUDGETS) {
+            CHECK(recorded < record_budget_ms);
+            CHECK(presented < present_budget_ms);
+        }
     }
 
     sl_render_stats stats;
     sl_render_get_stats(&stats);
     CHECK_EQ(stats.problems, uint64_t{0});
     CHECK_EQ(stats.overflows, uint64_t{0});
-
-    const double recorded = median(record_ms, samples);
-    const double presented = median(present_ms, samples);
-    std::printf("  record and prepare, %u draws: %.3f ms median (budget %.1f ms)\n", draws, recorded, record_budget_ms);
-    std::printf("  present and blend, %u draws: %.3f ms median (budget %.1f ms)\n", draws, presented,
-                present_budget_ms);
-    if (SL_TEST_ENFORCE_BUDGETS) {
-        CHECK(recorded < record_budget_ms);
-        CHECK(presented < present_budget_ms);
-    }
 
     sl_shutdown();
 }

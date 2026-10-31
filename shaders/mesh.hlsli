@@ -1,9 +1,10 @@
 // The vertex shader of a mesh draw (rendering.md, GPU sink), one variant per vertex input set: the file that
 // includes this defines MESH_COLOR when the mesh has colors, MESH_UV when a textured draw reads its texture
 // coordinates, MESH_COMBINER for a combiner draw, which reads every set, and MESH_POINTS for point lists, which must
-// write a point size. Vertex uniform buffer 0 holds the transform; attribute 0 is the position, attribute 1 the color
-// and attribute 2 the texture coordinates. A combiner draw's attribute 3 is color 1, and attributes 4 to 10 are
-// texture coordinates 1 to 7. MESH_MOTION adds the last present's transform and the motion varyings (motion.hlsli).
+// write a point size. Vertex uniform buffer 0 holds the transform of each instance; attribute 0 is the position,
+// attribute 1 the color and attribute 2 the texture coordinates. A combiner draw's attribute 3 is color 1, and
+// attributes 4 to 10 are texture coordinates 1 to 7. MESH_MOTION adds the last present's transforms and the motion
+// varyings (motion.hlsli).
 #ifndef SONAR_SHADERS_MESH_HLSLI
 #define SONAR_SHADERS_MESH_HLSLI
 
@@ -14,14 +15,22 @@
 #define MESH_UV
 #endif
 
-cbuffer Transform : register(b0, space1) {
-    // Model space to clip space, stored column by column: element (row r, column c) is float c * 4 + r.
-    float4x4 clip_from_model;
+// Model space to clip space, stored column by column: element (row r, column c) is float c * 4 + r. A batch of
+// draws is drawn as instances, as many as the buffer holds within the 4 KiB SDL_GPU binds of it on Vulkan.
 #ifdef MESH_MOTION
+struct Instance {
+    float4x4 clip_from_model;
     float4x4 previous_clip_from_model; // as the last present had it
-    float4 pixels_per_clip;            // x and y: the viewport's half size in pixels, y negated, as pixels go down
-#endif
 };
+cbuffer Transform : register(b0, space1) {
+    float4 pixels_per_clip; // x and y: the viewport's half size in pixels, y negated, as pixels go down
+    Instance instances[31];
+};
+#else
+cbuffer Transform : register(b0, space1) {
+    float4x4 clip_from_model[64];
+};
+#endif
 
 struct Input {
     [[vk::location(0)]] float3 position : TEXCOORD0;
@@ -65,9 +74,13 @@ struct Output {
 #endif
 };
 
-Output main(Input input) {
+Output main(Input input, uint instance : SV_InstanceID) {
     Output output;
-    output.position = mul(clip_from_model, float4(input.position, 1.0));
+#ifdef MESH_MOTION
+    output.position = mul(instances[instance].clip_from_model, float4(input.position, 1.0));
+#else
+    output.position = mul(clip_from_model[instance], float4(input.position, 1.0));
+#endif
 #ifdef MESH_COLOR
     output.color = input.color;
 #else
@@ -89,7 +102,7 @@ Output main(Input input) {
 #ifdef MESH_MOTION
     const float4 pixels = float4(pixels_per_clip.xy, 1.0, 1.0);
     output.motion_current = output.position * pixels;
-    output.motion_previous = mul(previous_clip_from_model, float4(input.position, 1.0)) * pixels;
+    output.motion_previous = mul(instances[instance].previous_clip_from_model, float4(input.position, 1.0)) * pixels;
 #endif
 #ifdef MESH_POINTS
     output.point_size = 1.0;

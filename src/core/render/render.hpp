@@ -98,8 +98,8 @@ class Renderer {
     bool recording(const Frame* frame);
     void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
-    // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids and each
-    // transform's own snap cause.
+    // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids, each
+    // transform's own snap cause and the drawing order.
     void prepare(Frame& frame);
     // Destroys released resources no frame in a slot can still use.
     void collect();

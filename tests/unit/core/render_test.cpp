@@ -1691,6 +1691,93 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
     }
 }
 
+TEST_CASE("each view draws in turn, order-independent runs grouped by state and the rest in place") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const sl_texture texture = make_texture();
+    REQUIRE(mesh.id);
+    REQUIRE(material.id);
+    REQUIRE(texture.id);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view a = sl_frame_view(f, &vd), b = sl_frame_view(f, &vd);
+    const Mat34 world = place(0, 0, 0), elsewhere = place(4, 0, 0);
+    const sl_xform x = sl_xform_set(f, 0, &world, 0), y = sl_xform_set(f, 0, &elsewhere, 0);
+    const sl_texture_binding bound = binding(texture);
+
+    // Kinds of draw: x and y are one state, as transforms and anchors never part a batch; the others each differ
+    // in one field from x.
+    enum Kind : uint32_t { kx, ky, kcolor, ktexture, kflag };
+    auto record = [&](sl_view view, Kind kind, uint32_t flags) {
+        sl_draw_desc d = draw_desc(mesh, material, kind == ky ? &y : &x, 1);
+        d.flags = flags | (kind == kflag ? SL_DRAW_LIT : 0u);
+        if (kind == ky)
+            d.anchor = SL_ANCHOR_LEFT;
+        if (kind == kcolor)
+            d.color.x = 0.5f;
+        if (kind == ktexture) {
+            d.textures = &bound;
+            d.texture_count = 1;
+        }
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    };
+    const uint32_t oi = SL_DRAW_ORDER_INDEPENDENT;
+    record(b, kx, oi);       // 0
+    record(a, kx, 0);        // 1
+    record(a, kx, oi);       // 2: a run of 2 to 8 in view a, with view b's draws recorded between
+    record(a, kcolor, oi);   // 3
+    record(b, kx, 0);        // 4
+    record(a, ky, oi);       // 5
+    record(a, ktexture, oi); // 6
+    record(a, kflag, oi);    // 7
+    record(a, kx, oi);       // 8
+    record(a, kx, 0);        // 9: ends the run, so 10 is a run of its own
+    record(a, ky, oi);       // 10
+    record(b, kx, oi);       // 11
+    REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+
+    REQUIRE_EQ(f->view_first[0], 0u);
+    REQUIRE_EQ(f->view_first[1], 9u);
+    REQUIRE_EQ(f->view_first[2], 12u);
+    const uint32_t* order = f->order.data();
+    const uint32_t* batch = f->batch.data();
+    // In place around the run, and the run's draws all within it.
+    CHECK_EQ(order[0], 1u);
+    CHECK_EQ(batch[0], 1u);
+    CHECK_EQ(order[7], 9u);
+    CHECK_EQ(batch[7], 1u);
+    CHECK_EQ(order[8], 10u);
+    CHECK_EQ(batch[8], 1u);
+    uint32_t seen = 0;
+    uint32_t k = 1;
+    while (k < 7) {
+        const uint32_t n = batch[k];
+        REQUIRE(n >= 1);
+        REQUIRE(k + n <= 7);
+        for (uint32_t j = k; j < k + n; ++j)
+            seen |= 1u << order[j];
+        if (n > 1) {
+            // Only x's state repeats: 2, 5 and 8, by index.
+            REQUIRE_EQ(n, 3u);
+            CHECK_EQ(order[k], 2u);
+            CHECK_EQ(order[k + 1], 5u);
+            CHECK_EQ(order[k + 2], 8u);
+        }
+        k += n;
+    }
+    CHECK_EQ(seen, 0b1'1110'1100u);
+    // View b: an order-independent draw on each side of one in order, so three batches of one.
+    const uint32_t in_b[3] = {0, 4, 11};
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK_EQ(order[9 + i], in_b[i]);
+        CHECK_EQ(batch[9 + i], 1u);
+    }
+}
+
 TEST_CASE("recording, submitting and presenting allocate nothing after warm-up") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

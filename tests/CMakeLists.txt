@@ -174,6 +174,7 @@ if(TARGET render_budget AND SONAR_PERF_BUDGETS)
     target_compile_definitions(render_budget PRIVATE SL_TEST_ENFORCE_BUDGETS=1)
 endif()
 sl_add_test(sweep_tick30 TIER synthetic SOURCES synthetic/sweep_tick30_test.cpp LIBRARIES sonar_example_tick30)
+sl_add_test(sweep_scene TIER synthetic SOURCES synthetic/sweep_scene_test.cpp LIBRARIES sonar::core)
 if(TARGET sl-dump-compare AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
     sl_add_test(dump_tick30 TIER synthetic COMMAND "${CMAKE_COMMAND}" -DTICK30=$<TARGET_FILE:tick30>
                 -DCOMPARE=$<TARGET_FILE:sl-dump-compare> -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/dump_tick30

@@ -988,7 +988,7 @@ SL_API sl_result sl_xform_snap(sl_frame* frame, uint64_t id);
 /* The view's camera jumped: its camera, and every transform its draws use, show this frame unblended. Game
    thread. */
 SL_API sl_result sl_camera_cut(sl_frame* frame, sl_view view);
-/* Nothing in this frame blends: a scene load. Game thread. */
+/* Nothing in this frame blends, cameras included: a scene load. Game thread. */
 SL_API void sl_frame_snap_all(sl_frame* frame);
 /* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform of SL_ID(owner, n)
    matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between submits. Game thread. */
@@ -1028,7 +1028,7 @@ typedef struct sl_resolved_draw {
 typedef struct sl_resolved_frame {
     uint64_t serial;          /* the current frame's: submitted frames count from 1 */
     uint64_t previous_serial; /* 0: no previous frame, so nothing blends */
-    float alpha;              /* clamped to 0 to 1 */
+    float alpha;              /* clamped to 0 to 1; 1 while the current tick has no frame yet */
     uint32_t view_count;
     const sl_view_desc* views; /* cameras blended; the rest as the current frame has it */
     uint32_t draw_count;
@@ -1051,7 +1051,8 @@ typedef struct sl_resolved_frame {
 
 /* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)
    and hands the result to the sink, which presents it. Out, when not NULL, receives the result. With one frame
-   submitted so far it shows that frame unblended. SL_ERROR_NOT_FOUND before the first submit,
+   submitted so far it shows that frame unblended, and once a tick has begun without submitting one (a load, a
+   stall) it holds the latest at alpha 1 until one arrives. SL_ERROR_NOT_FOUND before the first submit,
    SL_ERROR_NOT_INITIALIZED while stopped. Never allocates. Main thread. */
 SL_API sl_result sl_render_present(float alpha, sl_resolved_frame* out);
 

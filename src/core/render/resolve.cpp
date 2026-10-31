@@ -122,10 +122,10 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         ++snap_counts_[xform_cause_[i]];
     }
 
-    // Views match by id, or by their place among the frame's views when both have none.
+    // Views match by id, or by their place among the frame's views when both have none. A scene load cuts them all.
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         view_match_[v] = none;
-        if (!prev || cur.cut[v] || cut_detected(v))
+        if (!prev || cur.snap_all || cur.cut[v] || cut_detected(v))
             continue;
         const uint64_t id = cur.views[v].id;
         if (id == 0) {
@@ -241,7 +241,11 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial)
         match(prev, cur);
 
-    const float t = std::isnan(alpha) ? 1.0f : std::clamp(alpha, 0.0f, 1.0f);
+    // A tick that has begun without submitting a frame (a load, a stall) leaves cur its latest: hold it, since
+    // blending would replay the step into cur once per tick until the next frame arrives.
+    const uint64_t tick_ns = tick_sim_ns_.load(std::memory_order_acquire);
+    const bool held = cur.sim_ns != UINT64_MAX && tick_ns != UINT64_MAX && tick_ns > cur.sim_ns;
+    const float t = held || std::isnan(alpha) ? 1.0f : std::clamp(alpha, 0.0f, 1.0f);
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         const uint32_t p = xform_match_[i];
         const XformRecord& b = cur.xforms[i];

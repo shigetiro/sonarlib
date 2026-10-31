@@ -66,7 +66,7 @@ As a result, the same physical input sequence produces the same ticks at any dis
 The presenter runs on the main thread. For each presented frame it:
 
 1. picks a presentation time;
-2. computes alpha from the timestamps of the two latest frames;
+2. computes alpha, the presentation time's place between the current tick's start and its deadline;
 3. renders.
 
 | Mode | Shows | Added latency | Use |
@@ -107,7 +107,9 @@ Each tick's frame keeps the identity of everything that moves. When rendering a 
 | Particles | Per-particle identity from the particle kit (emitter plus particle index). Unmatched particles appear without blending. |
 | 2D layer items | Position, scale and color, when the item has an identity |
 
-At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. A test enforces this.
+At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. The `sweep_scene` test checks this at every rate.
+
+The two latest frames are the previous tick's and the current tick's only while each tick submits one. When a tick begins without a frame, such as during a load or a stall, the presenter holds the latest frame at alpha 1 until the next one arrives. Blending would show the last tick's step again on every tick of the wait, moving everything backward and forward.
 
 ### Identity
 
@@ -138,7 +140,7 @@ A draw with no identity is drawn at its current-tick state, without blending.
 | A tagged object jumps further than its threshold (relative to its scale), or rotates more than 90° in one tick | Snap that object |
 | `sl_xform_snap(frame, id)` | Snap an object. Ports call it on teleports, respawns and warps. |
 | `sl_camera_cut(frame, view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
-| Scene load, or a history gap longer than 250 ms | Snap everything |
+| Scene load (`sl_frame_snap_all`), or a history gap longer than 250 ms of simulation time | Snap everything, cameras included |
 
 **Motion vectors.** A present also hands back what the last present showed for each transform and view, and whether that is the same object's history. A snap's first present has none, so temporal effects treat it as new content rather than smearing it ([rendering.md](rendering.md), Motion vectors).
 

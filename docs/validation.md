@@ -107,6 +107,11 @@ Requirements:
 3. **Presented frames are monotonic.** No tagged transform moves backward in time between consecutive presented frames, except at recorded snaps.
 4. **Every snap has a recorded cause**: cut, teleport, no match, threshold, scene load, or history gap.
 
+Two synthetic tests run the sweep in deterministic mode, in virtual time:
+
+- `sweep_tick30` runs the tick30 example's scripted input, live and replayed, and checks requirement 1 and that presented images never step back in simulation time. One run of 20 ticks is uncapped, in real time.
+- `sweep_scene` checks all four requirements on an animated scene of two views and 13 transforms. Over 150 ticks the scene spawns, despawns and teleports objects, marked and unmarked. It also turns one past 90°, forgets an owner and reuses its ids, cuts a camera with and without marking the cut, loads a scene, stops submitting frames for 11 ticks as a load does, and changes the tick rate twice. For each tick's frame it works out which transforms must snap and why, and at each present it checks four things. Each snap must carry its planned cause and nothing else may snap. Snapped values and every value at alpha 1 must be bit-identical to the recorded frame. Other values must be the blend of their two frames. Nothing may move backward between presents except where it snaps. It also presents at alpha 1 after every submit, so requirement 2 is checked at every rate and not only with interpolation off. One more run of the scene is uncapped, in real time.
+
 ## Determinism
 
 A port that claims Exact-tier simulation ([decisions.md](decisions.md) D26) passes two levels of test:

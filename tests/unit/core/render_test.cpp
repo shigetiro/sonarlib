@@ -1350,6 +1350,36 @@ TEST_CASE("a history gap snaps everything, and a view whose transforms mostly ju
     CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 0u);
 }
 
+TEST_CASE("a tick that submits no frame holds the latest one at alpha 1") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(41, 0);
+    const Mat34 at[3] = {place(0, 0, 0), place(1, 0, 0), place(2, 0, 0)};
+    sl_resolved_frame r;
+    sonar::render_tick_boundary(0);
+    submit_frame(mesh, material, &id, &at[0], 1);
+    sonar::render_tick_boundary(33'000'000);
+    submit_frame(mesh, material, &id, &at[1], 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 0.5f);
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
+
+    // The next tick began and submitted nothing (a load): blending would replay the last step every tick.
+    sonar::render_tick_boundary(66'000'000);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 1.0f);
+    CHECK(same(r.xforms[0], at[1]));
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
+
+    // Its frame blends again.
+    submit_frame(mesh, material, &id, &at[2], 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 0.5f);
+    CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
+}
+
 TEST_CASE("a joint blends relative to its root, so a fast turn swings it with the body") {
     sl_render_desc desc = Library::hashing();
     desc.snap_distance = 1.5f;
@@ -1483,6 +1513,21 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
         CHECK_NEAR(eye.m[0][0], std::cos(pi / 8), 1e-5);
         CHECK_NEAR(r.views[v].camera.projection.m[0][0], 1.5, 1e-6);
     }
+
+    // A scene load cuts every camera along with everything else.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    sl_view_desc vd = view_desc();
+    vd.camera = cams[0];
+    (void)sl_frame_view(f, &vd);
+    vd.id = 77;
+    (void)sl_frame_view(f, &vd);
+    sl_frame_snap_all(f);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 2u);
+    CHECK(same(r.views[0].camera, cams[0]));
+    CHECK(same(r.views[1].camera, cams[0]));
 }
 
 TEST_CASE("each present has what the last one showed, and whether it is the same object's history") {

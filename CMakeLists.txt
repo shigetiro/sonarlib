@@ -20,6 +20,11 @@ option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL}
 option(SONAR_BUILD_TOOLS "Build sonarlib's host tools: sl-symbols, sl-dump-compare" ON)
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers this build runs (unit, synthetic, corpus, port); check-tests fails if any of their tests did not run")
+option(SONAR_PERF_BUDGETS "Fail the budget tests when a performance budget is exceeded (the reference machine profile)"
+       OFF)
+if(SONAR_PERF_BUDGETS AND (CMAKE_BUILD_TYPE MATCHES "^(Debug|)$" OR CMAKE_CXX_FLAGS MATCHES "-fsanitize"))
+    message(FATAL_ERROR "SONAR_PERF_BUDGETS needs an optimized build without sanitizers")
+endif()
 
 option(SONAR_WITH_SDL3 "Build the SDL3 platform backend: windows, displays and devices (OFF: headless only)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)

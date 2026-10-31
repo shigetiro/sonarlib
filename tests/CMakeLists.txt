@@ -85,6 +85,10 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
                 -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/hygiene.cmake")
 endif()
 
+sl_add_test(render_budget TIER synthetic SOURCES synthetic/render_budget_test.cpp LIBRARIES sonar_core_internal)
+if(TARGET render_budget AND SONAR_PERF_BUDGETS)
+    target_compile_definitions(render_budget PRIVATE SL_TEST_ENFORCE_BUDGETS=1)
+endif()
 sl_add_test(sweep_tick30 TIER synthetic SOURCES synthetic/sweep_tick30_test.cpp LIBRARIES sonar_example_tick30)
 if(TARGET sl-dump-compare AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
     sl_add_test(dump_tick30 TIER synthetic COMMAND "${CMAKE_COMMAND}" -DTICK30=$<TARGET_FILE:tick30>

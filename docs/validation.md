@@ -128,6 +128,8 @@ The helpers that reproduce the console CPU's floating-point behavior ([porting-m
 
 Budgets are checked in CI on a reference machine profile. They fail the build when exceeded. Rows that need a port replay are checked on private runners, and synthetic rows in public CI.
 
+The budget tests measure in every build and print their medians, but fail on time only when configured with `SONAR_PERF_BUDGETS=ON`, the reference profile. That needs an optimized build without sanitizers, so a debug or sanitized build cannot enable it. The allocation row needs no reference machine and fails in every build. `render_budget` covers the two render rows on the null sink. It runs 5,000 draws in four views, each transform moving and turning, and times recording through submission and the first blended present after each submit. The game's own work, computing the world matrices, stays outside the clock.
+
 | Budget | Target |
 |---|---|
 | Presented frame, CPU (transform blend, encode, submit) | Under 1.5 ms for 5,000 draws |

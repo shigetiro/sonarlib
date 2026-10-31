@@ -155,6 +155,9 @@ TEST_CASE("the loop's arguments, and stopping the runtime from a callback") {
     loop.uncapped = 1;
     CHECK_EQ(sl_runtime_run(&loop), SL_ERROR_INVALID_ARGUMENT); // virtual time
     loop.uncapped = 0;
+    loop.window = {1}; // no window system, and virtual time
+    CHECK_EQ(sl_runtime_run(&loop), SL_ERROR_INVALID_ARGUMENT);
+    loop.window = {0};
 
     Trace t;
     t.stop_in_tick = true;

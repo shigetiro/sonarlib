@@ -175,6 +175,87 @@ TEST_CASE("window: limited frames leave records") {
     sl_shutdown();
 }
 
+// Callback mode paced by a window: what each image was given, in loop order.
+struct LoopTrace {
+    sl_window window = {0};
+    uint32_t pumps = 0;
+    uint32_t ticks = 0;
+    uint32_t images = 0;
+    double alpha[64] = {};
+    uint64_t time[64] = {};
+    uint32_t pumps_before[64] = {};
+};
+
+void loop_pump(void* user, uint64_t) { ++static_cast<LoopTrace*>(user)->pumps; }
+
+void loop_tick(void* user, const sl_tick_info* info) {
+    ++static_cast<LoopTrace*>(user)->ticks;
+    if (info->index >= 6)
+        sl_runtime_quit();
+}
+
+void loop_present(void* user, double alpha, uint64_t present_ns) {
+    auto* t = static_cast<LoopTrace*>(user);
+    if (t->images < 64) {
+        t->alpha[t->images] = alpha;
+        t->time[t->images] = present_ns;
+        t->pumps_before[t->images] = t->pumps;
+    }
+    ++t->images;
+}
+
+TEST_CASE("window: a window's pacing paces callback mode") {
+    start();
+    sl_window_desc desc{};
+    desc.pacing = SL_PACING_LIMITER;
+    desc.frame_limit = {400, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    sl_runtime_desc rd{};
+    rd.tick_rate = {100, 1};
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+
+    LoopTrace t;
+    sl_loop_desc loop{};
+    loop.tick = loop_tick;
+    loop.present = loop_present;
+    loop.pump = loop_pump;
+    loop.window = window;
+    loop.user = &t;
+    // One pacing source: the window's, with a present callback, in real time.
+    loop.present_rate = {60, 1};
+    CHECK_EQ(sl_runtime_run(&loop), SL_ERROR_INVALID_ARGUMENT);
+    loop.present_rate = {0, 0};
+    loop.uncapped = 1;
+    CHECK_EQ(sl_runtime_run(&loop), SL_ERROR_INVALID_ARGUMENT);
+    loop.uncapped = 0;
+    loop.present = nullptr;
+    CHECK_EQ(sl_runtime_run(&loop), SL_ERROR_INVALID_ARGUMENT);
+    loop.present = loop_present;
+
+    REQUIRE_EQ(sl_runtime_run(&loop), SL_OK);
+    CHECK(t.ticks >= 6u);
+    // About four images a tick; a loaded host may fit fewer.
+    REQUIRE(t.images > t.ticks);
+    sl_frame_record records[SL_WINDOW_FRAME_RECORDS];
+    const uint32_t count = sl_window_frame_records(window, records, SL_WINDOW_FRAME_RECORDS);
+    REQUIRE_EQ(count, t.images);
+    for (uint32_t i = 0; i < count && i < 64; ++i) {
+        // Each image is drawn for the time the window begins it, after a pump, and presented with its alpha.
+        CHECK_EQ(t.time[i], records[i].start_ns);
+        CHECK_EQ(records[i].alpha, static_cast<float>(t.alpha[i]));
+        CHECK(t.alpha[i] >= 0.0);
+        CHECK(t.alpha[i] <= 1.0);
+        CHECK(t.pumps_before[i] > (i == 0 ? 0u : t.pumps_before[i - 1]));
+        if (i > 0)
+            CHECK(records[i].start_ns >= records[0].start_ns + i * 2'500'000ull);
+    }
+
+    sl_window_destroy(window);
+    CHECK_EQ(sl_runtime_run(&loop), SL_ERROR_INVALID_ARGUMENT);
+    sl_shutdown();
+}
+
 TEST_CASE("window: a pushed key reaches input") {
     start();
     // The keyboard appears before input starts; input gets it at the first pump after it starts.

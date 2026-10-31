@@ -39,6 +39,7 @@
 
 #include <sonar/base/rate.h>
 #include <sonar/sonar.h>
+#include <sonar/window.h>
 
 SL_EXTERN_C_BEGIN
 
@@ -143,6 +144,10 @@ typedef struct sl_loop_desc {
     sl_rate present_rate;
     /* Nonzero: an image every pass of the loop, as often as it can, instead of at present_rate. Real time only. */
     int32_t uncapped;
+    /* A window (window.h) whose pacing paces the images, instead of present_rate or uncapped. Each image waits in
+       sl_window_frame_begin, the ticks due by the time it returns begin, present draws at alpha for that time, and
+       the loop then presents the window. Real time only. {0}: no window. */
+    sl_window window;
     void* user;
 } sl_loop_desc;
 
@@ -150,7 +155,8 @@ typedef struct sl_loop_desc {
    The callbacks run on this thread and must not wait for ticks or retraces (those calls fail with
    SL_ERROR_UNSUPPORTED); stopping the runtime from one ends the loop. SL_OK after sl_runtime_quit,
    SL_ERROR_NOT_INITIALIZED when the runtime is or becomes stopped, SL_ERROR_INVALID_ARGUMENT for a missing tick, an
-   invalid present_rate or uncapped in deterministic mode, SL_ERROR_BUSY while another thread drives ticks or a
+   invalid present_rate, uncapped in deterministic mode, or a window that is stale, used in deterministic mode,
+   without present, or with present_rate or uncapped, SL_ERROR_BUSY while another thread drives ticks or a
    loop runs, SL_ERROR_UNSUPPORTED from a retrace callback or interrupt. The thread that started the runtime. */
 SL_API sl_result sl_runtime_run(const sl_loop_desc* desc);
 /* Asks the running loop to return once its callback or wait in progress ends, within one tick or image. Any

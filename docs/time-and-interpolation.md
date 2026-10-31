@@ -30,7 +30,7 @@ Every nested wait loop in the game works without change. Other waits for vertica
 2. `tick()` simulates one tick;
 3. `present(alpha)` draws an image between the two latest frames.
 
-`present_rate` paces images on its own event times, independent of the tick rate. When it is zero, the loop presents once after each tick at alpha 1. An uncapped loop presents as fast as it can, so only real time allows it: virtual time moves only to deadlines, and an uncapped loop has none. The example in `examples/tick30` simulates at 30 Hz in this mode, and the frame-rate sweep runs it at every presentation rate.
+`present_rate` paces images on its own event times, independent of the tick rate. When it is zero, the loop presents once after each tick at alpha 1. An uncapped loop presents as fast as it can, so only real time allows it: virtual time moves only to deadlines, and an uncapped loop has none. With a window, the window's pacing (below) paces the images instead: each waits in `sl_window_frame_begin`, the ticks due by the time it returns begin, and `present` draws at alpha for that time, so alpha matches when the image is shown. The window's clock is the host's, so this too is real time only. The example in `examples/tick30` simulates at 30 Hz in this mode, and the frame-rate sweep runs it at every presentation rate.
 
 ## The tick clock
 

@@ -19,6 +19,7 @@
    picks the frame's presentation time, and sl_window_present presents and records the frame. Until the render
    module exists (M2) a present shows the window's black software surface, which is enough to drive the pacing.
    Presenter times are on the host clock (sl_time_now_ns), the runtime's clock outside deterministic mode.
+   Callback mode can drive both calls itself (sl_loop_desc.window in runtime.h).
 
    Threads. Every function here is for the main thread: SDL requires windows and events there on macOS. */
 #ifndef SONAR_WINDOW_H

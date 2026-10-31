@@ -10,6 +10,7 @@
 #include <sonar/fs.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
+#include <sonar/window.h>
 
 #include <atomic>
 #include <mutex>
@@ -232,7 +233,40 @@ uint64_t next_present(sl_rate rate, uint64_t base, uint64_t now) {
     return base + sl_rate_time_ns(rate, index);
 }
 
+// A window's pacing paces the images. Due ticks begin first; then the image waits in the window's frame_begin, and
+// the ticks due by the time it returns begin before it is drawn, so its alpha is for the time it is shown.
+sl_result run_window_loop(State& s, const sl_loop_desc& desc) {
+    const Runtime::Pump pump = desc.pump ? Runtime::Pump{pump_loop, const_cast<sl_loop_desc*>(&desc)} : Runtime::Pump{};
+    uint64_t frame_ns = 0; // the image waiting to be drawn; 0 while none is
+    while (!s.quit.load(std::memory_order_acquire)) {
+        Runtime::Tick tick;
+        bool began = false;
+        const sl_result result = s.runtime.wait_event(0, pump, &tick, &began);
+        if (result != SL_OK)
+            return result;
+        LoopScope scope;
+        if (began) {
+            const sl_tick_info info = to_info(tick);
+            desc.tick(desc.user, &info);
+            continue;
+        }
+        if (frame_ns == 0) {
+            frame_ns = sl_window_frame_begin(desc.window);
+            if (frame_ns == 0)
+                return SL_ERROR_INVALID_ARGUMENT; // the window was destroyed
+            continue;
+        }
+        const double alpha = s.runtime.alpha(frame_ns);
+        desc.present(desc.user, alpha, frame_ns);
+        frame_ns = 0;
+        (void)sl_window_present(desc.window, static_cast<float>(alpha));
+    }
+    return SL_OK;
+}
+
 sl_result run_loop(State& s, const sl_loop_desc& desc) {
+    if (desc.window.id)
+        return run_window_loop(s, desc);
     const bool paced = desc.present && !desc.uncapped && sl_rate_is_valid(desc.present_rate);
     const Runtime::Pump pump = desc.pump ? Runtime::Pump{pump_loop, const_cast<sl_loop_desc*>(&desc)} : Runtime::Pump{};
     const uint64_t base = s.runtime.now();
@@ -428,6 +462,13 @@ sl_result sl_runtime_run(const sl_loop_desc* desc) {
     // Virtual time moves only to a deadline, and an uncapped loop has none to give it.
     if (desc->present && desc->uncapped && s.deterministic)
         return SL_ERROR_INVALID_ARGUMENT;
+    // A window paces on the host clock, and it is the only pacing the loop has.
+    if (desc->window.id) {
+        sl_window_info info;
+        if (!desc->present || desc->uncapped || desc->present_rate.num || desc->present_rate.den || s.deterministic ||
+            sl_window_get_info(desc->window, &info) != SL_OK)
+            return SL_ERROR_INVALID_ARGUMENT;
+    }
     if (s.looping.exchange(true))
         return SL_ERROR_BUSY;
     s.quit.store(false, std::memory_order_release);

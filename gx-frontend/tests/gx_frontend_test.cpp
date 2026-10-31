@@ -3,6 +3,7 @@
 // those dropped, the stand-in materials, and the projection, viewport and scissor as Dolphin computes them.
 #include <sonar/gx_frontend.h>
 
+#include "dff_log.hpp"
 #include "sl_test.hpp"
 
 #include <bit>
@@ -319,6 +320,64 @@ TEST_CASE("gx front end: FIFO streams call display lists and skip opcodes GX doe
     CHECK_EQ(run(tiny, memory.list), SL_GX_DL_TOO_MANY_VERTICES);
     CHECK_EQ(sl_gxf_commands(tiny, nullptr, 1, &offset), SL_GX_DL_INVALID_ARGUMENT);
     sl_gxf_destroy(tiny);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") {
+    Library library;
+    using namespace sonar::gx_test;
+    // The triangle log, recorded from the standard state; its second frame calls a display list an update writes.
+    Log log = triangle_log();
+    const sl_gx_register_state r = standard_registers();
+    const std::vector<uint32_t> xf = standard_xf_memory();
+    for (uint32_t i = 0; i < log.bank_counts[0]; ++i)
+        log.banks[0][i] = r.bp[i];
+    log.banks[1][0x30] = log.banks[1][0x40] = 0; // position matrix 0
+    log.banks[2] = xf;
+    for (uint32_t i = 0; i < log.bank_counts[3]; ++i)
+        log.banks[3][i] = r.xf[i];
+    List called;
+    called.draw(SL_GX_TRIANGLES, 3).u8(0).u8(1).u8(2);
+    while (called.bytes.size() % 32)
+        called.u8(0);
+    Frame second = log.frames[0];
+    second.fifo = List{}.u8(0x40).u32(0x2000).u32(static_cast<uint32_t>(called.bytes.size())).bytes;
+    second.updates.push_back(Update{0, 0x2000, SL_GX_DFF_XF_DATA, called.bytes});
+    second.updates[0].position = 0;
+    log.frames.push_back(second);
+    const std::vector<uint8_t> bytes = log.bytes();
+    sl_gx_dff dff;
+    REQUIRE_EQ(sl_gx_dff_open(bytes.data(), bytes.size(), &dff), SL_GX_DFF_OK);
+
+    // The desc's memory holds nothing: the log's serves the frames.
+    sl_gxf* gxf = sl_gxf_create(nullptr);
+    REQUIRE(gxf != nullptr);
+    sl_gxf_load_dff_state(gxf, &dff);
+    std::vector<uint8_t> mem1(0x10000);
+    sl_gx_dff_memory memory{mem1.data(), mem1.size(), nullptr, 0};
+    for (uint32_t index = 0; index < 2; ++index) {
+        sl_gx_dff_frame frame;
+        REQUIRE_EQ(sl_gx_dff_frame_get(&dff, index, &frame), SL_GX_DFF_OK);
+        REQUIRE_EQ(sl_gxf_dff_frame(gxf, &dff, &frame, &memory, nullptr), SL_GX_DL_OK);
+        const sl_resolved_frame f = record(gxf);
+        REQUIRE_EQ(f.view_count, 1u);
+        CHECK(same(f.views[0].camera.projection, sl_gxf_projection(&r)));
+        CHECK_EQ(f.views[0].viewport.width, 640.0f);
+        REQUIRE_EQ(f.draw_count, 1u);
+        REQUIRE_EQ(f.draws[0].desc.xform_count, 1u);
+        CHECK_EQ(f.xforms[f.draws[0].desc.xforms[0].id - 1].m[0][3], 1.0f);
+        const sl_gxf_vertex* vertices = nullptr;
+        REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 3u);
+        CHECK_EQ(vertices[1].position[0], -4.0f);
+        CHECK_EQ(vertices[2].position[2], -9.0f);
+    }
+    CHECK_EQ(stats().problems, 0u);
+
+    // Afterwards the desc's memory serves streams again: a call it cannot reach stops.
+    size_t offset = 99;
+    CHECK_EQ(run(gxf, List{}.u8(0x40).u32(0x2000).u32(32), &offset), SL_GX_DL_STOPPED);
+    CHECK_EQ(sl_gxf_dff_frame(gxf, &dff, nullptr, nullptr, &offset), SL_GX_DL_INVALID_ARGUMENT);
+    CHECK_EQ(offset, size_t{0});
     sl_gxf_destroy(gxf);
 }
 

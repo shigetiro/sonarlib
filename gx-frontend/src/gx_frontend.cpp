@@ -486,6 +486,25 @@ sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, 
                            static_cast<uint32_t>(gxf->scratch.size()), error_offset);
 }
 
+sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_dff_frame* frame,
+                                 sl_gx_dff_memory* memory, size_t* error_offset) {
+    if (!gxf || !memory) {
+        if (error_offset)
+            *error_offset = 0;
+        return SL_GX_DL_INVALID_ARGUMENT;
+    }
+    // The log's memory serves the stream while the frame plays.
+    const sl_gxf_desc saved = gxf->desc;
+    gxf->out_of_memory = false;
+    gxf->desc.user = memory;
+    gxf->desc.memory = sl_gx_dff_memory_read;
+    const sl_gx_dl_callbacks callbacks = gxf->callbacks();
+    const sl_gx_dl_result result = sl_gx_dff_play(dff, frame, memory, &gxf->vertex, &callbacks, gxf->scratch.data(),
+                                                  static_cast<uint32_t>(gxf->scratch.size()), error_offset);
+    gxf->desc = saved;
+    return result;
+}
+
 sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame) {
     if (!gxf || !frame)
         return SL_ERROR_INVALID_ARGUMENT;

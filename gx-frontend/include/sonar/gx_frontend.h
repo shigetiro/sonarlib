@@ -56,6 +56,13 @@ SL_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
    define are skipped, as Dolphin skips them. */
 SL_API sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset);
 
+/* Plays a FIFO log's frame through the front end, as sl_gx_dff_play plays it: each memory update writes to memory
+   before the byte it names, and the frame's arrays and called display lists read from memory instead of through
+   the desc's callback. error_offset and the results as for sl_gx_dff_play and sl_gxf_commands. Load the log's
+   starting state (sl_gxf_load_dff_state) before its first frame. */
+SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_dff_frame* frame,
+                                        sl_gx_dff_memory* memory, size_t* error_offset);
+
 /* Records the gathered draws into frame and starts gathering the next frame. The first view clears color and
    depth to the EFB copy's clear values. The meshes of the frame recorded before are released, so record into
    each frame once. SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw:

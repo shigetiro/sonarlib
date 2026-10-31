@@ -233,7 +233,7 @@ Presentation, audio output and input sampling stay on real time. Only what the g
 
 GameCube and Wii time counts from 2000-01-01 in local time, and the calendar functions convert it. sonarlib starts the time base from the host's local date and time, so games that follow the real calendar, such as Animal Crossing, see the player's date. A game that sets the clock changes an offset kept in settings, never the host clock.
 
-The console kept system settings in battery-backed memory, and games read them at boot. Each has a sonarlib setting: language, which also picks the language of a PAL disc; sound mode; progressive scan; the component-cable status that games check before offering progressive scan; and the PAL 60 Hz mode (EuRGB60). The font encoding, ANSI or Shift JIS, follows the disc's region.
+The console kept system settings in battery-backed memory, and games read them at boot. Each has a sonarlib setting: language, which also picks the language of a PAL disc; sound mode; progressive scan; the component-cable status that games check before offering progressive scan; and the PAL 60 Hz mode (EuRGB60). The font encoding, ANSI or Shift JIS, follows the disc's region. `sl_os_settings_bind` registers them under `sonar.system.*`, with the clock offset a game set, so the settings file keeps them. A player's change reaches the game at the next tick boundary, and a game's change takes effect at once and is saved.
 
 ### Reset
 

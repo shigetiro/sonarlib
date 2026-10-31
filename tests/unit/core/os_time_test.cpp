@@ -1,8 +1,10 @@
 // The time base's conversions, the calendar, system settings and reset state.
 #include "os/time_source.hpp"
 #include "os_test_util.hpp"
+#include "runtime/settings.hpp"
 
 #include <sonar/base/rate.h>
+#include <sonar/settings.h>
 
 #include <cstring>
 
@@ -170,6 +172,69 @@ TEST_CASE("system settings resolve defaults, validate, and outlive the CPU model
     std::memcpy(&invalid.language, &out_of_range, sizeof out_of_range);
     CHECK_EQ(sl_os_settings_set(&invalid), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_os_settings_set(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    const sl_os_settings defaults{};
+    CHECK_EQ(sl_os_settings_set(&defaults), SL_OK);
+}
+
+TEST_CASE("bound system settings follow the settings file and store the game's changes") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    CHECK_EQ(sl_os_settings_bind(), SL_OK); // before the file: defaults until it loads
+    const char* file = "sonar.system.language = \"french\"\n"
+                       "sonar.system.component_cable = false\n"
+                       "sonar.system.clock_offset = 405000\n";
+    REQUIRE_EQ(sl_settings_load_text(file, std::strlen(file), nullptr), SL_OK);
+    CHECK_EQ(sl_os_settings_bind(), SL_ERROR_ALREADY_INITIALIZED);
+
+    sl_os_settings settings{};
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.language, SL_OS_LANGUAGE_FRENCH);
+    CHECK_EQ(settings.sound_mode, SL_OS_SOUND_STEREO);
+    CHECK_EQ(settings.component_cable, SL_OS_TOGGLE_OFF);
+    CHECK_EQ(settings.clock_offset_ticks, int64_t{405000});
+
+    // A player's change takes effect at the next tick boundary.
+    const sl_setting language = sl_settings_find("sonar.system.language");
+    REQUIRE(language.id != 0);
+    CHECK_EQ(sl_settings_set_text(language, "japanese"), SL_OK);
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.language, SL_OS_LANGUAGE_FRENCH);
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.language, SL_OS_LANGUAGE_JAPANESE);
+
+    // The game's changes take effect at once and reach the file; a zero field resets its setting.
+    settings.sound_mode = SL_OS_SOUND_MONO;
+    settings.language = SL_OS_LANGUAGE_DEFAULT;
+    CHECK_EQ(sl_os_settings_set(&settings), SL_OK);
+    {
+        Os os;
+        Attach attach;
+        uint64_t at = 0;
+        sl_os_calendar date{};
+        date.year = 2001;
+        date.month = 1;
+        date.day = 1;
+        REQUIRE_EQ(sl_os_calendar_to_ticks(&date, &at), SL_OK);
+        CHECK_EQ(sl_os_set_ticks(at), SL_OK);
+        sl_os_settings_get(&settings);
+        CHECK_EQ(settings.sound_mode, SL_OS_SOUND_MONO);
+        CHECK(settings.clock_offset_ticks != 405000);
+    }
+    char text[1024];
+    REQUIRE_EQ(sl_settings_save_text(text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strstr(text, "sound_mode = \"mono\"") != nullptr);
+    CHECK(std::strstr(text, "language") == nullptr);
+    CHECK(std::strstr(text, "component_cable = false") != nullptr);
+    CHECK(std::strstr(text, "clock_offset = 405000") == nullptr);
+    CHECK_EQ(sl_settings_get_int(sl_settings_find("sonar.system.clock_offset")), settings.clock_offset_ticks);
+
+    sl_shutdown();
+    // Unbound: the values stay, and the next session binds again.
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.sound_mode, SL_OS_SOUND_MONO);
+    CHECK_EQ(sl_os_settings_bind(), SL_ERROR_NOT_INITIALIZED);
     const sl_os_settings defaults{};
     CHECK_EQ(sl_os_settings_set(&defaults), SL_OK);
 }

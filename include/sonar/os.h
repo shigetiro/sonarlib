@@ -426,6 +426,22 @@ SL_API void sl_os_settings_get(sl_os_settings* out);
 /* Replaces the settings. Kept across sl_os_stop and sl_os_start. Any thread. */
 SL_API sl_result sl_os_settings_set(const sl_os_settings* settings);
 
+/* Registers the system settings as library settings (settings.h), so the settings file keeps them and the overlay
+   shows them, and adopts their values:
+     sonar.system.language          choice: english, german, french, spanish, italian, dutch, japanese
+     sonar.system.sound_mode        choice: mono, stereo, surround
+     sonar.system.progressive_scan  bool
+     sonar.system.component_cable   bool, default true
+     sonar.system.pal60             bool
+     sonar.system.clock_offset      int, hidden: the clock offset the game set
+   From then until sl_shutdown the two stay in step. A change to a library setting reaches sl_os_settings_get when
+   it takes effect: at the next tick boundary, since games read these as part of the simulation, and at once for
+   the clock offset. sl_os_settings_set and sl_os_set_ticks store their values in the library settings, a zero
+   field resetting its setting to the default. The font encoding is the port's to set and has no setting. Call it
+   after sl_init and after loading the settings file, before the game boots. SL_ERROR_ALREADY_INITIALIZED when
+   bound; SL_ERROR_NOT_INITIALIZED before sl_init. Main thread. */
+SL_API sl_result sl_os_settings_bind(void);
+
 /* ---- Reset ----------------------------------------------------------------------------------------------- */
 
 /* The most memory a hot reset keeps for the next boot. */

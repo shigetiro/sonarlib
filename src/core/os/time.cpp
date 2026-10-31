@@ -3,6 +3,7 @@
 
 #include <sonar/base/log.h>
 #include <sonar/base/rate.h>
+#include <sonar/settings.h>
 
 #include <chrono>
 #include <cstring>
@@ -69,6 +70,122 @@ bool enum_in_range(const Enum* field, uint32_t max) {
     return value <= max;
 }
 
+// The binding to the library settings (sl_os_settings_bind). Handles are looked up by key on each use rather than
+// kept, since sl_shutdown forgets every registration and its watches; a key that is not registered means unbound.
+namespace system_key {
+constexpr const char* language = "sonar.system.language";
+constexpr const char* sound_mode = "sonar.system.sound_mode";
+constexpr const char* progressive_scan = "sonar.system.progressive_scan";
+constexpr const char* component_cable = "sonar.system.component_cable";
+constexpr const char* pal60 = "sonar.system.pal60";
+constexpr const char* clock_offset = "sonar.system.clock_offset";
+} // namespace system_key
+
+constexpr const char* language_names[] = {"english", "german", "french", "spanish", "italian", "dutch", "japanese"};
+constexpr const char* sound_mode_names[] = {"mono", "stereo", "surround"};
+
+// Choices are the enums' values from 1 in order, and a toggle is ON or OFF, so each maps by arithmetic.
+template <typename Enum>
+Enum from_index(uint32_t index) {
+    return static_cast<Enum>(index + 1);
+}
+
+sl_os_toggle from_bool(int value) { return value ? SL_OS_TOGGLE_ON : SL_OS_TOGGLE_OFF; }
+
+bool same(sl_setting a, sl_setting b) { return a.id != 0 && a.id == b.id; }
+
+template <typename Field>
+void write_field(Field sl_os_settings::* field, Field value) {
+    std::lock_guard<std::mutex> guard(settings_lock);
+    settings_value.*field = value;
+}
+
+// A watch: copies the one setting that changed into its field. Runs outside the settings lock, and reads the
+// setting before taking settings_lock, so that lock never waits on the settings store.
+void adopt_setting(void*, sl_setting setting) {
+    using S = sl_os_settings;
+    if (same(setting, sl_settings_find(system_key::language)))
+        write_field(&S::language, from_index<sl_os_language>(sl_settings_get_choice(setting)));
+    else if (same(setting, sl_settings_find(system_key::sound_mode)))
+        write_field(&S::sound_mode, from_index<sl_os_sound_mode>(sl_settings_get_choice(setting)));
+    else if (same(setting, sl_settings_find(system_key::progressive_scan)))
+        write_field(&S::progressive_scan, from_bool(sl_settings_get_bool(setting)));
+    else if (same(setting, sl_settings_find(system_key::component_cable)))
+        write_field(&S::component_cable, from_bool(sl_settings_get_bool(setting)));
+    else if (same(setting, sl_settings_find(system_key::pal60)))
+        write_field(&S::pal60, from_bool(sl_settings_get_bool(setting)));
+    else if (same(setting, sl_settings_find(system_key::clock_offset)))
+        write_field(&S::clock_offset_ticks, sl_settings_get_int(setting));
+}
+
+// Stores a field in its library setting when bound; zero resets the setting. Call with no lock held: the store
+// may run adopt_setting at once.
+void store_choice(const char* key, uint32_t value) {
+    const sl_setting setting = sl_settings_find(key);
+    if (setting.id)
+        (void)(value ? sl_settings_set_choice(setting, value - 1) : sl_settings_reset(setting));
+}
+
+void store_toggle(const char* key, sl_os_toggle value) {
+    const sl_setting setting = sl_settings_find(key);
+    if (setting.id)
+        (void)(value ? sl_settings_set_bool(setting, value == SL_OS_TOGGLE_ON) : sl_settings_reset(setting));
+}
+
+void store_clock_offset(int64_t offset) {
+    const sl_setting setting = sl_settings_find(system_key::clock_offset);
+    if (setting.id)
+        (void)sl_settings_set_int(setting, offset);
+}
+
+sl_result register_choice(const char* key, const char* label, const char* const* names, uint32_t count,
+                          uint32_t default_index) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_CHOICE;
+    desc.apply = SL_SETTING_APPLY_TICK;
+    desc.label = label;
+    desc.choices = names;
+    desc.choice_count = count;
+    desc.default_int = default_index;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+sl_result register_bool(const char* key, const char* label, const char* help, bool default_value) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_BOOL;
+    desc.apply = SL_SETTING_APPLY_TICK;
+    desc.label = label;
+    desc.help = help;
+    desc.default_int = default_value ? 1 : 0;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+sl_result register_system_settings() {
+    sl_result result = register_choice(system_key::language, "Console language", language_names, 7, 0);
+    if (result == SL_OK)
+        result = register_choice(system_key::sound_mode, "Console sound mode", sound_mode_names, 3, 1);
+    if (result == SL_OK)
+        result = register_bool(system_key::progressive_scan, "Progressive scan", nullptr, false);
+    if (result == SL_OK)
+        result = register_bool(system_key::component_cable, "Component cable",
+                               "Games offer progressive scan only with this on", true);
+    if (result == SL_OK)
+        result = register_bool(system_key::pal60, "PAL 60 Hz (EuRGB60)", nullptr, false);
+    if (result == SL_OK) {
+        sl_setting_desc desc{};
+        desc.key = system_key::clock_offset;
+        desc.type = SL_SETTING_INT;
+        desc.flags = SL_SETTING_HIDDEN;
+        sl_setting setting;
+        result = sl_settings_register(&desc, &setting);
+    }
+    return result;
+}
+
 } // namespace
 
 int64_t clock_offset() {
@@ -131,11 +248,16 @@ sl_result sl_os_set_ticks(uint64_t ticks) {
     Cpu* c = cpu();
     if (!c)
         return SL_ERROR_NOT_INITIALIZED;
-    Lock lock(c->m);
-    // Modular difference: the offset is whatever brings system time to `ticks`, either way.
-    set_clock_offset(static_cast<int64_t>(ticks - system_ticks(*c)));
-    if (context(*c) == Context::Game)
-        handoff(lock, *c, tls_thread);
+    int64_t offset = 0;
+    {
+        Lock lock(c->m);
+        // Modular difference: the offset is whatever brings system time to `ticks`, either way.
+        offset = static_cast<int64_t>(ticks - system_ticks(*c));
+        set_clock_offset(offset);
+        if (context(*c) == Context::Game)
+            handoff(lock, *c, tls_thread);
+    }
+    store_clock_offset(offset);
     return SL_OK;
 }
 
@@ -210,9 +332,31 @@ sl_result sl_os_settings_set(const sl_os_settings* settings) {
         !enum_in_range(&settings->pal60, SL_OS_TOGGLE_ON) ||
         !enum_in_range(&settings->font_encoding, SL_OS_FONT_SHIFT_JIS))
         return SL_ERROR_INVALID_ARGUMENT;
-    std::lock_guard<std::mutex> guard(settings_lock);
-    settings_value = *settings;
+    {
+        std::lock_guard<std::mutex> guard(settings_lock);
+        settings_value = *settings;
+    }
+    store_choice(system_key::language, static_cast<uint32_t>(settings->language));
+    store_choice(system_key::sound_mode, static_cast<uint32_t>(settings->sound_mode));
+    store_toggle(system_key::progressive_scan, settings->progressive_scan);
+    store_toggle(system_key::component_cable, settings->component_cable);
+    store_toggle(system_key::pal60, settings->pal60);
+    store_clock_offset(settings->clock_offset_ticks);
     return SL_OK;
+}
+
+sl_result sl_os_settings_bind(void) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (sl_settings_find(system_key::language).id)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    const sl_result result = register_system_settings();
+    if (result != SL_OK)
+        return result;
+    for (const char* key : {system_key::language, system_key::sound_mode, system_key::progressive_scan,
+                            system_key::component_cable, system_key::pal60, system_key::clock_offset})
+        adopt_setting(nullptr, sl_settings_find(key));
+    return sl_settings_add_watch(adopt_setting, nullptr);
 }
 
 } // extern "C"

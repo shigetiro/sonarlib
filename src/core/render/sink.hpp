@@ -1,8 +1,8 @@
 // Resources as the render module keeps them, and the sink interface frames go to (render.h, Sinks).
 //
-// A sink is where frames end: the null sink checks and hashes them; a GPU sink (M2) will mirror resources into
-// device objects and draw resolved frames. The renderer calls a sink from two threads, never at once for the same
-// call: resource calls and submitted() on the game thread, present() on the main thread.
+// A sink is where frames end: the null sink checks and hashes them; the GPU sink also mirrors resources into device
+// objects and draws resolved frames. The renderer calls a sink from two threads, never at once for the same call:
+// resource calls and submitted() on the game thread, present() and read_pixels() on the main thread.
 #pragma once
 
 #include "render/frame.hpp"
@@ -67,18 +67,27 @@ class RenderSink {
     // Destroys and frees the sink, which mem_new made: mem_delete needs the dynamic type. Main thread.
     virtual void destroy() = 0;
 
-    // Game thread. Destroyed only once no frame the sink may still see refers to the resource.
-    virtual void mesh_created(uint32_t id, const Mesh& mesh) = 0;
+    // Game thread. Destroyed only once no frame the sink may still see refers to the resource. A mesh's data, when
+    // not null, is read during the call only: vertex_count * vertex_stride bytes of vertices, and index_count
+    // indices of index_format.
+    virtual void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices) = 0;
     virtual void mesh_destroyed(uint32_t id) = 0;
     virtual void material_created(uint32_t id, const Material& material) = 0;
     virtual void material_destroyed(uint32_t id) = 0;
 
     // Game thread, at sl_frame_submit, after the frame's derived data is ready and before the presenter can see
-    // it. Checks the frame and sets frame.problems, and frame.hash when hashing is on.
+    // it. Checks the frame and sets frame.problems, frame.draw_ok, and frame.hash when hashing is on.
     virtual void submitted(Frame& frame, const Resources& resources) = 0;
 
-    // Main thread: present the resolved frame.
-    virtual void present(const sl_resolved_frame& frame) = 0;
+    // Main thread: present the resolved frame, resolved from `current`. Draws that failed the checks at submit are
+    // skipped: their handles may name resources the game thread is replacing.
+    virtual void present(const sl_resolved_frame& frame, const Frame& current) = 0;
+    // Main thread: sl_render_read_pixels, with its arguments checked.
+    virtual sl_result read_pixels(void* out, uint32_t row_bytes) {
+        (void)out;
+        (void)row_bytes;
+        return SL_ERROR_UNSUPPORTED;
+    }
 };
 
 } // namespace sonar::render

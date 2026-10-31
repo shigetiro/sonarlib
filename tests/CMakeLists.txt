@@ -43,6 +43,7 @@ sl_add_test(core_runtime_os TIER unit SOURCES unit/core/runtime_os_test.cpp LIBR
 sl_add_test(core_runtime_loop TIER unit SOURCES unit/core/runtime_loop_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_mem_arena TIER unit SOURCES unit/core/mem_arena_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_pacer TIER unit SOURCES unit/core/pacer_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_letterbox TIER unit SOURCES unit/core/letterbox_test.cpp LIBRARIES sonar_core_internal)
 if(SONAR_WITH_SDL3)
     # SDL's dummy video driver and a virtual gamepad: no display server or pads needed. Real pads are hidden from
     # the test, and pads send events without window focus.
@@ -59,7 +60,8 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
-    foreach(test gpu_device gpu_present)
+    sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
+    foreach(test gpu_device gpu_present gpu_render)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")

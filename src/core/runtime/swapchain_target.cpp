@@ -31,6 +31,21 @@ uint32_t to_present(uint32_t swap) {
 
 } // namespace
 
+Letterbox letterbox(uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height) {
+    if (!src_width || !src_height || !dst_width || !dst_height)
+        return {0, 0, 0, 0};
+    // Fit the side that binds, in 64 bits: dst_width / dst_height against src_width / src_height.
+    const uint64_t wide = uint64_t{dst_width} * src_height, tall = uint64_t{dst_height} * src_width;
+    uint32_t width = dst_width, height = dst_height;
+    if (wide > tall) // the window is wider: bars left and right
+        width = static_cast<uint32_t>((tall + src_height / 2) / src_height);
+    else if (tall > wide) // taller: bars above and below
+        height = static_cast<uint32_t>((wide + src_width / 2) / src_width);
+    width = width ? width : 1;
+    height = height ? height : 1;
+    return {(dst_width - width) / 2, (dst_height - height) / 2, width, height};
+}
+
 sl_result SwapchainTarget::attach(gpu::Device& device, void* native_window) {
     detach();
     if (!native_window)
@@ -50,6 +65,7 @@ void SwapchainTarget::detach() {
     device_->release_window(window_);
     device_ = nullptr;
     window_ = nullptr;
+    image_ = nullptr;
     modes_ = 0;
 }
 
@@ -65,11 +81,23 @@ bool SwapchainTarget::present() {
     if (!cmd)
         return false;
     gpu::Texture* image = nullptr;
-    if (!device_->acquire_swapchain_texture(cmd, window_, true, &image, nullptr, nullptr)) {
+    uint32_t width = 0, height = 0;
+    if (!device_->acquire_swapchain_texture(cmd, window_, true, &image, &width, &height)) {
         device_->cancel(cmd);
         return false;
     }
-    if (image) {
+    if (image && image_) {
+        const gpu::TextureDesc& source = device_->texture_desc(image_);
+        const Letterbox box = letterbox(source.width, source.height, width, height);
+        gpu::BlitDesc blit{};
+        blit.source = {image_, 0, 0, 0, 0, 0, source.width, source.height, 1};
+        blit.destination = {image, 0, 0, box.x, box.y, 0, box.width, box.height, 1};
+        blit.filter = gpu::Filter::linear;
+        blit.load = gpu::LoadOp::clear; // the bars
+        blit.clear = {0.0f, 0.0f, 0.0f, 1.0f};
+        if (!box.width || !device_->blit(cmd, blit))
+            SL_WARN(log_module, "cannot draw the image into the swapchain");
+    } else if (image) {
         gpu::RenderPassDesc pass{};
         pass.color_count = 1;
         pass.color[0].texture = image;

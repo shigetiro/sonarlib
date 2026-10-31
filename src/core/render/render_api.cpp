@@ -185,6 +185,11 @@ uint64_t sl_render_frame_hash(void) {
     return r ? r->frame_hash() : 0;
 }
 
+sl_result sl_render_read_pixels(void* out, uint32_t row_bytes) {
+    Use r;
+    return r ? r->read_pixels(out, row_bytes) : SL_ERROR_NOT_INITIALIZED;
+}
+
 void sl_render_get_stats(sl_render_stats* out) {
     if (!out)
         return;

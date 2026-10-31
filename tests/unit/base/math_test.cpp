@@ -198,6 +198,7 @@ TEST_CASE("matrix products, points and vectors") {
         const Vec3 p = rng.vec(-3, 3);
         CHECK_VEC3_NEAR(transform_point(a * b, p), transform_point(a, transform_point(b, p)), 1e-4);
         CHECK_MAT_NEAR(to_mat44(a * b), to_mat44(a) * to_mat44(b), 4, 1e-4);
+        CHECK(to_mat44(a) * b == to_mat44(a) * to_mat44(b)); // the implicit row adds nothing
         CHECK_VEC3_NEAR(transform_point(to_mat44(a), p), transform_point(a, p), 1e-4);
         CHECK(to_mat34(to_mat44(a)) == a);
     }

@@ -75,6 +75,7 @@ struct sl_frame {
     sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend
     sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
     uint32_t sorted_count = 0;
+    sonar::Vector<uint8_t> draw_ok; // per draw, from the sink: its mesh, material and range passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;
 

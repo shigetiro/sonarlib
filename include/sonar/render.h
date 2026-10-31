@@ -19,8 +19,11 @@
    to the current frame's.
 
    Sinks. Frames go to a sink. The null sink (SL_RENDER_SINK_NULL) has no GPU device: it checks each submitted
-   frame's handles and structure, logs and counts what is wrong, and can hash each frame. GPU sinks come with the
-   render device (M2).
+   frame's handles and structure, logs and counts what is wrong, and can hash each frame. The GPU sink
+   (SL_RENDER_SINK_GPU) checks and hashes frames the same way, and draws each presented frame into the main
+   target: an image of a fixed size, the virtual display. Every window then shows that image, scaled to fit with
+   black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
+   (sl_render_read_pixels).
 
    Not covered yet: textures, render targets other than the main one, lights, copies, queries, 2D items and
    instancing. */
@@ -73,8 +76,16 @@ static inline uint64_t sl_id_make(uint64_t owner, uint32_t ordinal) {
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
 
 typedef enum sl_render_sink {
-    SL_RENDER_SINK_NULL = 0 /* no GPU device: checks and hashes frames */
+    SL_RENDER_SINK_NULL = 0, /* no GPU device: checks and hashes frames */
+    SL_RENDER_SINK_GPU = 1   /* draws on a GPU device into the main target, which windows show */
 } sl_render_sink;
+
+/* The GPU sink's backend (rendering.md, GPU layer). */
+typedef enum sl_gpu_backend {
+    SL_GPU_BACKEND_AUTO = 0,   /* SDL_GPU where it can run, else OpenGL */
+    SL_GPU_BACKEND_SDLGPU = 1, /* Vulkan, Direct3D 12 or Metal, through SDL_GPU */
+    SL_GPU_BACKEND_GL = 2      /* OpenGL 3.3 or OpenGL ES 3.0 */
+} sl_gpu_backend;
 
 /* sl_render_desc.flags */
 #define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
@@ -91,14 +102,22 @@ typedef struct sl_render_desc {
     uint32_t max_snaps;       /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
     uint32_t max_owner_depth; /* sl_owner_begin nesting; 0: 16 */
     sl_render_sink sink;
-    uint32_t flags;      /* SL_RENDER_* */
-    float snap_distance; /* a matched transform that moves further than this, times the larger of 1 and its largest
-                            scale, snaps; 0: never by distance */
+    sl_gpu_backend backend; /* the GPU sink's */
+    uint32_t width, height; /* the GPU sink's main target, in pixels, at most 16384; 0: 640 x 480 */
+    uint32_t flags;         /* SL_RENDER_* */
+    float snap_distance;    /* a matched transform that moves further than this, times the larger of 1 and its largest
+                               scale, snaps; 0: never by distance */
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
-   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or a negative
-   snap_distance, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread. */
+   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
+   negative snap_distance, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread.
+
+   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384, SL_ERROR_UNSUPPORTED when the
+   backend is not built or finds no GPU it can use. Start the window
+   system first (sl_window_init), so the device shares its video driver, and create windows after this call:
+   they then present through the device from the start. A window created before tries to move to the device and,
+   where the platform refuses, keeps its black software surface (rendering.md, Windows). */
 SL_API sl_result sl_render_init(const sl_render_desc* desc);
 /* Drops every frame, destroys every resource still alive and stops. sl_shutdown does this too, before it stops the
    window system. Main thread, while no other render call runs. */
@@ -146,8 +165,10 @@ typedef enum sl_index_format {
 
 typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, SL_PRIMITIVE_POINTS = 2 } sl_primitive;
 
-/* A mesh's layout and sizes. The data pointers are optional and read only during sl_mesh_create: no sink keeps
-   them yet. */
+/* A mesh's layout, sizes and data. The data pointers are read only during sl_mesh_create: the GPU sink copies the
+   data to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or
+   SNORM16) and the color (FLOAT3, FLOAT4 or UNORM8X4, else white); it ignores the other attributes for now.
+   Lines and points are one pixel wide. */
 typedef struct sl_mesh_desc {
     uint32_t vertex_count;
     uint32_t vertex_stride; /* bytes; at least the end of every attribute */
@@ -161,11 +182,14 @@ typedef struct sl_mesh_desc {
     const char* debug_name;
 } sl_mesh_desc;
 
+/* How a fragment's color c meets the target's d: OPAQUE replaces it, ALPHA gives c * c.a + d * (1 - c.a), ADD
+   c * c.a + d, and MULTIPLY c * d. */
 typedef enum sl_blend { SL_BLEND_OPAQUE = 0, SL_BLEND_ALPHA = 1, SL_BLEND_ADD = 2, SL_BLEND_MULTIPLY = 3 } sl_blend;
 
+/* Front faces wind counter-clockwise in clip space with y up. */
 typedef enum sl_cull { SL_CULL_BACK = 0, SL_CULL_FRONT = 1, SL_CULL_NONE = 2 } sl_cull;
 
-/* sl_material_desc.flags */
+/* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE. */
 #define SL_MATERIAL_NO_DEPTH_TEST 0x1u
 #define SL_MATERIAL_NO_DEPTH_WRITE 0x2u
 #define SL_MATERIAL_UNLIT 0x4u
@@ -207,13 +231,15 @@ typedef struct sl_rect {
     uint32_t width, height; /* zero width: no scissor */
 } sl_rect;
 
-/* World to eye, then eye to clip. */
+/* World to eye, then eye to clip. Clip space has x and y from -w to w, y up, and depth from 0 (near) to w (far):
+   the GPU sink's depth test passes fragments nearer than or as near as what is drawn. */
 typedef struct sl_camera {
     sl_mat34 view;
     sl_mat44 projection;
 } sl_camera;
 
-/* sl_view_desc.flags */
+/* sl_view_desc.flags. A view clears before its draws, only inside its viewport and scissor. Each present starts
+   from a black target at far depth, so the first view need not clear. */
 #define SL_VIEW_CLEAR_COLOR 0x1u
 #define SL_VIEW_CLEAR_DEPTH 0x2u
 
@@ -387,6 +413,13 @@ typedef struct sl_render_stats {
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
 SL_API void sl_render_get_stats(sl_render_stats* out);
+
+/* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: width x height pixels of
+   RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4). Black before the first present.
+   It waits for the GPU, so it is for captures and tests, not every frame. SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4, SL_ERROR_IO when the GPU fails.
+   Main thread. */
+SL_API sl_result sl_render_read_pixels(void* out, uint32_t row_bytes);
 
 SL_EXTERN_C_END
 

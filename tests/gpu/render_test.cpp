@@ -1,0 +1,365 @@
+// The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main
+// target and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex
+// formats, interpolation at alpha, and frame hashes equal to the null sink's. Needs a GPU.
+#include <sonar/base/math.hpp>
+#include <sonar/render.h>
+#include <sonar/sonar.h>
+
+#include "sl_test.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
+
+namespace {
+
+using sonar::Mat34;
+using sonar::Mat44;
+using sonar::Vec3;
+
+constexpr uint32_t size = 64;
+
+struct Rgba {
+    int r, g, b, a;
+};
+
+class Library {
+  public:
+    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "gpu-render-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = sink;
+        desc.width = desc.height = size;
+        desc.flags = SL_RENDER_HASH_FRAMES;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+class Pixels {
+  public:
+    Pixels() { REQUIRE_EQ(sl_render_read_pixels(data_, 0), SL_OK); }
+    // Pixel (x, y), from the top-left.
+    Rgba at(uint32_t x, uint32_t y) const {
+        const uint8_t* p = data_ + (size_t{y} * size + x) * 4;
+        return {p[0], p[1], p[2], p[3]};
+    }
+
+  private:
+    uint8_t data_[size * size * 4];
+};
+
+bool near(Rgba a, Rgba b, int tolerance = 1) {
+    return std::abs(a.r - b.r) <= tolerance && std::abs(a.g - b.g) <= tolerance && std::abs(a.b - b.b) <= tolerance &&
+           std::abs(a.a - b.a) <= tolerance;
+}
+#define CHECK_PIXEL(pixels, x, y, ...) CHECK(near((pixels).at(x, y), Rgba{__VA_ARGS__}))
+
+const Rgba black{0, 0, 0, 255};
+
+const sl_vertex_attribute position3[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+
+sl_mesh mesh(const float* vertices, uint32_t count, sl_primitive primitive = SL_PRIMITIVE_TRIANGLES) {
+    sl_mesh_desc desc{};
+    desc.vertex_count = count;
+    desc.vertex_stride = 12;
+    desc.attributes = position3;
+    desc.attribute_count = 1;
+    desc.primitive = primitive;
+    desc.vertices = vertices;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// A rectangle in clip space at depth z, wound counter-clockwise: front-facing.
+sl_mesh quad(float x0, float y0, float x1, float y1, float z) {
+    const float v[] = {x0, y0, z, x1, y0, z, x1, y1, z, x0, y0, z, x1, y1, z, x0, y1, z};
+    return mesh(v, 6);
+}
+sl_mesh fullscreen(float z = 0.5f) { return quad(-1.0f, -1.0f, 1.0f, 1.0f, z); }
+
+sl_material material(sl_blend blend = SL_BLEND_OPAQUE, sl_cull cull = SL_CULL_BACK, uint32_t flags = 0,
+                     float alpha_cutoff = 0.0f) {
+    sl_material_desc desc{};
+    desc.blend = blend;
+    desc.cull = cull;
+    desc.flags = flags;
+    desc.alpha_cutoff = alpha_cutoff;
+    const sl_material m = sl_material_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// A view of the whole target with an identity camera, so positions are clip coordinates.
+sl_view_desc view(uint32_t flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, sl_vec4 clear = {0, 0, 0, 1}) {
+    sl_view_desc v{};
+    v.camera.view = Mat34{};
+    v.camera.projection = Mat44{};
+    v.flags = flags;
+    v.clear_color = clear;
+    v.clear_depth = 1.0f;
+    return v;
+}
+
+struct Draw {
+    sl_mesh mesh;
+    sl_material material;
+    sl_vec4 color = {1, 1, 1, 1};
+    sl_xform xform = {0};
+};
+
+void draw(sl_frame* frame, sl_view v, const Draw& d) {
+    sl_draw_desc desc{};
+    desc.mesh = d.mesh;
+    desc.material = d.material;
+    desc.color = d.color;
+    desc.xforms = d.xform.id ? &d.xform : nullptr;
+    desc.xform_count = d.xform.id ? 1 : 0;
+    REQUIRE_EQ(sl_draw(frame, v, &desc), SL_OK);
+}
+
+// One frame of one full view drawing `draws` in order, submitted and presented.
+void present(const sl_view_desc& desc, std::initializer_list<Draw> draws) {
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view v = sl_frame_view(frame, &desc);
+    for (const Draw& d : draws)
+        draw(frame, v, d);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+}
+
+} // namespace
+
+TEST_CASE("gpu render: the main target is black until a present, then the view's clear") {
+    Library lib;
+    const Pixels before;
+    CHECK_PIXEL(before, 0, 0, black.r, black.g, black.b, black.a);
+    CHECK_PIXEL(before, 63, 63, black.r, black.g, black.b, black.a);
+
+    present(view(SL_VIEW_CLEAR_COLOR, {1.0f, 0.0f, 0.0f, 1.0f}), {});
+    const Pixels after;
+    CHECK_PIXEL(after, 0, 0, 255, 0, 0, 255);
+    CHECK_PIXEL(after, 63, 63, 255, 0, 0, 255);
+
+    // A view without clears shows the frame's own black start, not the previous frame.
+    present(view(0), {});
+    const Pixels unclear;
+    CHECK_PIXEL(unclear, 32, 32, 0, 0, 0, 255);
+
+    uint8_t small[4];
+    CHECK_EQ(sl_render_read_pixels(nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_read_pixels(small, size * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("gpu render: counter-clockwise faces are front faces, culled as the material says") {
+    Library lib;
+    // The lower-left half of the target, counter-clockwise; then the same triangle clockwise.
+    const float ccw[] = {-1, -1, 0.5f, 1, -1, 0.5f, -1, 1, 0.5f};
+    const float cw[] = {-1, -1, 0.5f, -1, 1, 0.5f, 1, -1, 0.5f};
+    const sl_mesh front = mesh(ccw, 3), back = mesh(cw, 3);
+    const sl_material cull_back = material(), cull_front = material(SL_BLEND_OPAQUE, SL_CULL_FRONT),
+                      cull_none = material(SL_BLEND_OPAQUE, SL_CULL_NONE);
+
+    const auto lower_left = [](sl_mesh m, sl_material mat) {
+        present(view(), {{m, mat}});
+        return Pixels().at(4, 59).r;
+    };
+    CHECK_EQ(lower_left(front, cull_back), 255);
+    CHECK_EQ(lower_left(back, cull_back), 0);
+    CHECK_EQ(lower_left(front, cull_front), 0);
+    CHECK_EQ(lower_left(back, cull_front), 255);
+    CHECK_EQ(lower_left(back, cull_none), 255);
+
+    // y is up: the triangle covers the bottom-left corner, never the top-right one.
+    present(view(), {{front, cull_back}});
+    const Pixels p;
+    CHECK_PIXEL(p, 4, 59, 255, 255, 255, 255);
+    CHECK_PIXEL(p, 59, 4, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu render: nearer depth wins, unless the material skips the test") {
+    Library lib;
+    const sl_mesh near_quad = fullscreen(0.25f), far_quad = fullscreen(0.75f);
+    const sl_material opaque = material();
+    const sl_material no_test = material(SL_BLEND_OPAQUE, SL_CULL_BACK, SL_MATERIAL_NO_DEPTH_TEST);
+    const sl_material no_write = material(SL_BLEND_OPAQUE, SL_CULL_BACK, SL_MATERIAL_NO_DEPTH_WRITE);
+    const sl_vec4 green = {0, 1, 0, 1}, red = {1, 0, 0, 1}, blue = {0, 0, 1, 1};
+
+    present(view(), {{near_quad, opaque, green}, {far_quad, opaque, red}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 255, 0, 255);
+    present(view(), {{far_quad, opaque, red}, {near_quad, opaque, green}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 255, 0, 255);
+    present(view(), {{near_quad, opaque, green}, {far_quad, no_test, red}});
+    CHECK_PIXEL(Pixels(), 32, 32, 255, 0, 0, 255);
+    // Equal depth passes.
+    present(view(), {{near_quad, opaque, green}, {near_quad, opaque, blue}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 0, 255, 255);
+    // Without its write, the near quad leaves the far one free to draw over it.
+    present(view(), {{near_quad, no_write, green}, {far_quad, opaque, red}});
+    CHECK_PIXEL(Pixels(), 32, 32, 255, 0, 0, 255);
+
+    // A depth clear to 0.5 hides the far quad and not the near one.
+    sl_view_desc half = view();
+    half.clear_depth = 0.5f;
+    present(half, {{far_quad, opaque, red}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 0, 0, 255);
+    present(half, {{near_quad, opaque, green}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 255, 0, 255);
+}
+
+TEST_CASE("gpu render: blend modes and the alpha cutoff") {
+    Library lib;
+    const sl_mesh quad_mesh = fullscreen();
+
+    present(view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {1, 1, 1, 1}),
+            {{quad_mesh, material(SL_BLEND_ALPHA), {0, 0, 0, 0.5f}}});
+    CHECK_PIXEL(Pixels(), 32, 32, 128, 128, 128, 255);
+
+    present(view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.25f, 0, 0, 1}),
+            {{quad_mesh, material(SL_BLEND_ADD), {0.5f, 0, 0, 1}}});
+    CHECK_PIXEL(Pixels(), 32, 32, 191, 0, 0, 255);
+
+    present(view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {1, 0.5f, 1, 1}),
+            {{quad_mesh, material(SL_BLEND_MULTIPLY), {0.5f, 0.5f, 0.5f, 1}}});
+    CHECK_PIXEL(Pixels(), 32, 32, 128, 64, 128, 255);
+
+    const sl_material cutoff = material(SL_BLEND_OPAQUE, SL_CULL_BACK, 0, 0.5f);
+    present(view(), {{quad_mesh, cutoff, {1, 1, 1, 0.25f}}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 0, 0, 255);
+    present(view(), {{quad_mesh, cutoff, {1, 1, 1, 0.75f}}});
+    CHECK_PIXEL(Pixels(), 32, 32, 255, 255, 255, 191);
+}
+
+TEST_CASE("gpu render: views keep to their viewports and scissors, clears included") {
+    Library lib;
+    const sl_mesh right_half = quad(0.0f, -1.0f, 1.0f, 1.0f, 0.5f);
+    const sl_material opaque = material();
+
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view_desc blue = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 1, 1});
+    sl_frame_view(frame, &blue);
+    // The top-right quadrant: cleared red, and the right half of it drawn white.
+    sl_view_desc corner = view(SL_VIEW_CLEAR_COLOR, {1, 0, 0, 1});
+    corner.viewport = {32, 0, 32, 32, 0, 1};
+    const sl_view v = sl_frame_view(frame, &corner);
+    draw(frame, v, {right_half, opaque});
+    // The bottom-left quadrant by scissor: cleared green.
+    sl_view_desc scissored = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
+    scissored.scissor = {0, 32, 32, 32};
+    sl_frame_view(frame, &scissored);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+
+    const Pixels p;
+    CHECK_PIXEL(p, 8, 8, 0, 0, 255, 255);      // top-left: the first view's clear
+    CHECK_PIXEL(p, 40, 8, 255, 0, 0, 255);     // the viewport's left half: its clear
+    CHECK_PIXEL(p, 56, 8, 255, 255, 255, 255); // its right half: the draw
+    CHECK_PIXEL(p, 56, 40, 0, 0, 255, 255);    // below the viewport: untouched
+    CHECK_PIXEL(p, 8, 48, 0, 255, 0, 255);     // the scissor
+    CHECK_PIXEL(p, 40, 48, 0, 0, 255, 255);    // beside it
+}
+
+TEST_CASE("gpu render: vertex colors, indices, lines and points") {
+    Library lib;
+    struct Vertex {
+        float x, y;
+        uint8_t rgba[4];
+    };
+    const Vertex vertices[] = {
+        {-1, -1, {255, 0, 0, 255}}, {1, -1, {255, 0, 0, 255}}, {1, 1, {0, 0, 255, 255}}, {-1, 1, {0, 0, 255, 255}}};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT2, 0},
+                                              {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 8}};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 4;
+    desc.vertex_stride = sizeof(Vertex);
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.index_count = 6;
+    desc.index_format = SL_INDEX_U16;
+    desc.vertices = vertices;
+    desc.indices = indices;
+    const sl_mesh gradient = sl_mesh_create(&desc);
+    REQUIRE(gradient.id != 0);
+    const sl_material opaque = material();
+
+    // Colors interpolate from red at the bottom to blue at the top; the draw's color multiplies them.
+    present(view(), {{gradient, opaque, {1, 1, 1, 1}}});
+    const Pixels p;
+    CHECK(p.at(32, 63).r > 240 && p.at(32, 63).b < 15);
+    CHECK(p.at(32, 0).b > 240 && p.at(32, 0).r < 15);
+    CHECK(near(p.at(32, 31), {p.at(32, 31).r, 0, 255 - p.at(32, 31).r, 255}, 2));
+    present(view(), {{gradient, opaque, {0, 1, 1, 1}}});
+    CHECK(Pixels().at(32, 63).r == 0);
+    // Half the indices: the lower-right triangle alone.
+    sl_frame* frame = sl_frame_begin();
+    const sl_view_desc full = view();
+    const sl_view v = sl_frame_view(frame, &full);
+    sl_draw_desc half{};
+    half.mesh = gradient;
+    half.material = opaque;
+    half.range = {0, 3};
+    half.color = {1, 1, 1, 1};
+    REQUIRE_EQ(sl_draw(frame, v, &half), SL_OK);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    const Pixels lower;
+    CHECK(lower.at(59, 59).r > 0);
+    CHECK_PIXEL(lower, 4, 4, 0, 0, 0, 255);
+
+    // A point at pixel (32, 32)'s center, and a horizontal line through row 16's.
+    const float point[] = {0.5f / 32.0f, -0.5f / 32.0f, 0.5f};
+    const float line[] = {-1.0f, 1.0f - 16.5f / 32.0f, 0.5f, 1.0f, 1.0f - 16.5f / 32.0f, 0.5f};
+    present(view(), {{mesh(point, 1, SL_PRIMITIVE_POINTS), opaque}, {mesh(line, 2, SL_PRIMITIVE_LINES), opaque}});
+    const Pixels drawn;
+    CHECK_PIXEL(drawn, 32, 32, 255, 255, 255, 255);
+    CHECK_PIXEL(drawn, 33, 33, 0, 0, 0, 255);
+    CHECK_PIXEL(drawn, 20, 16, 255, 255, 255, 255);
+    CHECK_PIXEL(drawn, 20, 18, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu render: a transform blends between frames at the present's alpha") {
+    Library lib;
+    const sl_mesh small = quad(-0.1f, -0.1f, 0.1f, 0.1f, 0.5f);
+    const sl_material opaque = material();
+    for (float x : {-0.5f, 0.5f}) {
+        sl_frame* frame = sl_frame_begin();
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        const Mat34 world = Mat34::from_translation(Vec3{x, 0.0f, 0.0f});
+        const sl_xform xform = sl_xform_set(frame, 7, &world, 0);
+        draw(frame, v, {small, opaque, {1, 1, 1, 1}, xform});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    // x -0.5 is pixel 16, 0 is pixel 32, 0.5 is pixel 48.
+    const auto lit = [](uint32_t x) { return Pixels().at(x, 32).r == 255; };
+    REQUIRE_EQ(sl_render_present(0.0f, nullptr), SL_OK);
+    CHECK(lit(16) && !lit(32) && !lit(48));
+    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+    CHECK(!lit(16) && lit(32) && !lit(48));
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK(!lit(16) && !lit(32) && lit(48));
+}
+
+TEST_CASE("gpu render: frames hash as on the null sink") {
+    const auto scene_hash = [](sl_render_sink sink) {
+        Library lib(sink);
+        const sl_mesh m = fullscreen();
+        const sl_material mat = material(SL_BLEND_ALPHA);
+        present(view(), {{m, mat, {0.5f, 0.25f, 1, 0.5f}}});
+        return sl_render_frame_hash();
+    };
+    const uint64_t on_null = scene_hash(SL_RENDER_SINK_NULL);
+    CHECK(on_null != 0);
+    CHECK_EQ(scene_hash(SL_RENDER_SINK_GPU), on_null);
+}

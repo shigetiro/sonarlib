@@ -321,6 +321,17 @@ constexpr Mat44 operator*(const Mat44& a, const Mat44& b) {
     return r;
 }
 
+// a * b applies b first, with b's implicit bottom row (0, 0, 0, 1): a projection after an affine transform.
+constexpr Mat44 operator*(const Mat44& a, const Mat34& b) {
+    Mat44 r;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j)
+            r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
+        r.m[i][3] += a.m[i][3];
+    }
+    return r;
+}
+
 // M * (p, 1): moves by the translation.
 constexpr Vec3 transform_point(const Mat34& a, const Vec3& p) {
     return {a.m[0][0] * p.x + a.m[0][1] * p.y + a.m[0][2] * p.z + a.m[0][3],

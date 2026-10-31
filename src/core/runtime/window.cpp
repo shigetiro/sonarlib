@@ -108,7 +108,8 @@ void WindowSystem::shutdown() {
     });
     windows_.clear();
     platform::shutdown();
-    default_gpu_ = nullptr;
+    default_gpu_ = image_device_ = nullptr;
+    image_ = nullptr;
     initialized_ = false;
 }
 
@@ -184,6 +185,8 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         SL_WARN(log_module, "window %u: no swapchain, it presents through its surface", platform_id);
     if (!w->swapchain.attached())
         w->surface.reset();
+    else if (default_gpu_ == image_device_)
+        w->swapchain.set_image(image_);
     w->pacing = desc.pacing;
     w->frame_limit = desc.frame_limit;
     refresh_display(*w, true);
@@ -416,22 +419,58 @@ gpu::Device* WindowSystem::gpu_device(sl_window window) const {
 
 sl_result WindowSystem::set_gpu_device(sl_window window, gpu::Device* device) {
     Window* w = windows_.get(window);
-    if (!w)
-        return SL_ERROR_INVALID_ARGUMENT;
-    w->swapchain.detach();
+    return w ? move_to(*w, device) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result WindowSystem::move_to(Window& w, gpu::Device* device) {
+    w.swapchain.detach();
     sl_result result = SL_OK;
     if (device) {
         // A window presents through one of the two: the surface goes before the swapchain claims the window.
-        result = platform::surface_release(w->id) ? w->swapchain.attach(*device, platform::native_window(w->id))
-                                                  : SL_ERROR_UNSUPPORTED;
+        result = platform::surface_release(w.id) ? w.swapchain.attach(*device, platform::native_window(w.id))
+                                                 : SL_ERROR_UNSUPPORTED;
         if (result != SL_OK)
-            SL_WARN(log_module, "window %u: no swapchain, it keeps its surface", w->id);
+            SL_WARN(log_module, "window %u: no swapchain, it keeps its surface", w.id);
     }
-    if (!w->swapchain.attached())
-        w->surface.reset();
-    w->swap = 0; // the new target has no swap mode set
-    replan(*w);
+    if (!w.swapchain.attached())
+        w.surface.reset();
+    else if (device == image_device_)
+        w.swapchain.set_image(image_);
+    w.swap = 0; // the new target has no swap mode set
+    replan(w);
     return result;
+}
+
+void WindowSystem::set_gpu_image(gpu::Device* device, gpu::Texture* image) {
+    image_device_ = image ? device : nullptr;
+    image_ = image_device_ ? image : nullptr;
+    windows_.for_each([&](uint32_t, Window& w) {
+        if (w.swapchain.attached())
+            w.swapchain.set_image(w.swapchain.device() == image_device_ ? image_ : nullptr);
+    });
+}
+
+void WindowSystem::attach_gpu_device(gpu::Device* device) {
+    default_gpu_ = device;
+    windows_.for_each([&](uint32_t, Window& w) {
+        if (w.swapchain.device() != device)
+            (void)move_to(w, device); // logs a refusal
+    });
+}
+
+void WindowSystem::drop_gpu_device(gpu::Device* device) {
+    if (!device)
+        return;
+    windows_.for_each([&](uint32_t, Window& w) {
+        if (w.swapchain.device() == device)
+            (void)move_to(w, nullptr);
+    });
+    if (default_gpu_ == device)
+        default_gpu_ = nullptr;
+    if (image_device_ == device) {
+        image_device_ = nullptr;
+        image_ = nullptr;
+    }
 }
 
 } // namespace sonar

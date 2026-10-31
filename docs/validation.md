@@ -16,6 +16,8 @@ A test target registered with a tier that is not actually run fails the build. T
 
 The GPU tier's tests never skip. On a host without a GPU they fail, so the tier stays out of the default list (`SONAR_TEST_TIERS` is `unit;synthetic`). The `gpu` preset adds it: `cmake --preset gpu`, `cmake --build --preset gpu`, then `ctest --preset gpu`. `SONAR_GPU_TEST_VIDEO_DRIVER` names the present test's video driver. Unset, SDL picks the session's: Wayland or X11 on a desktop. CI sets `offscreen`, for lavapipe's headless surfaces.
 
+`gpu_render` draws through the GPU sink at 64 × 64 and reads the pixels back. It covers clears, culling and winding, depth, each blend mode, the alpha cutoff, viewports and scissors, vertex colors, index formats, ranges, lines and points, and blending between ticks. It also checks that the GPU sink's frame hashes equal the null sink's. Pixels match within 1 per channel, for rounding.
+
 ## The FIFO-log oracle
 
 Dolphin can record a game's GPU command stream to a FIFO log (`.dff`). The log holds:

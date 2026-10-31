@@ -53,7 +53,7 @@ SDL_GPU loads Vulkan through SDL's video subsystem, even for a headless device. 
 
 - A window presents through its software surface by default. The window system can give it a GPU swapchain instead: `WindowSystem::set_default_gpu_device` for new windows, `set_gpu_device` for an existing one.
 - The swapchain is a present target, like the surface. Its present modes map to the pacer's swap modes: vsync to FIFO, mailbox to mailbox, immediate to immediate. Pacing works the same on either target.
-- Until the render module draws into it, each present clears the image to black.
+- Until the GPU sink starts, each present clears the image to black. After, each present draws the sink's main target into it (see GPU sink below).
 - The platform hands the GPU layer a window as an opaque handle (`platform::native_window`).
 - On Wayland, a window that has made a software surface cannot take a swapchain. The surface's OpenGL state stays with the window, and NVIDIA's Vulkan driver then fails with a protocol error that ends the display connection. `set_gpu_device` refuses such a window, which keeps its surface. Create windows meant for the GPU with a default device.
 
@@ -237,6 +237,15 @@ With `SL_RENDER_HASH_FRAMES`, the sink hashes each frame; `sl_render_frame_hash`
 - the counts, then each view, transform and draw in recorded order, then the sorted snap ids and forgotten owners.
 
 Handles are hashed as their values, so the same sequence of creates gives the same hash. The frame-rate sweep compares the tick30 example's frame hashes at every presentation rate.
+
+**GPU sink.** `SL_RENDER_SINK_GPU` draws frames on the device `sl_render_desc.backend` names. It runs the null sink's checks and hash on the same frames, so its problem counts and frame hashes equal the null sink's.
+
+- **Main target.** The sink draws into one texture of `width` × `height` pixels (640 × 480 by default, at most 16384 a side): RGBA8 color, and the first of D32, D24 or D16 depth the device has. The window system gets this texture. Each window's swapchain draws it letterboxed: scaled to fit with its aspect kept, centered, linear filtered, with black bars. `sl_render_read_pixels` reads it back, from the top row down.
+- **Presents.** Each present clears the target to black, alpha 1, and depth to far. It then takes the views in recorded order. A view whose target is not `SL_TARGET_MAIN`, or whose viewport is not finite or is negative, is skipped. A viewport of zero width or height covers the target, and its depth range is 0 to 1 unless the view sets one. A scissor of zero width covers the target; others are clamped to it. A view's clears are a triangle drawn with the view's viewport and scissor, so they never reach past them.
+- **Draws.** Draws run in recorded order. A draw the checks failed (a dead mesh or material, or a bad range) is skipped; the sink marks these at submit, so the presenter never reads a slot the game thread is reusing. The vertex shader takes `projection × view × transform`, from the blended camera and the draw's first transform, or the identity. The fragment's color is the vertex color times the draw's color; a vertex color in a format the sink does not read is white.
+- **State.** The depth test is on unless `SL_MATERIAL_NO_DEPTH_TEST`, and passes nearer or equal fragments. `NO_DEPTH_TEST` still writes depth; `NO_DEPTH_WRITE` stops that. Culling applies to triangles only, with counter-clockwise front faces. `ALPHA` blends the target's alpha too; `ADD` and `MULTIPLY` keep it.
+- **Pipelines.** A pipeline bakes a primitive, the position and color formats, the stride and offsets, and the material's blend, cull and depth state. The sink makes each one at the first submit that needs it, on the game thread, and keeps it in a table of 1024. The presenter only looks pipelines up. Making a pipeline can take milliseconds, so a scene's first frame can hitch; building the table ahead is planned.
+- **Meshes.** `sl_mesh_create` copies the mesh's vertices and indices into device buffers through one upload. A mesh the sink cannot draw (no position, a `UINT8X4` position, or a stride above 2048) is still created and checked; its draws draw nothing.
 
 **Ordering.** Within a view, draws execute in recorded order, because GameCube content depends on draw order. The renderer may reorder only draws a kit marks order-independent, such as opaque geometry with depth writes.
 

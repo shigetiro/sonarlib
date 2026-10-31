@@ -1,3 +1,4 @@
+#include "render/gpu_sink.hpp"
 #include "render/null_sink.hpp"
 #include "render/render.hpp"
 
@@ -12,7 +13,8 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
            draws.resize(caps.draws) && refs.resize(caps.xform_refs) && snaps.resize(caps.snaps) &&
            forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
-           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms);
+           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) &&
+           draw_ok.resize(caps.draws);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -106,7 +108,8 @@ uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : 
 sl_result Renderer::init(const sl_render_desc& desc) {
     if (initialized_)
         return SL_ERROR_ALREADY_INITIALIZED;
-    if (raw(desc.sink) != SL_RENDER_SINK_NULL || !(desc.snap_distance >= 0.0f) || !std::isfinite(desc.snap_distance))
+    if (raw(desc.sink) > SL_RENDER_SINK_GPU || raw(desc.backend) > SL_GPU_BACKEND_GL || !(desc.snap_distance >= 0.0f) ||
+        !std::isfinite(desc.snap_distance))
         return SL_ERROR_INVALID_ARGUMENT;
     caps_.views = or_default(desc.max_views, 16);
     caps_.draws = or_default(desc.max_draws, 4096);
@@ -130,9 +133,16 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
         !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views))
         return SL_ERROR_OUT_OF_MEMORY;
-    sink_ = mem_new<NullSink>((desc.flags & SL_RENDER_HASH_FRAMES) != 0);
-    if (!sink_)
-        return SL_ERROR_OUT_OF_MEMORY;
+    const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
+    if (desc.sink == SL_RENDER_SINK_GPU) {
+        const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, hash, &sink_);
+        if (result != SL_OK)
+            return result;
+    } else {
+        sink_ = mem_new<NullSink>(hash);
+        if (!sink_)
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
     initialized_ = true;
     return SL_OK;
 }
@@ -170,7 +180,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.attribute_count = desc.attribute_count;
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
     copy_name(m.name, desc.debug_name);
-    sink_->mesh_created(id, m);
+    sink_->mesh_created(id, m, desc.vertices, desc.indices);
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};
 }

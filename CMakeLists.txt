@@ -29,8 +29,9 @@ endif()
 option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless only)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
 
-# Shaders (rendering.md, Shaders). The tests and examples draw, so they turn the shader build on.
-if(SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
+# Shaders (rendering.md, Shaders). The GPU sink draws with them, as do the tests and examples, so any of these turns
+# the shader build on.
+if(SONAR_WITH_SDL3 OR SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
     set(_sl_shaders_default ON)
 else()
     set(_sl_shaders_default OFF)

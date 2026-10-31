@@ -54,6 +54,13 @@ target_include_directories(sonar_core
     PUBLIC "${PROJECT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
+# The GPU sink draws with the built-in shaders; without them it is a stub that fails to start.
+if(SONAR_BUILD_SHADERS)
+    target_sources(sonar_core PRIVATE render/gpu_sink.cpp)
+    target_link_libraries(sonar_core PRIVATE sonar_shaders)
+else()
+    target_sources(sonar_core PRIVATE render/gpu_sink_none.cpp)
+endif()
 if(WIN32)
     # fs/user_dirs.cpp: SHGetKnownFolderPath (shell32), CoTaskMemFree (ole32), the FOLDERID GUIDs (uuid).
     # log/crash.cpp: MiniDumpWriteDump and the stack walk (dbghelp).

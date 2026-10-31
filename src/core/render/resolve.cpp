@@ -224,11 +224,15 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.xforms = out_xforms_.data();
     r.snaps = xform_cause_.data();
     std::copy(std::begin(snap_counts_), std::end(snap_counts_), r.snap_counts);
-    sink_->present(r);
+    sink_->present(r, cur);
     presented_.fetch_add(1, std::memory_order_relaxed);
     if (out)
         *out = r;
     return SL_OK;
+}
+
+sl_result Renderer::read_pixels(void* out, uint32_t row_bytes) {
+    return out ? sink_->read_pixels(out, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
 }
 
 } // namespace sonar::render

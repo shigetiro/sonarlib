@@ -64,6 +64,15 @@ class WindowSystem {
     sl_result set_gpu_device(sl_window window, gpu::Device* device);
     // The device the window presents through; null while it presents through its surface or is stale.
     gpu::Device* gpu_device(sl_window window) const;
+    // The image every window presenting through the device shows (SwapchainTarget::set_image), now and once it
+    // moves to the device; null: black. One device's image at a time: setting another's replaces it.
+    void set_gpu_image(gpu::Device* device, gpu::Texture* image);
+    // Makes the device the default and moves every window to it. A window the device cannot present to keeps
+    // its surface; on Wayland that is any window that already made one.
+    void attach_gpu_device(gpu::Device* device);
+    // Before the device is destroyed: moves every window presenting through it back to its surface, and forgets
+    // it as the default device and as the image's.
+    void drop_gpu_device(gpu::Device* device);
 
     // Input's rumble request for one of the devices: ignored unless the handle and backend id are a device this
     // system added, so a stale or foreign handle never reaches a pad.
@@ -127,7 +136,12 @@ class WindowSystem {
     uint64_t input_generation_ = 0;
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
+    // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.
+    sl_result move_to(Window& w, gpu::Device* device);
+
     gpu::Device* default_gpu_ = nullptr;
+    gpu::Device* image_device_ = nullptr; // set_gpu_image's
+    gpu::Texture* image_ = nullptr;
 };
 
 // The library's window system; null while sl_window_init has not run. For core's internals and tests.

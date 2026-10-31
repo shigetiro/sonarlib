@@ -29,12 +29,12 @@ class NullSink final : public RenderSink {
     explicit NullSink(bool hash) : hash_(hash) {}
 
     void destroy() override { mem_delete(this); }
-    void mesh_created(uint32_t, const Mesh&) override {}
+    void mesh_created(uint32_t, const Mesh&, const void*, const void*) override {}
     void mesh_destroyed(uint32_t) override {}
     void material_created(uint32_t, const Material&) override {}
     void material_destroyed(uint32_t) override {}
     void submitted(Frame& frame, const Resources& resources) override;
-    void present(const sl_resolved_frame&) override {}
+    void present(const sl_resolved_frame&, const Frame&) override {}
 
   private:
     bool hash_;

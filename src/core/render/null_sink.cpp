@@ -185,6 +185,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
     for (uint32_t i = 0; i < f.draw_count; ++i) {
         const sl_draw_desc& d = f.draws[i].desc;
         const Mesh* mesh = resources.mesh(d.mesh.id, f.serial);
+        bool ok = mesh != nullptr;
         if (!mesh) {
             if (p.add())
                 SL_WARN("render", "frame %llu: draw %u uses mesh %08x, which is %s", serial, i, d.mesh.id,
@@ -193,13 +194,18 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
             const uint64_t total = mesh->element_count();
             const uint64_t first = d.range.first;
             const uint64_t count = d.range.count ? d.range.count : (first < total ? total - first : 0);
-            if ((count == 0 || first + count > total) && p.add())
+            ok = count != 0 && first + count <= total;
+            if (!ok && p.add())
                 SL_WARN("render", "frame %llu: draw %u range %u+%u is outside mesh \"%s\" (%llu)", serial, i,
                         d.range.first, d.range.count, mesh->name, static_cast<unsigned long long>(total));
         }
-        if (!resources.material(d.material.id, f.serial) && p.add())
-            SL_WARN("render", "frame %llu: draw %u uses material %08x, which is %s", serial, i, d.material.id,
-                    resources.materials.valid(d.material.id) ? "released" : "stale or invalid");
+        if (!resources.material(d.material.id, f.serial)) {
+            ok = false;
+            if (p.add())
+                SL_WARN("render", "frame %llu: draw %u uses material %08x, which is %s", serial, i, d.material.id,
+                        resources.materials.valid(d.material.id) ? "released" : "stale or invalid");
+        }
+        f.draw_ok[i] = ok;
     }
 
     f.problems = p.count();

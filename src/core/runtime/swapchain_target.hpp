@@ -1,6 +1,6 @@
 // A window's GPU swapchain as a present target (runtime/pacer.hpp): what a window presents through once a GPU
-// device takes it (WindowSystem::set_gpu_device). Until the render module (M2) draws into it, each present clears
-// the image to black.
+// device takes it (WindowSystem::set_gpu_device). Each present shows an image, the GPU sink's main target, scaled
+// to fit the window with black bars, or black while it has none.
 //
 // Swap modes are the device's present modes: Pacer::swap_fifo is present_vsync, swap_mailbox is present_mailbox and
 // swap_immediate is present_immediate. Main thread.
@@ -14,9 +14,17 @@
 
 namespace sonar::gpu {
 class Device;
+struct Texture;
 } // namespace sonar::gpu
 
 namespace sonar {
+
+// Where an image of src_width x src_height lands, scaled to fit a window of dst_width x dst_height with its
+// aspect ratio kept and centered: the black bars are the rest. Zero sizes give an empty rectangle.
+struct Letterbox {
+    uint32_t x, y, width, height;
+};
+Letterbox letterbox(uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height);
 
 class SwapchainTarget final : public PresentTarget {
   public:
@@ -32,16 +40,20 @@ class SwapchainTarget final : public PresentTarget {
     void detach();
     bool attached() const { return device_ != nullptr; }
     gpu::Device* device() const { return device_; }
+    // The image each present shows: a texture of the attached device with sampler usage, which must outlive its
+    // use here. Null: black. Detaching clears it.
+    void set_image(gpu::Texture* image) { image_ = image; }
 
     uint32_t swap_modes() const override { return modes_; }
     bool set_swap(uint32_t swap) override;
-    // Waits for a free image, clears it and presents it. With no image to draw (a minimized window) it presents
-    // nothing and succeeds.
+    // Waits for a free swapchain image, draws the image into it, letterboxed, and presents it. With no swapchain
+    // image to draw (a minimized window) it presents nothing and succeeds.
     bool present() override;
 
   private:
     gpu::Device* device_ = nullptr;
     void* window_ = nullptr;
+    gpu::Texture* image_ = nullptr;
     uint32_t modes_ = 0;
 };
 

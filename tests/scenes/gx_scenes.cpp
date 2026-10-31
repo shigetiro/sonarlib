@@ -336,7 +336,7 @@ SCENE(gx_textures) {
 
 // What TEV stage 0's combiners take of an IA8 texture, its intensity rising to the right and its alpha downwards, 8
 // pixels a texel, against orange vertices at alpha 0x80; written opaque to an RGBA6 target, which keeps the alpha
-// too (in 8 bits until core quantizes it to 6). Top left, both of the texture's channels. Top right, its color and
+// too, every channel in 6 bits. Top left, both of the texture's channels. Top right, its color and
 // the vertex's alpha. Bottom left, the vertex's color and the texture's alpha. Bottom right, the texture's alpha as
 // color, times the vertex's color, and the vertex's alpha.
 SCENE(gx_texture_channels) {

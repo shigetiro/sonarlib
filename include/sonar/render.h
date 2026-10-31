@@ -504,6 +504,16 @@ typedef enum sl_fog {
     SL_FOG_ORTHO = 8
 } sl_fog;
 
+/* What a combiner writes, as Dolphin writes GX's EFB formats: RGBA8 each channel's 8 bits; RGBA6 their top 6, as an
+   RGBA6 EFB keeps them, read back with their top bits repeated below as the GameCube reads them (Dolphin, dividing by
+   63, can differ by 1); and RGBA6_DITHER the same after Dolphin's 2 x 2 ordered dither of the color, in the target's
+   pixels at 1x. Both quantize after the alpha test, and the dither comes before fog. */
+typedef enum sl_combiner_output {
+    SL_COMBINER_OUTPUT_RGBA8 = 0,
+    SL_COMBINER_OUTPUT_RGBA6 = 1,
+    SL_COMBINER_OUTPUT_RGBA6_DITHER = 2
+} sl_combiner_output;
+
 /* The alpha test, on the last stage's alpha in its low 8 bits: alpha_comp[i] compares it with alpha_ref[i], and
    alpha_op combines the two results; a fragment that fails is discarded. Off, every fragment is kept.
 
@@ -528,6 +538,7 @@ typedef struct sl_combiner_desc {
     uint8_t fog_range;      /* 1: the fog's distance is adjusted across the viewport's width; 0: not */
     uint8_t indirect_count; /* 0 to SL_COMBINER_MAX_INDIRECTS */
     sl_combiner_indirect indirects[SL_COMBINER_MAX_INDIRECTS]; /* those past the count are ignored */
+    uint8_t output;                                            /* sl_combiner_output */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's

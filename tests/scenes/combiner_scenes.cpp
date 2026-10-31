@@ -746,3 +746,39 @@ SCENE(combiner_points, 0) {
         draw_combined(f, v, points, m, nullptr, {});
     });
 }
+
+// What the combiner writes: REG0 passed through as 8 bits, then as RGBA6, each channel's top 6 bits with their top
+// bits repeated below, then dithered first, in a 2 x 2 pattern from each cell's even top left pixel. The cell's
+// pixel (x, y) adds 0, 2, 3 or 1 for x and y even, x odd, y odd and both odd, to the color less a 64th.
+SCENE(combiner_output, 0) {
+    const sl_combiner_stage pass =
+        stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0), unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0));
+    const auto output = [&](uint8_t out, int r, int g, int b, int a) {
+        Cell c = cell(pass).reg(1, r, g, b, a);
+        c.combiner.output = out;
+        return c;
+    };
+    std::vector<Cell> cells;
+    // 201, 102, 51, 130.
+    cells.push_back(output(SL_COMBINER_OUTPUT_RGBA8, 201, 102, 51, 130));
+    // 203, 101, 48, 130: 50, 25, 12 and 32 in 6 bits.
+    cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6, 201, 102, 51, 130));
+    // Dithered, alpha 130 throughout: red 198 plus the pattern, 199, 203, 203, 199; green 101 plus it, 101, 101,
+    // 105, 101; blue 51 plus it, 48, 52, 52, 52.
+    cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6_DITHER, 201, 102, 51, 130));
+    // 203, 101, 48, 130: the alpha test compares 8 bits, so 129 is less than 130, then is written as 32 in 6 bits.
+    {
+        Cell c = output(SL_COMBINER_OUTPUT_RGBA6, 201, 102, 51, 129);
+        c.combiner.alpha_test = 1;
+        c.combiner.alpha_comp[0] = SL_COMPARE_LESS;
+        c.combiner.alpha_comp[1] = SL_COMPARE_ALWAYS;
+        c.combiner.alpha_ref[0] = 130;
+        c.combiner.alpha_op = SL_AOP_AND;
+        cells.push_back(c);
+    }
+    // 255, 0, 0, 255: 6 bits' ends, 3 falling to 0 and 252 rising to 255.
+    cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6, 255, 0, 3, 252));
+    // Dithered: 255 and 0 stay, and blue 126 plus the pattern is 125, 130, 130, 125.
+    cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6_DITHER, 255, 0, 128, 255));
+    draw_cells(cells);
+}

@@ -93,10 +93,11 @@ struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
     sl_blend_equation equation;
+    uint8_t pad[3];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation),
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 3,
               "MaterialKey has padding");
 
 struct CachedMaterial {
@@ -257,6 +258,8 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
                                      (m.fog_type & uint32_t{SL_FOG_ORTHO}));
         c.fog_range = m.fog_range;
     }
+    if (m.pixel_format == SL_GX_PF_RGBA6_Z24)
+        c.output = static_cast<uint8_t>(m.dither ? SL_COMBINER_OUTPUT_RGBA6_DITHER : SL_COMBINER_OUTPUT_RGBA6);
 }
 
 // Whether a combiner's coordinates go through indirect texturing: it has lookups, or a stage wraps or adds them.
@@ -1055,13 +1058,30 @@ struct sl_gxf {
         return copies.push_back({static_cast<uint32_t>(views.size() - 1), d}) ? 0 : 1;
     }
 
-    // BP 0x4F to 0x51: the clear color and depth.
+    // BP 0x4F to 0x51: the clear color and depth, at the precision of the pixel format (BP 0x43) as Dolphin's
+    // ClearScreen keeps them: 6 bits a channel for RGBA6, and RGB565's bits and 16 bits of depth for RGB565_Z16,
+    // each read back with its top bits repeated below.
     sl_vec4 clear_color() const {
-        const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50];
-        return {static_cast<float>(ar & 0xFFu) / 255.0f, static_cast<float>((gb >> 8) & 0xFFu) / 255.0f,
-                static_cast<float>(gb & 0xFFu) / 255.0f, static_cast<float>((ar >> 8) & 0xFFu) / 255.0f};
+        const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50], pixel_format = registers.bp[0x43] & 7u;
+        uint32_t c[4] = {ar & 0xFFu, (gb >> 8) & 0xFFu, gb & 0xFFu, (ar >> 8) & 0xFFu};
+        const auto keep = [](uint32_t v, uint32_t bits) { return (v >> (8 - bits) << (8 - bits)) | v >> bits; };
+        if (pixel_format == SL_GX_PF_RGBA6_Z24)
+            for (uint32_t& v : c)
+                v = keep(v, 6);
+        else if (pixel_format == SL_GX_PF_RGB565_Z16) {
+            c[0] = keep(c[0], 5);
+            c[1] = keep(c[1], 6);
+            c[2] = keep(c[2], 5);
+        }
+        return {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f, static_cast<float>(c[2]) / 255.0f,
+                static_cast<float>(c[3]) / 255.0f};
     }
-    float clear_depth() const { return static_cast<float>(registers.bp[0x51] & 0xFFFFFFu) / depth_scale; }
+    float clear_depth() const {
+        uint32_t z = registers.bp[0x51] & 0xFFFFFFu;
+        if ((registers.bp[0x43] & 7u) == SL_GX_PF_RGB565_Z16)
+            z = (z & 0xFFFF00u) | z >> 16;
+        return static_cast<float>(z) / depth_scale;
+    }
 
     sl_gx_dl_callbacks callbacks() {
         sl_gx_dl_callbacks c{};

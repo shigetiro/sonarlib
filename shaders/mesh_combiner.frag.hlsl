@@ -14,7 +14,7 @@ cbuffer Combiner : register(b0, space3) {
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
     uint alpha_test;
-    uint fog;           // the material's sl_fog in 4 bits, and its range adjustment at bit 4
+    uint fog;           // the material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8
     uint indirect_count;
     float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
     int4 registers[4];  // PREV and REG0 to REG2 before the first stage
@@ -429,10 +429,19 @@ float4 main(Input input) : SV_Target0 {
     const int4 out_value = int4(reg[color_dest].rgb, reg[alpha_dest].a) & 255;
     if ((alpha_test >> 24) != 0u && !alpha_passes(out_value.a))
         discard;
+    // RGBA6's dither, as Dolphin's: 0, 2, 3 and 1 added in a 2 x 2 pattern, the color scaled by 63 / 64 to make room.
     int4 fogged = out_value;
+    const uint output = (fog >> 8) & 3u;
+    if (output == 2u) {
+        const int2 d = int2(input.position.xy) & 1;
+        fogged.rgb = fogged.rgb - (fogged.rgb >> 6) + abs(d.y * 3 - d.x * 2);
+    }
     if ((fog & 7u) != 0u)
-        fogged.rgb = apply_fog(out_value.rgb, input.position);
-    const float4 result = float4(fogged) / 255.0;
+        fogged.rgb = apply_fog(fogged.rgb, input.position);
+    // RGBA6 keeps each channel's top 6 bits, read back as the GameCube reads them, with their top bits repeated
+    // below. Dolphin divides by 63 instead, which can differ by 1.
+    const int4 six = fogged >> 2;
+    const float4 result = float4(output != 0u ? (six << 2) | (six >> 4) : fogged) / 255.0;
     if (result.a < alpha_cutoff)
         discard;
     return result;

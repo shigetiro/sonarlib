@@ -847,6 +847,57 @@ TEST_CASE("gx front end: fog goes to the combiner, its range table in core's ord
     sl_gxf_destroy(gxf);
 }
 
+TEST_CASE("gx front end: the pixel format quantizes the combiner's output and the clears") {
+    // RGBA6 writes 6 bits, dithered when the material dithers; the other formats write the combiner's 8.
+    sl_gx_material m = drawing_material();
+    sl_material_desc d;
+    sl_combiner_desc c;
+    const struct {
+        uint8_t pixel_format, dither, output;
+    } outputs[] = {
+        {SL_GX_PF_RGB8_Z24, 1, SL_COMBINER_OUTPUT_RGBA8},
+        {SL_GX_PF_RGBA6_Z24, 0, SL_COMBINER_OUTPUT_RGBA6},
+        {SL_GX_PF_RGBA6_Z24, 1, SL_COMBINER_OUTPUT_RGBA6_DITHER},
+        {SL_GX_PF_RGB565_Z16, 1, SL_COMBINER_OUTPUT_RGBA8},
+    };
+    for (const auto& o : outputs) {
+        m.pixel_format = o.pixel_format;
+        m.dither = o.dither;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+        CHECK_EQ(c.output, o.output);
+    }
+
+    // The clear color 201, 102, 51, 128 and depth 0x123456, kept as the EFB keeps them: RGBA6's 6 bits a channel and
+    // RGB565's 5, 6 and 5, read back with their top bits repeated below, and Z16's top 16 bits of depth, repeated
+    // in its low 8.
+    const struct {
+        uint32_t pixel_format;
+        int r, g, b, a;
+        uint32_t z;
+    } clears[] = {
+        {SL_GX_PF_RGB8_Z24, 201, 102, 51, 128, 0x123456u},
+        {SL_GX_PF_RGBA6_Z24, 203, 101, 48, 130, 0x123456u},
+        {SL_GX_PF_RGB565_Z16, 206, 101, 49, 128, 0x123412u},
+    };
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    for (const auto& e : clears) {
+        List list;
+        list.bp(0x43u << 24 | e.pixel_format).bp(0x4Fu << 24 | 0x80C9u).bp(0x50u << 24 | 0x6633u);
+        list.bp(0x51u << 24 | 0x123456u);
+        list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+        REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+        const sl_resolved_frame f = record(gxf);
+        REQUIRE(f.view_count >= 1u);
+        CHECK_EQ(f.views[0].clear_color.x, static_cast<float>(e.r) / 255.0f);
+        CHECK_EQ(f.views[0].clear_color.y, static_cast<float>(e.g) / 255.0f);
+        CHECK_EQ(f.views[0].clear_color.z, static_cast<float>(e.b) / 255.0f);
+        CHECK_EQ(f.views[0].clear_color.w, static_cast<float>(e.a) / 255.0f);
+        CHECK_EQ(f.views[0].clear_depth, static_cast<float>(e.z) / 16777215.0f);
+    }
+    sl_gxf_destroy(gxf);
+}
+
 TEST_CASE("gx front end: projection, viewport and scissor follow Dolphin's") {
     sl_gx_register_state r = standard_registers();
     sl_mat44 p = sl_gxf_projection(&r);

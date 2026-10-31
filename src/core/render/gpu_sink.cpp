@@ -315,7 +315,8 @@ struct CombinerUniforms {
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
     uint32_t alpha_test;
-    uint32_t fog; // the material's sl_fog in 4 bits, and its range adjustment at bit 4
+    // The material's sl_fog in 4 bits, its range adjustment at bit 4, and its sl_combiner_output from bit 8.
+    uint32_t fog;
     uint32_t indirect_count;
     float lod_bias[SL_DRAW_MAX_TEXTURES];
     int32_t registers[4][4];
@@ -938,6 +939,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
                        uint32_t{c.alpha_ref[0]} << 8 | uint32_t{c.alpha_ref[1]} << 16 | 1u << 24;
     if (c.fog & 7u)
         m.fog = uint32_t{c.fog} | uint32_t{c.fog_range} << 4;
+    m.fog |= uint32_t{c.output} << 8;
 }
 
 void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* data) {

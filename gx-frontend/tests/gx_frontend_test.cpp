@@ -1,0 +1,472 @@
+// The transitional GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views
+// each change of projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and
+// those dropped, the stand-in materials, and the projection, viewport and scissor as Dolphin computes them.
+#include <sonar/gx_frontend.h>
+
+#include "sl_test.hpp"
+
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+extern "C" int sl_test_gx_frontend_c(void);
+
+namespace {
+
+// GX command bytes, big-endian.
+struct List {
+    std::vector<uint8_t> bytes;
+
+    List& u8(uint32_t v) {
+        bytes.push_back(static_cast<uint8_t>(v));
+        return *this;
+    }
+    List& u16(uint32_t v) { return u8(v >> 8).u8(v); }
+    List& u32(uint32_t v) { return u16(v >> 16).u16(v); }
+    List& f32(float v) { return u32(std::bit_cast<uint32_t>(v)); }
+    List& bp(uint32_t value) { return u8(0x61).u32(value); }
+    List& xf(uint32_t address, std::initializer_list<float> values) {
+        u8(0x10).u32(static_cast<uint32_t>(values.size() - 1) << 16 | address);
+        for (float v : values)
+            f32(v);
+        return *this;
+    }
+    List& draw(uint32_t primitive, uint32_t count) { return u8(primitive).u16(count); }
+    // A vertex of format 0: an XYZ float position and an RGBA8 color.
+    List& vertex(float x, float y, float z, uint32_t rgba = 0xFFFFFFFF) { return f32(x).f32(y).f32(z).u32(rgba); }
+};
+
+// sl_init and the null sink's render module for one test case; sl_shutdown at its end.
+class Library {
+  public:
+    Library() {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "gx-frontend-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+// C_MTXPerspective's depth terms for a near plane at 0.1 and a far one at 10.
+const float near_term = -0.1f / 9.9f, far_term = -1.0f / 9.9f;
+
+void set_xf(sl_gx_register_state& r, uint32_t address, float value) {
+    r.xf[address - 0x1000] = std::bit_cast<uint32_t>(value);
+}
+
+// GX after GXInit and a 640 x 480 render mode: the viewport, scissor and offset of the whole EFB, a perspective
+// projection, color and depth written, depth tested LEQUAL and back faces culled.
+sl_gx_register_state standard_registers() {
+    sl_gx_register_state r;
+    sl_gx_register_state_init(&r);
+    r.bp[0x00] = 1u << 14;               // cull back faces, as the GPU numbers them
+    r.bp[0x40] = 1u | 3u << 1 | 1u << 4; // depth test LEQUAL, depth write
+    r.bp[0x41] = 1u << 3;                // color write
+    r.bp[0x20] = 342u << 12 | 342u;      // scissor top left
+    r.bp[0x21] = 981u << 12 | 821u;      // bottom right, inclusive
+    r.bp[0x59] = 171u << 10 | 171u;      // scissor offset, halved
+    r.bp[0x4F] = 0x8010u;                // clear alpha 0x80, red 0x10
+    r.bp[0x50] = 0x2030u;                // clear green 0x20, blue 0x30
+    r.bp[0x51] = 0xFFFFFFu;              // clear depth: far
+    set_xf(r, 0x101A, 320.0f);
+    set_xf(r, 0x101B, -240.0f);
+    set_xf(r, 0x101C, 16777215.0f);
+    set_xf(r, 0x101D, 342.0f + 320.0f);
+    set_xf(r, 0x101E, 342.0f + 240.0f);
+    set_xf(r, 0x101F, 16777215.0f);
+    const float perspective[6] = {1.5f, 0.25f, 2.0f, -0.5f, near_term, far_term};
+    for (uint32_t i = 0; i < 6; ++i)
+        set_xf(r, 0x1020 + i, perspective[i]);
+    return r;
+}
+
+// Format 0: direct positions (and position matrix indices, when asked) and colors.
+sl_gx_vertex_state standard_vertex(bool matrix_index = false) {
+    sl_gx_vertex_state v{};
+    v.vcd_lo = 1u << 9 | 1u << 13 | (matrix_index ? 1u : 0u);
+    v.vat_a[0] = 1u | 4u << 1 | 1u << 13 | 5u << 14; // XYZ float, RGBA8
+    return v;
+}
+
+// XF memory with a translation in each of the first position matrices: matrix n moves x by n + 1.
+std::vector<uint32_t> standard_xf_memory() {
+    std::vector<uint32_t> words(SL_GXF_XF_MEMORY_WORDS);
+    for (uint32_t n = 0; n < 8; ++n) {
+        const float m[12] = {1, 0, 0, static_cast<float>(n + 1), 0, 1, 0, 0, 0, 0, 1, -5};
+        for (uint32_t i = 0; i < 12; ++i)
+            words[n * 12 + i] = std::bit_cast<uint32_t>(m[i]);
+    }
+    return words;
+}
+
+sl_gxf* standard_frontend(bool matrix_index = false, const sl_gxf_desc* desc = nullptr) {
+    sl_gxf* gxf = sl_gxf_create(desc);
+    REQUIRE(gxf != nullptr);
+    const sl_gx_register_state r = standard_registers();
+    const sl_gx_vertex_state v = standard_vertex(matrix_index);
+    const std::vector<uint32_t> xf = standard_xf_memory();
+    sl_gxf_set_state(gxf, &r, &v, xf.data());
+    return gxf;
+}
+
+sl_gx_dl_result run(sl_gxf* gxf, const List& list, size_t* offset = nullptr) {
+    return sl_gxf_commands(gxf, list.bytes.data(), list.bytes.size(), offset);
+}
+
+// Records the gathered draws, submits them and presents the frame.
+sl_resolved_frame record(sl_gxf* gxf, sl_result expected = SL_OK) {
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    CHECK_EQ(sl_gxf_record(gxf, frame), expected);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    sl_resolved_frame resolved{};
+    REQUIRE_EQ(sl_render_present(1.0f, &resolved), SL_OK);
+    return resolved;
+}
+
+sl_render_stats stats() {
+    sl_render_stats s{};
+    sl_render_get_stats(&s);
+    return s;
+}
+
+bool same(const sl_mat44& a, const sl_mat44& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
+sl_gx_material drawing_material() {
+    sl_gx_material m{};
+    m.color_write = 1;
+    m.depth_test = 1;
+    m.depth_func = SL_GX_LEQUAL;
+    m.depth_write = 1;
+    m.alpha_comp0 = m.alpha_comp1 = SL_GX_ALWAYS;
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("gx front end: a stream's draws record as views, meshes and transformed draws") {
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    List list;
+    // Two triangles with the same state merge; a matrix loaded into XF memory moves the first.
+    list.xf(0x0000, {1, 0, 0, 10, 0, 1, 0, 20, 0, 0, 1, 30});
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0x11223344).vertex(1, 0, 0).vertex(0, 1, 0);
+    list.draw(SL_GX_TRIANGLE_FAN, 3).vertex(2, 0, 0).vertex(3, 0, 0).vertex(2, 1, 0);
+    // Alpha blending starts a draw in the same view; an orthographic projection starts a view.
+    list.bp(0x41000000u | 1u | 1u << 3 | 5u << 5 | 4u << 8);
+    list.draw(SL_GX_QUADS, 4).vertex(0, 0, 1).vertex(1, 0, 1).vertex(1, 1, 1).vertex(0, 1, 1);
+    list.xf(0x1026, {std::bit_cast<float>(1u)});
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 2).vertex(1, 0, 2).vertex(0, 1, 2);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.view_count, 2u);
+    REQUIRE_EQ(f.draw_count, 3u);
+    sl_gx_register_state r = standard_registers();
+    CHECK(same(f.views[0].camera.projection, sl_gxf_projection(&r)));
+    r.xf[0x26] = 1;
+    CHECK(same(f.views[1].camera.projection, sl_gxf_projection(&r)));
+    CHECK_EQ(f.views[0].flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    CHECK_EQ(f.views[1].flags, 0u);
+    CHECK_EQ(f.views[0].clear_color.x, 16.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.y, 32.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.z, 48.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.w, 128.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_depth, 1.0f);
+    CHECK_EQ(f.views[0].viewport.width, 640.0f);
+    CHECK_EQ(f.views[0].scissor.height, 480u);
+
+    CHECK_EQ(f.draws[0].view.id, 1u);
+    CHECK_EQ(f.draws[0].desc.range.first, 0u);
+    CHECK_EQ(f.draws[0].desc.range.count, 6u);
+    REQUIRE_EQ(f.draws[0].desc.xform_count, 1u);
+    const sl_mat34& world = f.xforms[f.draws[0].desc.xforms[0].id - 1];
+    CHECK_EQ(world.m[0][3], 10.0f);
+    CHECK_EQ(world.m[2][3], 30.0f);
+    CHECK_EQ(f.draws[1].view.id, 1u);
+    CHECK_EQ(f.draws[1].desc.range.first, 6u);
+    CHECK_EQ(f.draws[1].desc.range.count, 6u); // a quad's two triangles
+    CHECK(f.draws[1].desc.material.id != f.draws[0].desc.material.id);
+    CHECK_EQ(f.draws[2].view.id, 2u);
+    CHECK_EQ(f.draws[2].desc.mesh.id, f.draws[0].desc.mesh.id);
+    CHECK_EQ(f.draws[2].desc.material.id, f.draws[1].desc.material.id);
+
+    const sl_gxf_vertex* vertices = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 13u);
+    CHECK_EQ(vertices[3].position[0], 2.0f); // model space: the draw's transform moves it
+    CHECK_EQ(vertices[0].color[0], 0x11);
+    CHECK_EQ(vertices[0].color[3], 0x44);
+    CHECK_EQ(vertices[12].position[2], 2.0f);
+    CHECK_EQ(stats().problems, 0u);
+    CHECK_EQ(stats().materials, 2u);
+
+    // The next frame starts empty.
+    const sl_resolved_frame empty = record(gxf);
+    CHECK_EQ(empty.view_count, 0u);
+    CHECK_EQ(empty.draw_count, 0u);
+    CHECK_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 0u);
+    sl_gxf_destroy(gxf);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, by primitive kind") {
+    Library library;
+    sl_gxf* gxf = standard_frontend(true);
+    List list;
+    // A vertex's own matrix index comes first: matrices 0 and 1 (XF row 3) move x by 1 and 2.
+    list.draw(SL_GX_TRIANGLES, 3).u8(0).vertex(0, 0, 0).u8(3).vertex(1, 0, 0).u8(3).vertex(0, 1, 0);
+    list.draw(SL_GX_LINES, 2).u8(0).vertex(0, 0, 0).u8(0).vertex(1, 0, 0);
+    list.draw(SL_GX_POINTS, 1).u8(3).vertex(5, 5, 5);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.view_count, 1u);
+    REQUIRE_EQ(f.draw_count, 3u);
+    CHECK_EQ(f.draws[0].desc.xform_count, 0u); // positions are in view space already
+    CHECK_EQ(f.draws[1].desc.xform_count, 1u); // both line vertices share matrix 0
+    CHECK(f.draws[1].desc.mesh.id != f.draws[0].desc.mesh.id);
+    CHECK(f.draws[2].desc.mesh.id != f.draws[1].desc.mesh.id);
+    CHECK_EQ(f.draws[1].desc.range.count, 2u);
+    CHECK_EQ(f.draws[2].desc.range.first, 0u);
+    CHECK_EQ(f.draws[2].desc.range.count, 1u);
+    CHECK(f.draws[0].desc.material.id != f.draws[1].desc.material.id); // lines are not culled
+    CHECK_EQ(stats().meshes, 3u);
+    const sl_gxf_vertex* v = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 6u);
+    CHECK_EQ(v[0].position[0], 1.0f);
+    CHECK_EQ(v[0].position[2], -5.0f);
+    CHECK_EQ(v[1].position[0], 3.0f);
+    CHECK_EQ(v[3].position[0], 0.0f); // the line keeps model space
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: colors come from the vertex or the first channel's material register") {
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    List list;
+    // One channel: COLOR0 from its material register, ALPHA0 from the vertex.
+    list.xf(0x1009, {std::bit_cast<float>(1u)});
+    list.xf(0x100C, {std::bit_cast<float>(0x11223344u)});
+    list.xf(0x100E, {std::bit_cast<float>(0u)});
+    list.xf(0x1010, {std::bit_cast<float>(1u)});
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xAABBCCDD).vertex(1, 0, 0).vertex(0, 1, 0);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+    (void)record(gxf);
+    const sl_gxf_vertex* v = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &v), 3u);
+    CHECK_EQ(v[0].color[0], 0x11);
+    CHECK_EQ(v[0].color[2], 0x33);
+    CHECK_EQ(v[0].color[3], 0xDD);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: draws that change nothing on screen are dropped") {
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    const List triangle = List{}.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    List list;
+    list.bp(0x41000000u); // no color write
+    list.bytes.insert(list.bytes.end(), triangle.bytes.begin(), triangle.bytes.end());
+    list.bp(0x41000008u).bp(0x00000000u | 3u << 14); // every triangle culled
+    list.bytes.insert(list.bytes.end(), triangle.bytes.begin(), triangle.bytes.end());
+    list.bp(0x00000000u).bp(0x21000000u | 300u << 12 | 300u); // scissor bottom right above its top left
+    list.bytes.insert(list.bytes.end(), triangle.bytes.begin(), triangle.bytes.end());
+    list.draw(SL_GX_TRIANGLES, 2).vertex(0, 0, 0).vertex(1, 0, 0); // no whole triangle
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+    const sl_resolved_frame f = record(gxf);
+    CHECK_EQ(f.view_count, 0u);
+    CHECK_EQ(f.draw_count, 0u);
+    CHECK_EQ(stats().meshes, 0u);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: FIFO streams call display lists and skip opcodes GX does not define") {
+    Library library;
+    struct Memory {
+        List list;
+    } memory;
+    memory.list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    while (memory.list.bytes.size() % 32)
+        memory.list.u8(0);
+    sl_gxf_desc desc{};
+    desc.user = &memory;
+    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+        const std::vector<uint8_t>& bytes = static_cast<Memory*>(user)->list.bytes;
+        return address == 0x1000 && size <= bytes.size() ? bytes.data() : nullptr;
+    };
+    sl_gxf* gxf = standard_frontend(false, &desc);
+    List list;
+    list.u8(0x01).u8(0x44).u8(0x40).u32(0x1000).u32(static_cast<uint32_t>(memory.list.bytes.size()));
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+    const sl_resolved_frame f = record(gxf);
+    CHECK_EQ(f.draw_count, 1u);
+
+    size_t offset = 99;
+    CHECK_EQ(run(gxf, List{}.u8(0).u8(0x40).u32(0x2000).u32(32), &offset), SL_GX_DL_STOPPED);
+    CHECK_EQ(offset, size_t{1});
+    // More vertices than the front end holds.
+    sl_gxf_desc small = desc;
+    small.max_vertices = 2;
+    sl_gxf* tiny = standard_frontend(false, &small);
+    CHECK_EQ(run(tiny, memory.list), SL_GX_DL_TOO_MANY_VERTICES);
+    CHECK_EQ(sl_gxf_commands(tiny, nullptr, 1, &offset), SL_GX_DL_INVALID_ARGUMENT);
+    sl_gxf_destroy(tiny);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: materials stand in for GX's pixel state") {
+    sl_material_desc d;
+    sl_gx_material m = drawing_material();
+    m.cull = SL_GX_CULL_BACK;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+    CHECK_EQ(d.cull, SL_CULL_BACK);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT);
+    CHECK_EQ(d.alpha_cutoff, 0.0f);
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_LINE_STRIP, &d), 1);
+    CHECK_EQ(d.cull, SL_CULL_NONE);
+
+    const struct {
+        uint8_t src, dst;
+        sl_blend blend;
+    } blends[] = {
+        {SL_GX_BL_SRCALPHA, SL_GX_BL_INVSRCALPHA, SL_BLEND_ALPHA},
+        {SL_GX_BL_SRCALPHA, SL_GX_BL_ONE, SL_BLEND_ADD},
+        {SL_GX_BL_ONE, SL_GX_BL_ONE, SL_BLEND_ADD},
+        {SL_GX_BL_ZERO, SL_GX_BL_COLOR, SL_BLEND_MULTIPLY},
+        {SL_GX_BL_COLOR, SL_GX_BL_ZERO, SL_BLEND_MULTIPLY},
+        {SL_GX_BL_DSTALPHA, SL_GX_BL_ONE, SL_BLEND_OPAQUE},
+    };
+    for (const auto& b : blends) {
+        m = drawing_material();
+        m.blend_mode = SL_GX_BM_BLEND;
+        m.blend_src = b.src;
+        m.blend_dst = b.dst;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+        CHECK_EQ(d.blend, b.blend);
+    }
+    m.blend_mode = SL_GX_BM_SUBTRACT;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+
+    m = drawing_material();
+    m.depth_test = 0;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
+    m.depth_test = 1;
+    m.depth_func = SL_GX_ALWAYS;
+    m.depth_write = 0;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d), 1);
+    CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
+
+    // An alpha test one comparison decides becomes a cutoff; one both decide is not drawn as a test.
+    m = drawing_material();
+    m.alpha_comp0 = SL_GX_GEQUAL;
+    m.alpha_ref0 = 128;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    CHECK_EQ(d.alpha_cutoff, 128.0f / 255.0f);
+    m.alpha_op = SL_GX_AOP_OR;
+    m.alpha_comp0 = SL_GX_NEVER;
+    m.alpha_comp1 = SL_GX_GREATER;
+    m.alpha_ref1 = 9;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    CHECK_EQ(d.alpha_cutoff, 10.0f / 255.0f);
+    m.alpha_op = SL_GX_AOP_XOR;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 1);
+    CHECK_EQ(d.alpha_cutoff, 0.0f);
+
+    // Nothing on screen: no color write, ZERO and ONE blending, every triangle culled, a depth test never passing.
+    m = drawing_material();
+    m.color_write = 0;
+    d.blend = SL_BLEND_ADD;
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 0);
+    CHECK_EQ(d.blend, SL_BLEND_OPAQUE);
+    m = drawing_material();
+    m.blend_mode = SL_GX_BM_BLEND;
+    m.blend_dst = SL_GX_BL_ONE;
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 0);
+    m = drawing_material();
+    m.cull = SL_GX_CULL_ALL;
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLE_STRIP, &d), 0);
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_POINTS, &d), 1);
+    m = drawing_material();
+    m.depth_func = SL_GX_NEVER;
+    CHECK_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d), 0);
+    CHECK_EQ(sl_gxf_material(nullptr, SL_GX_TRIANGLES, nullptr), 0);
+}
+
+TEST_CASE("gx front end: projection, viewport and scissor follow Dolphin's") {
+    sl_gx_register_state r = standard_registers();
+    sl_mat44 p = sl_gxf_projection(&r);
+    // Perspective: GX's rows, with w added to z.
+    CHECK_EQ(p.m[0][0], 1.5f);
+    CHECK_EQ(p.m[0][2], 0.25f);
+    CHECK_EQ(p.m[1][1], 2.0f);
+    CHECK_EQ(p.m[1][2], -0.5f);
+    CHECK_EQ(p.m[2][2], near_term - 1.0f);
+    CHECK_EQ(p.m[2][3], far_term);
+    CHECK_EQ(p.m[3][2], -1.0f);
+    CHECK_EQ(p.m[3][3], 0.0f);
+    // The near plane (z = -0.1) lands at depth 0 and the far one (z = -10) at w.
+    CHECK_NEAR((p.m[2][2] * -0.1f + p.m[2][3]) / 0.1f, 0.0f, 1e-5f);
+    CHECK_NEAR((p.m[2][2] * -10.0f + p.m[2][3]) / 10.0f, 1.0f, 1e-5f);
+
+    r.xf[0x26] = 1; // orthographic
+    p = sl_gxf_projection(&r);
+    CHECK_EQ(p.m[0][3], 0.25f);
+    CHECK_EQ(p.m[1][3], -0.5f);
+    CHECK_EQ(p.m[2][2], near_term);
+    CHECK_EQ(p.m[2][3], far_term + 1.0f);
+    CHECK_EQ(p.m[3][3], 1.0f);
+
+    sl_viewport v = sl_gxf_viewport(&r);
+    CHECK_EQ(v.x, 0.0f);
+    CHECK_EQ(v.y, 0.0f);
+    CHECK_EQ(v.width, 640.0f);
+    CHECK_EQ(v.height, 480.0f);
+    CHECK_EQ(v.min_depth, 0.0f);
+    CHECK_EQ(v.max_depth, 1.0f);
+    // A depth range of the far half; a viewport moved by the scissor offset.
+    set_xf(r, 0x101C, 8388607.5f);
+    r.bp[0x59] = 170u << 10 | 0x3FFu; // x offset -2, y offset 340
+    v = sl_gxf_viewport(&r);
+    CHECK_EQ(v.x, 344.0f);
+    CHECK_EQ(v.y, 2.0f);
+    CHECK_NEAR(v.min_depth, 0.5f, 1e-6f);
+    // A flipped viewport is drawn upright, with the projection's y flipped instead.
+    r = standard_registers();
+    set_xf(r, 0x101B, 240.0f);
+    v = sl_gxf_viewport(&r);
+    CHECK_EQ(v.y, 0.0f);
+    CHECK_EQ(v.height, 480.0f);
+    CHECK_EQ(sl_gxf_projection(&r).m[1][1], -2.0f);
+    CHECK_EQ(sl_gxf_projection(&r).m[1][2], 0.5f);
+
+    r = standard_registers();
+    sl_rect s = sl_gxf_scissor(&r);
+    CHECK_EQ(s.x, 0);
+    CHECK_EQ(s.y, 0);
+    CHECK_EQ(s.width, 640u);
+    CHECK_EQ(s.height, 480u);
+    r.bp[0x20] = 400u << 12 | 350u;
+    r.bp[0x21] = 401u << 12 | 349u;
+    s = sl_gxf_scissor(&r);
+    CHECK_EQ(s.x, 58);
+    CHECK_EQ(s.y, 8);
+    CHECK_EQ(s.width, 0u); // empty
+    CHECK_EQ(sl_gxf_scissor(nullptr).width, 0u);
+    CHECK_EQ(sl_gxf_viewport(nullptr).width, 0.0f);
+}
+
+TEST_CASE("gx front end: the header is valid C") {
+    Library library;
+    CHECK_EQ(sl_test_gx_frontend_c(), 0);
+}

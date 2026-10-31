@@ -1,0 +1,93 @@
+/* The transitional GX front end (porting-model.md; decisions.md D20): GX command streams in, native frames out.
+
+   A front end keeps the GX state a stream builds up: the BP and XF registers, XF memory's matrices and the vertex
+   state. It gathers a frame's draws into meshes of its own, one per kind of primitive, and records them into a
+   native frame on request. Each draw keeps its position matrix as its transform when every vertex shares one;
+   otherwise its positions are transformed on the CPU and it draws untransformed. Each change of projection,
+   viewport or scissor starts a view, so a frame needs as many views as it makes changes. Consecutive draws with
+   the same view, transform and material merge into one. Draws that change nothing on screen are dropped: those
+   that write no color, cull every triangle, never pass the depth test, or fall outside an empty viewport or
+   scissor.
+
+   Materials are fixed-function stand-ins until core takes TEV state (rendering.md, Materials): blending, culling,
+   the depth test and an alpha cutoff come from the registers, and colors from the vertex or the first lighting
+   channel's material register. Textures, lighting and the combiners are not drawn yet.
+
+   Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
+   end belongs to the thread that created it; it calls the render module, so that is the game thread. */
+#ifndef SONAR_GX_FRONTEND_H
+#define SONAR_GX_FRONTEND_H
+
+#include <sonar/base/config.h>
+#include <sonar/gx/dff.h>
+#include <sonar/gx/display_list.h>
+#include <sonar/gx/material.h>
+#include <sonar/render.h>
+
+SL_EXTERN_C_BEGIN
+
+/* XF memory: 4096 words of matrices and lights, below the XF registers. */
+#define SL_GXF_XF_MEMORY_WORDS 4096u
+
+typedef struct sl_gxf sl_gxf;
+
+typedef struct sl_gxf_desc {
+    /* GameCube memory, for the stream's arrays and indexed loads; as sl_gx_dl_callbacks.memory. */
+    void* user;
+    const void* (*memory)(void* user, uint32_t address, size_t size);
+    uint32_t max_vertices; /* one decoded draw's; 0: 65535, the most a GX draw holds */
+} sl_gxf_desc;
+
+/* A front end with every register 0 and no BP mask, or NULL when out of memory. */
+SL_API sl_gxf* sl_gxf_create(const sl_gxf_desc* desc);
+/* Releases the meshes and materials it made. NULL is ignored. */
+SL_API void sl_gxf_destroy(sl_gxf* gxf);
+
+/* Replaces the GX state: the registers, the vertex state and XF memory (SL_GXF_XF_MEMORY_WORDS words, or NULL
+   for zeros). Draws gathered so far stay. */
+SL_API void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const sl_gx_vertex_state* vertex,
+                             const uint32_t* xf_memory);
+/* The state a FIFO log's recording started from, as Dolphin's FIFO player loads it. */
+SL_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
+
+/* Decodes size bytes of GX commands, updating the state and gathering their draws. error_offset as for
+   sl_gx_dl_decode; SL_GX_DL_TOO_MANY_VERTICES past max_vertices, SL_GX_DL_STOPPED when out of memory or when a
+   FIFO stream's CALL_DL names a display list out of memory's reach or that fails to decode. Opcodes GX does not
+   define are skipped, as Dolphin skips them. */
+SL_API sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset);
+
+/* Records the gathered draws into frame and starts gathering the next frame. The first view clears color and
+   depth to the EFB copy's clear values. The meshes of the frame recorded before are released, so record into
+   each frame once. SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw:
+   what it took is recorded. */
+SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
+
+/* The native stand-in a front end draws a GX material's draws of a primitive with: blending, culling (triangles
+   only), the depth test and write, and the alpha cutoff of an alpha test one GEQUAL or GREATER comparison decides.
+   Blending that matches no native mode is opaque, and a depth function other than NEVER and ALWAYS passes the
+   nearer fragment. 0, with a zeroed out, when the draws change nothing on screen: no color write, ZERO and ONE
+   blending, every triangle culled, or a depth test that never passes. */
+SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out);
+
+/* A gathered vertex: its position (in view space when its draw is transformed on the CPU) and color. */
+typedef struct sl_gxf_vertex {
+    float position[3];
+    uint8_t color[4];
+} sl_gxf_vertex;
+
+/* The vertices of the frame recorded last, for tests and tools; valid until the next record or destroy. */
+SL_API uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices);
+
+/* The native projection for the XF projection registers (XF 0x1020 to 0x1026): GX's depth, from -w at the near
+   plane to 0 at the far one, moved to core's 0 to w, and y negated when the viewport is flipped. */
+SL_API sl_mat44 sl_gxf_projection(const sl_gx_register_state* registers);
+/* The native viewport for the XF viewport registers and the BP scissor offset, in EFB pixels; a flipped one is
+   turned upright, and sl_gxf_projection flips y instead. */
+SL_API sl_viewport sl_gxf_viewport(const sl_gx_register_state* registers);
+/* The native scissor for the BP scissor registers and offset. An empty one has width 0, which core reads as no
+   scissor: the front end drops the draws it would clip away. */
+SL_API sl_rect sl_gxf_scissor(const sl_gx_register_state* registers);
+
+SL_EXTERN_C_END
+
+#endif

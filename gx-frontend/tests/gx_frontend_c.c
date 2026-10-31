@@ -1,0 +1,27 @@
+/* Compiled as C11: gx_frontend.h must be valid C, because C ports record GX streams through it. Creates a front
+   end, records nothing into no frame, and reads the native registers of an empty state. */
+#include <sonar/gx_frontend.h>
+
+int sl_test_gx_frontend_c(void);
+
+int sl_test_gx_frontend_c(void) {
+    sl_gxf_desc desc = {0};
+    sl_gxf* gxf = sl_gxf_create(&desc);
+    if (!gxf)
+        return 1;
+    sl_gxf_set_state(gxf, NULL, NULL, NULL);
+    if (sl_gxf_commands(gxf, NULL, 0, NULL) != SL_GX_DL_OK || sl_gxf_record(gxf, NULL) != SL_ERROR_INVALID_ARGUMENT)
+        return 2;
+    const sl_gxf_vertex* vertices = NULL;
+    if (sl_gxf_recorded_vertices(gxf, &vertices) != 0)
+        return 3;
+    sl_gxf_destroy(gxf);
+    sl_gx_register_state registers;
+    sl_gx_register_state_init(&registers);
+    if (sl_gxf_scissor(&registers).width != 1 || sl_gxf_viewport(&registers).width != 0.0f)
+        return 4;
+    sl_material_desc material;
+    if (sl_gxf_material(NULL, SL_GX_TRIANGLES, &material) != 0)
+        return 5;
+    return 0;
+}

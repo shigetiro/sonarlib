@@ -1,0 +1,562 @@
+// The transitional GX front end (gx_frontend.h): GX state from the stream, draws gathered into meshes per kind of
+// primitive, and fixed-function stand-ins for GX materials, recorded into native frames.
+#include <sonar/gx_frontend.h>
+
+#include <sonar/base/endian.h>
+#include <sonar/base/memory.hpp>
+#include <sonar/base/vector.hpp>
+
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+
+namespace {
+
+using sonar::Vector;
+
+constexpr uint32_t default_max_vertices = 65535; // the most one GX draw holds
+constexpr float depth_scale = 16777215.0f;       // the EFB's 24-bit depth
+
+// The kinds of mesh a frame's draws gather into, as sl_primitive numbers them.
+constexpr uint32_t mesh_kind_count = 3;
+
+uint32_t mesh_kind(sl_gx_primitive primitive) {
+    switch (primitive) {
+    case SL_GX_LINES:
+    case SL_GX_LINE_STRIP: return SL_PRIMITIVE_LINES;
+    case SL_GX_POINTS: return SL_PRIMITIVE_POINTS;
+    default: return SL_PRIMITIVE_TRIANGLES;
+    }
+}
+
+float xf_float(const sl_gx_register_state& r, uint32_t address) { return std::bit_cast<float>(r.xf[address - 0x1000]); }
+
+// A signed 10-bit field.
+int32_t signed10(uint32_t value) { return static_cast<int32_t>(value << 22) >> 22; }
+
+// BP 0x59: the scissor offset, in EFB pixels.
+void scissor_offset(const sl_gx_register_state& r, int32_t& x, int32_t& y) {
+    x = signed10(r.bp[0x59] & 0x3FFu) * 2;
+    y = signed10((r.bp[0x59] >> 10) & 0x3FFu) * 2;
+}
+
+// The viewport as GX sets it, before a flipped one is righted: its height is negative when flipped.
+sl_viewport raw_viewport(const sl_gx_register_state& r) {
+    int32_t xoff, yoff;
+    scissor_offset(r, xoff, yoff);
+    const float wd = xf_float(r, 0x101A), ht = xf_float(r, 0x101B), z_range = xf_float(r, 0x101C);
+    const float x_orig = xf_float(r, 0x101D), y_orig = xf_float(r, 0x101E), far_z = xf_float(r, 0x101F);
+    sl_viewport v{};
+    v.x = x_orig - wd - static_cast<float>(xoff);
+    v.y = y_orig + ht - static_cast<float>(yoff);
+    v.width = 2.0f * wd;
+    v.height = -2.0f * ht;
+    v.min_depth = std::fmin(std::fmax((far_z - z_range) / depth_scale, 0.0f), 1.0f);
+    v.max_depth = std::fmin(std::fmax(far_z / depth_scale, 0.0f), 1.0f);
+    return v;
+}
+
+// BP 0x20 and 0x21: the scissor's corners, inclusive, before the offset.
+void scissor_corners(const sl_gx_register_state& r, int32_t& left, int32_t& top, int32_t& right, int32_t& bottom) {
+    top = static_cast<int32_t>(r.bp[0x20] & 0x7FFu);
+    left = static_cast<int32_t>((r.bp[0x20] >> 12) & 0x7FFu);
+    bottom = static_cast<int32_t>(r.bp[0x21] & 0x7FFu);
+    right = static_cast<int32_t>((r.bp[0x21] >> 12) & 0x7FFu);
+}
+
+// What a view is: draws whose views compare equal share one.
+struct ViewKey {
+    sl_mat44 projection;
+    sl_viewport viewport;
+    sl_rect scissor;
+
+    bool operator==(const ViewKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
+};
+static_assert(sizeof(ViewKey) == sizeof(sl_mat44) + sizeof(sl_viewport) + sizeof(sl_rect), "ViewKey has padding");
+
+// The part of a material desc that tells materials apart.
+struct MaterialKey {
+    uint32_t blend, cull, flags;
+    float alpha_cutoff;
+
+    bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
+};
+
+struct CachedMaterial {
+    MaterialKey key;
+    sl_material handle;
+};
+
+// A gathered draw: a range of one kind's indices, in one view, with one material and transform.
+struct Draw {
+    uint32_t view; // index into the frame's views
+    uint32_t kind;
+    uint32_t first, count;
+    sl_material material;
+    bool transformed; // false: positions are in view space already
+    sl_mat34 matrix;
+};
+
+// The alpha cutoff an alpha test comes to when one comparison decides it: GEQUAL or GREATER against a reference.
+float cutoff_of(uint32_t comp, uint32_t ref) {
+    if (comp == SL_GX_GEQUAL)
+        return static_cast<float>(ref) / 255.0f;
+    if (comp == SL_GX_GREATER)
+        return static_cast<float>(ref + 1) / 255.0f;
+    return 0.0f;
+}
+
+float alpha_cutoff(const sl_gx_material& m) {
+    // A comparison that cannot change the result: ALWAYS under AND, NEVER under OR.
+    const auto trivial = [&](uint32_t comp) {
+        return (m.alpha_op == SL_GX_AOP_AND && comp == SL_GX_ALWAYS) ||
+               (m.alpha_op == SL_GX_AOP_OR && comp == SL_GX_NEVER);
+    };
+    if (trivial(m.alpha_comp1))
+        return cutoff_of(m.alpha_comp0, m.alpha_ref0);
+    if (trivial(m.alpha_comp0))
+        return cutoff_of(m.alpha_comp1, m.alpha_ref1);
+    return 0.0f;
+}
+
+// The native stand-in for a GX material, or false when its draws change nothing on screen.
+bool stand_in(const sl_gx_material& m, bool triangles, sl_material_desc& d) {
+    if (!m.color_write || (m.depth_test && m.depth_func == SL_GX_NEVER))
+        return false;
+    d = {};
+    d.flags = SL_MATERIAL_UNLIT;
+    d.alpha_cutoff = alpha_cutoff(m);
+    if (m.blend_mode == SL_GX_BM_BLEND) {
+        const uint32_t src = m.blend_src, dst = m.blend_dst;
+        if (src == SL_GX_BL_ZERO && dst == SL_GX_BL_ONE)
+            return false;
+        if (src == SL_GX_BL_SRCALPHA && dst == SL_GX_BL_INVSRCALPHA)
+            d.blend = SL_BLEND_ALPHA;
+        else if ((src == SL_GX_BL_SRCALPHA || src == SL_GX_BL_ONE) && dst == SL_GX_BL_ONE)
+            d.blend = SL_BLEND_ADD;
+        else if ((src == SL_GX_BL_ZERO && dst == SL_GX_BL_COLOR) || (src == SL_GX_BL_COLOR && dst == SL_GX_BL_ZERO))
+            d.blend = SL_BLEND_MULTIPLY;
+    }
+    d.cull = SL_CULL_NONE;
+    if (triangles) {
+        if (m.cull == SL_GX_CULL_ALL)
+            return false;
+        // GX's front faces wind clockwise on screen, as core's do.
+        if (m.cull == SL_GX_CULL_BACK)
+            d.cull = SL_CULL_BACK;
+        else if (m.cull == SL_GX_CULL_FRONT)
+            d.cull = SL_CULL_FRONT;
+    }
+    if (!m.depth_test)
+        d.flags |= SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+    else if (m.depth_func == SL_GX_ALWAYS)
+        d.flags |= SL_MATERIAL_NO_DEPTH_TEST;
+    if (!m.depth_write)
+        d.flags |= SL_MATERIAL_NO_DEPTH_WRITE;
+    return true;
+}
+
+sl_mat34 position_matrix(const uint32_t* xf_memory, uint32_t index) {
+    sl_mat34 m;
+    const uint32_t base = index * 4;
+    for (uint32_t row = 0; row < 3; ++row)
+        for (uint32_t col = 0; col < 4; ++col) {
+            const uint32_t word = base + row * 4 + col;
+            m.m[row][col] = word < SL_GXF_XF_MEMORY_WORDS ? std::bit_cast<float>(xf_memory[word]) : 0.0f;
+        }
+    return m;
+}
+
+void transform(const sl_mat34& m, const float in[3], float out[3]) {
+    for (uint32_t row = 0; row < 3; ++row)
+        out[row] = m.m[row][0] * in[0] + m.m[row][1] * in[1] + m.m[row][2] * in[2] + m.m[row][3];
+}
+
+const sl_vertex_attribute vertex_attributes[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_gxf_vertex, position)},
+    {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(sl_gxf_vertex, color)},
+};
+static_assert(sizeof(sl_gxf_vertex) == 16, "sl_gxf_vertex has padding");
+
+} // namespace
+
+struct sl_gxf {
+    sl_gxf_desc desc{};
+    sl_gx_register_state registers{};
+    sl_gx_vertex_state vertex{};
+    uint32_t xf_memory[SL_GXF_XF_MEMORY_WORDS]{};
+    Vector<sl_gx_vertex> scratch;
+    bool out_of_memory = false;
+
+    // The frame being gathered.
+    Vector<sl_gxf_vertex> vertices;
+    Vector<uint32_t> indices[mesh_kind_count];
+    Vector<ViewKey> views;
+    Vector<Draw> draws;
+
+    // What the frame recorded last left behind.
+    Vector<sl_gxf_vertex> recorded;
+    sl_mesh meshes[mesh_kind_count]{};
+
+    Vector<CachedMaterial> materials;
+
+    sl_material material(const MaterialKey& key) {
+        for (const CachedMaterial& m : materials)
+            if (m.key == key)
+                return m.handle;
+        sl_material_desc d{};
+        d.blend = static_cast<sl_blend>(key.blend);
+        d.cull = static_cast<sl_cull>(key.cull);
+        d.flags = key.flags;
+        d.alpha_cutoff = key.alpha_cutoff;
+        d.debug_name = "gx material";
+        const sl_material handle = sl_material_create(&d);
+        if (handle.id && !materials.push_back({key, handle})) {
+            sl_material_release(handle);
+            return {};
+        }
+        return handle;
+    }
+
+    void xf_write(uint32_t address, const void* values, uint32_t count) {
+        const auto* p = static_cast<const uint8_t*>(values);
+        for (uint32_t i = 0; i < count && address + i < SL_GXF_XF_MEMORY_WORDS; ++i)
+            xf_memory[address + i] = sl_load_be32(p + size_t{i} * 4);
+        sl_gx_register_xf_write(&registers, address, values, count);
+    }
+
+    // Gathers one draw. Nonzero when out of memory.
+    int gather(const sl_gx_draw& draw) {
+        if (draw.vertex_count == 0)
+            return 0;
+        sl_gx_material m;
+        sl_gx_material_decode(&registers, &m);
+        const uint32_t kind = mesh_kind(draw.primitive);
+        sl_material_desc stand;
+        if (!stand_in(m, kind == SL_PRIMITIVE_TRIANGLES, stand))
+            return 0;
+        const MaterialKey key{static_cast<uint32_t>(stand.blend), static_cast<uint32_t>(stand.cull), stand.flags,
+                              stand.alpha_cutoff};
+
+        ViewKey view{sl_gxf_projection(&registers), sl_gxf_viewport(&registers), sl_gxf_scissor(&registers)};
+        int32_t left, top, right, bottom;
+        scissor_corners(registers, left, top, right, bottom);
+        if (!(view.viewport.width > 0.0f && view.viewport.height > 0.0f) || right < left || bottom < top)
+            return 0; // nothing on screen
+        const uint32_t count = sl_gx_triangulate_count(draw.primitive, draw.vertex_count);
+        if (count == 0)
+            return 0;
+        if ((views.empty() || !(views.back() == view)) && !views.push_back(view))
+            return 1;
+        const sl_material material_handle = material(key);
+
+        // Colors: COLOR0 and ALPHA0 from the vertex or the material register, white without a channel.
+        sl_gx_material_params params;
+        sl_gx_material_params_decode(&registers, &params);
+        const bool has_color = (draw.attributes >> SL_GX_VA_CLR0) & 1u;
+        const bool color_vtx = m.xf_channel_count == 0 || m.channels[0].material_src == SL_GX_SRC_VTX;
+        const bool alpha_vtx = m.xf_channel_count == 0 || m.channels[2].material_src == SL_GX_SRC_VTX;
+
+        bool shared = true;
+        for (uint32_t i = 1; i < draw.vertex_count; ++i)
+            shared = shared && draw.vertices[i].position_matrix == draw.vertices[0].position_matrix;
+        const sl_mat34 shared_matrix = position_matrix(xf_memory, draw.vertices[0].position_matrix);
+
+        const size_t base = vertices.size();
+        if (base + draw.vertex_count > UINT32_MAX || !vertices.resize(base + draw.vertex_count))
+            return 1;
+        for (uint32_t i = 0; i < draw.vertex_count; ++i) {
+            const sl_gx_vertex& in = draw.vertices[i];
+            sl_gxf_vertex& out = vertices[base + i];
+            if (shared)
+                std::memcpy(out.position, in.position, sizeof out.position);
+            else
+                transform(position_matrix(xf_memory, in.position_matrix), in.position, out.position);
+            static constexpr uint8_t white[4] = {255, 255, 255, 255};
+            const uint8_t* vtx = has_color ? in.color[0] : white;
+            for (uint32_t c = 0; c < 3; ++c)
+                out.color[c] = color_vtx ? vtx[c] : params.material[0][c];
+            out.color[3] = alpha_vtx ? vtx[3] : params.material[0][3];
+        }
+
+        Vector<uint32_t>& list = indices[kind];
+        const size_t first = list.size();
+        if (first + count > UINT32_MAX || !list.resize(first + count))
+            return 1;
+        sl_gx_triangulate(draw.primitive, draw.vertex_count, static_cast<uint32_t>(base), list.data() + first, count);
+
+        const uint32_t view_index = static_cast<uint32_t>(views.size() - 1);
+        if (!draws.empty()) {
+            Draw& last = draws.back();
+            if (last.view == view_index && last.kind == kind && last.material.id == material_handle.id &&
+                last.transformed == shared && last.first + last.count == first &&
+                (!shared || std::memcmp(&last.matrix, &shared_matrix, sizeof shared_matrix) == 0)) {
+                last.count += count;
+                return 0;
+            }
+        }
+        Draw d{view_index, kind, static_cast<uint32_t>(first), count, material_handle, shared, shared_matrix};
+        return draws.push_back(d) ? 0 : 1;
+    }
+
+    sl_gx_dl_callbacks callbacks() {
+        sl_gx_dl_callbacks c{};
+        c.user = this;
+        c.memory = [](void* user, uint32_t address, size_t size) -> const void* {
+            const sl_gxf_desc& d = static_cast<sl_gxf*>(user)->desc;
+            return d.memory ? d.memory(d.user, address, size) : nullptr;
+        };
+        c.draw = [](void* user, const sl_gx_draw* draw) {
+            auto* self = static_cast<sl_gxf*>(user);
+            const int stop = self->gather(*draw);
+            self->out_of_memory = self->out_of_memory || stop != 0;
+            return stop;
+        };
+        c.bp = [](void* user, uint32_t value) {
+            sl_gx_register_bp_write(&static_cast<sl_gxf*>(user)->registers, value);
+            return 0;
+        };
+        c.xf = [](void* user, uint32_t address, const void* values, uint32_t count) {
+            static_cast<sl_gxf*>(user)->xf_write(address, values, count);
+            return 0;
+        };
+        c.xf_indexed = [](void* user, uint32_t, uint32_t, uint32_t address, const void* values, uint32_t count) {
+            static_cast<sl_gxf*>(user)->xf_write(address, values, count);
+            return 0;
+        };
+        // A FIFO stream's display lists, from memory; they do not nest.
+        c.call = [](void* user, uint32_t address, uint32_t size) {
+            auto* self = static_cast<sl_gxf*>(user);
+            const void* list = self->desc.memory ? self->desc.memory(self->desc.user, address, size) : nullptr;
+            if (!list && size)
+                return 1;
+            sl_gx_dl_callbacks nested = self->callbacks();
+            nested.call = nullptr;
+            const sl_gx_dl_result r = sl_gx_dl_decode(list, size, &self->vertex, &nested, self->scratch.data(),
+                                                      static_cast<uint32_t>(self->scratch.size()), nullptr);
+            return r == SL_GX_DL_OK ? 0 : 1;
+        };
+        c.unknown = [](void*, uint32_t) { return 0; };
+        return c;
+    }
+
+    void release_meshes() {
+        for (sl_mesh& mesh : meshes) {
+            sl_mesh_release(mesh);
+            mesh = {};
+        }
+    }
+
+    sl_result record(sl_frame* frame) {
+        release_meshes();
+        bool refused = false;
+        for (uint32_t kind = 0; kind < mesh_kind_count; ++kind) {
+            if (indices[kind].empty())
+                continue;
+            sl_mesh_desc d{};
+            d.vertex_count = static_cast<uint32_t>(vertices.size());
+            d.vertex_stride = sizeof(sl_gxf_vertex);
+            d.attributes = vertex_attributes;
+            d.attribute_count = 2;
+            d.index_count = static_cast<uint32_t>(indices[kind].size());
+            d.index_format = SL_INDEX_U32;
+            d.primitive = static_cast<sl_primitive>(kind);
+            d.vertices = vertices.data();
+            d.indices = indices[kind].data();
+            d.debug_name = "gx frame";
+            meshes[kind] = sl_mesh_create(&d);
+            refused = refused || !meshes[kind].id;
+        }
+
+        Vector<sl_view> handles;
+        if (!handles.resize(views.size()))
+            return SL_ERROR_OUT_OF_MEMORY;
+        for (size_t i = 0; i < views.size(); ++i) {
+            sl_view_desc d{};
+            d.target = SL_TARGET_MAIN;
+            d.camera.view = sl_mat34_identity();
+            d.camera.projection = views[i].projection;
+            d.viewport = views[i].viewport;
+            d.scissor = views[i].scissor;
+            if (i == 0) {
+                // BP 0x4F to 0x51: the EFB copy's clear color and depth.
+                const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50];
+                d.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+                d.clear_color = {
+                    static_cast<float>(ar & 0xFFu) / 255.0f, static_cast<float>((gb >> 8) & 0xFFu) / 255.0f,
+                    static_cast<float>(gb & 0xFFu) / 255.0f, static_cast<float>((ar >> 8) & 0xFFu) / 255.0f};
+                d.clear_depth = static_cast<float>(registers.bp[0x51] & 0xFFFFFFu) / depth_scale;
+            }
+            handles[i] = sl_frame_view(frame, &d);
+            refused = refused || !handles[i].id;
+        }
+
+        for (const Draw& draw : draws) {
+            if (!draw.material.id || !meshes[draw.kind].id || !handles[draw.view].id) {
+                refused = true;
+                continue;
+            }
+            sl_draw_desc d{};
+            d.mesh = meshes[draw.kind];
+            d.range = {draw.first, draw.count};
+            d.material = draw.material;
+            sl_xform xform{};
+            if (draw.transformed) {
+                xform = sl_xform_set(frame, 0, &draw.matrix, 0);
+                if (!xform.id) {
+                    refused = true;
+                    continue;
+                }
+                d.xforms = &xform;
+                d.xform_count = 1;
+            }
+            d.color = {1.0f, 1.0f, 1.0f, 1.0f};
+            refused = sl_draw(frame, handles[draw.view], &d) != SL_OK || refused;
+        }
+
+        recorded.swap(vertices);
+        vertices.clear();
+        for (Vector<uint32_t>& list : indices)
+            list.clear();
+        views.clear();
+        draws.clear();
+        return refused ? SL_ERROR_NOT_FOUND : SL_OK;
+    }
+};
+
+sl_gxf* sl_gxf_create(const sl_gxf_desc* desc) {
+    sl_gxf* gxf = sonar::mem_new<sl_gxf>();
+    if (!gxf)
+        return nullptr;
+    if (desc)
+        gxf->desc = *desc;
+    if (!gxf->desc.max_vertices)
+        gxf->desc.max_vertices = default_max_vertices;
+    sl_gx_register_state_init(&gxf->registers);
+    if (!gxf->scratch.resize(gxf->desc.max_vertices)) {
+        sonar::mem_delete(gxf);
+        return nullptr;
+    }
+    return gxf;
+}
+
+void sl_gxf_destroy(sl_gxf* gxf) {
+    if (!gxf)
+        return;
+    gxf->release_meshes();
+    for (const CachedMaterial& m : gxf->materials)
+        sl_material_release(m.handle);
+    sonar::mem_delete(gxf);
+}
+
+void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const sl_gx_vertex_state* vertex,
+                      const uint32_t* xf_memory) {
+    if (!gxf)
+        return;
+    if (registers)
+        gxf->registers = *registers;
+    else
+        sl_gx_register_state_init(&gxf->registers);
+    gxf->vertex = vertex ? *vertex : sl_gx_vertex_state{};
+    if (xf_memory)
+        std::memcpy(gxf->xf_memory, xf_memory, sizeof gxf->xf_memory);
+    else
+        std::memset(gxf->xf_memory, 0, sizeof gxf->xf_memory);
+}
+
+void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff) {
+    if (!gxf || !dff)
+        return;
+    sl_gx_dff_register_state(dff, &gxf->registers);
+    sl_gx_dff_vertex_state(dff, &gxf->vertex);
+    for (uint32_t i = 0; i < SL_GXF_XF_MEMORY_WORDS; ++i)
+        gxf->xf_memory[i] = sl_gx_dff_register(dff, SL_GX_DFF_XF, i);
+}
+
+sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset) {
+    if (!gxf || (!commands && size)) {
+        if (error_offset)
+            *error_offset = 0;
+        return SL_GX_DL_INVALID_ARGUMENT;
+    }
+    const sl_gx_dl_callbacks callbacks = gxf->callbacks();
+    gxf->out_of_memory = false;
+    return sl_gx_dl_decode(commands, size, &gxf->vertex, &callbacks, gxf->scratch.data(),
+                           static_cast<uint32_t>(gxf->scratch.size()), error_offset);
+}
+
+sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame) {
+    if (!gxf || !frame)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return gxf->record(frame);
+}
+
+int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out) {
+    sl_material_desc d{};
+    const bool draws = material && stand_in(*material, mesh_kind(primitive) == SL_PRIMITIVE_TRIANGLES, d);
+    if (out)
+        *out = draws ? d : sl_material_desc{};
+    return draws ? 1 : 0;
+}
+
+uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices) {
+    if (vertices)
+        *vertices = gxf ? gxf->recorded.data() : nullptr;
+    return gxf ? static_cast<uint32_t>(gxf->recorded.size()) : 0;
+}
+
+sl_mat44 sl_gxf_projection(const sl_gx_register_state* registers) {
+    sl_mat44 m{};
+    if (!registers)
+        return sl_mat44_identity();
+    const sl_gx_register_state& r = *registers;
+    float p[6];
+    for (uint32_t i = 0; i < 6; ++i)
+        p[i] = xf_float(r, 0x1020 + i);
+    if (r.xf[0x1026 - 0x1000] & 1u) { // orthographic
+        m.m[0][0] = p[0];
+        m.m[0][3] = p[1];
+        m.m[1][1] = p[2];
+        m.m[1][3] = p[3];
+        m.m[3][3] = 1.0f;
+    } else {
+        m.m[0][0] = p[0];
+        m.m[0][2] = p[1];
+        m.m[1][1] = p[2];
+        m.m[1][2] = p[3];
+        m.m[3][2] = -1.0f;
+    }
+    m.m[2][2] = p[4];
+    m.m[2][3] = p[5];
+    // GX's depth runs from -w to 0; adding w moves it to core's 0 to w.
+    for (uint32_t col = 0; col < 4; ++col)
+        m.m[2][col] += m.m[3][col];
+    // A viewport GX flips is drawn upright with y flipped here instead.
+    if (raw_viewport(r).height < 0.0f)
+        for (float& v : m.m[1])
+            v = -v;
+    return m;
+}
+
+sl_viewport sl_gxf_viewport(const sl_gx_register_state* registers) {
+    if (!registers)
+        return {};
+    sl_viewport v = raw_viewport(*registers);
+    if (v.height < 0.0f) {
+        v.y += v.height;
+        v.height = -v.height;
+    }
+    return v;
+}
+
+sl_rect sl_gxf_scissor(const sl_gx_register_state* registers) {
+    if (!registers)
+        return {};
+    int32_t xoff, yoff, left, top, right, bottom;
+    scissor_offset(*registers, xoff, yoff);
+    scissor_corners(*registers, left, top, right, bottom);
+    if (right < left || bottom < top)
+        return {left - xoff, top - yoff, 0, 0};
+    return {left - xoff, top - yoff, static_cast<uint32_t>(right - left + 1), static_cast<uint32_t>(bottom - top + 1)};
+}

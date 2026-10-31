@@ -24,11 +24,24 @@ enum : uint32_t {
     bp_mask = 0xFE,
 };
 
+// XF registers, from 0x1000.
+enum : uint32_t {
+    xf_channel_count = 0x09,
+    xf_ambient = 0x0A,
+    xf_material = 0x0C,
+    xf_channel = 0x0E,
+    xf_dual_texture = 0x12,
+    xf_texgen_count = 0x3F,
+    xf_texgen = 0x40,
+    xf_post_texgen = 0x50,
+};
+
 constexpr uint32_t all_bits = 0xFFFFFF;
 constexpr uint32_t xf_first = 0x1000;
 
 static_assert(sizeof(sl_gx_tev_stage) == 25, "sl_gx_tev_stage has padding");
-static_assert(sizeof(sl_gx_material) == 448 && offsetof(sl_gx_material, ztex_bias) == 444,
+static_assert(sizeof(sl_gx_texgen) == 8 && sizeof(sl_gx_channel_ctrl) == 6, "a vertex-side struct has padding");
+static_assert(sizeof(sl_gx_material) == 540 && offsetof(sl_gx_material, ztex_bias) == 536,
               "sl_gx_material has padding");
 
 constexpr uint8_t bits(uint32_t v, uint32_t shift, uint32_t count) {
@@ -70,6 +83,38 @@ uint8_t channel(uint8_t hw) {
     case 6: return SL_GX_ALPHA_BUMPN;
     default: return SL_GX_COLOR_ZERO;
     }
+}
+
+// A lighting channel's control. GX's attenuation functions set two bits: not NONE, and not SPEC.
+sl_gx_channel_ctrl channel_ctrl(uint32_t v) {
+    static constexpr uint8_t attenuation[4] = {SL_GX_AF_NONE, SL_GX_AF_SPEC, SL_GX_AF_NONE, SL_GX_AF_SPOT};
+    sl_gx_channel_ctrl c{};
+    c.material_src = bits(v, 0, 1);
+    c.lighting = bits(v, 1, 1);
+    c.lights = static_cast<uint8_t>(bits(v, 2, 4) | bits(v, 11, 4) << 4);
+    c.ambient_src = bits(v, 6, 1);
+    c.diffuse = bits(v, 7, 2);
+    c.attenuation = attenuation[bits(v, 9, 2)];
+    return c;
+}
+
+sl_gx_texgen texgen(uint32_t info, uint32_t post) {
+    sl_gx_texgen t{};
+    t.projected = bits(info, 1, 1);
+    t.abc1 = bits(info, 2, 1);
+    t.type = bits(info, 4, 3);
+    t.row = bits(info, 7, 5);
+    t.emboss_source = bits(info, 12, 3);
+    t.emboss_light = bits(info, 15, 3);
+    t.post_matrix = bits(post, 0, 6);
+    t.post_normalize = bits(post, 8, 1);
+    return t;
+}
+
+// An XF color register: red in the top byte, alpha in the bottom.
+void rgba8(uint32_t v, uint8_t (&out)[4]) {
+    for (uint32_t i = 0; i < 4; ++i)
+        out[i] = bits(v, 24 - 8 * i, 8);
 }
 
 } // namespace
@@ -187,6 +232,17 @@ void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* ma
     m.ztex_bias = bp[ztex_bias] & all_bits;
     m.ztex_format = bits(bp[ztex_mode], 0, 2);
     m.ztex_op = bits(bp[ztex_mode], 2, 2);
+
+    const uint32_t* xf = state->xf;
+    m.xf_texgen_count = bits(xf[xf_texgen_count], 0, 4);
+    m.xf_channel_count = bits(xf[xf_channel_count], 0, 2);
+    m.dual_texture = bits(xf[xf_dual_texture], 0, 1);
+    for (uint32_t i = 0; i < m.xf_texgen_count && i < 8; ++i)
+        m.texgens[i] = texgen(xf[xf_texgen + i], xf[xf_post_texgen + i]);
+    for (uint32_t i = 0; i < m.xf_channel_count && i < 2; ++i) {
+        m.channels[i] = channel_ctrl(xf[xf_channel + i]);
+        m.channels[2 + i] = channel_ctrl(xf[xf_channel + 2 + i]);
+    }
     *material = m;
 }
 
@@ -207,4 +263,8 @@ void sl_gx_material_colors_decode(const sl_gx_register_state* state, sl_gx_mater
     };
     unpack(state->tev_color, colors->tev);
     unpack(state->konst_color, colors->konst);
+    for (uint32_t i = 0; i < 2; ++i) {
+        rgba8(state->xf[xf_ambient + i], colors->ambient[i]);
+        rgba8(state->xf[xf_material + i], colors->material[i]);
+    }
 }

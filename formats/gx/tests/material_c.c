@@ -14,7 +14,9 @@ int sl_test_gx_material_c(void) {
         return 1;
     sl_gx_material_colors colors;
     sl_gx_material_colors_decode(&state, &colors);
-    if (colors.konst[3][3] != 0)
+    if (colors.konst[3][3] != 0 || colors.ambient[1][3] != 0)
         return 2;
+    if (material.xf_channel_count != 0 || material.channels[3].attenuation != 0)
+        return 3;
     return 0;
 }

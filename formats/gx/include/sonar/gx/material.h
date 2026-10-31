@@ -6,11 +6,12 @@
    feed them directly. A FIFO log's starting state is its BP bank written register by register, as Dolphin's FIFO
    player loads it.
 
-   sl_gx_material_decode() turns the state into a material: the combiner and the pixel engine's state, with values
-   numbered as the GX API numbers them. Two states describe the same material when their materials' bytes are
-   equal: the struct has no padding, and the decode writes every byte, zeroing the stages past the stage count. The
-   colors a material's draws use (the combiner registers' starting values and the konst colors) are per-draw
-   parameters, decoded apart by sl_gx_material_colors_decode().
+   sl_gx_material_decode() turns the state into a material: the combiner, the pixel engine's state and the lighting
+   channels, with values numbered as the GX API numbers them, and the texture coordinate generators, as the XF unit
+   holds them. Two states describe the same material when their materials' bytes are equal: the struct has no
+   padding, and the decode writes every byte, zeroing the stages, generators and channels past their counts. The
+   colors a material's draws use (the combiner registers' starting values, the konst colors, and the lighting
+   channels' ambient and material colors) are per-draw parameters, decoded apart by sl_gx_material_colors_decode().
 
    Every function is pure and thread-safe, and never allocates. */
 #ifndef SONAR_GX_MATERIAL_H
@@ -229,6 +230,50 @@ typedef enum sl_gx_ztex_op { SL_GX_ZT_DISABLE = 0, SL_GX_ZT_ADD = 1, SL_GX_ZT_RE
 
 typedef enum sl_gx_ztex_format { SL_GX_ZTF_Z8 = 0, SL_GX_ZTF_Z16 = 1, SL_GX_ZTF_Z24X8 = 2 } sl_gx_ztex_format;
 
+/* A texture coordinate generator, as the XF unit holds it: GX's generator functions each set several of these. */
+typedef enum sl_gx_texgen_type {
+    SL_GX_TEXGEN_REGULAR = 0, /* the source row times the texture matrix */
+    SL_GX_TEXGEN_EMBOSS = 1,  /* an earlier coordinate, offset towards a light (GX_TG_BUMP0 to 7) */
+    SL_GX_TEXGEN_COLOR0 = 2,  /* color 0's red and green (GX_TG_SRTG) */
+    SL_GX_TEXGEN_COLOR1 = 3
+} sl_gx_texgen_type;
+
+/* The vertex data a generator reads. Position, normal, binormal and tangent come as ABC1; texture coordinates as
+   AB11. */
+typedef enum sl_gx_texgen_row {
+    SL_GX_ROW_POSITION = 0,
+    SL_GX_ROW_NORMAL = 1,
+    SL_GX_ROW_COLORS = 2,
+    SL_GX_ROW_BINORMAL = 3,
+    SL_GX_ROW_TANGENT = 4,
+    SL_GX_ROW_TEX0 = 5 /* through SL_GX_ROW_TEX0 + 7 */
+} sl_gx_texgen_row;
+
+typedef struct sl_gx_texgen {
+    uint8_t type;           /* sl_gx_texgen_type; 4 to 7 are kept as written */
+    uint8_t projected;      /* 1 for a 3x4 matrix and STQ coordinates, 0 for 2x4 and ST */
+    uint8_t abc1;           /* 1 when the source's third component is read, 0 when it is 1 */
+    uint8_t row;            /* sl_gx_texgen_row; up to 31 */
+    uint8_t emboss_source;  /* an emboss generator's coordinate, 0 to 7 */
+    uint8_t emboss_light;   /* and its light, 0 to 7 */
+    uint8_t post_normalize; /* 1 to normalize before the post-transform matrix */
+    uint8_t post_matrix;    /* the post-transform matrix: GX_PTTEXMTXn - 64, 61 for GX_PTIDENTITY */
+} sl_gx_texgen;
+
+typedef enum sl_gx_color_src { SL_GX_SRC_REG = 0, SL_GX_SRC_VTX = 1 } sl_gx_color_src;
+typedef enum sl_gx_diffuse_fn { SL_GX_DF_NONE = 0, SL_GX_DF_SIGN = 1, SL_GX_DF_CLAMP = 2 } sl_gx_diffuse_fn;
+typedef enum sl_gx_attn_fn { SL_GX_AF_SPEC = 0, SL_GX_AF_SPOT = 1, SL_GX_AF_NONE = 2 } sl_gx_attn_fn;
+
+/* A lighting channel's control: COLOR0, COLOR1, ALPHA0 or ALPHA1. */
+typedef struct sl_gx_channel_ctrl {
+    uint8_t lighting;     /* 1 when the channel is lit */
+    uint8_t material_src; /* sl_gx_color_src */
+    uint8_t ambient_src;  /* sl_gx_color_src */
+    uint8_t lights;       /* bit n for light n */
+    uint8_t diffuse;      /* sl_gx_diffuse_fn; 3 is kept as written */
+    uint8_t attenuation;  /* sl_gx_attn_fn; the GPU's fourth setting attenuates as NONE */
+} sl_gx_channel_ctrl;
+
 typedef struct sl_gx_tev_combiner {
     uint8_t a, b, c, d; /* sl_gx_tev_color_arg, or sl_gx_tev_alpha_arg */
     uint8_t op;         /* sl_gx_tev_op */
@@ -272,14 +317,26 @@ typedef struct sl_gx_material {
     uint8_t pixel_format;                        /* sl_gx_pixel_format */
     uint8_t depth_format;                        /* the compressed depth format of RGB565_Z16: 0 linear to 3 far */
     uint8_t ztex_op, ztex_format;                /* sl_gx_ztex_op, sl_gx_ztex_format */
-    uint32_t ztex_bias;                          /* 24 bits, added to a depth texture's value */
+
+    /* The vertex side, from the XF registers, which count generators and channels apart from the BP's. The
+       generators and channels past their counts are zeroed. */
+    uint8_t xf_texgen_count;  /* 0 to 15; GX sets 0 to 8 */
+    uint8_t xf_channel_count; /* 0 to 3; GX sets 0 to 2 */
+    uint8_t dual_texture;     /* 1 when the generators' post-transform matrices apply */
+    uint8_t reserved;         /* 0 */
+    sl_gx_texgen texgens[8];
+    sl_gx_channel_ctrl channels[4]; /* COLOR0, COLOR1, ALPHA0, ALPHA1 */
+    uint32_t ztex_bias;             /* 24 bits, added to a depth texture's value */
 } sl_gx_material;
 
-/* The colors a material's draws start from: signed 11-bit RGBA, -1024 to 1023. GX writes 0 to 255 to the konst
-   colors; other values are kept as written. */
+/* The colors a material's draws use. The combiner's are signed 11-bit RGBA, -1024 to 1023: the registers'
+   starting values, and the konst colors, to which GX writes 0 to 255; other values are kept as written. The
+   lighting channels' are RGBA8. */
 typedef struct sl_gx_material_colors {
     int16_t tev[4][4]; /* PREV, REG0, REG1 and REG2 */
     int16_t konst[4][4];
+    uint8_t ambient[2][4]; /* channels 0 and 1: COLOR0 and ALPHA0's, COLOR1 and ALPHA1's */
+    uint8_t material[2][4];
 } sl_gx_material_colors;
 
 SL_API void sl_gx_material_decode(const sl_gx_register_state* state, sl_gx_material* material);

@@ -1,6 +1,7 @@
 // GX materials from register state (material.h): BP writes and their mask, the combiner registers and konst colors
-// sharing their addresses, XF register writes, and decoding the combiner and pixel-engine state GX's own
-// register-writing functions set. The writes are encoded as the SDK's GD library encodes them.
+// sharing their addresses, XF register writes, and decoding the combiner, pixel-engine, texture-coordinate and
+// lighting-channel state GX's own register-writing functions set. The BP writes are encoded as the SDK's GD library
+// encodes them, the XF writes as GXSetTexCoordGen2 and GXSetChanCtrl do.
 #include <sonar/gx/material.h>
 
 #include "sl_test.hpp"
@@ -37,6 +38,29 @@ uint32_t tev_order(uint32_t even_stage, uint32_t map0, uint32_t coord0, uint32_t
 
 uint32_t gen_mode(uint32_t texgens, uint32_t channels, uint32_t stages, uint32_t hw_cull, uint32_t indirect) {
     return bp(0x00, texgens | channels << 4 | (stages - 1) << 10 | hw_cull << 14 | indirect << 16);
+}
+
+// GXSetChanCtrl's: the diffuse function is dropped for specular attenuation, and the attenuation bits say not NONE
+// and not SPEC.
+uint32_t chan_ctrl(uint32_t enable, uint32_t amb_src, uint32_t mat_src, uint32_t light_mask, uint32_t diff_fn,
+                   uint32_t attn_fn) {
+    const uint32_t diffuse = attn_fn == SL_GX_AF_SPEC ? 0u : diff_fn;
+    const uint32_t not_none = attn_fn != SL_GX_AF_NONE ? 1u : 0u;
+    const uint32_t not_spec = attn_fn != SL_GX_AF_SPEC ? 1u : 0u;
+    return mat_src | enable << 1 | (light_mask & 0xF) << 2 | amb_src << 6 | diffuse << 7 | not_none << 9 |
+           not_spec << 10 | (light_mask >> 4 & 0xF) << 11;
+}
+
+// GXSetTexCoordGen2's generator word.
+uint32_t texgen_info(uint32_t projected, uint32_t abc1, uint32_t type, uint32_t row, uint32_t emboss_source,
+                     uint32_t emboss_light) {
+    return projected << 1 | abc1 << 2 | type << 4 | row << 7 | emboss_source << 12 | emboss_light << 15;
+}
+
+void xf(sl_gx_register_state& s, uint32_t address, uint32_t value) {
+    const unsigned char be[] = {static_cast<unsigned char>(value >> 24), static_cast<unsigned char>(value >> 16),
+                                static_cast<unsigned char>(value >> 8), static_cast<unsigned char>(value)};
+    sl_gx_register_xf_write(&s, address, be, 1);
 }
 
 sl_gx_register_state fresh() {
@@ -328,6 +352,136 @@ TEST_CASE("gx material: the pixel engine's state decodes") {
     CHECK_EQ(m.logic_op, SL_GX_LO_INVCOPY);
     sl_gx_register_bp_write(&s, bp(0x00, 1 << 14));
     CHECK_EQ(decode(s).cull, SL_GX_CULL_BACK); // the GPU's 1
+}
+
+TEST_CASE("gx material: texture coordinate generators decode as GX set them") {
+    sl_gx_register_state s = fresh();
+    xf(s, 0x103F, 5);
+    xf(s, 0x1012, 1);
+    // GX_TG_MTX3x4 of GX_TG_POS, normalized, through GX_PTTEXMTX3 (73).
+    xf(s, 0x1040, texgen_info(1, 1, SL_GX_TEXGEN_REGULAR, SL_GX_ROW_POSITION, 0, 0));
+    xf(s, 0x1050, (73 - 64) | 1u << 8);
+    // GX_TG_MTX2x4 of GX_TG_TEX7, through GX_PTIDENTITY (125).
+    xf(s, 0x1041, texgen_info(0, 0, SL_GX_TEXGEN_REGULAR, SL_GX_ROW_TEX0 + 7, 0, 0));
+    xf(s, 0x1051, 125 - 64);
+    // GX_TG_BUMP5 of GX_TG_TEXCOORD1: the row is left at the first texture coordinate.
+    xf(s, 0x1042, texgen_info(0, 0, SL_GX_TEXGEN_EMBOSS, SL_GX_ROW_TEX0, 1, 5));
+    // GX_TG_SRTG of GX_TG_COLOR1.
+    xf(s, 0x1043, texgen_info(0, 0, SL_GX_TEXGEN_COLOR1, SL_GX_ROW_COLORS, 0, 0));
+    // The fifth generator's fields at their widest; the sixth is past the count.
+    xf(s, 0x1044, 0xFFFFFFFF);
+    xf(s, 0x1054, 0xFFFFFFFF);
+    xf(s, 0x1045, texgen_info(1, 1, 1, 9, 0, 0));
+    xf(s, 0x1055, 7);
+
+    const sl_gx_material m = decode(s);
+    CHECK_EQ(m.xf_texgen_count, 5);
+    CHECK_EQ(m.dual_texture, 1);
+    CHECK_EQ(m.reserved, 0);
+    const sl_gx_texgen* t = m.texgens;
+    CHECK_EQ(t[0].type, SL_GX_TEXGEN_REGULAR);
+    CHECK_EQ(t[0].projected, 1);
+    CHECK_EQ(t[0].abc1, 1);
+    CHECK_EQ(t[0].row, SL_GX_ROW_POSITION);
+    CHECK_EQ(t[0].post_matrix, 9);
+    CHECK_EQ(t[0].post_normalize, 1);
+    CHECK_EQ(t[1].projected, 0);
+    CHECK_EQ(t[1].abc1, 0);
+    CHECK_EQ(t[1].row, SL_GX_ROW_TEX0 + 7);
+    CHECK_EQ(t[1].post_matrix, 61);
+    CHECK_EQ(t[1].post_normalize, 0);
+    CHECK_EQ(t[2].type, SL_GX_TEXGEN_EMBOSS);
+    CHECK_EQ(t[2].emboss_source, 1);
+    CHECK_EQ(t[2].emboss_light, 5);
+    CHECK_EQ(t[3].type, SL_GX_TEXGEN_COLOR1);
+    CHECK_EQ(t[3].row, SL_GX_ROW_COLORS);
+    CHECK_EQ(t[4].type, 7);
+    CHECK_EQ(t[4].row, 31);
+    CHECK_EQ(t[4].emboss_source, 7);
+    CHECK_EQ(t[4].emboss_light, 7);
+    CHECK_EQ(t[4].post_matrix, 63);
+    CHECK_EQ(t[4].post_normalize, 1);
+    const sl_gx_texgen zero{};
+    for (int i = 5; i < 8; ++i)
+        CHECK(std::memcmp(&t[i], &zero, sizeof zero) == 0);
+
+    // A count past eight decodes the eight there are.
+    xf(s, 0x103F, 0xFFFFFFFF);
+    xf(s, 0x1047, texgen_info(0, 1, 0, 3, 0, 0));
+    const sl_gx_material all = decode(s);
+    CHECK_EQ(all.xf_texgen_count, 15);
+    CHECK_EQ(all.texgens[5].row, 9);
+    CHECK_EQ(all.texgens[7].row, SL_GX_ROW_BINORMAL);
+    CHECK_EQ(all.texgens[7].abc1, 1);
+}
+
+TEST_CASE("gx material: lighting channels decode as GX set them") {
+    sl_gx_register_state s = fresh();
+    xf(s, 0x1009, 2);
+    // GXSetChanCtrl(GX_COLOR0A0, ...) writes the color and the alpha control.
+    const uint32_t lit = chan_ctrl(1, SL_GX_SRC_VTX, SL_GX_SRC_REG, 0x81, SL_GX_DF_CLAMP, SL_GX_AF_SPOT);
+    xf(s, 0x100E, lit);
+    xf(s, 0x1010, lit);
+    xf(s, 0x100F, chan_ctrl(1, SL_GX_SRC_REG, SL_GX_SRC_VTX, 0x7E, SL_GX_DF_SIGN, SL_GX_AF_SPEC));
+    xf(s, 0x1011, chan_ctrl(0, SL_GX_SRC_REG, SL_GX_SRC_VTX, 0, SL_GX_DF_SIGN, SL_GX_AF_NONE));
+
+    sl_gx_material m = decode(s);
+    CHECK_EQ(m.xf_channel_count, 2);
+    const sl_gx_channel_ctrl* c = m.channels;
+    CHECK_EQ(c[0].lighting, 1);
+    CHECK_EQ(c[0].ambient_src, SL_GX_SRC_VTX);
+    CHECK_EQ(c[0].material_src, SL_GX_SRC_REG);
+    CHECK_EQ(c[0].lights, 0x81);
+    CHECK_EQ(c[0].diffuse, SL_GX_DF_CLAMP);
+    CHECK_EQ(c[0].attenuation, SL_GX_AF_SPOT);
+    CHECK(std::memcmp(&c[0], &c[2], sizeof c[0]) == 0);
+    CHECK_EQ(c[1].ambient_src, SL_GX_SRC_REG);
+    CHECK_EQ(c[1].material_src, SL_GX_SRC_VTX);
+    CHECK_EQ(c[1].lights, 0x7E);
+    CHECK_EQ(c[1].diffuse, SL_GX_DF_NONE);
+    CHECK_EQ(c[1].attenuation, SL_GX_AF_SPEC);
+    CHECK_EQ(c[3].lighting, 0);
+    CHECK_EQ(c[3].material_src, SL_GX_SRC_VTX);
+    CHECK_EQ(c[3].diffuse, SL_GX_DF_SIGN);
+    CHECK_EQ(c[3].attenuation, SL_GX_AF_NONE);
+
+    // The GPU's fourth attenuation setting, both bits clear, attenuates as NONE; a diffuse of 3 is kept.
+    xf(s, 0x1011, 3u << 7 | 1u << 9 | 1u << 10);
+    CHECK_EQ(decode(s).channels[3].attenuation, SL_GX_AF_SPOT);
+    xf(s, 0x1011, 3u << 7);
+    m = decode(s);
+    CHECK_EQ(m.channels[3].attenuation, SL_GX_AF_NONE);
+    CHECK_EQ(m.channels[3].diffuse, 3);
+
+    // One channel: the second color and alpha are past the count.
+    xf(s, 0x1009, 1);
+    m = decode(s);
+    const sl_gx_channel_ctrl zero{};
+    CHECK(std::memcmp(&m.channels[1], &zero, sizeof zero) == 0);
+    CHECK(std::memcmp(&m.channels[3], &zero, sizeof zero) == 0);
+    CHECK_EQ(m.channels[2].lights, 0x81);
+    xf(s, 0x1009, 0);
+    m = decode(s);
+    CHECK(std::memcmp(&m.channels[0], &zero, sizeof zero) == 0);
+    CHECK(std::memcmp(&m.channels[2], &zero, sizeof zero) == 0);
+    xf(s, 0x1009, 3);
+    CHECK_EQ(decode(s).xf_channel_count, 3);
+}
+
+TEST_CASE("gx material: ambient and material colors decode as RGBA8") {
+    sl_gx_register_state s = fresh();
+    xf(s, 0x100A, 0x11223344);
+    xf(s, 0x100B, 0x55667788);
+    xf(s, 0x100C, 0x99AABBCC);
+    xf(s, 0x100D, 0xDDEEFF01);
+    sl_gx_material_colors c;
+    std::memset(&c, 0xCD, sizeof c);
+    sl_gx_material_colors_decode(&s, &c);
+    const uint8_t ambient[2][4] = {{0x11, 0x22, 0x33, 0x44}, {0x55, 0x66, 0x77, 0x88}};
+    const uint8_t material[2][4] = {{0x99, 0xAA, 0xBB, 0xCC}, {0xDD, 0xEE, 0xFF, 0x01}};
+    CHECK(std::memcmp(c.ambient, ambient, sizeof ambient) == 0);
+    CHECK(std::memcmp(c.material, material, sizeof material) == 0);
+    CHECK_EQ(c.tev[0][0], 0);
 }
 
 TEST_CASE("gx material: missing arguments are ignored") {

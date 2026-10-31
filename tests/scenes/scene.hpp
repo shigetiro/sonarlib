@@ -26,9 +26,9 @@ struct Tolerance {
     double share = 0.0;
 };
 
-// Starts sonarlib with the GPU sink, calls draw, which must present at least once, and compares the main target
-// with the golden.
-void run(const char* name, Tolerance tolerance, void (*draw)());
+// Starts sonarlib with the GPU sink at the render scale, calls draw, which must present at least once, and compares
+// the main target, scale times the logical size a side, with the golden.
+void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale = 1);
 
 // ---- Drawing helpers ----------------------------------------------------------------------------------------
 
@@ -90,3 +90,10 @@ void frame(F&& record) {
         ::sonar::scenes::run(#name, ::sonar::scenes::Tolerance{__VA_ARGS__}, &sl_scene_##name);                        \
     }                                                                                                                  \
     static void sl_scene_##name()
+
+// Runs scene `name` again at a render scale, as the test case "scene <name> x<scale>", against the golden
+// <name>_x<scale>.png. It follows the scene's SCENE in the same file.
+#define SCENE_SCALED(name, scale, ...)                                                                                 \
+    TEST_CASE("scene " #name " x" #scale) {                                                                            \
+        ::sonar::scenes::run(#name "_x" #scale, ::sonar::scenes::Tolerance{__VA_ARGS__}, &sl_scene_##name, scale);     \
+    }

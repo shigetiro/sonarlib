@@ -10,11 +10,13 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -30,7 +32,7 @@ struct Rgba {
 
 class Library {
   public:
-    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "") {
+    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "", uint32_t scale = 0) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
@@ -42,6 +44,7 @@ class Library {
         desc.width = desc.height = size;
         desc.flags = SL_RENDER_HASH_FRAMES;
         desc.pipeline_cache = pipeline_cache;
+        desc.render_scale = scale;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -245,8 +248,9 @@ TEST_CASE("gpu render: blend modes and the alpha cutoff") {
     CHECK_PIXEL(Pixels(), 32, 32, 255, 255, 255, 191);
 }
 
-TEST_CASE("gpu render: views keep to their viewports and scissors, clears included") {
-    Library lib;
+// Three views: a blue clear of the target, then the top-right quadrant by viewport cleared red with the right half
+// of it drawn white, then the bottom-left quadrant by scissor cleared green.
+void present_quadrants() {
     const sl_mesh right_half = quad(0.0f, -1.0f, 1.0f, 1.0f, 0.5f);
     const sl_material opaque = material();
 
@@ -265,7 +269,11 @@ TEST_CASE("gpu render: views keep to their viewports and scissors, clears includ
     sl_frame_view(frame, &scissored);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+}
 
+TEST_CASE("gpu render: views keep to their viewports and scissors, clears included") {
+    Library lib;
+    present_quadrants();
     const Pixels p;
     CHECK_PIXEL(p, 8, 8, 0, 0, 255, 255);      // top-left: the first view's clear
     CHECK_PIXEL(p, 40, 8, 255, 0, 0, 255);     // the viewport's left half: its clear
@@ -577,4 +585,42 @@ TEST_CASE("gpu render: a combiner's pipeline goes in the pipeline list, and its 
     CHECK_EQ(warm_hash, hash);
     CHECK_EQ(run(SL_RENDER_SINK_NULL).second, hash);
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("gpu render: the render scale multiplies the main target, viewports and scissors, not the frame's hash") {
+    const auto quadrants = [](uint32_t scale, std::vector<uint8_t>& pixels) {
+        Library lib(SL_RENDER_SINK_GPU, "", scale);
+        uint32_t w = 0, h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        CHECK_EQ(w, size * scale);
+        CHECK_EQ(h, size * scale);
+        present_quadrants();
+        pixels.resize(size_t{w} * h * 4);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        CHECK_EQ(sl_render_read_pixels(pixels.data(), w * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+        return sl_render_frame_hash();
+    };
+    std::vector<uint8_t> one, three;
+    const uint64_t hash = quadrants(1, one);
+    CHECK_EQ(quadrants(3, three), hash);
+    // Every edge is on a logical pixel's, so each logical pixel becomes 3 x 3 of the same color.
+    uint32_t differing = 0;
+    for (uint32_t y = 0; y < size * 3; ++y)
+        for (uint32_t x = 0; x < size * 3; ++x)
+            differing +=
+                std::memcmp(&three[(size_t{y} * size * 3 + x) * 4], &one[(size_t{y / 3} * size + x / 3) * 4], 4) != 0;
+    CHECK_EQ(differing, 0u);
+
+    // The scaled target's side is limited, not the logical one's.
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.width = 8193;
+    desc.render_scale = 2;
+    CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    sl_shutdown();
 }

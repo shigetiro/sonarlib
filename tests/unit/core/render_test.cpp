@@ -166,12 +166,19 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         CHECK_EQ(lib.started(), SL_ERROR_INVALID_ARGUMENT);
         bad.snap_distance = INFINITY; // an unknown sink is render_c.c's: C++ cannot store one
         CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.snap_distance = 0.0f;
+        bad.render_scale = 17;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        uint32_t w = 0, h = 0;
+        CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_NOT_INITIALIZED);
         CHECK(!sl_render_is_initialized());
         CHECK(!sl_frame_begin());
         CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_INITIALIZED);
         REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
         CHECK_EQ(sl_render_init(nullptr), SL_ERROR_ALREADY_INITIALIZED);
         CHECK(sl_render_is_initialized());
+        CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_UNSUPPORTED); // the null sink has none
+        CHECK_EQ(sl_render_get_target_size(nullptr, &h), SL_ERROR_INVALID_ARGUMENT);
         CHECK(make_mesh().id != 0);
         CHECK(sl_frame_begin() != nullptr);
     }

@@ -73,6 +73,8 @@ SCENE(clear_viewports) {
     });
 }
 
+SCENE_SCALED(clear_viewports, 2)
+
 // Columns cull back faces, front faces and none; the top row winds counter-clockwise (front), the bottom clockwise.
 SCENE(winding_and_culling) {
     const sl_material materials[] = {material(SL_BLEND_OPAQUE, SL_CULL_BACK), material(SL_BLEND_OPAQUE, SL_CULL_FRONT),
@@ -287,6 +289,8 @@ SCENE(viewports_and_depth_ranges) {
         draw(f, sl_frame_view(f, &behind), {wall, opaque});
     });
 }
+
+SCENE_SCALED(viewports_and_depth_ranges, 2)
 
 // A cube turned 0 then 90 degrees and moved across two ticks, presented halfway: 45 degrees, in the middle.
 SCENE(interpolated_motion) {

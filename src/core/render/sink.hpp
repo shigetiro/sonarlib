@@ -164,6 +164,12 @@ class RenderSink {
         (void)row_bytes;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Any thread: the main target's size in pixels; false when the sink has none.
+    virtual bool target_size(uint32_t& width, uint32_t& height) const {
+        (void)width;
+        (void)height;
+        return false;
+    }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

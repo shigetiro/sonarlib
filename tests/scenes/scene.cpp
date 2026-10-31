@@ -46,7 +46,7 @@ bool updating() {
 // Starts sonarlib and the GPU sink for one scene; stops both on scope exit, also when the scene aborts.
 class Library {
   public:
-    explicit Library(sl_gpu_backend backend) {
+    Library(sl_gpu_backend backend, uint32_t scale) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-scenes";
@@ -58,6 +58,7 @@ class Library {
         desc.backend = backend;
         desc.width = width;
         desc.height = height;
+        desc.render_scale = scale;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -73,13 +74,18 @@ void fail(const char* format, const char* name, const std::string& detail) {
 
 } // namespace
 
-void run(const char* name, Tolerance tolerance, void (*draw)()) {
+void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) {
     const Backend backend = backend_from_environment();
     REQUIRE(backend.known); // SONAR_SCENE_BACKEND is sdlgpu or gl
 
-    Image actual{width, height, std::vector<uint8_t>(size_t{width} * height * 4)};
+    const uint32_t w = width * scale, h = height * scale;
+    Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
     {
-        Library lib(backend.backend);
+        Library lib(backend.backend, scale);
+        uint32_t target_w = 0, target_h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&target_w, &target_h), SL_OK);
+        REQUIRE_EQ(target_w, w);
+        REQUIRE_EQ(target_h, h);
         draw();
         REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
     }
@@ -97,7 +103,7 @@ void run(const char* name, Tolerance tolerance, void (*draw)()) {
         fail("scene %s: no golden at %s; run with SONAR_SCENES_UPDATE=1 and review it", name, golden);
         return;
     }
-    if (expected.width != width || expected.height != height) {
+    if (expected.width != w || expected.height != h) {
         fail("scene %s: %s is not the scene's size", name, golden);
         return;
     }

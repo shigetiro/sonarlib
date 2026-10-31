@@ -576,6 +576,8 @@ SCENE(combiner_fog, 0) {
     draw_cells(cells);
 }
 
+SCENE_SCALED(combiner_fog, 2, 0)
+
 // Indirect texturing, which offsets a stage's coordinates in 128ths of a texel by what a lookup reads: texture 0 is
 // 4 by 2, red, green, blue and 200, 100, 50 over yellow, cyan, magenta and gray, read from texel 0's center at 64,
 // 64 unless the cell says otherwise. Lookup textures 1 and 2 are one texel of s (alpha) 64, t (blue) 99 and u (green)
@@ -788,6 +790,8 @@ SCENE(combiner_output, 0) {
     cells.push_back(output(SL_COMBINER_OUTPUT_RGBA6_DITHER, 255, 0, 128, 255));
     draw_cells(cells);
 }
+
+SCENE_SCALED(combiner_output, 2, 0)
 
 // The constant alpha, GX's destination alpha: REG0's 200, 100, 50, 64 written with an alpha of 100 over the clear
 // color, which blends by the combiner's alpha, 64 / 255, and the cutoff reads it too.

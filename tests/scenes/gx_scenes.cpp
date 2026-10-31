@@ -501,6 +501,8 @@ SCENE(gx_copies) {
     play(s, memory);
 }
 
+SCENE_SCALED(gx_copies, 2)
+
 // The texture formats gx_textures and gx_texture_channels leave out, and the palette formats, through the front end:
 // each texture across a 32-pixel square over the clear color, 32, 32, 48, sampled nearest with texel edges between
 // pixel centers, its color and alpha replacing the vertex's. Top row: I4, its 8 x 8 intensities (2x + y) mod 16,
@@ -675,3 +677,5 @@ SCENE(gx_lines_and_points, 2, 0.01) {
 
     play(s, memory);
 }
+
+SCENE_SCALED(gx_lines_and_points, 2, 2, 0.01)

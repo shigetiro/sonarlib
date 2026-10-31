@@ -110,7 +110,9 @@ typedef struct sl_render_desc {
     uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
     sl_render_sink sink;
     sl_gpu_backend backend; /* the GPU sink's */
-    uint32_t width, height; /* the GPU sink's main target, in pixels, at most 16384; 0: 640 x 480 */
+    uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
+    uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
+                               a side; 0: 1 */
     uint32_t flags;         /* SL_RENDER_* */
     float snap_distance;    /* a matched transform that moves further than this, times the larger of 1 and its largest
                                scale, snaps; 0: never by distance */
@@ -120,9 +122,11 @@ typedef struct sl_render_desc {
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
-   negative snap_distance, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread.
+   negative snap_distance or a render_scale above 16, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main
+   thread.
 
-   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384, SL_ERROR_UNSUPPORTED when the
+   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 times the render scale,
+   SL_ERROR_UNSUPPORTED when the
    backend is not built or finds no GPU it can use. Start the window
    system first (sl_window_init), so the device shares its video driver, and create windows after this call:
    they then present through the device from the start. A window created before tries to move to the device and,
@@ -187,7 +191,7 @@ typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, 
    data to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or
    SNORM16), the color (FLOAT3, FLOAT4 or UNORM8X4, else white) and the first texture coordinates (FLOAT2 or
    SNORM16X2, which needs a texture to show). A combiner also reads color 1 and texture coordinates 1 to 7, in the
-   same formats; the GPU sink ignores the other attributes for now. Lines and points are one pixel wide. */
+   same formats; the GPU sink ignores the other attributes for now. Lines and points are one pixel of the main target wide, at any render scale. */
 typedef struct sl_mesh_desc {
     uint32_t vertex_count;
     uint32_t vertex_stride; /* bytes; at least the end of every attribute */
@@ -980,11 +984,15 @@ typedef struct sl_render_stats {
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
 SL_API void sl_render_get_stats(sl_render_stats* out);
 
-/* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: width x height pixels of
-   RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4). Black before the first present.
-   It waits for the GPU, so it is for captures and tests, not every frame. SL_ERROR_UNSUPPORTED on the null sink,
-   SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4, SL_ERROR_IO when the GPU fails.
-   Main thread. */
+/* The GPU sink's main target in pixels: its logical size times the render scale. SL_ERROR_UNSUPPORTED on the null
+   sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL width or height. Any thread. */
+SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
+
+/* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
+   (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).
+   Black before the first present. It waits for the GPU, so it is for captures and tests, not every frame.
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4,
+   SL_ERROR_IO when the GPU fails. Main thread. */
 SL_API sl_result sl_render_read_pixels(void* out, uint32_t row_bytes);
 
 SL_EXTERN_C_END

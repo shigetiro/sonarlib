@@ -237,4 +237,10 @@ sl_result Renderer::read_pixels(void* out, uint32_t row_bytes) {
     return out ? sink_->read_pixels(out, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
 }
 
+sl_result Renderer::target_size(uint32_t* width, uint32_t* height) const {
+    if (!width || !height)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return sink_->target_size(*width, *height) ? SL_OK : SL_ERROR_UNSUPPORTED;
+}
+
 } // namespace sonar::render

@@ -173,3 +173,5 @@ SCENE(copies, 0) {
         draw(f, second, {cover, opaque, bytes(255, 0, 255, 255)});
     });
 }
+
+SCENE_SCALED(copies, 2, 0)

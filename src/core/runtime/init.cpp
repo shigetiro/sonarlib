@@ -1,4 +1,5 @@
 #include "input/input.hpp"
+#include "log/log.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -31,8 +32,11 @@ sl_result sl_init(const sl_init_desc* desc) {
 
     sl_mem_set_allocator(desc->allocator);
     sl_log_set_level(nullptr, desc->log_level);
-    SL_INFO("sonar", "sonarlib %d.%d.%d starting for %s", SL_API_VERSION_MAJOR, SL_API_VERSION_MINOR,
-            SL_API_VERSION_PATCH, desc->app_name ? desc->app_name : "sonarlib");
+    sonar::log_start(*desc);
+    SL_INFO("sonar", "sonarlib %d.%d.%d starting for %s, version %s, packages %s", SL_API_VERSION_MAJOR,
+            SL_API_VERSION_MINOR, SL_API_VERSION_PATCH, desc->app_name ? desc->app_name : "sonarlib",
+            desc->port_version ? desc->port_version : "unknown",
+            desc->package_version ? desc->package_version : "unknown");
     return SL_OK;
 }
 
@@ -43,6 +47,7 @@ void sl_shutdown(void) {
     sonar::runtime_shutdown();
     sonar::settings_shutdown();
     SL_INFO("sonar", "sonarlib stopped");
+    sonar::log_shutdown();
     sl_mem_set_allocator(nullptr);
 }
 

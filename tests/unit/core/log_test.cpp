@@ -1,0 +1,558 @@
+// Log files, the log tail and crash reports (include/sonar/log.h).
+#include "fs_test_util.hpp"
+#include "sl_test.hpp"
+
+#include "log/crash.hpp"
+#include "log/log_file.hpp"
+#include "runtime/settings.hpp"
+
+#include <sonar/fs.h>
+#include <sonar/log.h>
+#include <sonar/settings.h>
+#include <sonar/sonar.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#if !defined(SL_PLATFORM_WINDOWS)
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define SL_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define SL_TEST_SANITIZED 1
+#endif
+#endif
+#ifndef SL_TEST_SANITIZED
+#define SL_TEST_SANITIZED 0
+#endif
+
+using sonar::test::read_host_file;
+using sonar::test::TempDir;
+using sonar::test::write_host_file;
+
+namespace {
+
+bool contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+size_t occurrences(const std::string& text, const std::string& part) {
+    size_t count = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size()))
+        ++count;
+    return count;
+}
+
+// The names in `dir` that start with `prefix` and end with `suffix`, sorted.
+std::vector<std::string> files(const std::string& dir, const std::string& prefix, const std::string& suffix) {
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() >= prefix.size() + suffix.size() && name.starts_with(prefix) && name.ends_with(suffix))
+            names.push_back(name);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+sl_log_record record(sl_log_level level, const char* message, uint64_t time_ns) {
+    return {level, "test", message, __FILE__, __LINE__, time_ns, 0};
+}
+
+// Starts the library and, with a root, the file system on it; stops both at the end of the case.
+class Library {
+  public:
+    explicit Library(const char* root = nullptr, uint32_t flags = 0) {
+        sl_log_console(0);
+        sl_init_desc desc{};
+        desc.app_name = "log-test";
+        desc.port_version = "1.2.3";
+        desc.flags = flags;
+        REQUIRE_EQ(sl_init(&desc), SL_OK);
+        if (root)
+            start_fs(root);
+    }
+    ~Library() {
+        sl_fs_shutdown();
+        sl_shutdown();
+        sl_log_console(1);
+    }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+
+    static void start_fs(const char* root) {
+        sl_fs_desc fs{};
+        fs.app_name = "log-test";
+        fs.user_root = root;
+        fs.io_threads = 1;
+        REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    }
+};
+
+std::string log_file_path() {
+    char path[SL_FS_MAX_PATH];
+    if (sl_log_file_path(path, sizeof path, nullptr) != SL_OK)
+        return {};
+    return path;
+}
+
+} // namespace
+
+TEST_CASE("format_utc spells UTC dates") {
+    char out[24];
+    CHECK_EQ(sonar::format_utc(0, false, out), size_t{19});
+    CHECK_EQ(out, "1970-01-01 00:00:00");
+    sonar::format_utc(951782400, true, out); // a leap day
+    CHECK_EQ(out, "20000229-000000");
+    sonar::format_utc(1700000000, false, out);
+    CHECK_EQ(out, "2023-11-14 22:13:20");
+}
+
+TEST_CASE("records format as the console prints them") {
+    char line[64];
+    const sl_log_record r = record(SL_LOG_WARN, "disk full", 1'500'000'000);
+    CHECK_EQ(sonar::format_record(r, line, sizeof line), std::strlen("[   1.500] warn  test: disk full\n"));
+    CHECK_EQ(line, "[   1.500] warn  test: disk full\n");
+    // Cut lines keep their newline.
+    char small[12];
+    CHECK_EQ(sonar::format_record(r, small, sizeof small), size_t{11});
+    CHECK_EQ(small, "[   1.500]\n");
+}
+
+TEST_CASE("the log tail keeps the last records in order") {
+    static sonar::LogTail tail;
+    tail.clear();
+    auto lines = [&](uint64_t from) {
+        std::vector<std::string> out;
+        tail.for_each(from, [&](const char* line, size_t size) { out.emplace_back(line, size); });
+        return out;
+    };
+    CHECK(lines(0).empty());
+    for (int i = 0; i < SL_LOG_TAIL_RECORDS + 10; ++i) {
+        const std::string line = "line " + std::to_string(i) + "\n";
+        tail.push(line.data(), line.size());
+    }
+    CHECK_EQ(tail.count(), uint64_t{SL_LOG_TAIL_RECORDS + 10});
+    const std::vector<std::string> kept = lines(0);
+    REQUIRE_EQ(kept.size(), size_t{SL_LOG_TAIL_RECORDS});
+    CHECK_EQ(kept.front(), std::string("line 10\n"));
+    CHECK_EQ(kept.back(), "line " + std::to_string(SL_LOG_TAIL_RECORDS + 9) + "\n");
+    // Starting later than the oldest kept record.
+    const std::vector<std::string> later = lines(SL_LOG_TAIL_RECORDS + 8);
+    REQUIRE_EQ(later.size(), size_t{2});
+    CHECK_EQ(later[0], "line " + std::to_string(SL_LOG_TAIL_RECORDS + 8) + "\n");
+
+    // A long line is cut, newline kept.
+    const std::string long_line(1000, 'x');
+    tail.push(long_line.data(), long_line.size());
+    const std::vector<std::string> last = lines(tail.count() - 1);
+    REQUIRE_EQ(last.size(), size_t{1});
+    CHECK_EQ(last[0].size(), size_t{SL_LOG_TAIL_LINE - 1});
+    CHECK_EQ(last[0].back(), '\n');
+}
+
+TEST_CASE("the log file writes at warn, when full, after an interval and on flush") {
+    TempDir tmp("buffer");
+    const std::string path = tmp / "log.txt";
+    static sonar::LogFile file;
+    REQUIRE(file.open(path.c_str()));
+    char line[128];
+    auto append = [&](sl_log_level level, const char* message, uint64_t time_ns) {
+        const sl_log_record r = record(level, message, time_ns);
+        const size_t size = sonar::format_record(r, line, sizeof line);
+        file.append(line, size, level, time_ns);
+    };
+
+    append(SL_LOG_INFO, "first", 5'000'000'000);
+    append(SL_LOG_INFO, "second", 5'500'000'000);
+    CHECK(read_host_file(path).empty());
+    append(SL_LOG_WARN, "warning", 5'600'000'000);
+    std::string text = read_host_file(path);
+    CHECK(contains(text, "first") && contains(text, "second") && contains(text, "warning"));
+
+    // A second after the last write.
+    append(SL_LOG_INFO, "soon", 6'000'000'000);
+    CHECK(!contains(read_host_file(path), "soon"));
+    append(SL_LOG_INFO, "later", 6'600'000'000);
+    text = read_host_file(path);
+    CHECK(contains(text, "soon") && contains(text, "later"));
+
+    // A full buffer.
+    for (int i = 0; i < 2000; ++i)
+        append(SL_LOG_DEBUG, "filler", 6'600'000'000);
+    const size_t written = read_host_file(path).size();
+    CHECK(written > sonar::LogFile::buffer_size);
+    CHECK(written < 2000 * 40);
+
+    append(SL_LOG_INFO, "flushed", 6'700'000'000);
+    file.flush();
+    CHECK(contains(read_host_file(path), "flushed"));
+    append(SL_LOG_INFO, "closing", 6'800'000'000);
+    file.close();
+    CHECK(contains(read_host_file(path), "closing"));
+    CHECK_EQ(occurrences(read_host_file(path), "first"), size_t{1});
+}
+
+TEST_CASE("records reach the log file under user:logs") {
+    TempDir tmp("records");
+    Library library;
+    CHECK_EQ(sl_log_file_path(nullptr, 0, nullptr), SL_ERROR_NOT_FOUND);
+    SL_INFO("test", "before the file system");
+    Library::start_fs(tmp.str().c_str());
+
+    const std::string path = log_file_path();
+    REQUIRE(!path.empty());
+    CHECK_EQ(std::filesystem::path(path).parent_path(), std::filesystem::path(tmp / "logs"));
+    const std::string name = std::filesystem::path(path).filename().string();
+    CHECK(name.starts_with("log-") && name.ends_with(".log"));
+    size_t length = 0;
+    char small[4];
+    CHECK_EQ(sl_log_file_path(small, sizeof small, &length), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(length, path.size());
+
+    // The file starts with the tail, so it has the records from before it opened.
+    std::string text = read_host_file(path);
+    CHECK(contains(text, "info  test: before the file system\n"));
+    CHECK(contains(text, "sonarlib 0."));
+    CHECK(contains(text, "version 1.2.3"));
+
+    SL_INFO("test", "buffered");
+    CHECK(!contains(read_host_file(path), "buffered"));
+    sl_log_flush();
+    CHECK(contains(read_host_file(path), "buffered"));
+    SL_WARN("test", "at once");
+    CHECK(contains(read_host_file(path), "warn  test: at once\n"));
+
+    // Closing with the file system and reopening the same file, with what came in between.
+    SL_INFO("test", "kept until shutdown");
+    sl_fs_shutdown();
+    CHECK(contains(read_host_file(path), "kept until shutdown"));
+    CHECK_EQ(sl_log_file_path(nullptr, 0, nullptr), SL_ERROR_NOT_FOUND);
+    SL_INFO("test", "between file systems");
+    CHECK(!contains(read_host_file(path), "between file systems"));
+    Library::start_fs(tmp.str().c_str());
+    CHECK_EQ(log_file_path(), path);
+    text = read_host_file(path);
+    CHECK(contains(text, "between file systems"));
+    CHECK_EQ(occurrences(text, "before the file system"), size_t{1});
+    CHECK_EQ(files(tmp / "logs", "log-", ".log").size(), size_t{1});
+}
+
+TEST_CASE("SL_INIT_NO_LOG_FILE writes no log file") {
+    TempDir tmp("no_file");
+    Library library(tmp.str().c_str(), SL_INIT_NO_LOG_FILE);
+    SL_WARN("test", "nowhere");
+    CHECK_EQ(sl_log_file_path(nullptr, 0, nullptr), SL_ERROR_NOT_FOUND);
+    CHECK(files(tmp / "logs", "log-", ".log").empty());
+}
+
+TEST_CASE("opening a log file deletes the oldest logs, reports and minidumps") {
+    TempDir tmp("rotation");
+    const std::string logs = tmp / "logs";
+    for (int i = 1; i <= 7; ++i) {
+        const std::string stamp = "2000010" + std::to_string(i) + "-120000-" + std::to_string(100 + i);
+        write_host_file(logs + "/log-" + stamp + ".log", "old\n");
+        write_host_file(logs + "/crash-" + stamp + ".txt", "old\n");
+        if (i <= 2)
+            write_host_file(logs + "/crash-" + stamp + ".dmp", "old\n");
+    }
+    write_host_file(logs + "/notes.txt", "mine\n");
+    write_host_file(logs + "/log-notes.txt", "mine\n");
+    std::filesystem::create_directories(logs + "/log-dir.log");
+
+    Library library(tmp.str().c_str());
+    const std::vector<std::string> kept_logs = files(logs, "log-", ".log");
+    REQUIRE_EQ(kept_logs.size(), size_t{SL_LOG_FILES_KEPT + 1}); // the directory is never touched
+    CHECK_EQ(kept_logs[0], std::string("log-20000104-120000-104.log"));
+    CHECK(std::find(kept_logs.begin(), kept_logs.end(), std::filesystem::path(log_file_path()).filename().string()) !=
+          kept_logs.end());
+    const std::vector<std::string> reports = files(logs, "crash-", ".txt");
+    REQUIRE_EQ(reports.size(), size_t{SL_CRASH_REPORTS_KEPT - 1});
+    CHECK_EQ(reports[0], std::string("crash-20000104-120000-104.txt"));
+    CHECK_EQ(files(logs, "crash-", ".dmp").size(), size_t{2});
+    CHECK(sonar::test::host_exists(logs + "/notes.txt"));
+    CHECK(sonar::test::host_exists(logs + "/log-notes.txt"));
+    CHECK(sonar::test::host_exists(logs + "/log-dir.log"));
+}
+
+TEST_CASE("the settings snapshot lists the values in effect") {
+    Library library;
+    CHECK(sonar::settings_snapshot().empty());
+    static const char* const backends[] = {"auto", "vulkan"};
+    sl_setting_desc desc{};
+    sl_setting setting{};
+    desc.key = "port.video.vsync";
+    desc.type = SL_SETTING_BOOL;
+    desc.default_int = 1;
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+    desc = {};
+    desc.key = "port.audio.volume";
+    desc.type = SL_SETTING_INT;
+    desc.default_int = 100;
+    desc.max_int = 100;
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(setting, 40), SL_OK);
+    desc = {};
+    desc.key = "port.video.scale";
+    desc.type = SL_SETTING_FLOAT;
+    desc.default_float = 1.5;
+    desc.max_float = 4.0;
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+    desc = {};
+    desc.key = "port.player.name";
+    desc.type = SL_SETTING_STRING;
+    desc.default_string = "say \"hi\"\n";
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+    REQUIRE_EQ(sl_settings_override("port.video.backend=vulkan"), SL_OK);
+    desc = {};
+    desc.key = "port.video.backend";
+    desc.type = SL_SETTING_CHOICE;
+    desc.choices = backends;
+    desc.choice_count = 2;
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+
+    const std::string snapshot(sonar::settings_snapshot());
+    CHECK_EQ(snapshot, std::string("port.video.vsync = true\n"
+                                   "port.audio.volume = 40\n"
+                                   "port.video.scale = 1.5\n"
+                                   "port.player.name = \"say \\\"hi\\\"\\u000A\"\n"
+                                   "port.video.backend = \"vulkan\" # override\n"));
+}
+
+TEST_CASE("describe leaves out what does not fit and says so") {
+    sonar::Settings settings;
+    for (const char* key : {"port.a", "port.b"}) {
+        sl_setting_desc desc{};
+        desc.key = key;
+        desc.type = SL_SETTING_INT;
+        desc.default_int = 1;
+        desc.max_int = 9;
+        uint32_t id = 0;
+        REQUIRE_EQ(settings.declare(desc, id), SL_OK);
+    }
+    char out[64];
+    CHECK_EQ(settings.describe(out, sizeof out), std::strlen("port.a = 1\nport.b = 1\n"));
+    CHECK_EQ(out, "port.a = 1\nport.b = 1\n");
+    CHECK_EQ(settings.describe(out, 40), std::strlen("port.a = 1\n# more settings than fit\n"));
+    CHECK_EQ(out, "port.a = 1\n# more settings than fit\n");
+    CHECK_EQ(settings.describe(out, 8), size_t{0});
+    CHECK_EQ(out, "");
+}
+
+TEST_CASE("crash reports have every section") {
+    TempDir tmp("report");
+    Library library;
+    sl_setting_desc desc{};
+    sl_setting setting{};
+    desc.key = "port.crash.level";
+    desc.type = SL_SETTING_INT;
+    desc.default_int = 3;
+    desc.max_int = 10;
+    REQUIRE_EQ(sl_settings_register(&desc, &setting), SL_OK);
+
+    static sonar::LogTail tail;
+    tail.clear();
+    for (int i = 0; i < 3; ++i) {
+        const std::string line = "[   0.000] info  test: tail " + std::to_string(i) + "\n";
+        tail.push(line.data(), line.size());
+    }
+    static sonar::CrashInfo info;
+    std::snprintf(info.app, sizeof info.app, "report-test");
+    std::snprintf(info.port_version, sizeof info.port_version, "2.0.0-beta");
+    info.package_version[0] = '\0';
+    info.tail = &tail;
+
+    const std::string path = tmp / "report.txt";
+    const sonar::NativeFile out = sonar::native_open(path.c_str(), false);
+    REQUIRE(out != sonar::no_file);
+    sonar::CrashCause cause;
+#if defined(SL_PLATFORM_WINDOWS)
+    cause.exception_code = 0xC0000005u;
+#else
+    cause.signal = SIGSEGV;
+#endif
+    cause.address = reinterpret_cast<const void*>(uintptr_t{0x1234});
+    sonar::write_crash_report(out, cause, info);
+    sonar::native_close(out);
+
+    const std::string text = read_host_file(path);
+    CHECK(text.starts_with("sonarlib crash report\n"));
+#if defined(SL_PLATFORM_WINDOWS)
+    CHECK(contains(text, "cause: access violation 0xc0000005, address 0x1234\n"));
+#else
+    CHECK(contains(text,
+                   "cause: SIGSEGV (invalid memory access), signal " + std::to_string(SIGSEGV) + ", address 0x1234\n"));
+#endif
+    CHECK(contains(text, "\napp: report-test\n"));
+    CHECK(contains(text, "\nport version: 2.0.0-beta\n"));
+    CHECK(contains(text, "\npackage version: unknown\n"));
+    CHECK(contains(text, "\nsonarlib version: 0."));
+    CHECK(contains(text, "\nprocess: "));
+    CHECK(contains(text, " UTC\n"));
+    CHECK(contains(text, "\nlog file: none\n"));
+    CHECK(contains(text, "\n\nstack:\n"));
+    CHECK(contains(text, "\nlog tail:\n[   0.000] info  test: tail 0\n[   0.000] info  test: tail 1\n"));
+    CHECK(contains(text, "\nsettings in effect:\nport.crash.level = 3\n"));
+    // The sections come in order.
+    CHECK(text.find("stack:") < text.find("log tail:"));
+    CHECK(text.find("log tail:") < text.find("settings in effect:"));
+}
+
+#if !defined(SL_PLATFORM_WINDOWS)
+
+namespace {
+
+struct sigaction current_action(int signal) {
+    struct sigaction action{};
+    sigaction(signal, nullptr, &action);
+    return action;
+}
+
+bool same_handler(const struct sigaction& a, const struct sigaction& b) {
+    return (a.sa_flags & SA_SIGINFO) == (b.sa_flags & SA_SIGINFO) &&
+           ((a.sa_flags & SA_SIGINFO) ? a.sa_sigaction == b.sa_sigaction : a.sa_handler == b.sa_handler);
+}
+
+enum class Crash { segv, abort, overflow };
+
+[[gnu::noinline]] int recurse(int depth) {
+    volatile char frame[1024];
+    frame[0] = static_cast<char>(depth);
+    if (frame[0] == 0 && depth < 0)
+        return 0;
+    return recurse(depth + 1) + frame[0];
+}
+
+// Crashes a child that ran the library with the file system on `root`, and returns its wait status. The child
+// gets the default actions first, so it dies of the signal even where a sanitizer runtime handles it.
+int crash_child(const std::string& root, Crash how, volatile char* page) {
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    if (pid != 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return status;
+    }
+    const rlimit no_core{0, 0};
+    setrlimit(RLIMIT_CORE, &no_core);
+    for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
+        signal(number, SIG_DFL);
+    sl_log_console(0);
+    sl_init_desc desc{};
+    desc.app_name = "crash-test";
+    desc.port_version = "1.2.3";
+    desc.package_version = "pkg-7";
+    if (sl_init(&desc) != SL_OK)
+        _exit(10);
+    sl_fs_desc fs{};
+    fs.user_root = root.c_str();
+    fs.io_threads = 1;
+    if (sl_fs_init(&fs) != SL_OK)
+        _exit(11);
+    sl_setting_desc setting_desc{};
+    setting_desc.key = "port.crash.level";
+    setting_desc.type = SL_SETTING_INT;
+    setting_desc.default_int = 3;
+    setting_desc.max_int = 10;
+    sl_setting setting{};
+    if (sl_settings_register(&setting_desc, &setting) != SL_OK)
+        _exit(12);
+    SL_INFO("test", "the last record before the crash");
+    switch (how) {
+    case Crash::segv: page[0] = 1; break;
+    case Crash::abort: std::abort();
+    case Crash::overflow: (void)recurse(0); break;
+    }
+    _exit(13);
+}
+
+void check_report(const std::string& root, const char* cause) {
+    const std::string logs = root + "/logs";
+    const std::vector<std::string> reports = files(logs, "crash-", ".txt");
+    REQUIRE_EQ(reports.size(), size_t{1});
+    const std::string text = read_host_file(logs + "/" + reports[0]);
+    CHECK(text.starts_with("sonarlib crash report\n"));
+    CHECK(contains(text, std::string("\ncause: ") + cause));
+    CHECK(contains(text, "\napp: crash-test\n"));
+    CHECK(contains(text, "\nport version: 1.2.3\n"));
+    CHECK(contains(text, "\npackage version: pkg-7\n"));
+    const std::vector<std::string> log_files = files(logs, "log-", ".log");
+    REQUIRE_EQ(log_files.size(), size_t{1});
+    CHECK(contains(text, "/" + log_files[0] + "\n"));
+    // backtrace_symbols_fd writes one line per frame, each with its address in brackets.
+    const size_t stack = text.find("\nstack:\n");
+    REQUIRE(stack != std::string::npos);
+    CHECK(text.find("[0x", stack) < text.find("\nlog tail:\n"));
+    CHECK(contains(text, "info  test: the last record before the crash\n"));
+    CHECK(contains(text, "\nsettings in effect:\nport.crash.level = 3\n"));
+    // The handler wrote out the record the file's buffer held.
+    CHECK(contains(read_host_file(logs + "/" + log_files[0]), "the last record before the crash"));
+}
+
+} // namespace
+
+TEST_CASE("sl_init installs the crash handler and sl_shutdown removes it") {
+    const struct sigaction before = current_action(SIGSEGV);
+    {
+        Library library;
+        const struct sigaction during = current_action(SIGSEGV);
+        CHECK(!same_handler(before, during));
+        CHECK(during.sa_flags & SA_ONSTACK);
+        CHECK(same_handler(during, current_action(SIGABRT)));
+    }
+    CHECK(same_handler(before, current_action(SIGSEGV)));
+    {
+        Library library(nullptr, SL_INIT_NO_CRASH_HANDLER);
+        CHECK(same_handler(before, current_action(SIGSEGV)));
+    }
+}
+
+TEST_CASE("a segmentation fault writes a report and still kills the process") {
+    TempDir tmp("segv");
+    // A page the child faults on, at an address the parent knows.
+    void* page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(page != MAP_FAILED);
+    const int status = crash_child(tmp.str(), Crash::segv, static_cast<volatile char*>(page));
+    munmap(page, 4096);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGSEGV);
+    char address[32];
+    std::snprintf(address, sizeof address, "address 0x%llx\n",
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(page)));
+    check_report(tmp.str(), "SIGSEGV");
+    const std::vector<std::string> reports = files(tmp / "logs", "crash-", ".txt");
+    if (!reports.empty())
+        CHECK(contains(read_host_file(tmp / "logs" + "/" + reports[0]), address));
+}
+
+TEST_CASE("an abort writes a report and still kills the process") {
+    TempDir tmp("abort");
+    const int status = crash_child(tmp.str(), Crash::abort, nullptr);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGABRT);
+    check_report(tmp.str(), "SIGABRT");
+}
+
+// Sanitizer runtimes give the main thread an alternate stack of their own and report the overflow themselves.
+#if !SL_TEST_SANITIZED
+TEST_CASE("a stack overflow on the main thread writes a report") {
+    TempDir tmp("overflow");
+    const int status = crash_child(tmp.str(), Crash::overflow, nullptr);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGSEGV);
+    check_report(tmp.str(), "SIGSEGV");
+}
+#endif
+
+#endif

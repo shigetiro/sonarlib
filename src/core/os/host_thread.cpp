@@ -1,5 +1,7 @@
 #include "os/host_thread.hpp"
 
+#include "log/crash.hpp"
+
 #include <sonar/base/config.h>
 
 #include <chrono>
@@ -38,7 +40,9 @@ namespace {
 #if defined(SL_PLATFORM_WINDOWS)
 DWORD WINAPI host_entry(LPVOID param) {
     auto* thread = static_cast<HostThread*>(param);
+    crash_thread_begin();
     thread->fn(thread->arg);
+    crash_thread_end();
     return 0;
 }
 #else
@@ -50,7 +54,9 @@ pthread_t native_handle(const HostThread& thread) {
 
 void* host_entry(void* param) {
     auto* thread = static_cast<HostThread*>(param);
+    crash_thread_begin();
     thread->fn(thread->arg);
+    crash_thread_end();
     return nullptr;
 }
 #endif

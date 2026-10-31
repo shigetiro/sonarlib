@@ -5,6 +5,7 @@
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/fs.h>
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 
@@ -26,6 +27,23 @@ struct State {
 State& state() {
     static State instance;
     return instance;
+}
+
+// settings_snapshot()'s text, outside State so that reading it never runs a static initializer. A refresh writes
+// the buffer not published, under the settings lock, then publishes it.
+struct Snapshot {
+    static constexpr size_t capacity = 16 << 10;
+    char text[2][capacity];
+    size_t size[2];
+    std::atomic<uint32_t> published;
+};
+constinit Snapshot snapshot{};
+
+// After every change, with the settings lock held. Proportional to the number of settings, never per tick.
+void refresh_snapshot() {
+    const uint32_t next = snapshot.published.load(std::memory_order_relaxed) ^ 1u;
+    snapshot.size[next] = state().settings.describe(snapshot.text[next], Snapshot::capacity);
+    snapshot.published.store(next, std::memory_order_release);
 }
 
 // Runs every watch for one setting, outside the lock. The watches are copied first, so one may add or remove
@@ -73,6 +91,8 @@ sl_result change(sl_setting setting, Change&& fn) {
     {
         std::lock_guard lock(state().mutex);
         result = fn(state().settings, changed);
+        if (result == SL_OK)
+            refresh_snapshot();
     }
     notify_one(setting.id, changed);
     return result;
@@ -107,6 +127,8 @@ void settings_apply(sl_setting_apply mode) {
     {
         std::lock_guard lock(state().mutex);
         count = state().settings.apply(mode);
+        if (count)
+            refresh_snapshot();
     }
     notify_changed(mode, count);
 }
@@ -115,6 +137,12 @@ void settings_shutdown() {
     std::lock_guard lock(state().mutex);
     state().settings = Settings{};
     state().watch_count = 0;
+    refresh_snapshot();
+}
+
+std::string_view settings_snapshot() {
+    const uint32_t index = snapshot.published.load(std::memory_order_acquire);
+    return {snapshot.text[index], snapshot.size[index]};
 }
 
 } // namespace sonar
@@ -133,6 +161,8 @@ sl_result sl_settings_register(const sl_setting_desc* desc, sl_setting* out) {
     std::lock_guard lock(state().mutex);
     uint32_t id = 0;
     const sl_result result = state().settings.declare(*desc, id);
+    if (result == SL_OK)
+        refresh_snapshot();
     out->id = id;
     return result;
 }
@@ -211,6 +241,8 @@ sl_result sl_settings_override(const char* assignment) {
     {
         std::lock_guard lock(state().mutex);
         result = state().settings.override_assignment(assignment, id, changed);
+        if (result == SL_OK)
+            refresh_snapshot();
     }
     notify_one(id, changed);
     return result;
@@ -237,6 +269,8 @@ sl_result sl_settings_load_text(const char* text, size_t size, sl_settings_error
         std::lock_guard lock(state().mutex);
         result = state().settings.load(std::string_view(text ? text : "", size), parse_error);
         count = state().settings.changed(SL_SETTING_APPLY_NOW).size();
+        if (result == SL_OK)
+            refresh_snapshot();
     }
     if (error && result != SL_OK)
         *error = {parse_error.line, parse_error.column, parse_error.message};

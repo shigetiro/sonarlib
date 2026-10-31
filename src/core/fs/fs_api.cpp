@@ -1,6 +1,7 @@
 // The C API of fs.h over the global file system and the save registries.
 #include "fs/file_system.hpp"
 #include "fs/save_store.hpp"
+#include "log/log.hpp"
 
 #include <sonar/fs.h>
 
@@ -50,9 +51,18 @@ sl_result with_save(sl_save handle, Fn&& fn) {
 
 extern "C" {
 
-sl_result sl_fs_init(const sl_fs_desc* desc) { return global_file_system().start(desc); }
+sl_result sl_fs_init(const sl_fs_desc* desc) {
+    FileSystem& fs = global_file_system();
+    const sl_result result = fs.start(desc);
+    if (result == SL_OK && !(desc && (desc->flags & SL_FS_INIT_NO_USER_MOUNT)))
+        log_user_dirs(fs.user_dirs().data.c_str());
+    return result;
+}
 
-void sl_fs_shutdown(void) { global_file_system().stop(); }
+void sl_fs_shutdown(void) {
+    log_user_dirs(nullptr);
+    global_file_system().stop();
+}
 
 sl_result sl_fs_user_dir(sl_user_dir which, char* buffer, size_t capacity, size_t* length) {
     FileSystem& fs = global_file_system();

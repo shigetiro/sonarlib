@@ -269,10 +269,12 @@ Command-line flags override any setting. Changes that need resources rebuilt, su
 
 ## Logging and crashes
 
-- **Logging.** Structured, with per-module levels, written to `user:logs` and to the console.
+- **Logging.** Structured, with per-module levels, written to `user:logs` and to the console. Each run writes one file, `log-<UTC date>-<time>-<pid>.log`, that begins with the log tail, so records from before the file system started are in it. The last 5 runs' files are kept. Records are buffered without allocating and written at once at warn and above; otherwise when the buffer fills, when a record comes a second or more after the last write, and by the crash handler.
 - **Crashes.** A crash handler writes:
   - the log tail;
   - the active settings;
   - the port's version and package version;
   - a stack trace;
   - a platform minidump where available.
+
+  The report is `user:logs/crash-<the log file's stamp>.txt`, or stderr while no log file is open; on Windows the minidump goes beside it. The last 5 of each are kept. The crash then proceeds as it would without the handler, so a debugger, a sanitizer or the host's core dump still sees it. POSIX hosts use signal handlers on an alternate stack and Windows an unhandled-exception filter; [log.h](../include/sonar/log.h) has the details.

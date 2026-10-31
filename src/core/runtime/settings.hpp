@@ -52,6 +52,10 @@ class Settings {
     // the settings whose value in effect changed.
     sl_result load(std::string_view text, toml::Error& error);
     sl_result save(String& out) const;
+    // Writes "key = value" for each registered setting, in registration order, with the value in effect as TOML
+    // spells it and "# override" after a command-line override. Settings that do not fit whole are left out and a
+    // last line says so. NUL-terminates `out` when capacity is not 0 and returns the length. Never allocates.
+    size_t describe(char* out, size_t capacity) const;
 
     // Applies the pending changes of one mode (TICK or FRAME) and returns how many values in effect changed;
     // changed(mode) lists them.
@@ -133,5 +137,8 @@ class Settings {
 void settings_apply(sl_setting_apply mode);
 // Forgets every setting and watch; sl_shutdown calls it while the allocator is still the game's.
 void settings_shutdown();
+// The settings in effect as describe() writes them, rewritten after every change, for crash reports. Reads one
+// atomic and returns a published buffer, so a signal handler may call it. Empty before the first change.
+std::string_view settings_snapshot();
 
 } // namespace sonar

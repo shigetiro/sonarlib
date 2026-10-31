@@ -1,5 +1,6 @@
 /* Compiled as C11: every public header must be valid C, because C game code calls the API directly (D8). */
 #include <sonar/base/endian.h>
+#include <sonar/log.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
@@ -7,13 +8,20 @@
 int sl_test_c_headers(void);
 
 int sl_test_c_headers(void) {
-    sl_init_desc desc = {.api_version = SL_API_VERSION, .app_name = "c-test", .log_level = SL_LOG_WARN};
+    sl_init_desc desc = {.api_version = SL_API_VERSION,
+                         .app_name = "c-test",
+                         .log_level = SL_LOG_WARN,
+                         .port_version = "1.0",
+                         .flags = SL_INIT_NO_LOG_FILE};
     if (sl_init(&desc) != SL_OK)
         return 1;
     unsigned char bytes[4];
     sl_store_be32(bytes, 0x01020304u);
     sl_setting missing = sl_settings_find("sonar.none.such");
-    int ok = missing.id == 0 && !sl_runtime_is_running() && sl_tick_count() == 0 && bytes[0] == 1 &&
+    sl_log_flush();
+    size_t length = 0;
+    const int no_file = sl_log_file_path(NULL, 0, &length) == SL_ERROR_NOT_FOUND;
+    int ok = missing.id == 0 && no_file && !sl_runtime_is_running() && sl_tick_count() == 0 && bytes[0] == 1 &&
              sl_load_be32(bytes) == 0x01020304u && sl_is_initialized();
     sl_shutdown();
     return ok ? 0 : 2;

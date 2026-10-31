@@ -16,6 +16,9 @@ add_library(sonar_core STATIC
     input/profile.cpp
     input/replay.cpp
     input/synthetic_backend.cpp
+    log/crash.cpp
+    log/log_api.cpp
+    log/log_file.cpp
     mem/arena.cpp
     os/cpu.cpp
     os/host_thread.cpp
@@ -39,7 +42,8 @@ target_include_directories(sonar_core
 target_link_libraries(sonar_core PUBLIC sonar::base)
 if(WIN32)
     # fs/user_dirs.cpp: SHGetKnownFolderPath (shell32), CoTaskMemFree (ole32), the FOLDERID GUIDs (uuid).
-    target_link_libraries(sonar_core PRIVATE shell32 ole32 uuid)
+    # log/crash.cpp: MiniDumpWriteDump and the stack walk (dbghelp).
+    target_link_libraries(sonar_core PRIVATE shell32 ole32 uuid dbghelp)
 endif()
 sl_target_defaults(sonar_core)
 

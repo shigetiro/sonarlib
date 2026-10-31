@@ -27,6 +27,10 @@ typedef enum sl_result {
     SL_ERROR_VERSION_MISMATCH = -9
 } sl_result;
 
+/* sl_init_desc.flags */
+#define SL_INIT_NO_LOG_FILE 0x1u      /* write no log file under user:logs (log.h) */
+#define SL_INIT_NO_CRASH_HANDLER 0x2u /* install no crash handler (log.h) */
+
 /* A zeroed field means its documented default. */
 typedef struct sl_init_desc {
     /* SL_API_VERSION of the headers the caller compiled against; 0 skips the check. */
@@ -37,9 +41,16 @@ typedef struct sl_init_desc {
     const char* app_name;
     /* Level for every log module without one of its own; SL_LOG_DEFAULT means SL_LOG_INFO. */
     sl_log_level log_level;
+    /* The port's version and the version of the packages its importer wrote, for logs and crash reports; NULL means
+       unknown. Copied, up to 63 bytes each. */
+    const char* port_version;
+    const char* package_version;
+    /* SL_INIT_* */
+    uint32_t flags;
 } sl_init_desc;
 
-/* Starts the library. NULL means every default. Main thread. */
+/* Starts the library, with the log tail, the crash handler and, once the user directories are mounted, the log
+   file (log.h). NULL means every default. Main thread. */
 SL_API sl_result sl_init(const sl_init_desc* desc);
 /* Stops the library; every object must have been released. Main thread. */
 SL_API void sl_shutdown(void);

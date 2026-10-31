@@ -3,7 +3,9 @@
 #include <sonar/base/log.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace sonar {
@@ -613,6 +615,70 @@ sl_result Settings::save(String& out) const {
         writer.value(leaf, value);
     }
     return writer.ok() ? SL_OK : SL_ERROR_OUT_OF_MEMORY;
+}
+
+size_t Settings::describe(char* out, size_t capacity) const {
+    static constexpr std::string_view more = "# more settings than fit\n";
+    if (capacity <= more.size()) {
+        if (capacity)
+            out[0] = '\0';
+        return 0;
+    }
+    // Room for the last line and the NUL stays free until the end.
+    const size_t limit = capacity - more.size() - 1;
+    size_t size = 0;
+    bool full = false;
+    const auto put = [&](std::string_view text) {
+        if (full || text.size() > limit - size) {
+            full = true;
+            return;
+        }
+        std::memcpy(out + size, text.data(), text.size());
+        size += text.size();
+    };
+    const auto put_string = [&](std::string_view text) {
+        put("\"");
+        for (const char c : text) {
+            const auto u = static_cast<unsigned char>(c);
+            if (c == '"' || c == '\\') {
+                const char escaped[2] = {'\\', c};
+                put({escaped, 2});
+            } else if (u < 0x20 || u == 0x7f) {
+                static constexpr char hex[] = "0123456789ABCDEF";
+                const char escaped[6] = {'\\', 'u', '0', '0', hex[u >> 4], hex[u & 15]};
+                put({escaped, 6});
+            } else {
+                put({&c, 1});
+            }
+        }
+        put("\"");
+    };
+    slots_.for_each([&](uint32_t, const Slot& slot) {
+        if (full || !slot.registered())
+            return;
+        const size_t start = size;
+        char text[32];
+        put(slot.key);
+        put(" = ");
+        switch (slot.type) {
+        case SL_SETTING_BOOL: put(slot.current.i ? "true" : "false"); break;
+        case SL_SETTING_INT:
+            put({text, static_cast<size_t>(std::to_chars(text, text + sizeof text, slot.current.i).ptr - text)});
+            break;
+        case SL_SETTING_FLOAT: put({text, toml::format_real(slot.current.f, text)}); break;
+        case SL_SETTING_STRING: put_string(slot.current.s); break;
+        case SL_SETTING_CHOICE: put_string(slot.choices[static_cast<size_t>(slot.current.i)]); break;
+        }
+        put(slot.has_override ? " # override\n" : "\n");
+        if (full)
+            size = start;
+    });
+    if (full) {
+        std::memcpy(out + size, more.data(), more.size());
+        size += more.size();
+    }
+    out[size] = '\0';
+    return size;
 }
 
 } // namespace sonar

@@ -150,6 +150,13 @@ sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc) {
     return desc ? r->draw(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
 }
 
+sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
+    Use r;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? r->copy(frame, *desc) : SL_ERROR_INVALID_ARGUMENT;
+}
+
 void sl_owner_begin(sl_frame* frame, uint64_t owner) {
     if (Use r; r)
         r->owner_begin(frame, owner);

@@ -17,6 +17,7 @@ struct Expected {
 
 constexpr Expected expected_shaders[] = {
     {"clear.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"copy.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1}},
     {"fullscreen.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 0}},
     {"mesh.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1}},
     {"mesh.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},

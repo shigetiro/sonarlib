@@ -547,6 +547,195 @@ TEST_CASE("a frame's hash covers its draws' texture bindings") {
     CHECK_EQ(stats().problems, 0u);
 }
 
+sl_texture make_copy_target(uint32_t width, uint32_t height) {
+    sl_texture_desc desc = texture_desc(width, height, SL_TEXTURE_RGBA8);
+    desc.data = nullptr;
+    desc.flags = SL_TEXTURE_COPY_TARGET;
+    return sl_texture_create(&desc);
+}
+
+sl_copy_desc copy_desc(sl_view view, sl_texture texture) {
+    sl_copy_desc desc{};
+    desc.view = view;
+    desc.texture = texture;
+    desc.format = SL_COPY_RGBA8;
+    return desc;
+}
+
+TEST_CASE("copy targets are RGBA8 of one level, and need no data") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    CHECK(make_copy_target(64, 32).id != 0);
+    sl_texture_desc desc = texture_desc(8, 8, SL_TEXTURE_RGBA8);
+    desc.flags = SL_TEXTURE_COPY_TARGET;
+    CHECK(sl_texture_create(&desc).id != 0); // with data: what it holds before the first copy
+    desc.mip_count = 2;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc.mip_count = 1;
+    desc.format = SL_TEXTURE_R8;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.flags = 0x2;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u); // an unknown flag
+    desc.flags = 0;
+    desc.data = nullptr;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u); // only a copy target goes without data
+}
+
+TEST_CASE("copies record within max_copies and refuse what GX cannot do") {
+    sl_render_desc rd = Library::hashing();
+    rd.max_copies = 2;
+    Library lib(rd);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_texture target = make_copy_target(640, 480);
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_copy_desc c = copy_desc(view, target);
+    CHECK_EQ(sl_frame_copy(nullptr, &c), SL_ERROR_INVALID_ARGUMENT); // problem 1: not the frame recording
+    CHECK_EQ(sl_frame_copy(f, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    auto refused = [&](sl_copy_desc bad) { return sl_frame_copy(f, &bad) == SL_ERROR_INVALID_ARGUMENT; };
+    sl_copy_desc bad = c;
+    bad.view = sl_view{0};
+    CHECK(refused(bad)); // 2
+    bad.view = sl_view{2};
+    CHECK(refused(bad)); // 3: not of this frame
+    bad = c;
+    bad.format = static_cast<sl_copy_format>(13);
+    CHECK(refused(bad)); // 4
+    bad.format = static_cast<sl_copy_format>(14);
+    CHECK(refused(bad)); // 5
+    bad = c;
+    bad.flags = 0x200;
+    CHECK(refused(bad)); // 6
+    bad = c;
+    bad.filter[0] = 127;
+    CHECK(refused(bad)); // 7: two 6-bit coefficients make at most 126
+    bad.filter[0] = 0;
+    bad.filter[1] = 190;
+    CHECK(refused(bad)); // 8: three make at most 189
+    bad = c;
+    bad.gamma = -1.0f;
+    CHECK(refused(bad)); // 9
+    bad.gamma = NAN;
+    CHECK(refused(bad)); // 10
+    c.flags = SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH;
+    c.filter[0] = 126;
+    c.filter[1] = 189;
+    c.filter[2] = 126;
+    c.gamma = 2.2f;
+    CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
+    c.format = SL_COPY_XFB;
+    CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
+    CHECK_EQ(sl_frame_copy(f, &c), SL_ERROR_BUSY);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    const sl_render_stats s = stats();
+    CHECK_EQ(s.problems, 10u);
+    CHECK_EQ(s.overflows, 1u);
+    CHECK_EQ(s.frames_invalid, 0u);
+
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.copy_count, 2u);
+    CHECK_EQ(r.copies[0].format, SL_COPY_RGBA8);
+    CHECK_EQ(r.copies[1].format, SL_COPY_XFB);
+    CHECK_EQ(r.copies[1].filter[1], 189);
+}
+
+TEST_CASE("the null sink checks each copy's texture and source against the main target") {
+    sl_render_desc rd = Library::hashing();
+    rd.width = 320;
+    rd.height = 240;
+    Library lib(rd);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_texture whole = make_copy_target(320, 240);
+    const sl_texture small = make_copy_target(64, 64);
+    const sl_texture plain = make_texture();
+    // The problems the sink finds in a frame of this one copy.
+    auto problems = [](const sl_copy_desc& in) {
+        const uint64_t before = stats().problems;
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        sl_copy_desc c = in;
+        c.view = sl_frame_view(f, &vd);
+        CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return stats().problems - before;
+    };
+    sl_copy_desc c = copy_desc(sl_view{1}, whole);
+    CHECK_EQ(problems(c), 0u); // all of the target
+    c.source = {300, 200, 20, 40};
+    CHECK_EQ(problems(c), 0u);
+    c.source = {301, 200, 20, 40};
+    CHECK_EQ(problems(c), 1u); // past the right edge
+    c.source = {-1, 0, 20, 40};
+    CHECK_EQ(problems(c), 1u);
+    c.source = {0, 0, 20, 0};
+    CHECK_EQ(problems(c), 1u); // empty
+    c.source = {0, 0, 1, 1};
+    c.flags = SL_COPY_HALF;
+    CHECK_EQ(problems(c), 1u); // nothing left to halve
+    c.texture = small;
+    c.source = {0, 0, 128, 128};
+    CHECK_EQ(problems(c), 0u); // halved, it fits
+    c.flags = 0;
+    CHECK_EQ(problems(c), 1u); // whole, it does not
+    c.source = {};
+    c.texture = plain;
+    CHECK_EQ(problems(c), 1u); // not a copy target
+    c.texture = sl_texture{0};
+    CHECK_EQ(problems(c), 1u);
+    c.texture = whole;
+    c.clear_depth = INFINITY;
+    CHECK_EQ(problems(c), 1u);
+    c.clear_depth = 1.0f;
+    c.clear_color.y = NAN;
+    CHECK_EQ(problems(c), 1u);
+    c.clear_color.y = 0.0f;
+    sl_texture_release(whole);
+    CHECK_EQ(problems(c), 1u); // released
+}
+
+TEST_CASE("a frame's hash covers its copies") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_texture a = make_copy_target(640, 480);
+    const sl_texture b = make_copy_target(640, 480);
+    auto record = [](const sl_copy_desc* copy) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        (void)sl_frame_view(f, &vd);
+        if (copy)
+            CHECK_EQ(sl_frame_copy(f, copy), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_render_frame_hash();
+    };
+    sl_copy_desc c = copy_desc(sl_view{1}, a);
+    c.source = {8, 16, 32, 64};
+    const uint64_t first = record(&c);
+    CHECK_EQ(record(&c), first);
+    CHECK(record(nullptr) != first);
+    auto differs = [&](auto change) {
+        sl_copy_desc changed = c;
+        change(changed);
+        return record(&changed) != first;
+    };
+    CHECK(differs([&](sl_copy_desc& d) { d.texture = b; }));
+    CHECK(differs([](sl_copy_desc& d) { d.source.y = 17; }));
+    CHECK(differs([](sl_copy_desc& d) { d.source.height = 63; }));
+    CHECK(differs([](sl_copy_desc& d) { d.format = SL_COPY_RGB565; }));
+    CHECK(differs([](sl_copy_desc& d) { d.flags = SL_COPY_INTENSITY; }));
+    CHECK(differs([](sl_copy_desc& d) { d.filter[2] = 1; }));
+    CHECK(differs([](sl_copy_desc& d) { d.gamma = 1.7f; }));
+    CHECK(differs([](sl_copy_desc& d) { d.clear_color.w = 1.0f; }));
+    CHECK(differs([](sl_copy_desc& d) { d.clear_depth = std::nextafter(0.0f, 1.0f); }));
+    CHECK_EQ(record(&c), first);
+    CHECK_EQ(stats().problems, 0u);
+}
+
 // One stage that adds texture 0 to the rasterized color, and three swap tables past the identity.
 sl_combiner_desc combiner_desc() {
     sl_combiner_desc c{};
@@ -1252,6 +1441,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
     auto record = [](float x, bool reverse_snaps, bool joint = true) {
         const sl_mesh mesh = make_mesh();
         const sl_material material = make_material();
+        const sl_texture copy_target = make_copy_target(64, 64);
         sl_frame* f = sl_frame_begin();
         REQUIRE(f);
         sl_view_desc vd = view_desc(5);
@@ -1276,6 +1466,17 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         d.xform_count = 1;
         d.color = {0.5f, 0, 0, 1};
         CHECK_EQ(sl_draw(f, view, &d), SL_OK);
+        sl_copy_desc c = copy_desc(view, copy_target);
+        c.source = {16, 32, 64, 48};
+        c.format = SL_COPY_RGB5A3;
+        c.flags = SL_COPY_HALF | SL_COPY_FILTER | SL_COPY_CLEAR_COLOR;
+        c.filter[0] = 10;
+        c.filter[1] = 44;
+        c.filter[2] = 10;
+        c.gamma = 1.7f;
+        c.clear_color = {0.0f, 0.25f, 0.5f, 1.0f};
+        c.clear_depth = 0.5f;
+        CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
         CHECK_EQ(sl_xform_snap(f, reverse_snaps ? SL_ID(1, 1) : SL_ID(1, 0)), SL_OK);
         CHECK_EQ(sl_xform_snap(f, reverse_snaps ? SL_ID(1, 0) : SL_ID(1, 1)), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
@@ -1307,7 +1508,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         unjointed = record(1.0f, false, false);
     }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0x0f3118388d774a95ull;
+    constexpr uint64_t expected = 0x4c1d9b257742e04dull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set

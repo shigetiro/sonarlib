@@ -220,6 +220,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.views = out_views_.data();
     r.draw_count = cur.draw_count;
     r.draws = cur.draws.data();
+    r.copy_count = cur.copy_count;
+    r.copies = cur.copies.data();
     r.xform_count = cur.xform_count;
     r.xforms = out_xforms_.data();
     r.snaps = xform_cause_.data();

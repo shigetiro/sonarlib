@@ -6,14 +6,16 @@
 //   - every texture binding's sampler has known wrap modes and filters, and finite levels and bias;
 //   - every draw's range lies inside its mesh, and is not empty;
 //   - every view renders to SL_TARGET_MAIN, with a viewport of no negative size;
+//   - every copy's texture is alive, a copy target and large enough, and its source lies inside the main target,
+//     at least 2 x 2 for a half copy, and has finite clear values;
 //   - every transform and camera holds finite values;
 //   - owners balance: no sl_owner_end without a begin, none left open, none nested past max_owner_depth;
 //   - no transform id appears twice.
 //
 // The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws
-// with their texture bindings and combiner parameters, snaps and forgets. Each value is written little-endian at its
-// own size, floats by their bits (decisions.md D27), handles by their ids, and nothing else: no padding, no pointers,
-// no serials. The same frame hashes the same on every host.
+// with their texture bindings and combiner parameters, copies, snaps and forgets. Each value is written little-endian
+// at its own size, floats by their bits (decisions.md D27), handles by their ids, and nothing else: no padding, no
+// pointers, no serials. The same frame hashes the same on every host.
 #pragma once
 
 #include "render/sink.hpp"
@@ -27,7 +29,8 @@ namespace sonar::render {
 
 class NullSink final : public RenderSink {
   public:
-    explicit NullSink(bool hash) : hash_(hash) {}
+    // The main target is width x height pixels.
+    NullSink(bool hash, uint32_t width, uint32_t height) : hash_(hash), width_(width), height_(height) {}
 
     void destroy() override { mem_delete(this); }
     void mesh_created(uint32_t, const Mesh&, const void*, const void*) override {}
@@ -41,6 +44,7 @@ class NullSink final : public RenderSink {
 
   private:
     bool hash_;
+    uint32_t width_, height_;
     uint32_t logged_frames_ = 0; // frames whose problems were logged
     sl_hash_state state_;
 };

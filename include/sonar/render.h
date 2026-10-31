@@ -25,8 +25,8 @@
    black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
    (sl_render_read_pixels).
 
-   Not covered yet: render targets other than the main one, lights, copies, queries, 2D items, instancing, and a
-   classic material's state past its combiner (coordinate generation and lighting). */
+   Not covered yet: render targets other than the main one, lights, queries, 2D items, instancing, and a classic
+   material's state past its combiner (coordinate generation and lighting). */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -106,6 +106,7 @@ typedef struct sl_render_desc {
     uint32_t max_xform_refs;   /* per frame: the transforms all draws name together; 0: 2 * max_draws */
     uint32_t max_texture_refs; /* per frame: the texture bindings all draws make together; 0: max_draws */
     uint32_t max_snaps;        /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    uint32_t max_copies;       /* per frame: sl_frame_copy calls; 0: 64 */
     uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
     sl_render_sink sink;
     sl_gpu_backend backend; /* the GPU sink's */
@@ -547,6 +548,11 @@ typedef enum sl_texture_format {
     SL_TEXTURE_BC1 = 4     /* rows of 4 x 4 blocks of 8 bytes each (BC1, also called DXT1) */
 } sl_texture_format;
 
+/* sl_texture_desc.flags */
+#define SL_TEXTURE_COPY_TARGET                                                                                         \
+    0x1u /* copies write it (sl_frame_copy): RGBA8, one level; its data may be NULL, which                             \
+            starts it at zero */
+
 /* A 2D texture's size, format and texels. The data is read only during sl_texture_create: the GPU sink copies it
    to the device. It holds every level, the largest first, tightly packed: each level is half the one before in
    each side, rounded down to at least 1, and a BC1 level is whole blocks, so its rows and columns round up to a
@@ -556,6 +562,7 @@ typedef struct sl_texture_desc {
     sl_texture_format format;
     uint32_t mip_count; /* levels, at most down to 1 x 1; 0 or 1: one level */
     const void* data;   /* every level's texels */
+    uint32_t flags;     /* SL_TEXTURE_* */
     const char* debug_name;
 } sl_texture_desc;
 
@@ -588,7 +595,8 @@ SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);
 /* Creates a texture. The zero handle when the module is stopped, the desc is invalid (a side of 0 or above 16384,
-   an unknown format, more levels than the sides halve to, or no data) or max_textures are alive. Game thread. */
+   an unknown format or flag, more levels than the sides halve to, no data, or a copy target of another format or
+   more than one level) or max_textures are alive. Game thread. */
 SL_API sl_texture sl_texture_create(const sl_texture_desc* desc);
 /* Releases a texture, as sl_mesh_release. Game thread. */
 SL_API void sl_texture_release(sl_texture texture);
@@ -722,6 +730,71 @@ SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34*
    full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
 SL_API sl_result sl_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
+/* What a copy converts the target's pixels to: GX's copy formats, with the values its copy register gives them
+   (rendering.md, Copies). Each writes RGBA8 texels holding what a texture of that format samples: R4 and R8 red
+   in all four channels, R4 in its top 4 bits; RA4 and RA8 red, red, red and alpha, RA4 in 4 bits; RGB565 red,
+   green and blue in 5, 6 and 5 bits and alpha 255; RGB5A3 red, green and blue in 5 bits and alpha 255 where
+   alpha is 224 or more, otherwise alpha in 3 bits and red, green and blue in 4; RGBA8 as it is; A8, G8 and B8
+   that channel in all four; RG8 red, red, red, green; GB8 green, green, green, blue; XFB red, green, blue and
+   255. A value kept to fewer bits repeats them below, as a texture of that format decodes, so all ones is 255. */
+typedef enum sl_copy_format {
+    SL_COPY_R4 = 0,
+    SL_COPY_R8_1 = 1, /* the same as SL_COPY_R8 */
+    SL_COPY_RA4 = 2,
+    SL_COPY_RA8 = 3,
+    SL_COPY_RGB565 = 4,
+    SL_COPY_RGB5A3 = 5,
+    SL_COPY_RGBA8 = 6,
+    SL_COPY_A8 = 7,
+    SL_COPY_R8 = 8,
+    SL_COPY_G8 = 9,
+    SL_COPY_B8 = 10,
+    SL_COPY_RG8 = 11,
+    SL_COPY_GB8 = 12,
+    SL_COPY_XFB = 15
+} sl_copy_format;
+
+/* sl_copy_desc.flags */
+#define SL_COPY_HALF                                                                                                   \
+    0x1u /* each texel is a 2 x 2 block of the source averaged, rounding down; a depth                                 \
+            copy takes the block's bottom-right pixel */
+#define SL_COPY_DEPTH                                                                                                  \
+    0x2u                           /* reads the 24-bit depth instead of the color: its top, middle and bottom bytes    \
+                                      as red, green and blue, and alpha 255 */
+#define SL_COPY_INTENSITY 0x4u     /* converts red, green and blue to GX's Y, U and V before the format */
+#define SL_COPY_NO_ALPHA 0x8u      /* reads alpha as 255, as from a framebuffer format without alpha */
+#define SL_COPY_CLAMP_TOP 0x10u    /* the filter's rows above the source read its top row instead */
+#define SL_COPY_CLAMP_BOTTOM 0x20u /* and those below it, its bottom row */
+#define SL_COPY_FILTER 0x40u       /* filters with sl_copy_desc.filter; otherwise 0, 64, 0 */
+#define SL_COPY_CLEAR_COLOR 0x80u  /* clears the source's color after the copy, to clear_color */
+#define SL_COPY_CLEAR_DEPTH 0x100u /* and its depth, to clear_depth */
+
+/* A rectangle of a view's target copied into a texture, as GX copies its framebuffer (rendering.md, Copies). The
+   copy reads each pixel's red, green, blue and alpha, or its depth; filters red, green and blue across the rows
+   above and below in 64ths, rounding down, and keeps them to 9 bits and then to at most 255, as GX does; raises
+   them to the power 1 / gamma; converts them to Y, U and V with SL_COPY_INTENSITY; and keeps the channels and
+   bits its format does. Rows past the target's edge read its edge. */
+typedef struct sl_copy_desc {
+    sl_view view;       /* runs after this view's draws, before the next view's */
+    sl_rect source;     /* in pixels of the view's target, inside it; zero width: all of it */
+    sl_texture texture; /* an SL_TEXTURE_COPY_TARGET texture at least the copy's size, written from its top left:
+                           the source's, or with SL_COPY_HALF half of it, rounded down */
+    sl_copy_format format;
+    uint32_t flags;    /* SL_COPY_* */
+    uint8_t filter[3]; /* the rows above, at and below each pixel, in 64ths, with SL_COPY_FILTER: GX's 7 coefficients
+                          of 6 bits summed by row (0 and 1, 2 to 4, 5 and 6), so at most 126, 189 and 126 */
+    float gamma;       /* GX's 1, 1.7 or 2.2; 0: 1 */
+    sl_vec4 clear_color;
+    float clear_depth; /* 0 (near) to 1 (far) */
+} sl_copy_desc;
+
+/* Adds a copy. A view's copies run in the order added, after all of its draws; a draw that samples the texture
+   before its copy runs reads what it held before. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view not
+   of this frame, an unknown format or flag, a filter row above its limit, or a gamma that is negative or not
+   finite; SL_ERROR_BUSY past max_copies. The texture and the source are checked by the sink at submit. Game
+   thread. */
+SL_API sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc);
+
 /* Opens an owner: transforms set with id 0 until the matching sl_owner_end get SL_ID(owner, 0), (owner, 1) and
    so on. Owners nest; each counts its own. Begin each owner once per frame, or its ids repeat. An unmatched
    begin or end is reported at submit. Game thread. */
@@ -779,6 +852,8 @@ typedef struct sl_resolved_frame {
     const sl_view_desc* views; /* cameras blended; the rest as the current frame has it */
     uint32_t draw_count;
     const sl_frame_draw* draws;
+    uint32_t copy_count;
+    const sl_copy_desc* copies; /* as the current frame has them */
     uint32_t xform_count;
     const sl_mat34* xforms; /* blended, indexed by sl_xform.id - 1 */
     const uint8_t* snaps;   /* sl_snap_cause per transform */

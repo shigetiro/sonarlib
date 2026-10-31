@@ -22,6 +22,7 @@ struct Capacities {
     uint32_t xform_refs = 8192;
     uint32_t texture_refs = 4096;
     uint32_t snaps = 256;
+    uint32_t copies = 64;
     uint32_t owner_depth = 16;
 };
 
@@ -56,6 +57,7 @@ struct sl_frame {
     uint32_t texture_ref_count = 0;
     uint32_t snap_count = 0;
     uint32_t forget_count = 0;
+    uint32_t copy_count = 0;
     bool snap_all = false;
     sonar::Vector<sl_view_desc> views;
     sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
@@ -66,6 +68,7 @@ struct sl_frame {
     sonar::Vector<sl_combiner_params> combiner_params;
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;
+    sonar::Vector<sl_copy_desc> copies;
     sonar::Vector<uint64_t> snaps;   // ids, as sl_xform_snap gave them
     sonar::Vector<uint64_t> forgets; // owner prefixes (the id >> 24), from sl_xform_forget before submit
 
@@ -82,6 +85,7 @@ struct sl_frame {
     sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
     uint32_t sorted_count = 0;
     sonar::Vector<uint8_t> draw_ok; // per draw, from the sink: its mesh, material, textures and range passed the checks
+    sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;
 

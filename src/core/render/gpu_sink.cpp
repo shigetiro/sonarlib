@@ -233,6 +233,7 @@ struct TextureMirror {
     gpu::Texture* texture = nullptr;
     uint32_t swizzle = swizzle_rgba;
     uint32_t size = 0; // the width in 16 bits and the height in 16 from bit 16
+    bool copy_target = false;
 };
 
 struct MaterialMirror {
@@ -258,6 +259,21 @@ struct DrawUniforms {
     uint32_t swizzle;
     uint32_t pad;
 };
+
+// copy.frag's uniform buffer, laid out as the shader declares it.
+struct CopyUniforms {
+    int32_t origin[2];
+    uint32_t format;
+    uint32_t flags;
+    int32_t row_min, row_max;
+    int32_t column_max;
+    float gamma_rcp;
+    uint32_t filter[3];
+    uint32_t pad;
+    float texel[2];
+    float pad2[2];
+};
+static_assert(sizeof(CopyUniforms) == 64);
 
 // mesh_combiner.frag's uniform buffer, laid out as the shader declares it.
 struct CombinerUniforms {
@@ -336,17 +352,20 @@ enum ShaderId : uint32_t {
     vs_mesh_combiner,
     vs_mesh_combiner_points,
     vs_clear,
+    vs_fullscreen,
     fs_mesh,
     fs_mesh_textured,
     fs_mesh_combiner,
     fs_solid_color,
+    fs_copy,
     shader_count
 };
 constexpr const char* shader_names[shader_count] = {
     "mesh.vert",          "mesh_color.vert",           "mesh_points.vert",    "mesh_color_points.vert",
     "mesh_uv.vert",       "mesh_color_uv.vert",        "mesh_uv_points.vert", "mesh_color_uv_points.vert",
-    "mesh_combiner.vert", "mesh_combiner_points.vert", "clear.vert",          "mesh.frag",
-    "mesh_textured.frag", "mesh_combiner.frag",        "solid_color.frag"};
+    "mesh_combiner.vert", "mesh_combiner_points.vert", "clear.vert",          "fullscreen.vert",
+    "mesh.frag",          "mesh_textured.frag",        "mesh_combiner.frag",  "solid_color.frag",
+    "copy.frag"};
 
 ShaderId mesh_vertex_shader(bool colored, bool points, bool uv) {
     return static_cast<ShaderId>(vs_mesh + (colored ? 1u : 0u) + (points ? 2u : 0u) + (uv ? 4u : 0u));
@@ -469,7 +488,7 @@ void store_columns(const Mat44& m, float (&out)[16]) {
 
 class GpuSink final : public RenderSink {
   public:
-    explicit GpuSink(bool hash) : checks_(hash) {}
+    GpuSink(bool hash, uint32_t width, uint32_t height) : checks_(hash, width, height) {}
     ~GpuSink() override;
 
     sl_result init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures);
@@ -548,12 +567,19 @@ class GpuSink final : public RenderSink {
     // Fills new buffers with data, or zeros where data is null, and submits the copy. Game thread.
     bool upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
                 uint32_t index_bytes, const void* index_data);
-    // Fills a new texture's levels from a texture's data, converted to format, through a transfer buffer of total
-    // bytes, and submits the copy. Game thread.
+    // Fills a new texture's levels from a texture's data, converted to format, or zeros where data is null, through
+    // a transfer buffer of total bytes, and submits the copy. Game thread.
     bool upload_texture(gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
                         const void* data);
     // Clears the main target to black and far depth.
     bool clear_target();
+    // Draws a clear of `kind` over the pass's viewport and scissor.
+    void draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKind kind, float depth, const sl_vec4& color);
+    // Begins the frame's pass on the main target: from black and far depth when first, otherwise from what it
+    // holds. The depth is kept between passes when the frame has copies, which read it.
+    gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth);
+    // Runs a copy that passed the checks, outside any pass. Main thread.
+    void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy);
 
     NullSink checks_;
     gpu::Device* device_ = nullptr;
@@ -566,6 +592,9 @@ class GpuSink final : public RenderSink {
     gpu::Texture* white_ = nullptr;
     gpu::Sampler* white_sampler_ = nullptr;
     gpu::GraphicsPipeline* clear_pipelines_[clear_kinds] = {};
+    gpu::GraphicsPipeline* copy_pipeline_ = nullptr;
+    bool depth_sampled_ = false;       // depth_ can be sampled, so depth copies run
+    bool depth_copy_logged_ = false;   // main thread
     Vector<MeshMirror> meshes_;        // by handle index
     Vector<MaterialMirror> materials_; // by handle index
     Vector<TextureMirror> textures_;   // by handle index
@@ -617,6 +646,7 @@ GpuSink::~GpuSink() {
             device_->release(slot.pipeline);
     for (gpu::GraphicsPipeline* p : clear_pipelines_)
         device_->release(p);
+    device_->release(copy_pipeline_);
     for (gpu::Shader* s : shaders_)
         device_->release(s);
     device_->release(color_);
@@ -663,11 +693,18 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
             return SL_ERROR_UNSUPPORTED;
         }
     }
-    for (gpu::Format f : {gpu::Format::d32_float, gpu::Format::d24_unorm, gpu::Format::d16_unorm})
-        if (device_->supports_format(f, gpu::TextureType::tex2d, gpu::texture_depth_target)) {
-            depth_format_ = f;
+    // The first format that copies can also read, else the first the GPU can draw to.
+    for (const bool sampled : {true, false}) {
+        for (gpu::Format f : {gpu::Format::d32_float, gpu::Format::d24_unorm, gpu::Format::d16_unorm})
+            if (device_->supports_format(f, gpu::TextureType::tex2d,
+                                         gpu::texture_depth_target | (sampled ? gpu::texture_sampler : 0u))) {
+                depth_format_ = f;
+                depth_sampled_ = sampled;
+                break;
+            }
+        if (depth_format_ != gpu::Format::invalid)
             break;
-        }
+    }
     if (depth_format_ == gpu::Format::invalid) {
         SL_ERROR("render", "the GPU has no depth format the GPU sink can use");
         return SL_ERROR_UNSUPPORTED;
@@ -682,7 +719,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     texture.debug_name = "main target";
     color_ = device_->create_texture(texture);
     texture.format = depth_format_;
-    texture.usage = gpu::texture_depth_target;
+    texture.usage = gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u);
     texture.debug_name = "main depth";
     depth_ = device_->create_texture(texture);
     if (!color_ || !depth_)
@@ -690,6 +727,17 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     for (uint32_t k = 0; k < clear_kinds; ++k)
         if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k))))
             return SL_ERROR_UNSUPPORTED;
+    {
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = shaders_[vs_fullscreen];
+        d.fragment = shaders_[fs_copy];
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0] = color_target(SL_BLEND_OPAQUE);
+        d.color_target_count = 1;
+        d.debug_name = "copy";
+        if (!(copy_pipeline_ = device_->create_pipeline(d)))
+            return SL_ERROR_UNSUPPORTED;
+    }
     if (!clear_target())
         return SL_ERROR_IO;
     if (!create_white())
@@ -846,6 +894,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* d
     t = {};
     t.id = id;
     t.size = (texture.width & 0xFFFFu) | (texture.height & 0xFFFFu) << 16;
+    t.copy_target = (texture.flags & SL_TEXTURE_COPY_TARGET) != 0;
     // RGB565 and BC1 become RGBA8 where the device cannot sample them, and BC1 too where its sides are not whole
     // blocks, which not every backend takes.
     const gpu::Caps& caps = device_->caps();
@@ -884,7 +933,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& texture, const void* d
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
     desc.format = format;
-    desc.usage = gpu::texture_sampler;
+    desc.usage = gpu::texture_sampler | (t.copy_target ? gpu::texture_color_target : 0u);
     desc.width = texture.width;
     desc.height = texture.height;
     desc.mip_levels = texture.mip_count;
@@ -919,13 +968,16 @@ bool GpuSink::upload_texture(gpu::Texture* made, const Texture& texture, gpu::Fo
             const uint32_t w = texture_level_side(texture.width, level), h = texture_level_side(texture.height, level);
             const size_t in_bytes = static_cast<size_t>(texture_level_bytes(texture.format, w, h));
             offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
-            if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB565)
+            if (!in)
+                std::memset(bytes + offset, 0, in_bytes); // a copy target without data
+            else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB565)
                 rgb565_to_rgba8(in, w, h, bytes + offset);
             else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_BC1)
                 bc1_to_rgba8(in, w, h, bytes + offset);
             else
                 std::memcpy(bytes + offset, in, in_bytes);
-            in += in_bytes;
+            if (in)
+                in += in_bytes;
             offset += gpu::format_bytes(format, w, h);
         }
         device_->unmap(transfer);
@@ -1280,25 +1332,91 @@ bool GpuSink::clear_target() {
     return device_->submit(cmd);
 }
 
+void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, ClearKind kind, float depth,
+                         const sl_vec4& color) {
+    device_->bind_pipeline(pass, clear_pipelines_[kind]);
+    const float vs[4] = {std::isnan(depth) ? 1.0f : std::clamp(depth, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};
+    const float fs[4] = {color.x, color.y, color.z, color.w};
+    device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
+    device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, fs, sizeof fs);
+    device_->draw(pass, 3, 1, 0, 0);
+}
+
+gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep_depth) {
+    // Each present starts from black and far depth, so what it shows depends on the resolved frame alone.
+    // Cycling lets the GPU keep reading the last frame while this one is drawn.
+    gpu::RenderPassDesc desc{};
+    desc.color[0] = {
+        color_,  0,    0, first ? gpu::LoadOp::clear : gpu::LoadOp::load, gpu::StoreOp::store, {0.0f, 0.0f, 0.0f, 1.0f},
+        nullptr, first};
+    desc.color_count = 1;
+    desc.depth = {depth_,
+                  first ? gpu::LoadOp::clear : gpu::LoadOp::load,
+                  keep_depth ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
+                  gpu::LoadOp::dont_care,
+                  gpu::StoreOp::dont_care,
+                  1.0f,
+                  0,
+                  first};
+    return device_->begin_render_pass(cmd, desc);
+}
+
+void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy) {
+    const TextureMirror& t = textures_[handle_index(copy.texture.id)];
+    if (!t.texture || !t.copy_target)
+        return; // reported when it was made
+    if ((copy.flags & SL_COPY_DEPTH) && !depth_sampled_) {
+        if (!depth_copy_logged_)
+            SL_WARN("render", "the GPU cannot sample the GPU sink's depth: depth copies are skipped");
+        depth_copy_logged_ = true;
+        return;
+    }
+    // Checked at submit against the same target size.
+    const bool whole = copy.source.width == 0;
+    const int32_t x = whole ? 0 : copy.source.x, y = whole ? 0 : copy.source.y;
+    const uint32_t w = whole ? width_ : copy.source.width, h = whole ? height_ : copy.source.height;
+    const bool half = (copy.flags & SL_COPY_HALF) != 0;
+    const uint32_t out_w = half ? w / 2 : w, out_h = half ? h / 2 : h;
+
+    CopyUniforms u{};
+    u.origin[0] = x;
+    u.origin[1] = y;
+    u.format = static_cast<uint32_t>(copy.format);
+    u.flags = copy.flags;
+    u.row_min = (copy.flags & SL_COPY_CLAMP_TOP) ? y : 0;
+    u.row_max =
+        (copy.flags & SL_COPY_CLAMP_BOTTOM) ? y + static_cast<int32_t>(h) - 1 : static_cast<int32_t>(height_) - 1;
+    u.column_max = static_cast<int32_t>(width_) - 1;
+    u.gamma_rcp = copy.gamma > 0.0f ? 1.0f / copy.gamma : 1.0f;
+    const bool filtered = (copy.flags & SL_COPY_FILTER) != 0;
+    for (uint32_t i = 0; i < 3; ++i)
+        u.filter[i] = filtered ? copy.filter[i] : (i == 1 ? 64u : 0u);
+    u.texel[0] = 1.0f / static_cast<float>(width_);
+    u.texel[1] = 1.0f / static_cast<float>(height_);
+
+    gpu::RenderPassDesc desc{};
+    desc.color[0] = {t.texture, 0, 0, gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, false};
+    desc.color_count = 1;
+    gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
+    if (!pass)
+        return;
+    device_->bind_pipeline(pass, copy_pipeline_);
+    device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(out_w), static_cast<float>(out_h), 0.0f, 1.0f});
+    device_->set_scissor(pass, {0, 0, static_cast<int32_t>(out_w), static_cast<int32_t>(out_h)});
+    const gpu::TextureSamplerBinding sources[2] = {{color_, white_sampler_},
+                                                   {depth_sampled_ ? depth_ : white_, white_sampler_}};
+    device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, sources, 2);
+    device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+    device_->draw(pass, 3, 1, 0, 0);
+    device_->end_render_pass(pass);
+}
+
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     gpu::RenderPass* pass = nullptr;
+    const bool keep_depth = frame.copy_count != 0;
     if (cmd) {
-        // Each present starts from black and far depth, so what it shows depends on the resolved frame alone.
-        // Cycling lets the GPU keep reading the last frame while this one is drawn.
-        gpu::RenderPassDesc desc{};
-        desc.color[0] = {color_,  0,   0, gpu::LoadOp::clear, gpu::StoreOp::store, {0.0f, 0.0f, 0.0f, 1.0f},
-                         nullptr, true};
-        desc.color_count = 1;
-        desc.depth = {depth_,
-                      gpu::LoadOp::clear,
-                      gpu::StoreOp::dont_care,
-                      gpu::LoadOp::dont_care,
-                      gpu::StoreOp::dont_care,
-                      1.0f,
-                      0,
-                      true};
-        pass = device_->begin_render_pass(cmd, desc);
+        pass = begin_main_pass(cmd, true, keep_depth);
         if (!pass)
             device_->cancel(cmd);
     }
@@ -1339,16 +1457,12 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
         // does not apply to it.
         const uint32_t clears = view.flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
         if (clears) {
-            device_->bind_pipeline(pass, clear_pipelines_[clears == SL_VIEW_CLEAR_COLOR   ? clear_color
-                                                          : clears == SL_VIEW_CLEAR_DEPTH ? clear_depth
-                                                                                          : clear_both]);
             device_->set_viewport(pass, {vp.x, vp.y, vp.width, vp.height, 0.0f, 1.0f});
-            const float depth = std::isnan(view.clear_depth) ? 1.0f : std::clamp(view.clear_depth, 0.0f, 1.0f);
-            const float vs[4] = {depth, 0.0f, 0.0f, 0.0f};
-            const float fs[4] = {view.clear_color.x, view.clear_color.y, view.clear_color.z, view.clear_color.w};
-            device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, fs, sizeof fs);
-            device_->draw(pass, 3, 1, 0, 0);
+            draw_clear(cmd, pass,
+                       clears == SL_VIEW_CLEAR_COLOR   ? clear_color
+                       : clears == SL_VIEW_CLEAR_DEPTH ? clear_depth
+                                                       : clear_both,
+                       view.clear_depth, view.clear_color);
         }
         device_->set_viewport(pass, vp);
 
@@ -1465,8 +1579,39 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
             else
                 device_->draw(pass, count, 1, first, 0);
         }
+
+        // The view's copies, each between passes on the main target, then its clear in the next.
+        for (uint32_t c = 0; pass && c < frame.copy_count; ++c) {
+            const sl_copy_desc& copy = frame.copies[c];
+            if (copy.view.id != v + 1 || !current.copy_ok[c])
+                continue;
+            device_->end_render_pass(pass);
+            run_copy(cmd, copy);
+            pass = begin_main_pass(cmd, false, keep_depth);
+            const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
+            if (pass && after) {
+                const bool whole = copy.source.width == 0;
+                device_->set_viewport(pass, {0.0f, 0.0f, full_w, full_h, 0.0f, 1.0f});
+                device_->set_scissor(
+                    pass, whole ? gpu::Rect{0, 0, static_cast<int32_t>(width_), static_cast<int32_t>(height_)}
+                                : gpu::Rect{copy.source.x, copy.source.y, static_cast<int32_t>(copy.source.width),
+                                            static_cast<int32_t>(copy.source.height)});
+                draw_clear(cmd, pass,
+                           after == SL_COPY_CLEAR_COLOR   ? clear_color
+                           : after == SL_COPY_CLEAR_DEPTH ? clear_depth
+                                                          : clear_both,
+                           copy.clear_depth, copy.clear_color);
+            }
+        }
+        if (!pass)
+            break;
     }
-    device_->end_render_pass(pass);
+    if (pass)
+        device_->end_render_pass(pass);
+    else if (!present_failed_logged_) {
+        SL_ERROR("render", "the GPU sink could not resume a frame after a copy: the rest is not drawn");
+        present_failed_logged_ = true;
+    }
     if (!device_->submit(cmd) && !present_failed_logged_) {
         SL_ERROR("render", "the GPU sink could not submit a frame");
         present_failed_logged_ = true;
@@ -1508,7 +1653,8 @@ sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
 
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
                           uint32_t max_textures, bool hash, RenderSink** out) {
-    GpuSink* sink = mem_new<GpuSink>(hash);
+    GpuSink* sink =
+        mem_new<GpuSink>(hash, desc.width ? desc.width : default_width, desc.height ? desc.height : default_height);
     if (!sink)
         return SL_ERROR_OUT_OF_MEMORY;
     const sl_result result = sink->init(desc, max_meshes, max_materials, max_textures);

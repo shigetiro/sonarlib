@@ -4,6 +4,7 @@ add_library(sonar_shaders STATIC)
 add_library(sonar::shaders ALIAS sonar_shaders)
 sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     clear.vert.hlsl
+    copy.frag.hlsl
     fullscreen.vert.hlsl
     mesh.frag.hlsl
     mesh.vert.hlsl

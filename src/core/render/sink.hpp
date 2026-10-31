@@ -83,6 +83,7 @@ struct Texture {
     uint32_t height = 0;
     sl_texture_format format = SL_TEXTURE_RGBA8;
     uint32_t mip_count = 1;
+    uint32_t flags = 0; // SL_TEXTURE_*
     char name[debug_name_max] = {};
     bool released = false;
     uint64_t last_serial = 0;
@@ -144,7 +145,8 @@ class RenderSink {
     virtual void mesh_destroyed(uint32_t id) = 0;
     virtual void material_created(uint32_t id, const Material& material) = 0;
     virtual void material_destroyed(uint32_t id) = 0;
-    // A texture's data is read during the call only: every level, as Texture::data_bytes() counts them.
+    // A texture's data is read during the call only: every level, as Texture::data_bytes() counts them. A copy
+    // target's may be null: it starts at zero.
     virtual void texture_created(uint32_t id, const Texture& texture, const void* data) = 0;
     virtual void texture_destroyed(uint32_t id) = 0;
 

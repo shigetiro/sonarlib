@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6534ull; // "slframe4"
+constexpr uint64_t hash_seed = 0x736c6672616d6535ull; // "slframe5"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -114,6 +114,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
     w.u32(f.draw_count);
     w.u32(f.snap_count);
     w.u32(f.forget_count);
+    w.u32(f.copy_count);
     w.u32(f.snap_all ? 1 : 0);
     for (uint32_t i = 0; i < f.view_count; ++i) {
         const sl_view_desc& v = f.views[i];
@@ -200,6 +201,24 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
             for (const auto& size : params->texcoord_size)
                 w.u32(uint32_t{size[0]} | uint32_t{size[1]} << 16);
         }
+    }
+    for (uint32_t i = 0; i < f.copy_count; ++i) {
+        const sl_copy_desc& c = f.copies[i];
+        w.u32(c.view.id);
+        w.i32(c.source.x);
+        w.i32(c.source.y);
+        w.u32(c.source.width);
+        w.u32(c.source.height);
+        w.u32(c.texture.id);
+        w.u32(raw(c.format));
+        w.u32(c.flags);
+        w.u32(uint32_t{c.filter[0]} | uint32_t{c.filter[1]} << 8 | uint32_t{c.filter[2]} << 16);
+        w.f32(c.gamma);
+        w.f32(c.clear_color.x);
+        w.f32(c.clear_color.y);
+        w.f32(c.clear_color.z);
+        w.f32(c.clear_color.w);
+        w.f32(c.clear_depth);
     }
     // Sorted at submit, so the order they were given in does not count.
     for (uint32_t i = 0; i < f.snap_count; ++i)
@@ -288,6 +307,43 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                 SL_WARN("render", "frame %llu: draw %u has fog values that are not finite", serial, i);
         }
         f.draw_ok[i] = ok;
+    }
+
+    for (uint32_t i = 0; i < f.copy_count; ++i) {
+        const sl_copy_desc& c = f.copies[i];
+        const Texture* texture = resources.texture(c.texture.id, f.serial);
+        bool ok = texture && (texture->flags & SL_TEXTURE_COPY_TARGET);
+        if (!ok && p.add())
+            SL_WARN("render", "frame %llu: copy %u writes texture %08x, which is %s", serial, i, c.texture.id,
+                    texture                                  ? "not a copy target"
+                    : resources.textures.valid(c.texture.id) ? "released"
+                                                             : "stale or invalid");
+        const bool whole = c.source.width == 0;
+        const int64_t x = whole ? 0 : c.source.x, y = whole ? 0 : c.source.y;
+        const uint32_t w = whole ? width_ : c.source.width, h = whole ? height_ : c.source.height;
+        const bool half = (c.flags & SL_COPY_HALF) != 0;
+        const char* problem = nullptr;
+        if (x < 0 || y < 0 || x + w > width_ || y + h > height_)
+            problem = "outside the main target";
+        else if (h == 0 || (half && (w < 2 || h < 2)))
+            problem = "empty or too small to halve";
+        if (problem) {
+            ok = false;
+            if (p.add())
+                SL_WARN("render", "frame %llu: copy %u reads %lld, %lld, %u x %u, which is %s", serial, i,
+                        static_cast<long long>(x), static_cast<long long>(y), w, h, problem);
+        } else if (texture && ok && ((half ? w / 2 : w) > texture->width || (half ? h / 2 : h) > texture->height)) {
+            ok = false;
+            if (p.add())
+                SL_WARN("render", "frame %llu: copy %u is larger than texture \"%s\" (%u x %u)", serial, i,
+                        texture->name, texture->width, texture->height);
+        }
+        if (!finite(&c.clear_color.x, 4) || !std::isfinite(c.clear_depth)) {
+            ok = false;
+            if (p.add())
+                SL_WARN("render", "frame %llu: copy %u has clear values that are not finite", serial, i);
+        }
+        f.copy_ok[i] = ok;
     }
 
     f.problems = p.count();

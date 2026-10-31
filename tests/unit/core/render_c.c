@@ -41,13 +41,16 @@ int sl_test_render_c(void) {
     const unsigned char texels[4] = {255, 128, 0, 255};
     sl_texture_desc texture_desc = {.width = 1, .height = 1, .format = SL_TEXTURE_RGBA8, .data = texels};
     sl_texture texture = sl_texture_create(&texture_desc);
+    sl_texture_desc target_desc = {
+        .width = 32, .height = 32, .format = SL_TEXTURE_RGBA8, .flags = SL_TEXTURE_COPY_TARGET};
+    sl_texture target = sl_texture_create(&target_desc);
     sl_texture_binding binding = {
         .texture = texture,
         .sampler = {
             .wrap_u = SL_WRAP_CLAMP, .wrap_v = SL_WRAP_MIRROR, .min_filter = SL_FILTER_NEAREST, .lod_bias = -0.5f}};
 
-    int ok = mesh.id != 0 && material.id != 0 && texture.id != 0 && SL_ID(1, 0) != 0 && SL_ID(1, 0) != SL_ID(1, 1) &&
-             SL_ID(1, 0) != SL_ID(2, 0);
+    int ok = mesh.id != 0 && material.id != 0 && texture.id != 0 && target.id != 0 && SL_ID(1, 0) != 0 &&
+             SL_ID(1, 0) != SL_ID(1, 1) && SL_ID(1, 0) != SL_ID(2, 0);
     for (int n = 1; n <= 2; ++n) {
         sl_frame* frame = sl_frame_begin();
         sl_view_desc view_desc = {.camera = {.view = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}},
@@ -67,8 +70,14 @@ int sl_test_render_c(void) {
                              .textures = &binding,
                              .texture_count = 1,
                              .combiner_params = &params};
+        sl_copy_desc copy = {.view = view,
+                             .source = {0, 0, 64, 64},
+                             .texture = target,
+                             .format = SL_COPY_RA8,
+                             .flags = SL_COPY_HALF | SL_COPY_INTENSITY | SL_COPY_FILTER,
+                             .filter = {16, 32, 16}};
         ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 && sl_draw(frame, view, &draw) == SL_OK &&
-             sl_frame_submit(frame) == SL_OK;
+             sl_frame_copy(frame, &copy) == SL_OK && sl_frame_submit(frame) == SL_OK;
     }
     sl_resolved_frame resolved;
     memset(&resolved, 0, sizeof resolved);
@@ -81,8 +90,9 @@ int sl_test_render_c(void) {
          resolved.draws[0].desc.textures[0].texture.id == texture.id &&
          resolved.draws[0].desc.textures[0].sampler.wrap_v == SL_WRAP_MIRROR &&
          resolved.draws[0].desc.combiner_params && resolved.draws[0].desc.combiner_params->konst[0][0] == 300 &&
-         resolved.draws[0].desc.combiner_params->konst[0][1] == -2 && sl_render_frame_hash() != 0 &&
-         stats.frames_submitted == 2 && stats.problems == 0 && stats.textures == 1;
+         resolved.draws[0].desc.combiner_params->konst[0][1] == -2 && resolved.copy_count == 1 &&
+         resolved.copies[0].format == SL_COPY_RA8 && resolved.copies[0].filter[1] == 32 &&
+         sl_render_frame_hash() != 0 && stats.frames_submitted == 2 && stats.problems == 0 && stats.textures == 2;
 
     /* A wrap mode C can store in the enum, but C++ cannot: the sink reports it at submit. */
     sl_frame* frame = sl_frame_begin();
@@ -90,13 +100,17 @@ int sl_test_render_c(void) {
     sl_view view = sl_frame_view(frame, &view_desc);
     binding.sampler.wrap_u = (sl_wrap)9;
     sl_draw_desc draw = {.mesh = mesh, .material = material, .textures = &binding, .texture_count = 1};
-    ok = ok && sl_draw(frame, view, &draw) == SL_OK && sl_frame_submit(frame) == SL_OK;
+    /* And a copy format no GX has, refused as it is recorded. */
+    sl_copy_desc copy = {.view = view, .texture = target, .format = (sl_copy_format)99};
+    ok = ok && sl_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_ERROR_INVALID_ARGUMENT &&
+         sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
-    ok = ok && stats.problems == 1 && stats.frames_invalid == 1;
+    ok = ok && stats.problems == 2 && stats.frames_invalid == 1;
 
     sl_mesh_release(mesh);
     sl_material_release(material);
     sl_texture_release(texture);
+    sl_texture_release(target);
     sl_shutdown();
     sl_render_get_stats(&stats);
     ok = ok && !sl_render_is_initialized() && stats.frames_submitted == 0 && sl_frame_begin() == NULL;

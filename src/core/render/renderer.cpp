@@ -14,12 +14,13 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            draws.resize(caps.draws) && combiner_params.resize(caps.draws) && refs.resize(caps.xform_refs) &&
            texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) && forgets.resize(caps.snaps) &&
            owners.resize(caps.owner_depth) && trs.resize(caps.xforms) && local.resize(caps.xforms) &&
-           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && draw_ok.resize(caps.draws);
+           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && draw_ok.resize(caps.draws) &&
+           copies.resize(caps.copies) && copy_ok.resize(caps.copies);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
-    view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = 0;
+    view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = 0;
@@ -132,12 +133,22 @@ bool valid_material(const sl_material_desc& desc) {
            (!desc.combiner || valid_combiner(*desc.combiner));
 }
 
-// A texture's sides, format and levels; its data is read as data_bytes() of them.
+// A texture's sides, format and levels; its data is read as data_bytes() of them. A copy target is RGBA8 with one
+// level, and may have no data.
 bool valid_texture(const sl_texture_desc& desc) {
     constexpr uint32_t max_side = 16384;
+    const bool copy_target = (desc.flags & SL_TEXTURE_COPY_TARGET) != 0;
     return desc.width > 0 && desc.width <= max_side && desc.height > 0 && desc.height <= max_side &&
            raw(desc.format) <= SL_TEXTURE_BC1 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
-           desc.data;
+           (desc.flags & ~SL_TEXTURE_COPY_TARGET) == 0 && (desc.data || copy_target) &&
+           (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1));
+}
+
+// A copy's format, flags, filter and gamma; its view, texture and source are checked elsewhere.
+bool valid_copy(const sl_copy_desc& desc) {
+    const uint32_t format = raw(desc.format);
+    return (format <= SL_COPY_GB8 || format == SL_COPY_XFB) && (desc.flags & ~0x1FFu) == 0 && desc.filter[0] <= 126 &&
+           desc.filter[1] <= 189 && desc.filter[2] <= 126 && desc.gamma >= 0.0f && std::isfinite(desc.gamma);
 }
 
 uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : fallback; }
@@ -157,6 +168,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
     caps_.texture_refs = or_default(desc.max_texture_refs, caps_.draws);
     caps_.snaps = or_default(desc.max_snaps, 256);
+    caps_.copies = or_default(desc.max_copies, 64);
     caps_.owner_depth = or_default(desc.max_owner_depth, 16);
     snap_distance_ = desc.snap_distance;
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
@@ -181,7 +193,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         if (result != SL_OK)
             return result;
     } else {
-        sink_ = mem_new<NullSink>(hash);
+        sink_ = mem_new<NullSink>(hash, or_default(desc.width, 640), or_default(desc.height, 480));
         if (!sink_)
             return SL_ERROR_OUT_OF_MEMORY;
     }
@@ -297,6 +309,7 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     t.height = desc.height;
     t.format = desc.format;
     t.mip_count = desc.mip_count ? desc.mip_count : 1;
+    t.flags = desc.flags;
     copy_name(t.name, desc.debug_name);
     sink_->texture_created(id, t, desc.data);
     textures_.fetch_add(1, std::memory_order_relaxed);
@@ -459,6 +472,21 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     d.desc.xforms = desc.xform_count ? refs : nullptr;
     d.desc.textures = desc.texture_count ? textures : nullptr;
     d.desc.combiner_params = params;
+    return SL_OK;
+}
+
+sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (desc.view.id == 0 || desc.view.id > frame->view_count || !valid_copy(desc)) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (frame->copy_count == caps_.copies) {
+        count_overflow();
+        return SL_ERROR_BUSY;
+    }
+    frame->copies[frame->copy_count++] = desc;
     return SL_OK;
 }
 

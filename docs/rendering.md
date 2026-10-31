@@ -368,6 +368,17 @@ A copy operation has:
 
 Copies stay on the GPU. They scale with render scale by default. A kit can mark a copy *native size* when the game samples it at fixed texel positions.
 
+**In core today.** `sl_frame_copy` records a copy after a view's draws, into a texture created with `SL_TEXTURE_COPY_TARGET`. That texture is RGBA8 of one level, and a draw later in the frame or in a later frame samples it. The GPU sink ends the view's pass and runs `copy.frag` over the copy's size. It then resumes the pass and clears the source rectangle when the copy asks for it. The copy follows Dolphin's copy shader, in integers:
+
+- each pixel's color, or its 24-bit depth as three bytes;
+- the 2 x 2 average for a half copy, or the block's bottom-right pixel for depth;
+- the filter's three rows in 64ths, kept to 9 bits and then to 255, with the rows past the source clamped when asked and those past the target always;
+- the gamma;
+- the Y, U and V of an intensity copy;
+- the channels and bits of the format, written back as a texture of that format decodes them.
+
+GX's depth formats are its color formats applied to the depth's bytes, so Z8 is R8 of a depth copy and Z16 is RG8. The null sink checks each copy's texture and source against the main target, and the frame's hash covers the copies. Copies are not yet scaled with render scale, and they read only the main target. The `copies` scene checks every format and flag against values worked out by hand.
+
 **Display copies.** The copy of the final image to the video output becomes presentation. Its vertical filter and gamma are applied in the Exact tier and are optional otherwise.
 
 **Readbacks.** The CPU reading pixels back can affect gameplay. Twilight Princess uses `GXPeekZ` for visibility checks. sonarlib offers:

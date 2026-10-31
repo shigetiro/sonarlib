@@ -53,6 +53,7 @@ class Renderer {
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
     sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
+    sl_result copy(Frame* frame, const sl_copy_desc& desc);
     void owner_begin(Frame* frame, uint64_t owner);
     void owner_end(Frame* frame);
     sl_result xform_snap(Frame* frame, uint64_t id);

@@ -1,5 +1,5 @@
 /* Compiled as C11: texture.h must be valid C, because C game code decodes textures it builds at runtime. Decodes
-   one I8 tile through the C API. */
+   one I8 tile and a texture map through the C API. */
 #include <sonar/gx/texture.h>
 
 int sl_test_gx_texture_c(void);
@@ -21,5 +21,10 @@ int sl_test_gx_texture_c(void) {
         return 2;
     if (out[9] != 9)
         return 3;
+    sl_gx_register_state state;
+    sl_gx_register_state_init(&state);
+    sl_gx_texmap map;
+    if (!sl_gx_texmap_decode(&state, 7, &map) || map.width != 1 || map.wrap_s != SL_GX_CLAMP)
+        return 4;
     return 0;
 }

@@ -1,5 +1,6 @@
 // GX texture decoding (texture.h): tile sizes, texel placement across tiles and padding, each format's values to
-// RGBA8 and to its native target, palettes, CMPR as the GameCube decodes it and as BC1, and refused arguments.
+// RGBA8 and to its native target, palettes, CMPR as the GameCube decodes it and as BC1, refused arguments, and
+// texture maps from the registers.
 #include <sonar/gx/texture.h>
 
 #include "sl_test.hpp"
@@ -383,6 +384,81 @@ TEST_CASE("gx texture: invalid textures and targets decode nothing") {
     CHECK_EQ(sl_gx_texture_decoded_size(&ci, SL_GX_TARGET_RGBA8), size_t{0});
     ci.tlut_format = SL_GX_TL_IA8;
     CHECK_EQ(sl_gx_texture_decoded_size(&ci, SL_GX_TARGET_RGBA8), size_t{128});
+}
+
+TEST_CASE("gx texture: texture maps decode from the BP registers") {
+    sl_gx_register_state state;
+    sl_gx_register_state_init(&state);
+    sl_gx_texmap m;
+    REQUIRE_EQ(sl_gx_texmap_decode(&state, 0, &m), 1);
+    CHECK_EQ(m.width, 1u);
+    CHECK_EQ(m.height, 1u);
+    CHECK_EQ(m.levels, 1);
+    CHECK_EQ(m.wrap_s, SL_GX_CLAMP);
+    CHECK_EQ(m.min_filter, SL_GX_NEAR);
+
+    // Map 5, from 0xA1: a 256 x 64 CMPR texture at 0x123460 with a palette's TMEM address, repeating in s and
+    // mirrored in t, trilinear, biased by -1.5 and clamped, 4 anisotropic samples, LOD 1 to 10, preloaded.
+    const auto bp = [&](uint32_t reg, uint32_t value) { sl_gx_register_bp_write(&state, reg << 24 | value); };
+    bp(0xA1, 1u | 2u << 2 | 1u << 4 | 6u << 5 | 0xD0u << 9 | 2u << 19 | 1u << 21);
+    bp(0xA5, 0x10u | 0xA0u << 8);
+    bp(0xA9, 255u | 63u << 10 | 0xEu << 20);
+    bp(0xAD, 0x100u | 1u << 21);
+    bp(0xB1, 0x200u);
+    bp(0xB5, 0x123460u >> 5);
+    bp(0xB9, 0x3C1u | 2u << 10);
+    REQUIRE_EQ(sl_gx_texmap_decode(&state, 5, &m), 1);
+    CHECK_EQ(m.address, 0x123460u);
+    CHECK_EQ(m.width, 256u);
+    CHECK_EQ(m.height, 64u);
+    CHECK_EQ(m.format, SL_GX_TF_CMPR);
+    CHECK_EQ(m.wrap_s, SL_GX_REPEAT);
+    CHECK_EQ(m.wrap_t, SL_GX_MIRROR);
+    CHECK_EQ(m.mag_filter, SL_GX_LINEAR);
+    CHECK_EQ(m.min_filter, SL_GX_LIN_MIP_LIN);
+    CHECK_EQ(m.diagonal_lod, 0);
+    CHECK_EQ(m.lod_bias, -1.5f);
+    CHECK_EQ(m.lod_clamp, 1);
+    CHECK_EQ(m.max_aniso, 2);
+    CHECK_EQ(m.min_lod, 1.0f);
+    CHECK_EQ(m.max_lod, 10.0f);
+    CHECK_EQ(m.levels, 9); // max_lod allows 11, a 256-texel side has 9
+    CHECK_EQ(m.preloaded, 1);
+    CHECK_EQ(m.tmem_even, 0x2000u);
+    CHECK_EQ(m.tmem_odd, 0x4000u);
+    CHECK_EQ(m.tlut_address, 0x3C1u << 9);
+    CHECK_EQ(m.tlut_format, SL_GX_TL_RGB5A3);
+    sl_gx_texmap other;
+    REQUIRE_EQ(sl_gx_texmap_decode(&state, 1, &other), 1); // map 1's registers are 0x81 and on
+    CHECK_EQ(other.width, 1u);
+
+    // The minifying filter's 3 bits: the MIP filter in the low 2 (3 picks the nearest level, as 1 does), linear in
+    // the top one.
+    const uint8_t filters[8] = {SL_GX_NEAR,   SL_GX_NEAR_MIP_NEAR, SL_GX_NEAR_MIP_LIN, SL_GX_NEAR_MIP_NEAR,
+                                SL_GX_LINEAR, SL_GX_LIN_MIP_NEAR,  SL_GX_LIN_MIP_LIN,  SL_GX_LIN_MIP_NEAR};
+    for (uint32_t hw = 0; hw < 8; ++hw) {
+        bp(0x80, hw << 5);
+        REQUIRE_EQ(sl_gx_texmap_decode(&state, 0, &m), 1);
+        CHECK_EQ(m.min_filter, filters[hw]);
+    }
+    // Levels: max_lod rounds up, plus the first level; without a MIP filter, one.
+    bp(0x88, 127u | 127u << 10);
+    bp(0x84, 0x08u << 8);
+    bp(0x80, 1u << 5);
+    REQUIRE_EQ(sl_gx_texmap_decode(&state, 0, &m), 1);
+    CHECK_EQ(m.levels, 2);
+    bp(0x80, 0);
+    REQUIRE_EQ(sl_gx_texmap_decode(&state, 0, &m), 1);
+    CHECK_EQ(m.levels, 1);
+    // A positive bias, in 32nds.
+    bp(0x80, 0x7Fu << 9);
+    REQUIRE_EQ(sl_gx_texmap_decode(&state, 0, &m), 1);
+    CHECK_EQ(m.lod_bias, 127.0f / 32.0f);
+
+    CHECK_EQ(sl_gx_texmap_decode(&state, 8, &m), 0);
+    CHECK_EQ(m.width, 0u);
+    CHECK_EQ(sl_gx_texmap_decode(nullptr, 0, &m), 0);
+    CHECK_EQ(sl_gx_texmap_decode(&state, 0, nullptr), 0);
 }
 
 TEST_CASE("gx texture: the header is valid C") { CHECK_EQ(sl_test_gx_texture_c(), 0); }

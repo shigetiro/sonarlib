@@ -296,6 +296,8 @@ The decoders are in `formats/gx` (`sonar/gx/texture.h`). They take one mip level
 - edge LOD;
 - anisotropy, Presentation tier.
 
+`sl_gx_texmap_decode` reads one of the eight texture maps from the BP registers: its address, size, format and level count, its TMEM and palette state, and its sampler state as the hardware encodes it.
+
 ## Materials
 
 ### Classic materials

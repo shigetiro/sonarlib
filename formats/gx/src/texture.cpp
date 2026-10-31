@@ -307,3 +307,54 @@ size_t sl_gx_tlut_decode(sl_gx_tlut_format format, const void* tlut, uint32_t co
         put_tlut(dst + size_t{i} * 4, format, sl_load_be16(src + 2 * i));
     return size_t{count} * 4;
 }
+
+// The texture registers' layouts are those of Dolphin's Source/Core/VideoCommon/BPMemory.h, and the levels sampled
+// are as its TextureCacheBase.cpp counts them (GPL-2.0-or-later). Maps 0 to 3 have registers from 0x80, 4 to 7 from
+// 0xA0, each kind four apart.
+static_assert(sizeof(sl_gx_texmap) == 48, "sl_gx_texmap has padding");
+
+int sl_gx_texmap_decode(const sl_gx_register_state* state, uint32_t index, sl_gx_texmap* out) {
+    if (!out)
+        return 0;
+    std::memset(out, 0, sizeof(*out));
+    if (!state || index > 7)
+        return 0;
+    const uint32_t first = (index < 4 ? 0x80u : 0xA0u) + (index & 3);
+    const auto reg = [&](uint32_t kind) { return state->bp[first + kind * 4]; };
+    const uint32_t mode0 = reg(0), mode1 = reg(1), image0 = reg(2), image1 = reg(3), image2 = reg(4), image3 = reg(5),
+                   tlut = reg(6);
+
+    out->wrap_s = static_cast<uint8_t>(mode0 & 3);
+    out->wrap_t = static_cast<uint8_t>(mode0 >> 2 & 3);
+    out->mag_filter = static_cast<uint8_t>(mode0 >> 4 & 1);
+    // Bits 5 and 6 pick the MIP filter (0 none, 1 nearest, 2 linear, 3 nearest again); bit 7 the minifying filter.
+    const uint32_t mip = mode0 >> 5 & 3, linear = mode0 >> 7 & 1;
+    out->min_filter = static_cast<uint8_t>(mip == 0 ? linear : (mip == 2 ? 4 : 2) + linear);
+    out->diagonal_lod = static_cast<uint8_t>(mode0 >> 8 & 1);
+    out->lod_bias = static_cast<float>(static_cast<int8_t>(mode0 >> 9 & 0xFF)) / 32.0f;
+    out->max_aniso = static_cast<uint8_t>(mode0 >> 19 & 3);
+    out->lod_clamp = static_cast<uint8_t>(mode0 >> 21 & 1);
+    out->min_lod = static_cast<float>(mode1 & 0xFF) / 16.0f;
+    out->max_lod = static_cast<float>(mode1 >> 8 & 0xFF) / 16.0f;
+
+    out->width = (image0 & 0x3FF) + 1;
+    out->height = (image0 >> 10 & 0x3FF) + 1;
+    out->format = static_cast<uint8_t>(image0 >> 20 & 0xF);
+    out->tmem_even = (image1 & 0x7FFF) << 5;
+    out->preloaded = static_cast<uint8_t>(image1 >> 21 & 1);
+    out->tmem_odd = (image2 & 0x7FFF) << 5;
+    out->address = (image3 & 0xFFFFFF) << 5;
+    out->tlut_address = (tlut & 0x3FF) << 9;
+    out->tlut_format = static_cast<uint8_t>(tlut >> 10 & 3);
+
+    uint32_t levels = 1;
+    if (mip != 0) {
+        uint32_t size_levels = 1;
+        for (uint32_t size = out->width > out->height ? out->width : out->height; size > 1; size >>= 1)
+            ++size_levels;
+        levels = ((mode1 >> 8 & 0xFF) + 0xF) / 0x10 + 1;
+        levels = levels < size_levels ? levels : size_levels;
+    }
+    out->levels = static_cast<uint8_t>(levels);
+    return 1;
+}

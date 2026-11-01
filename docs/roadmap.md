@@ -97,7 +97,7 @@ The order puts the riskiest unknowns first:
 - The audio frame callback in interrupt context.
 - The null audio sink.
 
-**Exit:** the audio tests in [validation.md](validation.md) pass, with effects within tolerance of Dolphin's low-level DSP emulation.
+**Exit:** the audio tests in [validation.md](validation.md) pass, with the effects checked against models of the SDK's effect library. The comparisons with Dolphin's low-level DSP emulation wait for the first port whose decompilation has its audio modules: voices and the mix, the Dolby Pro Logic II rear encoding, and the effects against the decompiled library's own output.
 
 ## M6: First port, Animal Crossing
 

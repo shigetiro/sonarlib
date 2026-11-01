@@ -19,6 +19,15 @@ constexpr double sinc_beta = 7.0;
 // crossings a side ends about at Nyquist.
 constexpr double sinc_cutoff = 0.9;
 
+// A frame's reads of one voice: whether they have stopped, and from a fill source, the samples given and not yet
+// read, and how many more the frame reads.
+struct Reads {
+    bool stopped = false;
+    const float* filled = nullptr;
+    uint32_t left = 0;
+    uint64_t want = 0;
+};
+
 // Units in the source's data: nibbles, samples or bytes.
 uint64_t source_units(const sl_voice_source& source) {
     switch (raw(source.format)) {
@@ -30,13 +39,35 @@ uint64_t source_units(const sl_voice_source& source) {
     }
 }
 
+// The next sample of a fill source: from those it gave, else from a new call for what the frame still reads. A
+// source that gives none has ended, and the voice stops.
+float read_fill(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
+    if (reads.left == 0) {
+        const auto ask = static_cast<uint32_t>(std::clamp<uint64_t>(reads.want, 1, setup.fill_capacity));
+        const uint32_t got = std::min(voice.source.fill(voice.source.fill_user, setup.fill, ask), ask);
+        if (got == 0) {
+            voice.running = false;
+            reads.stopped = true;
+            return 0.0f;
+        }
+        reads.filled = setup.fill;
+        reads.left = got;
+        reads.want -= std::min<uint64_t>(reads.want, got);
+    }
+    --reads.left;
+    ++voice.current;
+    return clamp_sample(*reads.filled++);
+}
+
 // Reads the sample at the voice's address and moves past it, as the accelerator did: past a frame's last nibble it
-// loads the next header, and past `end` it loops or, without a loop, stops the voice and `reads_stopped` until the
-// frame ends.
-float read_sample(VoiceMix& voice, bool& reads_stopped) {
-    if (reads_stopped)
+// loads the next header, and past `end` it loops or, without a loop, stops the voice and its reads until the frame
+// ends.
+float read_sample(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
+    if (reads.stopped)
         return 0.0f;
     const sl_voice_source& source = voice.source;
+    if (raw(source.format) == SL_SAMPLE_FILL)
+        return read_fill(voice, setup, reads);
     const auto* data = static_cast<const uint8_t*>(source.data);
     uint32_t read = voice.current;
     float sample = 0.0f;
@@ -46,7 +77,7 @@ float read_sample(VoiceMix& voice, bool& reads_stopped) {
         uint32_t at = voice.current;
         if (sl_dsp_adpcm_decode(data, source.size, source.coefs, &voice.adpcm, &at, &value, 1) != 1) {
             // Only a source changed under a running voice can get here: check_source keeps `end` in the data.
-            reads_stopped = true;
+            reads.stopped = true;
             voice.running = false;
             return 0.0f;
         }
@@ -89,7 +120,7 @@ float read_sample(VoiceMix& voice, bool& reads_stopped) {
             }
         } else {
             voice.running = false;
-            reads_stopped = true;
+            reads.stopped = true;
         }
     }
     return sample;
@@ -102,25 +133,30 @@ void push_history(VoiceMix& voice, float sample) {
     voice.history[3] = sample;
 }
 
+// The console's 16.16 step for the voice's pitch.
+uint32_t exact_ratio(const sl_voice_params& params) {
+    return static_cast<uint32_t>(std::lround(static_cast<double>(params.pitch) * 65536.0));
+}
+
 // Resamples `count` console samples as the console did: the position is its 16.16, whole samples push into the
 // history, and the output lies `phase` of the way past its oldest.
-void resample_exact(VoiceMix& voice, const MixSetup& setup, uint32_t count, float* out, bool& reads_stopped) {
+void resample_exact(VoiceMix& voice, const MixSetup& setup, uint32_t count, float* out, Reads& reads) {
     const sl_voice_params& params = voice.params;
     const uint32_t interpolation = raw(params.interpolation);
     if (interpolation == SL_VOICE_INTERPOLATION_NONE) {
         for (uint32_t i = 0; i < count; ++i) {
-            out[i] = read_sample(voice, reads_stopped);
+            out[i] = read_sample(voice, setup, reads);
             push_history(voice, out[i]);
         }
         return;
     }
-    const auto ratio = static_cast<uint32_t>(std::lround(static_cast<double>(params.pitch) * 65536.0));
+    const uint32_t ratio = exact_ratio(params);
     const float* bank = setup.polyphase + size_t{params.polyphase_bank} * polyphase_phases * 4;
     uint32_t position = voice.phase;
     for (uint32_t i = 0; i < count; ++i) {
         position += ratio;
         while (position >= 0x10000) {
-            push_history(voice, read_sample(voice, reads_stopped));
+            push_history(voice, read_sample(voice, setup, reads));
             position -= 0x10000;
         }
         const float* h = voice.history;
@@ -136,23 +172,36 @@ void resample_exact(VoiceMix& voice, const MixSetup& setup, uint32_t count, floa
     voice.phase = position;
 }
 
-// Resamples `count` output samples by the windowed sinc. Output n lies at the source's n * step, with no lag: the
-// reads run ahead of it by the taps a side.
-void resample_liberty(VoiceMix& voice, const MixSetup& setup, uint32_t count, float* out, bool& reads_stopped) {
-    const sl_voice_params& params = voice.params;
+// The sinc's step through the source for the voice's pitch, in 2^-32 of a source sample, its cutoff as a fraction
+// of the source's Nyquist frequency, and the taps d from the position's whole sample, -reach < d <= reach, where
+// its kernel is nonzero.
+struct SincStep {
+    uint64_t step;
+    double cutoff;
+    int64_t reach;
+};
+
+SincStep sinc_step(const sl_voice_params& params, const MixSetup& setup) {
     // Without interpolation the console read one source sample per console sample, whatever the pitch.
     const double pitch = raw(params.interpolation) == SL_VOICE_INTERPOLATION_NONE ? 1.0 : params.pitch;
     const double step = pitch * setup.console_per_output;
-    const auto step_fixed = static_cast<uint64_t>(std::llround(step * 4294967296.0));
     const double cutoff = sinc_cutoff / std::clamp(step, 1.0, static_cast<double>(sinc_max_stretch));
-    // Taps d from the position's whole sample, -reach < d <= reach, where the kernel is nonzero.
-    const auto reach = static_cast<int64_t>(std::ceil(sinc_reach / cutoff));
-    const auto scale = static_cast<float>(cutoff * sinc_resolution);
+    return {static_cast<uint64_t>(std::llround(step * 4294967296.0)), cutoff,
+            static_cast<int64_t>(std::ceil(sinc_reach / cutoff))};
+}
+
+// Resamples `count` output samples by the windowed sinc. Output n lies at the source's n * step, with no lag: the
+// reads run ahead of it by the taps a side.
+void resample_liberty(VoiceMix& voice, const MixSetup& setup, uint32_t count, float* out, Reads& reads) {
+    const SincStep sinc = sinc_step(voice.params, setup);
+    const uint64_t step_fixed = sinc.step;
+    const int64_t reach = sinc.reach;
+    const auto scale = static_cast<float>(sinc.cutoff * sinc_resolution);
     constexpr uint64_t mask = sinc_history - 1;
     constexpr float last = static_cast<float>(sinc_reach * sinc_resolution);
     for (uint32_t i = 0; i < count; ++i) {
         while (voice.pushed <= voice.at + static_cast<uint64_t>(reach))
-            voice.ring[voice.pushed++ & mask] = read_sample(voice, reads_stopped);
+            voice.ring[voice.pushed++ & mask] = read_sample(voice, setup, reads);
         const float fraction = static_cast<float>(voice.at_fraction) / 4294967296.0f;
         float sum = 0.0f;
         float weights = 0.0f;
@@ -172,6 +221,21 @@ void resample_liberty(VoiceMix& voice, const MixSetup& setup, uint32_t count, fl
         voice.at += moved >> 32;
         voice.at_fraction = static_cast<uint32_t>(moved);
     }
+}
+
+// The source samples a frame of `count` samples reads: in Liberty, to the last output's furthest tap.
+uint64_t frame_reads(const VoiceMix& voice, const MixSetup& setup, uint32_t count) {
+    if (count == 0)
+        return 0;
+    if (setup.liberty) {
+        const SincStep sinc = sinc_step(voice.params, setup);
+        const uint64_t last = voice.at + ((uint64_t{voice.at_fraction} + sinc.step * (count - 1)) >> 32);
+        const uint64_t needed = last + static_cast<uint64_t>(sinc.reach) + 1;
+        return needed > voice.pushed ? needed - voice.pushed : 0;
+    }
+    if (raw(voice.params.interpolation) == SL_VOICE_INTERPOLATION_NONE)
+        return count;
+    return (uint64_t{voice.phase} + uint64_t{exact_ratio(voice.params)} * count) >> 16;
 }
 
 double bessel_i0(double x) {
@@ -211,6 +275,8 @@ void sinc_table(float* table) {
 }
 
 sl_result check_source(const sl_voice_source& source) {
+    if (raw(source.format) == SL_SAMPLE_FILL)
+        return source.fill ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
     const uint64_t units = source_units(source);
     if (!source.data || units == 0)
         return SL_ERROR_INVALID_ARGUMENT;
@@ -224,12 +290,14 @@ sl_result check_source(const sl_voice_source& source) {
 
 void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t frame, float* const* buses,
                float* scratch) {
-    bool reads_stopped = false;
+    Reads reads;
+    if (raw(voice.source.format) == SL_SAMPLE_FILL)
+        reads.want = frame_reads(voice, setup, count);
     sl_voice_params& params = voice.params;
     if (setup.liberty)
-        resample_liberty(voice, setup, count, scratch, reads_stopped);
+        resample_liberty(voice, setup, count, scratch, reads);
     else
-        resample_exact(voice, setup, count, scratch, reads_stopped);
+        resample_exact(voice, setup, count, scratch, reads);
 
     // In Liberty a ramp covers the frame's console samples in its output samples, each from the frame's start, so it
     // ends each frame where the console's did; and the low-pass keeps its response at the output rate.

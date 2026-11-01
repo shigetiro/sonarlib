@@ -27,6 +27,11 @@ namespace {
 thread_local bool in_callback = false;
 // Set while this thread runs an effect, with aux_mutex_ held.
 thread_local bool in_aux = false;
+// Set while this thread mixes, with voices_ held, where a fill callback may run.
+thread_local bool in_mix = false;
+
+// The floats a fill source may give at a time.
+constexpr uint32_t fill_capacity = 1024;
 
 class CallbackScope {
   public:
@@ -34,6 +39,14 @@ class CallbackScope {
     ~CallbackScope() { in_callback = false; }
     CallbackScope(const CallbackScope&) = delete;
     CallbackScope& operator=(const CallbackScope&) = delete;
+};
+
+class MixScope {
+  public:
+    MixScope() { in_mix = true; }
+    ~MixScope() { in_mix = false; }
+    MixScope(const MixScope&) = delete;
+    MixScope& operator=(const MixScope&) = delete;
 };
 
 class AuxScope {
@@ -74,7 +87,7 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             : desc_.frame_samples;
     if (!polyphase_.resize(polyphase_size) || !sinc_.resize(sinc_reach * sinc_resolution + 2) ||
         !slots_.resize(desc.max_voices) || !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) ||
-        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2))
+        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity))
         return SL_ERROR_OUT_OF_MEMORY;
     // The aux returns lag two frames, and in Liberty the most samples two frames hold; the folds lag one.
     const uint32_t aux_lag =
@@ -102,6 +115,8 @@ sl_result Engine::init(const sl_audio_desc& desc) {
     sinc_table(sinc_.data());
     setup_.polyphase = polyphase_.data();
     setup_.sinc = sinc_.data();
+    setup_.fill = fill_.data();
+    setup_.fill_capacity = fill_capacity;
     if (!setup_.liberty) {
         if (const sl_result result = resampler_.init(desc_.console_rate, desc_.output_rate, 2, desc_.frame_samples);
             result != SL_OK)
@@ -266,6 +281,8 @@ Engine::Slot* Engine::find(sl_voice voice) {
 }
 
 sl_voice Engine::voice_create() {
+    if (in_mix)
+        return sl_voice{0};
     std::lock_guard lock(voices_);
     const auto count = static_cast<uint32_t>(slots_.size());
     for (uint32_t n = 0; n < count; ++n) {
@@ -283,6 +300,8 @@ sl_voice Engine::voice_create() {
 }
 
 void Engine::voice_destroy(sl_voice voice) {
+    if (in_mix)
+        return;
     std::lock_guard lock(voices_);
     if (Slot* slot = find(voice)) {
         slot->alive = false;
@@ -292,6 +311,8 @@ void Engine::voice_destroy(sl_voice voice) {
 }
 
 sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
     if (const sl_result result = check_source(source); result != SL_OK)
         return result;
     std::lock_guard lock(voices_);
@@ -309,6 +330,8 @@ sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source
 }
 
 sl_result Engine::voice_set_params(sl_voice voice, const sl_voice_params& params) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
     // NaN fails every comparison, so it fails this one too.
     if (!(params.pitch >= 0.0f && params.pitch <= 64.0f) ||
         raw(params.interpolation) > SL_VOICE_INTERPOLATION_POLYPHASE || params.polyphase_bank >= polyphase_banks)
@@ -322,6 +345,8 @@ sl_result Engine::voice_set_params(sl_voice voice, const sl_voice_params& params
 }
 
 sl_result Engine::voice_run(sl_voice voice, bool run) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
     std::lock_guard lock(voices_);
     Slot* slot = find(voice);
     if (!slot)
@@ -333,6 +358,8 @@ sl_result Engine::voice_run(sl_voice voice, bool run) {
 }
 
 sl_result Engine::voice_get_state(sl_voice voice, sl_voice_state& state) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
     std::lock_guard lock(voices_);
     const Slot* slot = find(voice);
     if (!slot)
@@ -511,6 +538,7 @@ bool Engine::run_frame() {
     const uint32_t mode = mode_.load();
     {
         std::lock_guard lock(voices_);
+        MixScope scope;
         mix(frame, count, mode, with_aux);
     }
     const float* samples = output_.data();
@@ -531,7 +559,7 @@ bool Engine::run_frame() {
 sl_result Engine::step(uint32_t frames) {
     if (raw(desc_.pacing) != SL_AUDIO_PACE_MANUAL)
         return SL_ERROR_UNSUPPORTED;
-    if (in_callback)
+    if (in_callback || in_mix)
         return SL_ERROR_BUSY;
     std::lock_guard step_lock(stepping_);
     for (uint32_t n = 0; n < frames; ++n)

@@ -139,8 +139,17 @@ typedef enum sl_sample_format {
     SL_SAMPLE_DSP_ADPCM = 0, /* addresses are nibbles (sonar/base/adpcm.h) */
     SL_SAMPLE_PCM16_BE = 1,  /* addresses are samples, 2 bytes each, console order */
     SL_SAMPLE_PCM16_LE = 2,  /* host order */
-    SL_SAMPLE_PCM8 = 3       /* addresses are bytes, signed */
+    SL_SAMPLE_PCM8 = 3,      /* addresses are bytes, signed */
+    SL_SAMPLE_FILL = 4       /* samples from the source's fill callback; no data or addresses */
 } sl_sample_format;
+
+/* Gives a fill voice its next `count` source samples, at most, in `samples`, and returns how many it wrote; 0 ends
+   the stream, and the voice stops as one without a loop does at its end. It is asked once a frame for the samples
+   that frame reads, at its pitch, and again for the rest when it gives fewer. Samples are clamped to 16 bits, as
+   the console's were. It runs during the mix, on the thread mixing the frame: there the sl_voice_* functions and
+   sl_audio_step return SL_ERROR_BUSY, and sl_voice_create the zero handle. Once the voice gets another source or
+   is destroyed, it is not running and is never called again. */
+typedef uint32_t (*sl_voice_fill_fn)(void* user, float* samples, uint32_t count);
 
 /* What a voice plays. Addresses count from `data` in the format's units, as the accelerator's did, so a kit can pass
    the console's own: `data` is then the start of the ARAM arena (SL_MEM_ARENA_ARAM). */
@@ -159,6 +168,10 @@ typedef struct sl_voice_source {
     int16_t coefs[16];
     sl_dsp_adpcm_context adpcm;
     sl_dsp_adpcm_context loop_adpcm;
+    /* SL_SAMPLE_FILL: what gives its samples, a stream that only ends, without addresses; `current` then counts the
+       samples read. Data, size, loop, end, looping and stream are not used. */
+    sl_voice_fill_fn fill;
+    void* fill_user;
 } sl_voice_source;
 
 /* How a voice reads between its samples, in the Exact tier. In Liberty, both interpolations are the windowed sinc,
@@ -229,7 +242,8 @@ SL_API void sl_voice_destroy(sl_voice voice);
 
 /* Replaces what it plays, from the source's `current`, with its interpolation history cleared and its loop count at
    0. SL_ERROR_INVALID_ARGUMENT for an unknown format, no data, addresses past the data or out of order (current
-   and loop after end), or a DSP-ADPCM end on a frame header. Any thread. */
+   and loop after end), a DSP-ADPCM end on a frame header, or SL_SAMPLE_FILL without a fill callback. Any
+   thread. */
 SL_API sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source);
 /* Replaces its whole parameter block, ramps' values included. SL_ERROR_INVALID_ARGUMENT for a pitch that is
    negative, past 64 or not a number, an unknown interpolation, or a polyphase bank past 3. Any thread. */

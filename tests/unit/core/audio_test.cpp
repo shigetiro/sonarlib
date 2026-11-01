@@ -1383,3 +1383,142 @@ TEST_CASE("the output mode and the aux effects need audio started") {
     CHECK_EQ(sl_audio_set_mode(SL_AUDIO_MODE_STEREO), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, nullptr, nullptr), SL_ERROR_NOT_INITIALIZED);
 }
+
+namespace {
+
+// A fill source over `samples`, giving at most `most` a call, and what it was asked.
+struct Fill {
+    std::vector<float> samples;
+    uint32_t most = std::numeric_limits<uint32_t>::max();
+    size_t given = 0;
+    std::vector<uint64_t> call_frames; // the frame each call came in
+    sl_result busy[5] = {};            // in its first call: set_params, start, get_state, step, and set_source
+    sl_voice created{1};               // in its first call
+
+    static uint32_t fn(void* user, float* out, uint32_t count) {
+        auto* self = static_cast<Fill*>(user);
+        if (self->call_frames.empty()) {
+            sl_voice_params p{};
+            sl_voice_state state{};
+            sl_voice_source source{};
+            self->busy[0] = sl_voice_set_params(sl_voice{1}, &p);
+            self->busy[1] = sl_voice_start(sl_voice{1});
+            self->busy[2] = sl_voice_get_state(sl_voice{1}, &state);
+            self->busy[3] = sl_audio_step(1);
+            self->busy[4] = sl_voice_set_source(sl_voice{1}, &source);
+            self->created = sl_voice_create();
+        }
+        self->call_frames.push_back(sl_audio_frame_count());
+        const size_t n = std::min({size_t{count}, size_t{self->most}, self->samples.size() - self->given});
+        std::copy_n(self->samples.begin() + static_cast<std::ptrdiff_t>(self->given), n, out);
+        self->given += n;
+        return static_cast<uint32_t>(n);
+    }
+    sl_voice_source source() {
+        sl_voice_source s{};
+        s.format = SL_SAMPLE_FILL;
+        s.fill = &Fill::fn;
+        s.fill_user = this;
+        return s;
+    }
+};
+
+std::vector<uint8_t> le16(const std::vector<int16_t>& values) {
+    std::vector<uint8_t> bytes;
+    for (int16_t v : values) {
+        bytes.push_back(static_cast<uint8_t>(v & 0xff));
+        bytes.push_back(static_cast<uint8_t>(static_cast<uint16_t>(v) >> 8));
+    }
+    return bytes;
+}
+
+// The capture of `frames` frames of one voice playing `source` with `p`, and its state after.
+std::vector<float> one_voice(const sl_audio_desc& base, const sl_voice_source& source, const sl_voice_params& p,
+                             uint32_t frames, sl_voice_state* state = nullptr) {
+    Capture capture;
+    sl_audio_desc desc = base;
+    desc.capture_fn = &Capture::fn;
+    desc.capture_user = &capture;
+    Library library(desc);
+    const sl_voice voice = play(source, p);
+    REQUIRE_EQ(sl_audio_step(frames), SL_OK);
+    if (state)
+        REQUIRE_EQ(sl_voice_get_state(voice, state), SL_OK);
+    return capture.samples;
+}
+
+} // namespace
+
+TEST_CASE("a fill voice plays what its callback gives as a PCM voice plays its data, asked once a frame") {
+    const std::vector<int16_t> values = noise(12000, 5, 30000);
+    const std::vector<uint8_t> bytes = le16(values);
+    std::vector<float> samples(values.size());
+    for (size_t i = 0; i < values.size(); ++i)
+        samples[i] = static_cast<float>(values[i]) / 32768.0f;
+    const sl_voice_source pcm = pcm16(bytes, SL_SAMPLE_PCM16_LE, 0, static_cast<uint32_t>(values.size() - 1), 0);
+
+    struct Case {
+        bool liberty;
+        sl_voice_interpolation interpolation;
+        float pitch;
+    };
+    const Case cases[] = {
+        {false, SL_VOICE_INTERPOLATION_NONE, 1.0f},    {false, SL_VOICE_INTERPOLATION_LINEAR, 0.5f},
+        {false, SL_VOICE_INTERPOLATION_LINEAR, 1.37f}, {false, SL_VOICE_INTERPOLATION_POLYPHASE, 3.1f},
+        {true, SL_VOICE_INTERPOLATION_LINEAR, 0.77f},  {true, SL_VOICE_INTERPOLATION_POLYPHASE, 2.5f},
+        {true, SL_VOICE_INTERPOLATION_NONE, 1.0f},
+    };
+    constexpr uint32_t frames = 20;
+    for (const Case& c : cases) {
+        const sl_audio_desc desc = c.liberty ? liberty(nullptr, 44100) : manual();
+        const sl_voice_params p = params(c.pitch, c.interpolation, 0.5f);
+        const std::vector<float> ref = one_voice(desc, pcm, p, frames);
+        REQUIRE(ref.size() >= size_t{frames * frame * 2});
+        // Given all it asks for, a fill source is asked once a frame for that frame's reads.
+        Fill fill;
+        fill.samples = samples;
+        sl_voice_state state{};
+        CHECK(one_voice(desc, fill.source(), p, frames, &state) == ref);
+        REQUIRE_EQ(fill.call_frames.size(), size_t{frames});
+        for (size_t k = 0; k < frames; ++k)
+            CHECK_EQ(fill.call_frames[k], k);
+        CHECK_EQ(state.current, fill.given);
+        CHECK(state.running);
+        // Given a few at a time, it is asked again for the rest.
+        Fill few;
+        few.samples = samples;
+        few.most = 7;
+        CHECK(one_voice(desc, few.source(), p, frames) == ref);
+        CHECK(few.call_frames.size() > size_t{frames});
+        CHECK_EQ(few.given, fill.given);
+    }
+}
+
+TEST_CASE("a fill voice ends when its callback gives nothing, clamps what it gives, and may not call back in") {
+    Fill fill;
+    fill.samples = {0.25f, 2.0f, -3.0f, -0.5f};
+    sl_voice_state state{};
+    const std::vector<float> out =
+        one_voice(manual(), fill.source(), params(1.0f, SL_VOICE_INTERPOLATION_NONE), 3, &state);
+    REQUIRE_EQ(out.size(), size_t{3 * frame * 2});
+    CHECK_EQ(out[0], 0.25f);
+    CHECK_EQ(out[2], 32767.0f / 32768.0f);
+    CHECK_EQ(out[4], -1.0f);
+    CHECK_EQ(out[6], -0.5f);
+    for (size_t i = 8; i < out.size(); i += 2)
+        REQUIRE_EQ(out[i], 0.0f);
+    CHECK(!state.running);
+    CHECK_EQ(state.current, 4u);
+    // Asked once more in frame 0, which gives nothing, and not after the voice stopped.
+    CHECK_EQ(fill.call_frames.size(), size_t{2});
+
+    for (const sl_result busy : fill.busy)
+        CHECK_EQ(busy, SL_ERROR_BUSY);
+    CHECK_EQ(fill.created.id, 0u);
+
+    Library library(manual());
+    const sl_voice voice = sl_voice_create();
+    sl_voice_source none{};
+    none.format = SL_SAMPLE_FILL;
+    CHECK_EQ(sl_voice_set_source(voice, &none), SL_ERROR_INVALID_ARGUMENT);
+}

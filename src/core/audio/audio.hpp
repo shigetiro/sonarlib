@@ -131,6 +131,7 @@ class Engine {
     uint32_t max_count_ = 0;  // the most samples a frame mixes
     Vector<float> buses_;     // SL_VOICE_SEND_COUNT buses of max_count_
     Vector<float> scratch_;
+    Vector<float> fill_;   // what a fill source gives, fill_capacity floats
     Vector<float> output_; // interleaved left and right
     Resampler resampler_;
     Vector<float> resampled_; // output_ at the output rate

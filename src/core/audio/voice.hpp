@@ -35,6 +35,8 @@ struct MixSetup {
     bool liberty = false;
     double console_per_output = 1.0;
     const float* sinc = nullptr; // sinc_reach * sinc_resolution + 2 points of the kernel from its center
+    float* fill = nullptr;       // fill_capacity floats a fill source writes into
+    uint32_t fill_capacity = 0;
 };
 
 // What a voice carries from one frame to the next, as the DSP's parameter block did.

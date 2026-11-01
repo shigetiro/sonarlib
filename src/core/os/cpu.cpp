@@ -782,11 +782,12 @@ uint64_t to_public(uint64_t ticks) {
     return ticks > UINT64_MAX - static_cast<uint64_t>(offset) ? UINT64_MAX : ticks + static_cast<uint64_t>(offset);
 }
 
-} // namespace sonar::os
+namespace {
 
-extern "C" {
+// What an alarm's `when` counts from.
+enum class AlarmBase { Public, Relative, System };
 
-static sl_result alarm_arm(sl_os_alarm handle, bool relative, uint64_t when, uint64_t period) {
+sl_result alarm_arm(sl_os_alarm handle, AlarmBase base, uint64_t when, uint64_t period) {
     Cpu* c = cpu();
     if (!c)
         return SL_ERROR_NOT_INITIALIZED;
@@ -794,11 +795,11 @@ static sl_result alarm_arm(sl_os_alarm handle, bool relative, uint64_t when, uin
     Alarm* alarm = c->alarm_pool.get(handle);
     if (!alarm)
         return SL_ERROR_NOT_FOUND;
-    uint64_t due;
-    if (relative) {
+    uint64_t due = when;
+    if (base == AlarmBase::Relative) {
         const uint64_t now = system_ticks(*c);
         due = when > UINT64_MAX - now ? UINT64_MAX : now + when;
-    } else {
+    } else if (base == AlarmBase::Public) {
         due = to_system(when);
     }
     arm(*c, &alarm->node, due, period);
@@ -806,12 +807,28 @@ static sl_result alarm_arm(sl_os_alarm handle, bool relative, uint64_t when, uin
     return SL_OK;
 }
 
+} // namespace
+
+uint64_t system_now() {
+    Cpu* c = cpu();
+    if (!c)
+        return 0;
+    Lock lock(c->m);
+    return system_ticks(*c);
+}
+
+sl_result alarm_set_system(sl_os_alarm alarm, uint64_t due) { return alarm_arm(alarm, AlarmBase::System, due, 0); }
+
+} // namespace sonar::os
+
+extern "C" {
+
 sl_result sl_os_alarm_set(sl_os_alarm alarm, uint64_t due, uint64_t period) {
-    return alarm_arm(alarm, false, due, period);
+    return alarm_arm(alarm, AlarmBase::Public, due, period);
 }
 
 sl_result sl_os_alarm_set_in(sl_os_alarm alarm, uint64_t delay, uint64_t period) {
-    return alarm_arm(alarm, true, delay, period);
+    return alarm_arm(alarm, AlarmBase::Relative, delay, period);
 }
 
 sl_result sl_os_alarm_cancel(sl_os_alarm handle) {

@@ -20,7 +20,17 @@
    Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step runs frames on the caller. With
    SL_AUDIO_PACE_DEVICE the library's audio thread runs them as the sink plays, keeping latency_frames frames queued
    ahead of it; both callbacks then run on that thread. The null sink plays in real time at the output rate, as a
-   device would.
+   device would. With SL_AUDIO_PACE_ALARM an os alarm (os.h) runs them on the console's time base, one each frame's
+   worth of ticks, exactly frame_samples * time base rate / console_rate apart however the game sets its clock.
+
+   Interrupt context (os.h). Start os before audio and stop it after. With os started, the frame callback runs in
+   interrupt context, as the console's audio DMA interrupt ran it. With device pacing the audio thread raises an
+   interrupt for it and mixes once it has run, so a game that holds off interrupts delays its sound changes, not the
+   output already queued. With alarm pacing the whole frame, capture callback included, runs in the alarm's
+   interrupt context; in deterministic mode that is at the runtime's fixed points, so each tick runs a fixed number
+   of frames and the game never sees the device's timing. The device sink then drops a frame's output while more
+   than twice latency_frames' worth is queued, as when the device plays slower than virtual time moves, and plays
+   silence when it runs dry.
 
    Units. Samples are floats where 1.0 is a 16-bit sample's full scale (32768); the console's 16-bit voice data reads
    as n / 32768 and its 8-bit as n / 128. Volumes are gains, 1.0 for unity (the console's 0x8000). */
@@ -51,7 +61,8 @@ typedef enum sl_audio_tier {
 
 typedef enum sl_audio_pacing {
     SL_AUDIO_PACE_MANUAL = 1, /* frames run only in sl_audio_step */
-    SL_AUDIO_PACE_DEVICE = 2  /* the audio thread runs frames as the sink plays them */
+    SL_AUDIO_PACE_DEVICE = 2, /* the audio thread runs frames as the sink plays them; not in deterministic mode */
+    SL_AUDIO_PACE_ALARM = 3   /* an os alarm runs frames on the time base; needs os */
 } sl_audio_pacing;
 
 /* The middleware's audio frame callback, with the frame's index from 0. */
@@ -77,8 +88,9 @@ typedef struct sl_audio_desc {
     /* Voices that may exist at once, at most 1024; 0 means 64. */
     uint32_t max_voices;
     /* With SL_AUDIO_PACE_DEVICE, the audio frames kept queued ahead of the sink, at most 64; 0 means 3, 15 ms at
-       the defaults. Fewer frames answer sooner but leave less room for a late frame before the sink runs dry. A
-       device that takes more at a time than this has queued gets its own amount instead. */
+       the defaults. With SL_AUDIO_PACE_ALARM and the device sink, half the most it may queue. Fewer frames answer
+       sooner but leave less room for a late frame before the sink runs dry. A device that takes more at a time than
+       this has queued gets its own amount instead. */
     uint32_t latency_frames;
     /* With SL_AUDIO_SINK_DEVICE, the platform's audio driver by name, such as "pipewire", "pulseaudio", "alsa",
        "wasapi" or "coreaudio", or "dummy" for no output, in real time (tests); it overrides the SDL_AUDIO_DRIVER
@@ -93,11 +105,13 @@ typedef struct sl_audio_desc {
 /* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
    SL_ERROR_INVALID_ARGUMENT for no desc, an unknown pacing, sink or tier, a frame of more than 4096 samples, more
    than 1024 voices, more than 64 latency frames, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED for
-   SL_AUDIO_TIER_LIBERTY, when the audio thread cannot start, or for SL_AUDIO_SINK_DEVICE in a build without SDL3
-   or when no audio driver or device starts, SL_ERROR_OUT_OF_MEMORY. Main thread. */
+   SL_AUDIO_TIER_LIBERTY, when the audio thread cannot start, for SL_AUDIO_PACE_ALARM without os or
+   SL_AUDIO_PACE_DEVICE with os in deterministic mode, or for SL_AUDIO_SINK_DEVICE in a build without SDL3 or when
+   no audio driver or device starts, SL_ERROR_OUT_OF_MEMORY. Main thread. */
 SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
-/* Stops audio and destroys every voice still alive. The audio thread finishes the frame it is running first.
-   sl_shutdown does this too. Main thread, while no other audio call runs. */
+/* Stops audio and destroys every voice still alive. The audio thread, or the alarm, finishes the frame it is running
+   first; with os, the call holds the CPU (sl_os_hold_begin) while it removes its interrupt or alarm. sl_shutdown does
+   this too. Main thread, while no other audio call runs. */
 SL_API void sl_audio_shutdown(void);
 /* Nonzero while started. Any thread. */
 SL_API int sl_audio_is_initialized(void);

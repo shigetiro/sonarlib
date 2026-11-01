@@ -3,6 +3,7 @@
 // Every call holds the instance for its length, as render_api.cpp's do: it counts itself in `users` before it loads
 // the pointer, and a shutdown clears the pointer before it waits for `users` to reach zero.
 #include "audio/audio.hpp"
+#include "os/cpu.hpp"
 #include "os/host_thread.hpp"
 #include "platform/platform.hpp"
 
@@ -10,6 +11,7 @@
 #include <sonar/base/memory.hpp>
 
 #include <sonar/base/log.h>
+#include <sonar/base/rate.h>
 #include <sonar/base/time.h>
 
 #include <algorithm>
@@ -59,7 +61,31 @@ sl_result Engine::init(const sl_audio_desc& desc) {
         return result;
     if (!resampled_.resize(size_t{resampler_.max_output()} * 2))
         return SL_ERROR_OUT_OF_MEMORY;
-    if (raw(desc_.pacing) == SL_AUDIO_PACE_DEVICE) {
+    target_ = std::max<uint64_t>(
+        uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate, device_frames_);
+    const uint32_t pacing = raw(desc_.pacing);
+    if (pacing == SL_AUDIO_PACE_DEVICE && desc_.frame_fn && sl_os_is_started()) {
+        sl_os_irq_desc irq{};
+        irq.fn = on_interrupt;
+        irq.user = this;
+        irq.name = "audio frame";
+        irq_ = sl_os_irq_create(&irq);
+        if (!irq_.id)
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
+    if (pacing == SL_AUDIO_PACE_ALARM) {
+        sl_os_alarm_desc alarm{};
+        alarm.fn = on_alarm;
+        alarm.user = this;
+        alarm.name = "audio frame";
+        alarm_ = sl_os_alarm_create(&alarm);
+        if (!alarm_.id)
+            return SL_ERROR_OUT_OF_MEMORY;
+        hz_ = sl_os_ns_to_ticks(SL_NS_PER_SECOND);
+        alarm_start_ = os::system_now();
+        arm_alarm();
+    }
+    if (pacing == SL_AUDIO_PACE_DEVICE) {
         try {
             thread_ = std::thread([this] { thread_main(); });
         } catch (const std::system_error& e) {
@@ -78,27 +104,84 @@ void Engine::stop() {
     wake_.notify_all();
     if (thread_.joinable())
         thread_.join();
+    if (irq_.id || alarm_.id) {
+        // Neither callback is running once the CPU is held, and neither runs again once removed.
+        sl_os_hold_begin();
+        sl_os_irq_destroy(irq_);
+        sl_os_alarm_destroy(alarm_);
+        sl_os_hold_end();
+        irq_ = {};
+        alarm_ = {};
+    }
 }
 
 void Engine::thread_main() {
     os::host_thread_set_name("sonar audio");
-    // The queue to keep, in output frames, and half a frame's time to sleep when it is full.
-    const uint64_t target = std::max<uint64_t>(
-        uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate, device_frames_);
+    // Half a frame's time, to sleep when the sink has enough queued.
     const std::chrono::nanoseconds nap(uint64_t{desc_.frame_samples} * 500'000'000 / desc_.console_rate);
     std::unique_lock lock(wake_mutex_);
     while (!stopping_) {
-        if (sink_queued() < target) {
+        if (sink_queued() < target_) {
             lock.unlock();
+            bool ran = false;
             {
                 std::lock_guard step_lock(stepping_);
-                run_frame();
+                ran = run_frame();
             }
             lock.lock();
-            continue;
+            if (ran || stopping_)
+                continue;
         }
         wake_.wait_for(lock, nap);
     }
+}
+
+bool Engine::interrupt_frame() {
+    {
+        std::lock_guard lock(wake_mutex_);
+        interrupted_ = false;
+    }
+    if (sl_os_irq_raise(irq_) != SL_OK) {
+        if (!irq_failed_) {
+            irq_failed_ = true;
+            SL_ERROR("audio", "cannot raise the audio frame interrupt: os stopped before audio");
+        }
+        return false;
+    }
+    std::unique_lock lock(wake_mutex_);
+    wake_.wait(lock, [this] { return interrupted_ || stopping_; });
+    return interrupted_;
+}
+
+void Engine::on_interrupt(void* user) {
+    auto* engine = static_cast<Engine*>(user);
+    {
+        CallbackScope scope;
+        engine->desc_.frame_fn(engine->desc_.frame_user, engine->frames_.load());
+    }
+    {
+        std::lock_guard lock(engine->wake_mutex_);
+        engine->interrupted_ = true;
+    }
+    engine->wake_.notify_all();
+}
+
+void Engine::on_alarm(sl_os_alarm, void* user) {
+    auto* engine = static_cast<Engine*>(user);
+    {
+        std::lock_guard step_lock(engine->stepping_);
+        (void)engine->run_frame();
+    }
+    engine->arm_alarm();
+}
+
+void Engine::arm_alarm() {
+    // n frames take n * frame_samples * hz / console_rate ticks; split n by the rate so the product cannot overflow.
+    const uint64_t frames = frames_.load() + 1;
+    const uint64_t rate = desc_.console_rate;
+    const uint64_t cycle = uint64_t{desc_.frame_samples} * hz_; // the ticks of `rate` frames
+    const uint64_t ticks = frames / rate * cycle + frames % rate * cycle / rate;
+    (void)os::alarm_set_system(alarm_, alarm_start_ + ticks);
 }
 
 uint64_t Engine::sink_queued() {
@@ -120,6 +203,9 @@ void Engine::sink_put(uint32_t frames) {
         null_written_ += frames;
         return;
     }
+    // On the time base, the device may play slower than frames come; dropping a frame keeps latency bounded.
+    if (raw(desc_.pacing) == SL_AUDIO_PACE_ALARM && platform::audio_queued() > 2 * target_)
+        return;
     if (!platform::audio_put(resampled_.data(), frames) && !device_failed_) {
         device_failed_ = true;
         SL_WARN("audio", "the audio device refused the mix; dropping it");
@@ -240,11 +326,16 @@ void Engine::mix() {
     }
 }
 
-void Engine::run_frame() {
+bool Engine::run_frame() {
     const uint64_t frame = frames_.load();
     if (desc_.frame_fn) {
-        CallbackScope scope;
-        desc_.frame_fn(desc_.frame_user, frame);
+        if (irq_.id) {
+            if (!interrupt_frame())
+                return false;
+        } else {
+            CallbackScope scope;
+            desc_.frame_fn(desc_.frame_user, frame);
+        }
     }
     {
         std::lock_guard lock(voices_);
@@ -257,6 +348,7 @@ void Engine::run_frame() {
         desc_.capture_fn(desc_.capture_user, resampled_.data(), out, 2, desc_.output_rate);
     }
     frames_.store(frame + 1);
+    return true;
 }
 
 sl_result Engine::step(uint32_t frames) {
@@ -266,7 +358,7 @@ sl_result Engine::step(uint32_t frames) {
         return SL_ERROR_BUSY;
     std::lock_guard step_lock(stepping_);
     for (uint32_t n = 0; n < frames; ++n)
-        run_frame();
+        (void)run_frame();
     return SL_OK;
 }
 
@@ -313,7 +405,7 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
     out = *in;
     const uint32_t pacing = audio::raw(out.pacing);
     const uint32_t sink = audio::raw(out.sink);
-    if ((pacing != SL_AUDIO_PACE_MANUAL && pacing != SL_AUDIO_PACE_DEVICE) || sink > SL_AUDIO_SINK_DEVICE)
+    if (pacing < SL_AUDIO_PACE_MANUAL || pacing > SL_AUDIO_PACE_ALARM || sink > SL_AUDIO_SINK_DEVICE)
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t tier = audio::raw(out.tier);
     if (tier > SL_AUDIO_TIER_LIBERTY)
@@ -336,6 +428,10 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         out.latency_frames = 3;
     // Liberty mixes at the output rate, with its own resampling.
     if (tier == SL_AUDIO_TIER_LIBERTY)
+        return SL_ERROR_UNSUPPORTED;
+    // The alarm needs os; the device's timing would reach the game in deterministic mode.
+    if ((pacing == SL_AUDIO_PACE_ALARM && !sl_os_is_started()) ||
+        (pacing == SL_AUDIO_PACE_DEVICE && sl_os_is_deterministic()))
         return SL_ERROR_UNSUPPORTED;
     return SL_OK;
 }

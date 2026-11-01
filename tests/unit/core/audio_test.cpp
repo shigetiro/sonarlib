@@ -166,7 +166,8 @@ TEST_CASE("audio starts after sl_init with a checked desc and stops with sl_shut
     bad.latency_frames = 65;
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     bad = manual();
-    bad.pacing = static_cast<sl_audio_pacing>(SL_AUDIO_PACE_DEVICE + 1);
+    const int unknown_pacing = SL_AUDIO_PACE_ALARM + 1; // as a C caller could pass
+    std::memcpy(&bad.pacing, &unknown_pacing, sizeof unknown_pacing);
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     bad = manual();
     bad.tier = SL_AUDIO_TIER_LIBERTY;

@@ -15,13 +15,20 @@
 // the sink has less than latency_frames' worth queued, or than the device takes at a time, and otherwise sleeps half
 // a frame. The device sink's queue is the platform's (platform.hpp, Audio). The null sink keeps a clock: it has
 // played the output rate's worth of frames per second since it last ran dry, and what it was given beyond that is
-// queued.
+// queued. With SL_AUDIO_PACE_ALARM, an os alarm on the system time base, which the game's clock offset never moves,
+// runs each frame in interrupt context and arms itself for the next: frame n ends at floor(n * frame_samples * hz /
+// console_rate) ticks after init.
+//
+// Interrupt context. With os started and device pacing, the frame callback runs from an os interrupt the audio thread
+// raises; it then waits on wake_ until the callback is done or the engine stops. stop() removes the interrupt or the
+// alarm while holding the CPU, so none of the engine's callbacks is running or runs later.
 #pragma once
 
 #include "audio/resampler.hpp"
 #include "audio/voice.hpp"
 
 #include <sonar/base/vector.hpp>
+#include <sonar/os.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -66,7 +73,14 @@ class Engine {
     // One frame's mix into output_. Needs voices_.
     void mix();
     // One frame: the frame callback, the mix, the resampler, the sink and the capture callback. Needs stepping_.
-    void run_frame();
+    // False when the frame callback's interrupt never ran: the engine stopped, or os did.
+    bool run_frame();
+    // Raises the frame callback's interrupt and waits for it to run.
+    bool interrupt_frame();
+    static void on_interrupt(void* user);
+    static void on_alarm(sl_os_alarm alarm, void* user);
+    // Arms the alarm for the end of the next frame.
+    void arm_alarm();
     void thread_main();
     // Output frames the sink has queued, and adds resampled_'s first `frames` to it.
     uint64_t sink_queued();
@@ -87,7 +101,14 @@ class Engine {
     std::thread thread_; // the audio thread, with SL_AUDIO_PACE_DEVICE
     std::mutex wake_mutex_;
     std::condition_variable wake_;
-    bool stopping_ = false; // needs wake_mutex_
+    bool stopping_ = false;    // needs wake_mutex_
+    bool interrupted_ = false; // the frame callback's interrupt has run; needs wake_mutex_
+    sl_os_irq irq_{};          // the frame callback's, with os and device pacing
+    bool irq_failed_ = false;  // a raise failed, and was logged
+    sl_os_alarm alarm_{};      // with SL_AUDIO_PACE_ALARM
+    uint64_t alarm_start_ = 0; // the system time base at init
+    uint64_t hz_ = 0;          // the time base's rate
+    uint64_t target_ = 0;      // the output frames to keep queued
 
     bool device_ = false;        // the platform's audio device is open
     uint32_t device_frames_ = 0; // what it takes at a time

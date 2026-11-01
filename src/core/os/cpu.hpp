@@ -233,6 +233,12 @@ void disarm(Cpu& c, AlarmNode* node);
 uint64_t ns_to_ticks(uint64_t ns, uint32_t hz);
 uint64_t ticks_to_ns(uint64_t ticks, uint32_t hz);
 
+// For the library's own schedules, such as audio's frame alarm: the time base without the game's clock offset, which
+// sl_os_set_ticks never moves, and a one-shot alarm armed on it. Take the lock. 0 and SL_ERROR_NOT_INITIALIZED when
+// stopped.
+uint64_t system_now();
+sl_result alarm_set_system(sl_os_alarm alarm, uint64_t due);
+
 // Copies a name into a fixed buffer.
 void copy_name(char (&out)[32], const char* name);
 

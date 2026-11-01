@@ -1,13 +1,15 @@
-/* The Dolphin SDK's OS objects on core os (decisions.md D41): the message queues, interrupt state and time base of
-   the GameCube SDK's OS library, which a port's glue defines OSInitMessageQueue, OSSendMessage and the rest on.
-   Game code and the middleware built on the SDK, such as Animal Crossing's libultra and JSystem's JKRThread, keep
-   calling the SDK's names; the objects they pass are bound to core os handles here.
+/* The Dolphin SDK's OS objects on core os (decisions.md D41): the message queues, threads, mutexes, conditions,
+   alarms, interrupt state and time base of the GameCube SDK's OS library, which a port's glue defines
+   OSInitMessageQueue, OSSendMessage and the rest on. Game code and the middleware built on the SDK, such as Animal
+   Crossing's libultra and JSystem's JKRThread, keep calling the SDK's names; the objects they pass are bound to
+   core os handles here.
 
    Each SDK object is the game's own struct, at the game's address. The kit declares its layout on the host
    (sl_dolphin_os_message_queue for OSMessageQueue), and a port checks that its SDK headers declare the same, field
-   for field, so the glue passes the game's pointer straight through. The kit binds each object to a core handle,
-   keyed by its address: initializing an object binds it, and initializing again at the same address replaces the
-   binding, as the SDK reinitializes an object in place. The fields game code reads are kept as the SDK kept them.
+   for field, so the glue passes the game's pointer straight through. Threads are the exception (Threads, below).
+   The kit binds each object to a core handle, keyed by its address: initializing an object binds it, and
+   initializing again at the same address replaces the binding, as the SDK reinitializes an object in place. The
+   fields game code reads are kept as the SDK kept them.
 
    Callers are as in sonar/os.h: an SDK function that core os lets only game threads call is the same here, and the
    non-blocking forms are also for interrupt context. */
@@ -65,6 +67,150 @@ SL_API void sl_dolphin_os_queue_release(sl_dolphin_os_message_queue* queue);
 
 /* The core queue a game queue is bound to, or the zero handle. Any thread. */
 SL_API sl_os_queue sl_dolphin_os_queue_handle(const sl_dolphin_os_message_queue* queue);
+
+/* ---- Threads -------------------------------------------------------------------------------------------- */
+
+/* The SDK's priorities: 0 is the most urgent, 31 the least. Core os runs SDK priority p at -p. */
+#define SL_DOLPHIN_OS_PRIORITY_MIN 0
+#define SL_DOLPHIN_OS_PRIORITY_MAX 31
+
+/* OS_THREAD_STATE_*: what sl_dolphin_os_thread_state returns, for the glue to keep in OSThread.state. 0 is a thread
+   that is not bound: never created, or joined or cancelled since. */
+#define SL_DOLPHIN_OS_THREAD_READY 1
+#define SL_DOLPHIN_OS_THREAD_RUNNING 2
+#define SL_DOLPHIN_OS_THREAD_WAITING 4
+#define SL_DOLPHIN_OS_THREAD_MORIBUND 8
+
+/* A thread's entry point; returning from it is OSExitThread with the value. */
+typedef void* (*sl_dolphin_os_thread_fn)(void* param);
+
+/* Threads are the game's OSThread structs, which the kit does not read or write: their register context is the
+   console's, and its size the game's. The kit keeps each thread's state with its binding, and the glue copies what
+   game code reads into the struct (sl_dolphin_os_thread_state). */
+
+/* Binds `thread` to the calling game thread, which the port attached to core os, at SDK priority `priority`, as
+   OSInit made the boot thread the SDK's default thread. Nonzero on success. Game thread. */
+SL_API int sl_dolphin_os_thread_bind_current(void* thread, int32_t priority);
+
+/* OSCreateThread: binds `thread` to a new core thread that runs fn(param), replacing a binding at its address that
+   has ended. The thread starts suspended once, as the SDK created it, and runs at the first OSResumeThread. Its
+   stack is core os's (sonar/os.h): the glue keeps the game's stack fields only for game code to read. Zero when the
+   priority is out of range, or a thread bound at the address could still run. Game thread. */
+SL_API int sl_dolphin_os_thread_create(void* thread, sl_dolphin_os_thread_fn fn, void* param, int32_t priority);
+
+/* OSResumeThread and OSSuspendThread: return the previous suspend count. -1 for a thread that is not bound. Game
+   thread or interrupt context. */
+SL_API int32_t sl_dolphin_os_thread_resume(void* thread);
+SL_API int32_t sl_dolphin_os_thread_suspend(void* thread);
+
+/* OSGetCurrentThread: the bound thread holding the CPU token, or NULL. Game thread or interrupt context. */
+SL_API void* sl_dolphin_os_thread_current(void);
+
+/* OSExitThread: never returns on a created thread. Game thread. */
+SL_API void sl_dolphin_os_thread_exit(void* value);
+
+/* OSCancelThread: the thread never runs again, and threads joining it wake. A detached thread's binding ends here;
+   another ends at its join. Cancelling the calling thread exits it. Game thread or interrupt context. */
+SL_API void sl_dolphin_os_thread_cancel(void* thread);
+
+/* OSJoinThread: waits for the thread to end and stores its exit value in *value when value is not NULL, then ends
+   the binding. Zero for a detached thread or one that is not bound. Game thread. */
+SL_API int sl_dolphin_os_thread_join(void* thread, void** value);
+
+/* OSDetachThread: nobody will join the thread, so its binding ends when it does. Game thread. */
+SL_API void sl_dolphin_os_thread_detach(void* thread);
+
+/* OSIsThreadTerminated: nonzero for a thread that has ended or is not bound. Game thread or interrupt context. */
+SL_API int sl_dolphin_os_thread_is_terminated(void* thread);
+
+/* The thread's SL_DOLPHIN_OS_THREAD_* state, or 0. Game thread or interrupt context. */
+SL_API int32_t sl_dolphin_os_thread_state(void* thread);
+
+/* OSGetThreadPriority and OSSetThreadPriority, on the SDK's scale: the base priority, -1 for a thread that is not
+   bound; and nonzero when set, zero for a priority out of range. Game thread or interrupt context. */
+SL_API int32_t sl_dolphin_os_thread_priority(void* thread);
+SL_API int sl_dolphin_os_thread_set_priority(void* thread, int32_t priority);
+
+/* OSYieldThread. Game thread. */
+SL_API void sl_dolphin_os_thread_yield(void);
+
+/* OSCheckActiveThreads: the bound threads, which the SDK kept on its active list: those not joined yet, less the
+   detached ones that have ended. Game thread or interrupt context. */
+SL_API int32_t sl_dolphin_os_thread_count(void);
+
+/* OSSleepThread and OSWakeupThread: waits until a wakeup on `queue`, and wakes every thread waiting on it. A queue
+   binds at its first sleep, so a zeroed one works, as on the console. Sleep: game thread. Wakeup: game thread or
+   interrupt context. */
+SL_API void sl_dolphin_os_thread_sleep(sl_dolphin_os_thread_queue* queue);
+SL_API void sl_dolphin_os_thread_wakeup(sl_dolphin_os_thread_queue* queue);
+
+/* ---- Mutexes and conditions ------------------------------------------------------------------------------ */
+
+/* OSMutex. thread is the owning OSThread and count its lock count, as the SDK kept them; link stays NULL. */
+typedef struct sl_dolphin_os_mutex {
+    sl_dolphin_os_thread_queue queue;
+    void* thread;
+    int32_t count;
+    struct {
+        void* next;
+        void* prev;
+    } link;
+} sl_dolphin_os_mutex;
+
+/* OSCond. */
+typedef struct sl_dolphin_os_cond {
+    sl_dolphin_os_thread_queue queue;
+} sl_dolphin_os_cond;
+
+/* OSInitMutex and OSInitCond: bind the object anew, replacing any binding at its address. An object that was never
+   initialized binds at its first use, so a zeroed one works, as on the console. Game thread. */
+SL_API void sl_dolphin_os_mutex_init(sl_dolphin_os_mutex* mutex);
+SL_API void sl_dolphin_os_cond_init(sl_dolphin_os_cond* cond);
+
+/* OSLockMutex, OSUnlockMutex and OSTryLockMutex (nonzero when locked): recursive, with priority inheritance
+   (sonar/os.h). Unlocking a mutex the caller does not own does nothing. Game thread. */
+SL_API void sl_dolphin_os_mutex_lock(sl_dolphin_os_mutex* mutex);
+SL_API void sl_dolphin_os_mutex_unlock(sl_dolphin_os_mutex* mutex);
+SL_API int sl_dolphin_os_mutex_try_lock(sl_dolphin_os_mutex* mutex);
+
+/* OSWaitCond: releases the mutex however many times the caller locked it, waits for a signal and locks it again as
+   many times. OSSignalCond wakes every waiter, as the SDK's does. Wait: game thread. Signal: game thread or
+   interrupt context. */
+SL_API void sl_dolphin_os_cond_wait(sl_dolphin_os_cond* cond, sl_dolphin_os_mutex* mutex);
+SL_API void sl_dolphin_os_cond_signal(sl_dolphin_os_cond* cond);
+
+/* ---- Alarms ---------------------------------------------------------------------------------------------- */
+
+/* OSAlarmHandler, called in interrupt context with the alarm and, where the SDK passed the interrupted register
+   context, NULL. */
+typedef void (*sl_dolphin_os_alarm_handler)(void* alarm, void* context);
+
+/* OSAlarm, with the fields the SDK kept: handler while the alarm is armed and NULL once a one-shot alarm fires or
+   is cancelled, fire the time base value of the next occurrence, and period and start for a periodic alarm.
+   prev and next stay NULL. */
+typedef struct sl_dolphin_os_alarm {
+    sl_dolphin_os_alarm_handler handler;
+    int64_t fire;
+    void* prev;
+    void* next;
+    int64_t period;
+    int64_t start;
+} sl_dolphin_os_alarm;
+
+/* OSCreateAlarm: disarms the alarm and ends any binding at its address. An alarm binds when it is first set, so one
+   that was never created works, as on the console. Game thread or interrupt context. */
+SL_API void sl_dolphin_os_alarm_create(sl_dolphin_os_alarm* alarm);
+
+/* OSSetAlarm (`ticks` from now), OSSetAbsAlarm (at time base value `time`) and OSSetPeriodicAlarm (at
+   start + n * period for each n, the first occurrence the first one after now, as the SDK chose it), replacing any
+   earlier setting. A period below 1 sets nothing. Game thread or interrupt context. */
+SL_API void sl_dolphin_os_alarm_set(sl_dolphin_os_alarm* alarm, int64_t ticks, sl_dolphin_os_alarm_handler handler);
+SL_API void sl_dolphin_os_alarm_set_abs(sl_dolphin_os_alarm* alarm, int64_t time, sl_dolphin_os_alarm_handler handler);
+SL_API void sl_dolphin_os_alarm_set_periodic(sl_dolphin_os_alarm* alarm, int64_t start, int64_t period,
+                                             sl_dolphin_os_alarm_handler handler);
+
+/* OSCancelAlarm. Game thread or interrupt context. */
+SL_API void sl_dolphin_os_alarm_cancel(sl_dolphin_os_alarm* alarm);
 
 /* ---- Interrupts ------------------------------------------------------------------------------------------ */
 

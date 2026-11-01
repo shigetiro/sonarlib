@@ -11,5 +11,15 @@ int sl_test_dolphin_os_c(void) {
         return 1;
     if (sl_dolphin_os_queue_receive(&queue, &message, SL_DOLPHIN_OS_MESSAGE_NOBLOCK) != 0)
         return 2;
-    return sl_dolphin_os_queue_handle(&queue).id == 0 ? 0 : 3;
+    if (sl_dolphin_os_queue_handle(&queue).id != 0)
+        return 3;
+    /* Never bound, so the queries answer without core os. */
+    {
+        int thread = 0;
+        if (sl_dolphin_os_thread_state(&thread) != 0 || !sl_dolphin_os_thread_is_terminated(&thread))
+            return 4;
+        if (sl_dolphin_os_thread_priority(&thread) != -1 || sl_dolphin_os_thread_resume(&thread) != -1)
+            return 5;
+    }
+    return 0;
 }

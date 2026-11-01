@@ -2,38 +2,19 @@
 // in place; interrupt state and time read as the SDK's.
 #include <sonar/dolphin_os/os.h>
 
+#include "boot.hpp"
 #include "sl_test.hpp"
 
 #include <cstdint>
 
 extern "C" int sl_test_dolphin_os_c(void);
 
+using dolphin_os_test::Boot;
+
 namespace {
 
 void* as_message(int value) { return reinterpret_cast<void*>(static_cast<intptr_t>(value)); }
 int as_int(void* message) { return static_cast<int>(reinterpret_cast<intptr_t>(message)); }
-
-// Core os started and the test's thread a game thread, as a port's boot thread is, for one case.
-struct Boot {
-    Boot() {
-        started = sl_os_start(nullptr) == SL_OK;
-        sl_os_thread_desc desc{};
-        desc.priority = 0;
-        desc.name = "test-main";
-        attached = started && sl_os_thread_attach(&desc, &self) == SL_OK;
-    }
-    ~Boot() {
-        if (attached)
-            sl_os_thread_exit(nullptr);
-        sl_os_stop();
-        sl_dolphin_os_reset();
-    }
-    Boot(const Boot&) = delete;
-    Boot& operator=(const Boot&) = delete;
-    sl_os_thread self{};
-    bool started = false;
-    bool attached = false;
-};
 
 struct Receiver {
     sl_dolphin_os_message_queue* queue;

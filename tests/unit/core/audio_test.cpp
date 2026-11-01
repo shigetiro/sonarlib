@@ -1807,3 +1807,438 @@ TEST_CASE("the filters start over with a new source, and the FIR takes at most 2
     p.fir_taps = SL_VOICE_FIR_TAPS + 1;
     CHECK_EQ(sl_voice_set_params(voice, &p), SL_ERROR_INVALID_ARGUMENT);
 }
+
+namespace {
+
+sl_audio_effect* make_effect(const sl_audio_effect_desc& desc) {
+    sl_audio_effect* effect = nullptr;
+    return sl_audio_effect_create(&desc, &effect) == SL_OK ? effect : nullptr;
+}
+
+// Runs channels of samples in the SDK's 16-bit units through an effect in blocks, as an aux bus would.
+std::vector<std::vector<float>> run_effect(sl_audio_effect* effect, std::vector<std::vector<float>> data,
+                                           uint32_t block = frame, uint32_t rate = 32000) {
+    for (auto& channel : data)
+        for (float& v : channel)
+            v /= 32768.0f;
+    const size_t count = data[0].size();
+    for (size_t start = 0; start < count; start += block) {
+        float* channels[8];
+        for (size_t c = 0; c < data.size(); ++c)
+            channels[c] = data[c].data() + start;
+        sl_audio_effect_process(effect, channels, static_cast<uint32_t>(data.size()),
+                                static_cast<uint32_t>(std::min<size_t>(block, count - start)), rate);
+    }
+    for (auto& channel : data)
+        for (float& v : channel)
+            v *= 32768.0f;
+    return data;
+}
+
+// `burst` samples of noise in -range..range, then silence to `count`.
+std::vector<float> burst(size_t count, size_t burst, uint32_t seed, int32_t range) {
+    std::vector<float> out(count, 0.0f);
+    for (size_t i = 0; i < burst; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        out[i] = static_cast<float>(static_cast<int32_t>(seed >> 8) % (2 * range) - range);
+    }
+    return out;
+}
+
+// The SDK's reverb as difference equations, in doubles: v the input pre-delayed; each comb's c[n] = v[n] +
+// coef * out[n - 1] with out[n] = c[n - lag]; their outputs summed into allpasses w[n] = u[n] + g * a[n - 1],
+// y[n] = a[n - 1] - g * w[n], a[n] = w[n - lag]; the low-pass l[n] = d * l[n - 1] + 0.3 * y[n] after allpass
+// `lowpass_after`; and the result trunc(0.6 * mix * y + (0.6 - 0.6 * mix) * x).
+struct ReverbModel {
+    std::vector<uint32_t> combs;
+    std::vector<uint32_t> allpasses;
+    size_t lowpass_after;
+    double time, coloration, damping, mix;
+    size_t predelay;
+
+    std::vector<float> run(const std::vector<float>& x) const {
+        const size_t n = x.size();
+        std::vector<double> v(n, 0.0), sum(n, 0.0);
+        for (size_t k = predelay; k < n; ++k)
+            v[k] = x[k - predelay];
+        for (const uint32_t lag : combs) {
+            const double coef = std::pow(10.0, -3.0 * lag / (32000.0 * time));
+            std::vector<double> c(n), out(n);
+            for (size_t k = 0; k < n; ++k) {
+                c[k] = v[k] + coef * (k ? out[k - 1] : 0.0);
+                out[k] = k >= lag ? c[k - lag] : 0.0;
+                sum[k] += out[k];
+            }
+        }
+        const double g = coloration;
+        const double d = 1.0 - (0.05 + 0.8 * std::max(damping, 0.05));
+        std::vector<double> u = sum;
+        for (size_t j = 0; j < allpasses.size(); ++j) {
+            std::vector<double> w(n), a(n), y(n);
+            for (size_t k = 0; k < n; ++k) {
+                const double last = k ? a[k - 1] : 0.0;
+                w[k] = u[k] + g * last;
+                y[k] = last - g * w[k];
+                a[k] = k >= allpasses[j] ? w[k - allpasses[j]] : 0.0;
+            }
+            if (j == lowpass_after)
+                for (size_t k = 0; k < n; ++k)
+                    y[k] = d * (k ? y[k - 1] : 0.0) + 0.3 * y[k];
+            u = y;
+        }
+        std::vector<float> out(n);
+        for (size_t k = 0; k < n; ++k)
+            out[k] = static_cast<float>(std::trunc(0.6 * mix * u[k] + (0.6 - 0.6 * mix) * x[k]));
+        return out;
+    }
+};
+
+double max_difference(const std::vector<float>& a, const std::vector<float>& b) {
+    double most = 0.0;
+    for (size_t i = 0; i < a.size(); ++i)
+        most = std::max(most, std::abs(static_cast<double>(a[i]) - b[i]));
+    return most;
+}
+
+// The first sample of `signal` that is not zero, or its size.
+size_t first_sound(const std::vector<float>& signal) {
+    size_t i = 0;
+    while (i < signal.size() && signal[i] == 0.0f)
+        ++i;
+    return i;
+}
+
+} // namespace
+
+TEST_CASE("the SDK's reverbs are their combs and allpasses, with the standard's pre-delay and the high's one sample") {
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_REVERB_STD;
+    desc.coloration = 0.6f;
+    desc.time = 1.5f;
+    desc.mix = 0.7f;
+    desc.damping = 0.4f;
+    desc.predelay = 0.01f; // 320 samples, a ring of 319
+    std::vector<std::vector<float>> input;
+    for (uint32_t c = 0; c < 4; ++c)
+        input.push_back(burst(12000, 3000, 11 + c, 8000));
+    {
+        sl_audio_effect* effect = make_effect(desc);
+        REQUIRE(effect != nullptr);
+        const auto output = run_effect(effect, {input[0], input[1], input[2]});
+        sl_audio_effect_destroy(effect);
+        const ReverbModel model{{1789, 1999}, {433, 149}, 0, 1.5, 0.6, 0.4, 0.7, 319};
+        for (uint32_t c = 0; c < 3; ++c) {
+            CHECK(max_difference(output[c], model.run(input[c])) <= 1.0);
+            CHECK(std::abs(output[c][11000]) > 10.0f); // still ringing
+        }
+    }
+    // The high quality's in four channels: each channel's own third allpass, and no crosstalk.
+    desc.type = SL_AUDIO_EFFECT_REVERB_HI;
+    desc.crosstalk = 0.5f;
+    {
+        sl_audio_effect* effect = make_effect(desc);
+        REQUIRE(effect != nullptr);
+        const auto output = run_effect(effect, input);
+        sl_audio_effect_destroy(effect);
+        const uint32_t last[4] = {47, 73, 67, 71};
+        for (uint32_t c = 0; c < 4; ++c) {
+            const ReverbModel model{{1789, 1999, 2333}, {433, 149, last[c]}, 1, 1.5, 0.6, 0.4, 0.7, 1};
+            CHECK(max_difference(output[c], model.run(input[c])) <= 1.0);
+        }
+    }
+    // Fully wet, an impulse first comes back after the shortest comb, plus the pre-delay: the standard's 50 ms is
+    // 1599 samples, the high quality's any amount one.
+    desc.mix = 1.0f;
+    desc.predelay = 0.05f;
+    std::vector<float> impulse(6000, 0.0f);
+    impulse[0] = 10000.0f;
+    for (const auto& [type, predelay, arrival] :
+         {std::tuple{SL_AUDIO_EFFECT_REVERB_STD, 0.05f, 1789 + 1599},
+          std::tuple{SL_AUDIO_EFFECT_REVERB_STD, 0.0f, 1789}, std::tuple{SL_AUDIO_EFFECT_REVERB_HI, 0.05f, 1790},
+          std::tuple{SL_AUDIO_EFFECT_REVERB_HI, 0.0f, 1789}}) {
+        desc.type = type;
+        desc.predelay = predelay;
+        sl_audio_effect* effect = make_effect(desc);
+        REQUIRE(effect != nullptr);
+        CHECK_EQ(first_sound(run_effect(effect, {impulse, impulse, impulse})[0]), size_t(arrival));
+        sl_audio_effect_destroy(effect);
+    }
+}
+
+TEST_CASE("a reverb decays by 60 dB in its time, and keeps its lengths in time at another rate") {
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_REVERB_STD;
+    desc.coloration = 0.5f;
+    desc.time = 1.0f;
+    desc.mix = 1.0f;
+    const auto energy = [](const std::vector<float>& s, size_t from, size_t to) {
+        double sum = 0.0;
+        for (size_t i = from; i < to; ++i)
+            sum += double{s[i]} * s[i];
+        return sum;
+    };
+    for (const uint32_t rate : {32000u, 44100u}) {
+        desc.rate = rate;
+        sl_audio_effect* effect = make_effect(desc);
+        REQUIRE(effect != nullptr);
+        const std::vector<float> silent(rate * 2, 0.0f);
+        const auto output = run_effect(effect, {burst(rate * 2, rate / 100, 3, 20000), silent, silent}, 160, rate);
+        sl_audio_effect_destroy(effect);
+        // 200 ms windows from 0.3 s and 0.8 s: half the time, so 30 dB, less the combs' one sample more a loop.
+        const double drop =
+            10.0 * std::log10(energy(output[0], rate * 3 / 10, rate / 2) / energy(output[0], rate * 8 / 10, rate));
+        CHECK(drop > 27.0 && drop < 33.0);
+    }
+    // At 44.1 kHz, the shortest comb is 2465 samples, 77 ms as at 32 kHz.
+    desc.rate = 44100;
+    std::vector<float> impulse(4000, 0.0f);
+    impulse[0] = 10000.0f;
+    sl_audio_effect* effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    CHECK_EQ(first_sound(run_effect(effect, {impulse, impulse, impulse}, 220, 44100)[0]), size_t{2465});
+    sl_audio_effect_destroy(effect);
+}
+
+TEST_CASE("the high quality reverb mixes left and right first, rounded to even, and the dry mix is 0.6 of the rest") {
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_REVERB_HI;
+    desc.time = 1.0f;
+    desc.crosstalk = 0.5f; // a quarter of each into the other
+    std::vector<float> left(160, 0.0f);
+    std::vector<float> silent(160, 0.0f);
+    left[0] = 1000.0f;
+    left[1] = 9.0f; // with all crosstalk 4.5, which rounds to 4
+    sl_audio_effect* effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    auto out = run_effect(effect, {left, silent, silent});
+    sl_audio_effect_destroy(effect);
+    CHECK_EQ(out[0][0], 450.0f); // trunc(0.6 * 750)
+    CHECK_EQ(out[1][0], 150.0f);
+    CHECK_EQ(out[2][0], 0.0f);
+
+    desc.crosstalk = 1.0f;
+    effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    out = run_effect(effect, {left, silent, silent});
+    sl_audio_effect_destroy(effect);
+    CHECK_EQ(out[0][1], 2.0f); // trunc(0.6 * 4), not 0.6 * 5
+    CHECK_EQ(out[1][1], 2.0f);
+
+    // Four channels have no crosstalk, and the standard reverb none at all, whatever it is given.
+    effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    out = run_effect(effect, {left, silent, silent, silent});
+    sl_audio_effect_destroy(effect);
+    CHECK_EQ(out[0][0], 600.0f);
+    CHECK_EQ(out[1][0], 0.0f);
+    desc.type = SL_AUDIO_EFFECT_REVERB_STD;
+    desc.crosstalk = 7.0f;
+    effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    out = run_effect(effect, {left, silent, silent});
+    sl_audio_effect_destroy(effect);
+    CHECK_EQ(out[0][0], 600.0f);
+    CHECK_EQ(out[1][0], 0.0f);
+}
+
+TEST_CASE("the SDK's chorus reads (base delay - 5) ms and two samples back through the ROM's second bank") {
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_CHORUS;
+    desc.base_delay = 15;
+    desc.variation = 0;
+    desc.period = 1000;
+    std::vector<float> impulse(1600, 0.0f);
+    impulse[0] = 10000.0f;
+    int16_t rom[sonar::audio::polyphase_size];
+    sonar::audio::polyphase_default(rom);
+    const int16_t* phase0 = rom + sonar::audio::polyphase_phases * 4;
+    sl_audio_effect* effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    const auto out = run_effect(effect, {impulse, impulse, impulse});
+    sl_audio_effect_destroy(effect);
+    // With no sweep the position stays on phase 0: the newest tap 320 samples on, the oldest 323.
+    std::vector<float> expected(1600, 0.0f);
+    for (uint32_t tap = 0; tap < 4; ++tap)
+        expected[323 - tap] = std::trunc(10000.0f * (static_cast<float>(phase0[tap]) / 32768.0f));
+    for (uint32_t c = 0; c < 3; ++c)
+        CHECK(out[c] == expected);
+    CHECK(expected[322] > 7000.0f);
+
+    // A player's ROM: its second bank is the table.
+    std::vector<int16_t> own(sonar::audio::polyphase_size, 0);
+    for (uint32_t phase = 0; phase < sonar::audio::polyphase_phases; ++phase)
+        own[(sonar::audio::polyphase_phases + phase) * 4 + 1] = 16384;
+    desc.polyphase_coefs = own.data();
+    desc.base_delay = 5;
+    effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    const auto halved = run_effect(effect, {impulse, impulse, impulse});
+    sl_audio_effect_destroy(effect);
+    CHECK_EQ(first_sound(halved[0]), size_t{2});
+    CHECK_EQ(halved[0][2], 5000.0f);
+    CHECK_EQ(first_sound(std::vector<float>(halved[0].begin() + 3, halved[0].end())), halved[0].size() - 3);
+}
+
+TEST_CASE("the chorus sweeps its delay by its variation, a triangle over its period starting half way down") {
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_CHORUS;
+    desc.base_delay = 15;
+    desc.variation = 5; // 160 samples peak to peak
+    desc.period = 1000; // 200 frames, flipping first at frame 100
+    // Impulses whose echoes land on the sweep's ends, 0.5 s and 1.5 s in; each echo's centroid gives its delay.
+    const size_t at[2] = {16000 - 242, 48000 - 402};
+    const double offset = (5 << 16) / 1000 / 65536.0; // the SDK's 327 in 16.16: 0.798 samples a frame
+    const double expected[2] = {322.0 - 16000 * offset, 322.0 + 16000 * offset};
+    std::vector<float> input(50000, 0.0f);
+    for (const size_t i : at)
+        input[i] = 10000.0f;
+    sl_audio_effect* effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    const auto out = run_effect(effect, {input, input, input});
+    sl_audio_effect_destroy(effect);
+    for (size_t e = 0; e < 2; ++e) {
+        double sum = 0.0;
+        double weighted = 0.0;
+        for (size_t i = at[e]; i < at[e] + 500; ++i) {
+            sum += out[0][i];
+            weighted += out[0][i] * static_cast<double>(i - at[e]);
+        }
+        CHECK_NEAR(weighted / sum, expected[e], 1.0);
+    }
+}
+
+TEST_CASE("the SDK's delay echoes (delay - 5) ms later in whole frames, feeds back its share, and floors") {
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_DELAY;
+    const uint32_t delays[3] = {20, 10, 15}; // 3 frames, 1 and 2
+    const uint32_t feedbacks[3] = {50, 0, 100};
+    const uint32_t outputs[3] = {100, 50, 100};
+    for (uint32_t c = 0; c < 3; ++c) {
+        desc.delay[c] = delays[c];
+        desc.feedback[c] = feedbacks[c];
+        desc.output[c] = outputs[c];
+    }
+    std::vector<float> input(2000, 0.0f);
+    input[0] = 1000.0f;
+    input[1] = -1001.0f;
+    sl_audio_effect* effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    const auto out = run_effect(effect, {input, input, input, input});
+    sl_audio_effect_destroy(effect);
+    // Left: 64/128 fed back, the SDK's (50 << 7) / 100, and its shifts floor: -1001 feeds back -501.
+    const std::vector<std::pair<size_t, float>> left = {{480, 1000.0f}, {481, -1001.0f}, {960, 500.0f},
+                                                        {961, -501.0f}, {1440, 250.0f},  {1441, -251.0f},
+                                                        {1920, 125.0f}, {1921, -126.0f}};
+    std::vector<float> expected(2000, 0.0f);
+    for (const auto& [i, v] : left)
+        expected[i] = v;
+    CHECK(out[0] == expected);
+    // Right sends out half and feeds back nothing; surround, and the fourth channel with it, all of both.
+    std::fill(expected.begin(), expected.end(), 0.0f);
+    expected[160] = 500.0f;
+    expected[161] = -501.0f;
+    CHECK(out[1] == expected);
+    std::fill(expected.begin(), expected.end(), 0.0f);
+    for (size_t i = 320; i < 2000; i += 320) {
+        expected[i] = 1000.0f;
+        expected[i + 1] = -1001.0f;
+    }
+    CHECK(out[2] == expected);
+    CHECK(out[3] == expected);
+
+    // At 44.1 kHz in Liberty's blocks the 15 ms echo is 662 samples.
+    desc.rate = 44100;
+    effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    CHECK_EQ(first_sound(run_effect(effect, {input, input, input}, 221, 44100)[0]), size_t{662});
+    sl_audio_effect_destroy(effect);
+}
+
+TEST_CASE("an effect checks its settings, and runs only at its own rate and on up to four channels") {
+    sl_audio_effect* effect = nullptr;
+    CHECK_EQ(sl_audio_effect_create(nullptr, &effect), SL_ERROR_INVALID_ARGUMENT);
+    sl_audio_effect_desc reverb{};
+    reverb.type = SL_AUDIO_EFFECT_REVERB_HI;
+    reverb.time = 1.0f;
+    CHECK_EQ(sl_audio_effect_create(&reverb, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_audio_effect_desc chorus{};
+    chorus.type = SL_AUDIO_EFFECT_CHORUS;
+    chorus.base_delay = 5;
+    chorus.period = 500;
+    sl_audio_effect_desc delay{};
+    delay.type = SL_AUDIO_EFFECT_DELAY;
+    for (uint32_t& d : delay.delay)
+        d = 10;
+    const auto with = [](sl_audio_effect_desc d, auto change) {
+        change(d);
+        return d;
+    };
+    const std::vector<sl_audio_effect_desc> invalid = {
+        with(reverb, [](auto& d) { d.time = 0.0f; }),
+        with(reverb, [](auto& d) { d.time = std::numeric_limits<float>::quiet_NaN(); }),
+        with(reverb, [](auto& d) { d.mix = 1.1f; }),
+        with(reverb, [](auto& d) { d.damping = -0.1f; }),
+        with(reverb, [](auto& d) { d.predelay = 0.2f; }),
+        with(reverb, [](auto& d) { d.crosstalk = 2.0f; }),
+        with(reverb, [](auto& d) { d.rate = 7999; }),
+        with(reverb, [](auto& d) { d.rate = 192001; }),
+        with(chorus, [](auto& d) { d.base_delay = 4; }),
+        with(chorus, [](auto& d) { d.base_delay = 16; }),
+        with(chorus, [](auto& d) { d.variation = 6; }),
+        with(chorus, [](auto& d) { d.period = 499; }),
+        with(chorus, [](auto& d) { d.period = 10001; }),
+        with(delay, [](auto& d) { d.delay[2] = 9; }),
+        with(delay, [](auto& d) { d.delay[0] = 5001; }),
+        with(delay, [](auto& d) { d.feedback[1] = 101; }),
+        with(delay, [](auto& d) { d.output[2] = 101; }),
+    };
+    for (const sl_audio_effect_desc& d : invalid) {
+        effect = reinterpret_cast<sl_audio_effect*>(&effect);
+        CHECK_EQ(sl_audio_effect_create(&d, &effect), SL_ERROR_INVALID_ARGUMENT);
+        CHECK(effect == nullptr);
+    }
+    for (const sl_audio_effect_desc& d :
+         {reverb, with(reverb, [](auto& r) { r.type = SL_AUDIO_EFFECT_REVERB_STD; }), chorus, delay}) {
+        effect = make_effect(d);
+        CHECK(effect != nullptr);
+        sl_audio_effect_destroy(effect);
+    }
+    sl_audio_effect_destroy(nullptr);
+
+    // A delay of 0 feedback and output returns silence; its rate's blocks pass through it, and others and a fifth
+    // channel come back silent too, so the bus is never left with its sends.
+    delay.rate = 44100;
+    effect = make_effect(delay);
+    REQUIRE(effect != nullptr);
+    const std::vector<float> ones(160, 1000.0f);
+    const std::vector<float> zeros(160, 0.0f);
+    for (const auto& channel : run_effect(effect, {ones, ones, ones, ones, ones}, 160, 44100))
+        CHECK(channel == zeros);
+    for (const auto& channel : run_effect(effect, {ones, ones, ones}, 160, 32000))
+        CHECK(channel == zeros);
+    sl_audio_effect_destroy(effect);
+}
+
+TEST_CASE("an SDK effect runs as an aux bus's effect, its echo joining the main bus") {
+    Capture capture;
+    Library library(manual(&capture));
+    sl_audio_effect_desc desc{};
+    desc.type = SL_AUDIO_EFFECT_DELAY;
+    for (uint32_t c = 0; c < 3; ++c) {
+        desc.delay[c] = 10;
+        desc.output[c] = 100;
+    }
+    sl_audio_effect* effect = make_effect(desc);
+    REQUIRE(effect != nullptr);
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, sl_audio_effect_process, effect), SL_OK);
+    ramp_voice({{SL_VOICE_SEND_MAIN_R, 1.0f}, {SL_VOICE_SEND_AUX_A_L, 1.0f}});
+    REQUIRE_EQ(sl_audio_step(12), SL_OK);
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, nullptr, nullptr), SL_OK);
+    sl_audio_effect_destroy(effect);
+    const std::vector<float> left = lefts(capture);
+    const std::vector<float> right = rights(capture);
+    REQUIRE(right[1000] > 0.0f);
+    // The bus's two frames, then the delay's one.
+    for (size_t i = 0; i < left.size(); ++i)
+        REQUIRE_EQ(left[i], late(right, i, 3 * frame));
+}

@@ -70,5 +70,23 @@ int sl_test_audio_c(void) {
     const int effected = sl_audio_step(2) == SL_OK && effects == 1;
     sl_voice_destroy(voice);
     sl_shutdown();
-    return read && mixed && effected ? 0 : 4;
+    /* The SDK's delay, a frame long, runs as an aux effect: its first block is silent, and the next echoes it. */
+    sl_audio_effect_desc echo_desc = {.type = SL_AUDIO_EFFECT_DELAY, .delay = {10, 10, 10}, .output = {100, 100, 100}};
+    sl_audio_effect* echo = NULL;
+    static float block[3][160];
+    float* const channels[3] = {block[0], block[1], block[2]};
+    const sl_audio_aux_fn run = sl_audio_effect_process;
+    sl_audio_effect_desc unknown_effect = echo_desc;
+    unknown_effect.type = (sl_audio_effect_type)7;
+    int echoed = sl_audio_effect_create(&unknown_effect, &echo) == SL_ERROR_INVALID_ARGUMENT && !echo &&
+                 sl_audio_effect_create(&echo_desc, &echo) == SL_OK;
+    if (echoed) {
+        block[0][0] = 0.5f;
+        run(echo, channels, 3, 160, 32000);
+        echoed = block[0][0] == 0.0f;
+        run(echo, channels, 3, 160, 32000);
+        echoed = echoed && block[0][0] == 0.5f && block[0][1] == 0.0f;
+    }
+    sl_audio_effect_destroy(echo);
+    return read && mixed && effected && echoed ? 0 : 4;
 }

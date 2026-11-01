@@ -75,16 +75,25 @@ Each voice sends to the main bus's left, right and surround, and to the same thr
 - **Stereo and surround.** The output stage folds each frame's main surround into the next frame's left and right, as the AX library did with the surround the microcode wrote back. Stereo adds it to both. Surround subtracts it from left and adds it to right, the matrix a Pro Logic decoder steers to the rear.
 - **Dolby Pro Logic II.** The main surround is not used. Aux B's left and right are the rear channels, and join left and right a frame late, as Dolphin's model of the microcode adds them. Aux B has no effect of its own: aux A's effect takes four channels, aux A's left, right and surround and aux B's surround, and returns its first two to left and right and its last two to the rears. The encoding of the rears into left and right is Dolphin's high-level model's plain sum. Whether the real microcode encodes them with a phase shift is still to be checked against its low-level emulation.
 
-
 ## Effects
 
-Aux buses feed effects that match the standard console effects:
+Aux buses feed effects that match the standard console effects, those of the SDK's AXFX library:
 
 - reverb, high-quality and standard;
 - chorus;
 - delay.
 
-They are reimplemented from documented behavior and checked against reference renders; see [validation.md](validation.md). Games that ran their own effect code on the CPU keep it: their output feeds back into a bus.
+`sl_audio_effect_create` makes one from its settings, which stay fixed for its life, and needs no audio running. `sl_audio_effect_process` is an aux callback: given to `sl_audio_set_aux` with the effect as its user pointer, it runs on the bus's channels in place. It takes up to four channels at the rate the effect was made for, 32 kHz unless the settings say otherwise, and silences a call at any other rate and any channel past the fourth. Games that ran their own effect code on the CPU keep it: their output feeds back into a bus.
+
+The effects ran on the CPU, in the SDK's library, not on the DSP. sonarlib's are written from what the decompiled library does (D7), keeping its rounding: each effect works in 16-bit units, and where the library truncated or floored, so does sonarlib. The library's multiply-adds were fused, so sonarlib fuses the same ones.
+
+- **Reverb.** Each channel runs comb filters in parallel into allpass filters, with a one-pole low-pass in the chain, and mixes the result with the dry signal. The standard reverb has two combs, of 1789 and 1999 samples, then an allpass of 433, the low-pass and an allpass of 149. The high-quality one has a third comb of 2333 and runs both allpasses before the low-pass, then a third allpass of 47, 73, 67 or 71 samples by channel. Each comb's feedback gives a decay of 60 dB over `time` seconds, `damping` sets the low-pass, and `mix` splits 0.6 between wet and dry. `predelay` delays the standard reverb's input by one sample less than it asks. The high-quality reverb, as the library stored its pre-delay pointer into the line itself, delays by one sample whatever it asks, or none at 0. `crosstalk` mixes left and right into each other before the high-quality reverb runs, with up to three channels; the standard reverb ignores it.
+- **Chorus.** Each channel reads a ring of 15 ms back behind where it writes, interpolated by the polyphase weights. The table is bank 1 of the default weights of [the voice engine](#the-voice-api), or of the ROM table the caller passes. The delay starts at `base_delay` less 5 ms, plus the two samples the interpolation lags, and sweeps `variation` milliseconds wide, half to either side of where it starts, in a triangle over `period` milliseconds rounded to an even count of 5 ms frames. It shortens first.
+- **Delay.** Left, right and surround each echo their input `delay` milliseconds later, with `feedback` and `output` in percent. The library kept its ring in whole frames and read the echo back 5 ms early, so the echo comes `delay` less 5 ms later, rounded up to a frame.
+
+**Other rates.** In Liberty, an effect made for the output rate scales its line lengths by that rate over 32 kHz. The reverb's comb feedback keeps its decay time, and its low-pass keeps its pole's time constant and its gain at low frequencies. The chorus counts its period in calls, so it assumes a call every 5 ms, as frames are in both tiers.
+
+**Dolby Pro Logic II.** With four channels, the high-quality reverb is the library's Pro Logic II version: the same chain, its third allpass at 71 samples for the fourth channel, and no crosstalk. The chorus treats the fourth channel as the others, and the delay gives it the surround's settings.
 
 ## Codecs
 

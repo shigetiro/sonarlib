@@ -324,6 +324,66 @@ typedef void (*sl_audio_aux_fn)(void* user, float* const* channels, uint32_t cha
    bus. Any thread. */
 SL_API sl_result sl_audio_set_aux(sl_audio_aux bus, sl_audio_aux_fn fn, void* user);
 
+/* ---- Effects --------------------------------------------------------------------------------------------- */
+
+/* The console SDK's aux effects (audio.md, Effects), as objects an aux bus runs: sl_audio_set_aux(bus,
+   sl_audio_effect_process, effect). Each works in the SDK's 16-bit units and rounds where the SDK did. Settings
+   are fixed at creation, as the SDK's were between its settings calls: to change them, create another effect, give
+   it to the bus, and destroy the old one once sl_audio_set_aux returns. */
+typedef enum sl_audio_effect_type {
+    /* AXFXReverbStd: per channel, two combs and two allpasses with a low-pass between them. */
+    SL_AUDIO_EFFECT_REVERB_STD = 0,
+    /* AXFXReverbHi: three combs and three allpasses, and crosstalk between left and right. With four channels
+       (SL_AUDIO_MODE_DPL2) it is AXFXReverbHiDpl2, which has a fourth set and no crosstalk. */
+    SL_AUDIO_EFFECT_REVERB_HI = 1,
+    /* AXFXChorus: each channel read back at a delay swept up and down by a triangle. */
+    SL_AUDIO_EFFECT_CHORUS = 2,
+    /* AXFXDelay: an echo with feedback, its own for each channel. */
+    SL_AUDIO_EFFECT_DELAY = 3
+} sl_audio_effect_type;
+
+/* The SDK's settings for one effect, in its units and ranges; the fields another type uses are ignored. */
+typedef struct sl_audio_effect_desc {
+    sl_audio_effect_type type;
+    /* The rate the effect runs at, which each call's must match: the console rate, or with Liberty the output
+       rate. 0 means 32000. At another rate than 32000 its delays keep their length in time. */
+    uint32_t rate;
+    /* Reverbs. coloration 0..1, the allpasses' coefficient; time 0.01..10 s, the combs' decay to -60 dB; mix 0..1,
+       from dry to wet; damping 0..1, the low-pass between the allpasses; predelay 0..0.1 s; crosstalk 0..1, high
+       quality only, the share of left and right mixed into each other before the reverb. */
+    float coloration;
+    float time;
+    float mix;
+    float damping;
+    float predelay;
+    float crosstalk;
+    /* Chorus, in ms. base_delay 5..15, variation 0..5, the sweep's depth; period 500..10000, its cycle. */
+    uint32_t base_delay;
+    uint32_t variation;
+    uint32_t period;
+    /* Chorus: the DSP coefficient ROM's polyphase weights, as sl_audio_desc.polyphase_coefs; the SDK's
+       interpolation table is the second bank's. NULL: computed. Copied at creation. */
+    const int16_t* polyphase_coefs;
+    /* Delay, for left, right and surround; a fourth channel has the surround's. delay 10..5000 ms: the echo comes
+       delay - 5 ms later, rounded up to a 5 ms frame. feedback and output 0..100 percent: of the echo, what is
+       fed back, and what is sent out. */
+    uint32_t delay[3];
+    uint32_t feedback[3];
+    uint32_t output[3];
+} sl_audio_effect_desc;
+
+typedef struct sl_audio_effect sl_audio_effect;
+
+/* Makes an effect, silent so far. SL_ERROR_INVALID_ARGUMENT for an unknown type, a setting out of range or a rate
+   outside 8000..192000, SL_ERROR_OUT_OF_MEMORY. Needs no audio. Any thread. */
+SL_API sl_result sl_audio_effect_create(const sl_audio_effect_desc* desc, sl_audio_effect** effect);
+/* Frees an effect, which no bus may still run. NULL is ignored. Any thread. */
+SL_API void sl_audio_effect_destroy(sl_audio_effect* effect);
+/* Runs an effect on one block in place, as an sl_audio_aux_fn whose user is the effect. Up to four channels; a
+   block at another rate than the effect's, and channels past four, come back silent. One call at a time. */
+SL_API void sl_audio_effect_process(void* effect, float* const* channels, uint32_t channel_count, uint32_t frames,
+                                    uint32_t rate);
+
 SL_EXTERN_C_END
 
 #endif

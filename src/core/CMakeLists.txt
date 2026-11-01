@@ -3,6 +3,7 @@
 # src/core/<module>/ and are included as "<module>/<name>.hpp".
 add_library(sonar_core STATIC
     audio/audio_api.cpp
+    audio/effects.cpp
     audio/polyphase.cpp
     audio/resampler.cpp
     audio/voice.cpp

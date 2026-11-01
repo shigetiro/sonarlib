@@ -46,6 +46,18 @@ A voice reads a source, resamples it, applies volume and filters, and sends to b
 
 **Surround.** Voices arrive with their surround levels before any matrix encoding. Middleware that encoded Dolby Pro Logic II downmixes to stereo by default. Discrete 4.0 or 5.1 output from the per-voice levels is a Liberty-tier option, and needs no decoding of a matrixed signal.
 
+### The voice API
+
+`sonar/audio.h` holds the engine as far as it goes today: the Exact tier at the console rate, the null sink, and frames run by `sl_audio_step` on the caller. Each frame runs the middleware's frame callback, then the mix, then hands the mix to a capture callback. Callback n + 1 starts only once frame n is mixed, so `sl_voice_get_state` in a callback reads what the previous frame left, as a console game read its voices' parameter blocks back. A change made through `sl_voice_*` is in place for the next mix, and a voice never reads the data it was given once its source is replaced or it is destroyed.
+
+A voice does what the AX microcode did with a parameter block, as Dolphin models it:
+
+- **Reads.** Addresses are the accelerator's: nibbles for DSP-ADPCM, samples for PCM16, bytes for PCM8. Finishing a frame's last nibble loads the next frame's header. The end address is inclusive. After reading it, a looping voice goes to the loop address. It restores the whole ADPCM loop context, or for a stream only the header, keeping its history and counting the loop. A voice without a loop stops, its address back at the loop address, and reads silence for the rest of the frame.
+- **Resampling.** The position is 16.16, as the console's ratio was. Each output sample moves it by the pitch and pushes each whole sample it passes into a four-sample history. Linear interpolation reads between the history's oldest two samples, so output lags the source by three samples. Without interpolation, a voice reads one sample per output sample whatever its pitch.
+- **Gain.** The envelope multiplies, then the optional one-pole low-pass runs, and each is clamped to 16 bits. Each send multiplies by its own ramp and is clamped before it is added to its bus. Ramps step after every console sample and carry on from frame to frame. The output is the main bus's left and right, clamped.
+
+The mix is floats where the console used 16-bit integers, with the same clamps, so it matches the console within rounding rather than bit for bit. Aux and surround sends are mixed and dropped until effects and surround output arrive.
+
 ## Effects
 
 Aux buses feed effects that match the standard console effects:

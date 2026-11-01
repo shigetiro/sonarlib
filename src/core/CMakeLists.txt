@@ -2,6 +2,8 @@
 # Public headers live in include/sonar/; each module's internal headers live beside its sources in
 # src/core/<module>/ and are included as "<module>/<name>.hpp".
 add_library(sonar_core STATIC
+    audio/audio_api.cpp
+    audio/voice.cpp
     dump/compare.cpp
     dump/dump_api.cpp
     dump/image.cpp

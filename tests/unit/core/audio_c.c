@@ -1,0 +1,56 @@
+/* Compiled as C11: the audio header is valid C, and a C caller can play a voice and capture the mix. */
+#include <sonar/audio.h>
+
+#include <string.h>
+
+int sl_test_audio_c(void);
+
+static float captured[320];
+
+static void capture(void* user, const float* samples, uint32_t frames, uint32_t channels, uint32_t rate) {
+    (void)user;
+    if (frames * channels == 320 && rate == 32000)
+        memcpy(captured, samples, sizeof captured);
+}
+
+int sl_test_audio_c(void) {
+    sl_init_desc init = {.api_version = SL_API_VERSION, .app_name = "audio-c", .flags = SL_INIT_NO_LOG_FILE};
+    if (sl_init(&init) != SL_OK)
+        return 1;
+    /* Values C can store in the enums, but C++ cannot. */
+    sl_audio_desc unknown_tier = {.pacing = SL_AUDIO_PACE_MANUAL, .tier = (sl_audio_tier)77};
+    sl_audio_desc unknown_sink = {.pacing = SL_AUDIO_PACE_MANUAL, .sink = (sl_audio_sink)9};
+    sl_audio_desc desc = {.pacing = SL_AUDIO_PACE_MANUAL, .capture_fn = capture};
+    if (sl_audio_init(&unknown_tier) != SL_ERROR_INVALID_ARGUMENT ||
+        sl_audio_init(&unknown_sink) != SL_ERROR_INVALID_ARGUMENT || sl_audio_init(&desc) != SL_OK) {
+        sl_shutdown();
+        return 2;
+    }
+
+    static const uint8_t bytes[4] = {0x40, 0x00, 0xc0, 0x00}; /* 0.5, then -0.5, big-endian */
+    sl_voice_source source = {
+        .format = SL_SAMPLE_PCM16_BE, .data = bytes, .size = sizeof bytes, .end = 1, .looping = 1};
+    sl_voice_params params = {.pitch = 1.0f, .interpolation = SL_VOICE_INTERPOLATION_NONE, .volume = {.value = 1.0f}};
+    params.sends[SL_VOICE_SEND_MAIN_R].value = 1.0f;
+    const sl_voice voice = sl_voice_create();
+    sl_voice_source unknown_format = source;
+    unknown_format.format = (sl_sample_format)7;
+    sl_voice_params unknown_interpolation = params;
+    unknown_interpolation.interpolation = (sl_voice_interpolation)5;
+    if (sl_voice_set_source(voice, &unknown_format) != SL_ERROR_INVALID_ARGUMENT ||
+        sl_voice_set_params(voice, &unknown_interpolation) != SL_ERROR_INVALID_ARGUMENT) {
+        sl_shutdown();
+        return 5;
+    }
+    if (sl_voice_set_source(voice, &source) != SL_OK || sl_voice_set_params(voice, &params) != SL_OK ||
+        sl_voice_start(voice) != SL_OK || sl_audio_step(1) != SL_OK) {
+        sl_shutdown();
+        return 3;
+    }
+    sl_voice_state state;
+    const int read = sl_voice_get_state(voice, &state) == SL_OK && state.running && state.current == 0;
+    const int mixed = captured[0] == 0.0f && captured[1] == 0.5f && captured[3] == -0.5f && captured[319] == -0.5f;
+    sl_voice_destroy(voice);
+    sl_shutdown();
+    return read && mixed ? 0 : 4;
+}

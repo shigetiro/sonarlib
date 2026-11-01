@@ -1,0 +1,197 @@
+/* Audio (audio.md): the voice engine that stands in for the console's DSP, its mixer, the sink the mix goes to, and
+   the console's audio frame.
+
+   Audio frames. The console mixed in frames of a few milliseconds: 160 samples at 32 kHz, 5 ms, on the GameCube.
+   Each frame runs the middleware's frame callback first, which sets voice parameters, then mixes the frame from
+   them. Frame n + 1's callback starts only once frame n is mixed, so what a callback reads back (sl_voice_get_state)
+   is the state after the previous frame, as on the console. The mix is time-based: display rate and interpolation
+   never change it.
+
+   Voices. A voice reads a sample, steps through it at its pitch, applies its volume envelope and filter, and sends
+   to the main bus (left, right, surround) and to aux buses A and B, each send with its own volume. Its parameters
+   mean what the console's voice parameters meant: positions are the accelerator's addresses, volumes ramp per
+   console sample, and a loop restores the ADPCM loop context. A voice's changes take effect when the next frame is
+   mixed.
+
+   Sinks. The null sink (SL_AUDIO_SINK_NULL) has no device: the mix goes only to the capture callback, so a render
+   is deterministic and lands in memory. Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step
+   runs frames on the caller.
+
+   Units. Samples are floats where 1.0 is a 16-bit sample's full scale (32768); the console's 16-bit voice data reads
+   as n / 32768 and its 8-bit as n / 128. Volumes are gains, 1.0 for unity (the console's 0x8000). */
+#ifndef SONAR_AUDIO_H
+#define SONAR_AUDIO_H
+
+#include <sonar/base/adpcm.h>
+#include <sonar/sonar.h>
+
+SL_EXTERN_C_BEGIN
+
+typedef struct sl_voice {
+    uint32_t id;
+} sl_voice;
+
+/* ---- Lifetime -------------------------------------------------------------------------------------------- */
+
+typedef enum sl_audio_sink {
+    SL_AUDIO_SINK_NULL = 0 /* no device: the mix goes to the capture callback alone */
+} sl_audio_sink;
+
+/* The voice engine's fidelity (audio.md, Voice engine). */
+typedef enum sl_audio_tier {
+    SL_AUDIO_TIER_EXACT = 0,  /* mix at the console's rate with its interpolation */
+    SL_AUDIO_TIER_LIBERTY = 1 /* mix at the output rate with high-quality resampling */
+} sl_audio_tier;
+
+typedef enum sl_audio_pacing {
+    SL_AUDIO_PACE_MANUAL = 1 /* frames run only in sl_audio_step */
+} sl_audio_pacing;
+
+/* The middleware's audio frame callback, with the frame's index from 0. */
+typedef void (*sl_audio_frame_fn)(void* user, uint64_t frame);
+
+/* One frame of the final mix: `frames` frames of `channels` interleaved samples at `rate` Hz, left first. Valid
+   only during the call. */
+typedef void (*sl_audio_capture_fn)(void* user, const float* samples, uint32_t frames, uint32_t channels,
+                                    uint32_t rate);
+
+/* A zeroed field means its documented default. */
+typedef struct sl_audio_desc {
+    sl_audio_sink sink;
+    sl_audio_tier tier;
+    sl_audio_pacing pacing; /* required: SL_AUDIO_PACE_MANUAL */
+    /* The console's mix rate in Hz and samples per audio frame; 0 means 32000 and 160, the GameCube's 5 ms. */
+    uint32_t console_rate;
+    uint32_t frame_samples;
+    /* The output's rate in Hz; 0 means the console rate. It must equal the console rate. */
+    uint32_t output_rate;
+    /* Voices that may exist at once, at most 1024; 0 means 64. */
+    uint32_t max_voices;
+    sl_audio_frame_fn frame_fn; /* optional */
+    void* frame_user;
+    sl_audio_capture_fn capture_fn; /* optional */
+    void* capture_user;
+} sl_audio_desc;
+
+/* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
+   SL_ERROR_INVALID_ARGUMENT for no desc, a pacing other than SL_AUDIO_PACE_MANUAL, an unknown sink or tier, a frame
+   of more than 4096 samples or more than 1024 voices, SL_ERROR_UNSUPPORTED for SL_AUDIO_TIER_LIBERTY or an output
+   rate other than the console's, SL_ERROR_OUT_OF_MEMORY. Main thread. */
+SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
+/* Stops audio and destroys every voice still alive. sl_shutdown does this too. Main thread, while no other audio
+   call runs. */
+SL_API void sl_audio_shutdown(void);
+/* Nonzero while started. Any thread. */
+SL_API int sl_audio_is_initialized(void);
+
+/* Runs `frames` audio frames on the caller, each the frame callback, then the mix, then the capture callback.
+   SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_BUSY from a frame or capture callback. Any thread, one at a
+   time. */
+SL_API sl_result sl_audio_step(uint32_t frames);
+/* Frames mixed since init. Any thread. */
+SL_API uint64_t sl_audio_frame_count(void);
+
+/* ---- Voices ---------------------------------------------------------------------------------------------- */
+
+typedef enum sl_sample_format {
+    SL_SAMPLE_DSP_ADPCM = 0, /* addresses are nibbles (sonar/base/adpcm.h) */
+    SL_SAMPLE_PCM16_BE = 1,  /* addresses are samples, 2 bytes each, console order */
+    SL_SAMPLE_PCM16_LE = 2,  /* host order */
+    SL_SAMPLE_PCM8 = 3       /* addresses are bytes, signed */
+} sl_sample_format;
+
+/* What a voice plays. Addresses count from `data` in the format's units, as the accelerator's did, so a kit can pass
+   the console's own: `data` is then the start of the ARAM arena (SL_MEM_ARENA_ARAM). */
+typedef struct sl_voice_source {
+    sl_sample_format format;
+    const void* data; /* the caller's, kept until the voice gets another source or is destroyed */
+    size_t size;      /* bytes; no read goes past them */
+    uint32_t current; /* where it starts */
+    uint32_t loop;    /* where a loop goes back to */
+    uint32_t end;     /* its last sample, inclusive */
+    int32_t looping;  /* nonzero: at the end, go back to `loop`; zero: stop after `end` */
+    /* Nonzero for a looping stream that the caller refills as it plays: at the loop, DSP-ADPCM loads the loop
+       context's header but keeps decoding from its own history, and the loop count goes up. */
+    int32_t stream;
+    /* DSP-ADPCM: the coefficient table, the context at `current` and the context restored at `loop`. */
+    int16_t coefs[16];
+    sl_dsp_adpcm_context adpcm;
+    sl_dsp_adpcm_context loop_adpcm;
+} sl_voice_source;
+
+/* How a voice reads between its samples. */
+typedef enum sl_voice_interpolation {
+    SL_VOICE_INTERPOLATION_LINEAR = 0, /* between the two nearest samples */
+    SL_VOICE_INTERPOLATION_NONE = 1    /* one input sample per output sample, whatever the pitch */
+} sl_voice_interpolation;
+
+/* A value that ramps: `delta` is added after each console sample, frame after frame, until the next change. */
+typedef struct sl_voice_ramp {
+    float value;
+    float delta;
+} sl_voice_ramp;
+
+/* A voice's sends, in the order of sl_voice_params.sends. */
+typedef enum sl_voice_send {
+    SL_VOICE_SEND_MAIN_L = 0,
+    SL_VOICE_SEND_MAIN_R,
+    SL_VOICE_SEND_MAIN_S,
+    SL_VOICE_SEND_AUX_A_L,
+    SL_VOICE_SEND_AUX_A_R,
+    SL_VOICE_SEND_AUX_A_S,
+    SL_VOICE_SEND_AUX_B_L,
+    SL_VOICE_SEND_AUX_B_R,
+    SL_VOICE_SEND_AUX_B_S,
+    SL_VOICE_SEND_COUNT
+} sl_voice_send;
+
+/* A zeroed block is silent: no sends, volume 0, pitch 0. */
+typedef struct sl_voice_params {
+    /* Source samples per console sample: 1.0 plays a sample recorded at the console rate as it was. At most 64. */
+    float pitch;
+    sl_voice_interpolation interpolation;
+    /* The volume envelope, applied before the filter and the sends. */
+    sl_voice_ramp volume;
+    /* Nonzero: the one-pole low-pass y = a0 * x + b0 * y', after the envelope. */
+    int32_t lowpass;
+    float lowpass_a0;
+    float lowpass_b0;
+    sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
+} sl_voice_params;
+
+/* What the last mixed frame left. */
+typedef struct sl_voice_state {
+    int32_t running;            /* zero once a voice without a loop has played its end, or after sl_voice_stop */
+    uint32_t current;           /* the address of the next sample it reads */
+    uint32_t loops;             /* times a stream voice has looped since it got its source */
+    sl_dsp_adpcm_context adpcm; /* DSP-ADPCM: the context at `current` */
+    sl_voice_ramp volume;       /* the ramps as they stand */
+    sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
+} sl_voice_state;
+
+/* A stopped voice with no source and a zeroed parameter block. The zero handle when audio is stopped or every voice
+   is taken. Any thread. */
+SL_API sl_voice sl_voice_create(void);
+/* Stops and frees it. Any thread. */
+SL_API void sl_voice_destroy(sl_voice voice);
+
+/* The voice functions below return SL_ERROR_NOT_INITIALIZED when audio is stopped and SL_ERROR_NOT_FOUND for a stale
+   or zero handle. */
+
+/* Replaces what it plays, from the source's `current`, with its interpolation history cleared and its loop count at
+   0. SL_ERROR_INVALID_ARGUMENT for an unknown format, no data, addresses past the data or out of order (current
+   and loop after end), or a DSP-ADPCM end on a frame header. Any thread. */
+SL_API sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source);
+/* Replaces its whole parameter block, ramps' values included. SL_ERROR_INVALID_ARGUMENT for a pitch that is
+   negative, past 64 or not a number, or an unknown interpolation. Any thread. */
+SL_API sl_result sl_voice_set_params(sl_voice voice, const sl_voice_params* params);
+/* Starts it playing from where its source left it, or stops it, at the next frame. Starting needs a source:
+   SL_ERROR_INVALID_ARGUMENT without one. Any thread. */
+SL_API sl_result sl_voice_start(sl_voice voice);
+SL_API sl_result sl_voice_stop(sl_voice voice);
+/* Fills *state as the last mixed frame left the voice; a change not yet mixed does not show. Any thread. */
+SL_API sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state);
+
+SL_EXTERN_C_END
+
+#endif

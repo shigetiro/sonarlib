@@ -1,3 +1,4 @@
+#include "audio/audio.hpp"
 #include "dump/dump.hpp"
 #include "input/input.hpp"
 #include "log/log.hpp"
@@ -58,6 +59,7 @@ void sl_shutdown(void) {
 #if SONAR_WITH_UI
     sonar::ui_shutdown(); // before the renderer: the overlay releases its textures in it
 #endif
+    sonar::audio_shutdown();
     sonar::input_shutdown();
     sonar::render_shutdown();
     sonar::window_shutdown();

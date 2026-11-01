@@ -1,0 +1,691 @@
+// The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
+// each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
+// that is the same every time.
+#include <sonar/audio.h>
+
+#include "sl_test.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <thread>
+#include <vector>
+
+extern "C" int sl_test_audio_c(void);
+
+namespace {
+
+constexpr uint32_t frame = 160;
+
+// The captured mix of every frame, interleaved.
+struct Capture {
+    std::vector<float> samples;
+    uint32_t rate = 0;
+
+    static void fn(void* user, const float* samples, uint32_t frames, uint32_t channels, uint32_t rate) {
+        auto* self = static_cast<Capture*>(user);
+        self->samples.insert(self->samples.end(), samples, samples + size_t{frames} * channels);
+        self->rate = rate;
+    }
+    float left(size_t i) const { return samples[i * 2]; }
+    float right(size_t i) const { return samples[i * 2 + 1]; }
+    size_t frames() const { return samples.size() / 2; }
+};
+
+sl_audio_desc manual(Capture* capture = nullptr) {
+    sl_audio_desc desc{};
+    desc.pacing = SL_AUDIO_PACE_MANUAL;
+    if (capture) {
+        desc.capture_fn = &Capture::fn;
+        desc.capture_user = capture;
+    }
+    return desc;
+}
+
+// sl_init and sl_audio_init for one test case; sl_shutdown at its end.
+class Library {
+  public:
+    explicit Library(const sl_audio_desc& desc) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "audio-test";
+        init.log_level = SL_LOG_WARN;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+// Unity volume, sent at `left` and `right`.
+sl_voice_params params(float pitch, sl_voice_interpolation interpolation, float right = 0.0f, float left = 1.0f) {
+    sl_voice_params p{};
+    p.pitch = pitch;
+    p.interpolation = interpolation;
+    p.volume.value = 1.0f;
+    p.sends[SL_VOICE_SEND_MAIN_L].value = left;
+    p.sends[SL_VOICE_SEND_MAIN_R].value = right;
+    return p;
+}
+
+sl_voice_source pcm16(const std::vector<uint8_t>& bytes, sl_sample_format format, uint32_t loop, uint32_t end,
+                      int32_t looping) {
+    sl_voice_source s{};
+    s.format = format;
+    s.data = bytes.data();
+    s.size = bytes.size();
+    s.loop = loop;
+    s.end = end;
+    s.looping = looping;
+    return s;
+}
+
+// A voice playing `source` with `p`, started.
+sl_voice play(const sl_voice_source& source, const sl_voice_params& p) {
+    const sl_voice voice = sl_voice_create();
+    REQUIRE(voice.id != 0);
+    REQUIRE_EQ(sl_voice_set_source(voice, &source), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params(voice, &p), SL_OK);
+    REQUIRE_EQ(sl_voice_start(voice), SL_OK);
+    return voice;
+}
+
+std::vector<uint8_t> be16(const std::vector<int16_t>& values) {
+    std::vector<uint8_t> bytes;
+    for (int16_t v : values) {
+        bytes.push_back(static_cast<uint8_t>(static_cast<uint16_t>(v) >> 8));
+        bytes.push_back(static_cast<uint8_t>(v & 0xff));
+    }
+    return bytes;
+}
+
+// Four DSP-ADPCM frames with stable predictors, and their coefficients.
+struct Adpcm {
+    std::vector<uint8_t> data;
+    int16_t coefs[16] = {1024, 0, 1800, -800, 1500, -600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+    Adpcm() {
+        const uint8_t headers[4] = {0x09, 0x18, 0x27, 0x08};
+        for (uint8_t f = 0; f < 4; ++f) {
+            data.push_back(headers[f]);
+            for (uint8_t i = 0; i < 7; ++i)
+                data.push_back(static_cast<uint8_t>(f * 37 + i * 29 + 11));
+        }
+    }
+    // `count` samples decoded from `nibble` with `context`, which moves on.
+    std::vector<int16_t> decode(uint32_t nibble, sl_dsp_adpcm_context& context, uint32_t count) const {
+        std::vector<int16_t> out(count);
+        REQUIRE_EQ(sl_dsp_adpcm_decode(data.data(), data.size(), coefs, &context, &nibble, out.data(), count), count);
+        return out;
+    }
+};
+
+uint64_t fnv(const std::vector<float>& samples) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (float s : samples) {
+        uint32_t bits;
+        std::memcpy(&bits, &s, sizeof bits);
+        for (int b = 0; b < 4; ++b) {
+            h ^= (bits >> (b * 8)) & 0xff;
+            h *= 0x100000001b3ull;
+        }
+    }
+    return h;
+}
+
+} // namespace
+
+TEST_CASE("audio starts after sl_init with a checked desc and stops with sl_shutdown") {
+    sl_audio_desc desc = manual();
+    CHECK_EQ(sl_audio_init(&desc), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_audio_step(1), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_voice_create().id, 0u);
+
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    CHECK_EQ(sl_audio_init(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_audio_desc bad = manual();
+    bad.pacing = static_cast<sl_audio_pacing>(0);
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = manual();
+    bad.frame_samples = 4097;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = manual();
+    bad.max_voices = 1025;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = manual();
+    bad.tier = SL_AUDIO_TIER_LIBERTY;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_UNSUPPORTED);
+    bad = manual();
+    bad.output_rate = 48000;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_UNSUPPORTED);
+    CHECK(!sl_audio_is_initialized());
+
+    Capture capture;
+    desc = manual(&capture);
+    desc.output_rate = 32000;
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    CHECK(sl_audio_is_initialized());
+    CHECK_EQ(sl_audio_init(&desc), SL_ERROR_ALREADY_INITIALIZED);
+    CHECK_EQ(sl_audio_step(3), SL_OK);
+    CHECK_EQ(sl_audio_frame_count(), uint64_t{3});
+    // Silence at the defaults: 160 stereo frames at 32 kHz each.
+    CHECK_EQ(capture.frames(), size_t{3 * frame});
+    CHECK_EQ(capture.rate, 32000u);
+    bool silent = true;
+    for (float s : capture.samples)
+        silent = silent && s == 0.0f;
+    CHECK(silent);
+
+    const sl_voice voice = sl_voice_create();
+    CHECK(voice.id != 0);
+    sl_shutdown();
+    CHECK(!sl_audio_is_initialized());
+    CHECK_EQ(sl_audio_frame_count(), uint64_t{0});
+    sl_voice_state state{};
+    CHECK_EQ(sl_voice_get_state(voice, &state), SL_ERROR_NOT_INITIALIZED);
+}
+
+TEST_CASE("voices are handles that go stale, within max_voices, and check what they are given") {
+    sl_audio_desc desc = manual();
+    desc.max_voices = 4;
+    Library library(desc);
+
+    sl_voice voices[4];
+    for (sl_voice& v : voices) {
+        v = sl_voice_create();
+        CHECK(v.id != 0);
+    }
+    CHECK_EQ(sl_voice_create().id, 0u);
+    sl_voice_destroy(voices[1]);
+    sl_voice_state state{};
+    CHECK_EQ(sl_voice_get_state(voices[1], &state), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_voice_start(voices[1]), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_voice_get_state(sl_voice{0}, &state), SL_ERROR_NOT_FOUND);
+    const sl_voice again = sl_voice_create();
+    CHECK(again.id != 0 && again.id != voices[1].id);
+    CHECK_EQ(sl_voice_get_state(again, &state), SL_OK);
+    CHECK_EQ(state.running, 0);
+
+    const sl_voice v = voices[0];
+    CHECK_EQ(sl_voice_start(v), SL_ERROR_INVALID_ARGUMENT); // no source yet
+    CHECK_EQ(sl_voice_stop(v), SL_OK);
+
+    const std::vector<uint8_t> bytes(32);
+    sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 15, 0);
+    CHECK_EQ(sl_voice_set_source(v, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_OK);
+    source.end = 16; // past 16 samples
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    source.end = 10;
+    source.current = 11;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    source.current = 0;
+    source.loop = 11;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    source.loop = 0;
+    source.data = nullptr;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    source.data = bytes.data();
+    source.format = SL_SAMPLE_DSP_ADPCM; // 64 nibbles: the last frame's header is nibbles 48 and 49
+    source.end = 49;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    source.end = 63;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_OK);
+    source.end = 64;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_voice_start(v), SL_OK);
+
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_LINEAR);
+    CHECK_EQ(sl_voice_set_params(v, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_voice_set_params(v, &p), SL_OK);
+    p.pitch = 64.0f;
+    CHECK_EQ(sl_voice_set_params(v, &p), SL_OK);
+    p.pitch = 64.5f;
+    CHECK_EQ(sl_voice_set_params(v, &p), SL_ERROR_INVALID_ARGUMENT);
+    p.pitch = -1.0f;
+    CHECK_EQ(sl_voice_set_params(v, &p), SL_ERROR_INVALID_ARGUMENT);
+    p.pitch = std::numeric_limits<float>::quiet_NaN();
+    CHECK_EQ(sl_voice_set_params(v, &p), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("PCM voices read each format, loop at their end and stop without a loop") {
+    Capture capture;
+    Library library(manual(&capture));
+
+    // 16-bit console order, looping over samples 10 to 19.
+    std::vector<int16_t> values(20);
+    for (size_t i = 0; i < values.size(); ++i)
+        values[i] = static_cast<int16_t>(static_cast<int>(i) * 1000 - 9000);
+    const std::vector<uint8_t> be = be16(values);
+    const sl_voice looped = play(pcm16(be, SL_SAMPLE_PCM16_BE, 10, 19, 1), params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i) {
+        const size_t n = i < 20 ? i : 10 + (i - 20) % 10;
+        CHECK_EQ(capture.left(i), static_cast<float>(values[n]) / 32768.0f);
+    }
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(looped, &state), SL_OK);
+    CHECK_EQ(state.running, 1);
+    CHECK_EQ(state.current, 10u + (frame - 20) % 10);
+    CHECK_EQ(state.loops, 0u); // only streams count their loops
+    sl_voice_destroy(looped);
+
+    // 16-bit host order without a loop: it plays samples 3 to 12, then stops at the loop address.
+    std::vector<uint8_t> le(40);
+    for (size_t i = 0; i < 20; ++i) {
+        le[i * 2] = static_cast<uint8_t>(values[i] & 0xff);
+        le[i * 2 + 1] = static_cast<uint8_t>(static_cast<uint16_t>(values[i]) >> 8);
+    }
+    sl_voice_source once = pcm16(le, SL_SAMPLE_PCM16_LE, 5, 12, 0);
+    once.current = 3;
+    const sl_voice ending = play(once, params(1.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f));
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(2), SL_OK);
+    for (size_t i = 0; i < 2 * frame; ++i) {
+        const float expected = i < 10 ? static_cast<float>(values[i + 3]) / 32768.0f : 0.0f;
+        CHECK_EQ(capture.left(i), expected);
+        CHECK_EQ(capture.right(i), expected);
+    }
+    REQUIRE_EQ(sl_voice_get_state(ending, &state), SL_OK);
+    CHECK_EQ(state.running, 0);
+    CHECK_EQ(state.current, 5u);
+    // Started again, it plays on from the loop address.
+    REQUIRE_EQ(sl_voice_start(ending), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < 8; ++i)
+        CHECK_EQ(capture.left(i), static_cast<float>(values[i + 5]) / 32768.0f);
+    CHECK_EQ(capture.left(8), 0.0f);
+    sl_voice_destroy(ending);
+
+    // 8-bit signed, n / 128.
+    const std::vector<uint8_t> bytes = {0x00, 0x40, 0x7f, 0x80, 0xc0, 0xff};
+    sl_voice_source pcm8 = pcm16(bytes, SL_SAMPLE_PCM8, 0, 5, 0);
+    play(pcm8, params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    const float expected[6] = {0.0f, 0.5f, 127.0f / 128.0f, -1.0f, -0.5f, -1.0f / 128.0f};
+    for (size_t i = 0; i < 6; ++i)
+        CHECK_EQ(capture.left(i), expected[i]);
+    CHECK_EQ(capture.left(6), 0.0f);
+}
+
+TEST_CASE("DSP-ADPCM voices decode as the accelerator did and restore the loop context") {
+    Capture capture;
+    Library library(manual(&capture));
+    const Adpcm adpcm;
+
+    // Frames 0 to 3, looping back to frame 1's first sample with a context of its own.
+    sl_voice_source source{};
+    source.format = SL_SAMPLE_DSP_ADPCM;
+    source.data = adpcm.data.data();
+    source.size = adpcm.data.size();
+    std::memcpy(source.coefs, adpcm.coefs, sizeof source.coefs);
+    source.current = 2;
+    source.loop = 18;
+    source.end = 63;
+    source.looping = 1;
+    source.adpcm.pred_scale = adpcm.data[0];
+    source.loop_adpcm = {adpcm.data[8], 300, -200};
+    const sl_voice voice = play(source, params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+
+    sl_dsp_adpcm_context context = source.adpcm;
+    std::vector<int16_t> expected = adpcm.decode(2, context, 56);
+    while (expected.size() < frame) {
+        sl_dsp_adpcm_context loop = source.loop_adpcm;
+        const std::vector<int16_t> pass = adpcm.decode(18, loop, 42);
+        expected.insert(expected.end(), pass.begin(), pass.end());
+        context = loop;
+    }
+    for (size_t i = 0; i < frame; ++i)
+        CHECK_EQ(capture.left(i), static_cast<float>(expected[i]) / 32768.0f);
+
+    // 160 = 56 + 2 * 42 + 20: the next read is frame 2's seventh sample, past its header.
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.current, 32u + 2 + 6);
+    CHECK_EQ(state.adpcm.pred_scale, adpcm.data[16]);
+    CHECK_EQ(state.adpcm.yn1, expected[frame - 1]);
+    CHECK_EQ(state.adpcm.yn2, expected[frame - 2]);
+    CHECK_EQ(state.loops, 0u);
+}
+
+TEST_CASE("a DSP-ADPCM voice loads the next frame's header as it finishes a frame") {
+    Capture capture;
+    sl_audio_desc desc = manual(&capture);
+    desc.frame_samples = SL_DSP_ADPCM_FRAME_SAMPLES;
+    Library library(desc);
+    const Adpcm adpcm;
+
+    sl_voice_source source{};
+    source.format = SL_SAMPLE_DSP_ADPCM;
+    source.data = adpcm.data.data();
+    source.size = adpcm.data.size();
+    std::memcpy(source.coefs, adpcm.coefs, sizeof source.coefs);
+    source.current = 2;
+    source.end = 63;
+    source.adpcm.pred_scale = adpcm.data[0];
+    const sl_voice voice = play(source, params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    for (uint32_t f = 1; f <= 3; ++f) {
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        sl_voice_state state{};
+        REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+        CHECK_EQ(state.current, f * 16 + 2);
+        CHECK_EQ(state.adpcm.pred_scale, adpcm.data[f * 8]);
+    }
+    CHECK_EQ(capture.frames(), size_t{3 * SL_DSP_ADPCM_FRAME_SAMPLES});
+}
+
+TEST_CASE("a DSP-ADPCM stream keeps its history at the loop and counts its loops") {
+    Capture capture;
+    Library library(manual(&capture));
+    const Adpcm adpcm;
+
+    sl_voice_source source{};
+    source.format = SL_SAMPLE_DSP_ADPCM;
+    source.data = adpcm.data.data();
+    source.size = adpcm.data.size();
+    std::memcpy(source.coefs, adpcm.coefs, sizeof source.coefs);
+    source.current = 2;
+    source.loop = 2;
+    source.end = 63;
+    source.looping = 1;
+    source.stream = 1;
+    source.adpcm.pred_scale = adpcm.data[0];
+    source.loop_adpcm = {adpcm.data[0], 9999, 9999}; // its history is ignored
+    const sl_voice voice = play(source, params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    REQUIRE_EQ(sl_audio_step(2), SL_OK);
+
+    sl_dsp_adpcm_context context = source.adpcm;
+    std::vector<int16_t> expected;
+    while (expected.size() < 2 * frame) {
+        const std::vector<int16_t> pass = adpcm.decode(2, context, 56);
+        expected.insert(expected.end(), pass.begin(), pass.end());
+        context.pred_scale = source.loop_adpcm.pred_scale;
+    }
+    for (size_t i = 0; i < 2 * frame; ++i)
+        CHECK_EQ(capture.left(i), static_cast<float>(expected[i]) / 32768.0f);
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.loops, uint32_t{2 * frame / 56});
+}
+
+TEST_CASE("pitch steps through the source in 16.16 and linear interpolation lags three samples") {
+    Capture capture;
+    Library library(manual(&capture));
+
+    // A ramp, which linear interpolation reproduces exactly between its samples.
+    std::vector<int16_t> ramp(2048);
+    for (size_t i = 0; i < ramp.size(); ++i)
+        ramp[i] = static_cast<int16_t>(i * 8);
+    const std::vector<uint8_t> bytes = be16(ramp);
+    const sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 2047, 1);
+
+    const float pitches[] = {1.0f, 0.5f, 1.5f, 2.0f, 0.3f};
+    for (float pitch : pitches) {
+        const sl_voice voice = play(source, params(pitch, SL_VOICE_INTERPOLATION_LINEAR));
+        capture.samples.clear();
+        REQUIRE_EQ(sl_audio_step(2), SL_OK);
+        const auto ratio = static_cast<uint32_t>(std::lround(pitch * 65536.0));
+        sl_voice_state state{};
+        REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+        CHECK_EQ(state.current, uint32_t{2 * frame} * ratio >> 16);
+        // Output i lies (i + 1) * ratio into the source, three samples back: sample n was pushed at position n + 1.
+        for (size_t i = 0; i < 2 * frame; ++i) {
+            const double at = static_cast<double>((i + 1) * ratio) / 65536.0 - 4.0;
+            if (at < 0.0)
+                continue; // still in the history it started with
+            CHECK_NEAR(capture.left(i), at * 8.0 / 32768.0, 1e-6);
+        }
+        sl_voice_destroy(voice);
+    }
+
+    // At pitch 1 the lag is exactly three samples, and without interpolation there is none whatever the pitch.
+    play(source, params(1.0f, SL_VOICE_INTERPOLATION_LINEAR));
+    const sl_voice direct = play(source, params(3.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f, 0.0f));
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i) {
+        CHECK_EQ(capture.left(i), i < 3 ? 0.0f : static_cast<float>(ramp[i - 3]) / 32768.0f);
+        CHECK_EQ(capture.right(i), static_cast<float>(ramp[i]) / 32768.0f);
+    }
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(direct, &state), SL_OK);
+    CHECK_EQ(state.current, frame);
+}
+
+TEST_CASE("the envelope, the low-pass and the sends ramp per sample and clamp to 16 bits") {
+    Capture capture;
+    Library library(manual(&capture));
+    const std::vector<uint8_t> half = be16(std::vector<int16_t>(16, 16384)); // 0.5
+    const sl_voice_source source = pcm16(half, SL_SAMPLE_PCM16_BE, 0, 15, 1);
+
+    // The envelope rises from 0 by 1/256 a sample, the left send falls from 1, the right holds at 2.
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 2.0f);
+    p.volume = {0.0f, 1.0f / 256.0f};
+    p.sends[SL_VOICE_SEND_MAIN_L].delta = -1.0f / 512.0f;
+    const sl_voice voice = play(source, p);
+    REQUIRE_EQ(sl_audio_step(2), SL_OK);
+    for (size_t i = 0; i < 2 * frame; ++i) {
+        const double envelope = std::min(0.5 * static_cast<double>(i) / 256.0, 32767.0 / 32768.0);
+        CHECK_NEAR(capture.left(i), envelope * (1.0 - static_cast<double>(i) / 512.0), 1e-5);
+        CHECK_NEAR(capture.right(i), std::min(envelope * 2.0, 32767.0 / 32768.0), 1e-5);
+    }
+    // The ramps carry on from frame to frame and read back as they stand.
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_NEAR(state.volume.value, 2.0 * frame / 256.0, 1e-5);
+    CHECK_EQ(state.volume.delta, 1.0f / 256.0f);
+    CHECK_NEAR(state.sends[SL_VOICE_SEND_MAIN_L].value, 1.0 - 2.0 * frame / 512.0, 1e-5);
+    CHECK_EQ(state.sends[SL_VOICE_SEND_MAIN_R].value, 2.0f);
+
+    // A one-pole low-pass halfway between the input and its last output: y = x / 2 + y' / 2.
+    p = params(1.0f, SL_VOICE_INTERPOLATION_NONE);
+    p.lowpass = 1;
+    p.lowpass_a0 = 0.5f;
+    p.lowpass_b0 = 0.5f;
+    REQUIRE_EQ(sl_voice_set_params(voice, &p), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    double y = 0.0;
+    for (size_t i = 0; i < frame; ++i) {
+        y = 0.25 + 0.5 * y;
+        CHECK_NEAR(capture.left(i), y, 1e-6);
+    }
+
+    // Two voices at full scale sum past it, and the output clamps.
+    p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f);
+    p.volume.value = 1.5f;
+    REQUIRE_EQ(sl_voice_set_params(voice, &p), SL_OK);
+    play(source, p);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i) {
+        CHECK_EQ(capture.left(i), 32767.0f / 32768.0f);
+        CHECK_EQ(capture.right(i), 32767.0f / 32768.0f);
+    }
+
+    // Aux and surround sends reach no output yet.
+    p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 0.0f, 0.0f);
+    p.sends[SL_VOICE_SEND_MAIN_S].value = 1.0f;
+    p.sends[SL_VOICE_SEND_AUX_A_L].value = 1.0f;
+    p.sends[SL_VOICE_SEND_AUX_B_R].value = 1.0f;
+    sl_audio_shutdown();
+    const sl_audio_desc desc = manual(&capture);
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    play(source, p);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (float s : capture.samples)
+        CHECK_EQ(s, 0.0f);
+}
+
+TEST_CASE("the envelope and each send clamp before the voices are summed") {
+    Capture capture;
+    Library library(manual(&capture));
+    const std::vector<uint8_t> high = be16(std::vector<int16_t>(16, 26214)); // 0.8
+    const std::vector<uint8_t> low = be16(std::vector<int16_t>(16, -16384)); // -0.5
+
+    // Left: 0.8 through an envelope of 4 clamps to full scale, then a send of 0.5 halves it. Right: 0.8 through a
+    // send of 2 clamps to full scale, and the other voice's -0.5 is added to that.
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 0.0f, 0.5f);
+    p.volume.value = 4.0f;
+    play(pcm16(high, SL_SAMPLE_PCM16_BE, 0, 15, 1), p);
+    p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 2.0f, 0.0f);
+    play(pcm16(high, SL_SAMPLE_PCM16_BE, 0, 15, 1), p);
+    play(pcm16(low, SL_SAMPLE_PCM16_BE, 0, 15, 1), params(1.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f, 0.0f));
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i) {
+        CHECK_EQ(capture.left(i), 32767.0f / 65536.0f);
+        CHECK_EQ(capture.right(i), 32767.0f / 32768.0f - 0.5f);
+    }
+}
+
+namespace {
+
+// Frame callback state for the ordering case.
+struct Ordering {
+    sl_voice voice{};
+    std::vector<uint32_t> seen; // the voice's address as each frame's callback read it
+    std::vector<uint64_t> frames;
+    sl_result nested = SL_OK;
+
+    static void fn(void* user, uint64_t index) {
+        auto* self = static_cast<Ordering*>(user);
+        self->frames.push_back(index);
+        sl_voice_state state{};
+        CHECK_EQ(sl_voice_get_state(self->voice, &state), SL_OK);
+        self->seen.push_back(state.current);
+        if (index == 2)
+            CHECK_EQ(sl_voice_start(self->voice), SL_OK);
+        self->nested = sl_audio_step(1);
+    }
+};
+
+} // namespace
+
+TEST_CASE("a frame's callback reads the previous frame's state, and its changes are mixed in its frame") {
+    Capture capture;
+    Ordering ordering;
+    sl_audio_desc desc = manual(&capture);
+    desc.frame_fn = &Ordering::fn;
+    desc.frame_user = &ordering;
+    Library library(desc);
+
+    std::vector<int16_t> values(1024);
+    for (size_t i = 0; i < values.size(); ++i)
+        values[i] = static_cast<int16_t>(i + 1);
+    const std::vector<uint8_t> bytes = be16(values);
+    ordering.voice = sl_voice_create();
+    const sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 1023, 1);
+    const sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE);
+    REQUIRE_EQ(sl_voice_set_source(ordering.voice, &source), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params(ordering.voice, &p), SL_OK);
+
+    REQUIRE_EQ(sl_audio_step(5), SL_OK);
+    CHECK_EQ(ordering.nested, SL_ERROR_BUSY);
+    CHECK_EQ(sl_audio_frame_count(), uint64_t{5});
+    REQUIRE_EQ(ordering.frames.size(), size_t{5});
+    const uint32_t expected[5] = {0, 0, 0, frame, 2 * frame};
+    for (size_t f = 0; f < 5; ++f) {
+        CHECK_EQ(ordering.frames[f], uint64_t{f});
+        CHECK_EQ(ordering.seen[f], expected[f]);
+    }
+    // Silent until frame 2, which its own callback started.
+    for (size_t i = 0; i < 2 * frame; ++i)
+        CHECK_EQ(capture.left(i), 0.0f);
+    for (size_t i = 0; i < 3 * frame; ++i)
+        CHECK_EQ(capture.left(2 * frame + i), static_cast<float>(values[i]) / 32768.0f);
+}
+
+namespace {
+
+// A few voices at assorted pitches, envelopes and sends over `frames` frames, stepped `per_step` at a time: the
+// capture's hash.
+uint64_t render(uint32_t frames, uint32_t per_step) {
+    Capture capture;
+    Library library(manual(&capture));
+    std::vector<int16_t> values(4000);
+    uint32_t x = 0x12345678;
+    for (int16_t& v : values) {
+        x = x * 1664525u + 1013904223u;
+        v = static_cast<int16_t>(x >> 16);
+    }
+    const std::vector<uint8_t> bytes = be16(values);
+    const Adpcm adpcm;
+    for (int n = 0; n < 6; ++n) {
+        sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, static_cast<uint32_t>(n * 100),
+                                       static_cast<uint32_t>(3000 + n * 150), n % 3 != 0);
+        if (n == 5) {
+            source = sl_voice_source{};
+            source.format = SL_SAMPLE_DSP_ADPCM;
+            source.data = adpcm.data.data();
+            source.size = adpcm.data.size();
+            std::memcpy(source.coefs, adpcm.coefs, sizeof source.coefs);
+            source.current = 2;
+            source.loop = 2;
+            source.end = 63;
+            source.looping = 1;
+        }
+        sl_voice_params p = params(0.37f + 0.41f * static_cast<float>(n), static_cast<sl_voice_interpolation>(n & 1),
+                                   0.3f * static_cast<float>(n % 4), 0.7f);
+        p.volume = {0.2f, 0.0007f * static_cast<float>(n)};
+        p.sends[SL_VOICE_SEND_MAIN_R].delta = -0.0001f;
+        p.lowpass = n == 4;
+        p.lowpass_a0 = 0.3f;
+        p.lowpass_b0 = 0.6f;
+        play(source, p);
+    }
+    for (uint32_t done = 0; done < frames; done += per_step)
+        REQUIRE_EQ(sl_audio_step(per_step), SL_OK);
+    return fnv(capture.samples);
+}
+
+} // namespace
+
+TEST_CASE("the same voices render the same mix every time, however the frames are stepped") {
+    const uint64_t first = render(40, 40);
+    CHECK_EQ(render(40, 40), first);
+    CHECK_EQ(render(40, 1), first);
+    CHECK_EQ(render(40, 8), first);
+    CHECK(first != render(39, 39));
+}
+
+TEST_CASE("voices change on other threads while frames are mixed") {
+    Capture capture;
+    Library library(manual(&capture));
+    const std::vector<uint8_t> bytes = be16(std::vector<int16_t>(512, 1000));
+    const sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 511, 1);
+    std::atomic<bool> done{false};
+    std::thread changer([&] {
+        sl_voice ring[16] = {};
+        uint32_t n = 0;
+        while (!done.load()) {
+            sl_voice& voice = ring[n % 16];
+            sl_voice_destroy(voice);
+            voice = sl_voice_create();
+            sl_voice_params p = params(0.5f + static_cast<float>(n % 7) * 0.25f, SL_VOICE_INTERPOLATION_LINEAR, 0.5f);
+            (void)sl_voice_set_source(voice, &source);
+            (void)sl_voice_set_params(voice, &p);
+            (void)sl_voice_start(voice);
+            sl_voice_state state{};
+            (void)sl_voice_get_state(voice, &state);
+            ++n;
+        }
+    });
+    for (int i = 0; i < 200; ++i)
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    done.store(true);
+    changer.join();
+    CHECK_EQ(capture.frames(), size_t{200 * frame});
+}
+
+TEST_CASE("the audio header compiles and works as C") { CHECK_EQ(sl_test_audio_c(), 0); }

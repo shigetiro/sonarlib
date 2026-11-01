@@ -34,8 +34,9 @@ src/platform/       the SDL3 platform backend (windows, displays, events, gamepa
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
 src/base/           allocators, containers, hashing (SHA-1 too), math, endian, ADPCM, logging, job system, and,
-                    for game code, sonar/legacy_types.h (the console typedefs at fixed width) and sonar/legacy_fp.h
-                    (the console's fres and frsqrte estimates)
+                    for game code, sonar/legacy_types.h (the console typedefs at fixed width), sonar/legacy_fp.h
+                    (the console's fres and frsqrte estimates, single arithmetic and conversions) and
+                    sonar/legacy_math.h (the paired-single instructions in C)
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
                     display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx);
                     disc reads GameCube disc images (sonar::fmt_disc)

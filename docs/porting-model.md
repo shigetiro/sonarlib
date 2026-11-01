@@ -152,12 +152,9 @@ Big-endian hosts are not supported.
 
 GameCube code uses PowerPC inline assembly and paired-single math, mainly in matrix libraries, fast copies, and hand-tuned decoders. Each block needs a C equivalent. Twilight Princess has about 80 such blocks without a C fallback; Animal Crossing's NES emulator has about 4,400 lines of assembly.
 
-`base` provides `sonar/legacy_math.h`:
+`base` provides `sonar/legacy_math.h`: the paired-single registers and instructions in C. Each function is one instruction, with its operands in the assembly's order and the console's arithmetic from `sonar/legacy_fp.h` (below): the loads and stores, the moves and sign operations, the lane arithmetic, the sums, and the estimates.
 
-- The console matrix and vector operations in C (`MTXConcat` and its relatives), under neutral names.
-- Paired-single operations in C, with the console's rounding from `sonar/legacy_fp.h` (below).
-
-Ports call these from their C fallbacks. A port may disable a feature whose assembly is not yet converted, such as the NES emulator, and report it as unsupported.
+A port's C fallback transliterates its assembly line for line onto these functions and keeps its register names, so a reviewer reads one against the other and the fallback computes the console's bits. The fallbacks live in the port's tree beside the assembly they replace. For the SDK's matrix library (`PSMTXConcat` and its relatives), they sit in the decompilation's own `mtx` sources. `base` holds no copy of the console's libraries. A port may disable a feature whose assembly is not yet converted, such as the NES emulator, and report it as unsupported.
 
 ## Floating-point determinism
 
@@ -183,7 +180,8 @@ Single and double operations whose inputs are already correctly rounded give the
 - **Console operations through `sonar/legacy_fp.h`:**
   - `fres` and `frsqrte`, from the hardware's estimate tables;
   - saturating float-to-integer conversion;
-  - 25-bit operand rounding for single-precision multiplies, for the rare sites that need it;
+  - the single-precision arithmetic, with the 25-bit operand rounding of multiplies and one rounding for fused results, which `legacy_math.h`'s lane operations use;
+  - single loads and stores as `lfs`, `psq_l`, `stfs` and `psq_st` convert them: exact loads, truncated stores, and `psq_st` flushing denormals;
   - the `FPSCR` non-IEEE bit, mapped to the host's flush-to-zero and denormals-are-zero modes.
   
   The port's intrinsics header maps `__fres` and `__frsqrte` to these helpers, which is one edit.

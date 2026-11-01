@@ -1,6 +1,8 @@
-// The console's reciprocal estimates. Adapted from Dolphin (https://github.com/dolphin-emu/dolphin, commit 833d8c05,
-// GPL-2.0-or-later, copyright 2018 Dolphin Emulator Project): the hardware's estimate tables and
-// ApproximateReciprocalSquareRoot and ApproximateReciprocal from Source/Core/Common/FloatUtils.cpp.
+// The console's reciprocal estimates and single-precision arithmetic. Adapted from Dolphin
+// (https://github.com/dolphin-emu/dolphin, commit 833d8c05, GPL-2.0-or-later): the hardware's estimate tables and
+// ApproximateReciprocalSquareRoot and ApproximateReciprocal from Source/Core/Common/FloatUtils.cpp (copyright 2018
+// Dolphin Emulator Project), and Force25Bit, the NI_ operations and the single conversions from
+// Source/Core/Core/PowerPC/Interpreter/Interpreter_FPUtils.h (copyright 2009 Dolphin Emulator Project).
 #include <sonar/legacy_fp.h>
 
 #include <bit>
@@ -40,6 +42,91 @@ constexpr uint64_t sign_bit = uint64_t{1} << 63;
 constexpr uint64_t quiet_bit = uint64_t{1} << 51;
 
 double make_quiet(double x) { return std::bit_cast<double>(std::bit_cast<uint64_t>(x) | quiet_bit); }
+
+// The default NaN, which an invalid operation returns.
+constexpr double default_nan = std::numeric_limits<double>::quiet_NaN();
+
+// The multiplier rounded to a 25-bit significand, half up whatever the rounding mode; a denormal rounds at the bit
+// it would if normalized.
+double force_25_bit(double d) {
+    uint64_t bits = std::bit_cast<uint64_t>(d);
+    const uint64_t exponent = bits & exp_mask;
+    const uint64_t fraction = bits & frac_mask;
+    if (exponent == 0 && fraction != 0) {
+        int64_t keep = static_cast<int64_t>(0xFFFFFFFFF8000000ull);
+        uint64_t round = 0x8000000;
+        const int shift = std::countl_zero(fraction) - (63 - 52);
+        keep >>= shift;
+        round >>= shift;
+        bits = (bits & static_cast<uint64_t>(keep)) + (bits & round);
+    } else {
+        bits = (bits & 0xFFFFFFFFF8000000ull) + (bits & 0x8000000);
+    }
+    return std::bit_cast<double>(bits);
+}
+
+// The first NaN operand quieted, or the default NaN for an invalid operation.
+double nan_result(double a, double b) {
+    if (std::isnan(a))
+        return make_quiet(a);
+    if (std::isnan(b))
+        return make_quiet(b);
+    return default_nan;
+}
+
+double add(double a, double b) {
+    const double r = a + b;
+    return std::isnan(r) ? nan_result(a, b) : r;
+}
+
+double sub(double a, double b) {
+    const double r = a - b;
+    return std::isnan(r) ? nan_result(a, b) : r;
+}
+
+double mul(double a, double c) {
+    const double r = a * c;
+    return std::isnan(r) ? nan_result(a, c) : r;
+}
+
+double div(double a, double b) {
+    const double r = a / b;
+    return std::isnan(r) ? nan_result(a, b) : r;
+}
+
+// a * c + b (or - b) rounded so that rounding it to single gives the exactly rounded single. A double fma rounds
+// once; when that lands on a tie for the single rounding, the error of the fma (from an error-free transformation)
+// says which way the exact result lies, and the last bit moves toward it.
+double fused_single(double a, double c, double b, bool subtract) {
+    const double c_round = force_25_bit(c);
+    const double b_sign = subtract ? -b : b;
+    double r = std::fma(a, c_round, b_sign);
+    const uint64_t r_bits = std::bit_cast<uint64_t>(r);
+    constexpr uint64_t d_mask = 0x000000001fffffff; // the bits below a single's significand
+    constexpr uint64_t even_tie = 0x0000000010000000;
+    if ((r_bits & d_mask) == even_tie) {
+        const double a_prime = b_sign - r;
+        const double b_prime = r + a_prime;
+        const double delta_a = std::fma(a, c_round, a_prime);
+        const double delta_b = b_sign - b_prime;
+        const double error = delta_a + delta_b;
+        if (error != 0.0)
+            r = std::bit_cast<double>((error > 0.0) == (r > 0.0) ? r_bits + 1 : r_bits - 1);
+    }
+    if (std::isnan(r)) {
+        // NaN operands in the order a, b, c.
+        if (std::isnan(a))
+            return make_quiet(a);
+        if (std::isnan(b))
+            return make_quiet(b);
+        if (std::isnan(c))
+            return make_quiet(c);
+        return default_nan;
+    }
+    return r;
+}
+
+float negate_unless_nan(float x) { return std::isnan(x) ? x : -x; }
 
 } // namespace
 
@@ -97,4 +184,24 @@ extern "C" double sl_fp_fres(double x) {
     const uint64_t result = (bits & sign_bit) | static_cast<uint64_t>(exponent) |
                             static_cast<uint64_t>(entry.base - (entry.dec * (i % 1024) + 1) / 2) << 29;
     return std::bit_cast<double>(result);
+}
+
+extern "C" float sl_fp_adds(double a, double b) { return static_cast<float>(add(a, b)); }
+
+extern "C" float sl_fp_subs(double a, double b) { return static_cast<float>(sub(a, b)); }
+
+extern "C" float sl_fp_muls(double a, double c) { return static_cast<float>(mul(a, force_25_bit(c))); }
+
+extern "C" float sl_fp_divs(double a, double b) { return static_cast<float>(div(a, b)); }
+
+extern "C" float sl_fp_madds(double a, double c, double b) { return static_cast<float>(fused_single(a, c, b, false)); }
+
+extern "C" float sl_fp_msubs(double a, double c, double b) { return static_cast<float>(fused_single(a, c, b, true)); }
+
+extern "C" float sl_fp_nmadds(double a, double c, double b) {
+    return negate_unless_nan(static_cast<float>(fused_single(a, c, b, false)));
+}
+
+extern "C" float sl_fp_nmsubs(double a, double c, double b) {
+    return negate_unless_nan(static_cast<float>(fused_single(a, c, b, true)));
 }

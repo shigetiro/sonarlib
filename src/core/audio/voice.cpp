@@ -1,13 +1,15 @@
 // A voice's frame, after the console's DSP as Dolphin models it (https://github.com/dolphin-emu/dolphin, commit
 // 613db73a, GPL-2.0-or-later, copyright 2008 Dolphin Emulator Project): the accelerator's reads and loop from
 // Source/Core/Core/DSP/DSPAccelerator.cpp and Source/Core/Core/HW/DSPHLE/UCodes/AXVoice.h, and the resampling,
-// envelope, low-pass and sends from AXVoice.h, and the polyphase resampler from AXVoice.h at commit 86d55480. The
-// console worked in 16-bit integers; this works in floats with the same clamps.
+// envelope, low-pass and sends from AXVoice.h, and the polyphase resampler and the Wii's biquad from AXVoice.h at
+// commit 86d55480; JAudio's distortion and IIR from Source/Core/Core/HW/DSPHLE/UCodes/Zelda.cpp at 86d55480, which
+// has no FIR. The console worked in 16-bit integers; this works in floats with the same clamps.
 #include "audio/voice.hpp"
 #include "audio/polyphase.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 
 namespace sonar::audio {
@@ -251,6 +253,52 @@ double bessel_i0(double x) {
     return sum;
 }
 
+// JAudio's distortion and FIR, and the biquad, on the envelope's output, each clamped to 16 bits. In Liberty their
+// coefficients are as given, at the output rate.
+void filter(VoiceMix& voice, const sl_voice_params& params, uint32_t count, float* scratch) {
+    if (params.distortion != 0.0f) {
+        float x1 = voice.distortion_x;
+        float y = voice.distortion_y;
+        for (uint32_t i = 0; i < count; ++i) {
+            const float x = scratch[i];
+            y = scratch[i] = clamp_sample(y + params.distortion * (x - x1));
+            x1 = x;
+        }
+        voice.distortion_x = x1;
+        voice.distortion_y = y;
+    }
+    if (params.fir_taps != 0) {
+        const uint32_t taps = params.fir_taps;
+        float* history = voice.fir; // newest first, all of it, so more taps later find their samples
+        for (uint32_t i = 0; i < count; ++i) {
+            std::memmove(history + 1, history, (SL_VOICE_FIR_TAPS - 1) * sizeof(float));
+            history[0] = scratch[i];
+            float y = 0.0f;
+            for (uint32_t t = 0; t < taps; ++t)
+                y += params.fir[t] * history[t];
+            scratch[i] = clamp_sample(y);
+        }
+    }
+    if (params.biquad) {
+        float x1 = voice.biquad_x[0], x2 = voice.biquad_x[1];
+        float y1 = voice.biquad_y[0], y2 = voice.biquad_y[1];
+        for (uint32_t i = 0; i < count; ++i) {
+            const float x = scratch[i];
+            const float y = clamp_sample(params.biquad_b0 * x + params.biquad_b1 * x1 + params.biquad_b2 * x2 +
+                                         params.biquad_a1 * y1 + params.biquad_a2 * y2);
+            scratch[i] = y;
+            x2 = x1;
+            x1 = x;
+            y2 = y1;
+            y1 = y;
+        }
+        voice.biquad_x[0] = x1;
+        voice.biquad_x[1] = x2;
+        voice.biquad_y[0] = y1;
+        voice.biquad_y[1] = y2;
+    }
+}
+
 } // namespace
 
 void reset_history(VoiceMix& voice) {
@@ -259,6 +307,9 @@ void reset_history(VoiceMix& voice) {
     std::memset(voice.ring, 0, sizeof voice.ring);
     voice.pushed = voice.at = sinc_history / 2;
     voice.at_fraction = 0;
+    voice.lowpass = voice.distortion_x = voice.distortion_y = 0.0f;
+    std::memset(voice.fir, 0, sizeof voice.fir);
+    voice.biquad_x[0] = voice.biquad_x[1] = voice.biquad_y[0] = voice.biquad_y[1] = 0.0f;
 }
 
 void sinc_table(float* table) {
@@ -310,7 +361,7 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
         lowpass_b0 = b0;
     }
 
-    // The envelope, then the filter, each clamped to 16 bits.
+    // The envelope, then the filters, each clamped to 16 bits.
     if (setup.liberty) {
         const float start = params.volume.value;
         const float step = params.volume.delta * ramp_scale;
@@ -329,6 +380,7 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
             y = scratch[i] = clamp_sample(lowpass_a0 * scratch[i] + lowpass_b0 * y);
         voice.lowpass = y;
     }
+    filter(voice, params, count, scratch);
 
     // The sends, each clamped to 16 bits before it is added.
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send) {

@@ -1613,3 +1613,197 @@ TEST_CASE("with every voice taken, a voice of higher priority takes the lowest's
     for (float s : capture.samples)
         REQUIRE_EQ(s, 0.0f);
 }
+
+namespace {
+
+int16_t clamp16(int64_t v) { return static_cast<int16_t>(std::clamp<int64_t>(v, -0x8000, 0x7fff)); }
+
+// Dolphin's integer models of the filters, on 16-bit samples: the Wii AX library's biquad (AXVoice.h), and the
+// JAudio ucode's "low-pass", JAudio's distortion, and its biquad, JAudio's IIR (Zelda.cpp).
+std::vector<int16_t> wii_biquad(const std::vector<int16_t>& in, const int16_t (&c)[5]) {
+    std::vector<int16_t> out;
+    int32_t xn1 = 0, xn2 = 0, yn1 = 0, yn2 = 0;
+    for (int16_t xn0 : in) {
+        int64_t tmp =
+            int64_t{c[0]} * xn0 + int64_t{c[1]} * xn1 + int64_t{c[2]} * xn2 + int64_t{c[3]} * yn1 + int64_t{c[4]} * yn2;
+        tmp *= 4;
+        tmp += (tmp & 0x10000) ? 0x8000 : 0x7fff;
+        const int16_t yn0 = clamp16(tmp >> 16);
+        xn2 = xn1;
+        xn1 = xn0;
+        yn2 = yn1;
+        yn1 = yn0;
+        out.push_back(yn0);
+    }
+    return out;
+}
+
+std::vector<int16_t> jaudio_distortion(const std::vector<int16_t>& in, uint16_t coeff) {
+    std::vector<int16_t> out;
+    int32_t xn1 = 0, yn1 = 0;
+    for (int16_t xn0 : in) {
+        const int16_t yn0 = clamp16(((int64_t{xn0} - xn1) * coeff >> 7) + yn1);
+        yn1 = yn0;
+        xn1 = xn0;
+        out.push_back(yn0);
+    }
+    return out;
+}
+
+std::vector<int16_t> jaudio_iir(const std::vector<int16_t>& in, const int16_t (&c)[4]) {
+    std::vector<int16_t> out;
+    int32_t xn1 = 0, xn2 = 0, yn1 = 0, yn2 = 0;
+    for (int16_t xn0 : in) {
+        const int64_t tmp = int64_t{c[0]} * xn1 + int64_t{c[1]} * xn2 + int64_t{c[2]} * yn1 + int64_t{c[3]} * yn2;
+        const int16_t yn0 = clamp16(tmp >> 15);
+        xn2 = xn1;
+        xn1 = xn0;
+        yn2 = yn1;
+        yn1 = yn0;
+        out.push_back(yn0);
+    }
+    return out;
+}
+
+// Three frames of a voice playing `input` once through `p`'s filters at unity, left only.
+std::vector<float> filtered(const std::vector<int16_t>& input, const sl_voice_params& filters) {
+    Capture capture;
+    Library library(manual(&capture));
+    const std::vector<uint8_t> bytes = be16(input);
+    sl_voice_params p = filters;
+    p.pitch = 1.0f;
+    p.interpolation = SL_VOICE_INTERPOLATION_NONE;
+    p.volume.value = 1.0f;
+    p.sends[SL_VOICE_SEND_MAIN_L].value = 1.0f;
+    play(pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, static_cast<uint32_t>(input.size() - 1), 0), p);
+    REQUIRE_EQ(sl_audio_step(3), SL_OK);
+    return lefts(capture);
+}
+
+// The largest difference between the voice and a model, in 16-bit steps.
+double steps_from(const std::vector<float>& voice, const std::vector<int16_t>& model) {
+    REQUIRE(voice.size() >= model.size());
+    double most = 0.0;
+    for (size_t i = 0; i < model.size(); ++i)
+        most = std::max(most, std::abs(static_cast<double>(voice[i]) * 32768.0 - model[i]));
+    return most;
+}
+
+} // namespace
+
+TEST_CASE("the Wii's biquad, and JAudio's distortion, FIR and IIR, filter as Dolphin's AX and JAudio ucodes did") {
+    std::vector<int16_t> input = noise(3 * frame, 21, 24000);
+    for (int16_t& v : input)
+        v = static_cast<int16_t>(v - 12000);
+
+    // The Wii's biquad, a resonant low-pass, its coefficients over 16384.
+    const int16_t wii[5] = {4000, 8000, 4000, 24000, -11000};
+    sl_voice_params p{};
+    p.biquad = 1;
+    p.biquad_b0 = wii[0] / 16384.0f;
+    p.biquad_b1 = wii[1] / 16384.0f;
+    p.biquad_b2 = wii[2] / 16384.0f;
+    p.biquad_a1 = wii[3] / 16384.0f;
+    p.biquad_a2 = wii[4] / 16384.0f;
+    const std::vector<int16_t> wii_out = wii_biquad(input, wii);
+    CHECK(std::any_of(wii_out.begin(), wii_out.end(), [](int16_t v) { return v == 0x7fff || v == -0x8000; }));
+    // The console rounds each output to 16 bits and feeds it back, so the float filter drifts a step or two.
+    CHECK(steps_from(filtered(input, p), wii_out) <= 3.0);
+
+    // JAudio's IIR: the same form with b0 zero, its coefficients over 32768.
+    const int16_t iir[4] = {20000, -6000, 18000, -9000};
+    p = {};
+    p.biquad = 1;
+    p.biquad_b1 = iir[0] / 32768.0f;
+    p.biquad_b2 = iir[1] / 32768.0f;
+    p.biquad_a1 = iir[2] / 32768.0f;
+    p.biquad_a2 = iir[3] / 32768.0f;
+    CHECK(steps_from(filtered(input, p), jaudio_iir(input, iir)) <= 3.0);
+
+    // JAudio's distortion: a gain of 4 on the input's steps, clipped where it runs past 16 bits.
+    p = {};
+    p.distortion = 512.0f / 128.0f;
+    const std::vector<int16_t> clipped = jaudio_distortion(input, 512);
+    CHECK(std::count(clipped.begin(), clipped.end(), int16_t{0x7fff}) > 10);
+    CHECK(steps_from(filtered(input, p), clipped) == 0.0);
+
+    // JAudio's eight-tap FIR, which Dolphin does not model: the plain sum, newest sample first. Then all three in
+    // order, each clamped.
+    const float fir[8] = {0.5f, 0.3f, -0.2f, 0.1f, 0.05f, -0.05f, 0.02f, 0.01f};
+    p = {};
+    p.fir_taps = 8;
+    std::copy(fir, fir + 8, p.fir);
+    std::vector<float> want(input.size());
+    for (size_t i = 0; i < input.size(); ++i)
+        for (size_t t = 0; t < 8 && t <= i; ++t)
+            want[i] += fir[t] * (input[i - t] / 32768.0f);
+    const std::vector<float> got = filtered(input, p);
+    double most = 0.0;
+    for (size_t i = 0; i < input.size(); ++i)
+        most = std::max(most, std::abs(static_cast<double>(got[i] - want[i])));
+    CHECK(most < 1e-6);
+
+    p.distortion = 2.0f;
+    p.biquad = 1;
+    p.biquad_b1 = iir[0] / 32768.0f;
+    p.biquad_b2 = iir[1] / 32768.0f;
+    p.biquad_a1 = iir[2] / 32768.0f;
+    p.biquad_a2 = iir[3] / 32768.0f;
+    std::vector<float> chain(input.size());
+    float dx = 0.0f, dy = 0.0f, x1 = 0.0f, x2 = 0.0f, y1 = 0.0f, y2 = 0.0f;
+    std::vector<float> fir_in;
+    for (size_t i = 0; i < input.size(); ++i) {
+        const float x = input[i] / 32768.0f;
+        dy = std::clamp(dy + 2.0f * (x - dx), -1.0f, 32767.0f / 32768.0f);
+        dx = x;
+        fir_in.push_back(dy);
+        float f = 0.0f;
+        for (size_t t = 0; t < 8 && t <= i; ++t)
+            f += fir[t] * fir_in[i - t];
+        f = std::clamp(f, -1.0f, 32767.0f / 32768.0f);
+        const float y = std::clamp(iir[0] / 32768.0f * x1 + iir[1] / 32768.0f * x2 + iir[2] / 32768.0f * y1 +
+                                       iir[3] / 32768.0f * y2,
+                                   -1.0f, 32767.0f / 32768.0f);
+        x2 = x1;
+        x1 = f;
+        y2 = y1;
+        y1 = y;
+        chain[i] = y;
+    }
+    const std::vector<float> all = filtered(input, p);
+    most = 0.0;
+    for (size_t i = 0; i < input.size(); ++i)
+        most = std::max(most, std::abs(static_cast<double>(all[i] - chain[i])));
+    CHECK(most < 1e-5);
+}
+
+TEST_CASE("the filters start over with a new source, and the FIR takes at most 24 taps") {
+    Capture capture;
+    Library library(manual(&capture));
+    const std::vector<uint8_t> bytes = be16(noise(frame, 5, 12000));
+    const sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, frame - 1, 0);
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE);
+    p.lowpass = 1;
+    p.lowpass_a0 = 0.3f;
+    p.lowpass_b0 = 0.7f;
+    p.distortion = 1.5f;
+    p.fir_taps = SL_VOICE_FIR_TAPS;
+    for (uint32_t t = 0; t < SL_VOICE_FIR_TAPS; ++t)
+        p.fir[t] = 0.9f / static_cast<float>(t + 1) - 0.4f / SL_VOICE_FIR_TAPS;
+    p.biquad = 1;
+    p.biquad_b0 = 0.4f;
+    p.biquad_b1 = 0.2f;
+    p.biquad_a1 = 0.5f;
+    p.biquad_a2 = -0.2f;
+    const sl_voice voice = play(source, p);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    const std::vector<float> first = lefts(capture);
+    REQUIRE_EQ(sl_voice_set_source(voice, &source), SL_OK);
+    REQUIRE_EQ(sl_voice_start(voice), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    CHECK(lefts(capture) == first);
+
+    p.fir_taps = SL_VOICE_FIR_TAPS + 1;
+    CHECK_EQ(sl_voice_set_params(voice, &p), SL_ERROR_INVALID_ARGUMENT);
+}

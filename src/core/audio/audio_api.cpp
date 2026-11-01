@@ -404,7 +404,8 @@ sl_result Engine::voice_set_params(sl_voice voice, const sl_voice_params& params
         return SL_ERROR_BUSY;
     // NaN fails every comparison, so it fails this one too.
     if (!(params.pitch >= 0.0f && params.pitch <= 64.0f) ||
-        raw(params.interpolation) > SL_VOICE_INTERPOLATION_POLYPHASE || params.polyphase_bank >= polyphase_banks)
+        raw(params.interpolation) > SL_VOICE_INTERPOLATION_POLYPHASE || params.polyphase_bank >= polyphase_banks ||
+        params.fir_taps > SL_VOICE_FIR_TAPS)
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(voices_);
     Slot* slot = find(voice);

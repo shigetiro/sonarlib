@@ -203,6 +203,9 @@ typedef enum sl_voice_send {
     SL_VOICE_SEND_COUNT
 } sl_voice_send;
 
+/* The most taps sl_voice_params.fir has: JAudio's 24. */
+#define SL_VOICE_FIR_TAPS 24
+
 /* A zeroed block is silent: no sends, volume 0, pitch 0. */
 typedef struct sl_voice_params {
     /* Source samples per console sample: 1.0 plays a sample recorded at the console rate as it was. At most 64. */
@@ -214,10 +217,26 @@ typedef struct sl_voice_params {
     uint32_t polyphase_bank;
     /* The volume envelope, applied before the filter and the sends. */
     sl_voice_ramp volume;
-    /* Nonzero: the one-pole low-pass y = a0 * x + b0 * y', after the envelope. */
+    /* Nonzero: the one-pole low-pass y = a0 * x + b0 * y', after the envelope: the AX library's. */
     int32_t lowpass;
     float lowpass_a0;
     float lowpass_b0;
+    /* JAudio's distortion, after the low-pass, with a gain from 0, which is off: y = y' + distortion * (x - x'),
+       its output clamped to 16 bits, so a large gain clips. JAudio's 16-bit parameter, unsigned, over 128. */
+    float distortion;
+    /* JAudio's FIR, after the distortion, of fir_taps taps from 0, which is off, to SL_VOICE_FIR_TAPS:
+       y = fir[0] * x + fir[1] * x' + ..., each JAudio coefficient over 32768. */
+    uint32_t fir_taps;
+    float fir[SL_VOICE_FIR_TAPS];
+    /* Nonzero: the biquad y = b0 * x + b1 * x' + b2 * x'' + a1 * y' + a2 * y'', last, as the Wii's AX library and
+       JAudio's IIR had it. The Wii's coefficients are over 16384. JAudio's four are b1, b2, a1 and a2 over 32768,
+       with b0 zero. */
+    int32_t biquad;
+    float biquad_b0;
+    float biquad_b1;
+    float biquad_b2;
+    float biquad_a1;
+    float biquad_a2;
     sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
 } sl_voice_params;
 
@@ -253,13 +272,14 @@ SL_API sl_result sl_voice_set_priority(sl_voice voice, uint32_t priority);
 /* The voice functions below return SL_ERROR_NOT_INITIALIZED when audio is stopped and SL_ERROR_NOT_FOUND for a stale
    or zero handle. */
 
-/* Replaces what it plays, from the source's `current`, with its interpolation history cleared and its loop count at
-   0. SL_ERROR_INVALID_ARGUMENT for an unknown format, no data, addresses past the data or out of order (current
-   and loop after end), a DSP-ADPCM end on a frame header, or SL_SAMPLE_FILL without a fill callback. Any
-   thread. */
+/* Replaces what it plays, from the source's `current`, with its interpolation and filter history cleared and its
+   loop count at 0. SL_ERROR_INVALID_ARGUMENT for an unknown format, no data, addresses past the data or out of
+   order (current and loop after end), a DSP-ADPCM end on a frame header, or SL_SAMPLE_FILL without a fill
+   callback. Any thread. */
 SL_API sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source);
 /* Replaces its whole parameter block, ramps' values included. SL_ERROR_INVALID_ARGUMENT for a pitch that is
-   negative, past 64 or not a number, an unknown interpolation, or a polyphase bank past 3. Any thread. */
+   negative, past 64 or not a number, an unknown interpolation, a polyphase bank past 3, or FIR taps past
+   SL_VOICE_FIR_TAPS. Any thread. */
 SL_API sl_result sl_voice_set_params(sl_voice voice, const sl_voice_params* params);
 /* Starts it playing from where its source left it, or stops it, at the next frame. Starting needs a source:
    SL_ERROR_INVALID_ARGUMENT without one. Any thread. */

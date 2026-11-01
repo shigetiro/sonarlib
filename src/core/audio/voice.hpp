@@ -49,7 +49,14 @@ struct VoiceMix {
     sl_dsp_adpcm_context adpcm{};
     float history[4] = {}; // the last four source samples read, oldest first
     uint32_t phase = 0;    // the position past history[0], in 2^-16 of a source sample
-    float lowpass = 0.0f;  // the filter's last output
+    // The filters' history, newest first: the low-pass's last output, the distortion's last input and output, the
+    // FIR's last inputs, and the biquad's last two inputs and outputs.
+    float lowpass = 0.0f;
+    float distortion_x = 0.0f;
+    float distortion_y = 0.0f;
+    float fir[SL_VOICE_FIR_TAPS] = {};
+    float biquad_x[2] = {};
+    float biquad_y[2] = {};
     sl_voice_params params{};
     // Liberty: the source samples read, by their count from the start in a ring of sinc_history, the count read
     // so far, and the next output's position as a count and a fraction in 2^-32. Reads run sinc_history / 2 ahead

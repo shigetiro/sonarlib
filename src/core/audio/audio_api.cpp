@@ -31,7 +31,10 @@ sl_result Engine::init(const sl_audio_desc& desc) {
     if (!slots_.resize(desc.max_voices) || !buses_.resize(size_t{desc.frame_samples} * SL_VOICE_SEND_COUNT) ||
         !scratch_.resize(desc.frame_samples) || !output_.resize(size_t{desc.frame_samples} * 2))
         return SL_ERROR_OUT_OF_MEMORY;
-    return SL_OK;
+    if (const sl_result result = resampler_.init(desc.console_rate, desc.output_rate, 2, desc.frame_samples);
+        result != SL_OK)
+        return result;
+    return resampled_.resize(size_t{resampler_.max_output()} * 2) ? SL_OK : SL_ERROR_OUT_OF_MEMORY;
 }
 
 Engine::Slot* Engine::find(sl_voice voice) {
@@ -162,9 +165,10 @@ sl_result Engine::step(uint32_t frames) {
             std::lock_guard lock(voices_);
             mix();
         }
-        if (desc_.capture_fn) {
+        const uint32_t out = resampler_.process(output_.data(), desc_.frame_samples, resampled_.data());
+        if (desc_.capture_fn && out) {
             CallbackScope scope;
-            desc_.capture_fn(desc_.capture_user, output_.data(), desc_.frame_samples, 2, desc_.console_rate);
+            desc_.capture_fn(desc_.capture_user, resampled_.data(), out, 2, desc_.output_rate);
         }
         frames_.store(frame + 1);
     }
@@ -219,6 +223,9 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (out.frame_samples > 4096 || out.max_voices > 1024)
         return SL_ERROR_INVALID_ARGUMENT;
+    const auto rate_ok = [](uint32_t rate) { return rate == 0 || (rate >= 8000 && rate <= 384000); };
+    if (!rate_ok(out.console_rate) || !rate_ok(out.output_rate))
+        return SL_ERROR_INVALID_ARGUMENT;
     if (!out.console_rate)
         out.console_rate = 32000;
     if (!out.frame_samples)
@@ -227,8 +234,8 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         out.output_rate = out.console_rate;
     if (!out.max_voices)
         out.max_voices = 64;
-    // Liberty and output resampling come with the device sinks.
-    if (tier == SL_AUDIO_TIER_LIBERTY || out.output_rate != out.console_rate)
+    // Liberty mixes at the output rate, with its own resampling.
+    if (tier == SL_AUDIO_TIER_LIBERTY)
         return SL_ERROR_UNSUPPORTED;
     return SL_OK;
 }

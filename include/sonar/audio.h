@@ -51,7 +51,8 @@ typedef enum sl_audio_pacing {
 typedef void (*sl_audio_frame_fn)(void* user, uint64_t frame);
 
 /* One frame of the final mix: `frames` frames of `channels` interleaved samples at `rate` Hz, left first. Valid
-   only during the call. */
+   only during the call. At an output rate other than the console's, `frames` varies from frame to frame, and the
+   resampler holds back its first 32 console samples' worth (audio.md, Voice engine). */
 typedef void (*sl_audio_capture_fn)(void* user, const float* samples, uint32_t frames, uint32_t channels,
                                     uint32_t rate);
 
@@ -63,7 +64,7 @@ typedef struct sl_audio_desc {
     /* The console's mix rate in Hz and samples per audio frame; 0 means 32000 and 160, the GameCube's 5 ms. */
     uint32_t console_rate;
     uint32_t frame_samples;
-    /* The output's rate in Hz; 0 means the console rate. It must equal the console rate. */
+    /* The output's rate in Hz; 0 means the console rate. The mix is resampled to it once, after mixing. */
     uint32_t output_rate;
     /* Voices that may exist at once, at most 1024; 0 means 64. */
     uint32_t max_voices;
@@ -75,8 +76,8 @@ typedef struct sl_audio_desc {
 
 /* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
    SL_ERROR_INVALID_ARGUMENT for no desc, a pacing other than SL_AUDIO_PACE_MANUAL, an unknown sink or tier, a frame
-   of more than 4096 samples or more than 1024 voices, SL_ERROR_UNSUPPORTED for SL_AUDIO_TIER_LIBERTY or an output
-   rate other than the console's, SL_ERROR_OUT_OF_MEMORY. Main thread. */
+   of more than 4096 samples, more than 1024 voices, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED for
+   SL_AUDIO_TIER_LIBERTY, SL_ERROR_OUT_OF_MEMORY. Main thread. */
 SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
 /* Stops audio and destroys every voice still alive. sl_shutdown does this too. Main thread, while no other audio
    call runs. */

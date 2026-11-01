@@ -7,11 +7,12 @@
 // no change before it is mixed.
 //
 // Frames. A frame runs the frame callback, then mixes every running voice into the buses with the lock held, then
-// hands the main bus's left and right, clamped, to the capture callback. Neither callback runs with the lock held, so
-// both may call the voice functions. The aux buses and the surround channel have no consumer yet: they are mixed and
-// dropped, as the console dropped surround without Dolby Pro Logic II.
+// resamples the main bus's left and right, clamped, to the output rate and hands them to the capture callback.
+// Neither callback runs with the lock held, so both may call the voice functions. The aux buses and the surround
+// channel have no consumer yet: they are mixed and dropped, as the console dropped surround without Dolby Pro Logic II.
 #pragma once
 
+#include "audio/resampler.hpp"
 #include "audio/voice.hpp"
 
 #include <sonar/base/vector.hpp>
@@ -56,7 +57,9 @@ class Engine {
     Vector<float> buses_;    // SL_VOICE_SEND_COUNT buses of frame_samples
     Vector<float> scratch_;
     Vector<float> output_; // interleaved left and right
-    std::mutex stepping_;  // one sl_audio_step at a time
+    Resampler resampler_;
+    Vector<float> resampled_; // output_ at the output rate
+    std::mutex stepping_;     // one sl_audio_step at a time
     std::atomic<uint64_t> frames_{0};
 };
 

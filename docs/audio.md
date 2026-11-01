@@ -48,7 +48,7 @@ A voice reads a source, resamples it, applies volume and filters, and sends to b
 
 ### The voice API
 
-`sonar/audio.h` holds the engine as far as it goes today: the Exact tier at the console rate, the null sink, and frames run by `sl_audio_step` on the caller. Each frame runs the middleware's frame callback, then the mix, then hands the mix to a capture callback. Callback n + 1 starts only once frame n is mixed, so `sl_voice_get_state` in a callback reads what the previous frame left, as a console game read its voices' parameter blocks back. A change made through `sl_voice_*` is in place for the next mix, and a voice never reads the data it was given once its source is replaced or it is destroyed.
+`sonar/audio.h` holds the engine as far as it goes today: the Exact tier mixed at the console rate, the null sink, and frames run by `sl_audio_step` on the caller. Each frame runs the middleware's frame callback, then the mix, then hands the mix to a capture callback. Callback n + 1 starts only once frame n is mixed, so `sl_voice_get_state` in a callback reads what the previous frame left, as a console game read its voices' parameter blocks back. A change made through `sl_voice_*` is in place for the next mix, and a voice never reads the data it was given once its source is replaced or it is destroyed.
 
 A voice does what the AX microcode did with a parameter block, as Dolphin models it:
 
@@ -57,6 +57,8 @@ A voice does what the AX microcode did with a parameter block, as Dolphin models
 - **Gain.** The envelope multiplies, then the optional one-pole low-pass runs, and each is clamped to 16 bits. Each send multiplies by its own ramp and is clamped before it is added to its bus. Ramps step after every console sample and carry on from frame to frame. The output is the main bus's left and right, clamped.
 
 The mix is floats where the console used 16-bit integers, with the same clamps, so it matches the console within rounding rather than bit for bit. Aux and surround sends are mixed and dropped until effects and surround output arrive.
+
+**Output rate.** The mix is resampled once, from the console rate to `output_rate`, by a windowed sinc: a Kaiser window over 32 taps a side, cut off just below the lower rate's Nyquist frequency. It holds images and aliases 60 dB down and keeps tones in the band to within 1e-4 of their level and timing. The position is an exact fraction, so the rate never drifts and the output is the same however many frames a step runs. Output trails the mix by 32 console samples, 1 ms at 32 kHz. At equal rates the mix passes through untouched.
 
 ## Effects
 

@@ -1,6 +1,8 @@
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
-// that is the same every time.
+// that is the same every time. Also the output resampler.
+#include "audio/resampler.hpp"
+
 #include <sonar/audio.h>
 
 #include "sl_test.hpp"
@@ -163,8 +165,11 @@ TEST_CASE("audio starts after sl_init with a checked desc and stops with sl_shut
     bad.tier = SL_AUDIO_TIER_LIBERTY;
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_UNSUPPORTED);
     bad = manual();
-    bad.output_rate = 48000;
-    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_UNSUPPORTED);
+    bad.output_rate = 7999;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = manual();
+    bad.console_rate = 384001;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     CHECK(!sl_audio_is_initialized());
 
     Capture capture;
@@ -686,6 +691,110 @@ TEST_CASE("voices change on other threads while frames are mixed") {
     done.store(true);
     changer.join();
     CHECK_EQ(capture.frames(), size_t{200 * frame});
+}
+
+namespace {
+
+// `frames` frames of a sine at `hz`, amplitude `level`, sampled at `rate`, in both channels.
+std::vector<float> sine(double hz, double level, uint32_t rate, size_t frames) {
+    std::vector<float> out(frames * 2);
+    for (size_t i = 0; i < frames; ++i)
+        out[i * 2] = out[i * 2 + 1] =
+            static_cast<float>(level * std::sin(2.0 * 3.14159265358979323846 * hz * static_cast<double>(i) / rate));
+    return out;
+}
+
+// Resamples `in` in calls of `chunk` frames.
+std::vector<float> resample(const std::vector<float>& in, uint32_t in_rate, uint32_t out_rate, uint32_t chunk) {
+    sonar::audio::Resampler resampler;
+    REQUIRE_EQ(resampler.init(in_rate, out_rate, 2, chunk), SL_OK);
+    std::vector<float> out;
+    std::vector<float> buffer(size_t{resampler.max_output()} * 2);
+    for (size_t at = 0; at < in.size() / 2; at += chunk) {
+        const auto frames = static_cast<uint32_t>(std::min<size_t>(chunk, in.size() / 2 - at));
+        const uint32_t n = resampler.process(in.data() + at * 2, frames, buffer.data());
+        REQUIRE(n <= resampler.max_output());
+        out.insert(out.end(), buffer.begin(), buffer.begin() + n * 2);
+    }
+    return out;
+}
+
+double rms(const std::vector<float>& samples, size_t from) {
+    double sum = 0.0;
+    for (size_t i = from; i < samples.size(); ++i)
+        sum += static_cast<double>(samples[i]) * samples[i];
+    return std::sqrt(sum / static_cast<double>(samples.size() - from));
+}
+
+} // namespace
+
+TEST_CASE("the resampler keeps a tone in the band where and as loud as it was, at any split") {
+    const uint32_t outs[] = {48000, 44100, 22050, 96000};
+    for (uint32_t out_rate : outs) {
+        const std::vector<float> in = sine(1000.0, 0.5, 32000, 32000);
+        const std::vector<float> out = resample(in, 32000, out_rate, 160);
+        // All but the last 32 input samples' worth have come out, each at its own time: k * 32000 / out_rate.
+        const size_t expected = (32000 - 32) * size_t{out_rate} / 32000;
+        CHECK(out.size() / 2 + 2 >= expected && out.size() / 2 <= expected + 2);
+        // From 100 input samples in, past the ringing of the tone's sudden start.
+        double worst = 0.0;
+        for (size_t k = 100 * size_t{out_rate} / 32000; k < out.size() / 2; ++k) {
+            const double t = static_cast<double>(k) / out_rate;
+            const double ideal = 0.5 * std::sin(2.0 * 3.14159265358979323846 * 1000.0 * t);
+            worst = std::max({worst, std::fabs(out[k * 2] - ideal), std::fabs(out[k * 2 + 1] - ideal)});
+        }
+        CHECK(worst < 1e-3);
+        // However the input is split, the output is the same.
+        CHECK(resample(in, 32000, out_rate, 7) == out);
+        CHECK(resample(in, 32000, out_rate, 1000) == out);
+    }
+
+    // A constant passes unchanged once the silence before it has left the window.
+    const std::vector<float> dc(4000, 0.25f);
+    const std::vector<float> flat = resample(dc, 32000, 48000, 160);
+    for (size_t i = 200; i < flat.size(); ++i)
+        CHECK_NEAR(flat[i], 0.25, 1e-6);
+
+    // Equal rates pass through untouched, with no delay.
+    const std::vector<float> same = sine(440.0, 0.7, 32000, 500);
+    CHECK(resample(same, 32000, 32000, 160) == same);
+}
+
+TEST_CASE("the resampler stops what lies above the lower rate's Nyquist frequency") {
+    // Down from 48 kHz to 32 kHz, a 17 kHz tone, just past the new Nyquist frequency, would alias to 15 kHz; it is
+    // held to -60 dB.
+    const std::vector<float> high = resample(sine(17000.0, 0.5, 48000, 48000), 48000, 32000, 480);
+    CHECK(rms(high, 2000) < 0.5 / std::sqrt(2.0) * 1e-3);
+    // Up from 32 kHz to 48 kHz, a 12 kHz tone's image at 20 kHz is held to -60 dB: what comes out is the tone.
+    const std::vector<float> in = sine(12000.0, 0.5, 32000, 32000);
+    const std::vector<float> up = resample(in, 32000, 48000, 160);
+    double worst = 0.0;
+    for (size_t k = 150; k < up.size() / 2; ++k) {
+        const double ideal = 0.5 * std::sin(2.0 * 3.14159265358979323846 * 12000.0 * static_cast<double>(k) / 48000.0);
+        worst = std::max(worst, std::fabs(up[k * 2] - ideal));
+    }
+    CHECK(worst < 0.5 * 1e-3);
+
+    sonar::audio::Resampler resampler;
+    CHECK_EQ(resampler.init(0, 48000, 2, 160), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(resampler.init(384000, 6000, 2, 160), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the mix reaches the capture callback at the output rate") {
+    Capture capture;
+    sl_audio_desc desc = manual(&capture);
+    desc.output_rate = 48000;
+    Library library(desc);
+    const std::vector<uint8_t> bytes = be16(std::vector<int16_t>(16, 8192)); // 0.25
+    play(pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 15, 1), params(1.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f));
+    REQUIRE_EQ(sl_audio_step(10), SL_OK);
+    CHECK_EQ(capture.rate, 48000u);
+    // 1600 console samples, less the 32 held back, at 3 / 2.
+    CHECK_EQ(capture.frames(), size_t{(10 * frame - 32) * 3 / 2});
+    for (size_t i = 200; i < capture.frames(); ++i) {
+        CHECK_NEAR(capture.left(i), 0.25, 1e-5);
+        CHECK_NEAR(capture.right(i), 0.25, 1e-5);
+    }
 }
 
 TEST_CASE("the audio header compiles and works as C") { CHECK_EQ(sl_test_audio_c(), 0); }

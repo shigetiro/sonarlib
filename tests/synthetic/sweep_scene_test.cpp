@@ -8,6 +8,8 @@
 //   3. no transform or camera moves backward in simulation time between presents, except where it snaps;
 //   4. every snap has the cause the scene planned for it, and nothing else snaps.
 // Every body moves in +x and turns one way, and every camera pans in +x, so going backward is a smaller x or angle.
+// The second view also draws a particle set, a particle on each marker, which snaps with the view and whose particles
+// blend each from its own previous record, in whatever order the frame gives them.
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 
@@ -46,6 +48,8 @@ constexpr uint32_t gap_last = 135;
 
 constexpr uint64_t owner_body = 100;    // body i is SL_ID(owner_body + i, 0)
 constexpr uint64_t owner_markers = 200; // marker i is SL_ID(owner_markers, i)
+constexpr uint64_t owner_particles =
+    201; // the particle set is SL_ID(owner_particles, 0); marker i's particle has id i + 1
 
 struct Rate {
     const char* name;
@@ -159,7 +163,9 @@ struct FrameRecord {
     uint32_t count;
     Item items[item_count];
     sl_camera cameras[view_count];
-    bool view_snaps[view_count]; // the camera shows this frame unblended
+    bool view_snaps[view_count];         // the camera shows this frame unblended
+    sl_particle particles[marker_count]; // in reverse order on odd ticks
+    uint8_t particle_cause;
 };
 
 struct Result {
@@ -194,6 +200,8 @@ struct Run {
     float shown_angle[item_count] = {};
     bool shown_view[view_count] = {};
     float shown_eye[view_count] = {};
+    bool shown_particle[marker_count] = {};
+    float shown_particle_x[marker_count] = {};
     uint32_t reports = 0;
 };
 
@@ -254,6 +262,23 @@ void plan_causes(FrameRecord& f, const FrameRecord* prev, uint64_t tick, bool fo
     for (uint32_t v = 0; v < view_count; ++v)
         f.view_snaps[v] =
             !prev || gap || tick == load_tick || (v == 0 && tick == cut_tick) || (v == 1 && tick == auto_cut_tick);
+    f.particle_cause = tick == load_tick       ? SL_SNAP_ALL
+                       : gap                   ? SL_SNAP_GAP
+                       : !prev                 ? SL_SNAP_UNMATCHED
+                       : tick == auto_cut_tick ? SL_SNAP_AUTO_CUT
+                                               : SL_SNAP_NONE;
+}
+
+const sl_particle* find_particle(const sl_particle* particles, uint64_t id) {
+    for (uint32_t k = 0; k < marker_count; ++k)
+        if (particles[k].id == id)
+            return &particles[k];
+    return nullptr;
+}
+
+// What the GPU sink's vertex shader makes of the particle's x (particles.hlsli).
+float blend(float previous, float current, float a) {
+    return a < 0.5f ? previous + a * (current - previous) : current + (1.0f - a) * (previous - current);
 }
 
 void record(Run& run, const sl_tick_info& info) {
@@ -298,6 +323,19 @@ void record(Run& run, const sl_tick_info& info) {
                  info.index == flag_teleport_tick && i == 1 ? SL_XF_SNAP : 0u);
     for (uint32_t i = 0; i < marker_count; ++i)
         draw(body_count + i, SL_ID(owner_markers, i), g.markers[i], 1, 0);
+    for (uint32_t i = 0; i < marker_count; ++i) {
+        sl_particle& p = f.particles[info.index % 2 ? marker_count - 1 - i : i];
+        p = {};
+        p.id = i + 1;
+        p.position = {g.markers[i].x, g.markers[i].y, 0.0f};
+        p.size = {1.0f, 1.0f};
+        p.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    sl_draw_desc particles{};
+    particles.mesh = sl_frame_particles(frame, SL_ID(owner_particles, 0), f.particles, marker_count);
+    particles.material = run.material;
+    particles.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    CHECK_EQ(sl_frame_draw(frame, view[1], &particles), SL_OK);
     if (info.index == teleport_tick)
         CHECK_EQ(sl_xform_snap(frame, SL_ID(owner_body, 0)), SL_OK);
     plan_causes(f, run.submitted > 1 ? &run.frames[run.submitted - 1] : nullptr, info.index, run.forget_pending);
@@ -313,7 +351,7 @@ void check_present(Run& run, const sl_resolved_frame& r, bool loop) {
     const FrameRecord* prev = r.previous_serial ? &run.frames[r.previous_serial] : nullptr;
     CHECK(r.previous_serial == 0 || r.previous_serial + 1 == r.serial);
     REQUIRE_EQ(r.xform_count, cur.count);
-    REQUIRE_EQ(r.draw_count, cur.count); // item i's draw is draw i
+    REQUIRE_EQ(r.draw_count, cur.count + 1); // item i's draw is draw i; the particles' is the last
     const float a = r.alpha;
     for (uint32_t i = 0; i < cur.count; ++i) {
         const Item& item = cur.items[i];
@@ -365,6 +403,41 @@ void check_present(Run& run, const sl_resolved_frame& r, bool loop) {
         run.shown[s] = true;
         run.shown_x[s] = shown.m[0][3];
         run.shown_angle[s] = angle_of(shown);
+    }
+    // The particle set: its records as recorded, and each particle's previous record its own from the last frame.
+    REQUIRE_EQ(r.frame_mesh_count, 1u);
+    const uint8_t set_cause = r.frame_mesh_snaps[0];
+    const auto* records = static_cast<const sl_particle*>(r.frame_meshes[0].vertices);
+    const auto* previous = static_cast<const sl_particle*>(r.previous_frame_meshes[0].vertices);
+    if (set_cause != cur.particle_cause) {
+        ++res.wrong_causes;
+        report(run, "wrong snap cause", r.serial, a, item_count + view_count);
+    }
+    if (!same(records, cur.particles, sizeof cur.particles) || (set_cause != SL_SNAP_NONE) != !previous) {
+        ++res.not_exact;
+        report(run, "not the current frame's particles", r.serial, a, item_count + view_count);
+    }
+    for (uint32_t k = 0; k < marker_count; ++k) {
+        const sl_particle& particle = cur.particles[k];
+        const sl_particle* was = previous && prev ? find_particle(prev->particles, particle.id) : nullptr;
+        if (previous && (!was || !same(&previous[k], was, sizeof *was))) {
+            ++res.not_blended;
+            report(run, "not the particle's previous record", r.serial, a, item_count + view_count);
+        }
+        const float x = previous ? blend(previous[k].position.x, particle.position.x, a) : particle.position.x;
+        if (a >= 1.0f && x != particle.position.x) {
+            ++res.not_exact;
+            report(run, "not the current frame's particle", r.serial, a, item_count + view_count);
+        }
+        if (!loop)
+            continue;
+        const uint32_t m = static_cast<uint32_t>(particle.id - 1);
+        if (run.shown_particle[m] && set_cause == SL_SNAP_NONE && x < run.shown_particle_x[m] - 1e-4f) {
+            ++res.backward;
+            report(run, "particle moved backward", r.serial, a, item_count + view_count);
+        }
+        run.shown_particle[m] = true;
+        run.shown_particle_x[m] = x;
     }
     REQUIRE_EQ(r.view_count, view_count);
     for (uint32_t v = 0; v < view_count; ++v) {
@@ -459,7 +532,7 @@ std::unique_ptr<Result> run_sweep(sl_rate present_rate, bool uncapped = false) {
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_render_desc rd{};
     rd.max_views = view_count;
-    rd.max_draws = item_count;
+    rd.max_draws = item_count + 1;
     rd.max_xforms = item_count;
     rd.flags = SL_RENDER_HASH_FRAMES;
     rd.snap_distance = snap_distance;

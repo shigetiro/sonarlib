@@ -24,7 +24,7 @@ In exchange, every port gets features the original hardware never had:
 
 The library owns the clock, threads, memory and the frame, so it also sees what each frame contains: objects, cameras, lights and passes. [docs/capabilities.md](docs/capabilities.md) covers what that enables beyond porting: performance that scales on the GPU and across cores, shadows and reflections without hand tagging, and tools for decompilation projects.
 
-Status: early development, built and tested on Linux so far. In place: the runtime with its clock, pacer and console CPU model; windows, input, settings, files and saves; frame recording with interpolation; the GPU layer on SDL_GPU with its shader toolchain; render sinks that check frames or draw them; and the GX display-list, texture and material decoders, a mesh builder that welds decoded vertices, and a reader for Dolphin's FIFO logs. [docs/roadmap.md](docs/roadmap.md) has the milestones.
+Status: early development, built and tested on Linux so far. In place: the runtime with its clock, pacer and console CPU model; windows, input, settings, files and saves; frame recording with interpolation of transforms, cameras, draw parameters, frame meshes and particles, prepared on workers and batched; the GPU layer on SDL_GPU with its shader toolchain; render sinks that check frames or draw them, with render scale, widescreen anchors, FSR 1, SMAA and motion vectors; and the GX display-list, texture and material decoders, a mesh builder that welds decoded vertices, and a reader for Dolphin's FIFO logs. [docs/roadmap.md](docs/roadmap.md) has the milestones.
 
 ## How sonarlib differs from a compatibility layer
 

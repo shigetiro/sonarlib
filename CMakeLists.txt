@@ -14,6 +14,7 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(SonarTargets)
 include(SonarTools)
+include(SonarDecomp)
 
 option(SONAR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (the CI presets enable this)" OFF)
 option(SONAR_BUILD_TESTS "Build sonarlib's tests" ${PROJECT_IS_TOP_LEVEL})

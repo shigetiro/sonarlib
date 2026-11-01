@@ -1,0 +1,29 @@
+{
+  "min_version": "2.0.0",
+  "units": [
+    {
+      "name": "main/signed_char",
+      "metadata": {"complete": true, "source_path": "src/signed_char.c"},
+      "scratch": {"c_flags": "-nodefaults -char unsigned -O4,s -lang=c -d VERSION=1 -d MUST_MATCH -char signed"}
+    },
+    {
+      "name": "main/unsigned_char",
+      "metadata": {"complete": false, "source_path": "src/unsigned_char.c"},
+      "scratch": {"c_flags": "-char unsigned -lang c -DVERSION=2 -u VERSION -d VERSION=3 -d \"GREETING=hi there\""}
+    },
+    {
+      "name": "module/unit",
+      "metadata": {"complete": true, "source_path": "src/unit.cp"},
+      "scratch": {"c_flags": "-char signed -fp_contract on -Cpp_exceptions off"}
+    },
+    {
+      "name": "main/stub",
+      "metadata": {"complete": true, "source_path": "src/stub.s"},
+      "scratch": {"c_flags": ""}
+    },
+    {
+      "name": "main/not_decompiled",
+      "metadata": {"complete": false}
+    }
+  ]
+}

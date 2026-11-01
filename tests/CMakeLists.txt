@@ -14,6 +14,8 @@ if(TARGET base_rate)
 endif()
 sl_add_test(base_hash TIER unit SOURCES unit/base/hash_test.cpp unit/base/hash_c.c LIBRARIES sonar::base)
 sl_add_test(base_sha1 TIER unit SOURCES unit/base/sha1_test.cpp unit/base/sha1_c.c LIBRARIES sonar::base)
+sl_add_test(base_legacy_types TIER unit SOURCES unit/base/legacy_types_test.cpp unit/base/legacy_types_c.c
+            LIBRARIES sonar::base)
 sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp unit/base/string_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)
@@ -177,6 +179,32 @@ find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}
                 -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/hygiene.cmake")
+endif()
+
+# A port's build from a decompilation's units (cmake/SonarDecomp.cmake), on a fixture objdiff.json. Reading one needs
+# Python 3, as the decompilations' own builds do.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    set(fixture "${CMAKE_CURRENT_SOURCE_DIR}/unit/decomp/fixture")
+    sonar_decomp_read_units(PREFIX SL_FIXTURE OBJDIFF "${fixture}/objdiff.json")
+    sl_add_test(decomp_units TIER unit SOURCES unit/decomp/decomp_test.cpp)
+    if(TARGET decomp_units)
+        sonar_decomp_add_units(decomp_units PREFIX SL_FIXTURE ROOT "${fixture}"
+                               UNITS main/signed_char main/unsigned_char module/unit DROP_DEFINES MUST_MATCH)
+        set(read "")
+        foreach(pair "UNITS=UNITS" "STUB_LANGUAGE=UNIT_main/stub_LANGUAGE"
+                "MISSING_SOURCE=UNIT_main/not_decompiled_SOURCE" "UNIT_FP_CONTRACT=UNIT_module/unit_FP_CONTRACT"
+                "SIGNED_FP_CONTRACT=UNIT_main/signed_char_FP_CONTRACT" "SIGNED_COMPLETE=UNIT_main/signed_char_COMPLETE"
+                "UNSIGNED_COMPLETE=UNIT_main/unsigned_char_COMPLETE"
+                "UNSIGNED_DEFINES=UNIT_main/unsigned_char_DEFINES")
+            string(REPLACE "=" ";" pair "${pair}")
+            list(GET pair 0 macro)
+            list(GET pair 1 variable)
+            string(APPEND read "#define SL_TEST_${macro} \"${SL_FIXTURE_${variable}}\"\n")
+        endforeach()
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/decomp_read/decomp_read.h" "${read}")
+        target_include_directories(decomp_units PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/decomp_read")
+    endif()
 endif()
 
 sl_add_test(render_budget TIER synthetic SOURCES synthetic/render_budget_test.cpp LIBRARIES sonar_core_internal)

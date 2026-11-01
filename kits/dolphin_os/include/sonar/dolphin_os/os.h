@@ -1,5 +1,5 @@
 /* The Dolphin SDK's OS objects on core os (decisions.md D41): the message queues, threads, mutexes, conditions,
-   alarms, interrupt state and time base of the GameCube SDK's OS library, which a port's glue defines
+   alarms, interrupt state, time base, settings and reset of the GameCube SDK's OS library, which a port's glue defines
    OSInitMessageQueue, OSSendMessage and the rest on. Game code and the middleware built on the SDK, such as Animal
    Crossing's libultra and JSystem's JKRThread, keep calling the SDK's names; the objects they pass are bound to
    core os handles here.
@@ -229,6 +229,44 @@ SL_API uint32_t sl_dolphin_os_get_tick(void);
 
 /* The bus clock the SDK's OS_BUS_CLOCK read from low memory: four times the time base. Any thread. */
 SL_API uint32_t sl_dolphin_os_bus_clock(void);
+
+/* ---- System settings ------------------------------------------------------------------------------------- */
+
+/* OS_SOUND_MODE_MONO and OS_SOUND_MODE_STEREO. */
+#define SL_DOLPHIN_OS_SOUND_MONO 0u
+#define SL_DOLPHIN_OS_SOUND_STEREO 1u
+/* OS_FONT_ENCODE_ANSI and OS_FONT_ENCODE_SJIS. */
+#define SL_DOLPHIN_OS_FONT_ANSI 0u
+#define SL_DOLPHIN_OS_FONT_SJIS 1u
+
+/* OSGetSoundMode and OSSetSoundMode on sl_os_settings.sound_mode. Surround, which only the Wii has, reads as
+   stereo, and setting takes the mode's low bit, as the SDK's flag did. Any thread. */
+SL_API uint32_t sl_dolphin_os_sound_mode(void);
+SL_API void sl_dolphin_os_set_sound_mode(uint32_t mode);
+/* OSGetProgressiveMode and OSSetProgressiveMode on progressive_scan: 1 for on, setting from the low bit. Any
+   thread. */
+SL_API uint32_t sl_dolphin_os_progressive_mode(void);
+SL_API void sl_dolphin_os_set_progressive_mode(uint32_t mode);
+/* OSGetFontEncode from font_encoding. Any thread. */
+SL_API uint16_t sl_dolphin_os_font_encode(void);
+
+/* ---- Reset ----------------------------------------------------------------------------------------------- */
+
+/* OSResetSystem's kinds. */
+#define SL_DOLPHIN_OS_RESET_RESTART 0
+#define SL_DOLPHIN_OS_RESET_HOTRESET 1
+#define SL_DOLPHIN_OS_RESET_SHUTDOWN 2
+/* OS_RESETCODE_RESTART: OSGetResetCode after a restart. */
+#define SL_DOLPHIN_OS_RESETCODE_RESTART 0x80000000u
+
+/* OSResetSystem on sl_os_reset. The next boot's OSGetResetCode reads as the console's did: the code's low 29 bits
+   after a hot reset, which the SDK passed through a hardware register, and SL_DOLPHIN_OS_RESETCODE_RESTART after a
+   restart, which reboots the disc. `region` is the memory the console kept for the next boot (sonar/os.h, Reset);
+   it may be NULL. A shutdown, which the SDK returned from, fails with SL_ERROR_UNSUPPORTED and leaves it to the
+   port. Returns only on failure. Game thread. */
+SL_API sl_result sl_dolphin_os_reset_system(int32_t reset, uint32_t code, const void* region, size_t region_size);
+/* OSGetResetCode: 0 for a power-on boot, else as above (sl_os_boot_reset). Any thread. */
+SL_API uint32_t sl_dolphin_os_reset_code(void);
 
 SL_EXTERN_C_END
 

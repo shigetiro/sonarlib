@@ -756,3 +756,70 @@ extern "C" int sl_dolphin_os_restore_interrupts(int enabled) {
 extern "C" int64_t sl_dolphin_os_get_time(void) { return static_cast<int64_t>(sl_os_ticks()); }
 extern "C" uint32_t sl_dolphin_os_get_tick(void) { return static_cast<uint32_t>(sl_os_ticks()); }
 extern "C" uint32_t sl_dolphin_os_bus_clock(void) { return sl_os_time_base_hz() * 4u; }
+
+// ---- System settings
+
+namespace {
+
+// Serializes the read-modify-write of core's settings, so two setters don't lose each other's change.
+std::mutex settings_mutex;
+
+template <class F>
+void change_settings(F change) {
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    sl_os_settings settings;
+    sl_os_settings_get(&settings);
+    change(settings);
+    sl_os_settings_set(&settings);
+}
+
+sl_os_settings current_settings() {
+    sl_os_settings settings;
+    sl_os_settings_get(&settings);
+    return settings;
+}
+
+} // namespace
+
+extern "C" uint32_t sl_dolphin_os_sound_mode(void) {
+    return current_settings().sound_mode == SL_OS_SOUND_MONO ? SL_DOLPHIN_OS_SOUND_MONO : SL_DOLPHIN_OS_SOUND_STEREO;
+}
+
+extern "C" void sl_dolphin_os_set_sound_mode(uint32_t mode) {
+    change_settings([mode](sl_os_settings& s) { s.sound_mode = (mode & 1u) ? SL_OS_SOUND_STEREO : SL_OS_SOUND_MONO; });
+}
+
+extern "C" uint32_t sl_dolphin_os_progressive_mode(void) {
+    return current_settings().progressive_scan == SL_OS_TOGGLE_ON ? 1u : 0u;
+}
+
+extern "C" void sl_dolphin_os_set_progressive_mode(uint32_t mode) {
+    change_settings(
+        [mode](sl_os_settings& s) { s.progressive_scan = (mode & 1u) ? SL_OS_TOGGLE_ON : SL_OS_TOGGLE_OFF; });
+}
+
+extern "C" uint16_t sl_dolphin_os_font_encode(void) {
+    return current_settings().font_encoding == SL_OS_FONT_SHIFT_JIS ? SL_DOLPHIN_OS_FONT_SJIS : SL_DOLPHIN_OS_FONT_ANSI;
+}
+
+// ---- Reset
+
+extern "C" sl_result sl_dolphin_os_reset_system(int32_t reset, uint32_t code, const void* region, size_t region_size) {
+    sl_os_reset_desc desc{};
+    switch (reset) {
+    case SL_DOLPHIN_OS_RESET_HOTRESET:
+        // The SDK wrote the code shifted left by three into the reset register, and read it back shifted right.
+        desc.code = code & 0x1FFFFFFFu;
+        break;
+    case SL_DOLPHIN_OS_RESET_RESTART: desc.code = SL_DOLPHIN_OS_RESETCODE_RESTART; break;
+    default: return SL_ERROR_UNSUPPORTED;
+    }
+    desc.region = region;
+    desc.region_size = region ? region_size : 0;
+    return sl_os_reset(&desc);
+}
+
+extern "C" uint32_t sl_dolphin_os_reset_code(void) {
+    uint32_t code = 0;
+    return sl_os_boot_reset(&code, nullptr, 0, nullptr) ? code : 0;
+}

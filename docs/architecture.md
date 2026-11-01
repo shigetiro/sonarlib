@@ -32,14 +32,16 @@ src/imgui/          Dear ImGui's build configuration for sonarlib and the item h
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
-src/base/           allocators, containers, hashing, math, endian, ADPCM, logging, job system
+src/base/           allocators, containers, hashing (SHA-1 too), math, endian, ADPCM, logging, job system
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
-                    display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx)
+                    display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx);
+                    disc reads GameCube disc images (sonar::fmt_disc)
 kits/<name>/        each kit: include/sonar/<name>/, src/, tests/
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest
-                    (sl-symbols), state-dump compare (sl-dump-compare), save converter, draw-class rule analysis,
-                    Maxwell shader translation (later). Host tools may use base's and core's internals.
+                    (sl-symbols), state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), save
+                    converter, draw-class rule analysis, Maxwell shader translation (later). Host tools may use
+                    base's and core's internals.
 tests/              unit, integration, golden and sweep tests
 examples/           small programs that exercise the API
 docs/

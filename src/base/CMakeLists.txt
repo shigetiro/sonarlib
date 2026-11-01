@@ -9,6 +9,7 @@ add_library(sonar_base STATIC
     log.cpp
     math.cpp
     rate.cpp
+    sha1.cpp
     shader_blob.cpp
     time.cpp
 )

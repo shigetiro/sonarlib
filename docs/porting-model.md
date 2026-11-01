@@ -202,7 +202,7 @@ Exactness is checked by tools, not by reading code:
 
 A port is distributed as source only, like other decompilation ports. Nothing compiled from the game and nothing derived from its data is distributed: no game executables, no packages, no baked shaders. The player builds the port from their own copy of the game:
 
-1. **Verify.** The build hashes the player's disc image and checks it against the disc IDs and revisions the port declares. Each revision the port supports has its own build configuration, as in the decompilation; an unknown image stops the build with its ID and hash.
+1. **Verify.** The build checks the player's disc image against the disc IDs and revisions the port declares, and the SHA-1 of the files it uses (`sl-disc verify`), such as the executable the decompilation pins. Files are hashed rather than the whole image, so a trimmed or scrubbed image verifies too. Each revision the port supports has its own build configuration, as in the decompilation; an unknown image stops the build with its ID and hash.
 2. **Extract.** Data linked into the original executable is extracted from the player's disc into the build tree. Animal Crossing links about 16,000 data blobs into its executable; the decompilation's build already extracts them for the matching build, and the port build reuses that step.
 3. **Compile.** Game code compiles natively, as above.
 4. **Import.** The importer writes native packages from the disc (below).

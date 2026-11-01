@@ -69,7 +69,7 @@ The kit chooses per middleware: `JKRDvdFile`, HSD's archive loads, `DVDReadAsync
 
 ### Disc images
 
-The optional `formats/disc` module reads GCM/ISO and RVZ images, so the importer can read a disc without extracting it first.
+The optional `formats/disc` module reads GameCube images (GCM, often named .iso), including trimmed and scrubbed ones, so the importer can read a disc without extracting it first. It reads the header, the system areas and the file system table, and finds files by path without regard to case, as the console's DVD library did. Wii images and the compressed and container formats (RVZ, WIA, GCZ, CISO, WBFS, TGC) are recognized but not read yet; `sl-disc` tells the player to convert them to a plain image with Dolphin or nodtool. `sl-disc` (`tools/disc`) shows an image, verifies it, and extracts it into the `sys/` and `files/` layout that Dolphin and decomp-toolkit read.
 
 ## Saves
 

@@ -69,10 +69,39 @@ int64_t lerp_int(int64_t a, int64_t b, float t) {
 // Whether both draws have combiner parameters, which then blend; a draw that gains or loses them takes the
 // current frame's.
 // Whether a frame mesh's vertices line up with another's, so they can blend: the same count, stride and attributes.
+// Particle sets line up with each other whatever their counts, as their particles match one by one.
 bool same_vertices(const sl_mesh_desc& a, const sl_mesh_desc& b) {
+    const bool particles = raw(a.primitive) == SL_PRIMITIVE_PARTICLES;
+    if (particles || raw(b.primitive) == SL_PRIMITIVE_PARTICLES)
+        return particles && raw(b.primitive) == SL_PRIMITIVE_PARTICLES;
     return a.vertex_count == b.vertex_count && a.vertex_stride == b.vertex_stride &&
            a.attribute_count == b.attribute_count &&
            std::memcmp(a.attributes, b.attributes, sizeof(sl_vertex_attribute) * a.attribute_count) == 0;
+}
+
+// Whether the particle at k of a set's sorted particles has an id no other particle of the set has.
+bool unique_particle(const IdIndex* sorted, uint32_t count, uint32_t k) {
+    return sorted[k].id != 0 && (k == 0 || sorted[k - 1].id != sorted[k].id) &&
+           (k + 1 == count || sorted[k + 1].id != sorted[k].id);
+}
+
+// Writes to `out` each particle of the current set's previous record: the previous set's particle of its id, when
+// that id is the only one of its kind in both sets, else its own.
+void gather_particles(const Frame& prev, uint32_t p, const Frame& cur, uint32_t c, uint8_t* out) {
+    const sl_mesh_desc& a = prev.mesh_descs[p];
+    const sl_mesh_desc& b = cur.mesh_descs[c];
+    const auto* previous = static_cast<const sl_particle*>(a.vertices);
+    const auto* current = static_cast<const sl_particle*>(b.vertices);
+    std::memcpy(out, current, sizeof(sl_particle) * b.vertex_count);
+    const IdIndex* ps = prev.particle_sorted.data() + prev.mesh_particles[p];
+    const IdIndex* cs = cur.particle_sorted.data() + cur.mesh_particles[c];
+    for (uint32_t k = 0, j = 0; k < b.vertex_count; ++k) {
+        while (j < a.vertex_count && ps[j].id < cs[k].id)
+            ++j;
+        if (j < a.vertex_count && ps[j].id == cs[k].id && unique_particle(cs, b.vertex_count, k) &&
+            unique_particle(ps, a.vertex_count, j))
+            std::memcpy(out + sizeof(sl_particle) * cs[k].index, previous + ps[j].index, sizeof(sl_particle));
+    }
 }
 
 bool both_params(const sl_draw_desc& a, const sl_draw_desc& b) { return a.combiner_params && b.combiner_params; }
@@ -229,6 +258,14 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         if (mesh_cause_[i] == SL_SNAP_NONE && mesh_match_[i] == none)
             mesh_cause_[i] = SL_SNAP_UNMATCHED;
         previous_meshes_[i] = mesh_match_[i] == none ? sl_mesh_desc{} : prev->mesh_descs[mesh_match_[i]];
+        const sl_mesh_desc& m = cur.mesh_descs[i];
+        if (mesh_match_[i] != none && raw(m.primitive) == SL_PRIMITIVE_PARTICLES) {
+            uint8_t* out =
+                previous_particles_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
+            gather_particles(*prev, mesh_match_[i], cur, i, out);
+            previous_meshes_[i] = m;
+            previous_meshes_[i].vertices = out;
+        }
     }
 
     // A draw matches through its first transform, when that blends: the nth draw of a transform with the nth of

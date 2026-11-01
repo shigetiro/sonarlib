@@ -69,8 +69,19 @@ class Writer {
 };
 
 // A frame mesh's vertices by value, attribute by attribute, so the hash is the same on hosts of either byte order;
-// bytes no attribute covers are left out.
+// bytes no attribute covers are left out. A particle set's, field by field.
 void write_vertices(Writer& w, const sl_mesh_desc& m) {
+    if (raw(m.primitive) == SL_PRIMITIVE_PARTICLES) {
+        const auto* particles = static_cast<const sl_particle*>(m.vertices);
+        for (uint32_t i = 0; i < m.vertex_count; ++i) {
+            const sl_particle& p = particles[i];
+            w.u64(p.id);
+            for (const float value : {p.position.x, p.position.y, p.position.z, p.rotation, p.size.x, p.size.y,
+                                      p.color.x, p.color.y, p.color.z, p.color.w})
+                w.f32(value);
+        }
+        return;
+    }
     const auto* vertex = static_cast<const unsigned char*>(m.vertices);
     for (uint32_t v = 0; v < m.vertex_count; ++v, vertex += m.vertex_stride)
         for (uint32_t a = 0; a < m.attribute_count; ++a) {

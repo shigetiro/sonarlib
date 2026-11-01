@@ -1997,6 +1997,99 @@ TEST_CASE("a frame mesh drawn in a view detected as cut snaps with it") {
     CHECK(!r.previous_frame_meshes[0].vertices);
 }
 
+// A particle at x, with its id.
+sl_particle particle(uint64_t id, float x) {
+    sl_particle p{};
+    p.id = id;
+    p.position = {x, 0.0f, 0.0f};
+    p.size = {1.0f, 1.0f};
+    p.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    return p;
+}
+
+TEST_CASE("a particle set is a frame mesh whose particles each blend from their own previous record") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    const uint64_t set = SL_ID(70, 0);
+    // Records the set, or a quad with its id instead, and returns the frame's hash.
+    auto record = [&](const sl_particle* particles, uint32_t count, bool as_quad = false) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const sl_mesh_desc quad = quad_desc();
+        const sl_mesh mesh = as_quad ? sl_frame_mesh(f, set, &quad) : sl_frame_particles(f, set, particles, count);
+        CHECK(mesh.id);
+        const sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_render_frame_hash();
+    };
+    auto previous_x = [](const sl_resolved_frame& r, uint32_t k) {
+        return static_cast<const sl_particle*>(r.previous_frame_meshes[0].vertices)[k].position.x;
+    };
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_particle one = particle(1, 0.0f);
+    CHECK_EQ(sl_frame_particles(f, set, nullptr, 1).id, 0u);
+    CHECK_EQ(sl_frame_particles(f, set, &one, 0).id, 0u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 2u);
+    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+
+    // 30 twice, then 0: neither has a previous record of its own.
+    const sl_particle before[5] = {particle(10, 1), particle(20, 2), particle(0, 3), particle(30, 4), particle(30, 5)};
+    const sl_particle after[5] = {particle(30, 6), particle(20, 7), particle(40, 8), particle(0, 9), particle(10, 10)};
+    const uint64_t hash = record(before, 5);
+    CHECK_EQ(record(before, 5), hash);
+    record(after, 5);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.frame_mesh_count, 1u);
+    CHECK_EQ(r.frame_meshes[0].primitive, SL_PRIMITIVE_PARTICLES);
+    CHECK_EQ(r.frame_meshes[0].vertex_count, 5u);
+    CHECK_EQ(r.frame_meshes[0].vertex_stride, uint32_t{sizeof(sl_particle)});
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    REQUIRE(r.previous_frame_meshes[0].vertices);
+    CHECK_EQ(r.previous_frame_meshes[0].vertex_count, 5u);
+    CHECK_EQ(previous_x(r, 0), 6.0f); // 30 was there twice
+    CHECK_EQ(previous_x(r, 1), 2.0f); // 20
+    CHECK_EQ(previous_x(r, 2), 8.0f); // 40 is new
+    CHECK_EQ(previous_x(r, 3), 9.0f); // 0 is none
+    CHECK_EQ(previous_x(r, 4), 1.0f); // 10
+    CHECK_EQ(static_cast<const sl_particle*>(r.previous_frame_meshes[0].vertices)[4].id, 10u);
+
+    // The set matches whatever its count, but not a mesh with its id, either way round.
+    const sl_particle fewer[1] = {particle(20, 11)};
+    record(fewer, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(previous_x(r, 0), 7.0f);
+    record(nullptr, 0, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+    record(fewer, 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK(!r.previous_frame_meshes[0].vertices);
+
+    // The hash covers every field.
+    sl_particle turned[5];
+    std::memcpy(turned, before, sizeof turned);
+    turned[2].rotation = std::nextafter(0.0f, 1.0f);
+    CHECK(record(turned, 5) != hash);
+    std::memcpy(turned, before, sizeof turned);
+    turned[2].id = 1;
+    CHECK(record(turned, 5) != hash);
+    std::memcpy(turned, before, sizeof turned);
+    turned[4].color.w = 0.5f;
+    CHECK(record(turned, 5) != hash);
+    CHECK_EQ(stats().frames_invalid, 0u);
+    CHECK_EQ(stats().problems, 2u);
+}
+
 TEST_CASE("the null sink checks draws of frame meshes, and a frame's hash covers the meshes") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

@@ -12,6 +12,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -45,6 +46,11 @@ struct Capacities {
 
 // Where each frame mesh's data starts in the frame's mesh_data: vertices, then indices, each at a multiple of this.
 constexpr uint32_t frame_mesh_alignment = 16;
+
+// A particle set's records are its vertices, which the GPU sink reads as they are (gpu_sink.cpp).
+static_assert(sizeof(sl_particle) == 48 && offsetof(sl_particle, position) == 8 &&
+              offsetof(sl_particle, rotation) == 20 && offsetof(sl_particle, size) == 24 &&
+              offsetof(sl_particle, color) == 32);
 
 struct XformRecord {
     sl_mat34 world;
@@ -118,6 +124,10 @@ struct sl_frame {
     sonar::Vector<uint8_t> mesh_snap_cause;            // per frame mesh, as snap_cause
     sonar::Vector<sonar::render::IdIndex> mesh_sorted; // frame meshes with an id, as sorted
     uint32_t mesh_sorted_count = 0;
+    // Each particle set's particles by id then index, at mesh_particles[i] for set i: its particles' indices in the
+    // set, those with id 0 first.
+    sonar::Vector<uint32_t> mesh_particles;
+    sonar::Vector<sonar::render::IdIndex> particle_sorted;
     // The draws whose first transform each transform is, in recorded order: xform_draw[x] is the first and
     // next_draw[d] the one after d, UINT32_MAX ending the list. Draws match the previous frame's through them.
     sonar::Vector<uint32_t> xform_draw;

@@ -62,6 +62,7 @@ class Renderer {
     sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
     sl_mesh frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
+    sl_mesh frame_particles(Frame* frame, uint64_t id, const sl_particle* particles, uint32_t count);
     sl_result copy(Frame* frame, const sl_copy_desc& desc);
     void owner_begin(Frame* frame, uint64_t owner);
     void owner_end(Frame* frame);
@@ -105,6 +106,9 @@ class Renderer {
 
     // The frame being recorded, when `frame` is it; counts a refused call otherwise.
     bool recording(const Frame* frame);
+    // Copies a checked frame mesh into the frame being recorded, with its id: the handle, or the zero handle counted
+    // as an overflow.
+    sl_mesh store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
     void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
     // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids, each
@@ -171,6 +175,9 @@ class Renderer {
     Vector<uint32_t> mesh_match_;
     Vector<uint8_t> mesh_cause_;
     Vector<sl_mesh_desc> previous_meshes_;
+    // Each matched particle set's previous records, one a particle at the place its set's data has in the current
+    // frame's mesh_data: the previous frame's record of the particle, or its own when it does not blend.
+    Vector<uint8_t> previous_particles_;
     // What the last present showed, for motion vectors: transforms with a unique id, sorted by id, and the views.
     struct ShownXform {
         uint64_t id;

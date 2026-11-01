@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <type_traits>
 
@@ -24,7 +25,9 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            copies.resize(caps.copies) && copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
            mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
            mesh_ids.resize(caps.frame_meshes) && mesh_data.resize(caps.frame_mesh_bytes) &&
-           mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes);
+           mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes) &&
+           mesh_particles.resize(caps.frame_meshes) &&
+           particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle));
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -296,7 +299,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
         !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
         !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
-        !previous_meshes_.resize(caps_.frame_meshes))
+        !previous_meshes_.resize(caps_.frame_meshes) || !previous_particles_.resize(caps_.frame_mesh_bytes))
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {
@@ -614,6 +617,31 @@ sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc
         count_problem();
         return {0};
     }
+    return store_frame_mesh(frame, id, desc);
+}
+
+sl_mesh Renderer::frame_particles(Frame* frame, uint64_t id, const sl_particle* particles, uint32_t count) {
+    if (!recording(frame))
+        return {0};
+    if (!particles || count == 0) {
+        count_problem();
+        return {0};
+    }
+    static constexpr sl_vertex_attribute attributes[2] = {
+        {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_particle, position)},
+        {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, offsetof(sl_particle, color)}};
+    sl_mesh_desc desc{};
+    desc.vertex_count = count;
+    desc.vertex_stride = sizeof(sl_particle);
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.index_format = SL_INDEX_NONE;
+    desc.primitive = SL_PRIMITIVE_PARTICLES;
+    desc.vertices = particles;
+    return store_frame_mesh(frame, id, desc);
+}
+
+sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
     const auto aligned = [](uint64_t n) {
         return (n + frame_mesh_alignment - 1) & ~uint64_t{frame_mesh_alignment - 1};
     };
@@ -761,6 +789,21 @@ void Renderer::prepare(Frame& f) {
     std::sort(mesh_sorted, mesh_sorted + m,
               [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
     f.mesh_sorted_count = m;
+    // Each particle set's particles, to match by id with the previous frame's set.
+    uint32_t p = 0;
+    for (uint32_t i = 0; i < f.mesh_count; ++i) {
+        const sl_mesh_desc& set = f.mesh_descs[i];
+        if (raw(set.primitive) != SL_PRIMITIVE_PARTICLES)
+            continue;
+        f.mesh_particles[i] = p;
+        IdIndex* first = f.particle_sorted.data() + p;
+        const auto* particles = static_cast<const sl_particle*>(set.vertices);
+        for (uint32_t k = 0; k < set.vertex_count; ++k)
+            first[k] = {particles[k].id, k};
+        std::sort(first, first + set.vertex_count,
+                  [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
+        p += set.vertex_count;
+    }
 
     // Causes from this frame alone, the stronger overwriting the weaker: duplicate, cut, forget, explicit, all. Each
     // id set more than once is also one of the frame's problems (rendering.md, Null render sink).

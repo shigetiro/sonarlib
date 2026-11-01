@@ -242,7 +242,13 @@ typedef enum sl_index_format {
     SL_INDEX_U32 = 2
 } sl_index_format;
 
-typedef enum sl_primitive { SL_PRIMITIVE_TRIANGLES = 0, SL_PRIMITIVE_LINES = 1, SL_PRIMITIVE_POINTS = 2 } sl_primitive;
+/* PARTICLES is a particle set's (sl_frame_particles) alone: its vertices are sl_particle records, one quad each. */
+typedef enum sl_primitive {
+    SL_PRIMITIVE_TRIANGLES = 0,
+    SL_PRIMITIVE_LINES = 1,
+    SL_PRIMITIVE_POINTS = 2,
+    SL_PRIMITIVE_PARTICLES = 3
+} sl_primitive;
 
 /* A mesh's layout, sizes and data. The data pointers are read only during sl_mesh_create: the GPU sink copies the
    data to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or
@@ -928,6 +934,25 @@ SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc
    would pass max_frame_mesh_bytes. Game thread. */
 SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
 
+/* One particle of a particle set (sl_frame_particles): a quad facing the camera, centered on its position. */
+typedef struct sl_particle {
+    uint64_t id;      /* its identity within the set, as the particle kit gives it; 0: none */
+    sl_vec3 position; /* in the model space of the draw's first transform */
+    float rotation;   /* radians, turning the quad's x axis toward its y axis */
+    sl_vec2 size;     /* width and height, in the view's units: the transform does not scale them */
+    sl_vec4 color;    /* the quad's vertex color; its texture coordinates run from 0 to 1, v down */
+} sl_particle;
+
+/* Adds a particle set the frame owns (rendering.md, Particles): a frame mesh whose vertices are the particles,
+   copied into the frame, which draws one quad each. Its desc in sl_resolved_frame.frame_meshes has primitive
+   SL_PRIMITIVE_PARTICLES, a stride of sizeof(sl_particle), no indices and attributes for the position (FLOAT3) and
+   the color (FLOAT4); a draw's range counts particles. `id` is the set's identity, as sl_frame_mesh's, and it
+   snaps as a frame mesh does. The presenter matches it with the previous frame's particle set of the same id,
+   whatever its count, then each particle with the one of the same id in it: a particle with id 0, an id given
+   more than once in either set, or none there, appears without blending. The zero handle and the counts as
+   sl_frame_mesh's, with a NULL `particles` or a count of 0 invalid. Game thread. */
+SL_API sl_mesh sl_frame_particles(sl_frame* frame, uint64_t id, const sl_particle* particles, uint32_t count);
+
 /* What a copy converts the target's pixels to: GX's copy formats, with the values its copy register gives them
    (rendering.md, Copies). Each writes RGBA8 texels holding what a texture of that format samples: R4 and R8 red
    in all four channels, R4 in its top 4 bits; RA4 and RA8 red, red, red and alpha, RA4 in 4 bits; RGB565 red,
@@ -1061,7 +1086,8 @@ typedef struct sl_resolved_frame {
     /* The current frame's meshes (sl_frame_mesh), indexed by sl_mesh.id - 1, their data in the frame. */
     const sl_mesh_desc* frame_meshes;
     /* Per frame mesh: the previous frame's mesh its vertices blend from, of the same vertex count, stride and
-       attributes; one of no vertices when it shows this frame's. */
+       attributes; one of no vertices when it shows this frame's. A particle set's has, for each particle, the
+       previous frame's record of it, or the particle itself when it does not blend. */
     const sl_mesh_desc* previous_frame_meshes;
     const uint8_t* frame_mesh_snaps; /* sl_snap_cause per frame mesh */
     uint32_t xform_count;

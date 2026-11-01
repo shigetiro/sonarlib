@@ -1,0 +1,125 @@
+// The vertex shader of a particle set's draw (rendering.md, Particles): each instance is a particle, an sl_particle
+// record from vertex buffer 0 at attributes 0 to 3, and the same particle's previous record from vertex buffer 1 at
+// attributes 4 to 7. Its six vertices are a quad facing the view, from SV_VertexID. Vertex uniform buffer 0 holds
+// the draw's transform as mesh.hlsli's does, its instance 0 for every particle; vertex uniform buffer 1 blends each
+// particle toward its current record and holds the view's x and y axes in clip space. The file that includes this
+// defines MESH_COMBINER for a combiner draw and MESH_MOTION for motion vectors (motion.hlsli).
+#ifndef SONAR_SHADERS_PARTICLES_HLSLI
+#define SONAR_SHADERS_PARTICLES_HLSLI
+
+#include "motion.hlsli"
+
+#ifdef MESH_MOTION
+cbuffer Transform : register(b0, space1) {
+    float4 pixels_per_clip; // x and y: the viewport's half size in pixels, y negated, as pixels go down
+    float4x4 clip_from_model;
+    float4x4 previous_clip_from_model; // as the last present had it
+};
+#else
+cbuffer Transform : register(b0, space1) {
+    float4x4 clip_from_model;
+};
+#endif
+
+// x: the present's alpha; y: the alpha that stands for what the last present showed, for motion vectors. axes[0]
+// and axes[1] are clip space's change for a unit of the view's x and y; axes[2] and axes[3] are the last present's.
+cbuffer Particles : register(b1, space1) {
+    float4 blend_alpha;
+    float4 axes[4];
+};
+
+struct Input {
+    [[vk::location(0)]] float3 position : TEXCOORD0;
+    [[vk::location(1)]] float rotation : TEXCOORD1;
+    [[vk::location(2)]] float2 size : TEXCOORD2;
+    [[vk::location(3)]] float4 color : TEXCOORD3;
+    [[vk::location(4)]] float3 previous_position : TEXCOORD4;
+    [[vk::location(5)]] float previous_rotation : TEXCOORD5;
+    [[vk::location(6)]] float2 previous_size : TEXCOORD6;
+    [[vk::location(7)]] float4 previous_color : TEXCOORD7;
+};
+
+// As mesh.hlsli's, always with texture coordinates.
+struct Output {
+    float4 position : SV_Position;
+    [[vk::location(0)]] float4 color : TEXCOORD0;
+    [[vk::location(1)]] float2 uv : TEXCOORD1;
+#ifdef MESH_COMBINER
+    [[vk::location(2)]] float4 color1 : TEXCOORD2;
+    [[vk::location(3)]] float2 uv1 : TEXCOORD3;
+    [[vk::location(4)]] float2 uv2 : TEXCOORD4;
+    [[vk::location(5)]] float2 uv3 : TEXCOORD5;
+    [[vk::location(6)]] float2 uv4 : TEXCOORD6;
+    [[vk::location(7)]] float2 uv5 : TEXCOORD7;
+    [[vk::location(8)]] float2 uv6 : TEXCOORD8;
+    [[vk::location(9)]] float2 uv7 : TEXCOORD9;
+#endif
+    MOTION_VARYINGS
+};
+
+// Between the previous value and the current one at alpha a, either exactly where a is 0 or 1.
+float4 blend(float4 previous, float4 current, float a) {
+    return a < 0.5 ? previous + a * (current - previous) : current + (1.0 - a) * (previous - current);
+}
+
+// Between two angles the shorter way round.
+float blend_angle(float previous, float current, float a) {
+    const float turn = 6.28318530717958647692;
+    const float d = current - previous;
+    const float shortest = d - turn * round(d / turn);
+    return a < 0.5 ? previous + a * shortest : current - (1.0 - a) * shortest;
+}
+
+// The corner's place in clip space: the particle's center, then the corner in the view's x and y.
+float4 corner_clip(float4x4 clip, float4 x_axis, float4 y_axis, float3 position, float rotation, float2 size,
+                   float2 corner) {
+    const float2 scaled = corner * size;
+    const float c = cos(rotation);
+    const float s = sin(rotation);
+    const float2 turned = float2(scaled.x * c - scaled.y * s, scaled.x * s + scaled.y * c);
+    return mul(clip, float4(position, 1.0)) + turned.x * x_axis + turned.y * y_axis;
+}
+
+Output main(Input input, uint vertex : SV_VertexID) {
+    // Two counterclockwise triangles: corners 0, 1, 2, then 2, 1, 3.
+    const uint corners[6] = {0, 1, 2, 2, 1, 3};
+    const uint index = corners[vertex];
+    const float2 corner = float2((index & 1) ? 0.5 : -0.5, (index & 2) ? 0.5 : -0.5);
+
+    const float a = blend_alpha.x;
+    const float3 position = blend(float4(input.previous_position, 0.0), float4(input.position, 0.0), a).xyz;
+    const float rotation = blend_angle(input.previous_rotation, input.rotation, a);
+    const float2 size = blend(float4(input.previous_size, 0.0, 0.0), float4(input.size, 0.0, 0.0), a).xy;
+
+    Output output;
+    output.position = corner_clip(clip_from_model, axes[0], axes[1], position, rotation, size, corner);
+    output.color = blend(input.previous_color, input.color, a);
+    output.uv = float2(corner.x + 0.5, 0.5 - corner.y);
+#ifdef MESH_COMBINER
+    // The color and coordinates a particle set lacks read 0.
+    output.color1 = float4(0.0, 0.0, 0.0, 0.0);
+    output.uv1 = float2(0.0, 0.0);
+    output.uv2 = float2(0.0, 0.0);
+    output.uv3 = float2(0.0, 0.0);
+    output.uv4 = float2(0.0, 0.0);
+    output.uv5 = float2(0.0, 0.0);
+    output.uv6 = float2(0.0, 0.0);
+    output.uv7 = float2(0.0, 0.0);
+#endif
+#ifdef MESH_MOTION
+    const float shown_alpha = blend_alpha.y;
+    const float3 shown_position =
+        blend(float4(input.previous_position, 0.0), float4(input.position, 0.0), shown_alpha).xyz;
+    const float shown_rotation = blend_angle(input.previous_rotation, input.rotation, shown_alpha);
+    const float2 shown_size =
+        blend(float4(input.previous_size, 0.0, 0.0), float4(input.size, 0.0, 0.0), shown_alpha).xy;
+    const float4 pixels = float4(pixels_per_clip.xy, 1.0, 1.0);
+    output.motion_current = output.position * pixels;
+    output.motion_previous =
+        corner_clip(previous_clip_from_model, axes[2], axes[3], shown_position, shown_rotation, shown_size, corner) *
+        pixels;
+#endif
+    return output;
+}
+
+#endif

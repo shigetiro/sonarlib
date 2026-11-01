@@ -155,6 +155,11 @@ sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {
     return r && desc ? r->frame_mesh(frame, id, *desc) : sl_mesh{0};
 }
 
+sl_mesh sl_frame_particles(sl_frame* frame, uint64_t id, const sl_particle* particles, uint32_t count) {
+    Use r;
+    return r ? r->frame_particles(frame, id, particles, count) : sl_mesh{0};
+}
+
 sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
     Use r;
     if (!r)

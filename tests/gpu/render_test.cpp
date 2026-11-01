@@ -523,6 +523,85 @@ TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the pr
     }
 }
 
+TEST_CASE("gpu render: particles face the view and blend each from its own previous record") {
+    for (const uint32_t flags : {0u, uint32_t{SL_RENDER_MOTION_VECTORS}}) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, flags);
+        const sl_material opaque = material();
+        std::vector<float> motion(size_t{size} * size * 2);
+        const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
+            REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+            const float* m = &motion[(size_t{y} * size + x) * 2];
+            return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
+        };
+        const auto lit = [](const Pixels& p, uint32_t x, uint32_t y) { return p.at(x, y).r > 128; };
+        const auto particle = [](uint64_t id, float x, float y, float rotation, sl_vec2 extent, sl_vec4 color) {
+            sl_particle p{};
+            p.id = id;
+            p.position = {x, y, 0.5f};
+            p.rotation = rotation;
+            p.size = extent;
+            p.color = color;
+            return p;
+        };
+        const auto submit = [&](const sl_particle* particles, uint32_t count) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            const sl_mesh set = sl_frame_particles(frame, 9, particles, count);
+            REQUIRE(set.id != 0);
+            draw(frame, v, {set, opaque});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        const bool motion_on = flags != 0;
+        constexpr float pi = 3.14159265f;
+        constexpr sl_vec4 white = {1, 1, 1, 1}, magenta = {1, 0, 1, 1};
+        // Particle 1, 8 pixels square, goes from pixel (8, 32) to (40, 32) and from white to magenta; particle 2
+        // appears at (48, 16); particle 3, 16 by 4 pixels at (16, 48), turns three quarters of the way round, which
+        // is a quarter back the shorter way.
+        const sl_particle first[2] = {particle(3, -0.5f, -0.5f, 0.0f, {0.5f, 0.125f}, white),
+                                      particle(1, -0.75f, 0.0f, 0.0f, {0.25f, 0.25f}, white)};
+        const sl_particle second[3] = {particle(2, 0.5f, 0.5f, 0.0f, {0.25f, 0.25f}, white),
+                                       particle(1, 0.25f, 0.0f, 0.0f, {0.25f, 0.25f}, magenta),
+                                       particle(3, -0.5f, -0.5f, 1.5f * pi, {0.5f, 0.125f}, white)};
+        submit(first, 2);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Pixels before;
+        CHECK_PIXEL(before, 8, 32, 255, 255, 255, 255);
+        CHECK(lit(before, 22, 48));
+        CHECK(!lit(before, 16, 42));
+
+        submit(second, 3);
+        REQUIRE_EQ(sl_render_present(0.25f, nullptr), SL_OK);
+        const Pixels quarter;
+        CHECK(near(quarter.at(16, 32), Rgba{255, 191, 255, 255}, 2));
+        CHECK(!lit(quarter, 8, 32));
+        CHECK(!lit(quarter, 26, 32));
+        CHECK_PIXEL(quarter, 48, 16, 255, 255, 255, 255); // unmatched, as it is
+        // An eighth of a turn back: its right end lower, its left end higher.
+        CHECK(lit(quarter, 21, 50));
+        CHECK(lit(quarter, 11, 46));
+        CHECK(!lit(quarter, 21, 46));
+        if (motion_on) {
+            CHECK(moved(16, 32, -8.0f, 0.0f));
+            CHECK(moved(48, 16, 0.0f, 0.0f));
+        }
+
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Pixels whole;
+        CHECK_PIXEL(whole, 40, 32, 255, 0, 255, 255);
+        CHECK(!lit(whole, 16, 32));
+        CHECK(lit(whole, 16, 42)); // a quarter turn: tall
+        CHECK(!lit(whole, 22, 48));
+        if (motion_on)
+            CHECK(moved(40, 32, -24.0f, 0.0f));
+        sl_render_stats st;
+        sl_render_get_stats(&st);
+        CHECK_EQ(st.problems, 0u);
+        CHECK_EQ(st.frames_invalid, 0u);
+    }
+}
+
 TEST_CASE("gpu render: textures sample through texture 0, also those converted on the CPU") {
     Library lib;
     // A clip-space square with texture coordinates 0 to 1, as two triangles.

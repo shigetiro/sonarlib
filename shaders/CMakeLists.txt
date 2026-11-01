@@ -68,6 +68,10 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     mesh_uv_points_blend.vert.hlsl
     mesh_uv_points_blend_motion.vert.hlsl
     mesh_uv_points_motion.vert.hlsl
+    particles.vert.hlsl
+    particles_combiner.vert.hlsl
+    particles_combiner_motion.vert.hlsl
+    particles_motion.vert.hlsl
     smaa_blend.frag.hlsl
     smaa_edges.frag.hlsl
     smaa_edges_ultra.frag.hlsl

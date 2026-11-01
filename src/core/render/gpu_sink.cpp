@@ -99,7 +99,8 @@ struct PipelineKey {
     uint8_t writes = 0; // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
     // 0: the main target. Otherwise the 2D layer's, in a window's image of this gpu::Format, without depth.
     uint8_t target = 0;
-    // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1.
+    // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1; a
+    // particle set's, whose shader blends each particle with its previous record from instance buffer 1.
     uint8_t vertex_blend = 0;
     uint8_t unused = 0;
 
@@ -204,8 +205,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     for (uint32_t i = 0; i < extra_uvs; ++i)
         extras =
             extras && uv_fits(key.uv_formats[i], key.uv_offsets[i]) && (key.combiner || key.uv_formats[i] == no_uv);
-    return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_CUSTOM && equation &&
-           (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
+    return key.primitive <= SL_PRIMITIVE_PARTICLES &&
+           (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
+           equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
            (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 && in[49] == 0 &&
            key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
@@ -358,6 +360,13 @@ struct BlendUniforms {
     float alpha = 1.0f;
     float shown_alpha = 1.0f;
     float unused[2] = {};
+};
+
+// A particle set draw's vertex uniform buffer 1 (particles.hlsli): BlendUniforms, then what one unit of view space
+// along x and along y moves a clip position, by the current projection and by the last present's.
+struct ParticleUniforms {
+    BlendUniforms blend;
+    float axes[4][4];
 };
 
 // A motion target's value: half floats to floats.
@@ -584,6 +593,11 @@ enum ShaderId : uint32_t {
     vs_mesh_color_uv_points_blend_motion,
     vs_mesh_combiner_blend_motion,
     vs_mesh_combiner_points_blend_motion,
+    // Particle sets' (particles.hlsli): plain and for a combiner, without motion vectors, then with them.
+    vs_particles,
+    vs_particles_combiner,
+    vs_particles_motion,
+    vs_particles_combiner_motion,
     vs_clear,
     vs_fullscreen,
     fs_mesh,
@@ -619,6 +633,7 @@ enum ShaderId : uint32_t {
 };
 constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
 constexpr uint32_t blend_vertex = vs_mesh_blend - vs_mesh;
+constexpr uint32_t particle_motion_vertex = vs_particles_motion - vs_particles;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
 constexpr const char* shader_names[shader_count] = {"mesh.vert",
@@ -661,6 +676,10 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color_uv_points_blend_motion.vert",
                                                     "mesh_combiner_blend_motion.vert",
                                                     "mesh_combiner_points_blend_motion.vert",
+                                                    "particles.vert",
+                                                    "particles_combiner.vert",
+                                                    "particles_motion.vert",
+                                                    "particles_combiner_motion.vert",
                                                     "clear.vert",
                                                     "fullscreen.vert",
                                                     "mesh.frag",
@@ -1101,8 +1120,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     void mirror_frame_meshes(const Frame& frame);
     void upload_frame_meshes(const Frame& frame);
+    void copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
     // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
     // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
+    // A matched particle set blends from the previous records copied for the pair.
     gpu::BufferBinding previous_vertices(const MeshMirror& mesh) const {
         const gpu::BufferBinding own{mesh.vertices, mesh.vertex_offset};
         const sl_resolved_frame& r = layer_frame_;
@@ -1110,6 +1131,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (!mesh.layout.vertex_blend || !layer_previous_ || i >= r.frame_mesh_count ||
             r.frame_mesh_snaps[i] != SL_SNAP_NONE || !r.previous_frame_meshes[i].vertices)
             return own;
+        if (mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
+            return previous_particles_.ready ? gpu::BufferBinding{previous_particles_.data, mesh.vertex_offset} : own;
         const FrameMeshes& s = frame_meshes_[layer_previous_->slot];
         if (s.count == 0)
             return own;
@@ -1271,6 +1294,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t capacity = 0; // bytes of both
     };
     FrameMeshes frame_meshes_[frame_slots];
+    // The previous records of the particles of the pair presented last (sl_resolved_frame.previous_frame_meshes), at
+    // the places their sets have in the current frame's slot buffer: copied at the pair's first present. Main thread.
+    struct PreviousParticles {
+        gpu::Buffer* data = nullptr;
+        gpu::TransferBuffer* transfer = nullptr;
+        uint32_t capacity = 0;    // bytes of both
+        uint64_t serials[2] = {}; // the pair copied, as (previous, current)
+        bool ready = false;       // its records are in data
+    };
+    PreviousParticles previous_particles_;
     MeshMirror no_mesh_;
     std::atomic<bool> frame_mesh_logged_{false};
     Vector<MaterialMirror> materials_; // by handle index
@@ -1317,6 +1350,8 @@ GpuSink::~GpuSink() {
         device_->release(s.data);
         device_->release(s.transfer);
     }
+    device_->release(previous_particles_.data);
+    device_->release(previous_particles_.transfer);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_)
@@ -1865,14 +1900,29 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.vertex_layout.buffer_count = 1;
     d.vertex_layout.attributes[0] = {0, 0, vertex_format(key.position_format), key.position_offset};
     d.vertex_layout.attribute_count = 1;
-    if (key.vertex_blend) {
-        // The previous frame's vertices, which a matched frame mesh has in the same layout.
-        d.vertex_layout.buffers[1].stride = key.stride;
+    if (key.primitive == SL_PRIMITIVE_PARTICLES) {
+        // A particle an instance, from buffer 0 at locations 0 to 3 and its previous record from buffer 1 at 4 to 7
+        // (particles.hlsli). The fragment shaders are a mesh's with colors and texture coordinates.
+        for (uint32_t b = 0; b < 2; ++b) {
+            d.vertex_layout.buffers[b] = {sizeof(sl_particle), true};
+            d.vertex_layout.attributes[b * 4 + 0] = {b * 4 + 0, b, gpu::VertexFormat::float3,
+                                                     offsetof(sl_particle, position)};
+            d.vertex_layout.attributes[b * 4 + 1] = {b * 4 + 1, b, gpu::VertexFormat::float1,
+                                                     offsetof(sl_particle, rotation)};
+            d.vertex_layout.attributes[b * 4 + 2] = {b * 4 + 2, b, gpu::VertexFormat::float2,
+                                                     offsetof(sl_particle, size)};
+            d.vertex_layout.attributes[b * 4 + 3] = {b * 4 + 3, b, gpu::VertexFormat::float4,
+                                                     offsetof(sl_particle, color)};
+        }
         d.vertex_layout.buffer_count = 2;
-        d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {11, 1, vertex_format(key.position_format),
-                                                                         key.position_offset};
-    }
-    if (key.combiner) {
+        d.vertex_layout.attribute_count = 8;
+        d.vertex =
+            shaders_[(key.combiner ? vs_particles_combiner : vs_particles) + (motion ? particle_motion_vertex : 0)];
+        d.fragment = shaders_[(key.combiner ? fs_mesh_combiner + (key.combiner - combiner_plain)
+                               : textured   ? fs_mesh_textured
+                                            : fs_mesh) +
+                              fs];
+    } else if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shader ignores (inputs).
         d.vertex = shaders_[(points ? vs_mesh_combiner_points : vs_mesh_combiner) + vs];
@@ -1896,6 +1946,13 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
         if (textured)
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {2, 0, vertex_format(key.uv_format),
                                                                              key.uv_offset};
+    }
+    if (key.vertex_blend && key.primitive != SL_PRIMITIVE_PARTICLES) {
+        // The previous frame's vertices, which a matched frame mesh has in the same layout.
+        d.vertex_layout.buffers[1].stride = key.stride;
+        d.vertex_layout.buffer_count = 2;
+        d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {11, 1, vertex_format(key.position_format),
+                                                                         key.position_offset};
     }
     d.primitive = primitive(key.primitive);
     d.rasterizer.cull = cull_mode(key.cull);
@@ -2171,7 +2228,19 @@ void GpuSink::mirror_frame_meshes(const Frame& frame) {
         std::memcpy(mesh.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
         MeshMirror& m = s.meshes[i];
         m = {};
-        if (const char* skipped = mirror_layout(mesh, m)) {
+        if (raw(desc.primitive) == SL_PRIMITIVE_PARTICLES) {
+            // Its quads have colors and texture coordinates, which the shader makes (particles.hlsli); the layout
+            // names the records' fields for the fragment side alone.
+            m.elements = desc.vertex_count;
+            m.layout.primitive = SL_PRIMITIVE_PARTICLES;
+            m.layout.stride = sizeof(sl_particle);
+            m.layout.position_format = SL_VERTEX_FLOAT3;
+            m.layout.position_offset = offsetof(sl_particle, position);
+            m.layout.color_format = SL_VERTEX_FLOAT4;
+            m.layout.color_offset = offsetof(sl_particle, color);
+            m.layout.uv_format = SL_VERTEX_FLOAT2;
+            m.layout.uv_offset = offsetof(sl_particle, size);
+        } else if (const char* skipped = mirror_layout(mesh, m)) {
             m = {};
             if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
                 SL_WARN("render", "a frame mesh %s: such frame meshes are not drawn", skipped);
@@ -2222,6 +2291,61 @@ void GpuSink::upload_frame_meshes(const Frame& frame) {
     s.count = 0;
     if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
         SL_WARN("render", "the GPU sink could not copy a frame's meshes: they are not drawn");
+}
+
+// The pair's matched particle sets' previous records, to the buffer they blend from, ahead of the frame's draws.
+// Once a pair: its later presents keep them.
+void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame) {
+    PreviousParticles& p = previous_particles_;
+    if (p.serials[0] == frame.previous_serial && p.serials[1] == frame.serial)
+        return;
+    p.serials[0] = frame.previous_serial;
+    p.serials[1] = frame.serial;
+    p.ready = false;
+    // The span of the current frame's data the matched sets cover.
+    const uint8_t* base = layer_current_->mesh_data.data();
+    uint32_t first = UINT32_MAX, end = 0;
+    const auto blends = [&frame](uint32_t i) {
+        return raw(frame.frame_meshes[i].primitive) == SL_PRIMITIVE_PARTICLES &&
+               frame.frame_mesh_snaps[i] == SL_SNAP_NONE && frame.previous_frame_meshes[i].vertices;
+    };
+    for (uint32_t i = 0; i < frame.frame_mesh_count; ++i)
+        if (blends(i)) {
+            const auto at = static_cast<uint32_t>(static_cast<const uint8_t*>(frame.frame_meshes[i].vertices) - base);
+            first = std::min(first, at);
+            end = std::max(end, at + frame.frame_meshes[i].vertex_count * uint32_t{sizeof(sl_particle)});
+        }
+    if (end == 0)
+        return;
+    if (end > p.capacity) {
+        device_->release(p.data);
+        device_->release(p.transfer);
+        p.capacity = std::bit_ceil(std::max(end, 64u << 10));
+        p.data = device_->create_buffer({gpu::buffer_vertex, p.capacity, "previous particles"});
+        p.transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, p.capacity, "previous particles"});
+        if (!p.data || !p.transfer) {
+            device_->release(p.data);
+            device_->release(p.transfer);
+            p = {};
+            if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
+                SL_WARN("render", "the GPU sink could not have a buffer for particles: they are drawn unblended");
+            return;
+        }
+    }
+    auto* mapped = static_cast<uint8_t*>(device_->map(p.transfer, true));
+    if (!mapped)
+        return;
+    for (uint32_t i = 0; i < frame.frame_mesh_count; ++i)
+        if (blends(i))
+            std::memcpy(mapped + (static_cast<const uint8_t*>(frame.frame_meshes[i].vertices) - base),
+                        frame.previous_frame_meshes[i].vertices,
+                        sizeof(sl_particle) * frame.frame_meshes[i].vertex_count);
+    device_->unmap(p.transfer);
+    if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
+        // Records are 48 bytes and sets start at multiples of 16: copies work in multiples of 4.
+        p.ready = device_->upload(pass, p.transfer, first, {p.data, first, end - first}, true);
+        device_->end_copy_pass(pass);
+    }
 }
 
 // The main target's views, ahead of present: the mirrors the frame names were written before its submit, and its
@@ -2628,6 +2752,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     if (cmd) {
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
+        copy_previous_particles(cmd, frame);
         pass = begin_main_pass(cmd, true, keep);
         if (!pass)
             device_->cancel(cmd);
@@ -2819,7 +2944,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             bound = pipelines[0];
         }
         push_fragment(false, nullptr);
-        if (&mesh != bound_mesh) {
+        const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
+        if (&mesh != bound_mesh && !particles) {
             const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset}, previous_vertices(mesh)};
             device_->bind_vertex_buffers(pass, 0, bindings, mesh.layout.vertex_blend ? 2 : 1);
             if (mesh.indices)
@@ -2875,7 +3001,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs,
                                        static_cast<uint32_t>(n * sizeof vs.clip[0]));
             const auto draw_range = [&] {
-                if (mesh.indices)
+                if (particles)
+                    device_->draw(pass, 6, elements, 0, 0); // a quad a particle, its range bound (below)
+                else if (mesh.indices)
                     device_->draw_indexed(pass, elements, n, first, 0, 0);
                 else
                     device_->draw(pass, elements, n, first, 0);
@@ -2893,8 +3021,39 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 draw_range();
             }
         };
-        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it.
         const uint8_t* blends = frame.draw_blends;
+        if (particles) {
+            // Each draw alone, its particles the instances from the first of its range: the quad's axes depend on
+            // its anchor, and the instance index on its particle.
+            const gpu::BufferBinding previous = previous_vertices(mesh);
+            const uint32_t skip = first * uint32_t{sizeof(sl_particle)};
+            const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset + skip},
+                                                    {previous.buffer, previous.offset + skip}};
+            device_->bind_vertex_buffers(pass, 0, bindings, 2);
+            bound_mesh = nullptr;
+            blend_pushed = false; // pushed over
+            ParticleUniforms particle{blend_, {}};
+            for (uint32_t b = 0; b < count; ++b) {
+                const uint32_t j = batch[b];
+                if (!current.draw_ok[j])
+                    continue;
+                const sl_draw_desc& instance = frame.draws[j].desc;
+                Mat44 projections[2] = {Mat44(view.camera.projection), Mat44(previous_camera.projection)};
+                for (uint32_t n = 0; n < 2; ++n) {
+                    if (at.stretched)
+                        draw_columns(projections[n], raw(instance.anchor));
+                    for (uint32_t r = 0; r < 4; ++r) {
+                        particle.axes[n * 2][r] = projections[n].m[r][0];
+                        particle.axes[n * 2 + 1][r] = projections[n].m[r][1];
+                    }
+                }
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &particle, sizeof particle);
+                store_instance(j, 0);
+                draw_instances(1, blends && blends[j] ? &instance : nullptr);
+            }
+            continue;
+        }
+        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it.
         for (uint32_t b = 0; b < count;) {
             uint32_t n = 0;
             for (; b < count && n < per_push; ++b)

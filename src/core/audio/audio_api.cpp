@@ -280,34 +280,104 @@ Engine::Slot* Engine::find(sl_voice voice) {
     return slot.alive && slot.generation == handle_generation(voice.id) ? &slot : nullptr;
 }
 
+uint32_t Engine::free_slot() const {
+    const auto count = static_cast<uint32_t>(slots_.size());
+    for (uint32_t n = 0; n < count; ++n) {
+        const uint32_t index = (next_slot_ + n) % count;
+        if (!slots_[index].alive)
+            return index;
+    }
+    return count;
+}
+
+sl_voice Engine::claim(uint32_t index) {
+    Slot& slot = slots_[index];
+    slot.alive = true;
+    slot.mix = VoiceMix{};
+    slot.state = sl_voice_state{};
+    slot.priority = 0;
+    slot.stolen = nullptr;
+    slot.stolen_user = nullptr;
+    next_slot_ = (index + 1) % static_cast<uint32_t>(slots_.size());
+    return to_handle<sl_voice>(handle_make_id(index, slot.generation));
+}
+
+void Engine::release(Slot& slot) {
+    slot.alive = false;
+    slot.generation = handle_next_generation(slot.generation);
+    slot.mix = VoiceMix{};
+    slot.priority = 0;
+}
+
 sl_voice Engine::voice_create() {
     if (in_mix)
         return sl_voice{0};
     std::lock_guard lock(voices_);
-    const auto count = static_cast<uint32_t>(slots_.size());
-    for (uint32_t n = 0; n < count; ++n) {
-        const uint32_t index = (next_slot_ + n) % count;
+    const uint32_t index = free_slot();
+    return index < slots_.size() ? claim(index) : sl_voice{0};
+}
+
+sl_voice Engine::voice_acquire(uint32_t priority, sl_voice_stolen_fn stolen, void* user) {
+    if (in_mix || priority == 0)
+        return sl_voice{0};
+    sl_voice taken{0};
+    sl_voice_stolen_fn taken_fn = nullptr;
+    void* taken_user = nullptr;
+    sl_voice voice{0};
+    {
+        std::lock_guard lock(voices_);
+        uint32_t index = free_slot();
+        const auto count = static_cast<uint32_t>(slots_.size());
+        if (index == count) {
+            // As AXAcquireVoice: the lowest priority below this one, and of those the first to get it.
+            for (uint32_t n = 0; n < count; ++n) {
+                const Slot& slot = slots_[n];
+                if (slot.priority == 0 || slot.priority >= priority)
+                    continue;
+                if (index == count || slot.priority < slots_[index].priority ||
+                    (slot.priority == slots_[index].priority && slot.order < slots_[index].order))
+                    index = n;
+            }
+            if (index == count)
+                return sl_voice{0};
+            Slot& slot = slots_[index];
+            taken = to_handle<sl_voice>(handle_make_id(index, slot.generation));
+            taken_fn = slot.stolen;
+            taken_user = slot.stolen_user;
+            release(slot);
+        }
+        voice = claim(index);
         Slot& slot = slots_[index];
-        if (slot.alive)
-            continue;
-        slot.alive = true;
-        slot.mix = VoiceMix{};
-        slot.state = sl_voice_state{};
-        next_slot_ = (index + 1) % count;
-        return to_handle<sl_voice>(handle_make_id(index, slot.generation));
+        slot.priority = priority;
+        slot.order = orders_++;
+        slot.stolen = stolen;
+        slot.stolen_user = user;
     }
-    return sl_voice{0};
+    if (taken_fn)
+        taken_fn(taken_user, taken);
+    return voice;
 }
 
 void Engine::voice_destroy(sl_voice voice) {
     if (in_mix)
         return;
     std::lock_guard lock(voices_);
-    if (Slot* slot = find(voice)) {
-        slot->alive = false;
-        slot->generation = handle_next_generation(slot->generation);
-        slot->mix = VoiceMix{};
-    }
+    if (Slot* slot = find(voice))
+        release(*slot);
+}
+
+sl_result Engine::voice_set_priority(sl_voice voice, uint32_t priority) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
+    if (priority == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard lock(voices_);
+    Slot* slot = find(voice);
+    if (!slot)
+        return SL_ERROR_NOT_FOUND;
+    slot->priority = priority;
+    slot->order = orders_++;
+    return SL_OK;
 }
 
 sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source) {
@@ -702,6 +772,16 @@ sl_voice sl_voice_create(void) {
 void sl_voice_destroy(sl_voice voice) {
     if (Use a; a)
         a->voice_destroy(voice);
+}
+
+sl_voice sl_voice_acquire(uint32_t priority, sl_voice_stolen_fn stolen, void* user) {
+    Use a;
+    return a ? a->voice_acquire(priority, stolen, user) : sl_voice{0};
+}
+
+sl_result sl_voice_set_priority(sl_voice voice, uint32_t priority) {
+    Use a;
+    return a ? a->voice_set_priority(voice, priority) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source) {

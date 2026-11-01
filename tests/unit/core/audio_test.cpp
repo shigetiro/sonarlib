@@ -1522,3 +1522,94 @@ TEST_CASE("a fill voice ends when its callback gives nothing, clamps what it giv
     none.format = SL_SAMPLE_FILL;
     CHECK_EQ(sl_voice_set_source(voice, &none), SL_ERROR_INVALID_ARGUMENT);
 }
+
+namespace {
+
+// The voices taken, in order, and whether each was already stale in its callback.
+struct Stolen {
+    std::vector<sl_voice> voices;
+    int fresh = 0;
+
+    static void fn(void* user, sl_voice voice) {
+        auto* self = static_cast<Stolen*>(user);
+        sl_voice_state state{};
+        if (sl_voice_get_state(voice, &state) != SL_ERROR_NOT_FOUND)
+            ++self->fresh;
+        self->voices.push_back(voice);
+    }
+};
+
+sl_voice acquire(uint32_t priority, Stolen& stolen) { return sl_voice_acquire(priority, &Stolen::fn, &stolen); }
+
+bool alive(sl_voice voice) {
+    sl_voice_state state{};
+    return sl_voice_get_state(voice, &state) == SL_OK;
+}
+
+} // namespace
+
+TEST_CASE("with every voice taken, a voice of higher priority takes the lowest's oldest, as AXAcquireVoice did") {
+    Capture capture;
+    sl_audio_desc desc = manual(&capture);
+    desc.max_voices = 4;
+    Library library(desc);
+    Stolen stolen;
+    const sl_voice high = acquire(5, stolen);
+    const sl_voice first = acquire(2, stolen);
+    const sl_voice second = acquire(2, stolen);
+    const sl_voice plain = sl_voice_create();
+    REQUIRE(high.id && first.id && second.id && plain.id);
+    CHECK_EQ(sl_voice_create().id, 0u);
+    // Nothing lies below priority 2, and 0 is no priority.
+    CHECK_EQ(acquire(2, stolen).id, 0u);
+    CHECK_EQ(acquire(0, stolen).id, 0u);
+    CHECK(stolen.voices.empty());
+
+    // Given its priority again, a voice is the newest at it, so the other goes first.
+    REQUIRE_EQ(sl_voice_set_priority(first, 2), SL_OK);
+    const sl_voice third = acquire(3, stolen);
+    REQUIRE(third.id != 0);
+    REQUIRE_EQ(stolen.voices.size(), size_t{1});
+    CHECK_EQ(stolen.voices[0].id, second.id);
+    CHECK(!alive(second));
+    CHECK(alive(first));
+    // The lowest priority goes before an older voice of a higher one.
+    const sl_voice fourth = acquire(6, stolen);
+    REQUIRE_EQ(stolen.voices.size(), size_t{2});
+    CHECK_EQ(stolen.voices[1].id, first.id);
+    const sl_voice fifth = acquire(6, stolen);
+    const sl_voice sixth = acquire(6, stolen);
+    CHECK(fifth.id && sixth.id);
+    REQUIRE_EQ(stolen.voices.size(), size_t{4});
+    CHECK_EQ(stolen.voices[2].id, third.id);
+    CHECK_EQ(stolen.voices[3].id, high.id);
+    CHECK_EQ(stolen.fresh, 0);
+    // A voice without a priority is never taken, until it gets one.
+    CHECK(alive(plain));
+    CHECK(alive(fourth));
+    CHECK_EQ(acquire(6, stolen).id, 0u);
+    REQUIRE_EQ(sl_voice_set_priority(plain, 1), SL_OK);
+    const sl_voice last = acquire(2, stolen);
+    CHECK(last.id != 0);
+    CHECK(!alive(plain));
+    CHECK_EQ(sl_voice_set_priority(last, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_voice_set_priority(plain, 3), SL_ERROR_NOT_FOUND);
+
+    // A taken voice stops sounding at once, and its slot's new voice starts with nothing.
+    const std::vector<uint8_t> half = be16(std::vector<int16_t>(16, 16384));
+    const sl_voice_source source = pcm16(half, SL_SAMPLE_PCM16_BE, 0, 15, 1);
+    const sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE);
+    REQUIRE_EQ(sl_voice_set_source(last, &source), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params(last, &p), SL_OK);
+    REQUIRE_EQ(sl_voice_start(last), SL_OK);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    CHECK_EQ(capture.left(frame - 1), 0.5f);
+    const sl_voice taker = acquire(9, stolen);
+    REQUIRE(taker.id != 0);
+    CHECK_EQ(stolen.voices.back().id, last.id);
+    CHECK_EQ(sl_voice_start(taker), SL_ERROR_INVALID_ARGUMENT);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (float s : capture.samples)
+        REQUIRE_EQ(s, 0.0f);
+}

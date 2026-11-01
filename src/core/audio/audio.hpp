@@ -63,7 +63,9 @@ class Engine {
     uint64_t frame_count() const { return frames_.load(); }
 
     sl_voice voice_create();
+    sl_voice voice_acquire(uint32_t priority, sl_voice_stolen_fn stolen, void* user);
     void voice_destroy(sl_voice voice);
+    sl_result voice_set_priority(sl_voice voice, uint32_t priority);
     sl_result voice_set_source(sl_voice voice, const sl_voice_source& source);
     sl_result voice_set_params(sl_voice voice, const sl_voice_params& params);
     sl_result voice_run(sl_voice voice, bool run);
@@ -77,6 +79,11 @@ class Engine {
         bool alive = false;
         VoiceMix mix;
         sl_voice_state state{}; // as the last mix left it
+        // 0 for a voice that is never taken; else which voice is taken first, the lowest priority's lowest order.
+        uint32_t priority = 0;
+        uint64_t order = 0;
+        sl_voice_stolen_fn stolen = nullptr;
+        void* stolen_user = nullptr;
     };
 
     static constexpr uint32_t aux_channels = 4;
@@ -95,6 +102,10 @@ class Engine {
 
     // The live slot `voice` names, or null. Needs voices_.
     Slot* find(sl_voice voice);
+    // With voices_ held: a free slot's index, or the slots' count with none free; and a slot made a new voice.
+    uint32_t free_slot() const;
+    sl_voice claim(uint32_t index);
+    void release(Slot& slot);
     // One frame's mix of `count` samples into output_: the voices, the aux sends and returns, and the output stage
     // in `mode`, with the effects on each bus `with_aux`. Needs voices_.
     void mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux);
@@ -125,6 +136,7 @@ class Engine {
     std::mutex voices_;
     Vector<Slot> slots_;
     uint32_t next_slot_ = 0; // where the next create starts looking, so freed slots come back last
+    uint64_t orders_ = 0;    // priorities given so far
     MixSetup setup_;
     Vector<float> polyphase_; // the polyphase weights, polyphase_size
     Vector<float> sinc_;      // the Liberty kernel

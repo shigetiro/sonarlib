@@ -237,6 +237,19 @@ SL_API sl_voice sl_voice_create(void);
 /* Stops and frees it. Any thread. */
 SL_API void sl_voice_destroy(sl_voice voice);
 
+/* Called when sl_voice_acquire takes `voice` for a voice of higher priority: on that call's thread, before it
+   returns, with the handle already stale. */
+typedef void (*sl_voice_stolen_fn)(void* user, sl_voice voice);
+/* As sl_voice_create, a voice with a priority from 1 up, higher first, as the AX library's AXAcquireVoice gave one
+   (its priorities 1 to 31 mean the same here). With every voice taken, it takes the voice of the lowest priority
+   below `priority`, the one that got that priority first, and calls its `stolen` callback; with none below, it
+   returns the zero handle, as for a priority of 0. A voice from sl_voice_create has no priority and is never taken.
+   Any thread. */
+SL_API sl_voice sl_voice_acquire(uint32_t priority, sl_voice_stolen_fn stolen, void* user);
+/* Gives a voice a priority from 1 up, after every voice already at it, as AXSetVoicePriority did; a voice from
+   sl_voice_create may then be taken too. SL_ERROR_INVALID_ARGUMENT for 0, and the errors below. Any thread. */
+SL_API sl_result sl_voice_set_priority(sl_voice voice, uint32_t priority);
+
 /* The voice functions below return SL_ERROR_NOT_INITIALIZED when audio is stopped and SL_ERROR_NOT_FOUND for a stale
    or zero handle. */
 

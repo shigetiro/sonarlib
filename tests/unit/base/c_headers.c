@@ -1,4 +1,5 @@
 /* Compiled as C11: base's public headers must be valid C, because C game code calls the API directly (D8). */
+#include <sonar/base/adpcm.h>
 #include <sonar/base/math.h>
 #include <sonar/base/rate.h>
 #include <sonar/base/time.h>
@@ -29,5 +30,13 @@ int sl_test_base_c_headers(void) {
     sl_time_sleep_until_ns(now);
     if (sl_time_now_ns() < now)
         return 5;
+    const int16_t coefs[16] = {0};
+    const uint8_t frame[SL_DSP_ADPCM_FRAME_BYTES] = {0x01, 0x70};
+    sl_dsp_adpcm_context adpcm = {0, 0, 0};
+    uint32_t nibble = 0;
+    int16_t sample = 0;
+    if (sl_dsp_adpcm_decode(frame, sizeof frame, coefs, &adpcm, &nibble, &sample, 1) != 1 || sample != 14 ||
+        sl_dsp_adpcm_index(sl_dsp_adpcm_nibble(14)) != 14)
+        return 6;
     return 0;
 }

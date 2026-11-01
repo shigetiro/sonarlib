@@ -152,6 +152,8 @@ The helpers that reproduce the console CPU's floating-point behavior ([porting-m
 | Effects (reverb, chorus, delay) | Against Dolphin's low-level DSP emulation, with spectral and envelope tolerances |
 | Port audio | The null-sink render of a replay compared with Dolphin's audio dump of the same movie, aligned by tick |
 
+`base_adpcm` covers the ADPCM row. FFmpeg's `adpcm_dtk` decoder, an implementation separate from the one sonarlib adapted, provides the expected output for a disc-stream vector. FFmpeg's `adpcm_thp` leaves out the hardware's rounding, so a DSP-ADPCM vector is checked against a model written from the hardware's formula instead. `tests/unit/base/adpcm_reference.py` makes both vectors and prints the expected values.
+
 ## Performance budgets
 
 Budgets are meant to be checked in CI on a reference machine profile, failing the build when exceeded: rows that need a port replay on private runners, and synthetic rows in public CI. No CI job runs that profile yet, so today the time budgets fail only a local build configured for it.

@@ -63,6 +63,8 @@ The ADPCM decoders live in `base`, so voices, the importer and format modules sh
 - the DSP-ADPCM decoder, bit-exact;
 - the disc-streaming ADPCM decoder used for CD-quality music tracks.
 
+Both are in `sonar/base/adpcm.h`, adapted from Dolphin's DSP accelerator and stream decoder. The DSP-ADPCM decoder addresses samples in nibbles, as the accelerator does, and loads each frame's header as it reaches it. Its context, the current header and the last two samples, is what a voice saves as its loop context and restores at the loop start. It leaves loop points and the accelerator's end-address cases to the voice engine.
+
 Kits read ADPCM coefficient tables from their middleware's sound banks.
 
 `formats/thp` decodes the console's THP video format: motion JPEG with ADPCM audio.

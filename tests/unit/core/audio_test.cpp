@@ -1,6 +1,7 @@
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
-// that is the same every time. Also the output resampler.
+// that is the same every time. Also the output resampler, the polyphase weights and the Liberty tier.
+#include "audio/polyphase.hpp"
 #include "audio/resampler.hpp"
 
 #include <sonar/audio.h>
@@ -170,8 +171,9 @@ TEST_CASE("audio starts after sl_init with a checked desc and stops with sl_shut
     std::memcpy(&bad.pacing, &unknown_pacing, sizeof unknown_pacing);
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     bad = manual();
-    bad.tier = SL_AUDIO_TIER_LIBERTY;
-    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_UNSUPPORTED);
+    const int unknown_tier = SL_AUDIO_TIER_LIBERTY + 1;
+    std::memcpy(&bad.tier, &unknown_tier, sizeof unknown_tier);
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     bad = manual();
     bad.output_rate = 7999;
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
@@ -856,3 +858,294 @@ TEST_CASE("with device pacing, the audio thread runs frames as the null sink pla
 }
 
 TEST_CASE("the audio header compiles and works as C") { CHECK_EQ(sl_test_audio_c(), 0); }
+
+namespace {
+
+// Dolphin's polyphase resampler (AXVoice.h, ResampleAudio) in its own integers, from position 0 and a silent history:
+// `count` outputs of `input` at `ratio` in 16.16 with the 512 weights of `bank`.
+std::vector<int16_t> polyphase_model(const std::vector<int16_t>& input, uint32_t ratio, const int16_t* bank,
+                                     size_t count) {
+    std::vector<int16_t> out;
+    int16_t temp[4] = {};
+    uint32_t idx = 0;
+    uint32_t position = 0;
+    size_t read = 0;
+    for (size_t i = 0; i < count; ++i) {
+        position += ratio;
+        while (position >= 0x10000) {
+            temp[idx++ & 3] = input[read++];
+            position -= 0x10000;
+        }
+        const int16_t* c = &bank[((position & 0xffff) >> 9) << 2];
+        int64_t sum = 0;
+        for (int tap = 0; tap < 4; ++tap)
+            sum += int64_t{temp[idx++ & 3]} * c[tap];
+        out.push_back(static_cast<int16_t>(std::clamp<int64_t>(sum >> 15, -32768, 32767)));
+    }
+    return out;
+}
+
+std::vector<int16_t> noise(size_t count, uint32_t seed, int32_t range) {
+    std::vector<int16_t> out(count);
+    for (int16_t& v : out) {
+        seed = seed * 1664525u + 1013904223u;
+        v = static_cast<int16_t>(static_cast<int32_t>(seed >> 16) % range);
+    }
+    return out;
+}
+
+// A looping PCM16 sine of `period` samples, at `level`.
+std::vector<uint8_t> sine16(uint32_t period, double level) {
+    std::vector<int16_t> out(period);
+    for (uint32_t i = 0; i < period; ++i)
+        out[i] =
+            static_cast<int16_t>(std::lround(level * 32767.0 * std::sin(2.0 * 3.14159265358979323846 * i / period)));
+    return be16(out);
+}
+
+sl_audio_desc liberty(Capture* capture, uint32_t output_rate) {
+    sl_audio_desc desc = manual(capture);
+    desc.tier = SL_AUDIO_TIER_LIBERTY;
+    desc.output_rate = output_rate;
+    return desc;
+}
+
+uint64_t liberty_render(uint32_t frames, uint32_t per_step) {
+    Capture capture;
+    Library library(liberty(&capture, 44100));
+    static const std::vector<uint8_t> tone = sine16(37, 0.4);
+    static const std::vector<uint8_t> other = be16(noise(500, 9, 20000));
+    sl_voice_params p = params(1.31f, SL_VOICE_INTERPOLATION_LINEAR, 0.5f);
+    p.volume = {0.5f, 0.0002f};
+    play(pcm16(tone, SL_SAMPLE_PCM16_BE, 0, 36, 1), p);
+    p = params(0.77f, SL_VOICE_INTERPOLATION_POLYPHASE, 0.2f, 0.9f);
+    p.lowpass = 1;
+    p.lowpass_a0 = 0.4f;
+    p.lowpass_b0 = 0.6f;
+    play(pcm16(other, SL_SAMPLE_PCM16_BE, 0, 499, 1), p);
+    for (uint32_t done = 0; done < frames; done += per_step)
+        REQUIRE_EQ(sl_audio_step(per_step), SL_OK);
+    return fnv(capture.samples);
+}
+
+} // namespace
+
+TEST_CASE("the polyphase weights are those of Dolphin's free ROM, or the player's own") {
+    int16_t table[sonar::audio::polyphase_size];
+    sonar::audio::polyphase_default(table);
+    // Dolphin's Data/Sys/GC/dsp_coef.bin at the first and last phases of banks 0, 1 and 2.
+    const int16_t bank0[8] = {0x19bb, 0x4be3, 0x1a35, 0x0000, 0x1942, 0x4be0, 0x1ab0, 0x0006};
+    const int16_t bank1_first[4] = {0x0c7d, 0x669d, 0x0d03, -0x001f};
+    const int16_t bank1_last[4] = {-0x001f, 0x0d03, 0x669d, 0x0c7d};
+    const int16_t bank2_first[4] = {-0x0066, 0x7ee7, 0x0022, 0x0000};
+    const int16_t bank2_last[4] = {0x0000, 0x0022, 0x7ee7, -0x0066};
+    CHECK(std::equal(bank0, bank0 + 8, table));
+    CHECK(std::equal(bank1_first, bank1_first + 4, table + 512));
+    CHECK(std::equal(bank1_last, bank1_last + 4, table + 1020));
+    CHECK(std::equal(bank2_first, bank2_first + 4, table + 1024));
+    CHECK(std::equal(bank2_last, bank2_last + 4, table + 1532));
+    // Equal to that file at every one of its 2048 values but the 23 it takes from the real ROM, as its FNV-1a.
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int16_t v : table)
+        for (int b = 0; b < 2; ++b) {
+            h ^= (static_cast<uint16_t>(v) >> (b * 8)) & 0xff;
+            h *= 0x100000001b3ull;
+        }
+    CHECK_EQ(h, uint64_t{0xf865c75785b4e7c5});
+    // Each of banks 0 to 2 peaks at 32767 summed over its taps, give or take its rounding, and bank 3 is silent.
+    for (int bank = 0; bank < 3; ++bank) {
+        int most = 0;
+        for (int phase = 0; phase < 128; ++phase) {
+            const int16_t* c = table + bank * 512 + phase * 4;
+            most = std::max(most, c[0] + c[1] + c[2] + c[3]);
+        }
+        CHECK(most >= 32766 && most <= 32768);
+    }
+    CHECK(std::all_of(table + 1536, table + 2048, [](int16_t v) { return v == 0; }));
+}
+
+TEST_CASE("polyphase interpolation weighs the history's four samples by phase, as the AX microcode did") {
+    const std::vector<int16_t> input = noise(4096, 1, 30000);
+    const std::vector<uint8_t> bytes = be16(input);
+    const sl_voice_source source = pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 4095, 0);
+    int16_t table[sonar::audio::polyphase_size];
+    sonar::audio::polyphase_default(table);
+
+    // Within one 16-bit step of Dolphin's integers, which floor where floats round; at pitches below and above 1,
+    // from each bank.
+    const float pitches[] = {1.0f, 0.73f, 1.6f, 2.9f};
+    for (uint32_t bank = 0; bank < 3; ++bank)
+        for (float pitch : pitches) {
+            Capture capture;
+            Library library(manual(&capture));
+            sl_voice_params p = params(pitch, SL_VOICE_INTERPOLATION_POLYPHASE);
+            p.polyphase_bank = bank;
+            const sl_voice voice = play(source, p);
+            REQUIRE_EQ(sl_audio_step(6), SL_OK);
+            const auto ratio = static_cast<uint32_t>(std::lround(pitch * 65536.0));
+            const std::vector<int16_t> expected = polyphase_model(input, ratio, table + bank * 512, 6 * frame);
+            double worst = 0.0;
+            for (size_t i = 0; i < expected.size(); ++i)
+                worst = std::max(worst, std::fabs(capture.left(i) * 32768.0 - expected[i]));
+            CHECK(worst <= 1.0);
+            sl_voice_state state{};
+            REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+            CHECK_EQ(state.current, uint32_t{6 * frame} * ratio >> 16);
+        }
+
+    // A player's table replaces the default, bank by bank; weights large enough to overflow clamp to 16 bits.
+    const std::vector<int16_t> own = noise(sonar::audio::polyphase_size, 77, 26000);
+    Capture capture;
+    sl_audio_desc desc = manual(&capture);
+    desc.polyphase_coefs = own.data();
+    Library library(desc);
+    sl_voice_params p = params(0.9f, SL_VOICE_INTERPOLATION_POLYPHASE);
+    p.polyphase_bank = 3;
+    play(source, p);
+    REQUIRE_EQ(sl_audio_step(4), SL_OK);
+    const std::vector<int16_t> expected = polyphase_model(input, 58982, own.data() + 1536, 4 * frame);
+    double worst = 0.0;
+    bool clamped = false;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        worst = std::max(worst, std::fabs(capture.left(i) * 32768.0 - expected[i]));
+        clamped = clamped || expected[i] == 32767 || expected[i] == -32768;
+    }
+    CHECK(worst <= 1.0);
+    CHECK(clamped);
+
+    // Only banks 0 to 3 and the three interpolations exist.
+    const sl_voice voice = sl_voice_create();
+    p.polyphase_bank = 4;
+    CHECK_EQ(sl_voice_set_params(voice, &p), SL_ERROR_INVALID_ARGUMENT);
+    p.polyphase_bank = 0;
+    const int unknown = SL_VOICE_INTERPOLATION_POLYPHASE + 1;
+    std::memcpy(&p.interpolation, &unknown, sizeof unknown);
+    CHECK_EQ(sl_voice_set_params(voice, &p), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("Liberty mixes each voice at the output rate, a frame's share of it at a time") {
+    // At 44.1 kHz a 160-sample frame is 220.5 output samples: 220 and 221 by turns, ending where its console
+    // samples end.
+    Capture capture;
+    std::vector<uint32_t> sizes;
+    sl_audio_desc desc = liberty(&capture, 44100);
+    desc.capture_fn = [](void* user, const float* samples, uint32_t frames, uint32_t channels, uint32_t rate) {
+        auto* sizes_of = static_cast<std::pair<Capture*, std::vector<uint32_t>*>*>(user);
+        sizes_of->second->push_back(frames);
+        Capture::fn(sizes_of->first, samples, frames, channels, rate);
+    };
+    std::pair<Capture*, std::vector<uint32_t>*> both{&capture, &sizes};
+    desc.capture_user = &both;
+    Library library(desc);
+    REQUIRE_EQ(sl_audio_step(100), SL_OK);
+    CHECK_EQ(capture.rate, 44100u);
+    CHECK_EQ(sizes.size(), size_t{100});
+    for (size_t n = 0; n < sizes.size(); ++n)
+        CHECK_EQ(sizes[n], static_cast<uint32_t>((n + 1) * 160 * 44100 / 32000 - n * 160 * 44100 / 32000));
+    CHECK_EQ(capture.frames(), size_t{100 * 160 * 44100 / 32000});
+}
+
+TEST_CASE("Liberty resamples each voice by a windowed sinc, with no lag, at any pitch") {
+    const uint32_t outs[] = {48000, 44100, 32000, 96000};
+    const float pitches[] = {1.0f, 0.61f, 1.5f, 2.7f};
+    // A 1 kHz sine at 32 kHz, 32 samples a period, played at each pitch: output n is the tone at n * pitch *
+    // 32000 / out_rate source samples, within 1e-3 of an ideal sine once the start's ringing has passed.
+    const std::vector<uint8_t> tone = sine16(32, 0.5);
+    for (uint32_t out_rate : outs)
+        for (float pitch : pitches) {
+            Capture capture;
+            Library library(liberty(&capture, out_rate));
+            play(pcm16(tone, SL_SAMPLE_PCM16_BE, 0, 31, 1), params(pitch, SL_VOICE_INTERPOLATION_LINEAR));
+            REQUIRE_EQ(sl_audio_step(20), SL_OK);
+            double worst = 0.0;
+            for (size_t k = out_rate / 100; k < capture.frames(); ++k) {
+                const double at = static_cast<double>(k) * pitch * 32000.0 / out_rate;
+                const double ideal = 0.5 * 32767.0 / 32768.0 * std::sin(2.0 * 3.14159265358979323846 * at / 32.0);
+                worst = std::max(worst, std::fabs(capture.left(k) - ideal));
+            }
+            CHECK(worst < 1e-3);
+        }
+
+    // A constant passes unchanged, and without interpolation a voice still reads one sample per console sample.
+    Capture capture;
+    Library library(liberty(&capture, 48000));
+    const std::vector<uint8_t> dc = be16(std::vector<int16_t>(16, 8192));
+    play(pcm16(dc, SL_SAMPLE_PCM16_BE, 0, 15, 1), params(1.7f, SL_VOICE_INTERPOLATION_POLYPHASE, 0.0f));
+    const std::vector<uint8_t> ramp = [] {
+        std::vector<int16_t> r(4096);
+        for (size_t i = 0; i < r.size(); ++i)
+            r[i] = static_cast<int16_t>(i * 4);
+        return be16(r);
+    }();
+    const sl_voice direct =
+        play(pcm16(ramp, SL_SAMPLE_PCM16_BE, 0, 4095, 0), params(5.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f, 0.0f));
+    REQUIRE_EQ(sl_audio_step(10), SL_OK);
+    for (size_t k = 100; k < capture.frames(); ++k) {
+        CHECK_NEAR(capture.left(k), 0.25, 1e-6);
+        // A ramp, which the sinc keeps a ramp: output k lies at k * 2 / 3 source samples.
+        CHECK_NEAR(capture.right(k), static_cast<double>(k) * 2.0 / 3.0 * 4.0 / 32768.0, 1e-5);
+    }
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(direct, &state), SL_OK);
+    CHECK(state.current >= 10 * frame && state.current <= 10 * frame + 16);
+}
+
+TEST_CASE("Liberty's sinc narrows as the pitch rises, so a tone pitched past Nyquist does not alias") {
+    // A 4 kHz tone at pitch 6 would be 24 kHz, past 16 kHz; it is held below -50 dB. Linear interpolation in the
+    // Exact tier folds it back to 8 kHz at nearly full level.
+    const std::vector<uint8_t> tone = sine16(8, 0.5);
+    Capture capture;
+    {
+        Library library(liberty(&capture, 32000));
+        play(pcm16(tone, SL_SAMPLE_PCM16_BE, 0, 7, 1), params(6.0f, SL_VOICE_INTERPOLATION_LINEAR));
+        REQUIRE_EQ(sl_audio_step(20), SL_OK);
+    }
+    CHECK(rms(capture.samples, 1000) < 0.5 / std::sqrt(2.0) * 0.00316);
+    capture.samples.clear();
+    {
+        Library library(manual(&capture));
+        play(pcm16(tone, SL_SAMPLE_PCM16_BE, 0, 7, 1), params(6.0f, SL_VOICE_INTERPOLATION_LINEAR));
+        REQUIRE_EQ(sl_audio_step(20), SL_OK);
+    }
+    CHECK(rms(capture.samples, 1000) > 0.1);
+}
+
+TEST_CASE("Liberty keeps the envelope's, the sends' and the low-pass's timing at the output rate") {
+    const std::vector<uint8_t> one = be16(std::vector<int16_t>(16, 32767));
+    const sl_voice_source source = pcm16(one, SL_SAMPLE_PCM16_BE, 0, 15, 1);
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_LINEAR, 1.0f);
+    p.volume = {0.25f, 0.0005f};
+    p.sends[SL_VOICE_SEND_MAIN_L].delta = -0.0004f;
+    p.lowpass = 1;
+    p.lowpass_a0 = 0.01f;
+    p.lowpass_b0 = 0.99f;
+    // The same voice in both tiers: the ramps end each frame on the same values, and the filtered output at the end
+    // of each frame is the same within the sinc's smoothing of the start.
+    std::vector<float> ends[2];
+    sl_voice_state states[2]{};
+    for (int tier = 0; tier < 2; ++tier) {
+        Capture capture;
+        std::vector<float>* frame_ends = &ends[tier];
+        sl_audio_desc desc = tier ? liberty(&capture, 48000) : manual(&capture);
+        desc.output_rate = tier ? 48000 : 32000;
+        Library library(desc);
+        const sl_voice voice = play(source, p);
+        for (int n = 0; n < 8; ++n) {
+            REQUIRE_EQ(sl_audio_step(1), SL_OK);
+            frame_ends->push_back(capture.right(capture.frames() - 1));
+        }
+        REQUIRE_EQ(sl_voice_get_state(voice, &states[tier]), SL_OK);
+    }
+    CHECK_NEAR(states[1].volume.value, 0.25 + 8 * frame * 0.0005, 1e-5);
+    CHECK_NEAR(states[0].volume.value, 0.25 + 8 * frame * 0.0005, 1e-4);
+    CHECK_NEAR(states[1].sends[SL_VOICE_SEND_MAIN_L].value, 1.0 - 8 * frame * 0.0004, 1e-5);
+    for (size_t n = 0; n < 8; ++n)
+        CHECK_NEAR(ends[1][n], ends[0][n], 2e-3);
+}
+
+TEST_CASE("Liberty renders the same mix however its frames are stepped") {
+    const uint64_t first = liberty_render(40, 40);
+    CHECK_EQ(liberty_render(40, 1), first);
+    CHECK_EQ(liberty_render(40, 8), first);
+    CHECK(first != liberty_render(39, 39));
+}

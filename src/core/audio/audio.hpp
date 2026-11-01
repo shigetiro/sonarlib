@@ -7,7 +7,9 @@
 // no change before it is mixed.
 //
 // Frames. A frame runs the frame callback, then mixes every running voice into the buses with the lock held, then
-// resamples the main bus's left and right, clamped, to the output rate and hands them to the capture callback.
+// resamples the main bus's left and right, clamped, to the output rate and hands them to the capture callback. In
+// Liberty the voices mix at the output rate, and the frame's output samples are those its console samples end:
+// frame n ends at floor((n + 1) * frame_samples * output_rate / console_rate).
 // Neither callback runs with the lock held, so both may call the voice functions. The aux buses and the surround
 // channel have no consumer yet: they are mixed and dropped, as the console dropped surround without Dolby Pro Logic II.
 //
@@ -70,8 +72,10 @@ class Engine {
 
     // The live slot `voice` names, or null. Needs voices_.
     Slot* find(sl_voice voice);
-    // One frame's mix into output_. Needs voices_.
-    void mix();
+    // One frame's mix of `count` samples into output_. Needs voices_.
+    void mix(uint32_t count);
+    // The samples frame `frame` mixes: frame_samples, or in Liberty its share of the output.
+    uint32_t frame_count_of(uint64_t frame) const;
     // One frame: the frame callback, the mix, the resampler, the sink and the capture callback. Needs stepping_.
     // False when the frame callback's interrupt never ran: the engine stopped, or os did.
     bool run_frame();
@@ -84,13 +88,17 @@ class Engine {
     void thread_main();
     // Output frames the sink has queued, and adds resampled_'s first `frames` to it.
     uint64_t sink_queued();
-    void sink_put(uint32_t frames);
+    void sink_put(const float* samples, uint32_t frames);
 
     sl_audio_desc desc_{};
     std::mutex voices_;
     Vector<Slot> slots_;
     uint32_t next_slot_ = 0; // where the next create starts looking, so freed slots come back last
-    Vector<float> buses_;    // SL_VOICE_SEND_COUNT buses of frame_samples
+    MixSetup setup_;
+    Vector<float> polyphase_; // the polyphase weights, polyphase_size
+    Vector<float> sinc_;      // the Liberty kernel
+    uint32_t max_count_ = 0;  // the most samples a frame mixes
+    Vector<float> buses_;     // SL_VOICE_SEND_COUNT buses of max_count_
     Vector<float> scratch_;
     Vector<float> output_; // interleaved left and right
     Resampler resampler_;

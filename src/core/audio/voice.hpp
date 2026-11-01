@@ -19,6 +19,24 @@ uint32_t raw(const E& value) {
     return bits;
 }
 
+// The Liberty tier's resampler (audio.md, Voice engine): a Kaiser-windowed sinc, `sinc_reach` zero crossings a side,
+// read from a table of `sinc_resolution` points per crossing. Above a step of one source sample per output sample
+// its cutoff falls with the step, as far as sinc_max_stretch steps, so the taps a side grow to sinc_reach times the
+// step. sinc_history holds the source samples they read.
+constexpr uint32_t sinc_reach = 8;
+constexpr uint32_t sinc_resolution = 512;
+constexpr uint32_t sinc_max_stretch = 8;
+constexpr uint32_t sinc_history = 256;
+
+// What every voice's mix shares.
+struct MixSetup {
+    const float* polyphase = nullptr; // polyphase_size weights (polyphase.hpp), as fractions of 1
+    // Liberty: voices mix at the output rate, console_rate / output_rate console samples per output sample.
+    bool liberty = false;
+    double console_per_output = 1.0;
+    const float* sinc = nullptr; // sinc_reach * sinc_resolution + 2 points of the kernel from its center
+};
+
 // What a voice carries from one frame to the next, as the DSP's parameter block did.
 struct VoiceMix {
     bool has_source = false;
@@ -28,14 +46,29 @@ struct VoiceMix {
     uint32_t loops = 0;
     sl_dsp_adpcm_context adpcm{};
     float history[4] = {}; // the last four source samples read, oldest first
-    uint32_t phase = 0;    // the position past history[0], in 2^-32 of a source sample
+    uint32_t phase = 0;    // the position past history[0], in 2^-16 of a source sample
     float lowpass = 0.0f;  // the filter's last output
     sl_voice_params params{};
+    // Liberty: the source samples read, by their count from the start in a ring of sinc_history, the count read
+    // so far, and the next output's position as a count and a fraction in 2^-32. Reads run sinc_history / 2 ahead
+    // of the position from the start, as silence, so the earliest taps are there.
+    float ring[sinc_history] = {};
+    uint64_t pushed = sinc_history / 2;
+    uint64_t at = sinc_history / 2;
+    uint32_t at_fraction = 0;
 };
 
-// Mixes `count` console samples of a running voice into `buses`, one per send, each `count` long, and moves the voice
-// on. `scratch` holds `count` floats.
-void mix_voice(VoiceMix& voice, uint32_t count, float* const* buses, float* scratch);
+// Clears what a voice's resampling remembers, for a new source.
+void reset_history(VoiceMix& voice);
+
+// The Liberty kernel's table, sinc_reach * sinc_resolution + 2 floats.
+void sinc_table(float* table);
+
+// Mixes `count` samples of a running voice into `buses`, one per send, each `count` long, and moves the voice on:
+// console samples, or in Liberty output samples standing for `frame` console samples, which its ramps move by.
+// `scratch` holds `count` floats.
+void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t frame, float* const* buses,
+               float* scratch);
 
 // SL_OK when the source's format, data and addresses are ones a voice can play.
 sl_result check_source(const sl_voice_source& source);

@@ -3,6 +3,7 @@
 // Every call holds the instance for its length, as render_api.cpp's do: it counts itself in `users` before it loads
 // the pointer, and a shutdown clears the pointer before it waits for `users` to reach zero.
 #include "audio/audio.hpp"
+#include "audio/polyphase.hpp"
 #include "os/cpu.hpp"
 #include "os/host_thread.hpp"
 #include "platform/platform.hpp"
@@ -53,14 +54,35 @@ sl_result Engine::init(const sl_audio_desc& desc) {
         desc_.output_rate = device.rate;
         device_frames_ = device.buffer_frames;
     }
-    if (!slots_.resize(desc.max_voices) || !buses_.resize(size_t{desc.frame_samples} * SL_VOICE_SEND_COUNT) ||
-        !scratch_.resize(desc.frame_samples) || !output_.resize(size_t{desc.frame_samples} * 2))
+    desc_.polyphase_coefs = nullptr; // copied below
+    setup_.liberty = raw(desc.tier) == SL_AUDIO_TIER_LIBERTY;
+    setup_.console_per_output = static_cast<double>(desc_.console_rate) / desc_.output_rate;
+    max_count_ =
+        setup_.liberty
+            ? static_cast<uint32_t>((uint64_t{desc_.frame_samples} * desc_.output_rate + desc_.console_rate - 1) /
+                                    desc_.console_rate)
+            : desc_.frame_samples;
+    if (!polyphase_.resize(polyphase_size) || !sinc_.resize(sinc_reach * sinc_resolution + 2) ||
+        !slots_.resize(desc.max_voices) || !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) ||
+        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2))
         return SL_ERROR_OUT_OF_MEMORY;
-    if (const sl_result result = resampler_.init(desc_.console_rate, desc_.output_rate, 2, desc_.frame_samples);
-        result != SL_OK)
-        return result;
-    if (!resampled_.resize(size_t{resampler_.max_output()} * 2))
-        return SL_ERROR_OUT_OF_MEMORY;
+    int16_t coefs[polyphase_size];
+    if (desc.polyphase_coefs)
+        std::memcpy(coefs, desc.polyphase_coefs, sizeof coefs);
+    else
+        polyphase_default(coefs);
+    for (uint32_t i = 0; i < polyphase_size; ++i)
+        polyphase_[i] = static_cast<float>(coefs[i]) / 32768.0f;
+    sinc_table(sinc_.data());
+    setup_.polyphase = polyphase_.data();
+    setup_.sinc = sinc_.data();
+    if (!setup_.liberty) {
+        if (const sl_result result = resampler_.init(desc_.console_rate, desc_.output_rate, 2, desc_.frame_samples);
+            result != SL_OK)
+            return result;
+        if (!resampled_.resize(size_t{resampler_.max_output()} * 2))
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
     target_ = std::max<uint64_t>(
         uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate, device_frames_);
     const uint32_t pacing = raw(desc_.pacing);
@@ -198,7 +220,7 @@ uint64_t Engine::sink_queued() {
     return null_written_ - static_cast<uint64_t>(played);
 }
 
-void Engine::sink_put(uint32_t frames) {
+void Engine::sink_put(const float* samples, uint32_t frames) {
     if (!device_) {
         null_written_ += frames;
         return;
@@ -206,7 +228,7 @@ void Engine::sink_put(uint32_t frames) {
     // On the time base, the device may play slower than frames come; dropping a frame keeps latency bounded.
     if (raw(desc_.pacing) == SL_AUDIO_PACE_ALARM && platform::audio_queued() > 2 * target_)
         return;
-    if (!platform::audio_put(resampled_.data(), frames) && !device_failed_) {
+    if (!platform::audio_put(samples, frames) && !device_failed_) {
         device_failed_ = true;
         SL_WARN("audio", "the audio device refused the mix; dropping it");
     }
@@ -259,14 +281,14 @@ sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source
     mix.current = source.current;
     mix.adpcm = source.adpcm;
     mix.loops = 0;
-    std::memset(mix.history, 0, sizeof mix.history);
-    mix.phase = 0;
+    reset_history(mix);
     return SL_OK;
 }
 
 sl_result Engine::voice_set_params(sl_voice voice, const sl_voice_params& params) {
     // NaN fails every comparison, so it fails this one too.
-    if (!(params.pitch >= 0.0f && params.pitch <= 64.0f) || raw(params.interpolation) > SL_VOICE_INTERPOLATION_NONE)
+    if (!(params.pitch >= 0.0f && params.pitch <= 64.0f) ||
+        raw(params.interpolation) > SL_VOICE_INTERPOLATION_POLYPHASE || params.polyphase_bank >= polyphase_banks)
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(voices_);
     Slot* slot = find(voice);
@@ -296,8 +318,17 @@ sl_result Engine::voice_get_state(sl_voice voice, sl_voice_state& state) {
     return SL_OK;
 }
 
-void Engine::mix() {
-    const uint32_t count = desc_.frame_samples;
+uint32_t Engine::frame_count_of(uint64_t frame) const {
+    if (!setup_.liberty)
+        return desc_.frame_samples;
+    // The output samples n frames end; n split by the console rate so the product cannot overflow.
+    const uint64_t rate = desc_.console_rate;
+    const uint64_t cycle = uint64_t{desc_.frame_samples} * desc_.output_rate;
+    const auto ends = [&](uint64_t n) { return n / rate * cycle + n % rate * cycle / rate; };
+    return static_cast<uint32_t>(ends(frame + 1) - ends(frame));
+}
+
+void Engine::mix(uint32_t count) {
     std::memset(buses_.data(), 0, buses_.size() * sizeof(float));
     float* buses[SL_VOICE_SEND_COUNT];
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
@@ -308,7 +339,7 @@ void Engine::mix() {
             continue;
         VoiceMix& voice = slot.mix;
         if (voice.running)
-            mix_voice(voice, count, buses, scratch_.data());
+            mix_voice(voice, setup_, count, desc_.frame_samples, buses, scratch_.data());
         sl_voice_state& state = slot.state;
         state.running = voice.running ? 1 : 0;
         state.current = voice.current;
@@ -337,15 +368,21 @@ bool Engine::run_frame() {
             desc_.frame_fn(desc_.frame_user, frame);
         }
     }
+    const uint32_t count = frame_count_of(frame);
     {
         std::lock_guard lock(voices_);
-        mix();
+        mix(count);
     }
-    const uint32_t out = resampler_.process(output_.data(), desc_.frame_samples, resampled_.data());
-    sink_put(out);
+    const float* samples = output_.data();
+    uint32_t out = count;
+    if (!setup_.liberty) {
+        out = resampler_.process(output_.data(), count, resampled_.data());
+        samples = resampled_.data();
+    }
+    sink_put(samples, out);
     if (desc_.capture_fn && out) {
         CallbackScope scope;
-        desc_.capture_fn(desc_.capture_user, resampled_.data(), out, 2, desc_.output_rate);
+        desc_.capture_fn(desc_.capture_user, samples, out, 2, desc_.output_rate);
     }
     frames_.store(frame + 1);
     return true;
@@ -426,9 +463,6 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         out.max_voices = 64;
     if (!out.latency_frames)
         out.latency_frames = 3;
-    // Liberty mixes at the output rate, with its own resampling.
-    if (tier == SL_AUDIO_TIER_LIBERTY)
-        return SL_ERROR_UNSUPPORTED;
     // The alarm needs os; the device's timing would reach the game in deterministic mode.
     if ((pacing == SL_AUDIO_PACE_ALARM && !sl_os_is_started()) ||
         (pacing == SL_AUDIO_PACE_DEVICE && sl_os_is_deterministic()))

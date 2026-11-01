@@ -55,8 +55,10 @@ typedef enum sl_audio_sink {
 
 /* The voice engine's fidelity (audio.md, Voice engine). */
 typedef enum sl_audio_tier {
-    SL_AUDIO_TIER_EXACT = 0,  /* mix at the console's rate with its interpolation */
-    SL_AUDIO_TIER_LIBERTY = 1 /* mix at the output rate with high-quality resampling */
+    SL_AUDIO_TIER_EXACT = 0, /* mix at the console's rate with its interpolation */
+    /* Mix at the output rate, each voice resampled from its source by a windowed sinc in place of the console's
+       interpolation, its ramps and low-pass scaled to keep their timing. */
+    SL_AUDIO_TIER_LIBERTY = 1
 } sl_audio_tier;
 
 typedef enum sl_audio_pacing {
@@ -96,6 +98,10 @@ typedef struct sl_audio_desc {
        "wasapi" or "coreaudio", or "dummy" for no output, in real time (tests); it overrides the SDL_AUDIO_DRIVER
        environment variable. NULL: the environment's choice, else the platform's default. */
     const char* audio_driver;
+    /* The DSP coefficient ROM's polyphase weights, 2048 values in host order as the ROM lays them out (four banks of
+       128 phases of four taps, 1.15 fixed point), copied at init; for a player who dumped their own console's ROM.
+       NULL: weights computed as Dolphin's free replacement ROM computes them, which the real ones resemble. */
+    const int16_t* polyphase_coefs;
     sl_audio_frame_fn frame_fn; /* optional */
     void* frame_user;
     sl_audio_capture_fn capture_fn; /* optional */
@@ -104,8 +110,8 @@ typedef struct sl_audio_desc {
 
 /* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
    SL_ERROR_INVALID_ARGUMENT for no desc, an unknown pacing, sink or tier, a frame of more than 4096 samples, more
-   than 1024 voices, more than 64 latency frames, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED for
-   SL_AUDIO_TIER_LIBERTY, when the audio thread cannot start, for SL_AUDIO_PACE_ALARM without os or
+   than 1024 voices, more than 64 latency frames, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED when
+   the audio thread cannot start, for SL_AUDIO_PACE_ALARM without os or
    SL_AUDIO_PACE_DEVICE with os in deterministic mode, or for SL_AUDIO_SINK_DEVICE in a build without SDL3 or when
    no audio driver or device starts, SL_ERROR_OUT_OF_MEMORY. Main thread. */
 SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
@@ -151,10 +157,13 @@ typedef struct sl_voice_source {
     sl_dsp_adpcm_context loop_adpcm;
 } sl_voice_source;
 
-/* How a voice reads between its samples. */
+/* How a voice reads between its samples, in the Exact tier. In Liberty, both interpolations are the windowed sinc,
+   and SL_VOICE_INTERPOLATION_NONE still reads one sample per console sample. */
 typedef enum sl_voice_interpolation {
     SL_VOICE_INTERPOLATION_LINEAR = 0, /* between the two nearest samples */
-    SL_VOICE_INTERPOLATION_NONE = 1    /* one input sample per output sample, whatever the pitch */
+    SL_VOICE_INTERPOLATION_NONE = 1,   /* one input sample per output sample, whatever the pitch */
+    /* Four taps of the DSP's coefficient ROM, by one of 128 phases, from the bank polyphase_bank selects */
+    SL_VOICE_INTERPOLATION_POLYPHASE = 2
 } sl_voice_interpolation;
 
 /* A value that ramps: `delta` is added after each console sample, frame after frame, until the next change. */
@@ -182,6 +191,10 @@ typedef struct sl_voice_params {
     /* Source samples per console sample: 1.0 plays a sample recorded at the console rate as it was. At most 64. */
     float pitch;
     sl_voice_interpolation interpolation;
+    /* With SL_VOICE_INTERPOLATION_POLYPHASE, the coefficient bank, 0 to 3, as the console's coef_select. Banks 0, 1
+       and 2 cut off at a half, three quarters and all of the console rate's Nyquist frequency: 8, 12 and 16 kHz at
+       32 kHz, the SDK's 4-tap 8K, 12K and 16K source types. */
+    uint32_t polyphase_bank;
     /* The volume envelope, applied before the filter and the sends. */
     sl_voice_ramp volume;
     /* Nonzero: the one-pole low-pass y = a0 * x + b0 * y', after the envelope. */
@@ -215,7 +228,7 @@ SL_API void sl_voice_destroy(sl_voice voice);
    and loop after end), or a DSP-ADPCM end on a frame header. Any thread. */
 SL_API sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source);
 /* Replaces its whole parameter block, ramps' values included. SL_ERROR_INVALID_ARGUMENT for a pitch that is
-   negative, past 64 or not a number, or an unknown interpolation. Any thread. */
+   negative, past 64 or not a number, an unknown interpolation, or a polyphase bank past 3. Any thread. */
 SL_API sl_result sl_voice_set_params(sl_voice voice, const sl_voice_params* params);
 /* Starts it playing from where its source left it, or stops it, at the next frame. Starting needs a source:
    SL_ERROR_INVALID_ARGUMENT without one. Any thread. */

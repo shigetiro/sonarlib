@@ -71,14 +71,14 @@ Calls outside GX are counted the same way. Most are short, and a port replaces t
 | Console call | In the port |
 |---|---|
 | `OSReport` | Logging |
-| `OSDisableInterrupts`, `OSRestoreInterrupts` | `sl_os_irq_disable`, `sl_os_irq_restore` |
 | Data and instruction cache operations | Removed |
 | Locked cache used as scratch memory, as in Twilight Princess's movie player | A host buffer; the DMA calls become copies |
-| `OSGetTime`, `OSGetTick` | The time base |
 | `VIWaitForRetrace` | `sl_retrace_wait` |
 | `PADControlMotor` | Rumble through `input` |
 
-Animal Crossing makes such calls from about 30 files. Most of its OS use goes through its own N64-style OS layer instead: libultra, reimplemented on Dolphin OS, with threads, message queues, timers, retrace events and controller reads. That layer is middleware like any other. `kits/ultra` replaces its backend with core `os`, the retrace clock and `input`, and its math and formatting code stays as the decompilation has it.
+The SDK's OS calls need no edits: `OSDisableInterrupts`, `OSGetTime`, the message queues, threads and alarms are defined by the port's glue on `kits/dolphin_os`, which binds the game's objects to core `os` ([decisions.md](decisions.md) D41).
+
+Animal Crossing makes such calls from about 30 files. Most of its OS use goes through its own N64-style OS layer instead: libultra, reimplemented on Dolphin OS, with threads, message queues, timers, retrace events and controller reads. Its threads, message queues and timers are built on the SDK's OS objects, so they run on core `os` through `kits/dolphin_os` unchanged. `kits/ultra` replaces the rest of its backend, the retrace events and controller reads, with the retrace clock and `input`, and its math and formatting code stays as the decompilation has it.
 
 ### 3. Platform glue
 

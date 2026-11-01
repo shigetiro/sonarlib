@@ -108,7 +108,8 @@ Work:
 - **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, import and the shader bake. `foresta.rel` linked statically.
 - **`kits/emu64`:** a native backend for emu64's F3DEX2 interpreter, including materials built at runtime from combine modes.
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
-- **`kits/ultra`:** Animal Crossing's libultra layer on core `os`, the retrace clock and `input`. Direct SDK calls in about 30 game files become Portability edits ([porting-model.md](porting-model.md)).
+- **`kits/dolphin_os`:** the SDK's OS objects on core `os` ([decisions.md](decisions.md) D41), under libultra's threads, message queues and timers and JSystem's `JKRThread`.
+- **`kits/ultra`:** libultra's retrace events and controller reads on the retrace clock and `input`. Direct SDK calls outside OS in about 30 game files become Portability edits ([porting-model.md](porting-model.md)).
 - **Interpolation:** owner tagging at `Actor_draw`, plus matrix-stack identity.
 - **Tick rate:** one tick per retrace. `SetGameFrame` maps to `sl_clock_set_retraces_per_tick`; the game only ever sets 1, since the path that sets 3 is never reached.
 - **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).

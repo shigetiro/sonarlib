@@ -1,6 +1,7 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
-   reader about an empty image and shuts down. */
+   reader about an empty image, asks the Dolphin OS kit for the bus clock and shuts down. */
 #include <sonar/disc/disc.h>
+#include <sonar/dolphin_os/os.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/sonar.h>
 
@@ -33,12 +34,13 @@ int main(void) {
     empty.read = read_nothing;
     sl_disc_format format;
     failed = failed || sl_disc_identify(&empty, &format) != SL_DISC_NOT_A_DISC;
+    failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
 #if PACKAGE_TEST_UI
     failed = failed || package_test_ui_page() != 0;
 #endif
     sl_gxf_destroy(gxf);
     sl_shutdown();
     if (failed)
-        fprintf(stderr, "package test: the front end or the disc reader failed\n");
+        fprintf(stderr, "package test: the front end, the disc reader or the kit failed\n");
     return failed;
 }

@@ -8,7 +8,8 @@
    game adapter: the game's seam files, loop hookup, asset importer
         │
  kits/            middleware adapters, shared across games
-   hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · ultra · sead · mldev · card
+   dolphin_os · hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · ultra · sead · mldev
+   card
         │
  gx-frontend      transitional GX front end, linked only by ports with listed seam files, and by tests (D20)
         │
@@ -38,7 +39,8 @@ src/base/           allocators, containers, hashing (SHA-1 too), math, endian, A
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
                     display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx);
                     disc reads GameCube disc images (sonar::fmt_disc)
-kits/<name>/        each kit: include/sonar/<name>/, src/, tests/
+kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os binds the Dolphin SDK's OS objects to
+                    core os (sonar::kit_dolphin_os)
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest
                     (sl-symbols), state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), save
@@ -74,7 +76,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
 | `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |
 | `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
-| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card. | The middleware's own logic, which stays as the decompilation wrote it |
+| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card, and `kits/dolphin_os` binds the SDK's OS objects to core `os` (D41). | The middleware's own logic, which stays as the decompilation wrote it |
 
 ## Public API conventions
 

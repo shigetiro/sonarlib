@@ -189,7 +189,7 @@ sonarlib's `os` module runs GameCube and Wii game threads under a single **CPU t
 - Only the thread holding the token runs game code.
 - Threads hand the token over where the console would switch threads: sleeping, yielding, waiting on a message queue or a mutex, waking a higher-priority thread, and returning from interrupt context.
 - **Interrupt context** includes the audio frame callback, alarms, disc completions and retrace callbacks. It takes the token ahead of any thread. `sl_os_irq_disable` and `sl_os_irq_restore` keep interrupt context out, exactly where the game disabled interrupts.
-- Message queues, mutexes, condition variables, alarms and a console-rate time base are provided under neutral names. Kits map the middleware's thread wrappers to them: `JKRThread`, HSD's task code, and Animal Crossing's libultra threads and message queues (`kits/ultra`).
+- Message queues, mutexes, condition variables, alarms and a console-rate time base are provided under neutral names. `kits/dolphin_os` binds the Dolphin SDK's OS objects to them once ([decisions.md](decisions.md) D41), so the thread wrappers built on the SDK, such as `JKRThread` and Animal Crossing's libultra threads and message queues, run as the decompilation has them.
 
 This removes data races that the original code never had to guard against, at the cost of running game code on one core at a time. Work that is safe to run in parallel moves off the token explicitly: asset decoding, render-list preparation, audio mixing.
 

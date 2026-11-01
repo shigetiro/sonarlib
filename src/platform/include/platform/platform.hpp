@@ -1,6 +1,7 @@
-// The platform backend: windows, displays, the platform's event queue and gamepads, behind neutral types so that
-// nothing above it names SDL (architecture.md, rule 7). The runtime's window system (src/core/runtime/window.cpp)
-// is its one user; it turns these events into window state and input.h calls, so the backend never links core.
+// The platform backend: windows, displays, the platform's event queue, gamepads and the audio device, behind neutral
+// types so that nothing above it names SDL (architecture.md, rule 7). The runtime's window system
+// (src/core/runtime/window.cpp) turns its events into window state and input.h calls, and the audio module
+// (src/core/audio) plays through its audio device, so the backend never links core.
 //
 // Two builds: SDL3 (sdl3/sdl3_platform.cpp), and none (null_platform.cpp), where init fails with
 // SL_ERROR_UNSUPPORTED and the rest of the library runs headless.
@@ -8,7 +9,8 @@
 // Times are on the host clock (sl_time_now_ns). Ids: a window is SDL's window id and a display SDL's display id,
 // both nonzero; a device is its backend id as input.h's sl_input_device_desc carries it.
 //
-// Threads: the main thread only, between init and shutdown. Never throws; nothing allocates per event.
+// Threads: the main thread only, between init and shutdown, except where Audio says otherwise. Never throws; nothing
+// allocates per event.
 #pragma once
 
 #include <sonar/base/rate.h>
@@ -128,5 +130,26 @@ bool surface_present(uint32_t window);
 // Drops the window's surface, so a GPU swapchain can take the window; surface_swap_modes makes a new one. False
 // when no swapchain may take the window after its surface, which then must not be tried.
 bool surface_release(uint32_t window);
+
+// ---- Audio --------------------------------------------------------------------------------------------------------
+
+// The audio device stands apart from init and shutdown, so audio plays without video. One at a time.
+
+struct AudioDevice {
+    uint32_t rate;          // the rate audio_put takes; the device's own when audio_open was given 0
+    uint32_t buffer_frames; // what the device takes from the queue at a time, at `rate`: keep at least this queued
+};
+
+// Opens the default playback device for interleaved float32 at `channels` and `rate` (0: the device's own), and
+// starts it playing from an empty queue; the platform converts a rate the device does not run at. `driver` forces
+// an audio driver by name, overriding the environment ("dummy" plays nothing, in real time). SL_ERROR_UNSUPPORTED
+// when no driver or device starts, or the build has no platform. Main thread.
+sl_result audio_open(const char* driver, uint32_t channels, uint32_t rate, AudioDevice* out);
+// Stops and closes the device, dropping what is queued. Main thread, while no audio_put or audio_queued runs.
+void audio_close();
+// Appends frames to the queue the device plays from. False when the platform failed. One thread at a time.
+bool audio_put(const float* samples, uint32_t frames);
+// Frames queued and not yet taken by the device. Any thread.
+uint64_t audio_queued();
 
 } // namespace sonar::platform

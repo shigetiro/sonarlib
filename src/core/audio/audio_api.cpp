@@ -4,6 +4,7 @@
 // the pointer, and a shutdown clears the pointer before it waits for `users` to reach zero.
 #include "audio/audio.hpp"
 #include "os/host_thread.hpp"
+#include "platform/platform.hpp"
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/memory.hpp>
@@ -11,6 +12,7 @@
 #include <sonar/base/log.h>
 #include <sonar/base/time.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <system_error>
@@ -31,17 +33,33 @@ class CallbackScope {
 
 } // namespace
 
+Engine::~Engine() {
+    stop();
+    if (device_)
+        platform::audio_close();
+}
+
 sl_result Engine::init(const sl_audio_desc& desc) {
     desc_ = desc;
+    desc_.audio_driver = nullptr; // the caller's, read only here
+    if (raw(desc.sink) == SL_AUDIO_SINK_DEVICE) {
+        platform::AudioDevice device{};
+        if (const sl_result result = platform::audio_open(desc.audio_driver, 2, desc.output_rate, &device);
+            result != SL_OK)
+            return result;
+        device_ = true;
+        desc_.output_rate = device.rate;
+        device_frames_ = device.buffer_frames;
+    }
     if (!slots_.resize(desc.max_voices) || !buses_.resize(size_t{desc.frame_samples} * SL_VOICE_SEND_COUNT) ||
         !scratch_.resize(desc.frame_samples) || !output_.resize(size_t{desc.frame_samples} * 2))
         return SL_ERROR_OUT_OF_MEMORY;
-    if (const sl_result result = resampler_.init(desc.console_rate, desc.output_rate, 2, desc.frame_samples);
+    if (const sl_result result = resampler_.init(desc_.console_rate, desc_.output_rate, 2, desc_.frame_samples);
         result != SL_OK)
         return result;
     if (!resampled_.resize(size_t{resampler_.max_output()} * 2))
         return SL_ERROR_OUT_OF_MEMORY;
-    if (raw(desc.pacing) == SL_AUDIO_PACE_DEVICE) {
+    if (raw(desc_.pacing) == SL_AUDIO_PACE_DEVICE) {
         try {
             thread_ = std::thread([this] { thread_main(); });
         } catch (const std::system_error& e) {
@@ -65,8 +83,8 @@ void Engine::stop() {
 void Engine::thread_main() {
     os::host_thread_set_name("sonar audio");
     // The queue to keep, in output frames, and half a frame's time to sleep when it is full.
-    const uint64_t target =
-        uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate;
+    const uint64_t target = std::max<uint64_t>(
+        uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate, device_frames_);
     const std::chrono::nanoseconds nap(uint64_t{desc_.frame_samples} * 500'000'000 / desc_.console_rate);
     std::unique_lock lock(wake_mutex_);
     while (!stopping_) {
@@ -84,6 +102,8 @@ void Engine::thread_main() {
 }
 
 uint64_t Engine::sink_queued() {
+    if (device_)
+        return platform::audio_queued();
     const uint64_t now = sl_time_now_ns();
     const double played = static_cast<double>(now - null_start_ns_) * desc_.output_rate / 1e9;
     if (played >= static_cast<double>(null_written_)) {
@@ -95,7 +115,16 @@ uint64_t Engine::sink_queued() {
     return null_written_ - static_cast<uint64_t>(played);
 }
 
-void Engine::sink_put(uint32_t frames) { null_written_ += frames; }
+void Engine::sink_put(uint32_t frames) {
+    if (!device_) {
+        null_written_ += frames;
+        return;
+    }
+    if (!platform::audio_put(resampled_.data(), frames) && !device_failed_) {
+        device_failed_ = true;
+        SL_WARN("audio", "the audio device refused the mix; dropping it");
+    }
+}
 
 Engine::Slot* Engine::find(sl_voice voice) {
     const uint32_t index = handle_index(voice.id);
@@ -222,8 +251,7 @@ void Engine::run_frame() {
         mix();
     }
     const uint32_t out = resampler_.process(output_.data(), desc_.frame_samples, resampled_.data());
-    if (raw(desc_.pacing) == SL_AUDIO_PACE_DEVICE)
-        sink_put(out);
+    sink_put(out);
     if (desc_.capture_fn && out) {
         CallbackScope scope;
         desc_.capture_fn(desc_.capture_user, resampled_.data(), out, 2, desc_.output_rate);
@@ -284,8 +312,8 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         return SL_ERROR_INVALID_ARGUMENT;
     out = *in;
     const uint32_t pacing = audio::raw(out.pacing);
-    if ((pacing != SL_AUDIO_PACE_MANUAL && pacing != SL_AUDIO_PACE_DEVICE) ||
-        audio::raw(out.sink) != SL_AUDIO_SINK_NULL)
+    const uint32_t sink = audio::raw(out.sink);
+    if ((pacing != SL_AUDIO_PACE_MANUAL && pacing != SL_AUDIO_PACE_DEVICE) || sink > SL_AUDIO_SINK_DEVICE)
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t tier = audio::raw(out.tier);
     if (tier > SL_AUDIO_TIER_LIBERTY)
@@ -299,7 +327,8 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         out.console_rate = 32000;
     if (!out.frame_samples)
         out.frame_samples = 160;
-    if (!out.output_rate)
+    // The device sink takes the device's rate.
+    if (!out.output_rate && sink == SL_AUDIO_SINK_NULL)
         out.output_rate = out.console_rate;
     if (!out.max_voices)
         out.max_voices = 64;

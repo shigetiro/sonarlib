@@ -12,9 +12,10 @@
 // channel have no consumer yet: they are mixed and dropped, as the console dropped surround without Dolby Pro Logic II.
 //
 // Pacing. sl_audio_step runs frames on its caller. With SL_AUDIO_PACE_DEVICE, the audio thread runs one whenever
-// the sink has less than latency_frames' worth queued, and otherwise sleeps half a frame. The null sink keeps a
-// clock: it has played the output rate's worth of frames per second since it last ran dry, and what it was given
-// beyond that is queued.
+// the sink has less than latency_frames' worth queued, or than the device takes at a time, and otherwise sleeps half
+// a frame. The device sink's queue is the platform's (platform.hpp, Audio). The null sink keeps a clock: it has
+// played the output rate's worth of frames per second since it last ran dry, and what it was given beyond that is
+// queued.
 #pragma once
 
 #include "audio/resampler.hpp"
@@ -32,7 +33,7 @@ namespace sonar::audio {
 class Engine {
   public:
     Engine() = default;
-    ~Engine() { stop(); }
+    ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
@@ -67,7 +68,7 @@ class Engine {
     // One frame: the frame callback, the mix, the resampler, the sink and the capture callback. Needs stepping_.
     void run_frame();
     void thread_main();
-    // Output frames the sink has queued, and adds frames to it.
+    // Output frames the sink has queued, and adds resampled_'s first `frames` to it.
     uint64_t sink_queued();
     void sink_put(uint32_t frames);
 
@@ -88,6 +89,9 @@ class Engine {
     std::condition_variable wake_;
     bool stopping_ = false; // needs wake_mutex_
 
+    bool device_ = false;        // the platform's audio device is open
+    uint32_t device_frames_ = 0; // what it takes at a time
+    bool device_failed_ = false; // a put failed, and was logged
     // The null sink's clock: the output frames given it since start_ns_, when it last ran dry. Audio thread.
     uint64_t null_start_ns_ = 0;
     uint64_t null_written_ = 0;

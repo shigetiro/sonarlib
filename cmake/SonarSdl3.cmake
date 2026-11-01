@@ -24,7 +24,7 @@ endif()
 message(STATUS "sonarlib: building SDL ${SONAR_SDL3_VERSION} from source")
 include(FetchContent)
 # Only the static library, and only the subsystems the backends use: video, rendering (which backs the window
-# surface's vsync), GPU (src/gpu's sdlgpu backend), joysticks and gamepads. Audio comes with the audio module.
+# surface's vsync), GPU (src/gpu's sdlgpu backend), joysticks and gamepads, and audio (the audio module's device sink).
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
@@ -38,7 +38,7 @@ else()
     set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
     set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 endif()
-set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
+set(SDL_AUDIO ON CACHE BOOL "" FORCE)
 set(SDL_GPU ON CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_DIALOG OFF CACHE BOOL "" FORCE)

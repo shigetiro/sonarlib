@@ -517,4 +517,79 @@ bool surface_release(uint32_t window) {
     return !(driver && std::strcmp(driver, "wayland") == 0 && (SDL_GetWindowFlags(w) & SDL_WINDOW_OPENGL));
 }
 
+// ---- Audio ----------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct Audio {
+    SDL_AudioStream* stream = nullptr;
+    uint32_t frame_bytes = 0;
+    bool started = false; // SDL's audio subsystem
+    bool driver_hint = false;
+};
+
+Audio g_audio;
+
+} // namespace
+
+sl_result audio_open(const char* driver, uint32_t channels, uint32_t rate, AudioDevice* out) {
+    if (g_audio.stream || !channels || !out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    g_audio.driver_hint = driver && *driver;
+    if (g_audio.driver_hint)
+        SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, driver, SDL_HINT_OVERRIDE);
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        SL_ERROR(log_module, "cannot start audio: %s", SDL_GetError());
+        if (g_audio.driver_hint)
+            SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+        g_audio = Audio{};
+        return SL_ERROR_UNSUPPORTED;
+    }
+    g_audio.started = true;
+    SDL_AudioSpec device{};
+    int device_frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, &device_frames))
+        device = SDL_AudioSpec{SDL_AUDIO_F32, 2, 48000};
+    const SDL_AudioSpec spec{SDL_AUDIO_F32, static_cast<int>(channels), rate ? static_cast<int>(rate) : device.freq};
+    g_audio.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (!g_audio.stream || !SDL_ResumeAudioStreamDevice(g_audio.stream)) {
+        SL_ERROR(log_module, "cannot open the audio device: %s", SDL_GetError());
+        audio_close();
+        return SL_ERROR_UNSUPPORTED;
+    }
+    g_audio.frame_bytes = channels * sizeof(float);
+    out->rate = static_cast<uint32_t>(spec.freq);
+    // The device's buffer at our rate, rounded up.
+    out->buffer_frames = static_cast<uint32_t>((uint64_t{to_u32(device_frames)} * out->rate + to_u32(device.freq) - 1) /
+                                               std::max(1u, to_u32(device.freq)));
+    SL_INFO(log_module, "audio driver %s, device %d Hz, %d frames a buffer, playing %u Hz", SDL_GetCurrentAudioDriver(),
+            device.freq, device_frames, out->rate);
+    return SL_OK;
+}
+
+void audio_close() {
+    if (g_audio.stream)
+        SDL_DestroyAudioStream(g_audio.stream);
+    if (g_audio.started) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        if (SDL_WasInit(0) == 0)
+            SDL_Quit();
+    }
+    if (g_audio.driver_hint)
+        SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+    g_audio = Audio{};
+}
+
+bool audio_put(const float* samples, uint32_t frames) {
+    return g_audio.stream &&
+           SDL_PutAudioStreamData(g_audio.stream, samples, static_cast<int>(frames * g_audio.frame_bytes));
+}
+
+uint64_t audio_queued() {
+    if (!g_audio.stream)
+        return 0;
+    const int bytes = SDL_GetAudioStreamQueued(g_audio.stream);
+    return bytes > 0 ? static_cast<uint64_t>(bytes) / g_audio.frame_bytes : 0;
+}
+
 } // namespace sonar::platform

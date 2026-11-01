@@ -59,6 +59,12 @@ if(SONAR_WITH_SDL3)
         set_tests_properties(core_window PROPERTIES ENVIRONMENT
             "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")
     endif()
+    # SDL's dummy audio driver: it takes audio in real time and plays nothing, so no sound card or server is needed.
+    sl_add_test(core_audio_device TIER unit SOURCES unit/core/audio_device_test.cpp LIBRARIES sonar::core)
+    if(TEST core_audio_device)
+        set_tests_properties(core_audio_device PROPERTIES ENVIRONMENT
+            "SDL_AUDIO_DRIVER=dummy;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")
+    endif()
 endif()
 sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_gpu)
 # The gpu tier needs a GPU, and the present test a video driver that can present with it (validation.md, gpu tier).

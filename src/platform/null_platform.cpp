@@ -1,5 +1,5 @@
-// The platform backend of a build without SDL3 (SONAR_WITH_SDL3=OFF): no windows, displays or devices. init fails,
-// so the window system never starts and nothing else here is reached.
+// The platform backend of a build without SDL3 (SONAR_WITH_SDL3=OFF): no windows, displays or devices. init and
+// audio_open fail, so the window system and the device sink never start and nothing else here is reached.
 #include "platform/platform.hpp"
 
 namespace sonar::platform {
@@ -25,5 +25,10 @@ uint32_t surface_swap_modes(uint32_t) { return 0; }
 bool surface_set_swap(uint32_t, uint32_t) { return false; }
 bool surface_present(uint32_t) { return false; }
 bool surface_release(uint32_t) { return false; }
+
+sl_result audio_open(const char*, uint32_t, uint32_t, AudioDevice*) { return SL_ERROR_UNSUPPORTED; }
+void audio_close() {}
+bool audio_put(const float*, uint32_t) { return false; }
+uint64_t audio_queued() { return 0; }
 
 } // namespace sonar::platform

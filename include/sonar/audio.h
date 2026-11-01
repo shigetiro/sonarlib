@@ -14,7 +14,8 @@
    mixed.
 
    Sinks. The null sink (SL_AUDIO_SINK_NULL) has no device: the mix goes only to the capture callback, so a render
-   is deterministic and lands in memory.
+   is deterministic and lands in memory. The device sink (SL_AUDIO_SINK_DEVICE) plays the mix on the platform's
+   default audio device, and hands it to the capture callback too.
 
    Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step runs frames on the caller. With
    SL_AUDIO_PACE_DEVICE the library's audio thread runs them as the sink plays, keeping latency_frames frames queued
@@ -38,7 +39,8 @@ typedef struct sl_voice {
 /* ---- Lifetime -------------------------------------------------------------------------------------------- */
 
 typedef enum sl_audio_sink {
-    SL_AUDIO_SINK_NULL = 0 /* no device: the mix goes to the capture callback alone */
+    SL_AUDIO_SINK_NULL = 0,  /* no device: the mix goes to the capture callback alone */
+    SL_AUDIO_SINK_DEVICE = 1 /* the platform's default audio device */
 } sl_audio_sink;
 
 /* The voice engine's fidelity (audio.md, Voice engine). */
@@ -69,13 +71,19 @@ typedef struct sl_audio_desc {
     /* The console's mix rate in Hz and samples per audio frame; 0 means 32000 and 160, the GameCube's 5 ms. */
     uint32_t console_rate;
     uint32_t frame_samples;
-    /* The output's rate in Hz; 0 means the console rate. The mix is resampled to it once, after mixing. */
+    /* The output's rate in Hz; 0 means the device's own with SL_AUDIO_SINK_DEVICE, else the console rate. The mix
+       is resampled to it once, after mixing. */
     uint32_t output_rate;
     /* Voices that may exist at once, at most 1024; 0 means 64. */
     uint32_t max_voices;
     /* With SL_AUDIO_PACE_DEVICE, the audio frames kept queued ahead of the sink, at most 64; 0 means 3, 15 ms at
-       the defaults. Fewer frames answer sooner but leave less room for a late frame before the sink runs dry. */
+       the defaults. Fewer frames answer sooner but leave less room for a late frame before the sink runs dry. A
+       device that takes more at a time than this has queued gets its own amount instead. */
     uint32_t latency_frames;
+    /* With SL_AUDIO_SINK_DEVICE, the platform's audio driver by name, such as "pipewire", "pulseaudio", "alsa",
+       "wasapi" or "coreaudio", or "dummy" for no output, in real time (tests); it overrides the SDL_AUDIO_DRIVER
+       environment variable. NULL: the environment's choice, else the platform's default. */
+    const char* audio_driver;
     sl_audio_frame_fn frame_fn; /* optional */
     void* frame_user;
     sl_audio_capture_fn capture_fn; /* optional */
@@ -85,7 +93,8 @@ typedef struct sl_audio_desc {
 /* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
    SL_ERROR_INVALID_ARGUMENT for no desc, an unknown pacing, sink or tier, a frame of more than 4096 samples, more
    than 1024 voices, more than 64 latency frames, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED for
-   SL_AUDIO_TIER_LIBERTY or when the audio thread cannot start, SL_ERROR_OUT_OF_MEMORY. Main thread. */
+   SL_AUDIO_TIER_LIBERTY, when the audio thread cannot start, or for SL_AUDIO_SINK_DEVICE in a build without SDL3
+   or when no audio driver or device starts, SL_ERROR_OUT_OF_MEMORY. Main thread. */
 SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
 /* Stops audio and destroys every voice still alive. The audio thread finishes the frame it is running first.
    sl_shutdown does this too. Main thread, while no other audio call runs. */

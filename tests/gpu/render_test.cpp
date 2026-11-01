@@ -1,9 +1,9 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main target
 // and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex formats,
 // textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
-// order-independent draws as instances, frame hashes equal to the null sink's, the pipeline list, a combiner's pipeline
-// included, the render scale, at init and changed while running, and a display wider than the logical size, with views,
-// draws and copies placed by their anchors. Needs a GPU.
+// order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null
+// sink's, the pipeline list, a combiner's pipeline included, the render scale, at init and changed while running, and
+// a display wider than the logical size, with views, draws and copies placed by their anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -430,6 +430,97 @@ TEST_CASE("gpu render: frame meshes draw what each frame gave them, beside poole
     sl_render_get_stats(&st);
     CHECK_EQ(st.problems, 0u);
     CHECK_EQ(st.frames_invalid, 0u);
+}
+
+TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the previous frame's") {
+    for (const uint32_t flags : {0u, uint32_t{SL_RENDER_MOTION_VECTORS}}) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, flags);
+        const sl_material opaque = material();
+        std::vector<float> motion(size_t{size} * size * 2);
+        // Motion at pixel (x, y): the last present's place less this one's.
+        const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
+            REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+            const float* m = &motion[(size_t{y} * size + x) * 2];
+            return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
+        };
+        const auto white = [](const Pixels& p, uint32_t x) { return near(p.at(x, 32), Rgba{255, 255, 255, 255}); };
+        const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+        // Frame mesh 5: a strip of a quarter of the target from clip x, as four corners and six indices, or as six
+        // vertices, which no longer match the four.
+        const auto submit = [&](float x, bool indexed) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            const float r = x + 0.5f;
+            const float corners[] = {x, -1, 0.5f, r, -1, 0.5f, r, 1, 0.5f, x, 1, 0.5f};
+            const float list[] = {x, -1, 0.5f, r, -1, 0.5f, r, 1, 0.5f, x, -1, 0.5f, r, 1, 0.5f, x, 1, 0.5f};
+            sl_mesh_desc desc{};
+            desc.vertex_count = indexed ? 4 : 6;
+            desc.vertex_stride = 12;
+            desc.attributes = position3;
+            desc.attribute_count = 1;
+            desc.vertices = indexed ? corners : list;
+            if (indexed) {
+                desc.index_count = 6;
+                desc.index_format = SL_INDEX_U16;
+                desc.indices = indices;
+            }
+            const sl_mesh m = sl_frame_mesh(frame, 5, &desc);
+            REQUIRE(m.id != 0);
+            draw(frame, v, {m, opaque});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        const bool motion_on = flags != 0;
+
+        submit(-1.0f, true); // pixels 0 to 16
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        // To pixels 32 to 48: a quarter of the way it is at 8 to 24, from 0 to 16 at the last present.
+        submit(0.0f, true);
+        REQUIRE_EQ(sl_render_present(0.25f, nullptr), SL_OK);
+        const Pixels quarter;
+        CHECK(white(quarter, 20));
+        CHECK(!white(quarter, 4));
+        CHECK(!white(quarter, 28));
+        if (motion_on)
+            CHECK(moved(20, 32, -8.0f, 0.0f));
+        // The same pair again: from where the last present showed it.
+        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        const Pixels half;
+        CHECK(white(half, 28));
+        CHECK(!white(half, 12));
+        CHECK(!white(half, 36));
+        if (motion_on)
+            CHECK(moved(28, 32, -8.0f, 0.0f));
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Pixels whole;
+        CHECK(white(whole, 32));
+        CHECK(white(whole, 47));
+        CHECK(!white(whole, 31));
+        CHECK(!white(whole, 48));
+        if (motion_on)
+            CHECK(moved(40, 32, -16.0f, 0.0f));
+        // The next pair, from the current frame of the last: halfway to 48 to 64.
+        submit(0.5f, true);
+        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        const Pixels next;
+        CHECK(white(next, 44));
+        CHECK(!white(next, 36));
+        CHECK(!white(next, 60));
+        if (motion_on)
+            CHECK(moved(44, 32, -8.0f, 0.0f));
+        // Six vertices do not match four: the current frame's, at any alpha, with no motion of its own.
+        submit(-0.5f, false);
+        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        const Pixels unmatched;
+        CHECK(white(unmatched, 20));
+        CHECK(!white(unmatched, 44));
+        if (motion_on)
+            CHECK(moved(20, 32, 0.0f, 0.0f));
+        sl_render_stats st;
+        sl_render_get_stats(&st);
+        CHECK_EQ(st.problems, 0u);
+    }
 }
 
 TEST_CASE("gpu render: textures sample through texture 0, also those converted on the CPU") {

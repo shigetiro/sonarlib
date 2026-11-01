@@ -42,7 +42,7 @@ class NullSink final : public RenderSink {
     void texture_created(uint32_t, const Texture&, const void*) override {}
     void texture_destroyed(uint32_t) override {}
     void submitted(Frame& frame, const Resources& resources) override;
-    void present(const sl_resolved_frame&, const Frame&) override {}
+    void present(const sl_resolved_frame&, const Frame&, const Frame*) override {}
 
   private:
     bool hash_;

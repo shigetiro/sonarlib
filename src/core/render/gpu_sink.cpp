@@ -99,14 +99,17 @@ struct PipelineKey {
     uint8_t writes = 0; // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
     // 0: the main target. Otherwise the 2D layer's, in a window's image of this gpu::Format, without depth.
     uint8_t target = 0;
+    // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1.
+    uint8_t vertex_blend = 0;
+    uint8_t unused = 0;
 
     bool operator==(const PipelineKey&) const = default;
 };
-static_assert(sizeof(PipelineKey) == 48 && std::has_unique_object_representations_v<PipelineKey>);
+static_assert(sizeof(PipelineKey) == 50 && std::has_unique_object_representations_v<PipelineKey>);
 
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{5, 48};
+constexpr PipelineListHeader list_header{6, 50};
 
 // The formats a window's image may have, which 2D layer pipelines are made for.
 bool layer_format(uint32_t format) {
@@ -149,6 +152,8 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     out[45] = key.equation.alpha_op;
     out[46] = key.writes;
     out[47] = key.target;
+    out[48] = key.vertex_blend;
+    out[49] = 0;
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -174,6 +179,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     key.equation = {in[40], in[41], in[42], in[43], in[44], in[45]};
     key.writes = in[46];
     key.target = in[47];
+    key.vertex_blend = in[48];
     const sl_blend_equation& e = key.equation;
     const bool equation =
         key.blend == SL_BLEND_CUSTOM
@@ -200,8 +206,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
             extras && uv_fits(key.uv_formats[i], key.uv_offsets[i]) && (key.combiner || key.uv_formats[i] == no_uv);
     return key.primitive <= SL_PRIMITIVE_POINTS && key.blend <= SL_BLEND_CUSTOM && equation &&
            (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
-           (key.target == 0 || layer_format(key.target)) && key.cull <= SL_CULL_NONE &&
-           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 && in[49] == 0 &&
+           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
            uv_fits(key.uv_format, key.uv_offset) && extras;
@@ -346,6 +352,13 @@ struct MotionUniforms {
 };
 // Within the 4 KiB SDL_GPU binds of a uniform buffer on Vulkan.
 static_assert(sizeof(VertexUniforms) <= 4096 && sizeof(MotionUniforms) <= 4096);
+// A frame mesh draw's vertex uniform buffer 1 (mesh.hlsli, MESH_BLEND): the present's alpha, and the alpha that
+// stands for what the last present showed.
+struct BlendUniforms {
+    float alpha = 1.0f;
+    float shown_alpha = 1.0f;
+    float unused[2] = {};
+};
 
 // A motion target's value: half floats to floats.
 float from_half(uint16_t h) {
@@ -550,6 +563,27 @@ enum ShaderId : uint32_t {
     vs_mesh_color_uv_points_motion,
     vs_mesh_combiner_motion,
     vs_mesh_combiner_points_motion,
+    // The same for frame meshes, which blend their vertices (mesh.hlsli), without motion vectors, then with them.
+    vs_mesh_blend,
+    vs_mesh_color_blend,
+    vs_mesh_points_blend,
+    vs_mesh_color_points_blend,
+    vs_mesh_uv_blend,
+    vs_mesh_color_uv_blend,
+    vs_mesh_uv_points_blend,
+    vs_mesh_color_uv_points_blend,
+    vs_mesh_combiner_blend,
+    vs_mesh_combiner_points_blend,
+    vs_mesh_blend_motion,
+    vs_mesh_color_blend_motion,
+    vs_mesh_points_blend_motion,
+    vs_mesh_color_points_blend_motion,
+    vs_mesh_uv_blend_motion,
+    vs_mesh_color_uv_blend_motion,
+    vs_mesh_uv_points_blend_motion,
+    vs_mesh_color_uv_points_blend_motion,
+    vs_mesh_combiner_blend_motion,
+    vs_mesh_combiner_points_blend_motion,
     vs_clear,
     vs_fullscreen,
     fs_mesh,
@@ -584,6 +618,7 @@ enum ShaderId : uint32_t {
     shader_count
 };
 constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
+constexpr uint32_t blend_vertex = vs_mesh_blend - vs_mesh;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
 constexpr const char* shader_names[shader_count] = {"mesh.vert",
@@ -606,6 +641,26 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color_uv_points_motion.vert",
                                                     "mesh_combiner_motion.vert",
                                                     "mesh_combiner_points_motion.vert",
+                                                    "mesh_blend.vert",
+                                                    "mesh_color_blend.vert",
+                                                    "mesh_points_blend.vert",
+                                                    "mesh_color_points_blend.vert",
+                                                    "mesh_uv_blend.vert",
+                                                    "mesh_color_uv_blend.vert",
+                                                    "mesh_uv_points_blend.vert",
+                                                    "mesh_color_uv_points_blend.vert",
+                                                    "mesh_combiner_blend.vert",
+                                                    "mesh_combiner_points_blend.vert",
+                                                    "mesh_blend_motion.vert",
+                                                    "mesh_color_blend_motion.vert",
+                                                    "mesh_points_blend_motion.vert",
+                                                    "mesh_color_points_blend_motion.vert",
+                                                    "mesh_uv_blend_motion.vert",
+                                                    "mesh_color_uv_blend_motion.vert",
+                                                    "mesh_uv_points_blend_motion.vert",
+                                                    "mesh_color_uv_points_blend_motion.vert",
+                                                    "mesh_combiner_blend_motion.vert",
+                                                    "mesh_combiner_points_blend_motion.vert",
                                                     "clear.vert",
                                                     "fullscreen.vert",
                                                     "mesh.frag",
@@ -871,7 +926,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void texture_destroyed(uint32_t id) override;
     void submitted(Frame& frame, const Resources& resources) override;
     void prepare(const Frame& frame) override;
-    void present(const sl_resolved_frame& frame, const Frame& current) override;
+    void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result read_motion(void* out, uint32_t row_bytes) override;
     sl_result set_scale(uint32_t scale) override;
@@ -1046,6 +1101,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     void mirror_frame_meshes(const Frame& frame);
     void upload_frame_meshes(const Frame& frame);
+    // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
+    // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
+    gpu::BufferBinding previous_vertices(const MeshMirror& mesh) const {
+        const gpu::BufferBinding own{mesh.vertices, mesh.vertex_offset};
+        const sl_resolved_frame& r = layer_frame_;
+        const uint32_t i = mesh.id - 1;
+        if (!mesh.layout.vertex_blend || !layer_previous_ || i >= r.frame_mesh_count ||
+            r.frame_mesh_snaps[i] != SL_SNAP_NONE || !r.previous_frame_meshes[i].vertices)
+            return own;
+        const FrameMeshes& s = frame_meshes_[layer_previous_->slot];
+        if (s.count == 0)
+            return own;
+        const auto* vertices = static_cast<const uint8_t*>(r.previous_frame_meshes[i].vertices);
+        return {s.data, static_cast<uint32_t>(vertices - layer_previous_->mesh_data.data())};
+    }
     bool upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
                 uint32_t index_bytes, const void* index_data);
     // Fills a new texture's levels from a texture's data, converted to format, or zeros where data is null, through
@@ -1174,6 +1244,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // next present. Null current: none yet. Main thread.
     sl_resolved_frame layer_frame_{};
     const Frame* layer_current_ = nullptr;
+    const Frame* layer_previous_ = nullptr; // the frame it blended from, or null
+    // Frame meshes' vertex blend for the frame presented last (BlendUniforms), and what the last present was: its
+    // current frame's serial and alpha. Main thread.
+    BlendUniforms blend_;
+    uint64_t blended_serial_ = 0;
+    float blended_alpha_ = 1.0f;
     PreparedDraws prepared_[frame_slots]; // by the frame's slot: the preparation worker's, then the presenter's
     PreparedDraws view_draws_;            // main thread: a view's batches prepared at present
     // Bit f: the 2D layer is drawn into window images of gpu::Format f, so submit makes its pipelines for f too.
@@ -1782,13 +1858,20 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     const bool layer = key.target != 0;
     const bool motion = motion_vectors_ && !layer, moves = motion && writes_motion(key);
     const bool depth_color = depth_colors_ && !layer;
-    const uint32_t vs = motion ? motion_vertex : 0,
+    const uint32_t vs = (motion ? motion_vertex : 0) + (key.vertex_blend ? blend_vertex : 0),
                    fs = (motion ? motion_fragment : 0) + (depth_color ? depth_color_fragment : 0);
     gpu::GraphicsPipelineDesc d{};
     d.vertex_layout.buffers[0].stride = key.stride;
     d.vertex_layout.buffer_count = 1;
     d.vertex_layout.attributes[0] = {0, 0, vertex_format(key.position_format), key.position_offset};
     d.vertex_layout.attribute_count = 1;
+    if (key.vertex_blend) {
+        // The previous frame's vertices, which a matched frame mesh has in the same layout.
+        d.vertex_layout.buffers[1].stride = key.stride;
+        d.vertex_layout.buffer_count = 2;
+        d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {11, 1, vertex_format(key.position_format),
+                                                                         key.position_offset};
+    }
     if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shader ignores (inputs).
@@ -2096,6 +2179,7 @@ void GpuSink::mirror_frame_meshes(const Frame& frame) {
         }
         const uint8_t* base = frame.mesh_data.data();
         m.id = i + 1;
+        m.layout.vertex_blend = 1;
         m.vertices = s.data;
         m.vertex_offset = static_cast<uint32_t>(static_cast<const uint8_t*>(desc.vertices) - base);
         if (desc.index_format != SL_INDEX_NONE) {
@@ -2508,10 +2592,20 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     device_->end_render_pass(pass);
 }
 
-void GpuSink::present(const sl_resolved_frame& frame, const Frame& current) {
-    // The renderer holds the frame until the next present, whatever this one draws.
+void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) {
+    // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;
     layer_current_ = &current;
+    layer_previous_ = previous;
+    // What the last present showed of a matched frame mesh, as an alpha of this pair, for its motion vectors: the
+    // last present's on the same pair, one less on the next pair, as if the mesh kept its velocity, and this one's
+    // otherwise, which leaves its vertices no motion of their own.
+    blend_.alpha = frame.alpha;
+    blend_.shown_alpha = blended_serial_ == frame.serial                                     ? blended_alpha_
+                         : frame.previous_serial && blended_serial_ == frame.previous_serial ? blended_alpha_ - 1.0f
+                                                                                             : frame.alpha;
+    blended_serial_ = frame.serial;
+    blended_alpha_ = frame.alpha;
     const uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     const uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     if (next_scale != scale_ || next_display != display_width_)
@@ -2662,6 +2756,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
     gpu::GraphicsPipeline* bound = nullptr;
     const MeshMirror* bound_mesh = nullptr;
+    bool blend_pushed = false; // the frame meshes' blend, which is the same for all of them
     // What this view last bound and pushed for its fragment shaders, which pipeline binds keep: a draw that would
     // bind or push the same again skips it. Every real binding is non-null, so zeroes mean nothing yet. The push is
     // its block's entry, kind and constant alpha bit (fragment_key()).
@@ -2725,10 +2820,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         push_fragment(false, nullptr);
         if (&mesh != bound_mesh) {
-            const gpu::BufferBinding binding{mesh.vertices, mesh.vertex_offset};
-            device_->bind_vertex_buffers(pass, 0, &binding, 1);
+            const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset}, previous_vertices(mesh)};
+            device_->bind_vertex_buffers(pass, 0, bindings, mesh.layout.vertex_blend ? 2 : 1);
             if (mesh.indices)
                 device_->bind_index_buffer(pass, {mesh.indices, mesh.index_offset}, mesh.index_size);
+            if (mesh.layout.vertex_blend && !blend_pushed) {
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &blend_, sizeof blend_);
+                blend_pushed = true;
+            }
             bound_mesh = &mesh;
         }
         // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.

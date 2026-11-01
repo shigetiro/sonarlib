@@ -438,7 +438,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.xform_history = xform_history_.data();
     r.previous_cameras = previous_cameras_.data();
     r.view_history = view_history_.data();
-    sink_->present(r, cur);
+    sink_->present(r, cur, prev);
     presented_.fetch_add(1, std::memory_order_relaxed);
     if (out)
         *out = r;

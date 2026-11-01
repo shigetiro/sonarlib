@@ -167,9 +167,10 @@ class RenderSink {
     // submit the next frame.
     virtual void prepare(const Frame& frame) { (void)frame; }
 
-    // Main thread: present the resolved frame, resolved from `current`. Draws that failed the checks at submit are
-    // skipped: their handles may name resources the game thread is replacing.
-    virtual void present(const sl_resolved_frame& frame, const Frame& current) = 0;
+    // Main thread: present the resolved frame, resolved from `current` and `previous`, the frame it blends from, or
+    // null. Both stay unchanged until the next present. Draws that failed the checks at submit are skipped: their
+    // handles may name resources the game thread is replacing.
+    virtual void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) = 0;
     // Main thread: sl_render_read_pixels, with its arguments checked.
     virtual sl_result read_pixels(void* out, uint32_t row_bytes) {
         (void)out;

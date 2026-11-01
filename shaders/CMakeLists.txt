@@ -10,16 +10,28 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     fullscreen.vert.hlsl
     mesh.frag.hlsl
     mesh.vert.hlsl
+    mesh_blend.vert.hlsl
+    mesh_blend_motion.vert.hlsl
     mesh_color.vert.hlsl
+    mesh_color_blend.vert.hlsl
+    mesh_color_blend_motion.vert.hlsl
     mesh_color_motion.vert.hlsl
     mesh_color_points.vert.hlsl
+    mesh_color_points_blend.vert.hlsl
+    mesh_color_points_blend_motion.vert.hlsl
     mesh_color_points_motion.vert.hlsl
     mesh_color_uv.vert.hlsl
+    mesh_color_uv_blend.vert.hlsl
+    mesh_color_uv_blend_motion.vert.hlsl
     mesh_color_uv_motion.vert.hlsl
     mesh_color_uv_points.vert.hlsl
+    mesh_color_uv_points_blend.vert.hlsl
+    mesh_color_uv_points_blend_motion.vert.hlsl
     mesh_color_uv_points_motion.vert.hlsl
     mesh_combiner.frag.hlsl
     mesh_combiner.vert.hlsl
+    mesh_combiner_blend.vert.hlsl
+    mesh_combiner_blend_motion.vert.hlsl
     mesh_combiner_depth.frag.hlsl
     mesh_combiner_depth_motion.frag.hlsl
     mesh_combiner_depth_motion_ms.frag.hlsl
@@ -33,20 +45,28 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     mesh_combiner_motion_ms.frag.hlsl
     mesh_combiner_ms.frag.hlsl
     mesh_combiner_points.vert.hlsl
+    mesh_combiner_points_blend.vert.hlsl
+    mesh_combiner_points_blend_motion.vert.hlsl
     mesh_combiner_points_motion.vert.hlsl
     mesh_motion.frag.hlsl
     mesh_motion.vert.hlsl
     mesh_motion_ms.frag.hlsl
     mesh_ms.frag.hlsl
     mesh_points.vert.hlsl
+    mesh_points_blend.vert.hlsl
+    mesh_points_blend_motion.vert.hlsl
     mesh_points_motion.vert.hlsl
     mesh_textured.frag.hlsl
     mesh_textured_motion.frag.hlsl
     mesh_textured_motion_ms.frag.hlsl
     mesh_textured_ms.frag.hlsl
     mesh_uv.vert.hlsl
+    mesh_uv_blend.vert.hlsl
+    mesh_uv_blend_motion.vert.hlsl
     mesh_uv_motion.vert.hlsl
     mesh_uv_points.vert.hlsl
+    mesh_uv_points_blend.vert.hlsl
+    mesh_uv_points_blend_motion.vert.hlsl
     mesh_uv_points_motion.vert.hlsl
     smaa_blend.frag.hlsl
     smaa_edges.frag.hlsl

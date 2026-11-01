@@ -32,8 +32,9 @@ src/imgui/          Dear ImGui's build configuration for sonarlib and the item h
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
-src/base/           allocators, containers, hashing (SHA-1 too), math, endian, ADPCM, logging, job system, and
-                    sonar/legacy_types.h, the console typedefs at fixed width for game code
+src/base/           allocators, containers, hashing (SHA-1 too), math, endian, ADPCM, logging, job system, and,
+                    for game code, sonar/legacy_types.h (the console typedefs at fixed width) and sonar/legacy_fp.h
+                    (the console's fres and frsqrte estimates)
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
                     display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx);
                     disc reads GameCube disc images (sonar::fmt_disc)

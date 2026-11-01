@@ -6,6 +6,7 @@ add_library(sonar_base STATIC
     alloc.cpp
     hash.cpp
     jobs.cpp
+    legacy_fp.cpp
     log.cpp
     math.cpp
     rate.cpp

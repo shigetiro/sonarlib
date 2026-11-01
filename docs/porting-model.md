@@ -121,6 +121,7 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 | Decompiled code puns types through pointer casts | Game units build with strict aliasing off. |
 | Size assertions such as `static_assert(sizeof(X) == 0x...)` fail once pointers widen | Guarded to the matching build |
 | Switch code that assumes LP64 `long` | The inverse problem on Windows. The same typedef header fixes it. |
+| Edits that only the port needs | Guarded by `SONAR_PORT`, which the port's build defines, with the original kept in the other branch for the matching build. An edit that compiles to the same code in both builds, such as a declaration retyped to an address typedef, needs no guard. |
 
 ### Data
 
@@ -130,8 +131,8 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 | Offsets relocated to pointers in place (`JSUConvertOffsetToPtr`, HSD `.dat` relocation) | Native-layout packages store 64-bit pointers or offsets widened at import. The relocation code becomes a no-op or reads the widened table. |
 | Big-endian data that arrives at run time: save files, link-cable data, e-Reader cards | Converted where the game copies it in or out. `tools/schema` generates converters in both directions for whole structures, and `sonar/legacy_endian.h` has big-endian load and store helpers for single fields. Saves are covered in [platform.md](platform.md). |
 | Bitfields and byte views of integers. Bitfield order follows byte order, and a union that views a `u32` as four bytes sees them reversed. | Harmless in memory the game both writes and reads. A problem only where such a structure crosses a data boundary, so the converters handle bitfields, and the seam audit flags byte views in units that read raw data. |
-| `u32` fields that hold pointers | Widen the field in the port. Where a field is part of an on-disc layout, the importer widens the layout. Arena guards and sanitizer replays find the fields that were missed. |
-| Display lists that hold pointers (N64 `Gfx` words in Animal Crossing) | Widen `Gfx` to hold a full pointer, as libultraship does. |
+| `u32` fields that hold pointers | Widen the field in the port. A decompilation can spell such fields with address typedefs that are `u32` and `int` in the matching build and `uintptr_t` and `intptr_t` in the port (Animal Crossing's `uaddr` and `saddr`), so widening one leaves the matching build unchanged. Where a field is part of an on-disc layout, the importer widens the layout. Arena guards and sanitizer replays find the fields that were missed. |
+| Display lists that hold pointers (N64 `Gfx` words in Animal Crossing) | Widen `Gfx` to hold a full pointer, as libultraship does. Animal Crossing's address macro, `_GADDR`, keeps the pointer whole in the port. |
 | Segment bases built by masking a pointer: emu64 sets each one to `0x80000000 + (addr & 0x0FFFFFFF)` | Segment tables hold host pointers. The five sites that mask become Portability edits that keep the pointer whole and resolve a segmented address as base plus offset. |
 | Undefined behavior the original compiler did not exploit: signed overflow, type punning through pointers, null checks after a dereference | Game code builds in the `exact-sim` profile with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks` on GCC and Clang. MSVC does no type-based alias analysis and has no documented switch for wrapping signed arithmetic, so the replay hash matrix compares its build with the others, and sanitizer replays list signed overflow sites ([decisions.md](decisions.md) R18). |
 

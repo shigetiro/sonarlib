@@ -3,8 +3,9 @@
 
    The decompilations define s32 and u32 as long, which is 64 bits on Linux and macOS, and Animal Crossing defines
    size_t as unsigned long, which is 32 bits on 64-bit Windows. A port build includes this header in place of the
-   game's own typedefs, through a guard in each header that defines them, and takes size_t from the host. The
-   matching build keeps the game's definitions, because the original compiler's name mangling encodes long.
+   game's own typedefs, through a guard in each header that defines them, and takes size_t and uintptr_t from the
+   host. The matching build keeps the game's definitions, because the original compiler's name mangling encodes
+   long.
 
    Each type keeps the original's width and signedness on every host. The 64-bit types stay long long, as the console
    spelled them, so the game's "%lld" formats still fit. Valid C11 and C++20. */
@@ -12,6 +13,7 @@
 #define SONAR_LEGACY_TYPES_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 typedef signed char s8;
 typedef signed short s16;

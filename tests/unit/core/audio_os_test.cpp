@@ -1,6 +1,6 @@
-// Audio with os started (audio.h, Interrupt context): the frame callback in interrupt context behind the audio
-// thread, alarm pacing on host time, and alarm pacing on virtual time in deterministic mode, where a game's clock
-// change never moves the frames.
+// Audio with os started (audio.h, Interrupt context): the frame callback and the aux effects in interrupt context
+// behind the audio thread, alarm pacing on host time, and alarm pacing on virtual time in deterministic mode, where a
+// game's clock change never moves the frames.
 #include "os/time_source.hpp"
 #include "os_test_util.hpp"
 
@@ -104,6 +104,40 @@ TEST_CASE("with os and device pacing, the frame callback runs in interrupt conte
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK_EQ(f.frames.load(), stopped);
     CHECK_EQ(f.wrong.load(), 0);
+}
+
+TEST_CASE("with os and device pacing, an aux effect runs in interrupt context, with or without a frame callback") {
+    Library library;
+    Os os;
+    REQUIRE(os.started);
+    struct Aux {
+        std::atomic<uint64_t> calls{0};
+        std::atomic<int> wrong{0};
+        static void fn(void* user, float* const*, uint32_t, uint32_t, uint32_t) {
+            auto* a = static_cast<Aux*>(user);
+            if (!sl_os_irq_active())
+                a->wrong.fetch_add(1);
+            a->calls.fetch_add(1);
+        }
+    };
+    for (const bool with_frame_fn : {false, true}) {
+        Frames f;
+        Aux aux;
+        sl_audio_desc desc = f.desc(SL_AUDIO_PACE_DEVICE);
+        if (!with_frame_fn)
+            desc.frame_fn = nullptr;
+        REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+        REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Aux::fn, &aux), SL_OK);
+        // Each frame mixed with the effect sends it a block, though no voice plays.
+        CHECK(wait_for([&] { return aux.calls.load() >= 5; }));
+        REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, nullptr, nullptr), SL_OK);
+        const uint64_t calls = aux.calls.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK_EQ(aux.calls.load(), calls);
+        sl_audio_shutdown();
+        CHECK_EQ(aux.wrong.load(), 0);
+        CHECK_EQ(f.wrong.load(), 0);
+    }
 }
 
 TEST_CASE("audio stops cleanly while its frame interrupt is pending or running") {

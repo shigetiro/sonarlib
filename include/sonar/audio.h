@@ -13,6 +13,10 @@
    console sample, and a loop restores the ADPCM loop context. A voice's changes take effect when the next frame is
    mixed.
 
+   Buses. An aux bus's sends go to the effect the caller gives it, and the effect's output joins the main bus two
+   frames later, as the console's aux callbacks' did. The output stage then folds the main surround channel, and
+   with Dolby Pro Logic II the rear channels, into left and right, as the console's AX modes did.
+
    Sinks. The null sink (SL_AUDIO_SINK_NULL) has no device: the mix goes only to the capture callback, so a render
    is deterministic and lands in memory. The device sink (SL_AUDIO_SINK_DEVICE) plays the mix on the platform's
    default audio device, and hands it to the capture callback too.
@@ -236,6 +240,42 @@ SL_API sl_result sl_voice_start(sl_voice voice);
 SL_API sl_result sl_voice_stop(sl_voice voice);
 /* Fills *state as the last mixed frame left the voice; a change not yet mixed does not show. Any thread. */
 SL_API sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state);
+
+/* ---- Buses ----------------------------------------------------------------------------------------------- */
+
+/* What the output stage does with the main surround channel and the rear channels, as the console's AX modes did
+   (audio.md, Buses). The output is stereo in each. */
+typedef enum sl_audio_mode {
+    /* The main surround channel joins left and right, one frame late. The default. */
+    SL_AUDIO_MODE_STEREO = 0,
+    /* The main surround channel joins right as it is and left inverted, one frame late, for a matrix decoder. */
+    SL_AUDIO_MODE_SURROUND = 1,
+    /* Dolby Pro Logic II: aux B's left and right sends are the rear left and right channels, which join left and
+       right one frame late, and the main surround channel is dropped. Aux A's effect takes four channels: aux A's
+       left, right and surround sends, and aux B's surround send; its last two return to the rear channels. Aux B
+       has no effect. */
+    SL_AUDIO_MODE_DPL2 = 2
+} sl_audio_mode;
+
+/* Sets the output stage's mode from the next frame on. A change drops what the aux buses and the rear channels
+   hold. SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_INVALID_ARGUMENT for an unknown mode. Any thread. */
+SL_API sl_result sl_audio_set_mode(sl_audio_mode mode);
+
+typedef enum sl_audio_aux { SL_AUDIO_AUX_A = 0, SL_AUDIO_AUX_B = 1 } sl_audio_aux;
+
+/* An aux bus's effect, as the console's aux callbacks were: it changes one frame of the bus in place, `frames`
+   samples at `rate` Hz in each of `channel_count` channels (left, right and surround, or four with
+   SL_AUDIO_MODE_DPL2), and what it leaves is added to the main bus two frames after the voices sent it. It runs
+   just before the frame callback, in the same context: interrupt context with os (os.h). */
+typedef void (*sl_audio_aux_fn)(void* user, float* const* channels, uint32_t channel_count, uint32_t frames,
+                                uint32_t rate);
+
+/* Gives an aux bus an effect, or with NULL none. A bus without one drops what voices send to it, as the console
+   did. From the next frame mixed: the first call has that frame's sends, and a bus that loses its effect returns
+   nothing more. Once the call returns, the old effect is not running and is never called again, unless the call
+   comes from that effect itself. SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_INVALID_ARGUMENT for an unknown
+   bus. Any thread. */
+SL_API sl_result sl_audio_set_aux(sl_audio_aux bus, sl_audio_aux_fn fn, void* user);
 
 SL_EXTERN_C_END
 

@@ -1,4 +1,5 @@
-/* Compiled as C11: the audio header is valid C, and a C caller can play a voice and capture the mix. */
+/* Compiled as C11: the audio header is valid C, and a C caller can play a voice, capture the mix and
+ * give an aux effect. */
 #include <sonar/audio.h>
 
 #include <string.h>
@@ -11,6 +12,15 @@ static void capture(void* user, const float* samples, uint32_t frames, uint32_t 
     (void)user;
     if (frames * channels == 320 && rate == 32000)
         memcpy(captured, samples, sizeof captured);
+}
+
+static int effects;
+
+static void effect(void* user, float* const* channels, uint32_t channel_count, uint32_t frames, uint32_t rate) {
+    (void)user;
+    (void)channels;
+    if (channel_count == 3 && frames == 160 && rate == 32000)
+        ++effects;
 }
 
 int sl_test_audio_c(void) {
@@ -42,15 +52,23 @@ int sl_test_audio_c(void) {
         sl_shutdown();
         return 5;
     }
+    if (sl_audio_set_mode((sl_audio_mode)3) != SL_ERROR_INVALID_ARGUMENT ||
+        sl_audio_set_aux((sl_audio_aux)2, effect, NULL) != SL_ERROR_INVALID_ARGUMENT ||
+        sl_audio_set_mode(SL_AUDIO_MODE_SURROUND) != SL_OK || sl_audio_set_aux(SL_AUDIO_AUX_A, effect, NULL) != SL_OK) {
+        sl_shutdown();
+        return 6;
+    }
     if (sl_voice_set_source(voice, &source) != SL_OK || sl_voice_set_params(voice, &params) != SL_OK ||
-        sl_voice_start(voice) != SL_OK || sl_audio_step(1) != SL_OK) {
+        sl_voice_start(voice) != SL_OK || sl_audio_step(1) != SL_OK || effects != 0) {
         sl_shutdown();
         return 3;
     }
     sl_voice_state state;
     const int read = sl_voice_get_state(voice, &state) == SL_OK && state.running && state.current == 0;
     const int mixed = captured[0] == 0.0f && captured[1] == 0.5f && captured[3] == -0.5f && captured[319] == -0.5f;
+    /* Frame 2 runs the effect with frame 0's sends. */
+    const int effected = sl_audio_step(2) == SL_OK && effects == 1;
     sl_voice_destroy(voice);
     sl_shutdown();
-    return read && mixed ? 0 : 4;
+    return read && mixed && effected ? 0 : 4;
 }

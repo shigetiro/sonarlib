@@ -10,8 +10,14 @@
 // resamples the main bus's left and right, clamped, to the output rate and hands them to the capture callback. In
 // Liberty the voices mix at the output rate, and the frame's output samples are those its console samples end:
 // frame n ends at floor((n + 1) * frame_samples * output_rate / console_rate).
-// Neither callback runs with the lock held, so both may call the voice functions. The aux buses and the surround
-// channel have no consumer yet: they are mixed and dropped, as the console dropped surround without Dolby Pro Logic II.
+// Neither callback runs with the lock held, so both may call the voice functions.
+//
+// Buses (audio.md, Buses). Frame k's aux step, just before its frame callback and in the same context, runs each
+// aux bus's effect on what mix k - 2 sent the bus, and queues the result; mix k adds the queue's next samples to the
+// main bus. Each bus keeps two frames' sends, by frame parity, and a return Delay primed with two frames of silence:
+// exactly two frames in Exact, and in Liberty the most two frames hold, ceil(2 * frame_samples * output_rate /
+// console_rate), so the queue never runs dry and the lag is fixed. A mix with no effect on a bus, or with a mode it
+// did not have, starts the bus over. The surround fold and the rear channels are a frame's Delay in the same way.
 //
 // Pacing. sl_audio_step runs frames on its caller. With SL_AUDIO_PACE_DEVICE, the audio thread runs one whenever
 // the sink has less than latency_frames' worth queued, or than the device takes at a time, and otherwise sleeps half
@@ -26,6 +32,7 @@
 // alarm while holding the CPU, so none of the engine's callbacks is running or runs later.
 #pragma once
 
+#include "audio/delay.hpp"
 #include "audio/resampler.hpp"
 #include "audio/voice.hpp"
 
@@ -61,6 +68,8 @@ class Engine {
     sl_result voice_set_params(sl_voice voice, const sl_voice_params& params);
     sl_result voice_run(sl_voice voice, bool run);
     sl_result voice_get_state(sl_voice voice, sl_voice_state& state);
+    void set_mode(uint32_t mode) { mode_.store(mode); }
+    void set_aux(uint32_t bus, sl_audio_aux_fn fn, void* user);
 
   private:
     struct Slot {
@@ -70,10 +79,32 @@ class Engine {
         sl_voice_state state{}; // as the last mix left it
     };
 
+    static constexpr uint32_t aux_channels = 4;
+
+    // An aux bus's effect, and its working state.
+    struct AuxBus {
+        sl_audio_aux_fn fn = nullptr; // needs aux_mutex_
+        void* user = nullptr;
+        Vector<float> sends;         // two frames, by parity, of aux_channels channels of max_count_
+        uint32_t count[2] = {};      // each frame's samples
+        uint32_t channels[2] = {};   // and channels
+        bool sent[2] = {};           // the frame was mixed with the effect, and its step has not run
+        Delay returns[aux_channels]; // what the effect returned, for mix k from mix k - 2
+        bool live = false;           // the last mix sent to it
+    };
+
     // The live slot `voice` names, or null. Needs voices_.
     Slot* find(sl_voice voice);
-    // One frame's mix of `count` samples into output_. Needs voices_.
-    void mix(uint32_t count);
+    // One frame's mix of `count` samples into output_: the voices, the aux sends and returns, and the output stage
+    // in `mode`, with the effects on each bus `with_aux`. Needs voices_.
+    void mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux);
+    // Mix's aux sends and returns, and the output stage.
+    void mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux, float* const* buses);
+    // The aux step for frame `frame`: each bus's effect on mix frame - 2's sends, called only when `call`; queues
+    // silence in its place otherwise.
+    void run_aux(uint64_t frame, bool call);
+    // The aux step and the frame callback.
+    void run_callbacks(uint64_t frame, bool call_aux);
     // The samples frame `frame` mixes: frame_samples, or in Liberty its share of the output.
     uint32_t frame_count_of(uint64_t frame) const;
     // One frame: the frame callback, the mix, the resampler, the sink and the capture callback. Needs stepping_.
@@ -103,7 +134,14 @@ class Engine {
     Vector<float> output_; // interleaved left and right
     Resampler resampler_;
     Vector<float> resampled_; // output_ at the output rate
-    std::mutex stepping_;     // one frame at a time
+    std::mutex aux_mutex_;    // the effects, held while one runs
+    AuxBus aux_[2];
+    std::atomic<uint32_t> effects_{0}; // the buses with an effect
+    std::atomic<uint32_t> mode_{SL_AUDIO_MODE_STEREO};
+    uint32_t mixed_mode_ = SL_AUDIO_MODE_STEREO; // the last mix's
+    Delay surround_;                             // the main surround channel, a frame late
+    Delay rear_[2];                              // Dolby Pro Logic II's rear left and right, a frame late
+    std::mutex stepping_;                        // one frame at a time
     std::atomic<uint64_t> frames_{0};
 
     std::thread thread_; // the audio thread, with SL_AUDIO_PACE_DEVICE

@@ -1,6 +1,7 @@
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
-// that is the same every time. Also the output resampler, the polyphase weights and the Liberty tier.
+// that is the same every time. Also the output resampler, the polyphase weights, the Liberty tier, and the aux
+// buses and output modes.
 #include "audio/polyphase.hpp"
 #include "audio/resampler.hpp"
 
@@ -528,7 +529,7 @@ TEST_CASE("the envelope, the low-pass and the sends ramp per sample and clamp to
         CHECK_EQ(capture.right(i), 32767.0f / 32768.0f);
     }
 
-    // Aux and surround sends reach no output yet.
+    // Aux sends without an effect are dropped, and a frame's surround send reaches left and right the next frame.
     p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 0.0f, 0.0f);
     p.sends[SL_VOICE_SEND_MAIN_S].value = 1.0f;
     p.sends[SL_VOICE_SEND_AUX_A_L].value = 1.0f;
@@ -1148,4 +1149,237 @@ TEST_CASE("Liberty renders the same mix however its frames are stepped") {
     CHECK_EQ(liberty_render(40, 1), first);
     CHECK_EQ(liberty_render(40, 8), first);
     CHECK(first != liberty_render(39, 39));
+}
+
+namespace {
+
+// An effect that records each call and the first sample of each channel, and scales each channel by its gain.
+struct Effect {
+    struct Call {
+        uint64_t frame;
+        uint32_t channels;
+        uint32_t frames;
+        uint32_t rate;
+        float first[4];
+    };
+    std::vector<Call> calls;
+    float gains[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    bool unset = false; // removes itself from aux A in its first call
+
+    static void fn(void* user, float* const* channels, uint32_t channel_count, uint32_t frames, uint32_t rate) {
+        auto* self = static_cast<Effect*>(user);
+        Call call{sl_audio_frame_count(), channel_count, frames, rate, {}};
+        for (uint32_t c = 0; c < channel_count && c < 4; ++c) {
+            call.first[c] = channels[c][0];
+            for (uint32_t i = 0; i < frames; ++i)
+                channels[c][i] *= self->gains[c];
+        }
+        self->calls.push_back(call);
+        if (self->unset)
+            CHECK_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, nullptr, nullptr), SL_OK);
+    }
+};
+
+// A voice reading a rising ramp at pitch 1 with no interpolation, sent at `sends` and nowhere else.
+sl_voice ramp_voice(const std::vector<std::pair<sl_voice_send, float>>& sends) {
+    static const std::vector<uint8_t> ramp = [] {
+        std::vector<int16_t> values(4000);
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = static_cast<int16_t>(i * 4);
+        return be16(values);
+    }();
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 0.0f, 0.0f);
+    for (const auto& [send, level] : sends)
+        p.sends[send].value = level;
+    return play(pcm16(ramp, SL_SAMPLE_PCM16_BE, 0, 3999, 0), p);
+}
+
+// `signal`, `samples` late after silence, times `gain`.
+float late(const std::vector<float>& signal, size_t i, size_t samples, float gain = 1.0f) {
+    return i < samples ? 0.0f : gain * signal[i - samples];
+}
+
+std::vector<float> lefts(const Capture& capture) {
+    std::vector<float> out(capture.frames());
+    for (size_t i = 0; i < out.size(); ++i)
+        out[i] = capture.left(i);
+    return out;
+}
+std::vector<float> rights(const Capture& capture) {
+    std::vector<float> out(capture.frames());
+    for (size_t i = 0; i < out.size(); ++i)
+        out[i] = capture.right(i);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("an aux bus's effect has frame k - 2's sends in frame k, and its output joins the main bus then") {
+    Capture capture;
+    Library library(manual(&capture));
+    Effect effect;
+    effect.gains[1] = 0.0f;
+    effect.gains[2] = 0.0f;
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &effect), SL_OK);
+    ramp_voice({{SL_VOICE_SEND_MAIN_R, 1.0f},
+                {SL_VOICE_SEND_AUX_A_L, 1.0f},
+                {SL_VOICE_SEND_AUX_A_R, 0.5f},
+                {SL_VOICE_SEND_AUX_A_S, 0.25f}});
+    REQUIRE_EQ(sl_audio_step(12), SL_OK);
+    const std::vector<float> left = lefts(capture);
+    const std::vector<float> right = rights(capture);
+    REQUIRE_EQ(right.size(), size_t{12 * frame});
+    REQUIRE(right[1000] > 0.0f);
+    // Left is the effect's output: right, two frames late. Its right and surround channels were silenced.
+    for (size_t i = 0; i < left.size(); ++i)
+        REQUIRE_EQ(left[i], late(right, i, 2 * frame));
+
+    // The first call is frame 2's, with frame 0's sends; then one a frame, each with the frame two before.
+    REQUIRE_EQ(effect.calls.size(), size_t{10});
+    for (size_t k = 0; k < effect.calls.size(); ++k) {
+        const Effect::Call& call = effect.calls[k];
+        CHECK_EQ(call.frame, k + 2);
+        CHECK_EQ(call.channels, 3u);
+        CHECK_EQ(call.frames, frame);
+        CHECK_EQ(call.rate, 32000u);
+        CHECK_EQ(call.first[0], right[k * frame]);
+        CHECK_EQ(call.first[1], 0.5f * right[k * frame]);
+        CHECK_EQ(call.first[2], 0.25f * right[k * frame]);
+    }
+}
+
+TEST_CASE("an aux bus without an effect drops its sends, and one given mid-run returns two frames after") {
+    Capture capture;
+    Library library(manual(&capture));
+    ramp_voice({{SL_VOICE_SEND_MAIN_R, 1.0f}, {SL_VOICE_SEND_AUX_A_L, 1.0f}, {SL_VOICE_SEND_AUX_B_L, 1.0f}});
+    REQUIRE_EQ(sl_audio_step(3), SL_OK);
+    Effect effect;
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &effect), SL_OK);
+    REQUIRE_EQ(sl_audio_step(4), SL_OK);
+    // Removed, it is not called again, and its returns stop at once.
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, nullptr, nullptr), SL_OK);
+    REQUIRE_EQ(sl_audio_step(3), SL_OK);
+    const std::vector<float> left = lefts(capture);
+    const std::vector<float> right = rights(capture);
+    REQUIRE_EQ(left.size(), size_t{10 * frame});
+    // Frame 3 is the first mixed with the effect; frame 5 is the first with its output.
+    for (size_t i = 0; i < left.size(); ++i)
+        REQUIRE_EQ(left[i], i < 5 * frame || i >= 7 * frame ? 0.0f : right[i - 2 * frame]);
+    REQUIRE_EQ(effect.calls.size(), size_t{2});
+    CHECK_EQ(effect.calls[0].frame, 5u);
+    CHECK_EQ(effect.calls[0].first[0], right[3 * frame]);
+    CHECK_EQ(effect.calls[1].frame, 6u);
+
+    // An effect may remove itself; its output that frame is dropped with it.
+    Effect once;
+    once.unset = true;
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &once), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(5), SL_OK);
+    CHECK_EQ(once.calls.size(), size_t{1});
+    for (size_t i = 0; i < capture.frames(); ++i)
+        REQUIRE_EQ(capture.left(i), 0.0f);
+}
+
+TEST_CASE("the output modes fold the surround send into left and right a frame late, as the AX library did") {
+    for (const sl_audio_mode mode : {SL_AUDIO_MODE_STEREO, SL_AUDIO_MODE_SURROUND, SL_AUDIO_MODE_DPL2}) {
+        Capture capture;
+        Library library(manual(&capture));
+        REQUIRE_EQ(sl_audio_set_mode(mode), SL_OK);
+        // Aux B, without an effect, is dropped, except that with Dolby Pro Logic II its left and right are the rears.
+        ramp_voice({{SL_VOICE_SEND_MAIN_S, 1.0f}, {SL_VOICE_SEND_AUX_B_R, 0.5f}});
+        ramp_voice({{SL_VOICE_SEND_AUX_B_L, 1.0f}});
+        REQUIRE_EQ(sl_audio_step(4), SL_OK);
+        const std::vector<float> left = lefts(capture);
+        const std::vector<float> right = rights(capture);
+        REQUIRE_EQ(left.size(), size_t{4 * frame});
+        if (mode == SL_AUDIO_MODE_DPL2) {
+            // The surround send is dropped; aux B's left and right are the rear channels, which join left and right
+            // a frame late.
+            REQUIRE(left[2 * frame] > 0.0f);
+            for (size_t i = 0; i < left.size(); ++i) {
+                REQUIRE_EQ(right[i], 0.5f * left[i]);
+                if (i < frame)
+                    REQUIRE_EQ(left[i], 0.0f);
+            }
+            continue;
+        }
+        // Stereo adds it to both; surround subtracts it from left.
+        REQUIRE(right[2 * frame] > 0.0f);
+        for (size_t i = 0; i < left.size(); ++i) {
+            if (i < frame)
+                REQUIRE_EQ(right[i], 0.0f);
+            REQUIRE_EQ(left[i], mode == SL_AUDIO_MODE_SURROUND ? -right[i] : right[i]);
+        }
+    }
+}
+
+TEST_CASE("with Dolby Pro Logic II, aux A carries aux B's surround send, returns to the rears, and aux B is off") {
+    // The same ramp on left alone, for reference.
+    std::vector<float> ref;
+    {
+        Capture capture;
+        Library library(manual(&capture));
+        ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+        REQUIRE_EQ(sl_audio_step(8), SL_OK);
+        ref = lefts(capture);
+    }
+    Capture capture;
+    Library library(manual(&capture));
+    REQUIRE_EQ(sl_audio_set_mode(SL_AUDIO_MODE_DPL2), SL_OK);
+    Effect a;
+    Effect b;
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &a), SL_OK);
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_B, &Effect::fn, &b), SL_OK);
+    ramp_voice({{SL_VOICE_SEND_AUX_A_L, 1.0f},
+                {SL_VOICE_SEND_AUX_A_R, 0.5f},
+                {SL_VOICE_SEND_AUX_A_S, 0.25f},
+                {SL_VOICE_SEND_AUX_B_S, 0.125f}});
+    REQUIRE_EQ(sl_audio_step(8), SL_OK);
+    REQUIRE_EQ(capture.frames(), ref.size());
+    // Aux A's first two returns reach left and right two frames late; its last two reach the rears, and through them
+    // left and right a frame after that.
+    for (size_t i = 0; i < ref.size(); ++i) {
+        REQUIRE_EQ(capture.left(i), late(ref, i, 2 * frame) + late(ref, i, 3 * frame, 0.25f));
+        REQUIRE_EQ(capture.right(i), late(ref, i, 2 * frame, 0.5f) + late(ref, i, 3 * frame, 0.125f));
+    }
+    CHECK(b.calls.empty());
+    REQUIRE_EQ(a.calls.size(), size_t{6});
+    for (const Effect::Call& call : a.calls) {
+        CHECK_EQ(call.channels, 4u);
+        const float first = ref[(call.frame - 2) * frame];
+        CHECK_EQ(call.first[0], first);
+        CHECK_EQ(call.first[1], 0.5f * first);
+        CHECK_EQ(call.first[2], 0.25f * first);
+        CHECK_EQ(call.first[3], 0.125f * first);
+    }
+}
+
+TEST_CASE("Liberty's aux returns lag the most samples two frames hold, at the output rate") {
+    Capture capture;
+    Library library(liberty(&capture, 44100));
+    Effect effect;
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &effect), SL_OK);
+    ramp_voice({{SL_VOICE_SEND_MAIN_R, 1.0f}, {SL_VOICE_SEND_AUX_A_L, 1.0f}});
+    REQUIRE_EQ(sl_audio_step(12), SL_OK);
+    const std::vector<float> left = lefts(capture);
+    const std::vector<float> right = rights(capture);
+    REQUIRE(right[2000] > 0.0f);
+    // Two frames are 441 samples at 44.1 kHz, or 440: the lag is the larger, whatever the frame.
+    for (size_t i = 0; i < left.size(); ++i)
+        REQUIRE_EQ(left[i], late(right, i, 441));
+    REQUIRE_EQ(effect.calls.size(), size_t{10});
+    for (size_t k = 0; k < effect.calls.size(); ++k) {
+        CHECK_EQ(effect.calls[k].rate, 44100u);
+        CHECK_EQ(effect.calls[k].frames + effect.calls[k ^ 1].frames, 441u);
+    }
+}
+
+// Unknown modes and buses are checked in audio_c.c, as C++ cannot store them.
+TEST_CASE("the output mode and the aux effects need audio started") {
+    Library library(manual());
+    CHECK_EQ(sl_audio_set_aux(SL_AUDIO_AUX_B, nullptr, nullptr), SL_OK);
+    sl_audio_shutdown();
+    CHECK_EQ(sl_audio_set_mode(SL_AUDIO_MODE_STEREO), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, nullptr, nullptr), SL_ERROR_NOT_INITIALIZED);
 }

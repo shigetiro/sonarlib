@@ -23,8 +23,10 @@
 namespace sonar::audio {
 namespace {
 
-// Set while this thread runs a frame or capture callback, which may not step.
+// Set while this thread runs a frame, aux or capture callback, which may not step.
 thread_local bool in_callback = false;
+// Set while this thread runs an effect, with aux_mutex_ held.
+thread_local bool in_aux = false;
 
 class CallbackScope {
   public:
@@ -32,6 +34,14 @@ class CallbackScope {
     ~CallbackScope() { in_callback = false; }
     CallbackScope(const CallbackScope&) = delete;
     CallbackScope& operator=(const CallbackScope&) = delete;
+};
+
+class AuxScope {
+  public:
+    AuxScope() { in_aux = true; }
+    ~AuxScope() { in_aux = false; }
+    AuxScope(const AuxScope&) = delete;
+    AuxScope& operator=(const AuxScope&) = delete;
 };
 
 } // namespace
@@ -66,6 +76,22 @@ sl_result Engine::init(const sl_audio_desc& desc) {
         !slots_.resize(desc.max_voices) || !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) ||
         !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2))
         return SL_ERROR_OUT_OF_MEMORY;
+    // The aux returns lag two frames, and in Liberty the most samples two frames hold; the folds lag one.
+    const uint32_t aux_lag =
+        setup_.liberty
+            ? static_cast<uint32_t>((uint64_t{desc_.frame_samples} * 2 * desc_.output_rate + desc_.console_rate - 1) /
+                                    desc_.console_rate)
+            : desc_.frame_samples * 2;
+    for (AuxBus& bus : aux_) {
+        if (!bus.sends.resize(size_t{max_count_} * 2 * aux_channels))
+            return SL_ERROR_OUT_OF_MEMORY;
+        for (Delay& delay : bus.returns)
+            if (!delay.init(aux_lag, max_count_))
+                return SL_ERROR_OUT_OF_MEMORY;
+    }
+    if (!surround_.init(max_count_, max_count_) || !rear_[0].init(max_count_, max_count_) ||
+        !rear_[1].init(max_count_, max_count_))
+        return SL_ERROR_OUT_OF_MEMORY;
     int16_t coefs[polyphase_size];
     if (desc.polyphase_coefs)
         std::memcpy(coefs, desc.polyphase_coefs, sizeof coefs);
@@ -86,7 +112,7 @@ sl_result Engine::init(const sl_audio_desc& desc) {
     target_ = std::max<uint64_t>(
         uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate, device_frames_);
     const uint32_t pacing = raw(desc_.pacing);
-    if (pacing == SL_AUDIO_PACE_DEVICE && desc_.frame_fn && sl_os_is_started()) {
+    if (pacing == SL_AUDIO_PACE_DEVICE && sl_os_is_started()) {
         sl_os_irq_desc irq{};
         irq.fn = on_interrupt;
         irq.user = this;
@@ -177,10 +203,7 @@ bool Engine::interrupt_frame() {
 
 void Engine::on_interrupt(void* user) {
     auto* engine = static_cast<Engine*>(user);
-    {
-        CallbackScope scope;
-        engine->desc_.frame_fn(engine->desc_.frame_user, engine->frames_.load());
-    }
+    engine->run_callbacks(engine->frames_.load(), true);
     {
         std::lock_guard lock(engine->wake_mutex_);
         engine->interrupted_ = true;
@@ -328,7 +351,118 @@ uint32_t Engine::frame_count_of(uint64_t frame) const {
     return static_cast<uint32_t>(ends(frame + 1) - ends(frame));
 }
 
-void Engine::mix(uint32_t count) {
+void Engine::run_callbacks(uint64_t frame, bool call_aux) {
+    run_aux(frame, call_aux);
+    if (desc_.frame_fn) {
+        CallbackScope scope;
+        desc_.frame_fn(desc_.frame_user, frame);
+    }
+}
+
+void Engine::run_aux(uint64_t frame, bool call) {
+    const auto parity = static_cast<uint32_t>(frame % 2);
+    const uint32_t rate = setup_.liberty ? desc_.output_rate : desc_.console_rate;
+    std::lock_guard lock(aux_mutex_);
+    for (AuxBus& bus : aux_) {
+        if (!bus.sent[parity])
+            continue;
+        bus.sent[parity] = false;
+        const uint32_t count = bus.count[parity];
+        const uint32_t channels = bus.channels[parity];
+        float* data[aux_channels];
+        for (uint32_t c = 0; c < aux_channels; ++c)
+            data[c] = bus.sends.data() + (size_t{parity} * aux_channels + c) * max_count_;
+        if (call && bus.fn) {
+            CallbackScope scope;
+            AuxScope aux;
+            bus.fn(bus.user, data, channels, count, rate);
+        } else {
+            for (uint32_t c = 0; c < channels; ++c)
+                std::memset(data[c], 0, size_t{count} * sizeof(float));
+        }
+        for (uint32_t c = 0; c < channels; ++c)
+            bus.returns[c].put(data[c], count);
+    }
+}
+
+void Engine::set_aux(uint32_t bus, sl_audio_aux_fn fn, void* user) {
+    // An effect that changes effects already holds the lock.
+    std::unique_lock lock(aux_mutex_, std::defer_lock);
+    if (!in_aux)
+        lock.lock();
+    AuxBus& b = aux_[bus];
+    if (!b.fn && fn)
+        effects_.fetch_add(1);
+    else if (b.fn && !fn)
+        effects_.fetch_sub(1);
+    b.fn = fn;
+    b.user = user;
+}
+
+void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux, float* const* buses) {
+    const bool dpl2 = mode == SL_AUDIO_MODE_DPL2;
+    if (mode != mixed_mode_) {
+        for (AuxBus& bus : aux_)
+            bus.live = false;
+        for (Delay& delay : rear_)
+            delay.reset();
+        mixed_mode_ = mode;
+    }
+    const auto parity = static_cast<uint32_t>(frame % 2);
+    for (uint32_t b = 0; b < 2; ++b) {
+        AuxBus& bus = aux_[b];
+        const bool on = with_aux[b] && !(dpl2 && b == SL_AUDIO_AUX_B);
+        if (!on || !bus.live) {
+            bus.sent[0] = bus.sent[1] = false;
+            for (Delay& delay : bus.returns)
+                delay.reset();
+        }
+        bus.live = on;
+        if (!on)
+            continue;
+        // The bus's sends, and where its returns go: with Dolby Pro Logic II, aux A carries aux B's surround send
+        // as its fourth channel, and its last two return to the rear channels.
+        const uint32_t first = b == SL_AUDIO_AUX_A ? SL_VOICE_SEND_AUX_A_L : SL_VOICE_SEND_AUX_B_L;
+        const uint32_t sources[aux_channels] = {first, first + 1, first + 2, SL_VOICE_SEND_AUX_B_S};
+        uint32_t targets[aux_channels] = {SL_VOICE_SEND_MAIN_L, SL_VOICE_SEND_MAIN_R, SL_VOICE_SEND_MAIN_S, 0};
+        uint32_t channels = 3;
+        if (dpl2) {
+            channels = 4;
+            targets[2] = SL_VOICE_SEND_AUX_B_L;
+            targets[3] = SL_VOICE_SEND_AUX_B_R;
+        }
+        for (uint32_t c = 0; c < channels; ++c)
+            std::memcpy(bus.sends.data() + (size_t{parity} * aux_channels + c) * max_count_, buses[sources[c]],
+                        size_t{count} * sizeof(float));
+        bus.count[parity] = count;
+        bus.channels[parity] = channels;
+        bus.sent[parity] = true;
+        for (uint32_t c = 0; c < channels; ++c)
+            bus.returns[c].take_add(buses[targets[c]], count, 1.0f);
+    }
+
+    // The output stage: last frame's surround joins left and right, or with Dolby Pro Logic II the rear channels.
+    float* left = buses[SL_VOICE_SEND_MAIN_L];
+    float* right = buses[SL_VOICE_SEND_MAIN_R];
+    float* folded = scratch_.data();
+    std::memset(folded, 0, size_t{count} * sizeof(float));
+    surround_.take_add(folded, count, 1.0f);
+    if (dpl2) {
+        rear_[0].take_add(left, count, 1.0f);
+        rear_[1].take_add(right, count, 1.0f);
+        rear_[0].put(buses[SL_VOICE_SEND_AUX_B_L], count);
+        rear_[1].put(buses[SL_VOICE_SEND_AUX_B_R], count);
+    } else {
+        const float sign = mode == SL_AUDIO_MODE_SURROUND ? -1.0f : 1.0f;
+        for (uint32_t i = 0; i < count; ++i) {
+            left[i] += sign * folded[i];
+            right[i] += folded[i];
+        }
+    }
+    surround_.put(buses[SL_VOICE_SEND_MAIN_S], count);
+}
+
+void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux) {
     std::memset(buses_.data(), 0, buses_.size() * sizeof(float));
     float* buses[SL_VOICE_SEND_COUNT];
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
@@ -348,6 +482,7 @@ void Engine::mix(uint32_t count) {
         state.volume = voice.params.volume;
         std::memcpy(state.sends, voice.params.sends, sizeof state.sends);
     }
+    mix_buses(frame, count, mode, with_aux, buses);
 
     const float* left = buses[SL_VOICE_SEND_MAIN_L];
     const float* right = buses[SL_VOICE_SEND_MAIN_R];
@@ -359,19 +494,24 @@ void Engine::mix(uint32_t count) {
 
 bool Engine::run_frame() {
     const uint64_t frame = frames_.load();
-    if (desc_.frame_fn) {
-        if (irq_.id) {
-            if (!interrupt_frame())
-                return false;
-        } else {
-            CallbackScope scope;
-            desc_.frame_fn(desc_.frame_user, frame);
-        }
+    if (irq_.id && (desc_.frame_fn || effects_.load() != 0)) {
+        if (!interrupt_frame())
+            return false;
+    } else {
+        // With os's interrupt, an effect given since the check above waits for the next frame's.
+        run_callbacks(frame, !irq_.id);
     }
     const uint32_t count = frame_count_of(frame);
+    bool with_aux[2];
+    {
+        std::lock_guard lock(aux_mutex_);
+        for (uint32_t b = 0; b < 2; ++b)
+            with_aux[b] = aux_[b].fn != nullptr;
+    }
+    const uint32_t mode = mode_.load();
     {
         std::lock_guard lock(voices_);
-        mix(count);
+        mix(frame, count, mode, with_aux);
     }
     const float* samples = output_.data();
     uint32_t out = count;
@@ -565,6 +705,28 @@ sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state) {
     if (!a)
         return SL_ERROR_NOT_INITIALIZED;
     return state ? a->voice_get_state(voice, *state) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_audio_set_mode(sl_audio_mode mode) {
+    Use a;
+    if (!a)
+        return SL_ERROR_NOT_INITIALIZED;
+    const uint32_t bits = audio::raw(mode);
+    if (bits > SL_AUDIO_MODE_DPL2)
+        return SL_ERROR_INVALID_ARGUMENT;
+    a->set_mode(bits);
+    return SL_OK;
+}
+
+sl_result sl_audio_set_aux(sl_audio_aux bus, sl_audio_aux_fn fn, void* user) {
+    Use a;
+    if (!a)
+        return SL_ERROR_NOT_INITIALIZED;
+    const uint32_t bits = audio::raw(bus);
+    if (bits > SL_AUDIO_AUX_B)
+        return SL_ERROR_INVALID_ARGUMENT;
+    a->set_aux(bits, fn, user);
+    return SL_OK;
 }
 
 } // extern "C"

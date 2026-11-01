@@ -14,8 +14,12 @@
    mixed.
 
    Sinks. The null sink (SL_AUDIO_SINK_NULL) has no device: the mix goes only to the capture callback, so a render
-   is deterministic and lands in memory. Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step
-   runs frames on the caller.
+   is deterministic and lands in memory.
+
+   Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step runs frames on the caller. With
+   SL_AUDIO_PACE_DEVICE the library's audio thread runs them as the sink plays, keeping latency_frames frames queued
+   ahead of it; both callbacks then run on that thread. The null sink plays in real time at the output rate, as a
+   device would.
 
    Units. Samples are floats where 1.0 is a 16-bit sample's full scale (32768); the console's 16-bit voice data reads
    as n / 32768 and its 8-bit as n / 128. Volumes are gains, 1.0 for unity (the console's 0x8000). */
@@ -44,7 +48,8 @@ typedef enum sl_audio_tier {
 } sl_audio_tier;
 
 typedef enum sl_audio_pacing {
-    SL_AUDIO_PACE_MANUAL = 1 /* frames run only in sl_audio_step */
+    SL_AUDIO_PACE_MANUAL = 1, /* frames run only in sl_audio_step */
+    SL_AUDIO_PACE_DEVICE = 2  /* the audio thread runs frames as the sink plays them */
 } sl_audio_pacing;
 
 /* The middleware's audio frame callback, with the frame's index from 0. */
@@ -60,7 +65,7 @@ typedef void (*sl_audio_capture_fn)(void* user, const float* samples, uint32_t f
 typedef struct sl_audio_desc {
     sl_audio_sink sink;
     sl_audio_tier tier;
-    sl_audio_pacing pacing; /* required: SL_AUDIO_PACE_MANUAL */
+    sl_audio_pacing pacing; /* required */
     /* The console's mix rate in Hz and samples per audio frame; 0 means 32000 and 160, the GameCube's 5 ms. */
     uint32_t console_rate;
     uint32_t frame_samples;
@@ -68,6 +73,9 @@ typedef struct sl_audio_desc {
     uint32_t output_rate;
     /* Voices that may exist at once, at most 1024; 0 means 64. */
     uint32_t max_voices;
+    /* With SL_AUDIO_PACE_DEVICE, the audio frames kept queued ahead of the sink, at most 64; 0 means 3, 15 ms at
+       the defaults. Fewer frames answer sooner but leave less room for a late frame before the sink runs dry. */
+    uint32_t latency_frames;
     sl_audio_frame_fn frame_fn; /* optional */
     void* frame_user;
     sl_audio_capture_fn capture_fn; /* optional */
@@ -75,19 +83,19 @@ typedef struct sl_audio_desc {
 } sl_audio_desc;
 
 /* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
-   SL_ERROR_INVALID_ARGUMENT for no desc, a pacing other than SL_AUDIO_PACE_MANUAL, an unknown sink or tier, a frame
-   of more than 4096 samples, more than 1024 voices, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED for
-   SL_AUDIO_TIER_LIBERTY, SL_ERROR_OUT_OF_MEMORY. Main thread. */
+   SL_ERROR_INVALID_ARGUMENT for no desc, an unknown pacing, sink or tier, a frame of more than 4096 samples, more
+   than 1024 voices, more than 64 latency frames, or a rate outside 8000 to 384000 Hz, SL_ERROR_UNSUPPORTED for
+   SL_AUDIO_TIER_LIBERTY or when the audio thread cannot start, SL_ERROR_OUT_OF_MEMORY. Main thread. */
 SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
-/* Stops audio and destroys every voice still alive. sl_shutdown does this too. Main thread, while no other audio
-   call runs. */
+/* Stops audio and destroys every voice still alive. The audio thread finishes the frame it is running first.
+   sl_shutdown does this too. Main thread, while no other audio call runs. */
 SL_API void sl_audio_shutdown(void);
 /* Nonzero while started. Any thread. */
 SL_API int sl_audio_is_initialized(void);
 
 /* Runs `frames` audio frames on the caller, each the frame callback, then the mix, then the capture callback.
-   SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_BUSY from a frame or capture callback. Any thread, one at a
-   time. */
+   SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_UNSUPPORTED unless pacing is SL_AUDIO_PACE_MANUAL,
+   SL_ERROR_BUSY from a frame or capture callback. Any thread, one at a time. */
 SL_API sl_result sl_audio_step(uint32_t frames);
 /* Frames mixed since init. Any thread. */
 SL_API uint64_t sl_audio_frame_count(void);

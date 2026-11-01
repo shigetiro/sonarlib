@@ -4,6 +4,7 @@
 #include "audio/resampler.hpp"
 
 #include <sonar/audio.h>
+#include <sonar/base/time.h>
 
 #include "sl_test.hpp"
 
@@ -160,6 +161,12 @@ TEST_CASE("audio starts after sl_init with a checked desc and stops with sl_shut
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     bad = manual();
     bad.max_voices = 1025;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = manual();
+    bad.latency_frames = 65;
+    CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = manual();
+    bad.pacing = static_cast<sl_audio_pacing>(SL_AUDIO_PACE_DEVICE + 1);
     CHECK_EQ(sl_audio_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     bad = manual();
     bad.tier = SL_AUDIO_TIER_LIBERTY;
@@ -795,6 +802,56 @@ TEST_CASE("the mix reaches the capture callback at the output rate") {
         CHECK_NEAR(capture.left(i), 0.25, 1e-5);
         CHECK_NEAR(capture.right(i), 0.25, 1e-5);
     }
+}
+
+TEST_CASE("with device pacing, the audio thread runs frames as the null sink plays them") {
+    struct Paced {
+        std::thread::id caller = std::this_thread::get_id();
+        std::atomic<uint64_t> frames{0};
+        std::atomic<uint64_t> output{0};
+        std::atomic<bool> in_order{true};
+        std::atomic<sl_result> step{SL_OK};
+    } paced;
+    sl_audio_desc desc{};
+    desc.pacing = SL_AUDIO_PACE_DEVICE;
+    desc.output_rate = 48000;
+    desc.frame_fn = [](void* user, uint64_t index) {
+        auto* p = static_cast<Paced*>(user);
+        if (std::this_thread::get_id() == p->caller || index != p->frames.load())
+            p->in_order = false;
+        p->step = sl_audio_step(1);
+        p->frames.fetch_add(1);
+    };
+    desc.frame_user = &paced;
+    desc.capture_fn = [](void* user, const float*, uint32_t frames, uint32_t, uint32_t rate) {
+        auto* p = static_cast<Paced*>(user);
+        if (rate != 48000)
+            p->in_order = false;
+        p->output.fetch_add(frames);
+    };
+    desc.capture_user = &paced;
+
+    const uint64_t start = sl_time_now_ns();
+    Library library(desc);
+    CHECK_EQ(sl_audio_step(1), SL_ERROR_UNSUPPORTED);
+    // 20 frames is 100 ms of sound. However slow the machine, they come.
+    while (paced.frames.load() < 20 && sl_time_now_ns() - start < 20'000'000'000)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const uint64_t frames = paced.frames.load();
+    const uint64_t elapsed = sl_time_now_ns() - start;
+    REQUIRE(frames >= 20);
+    // However fast, they never run ahead of what the sink has played by more than the 3 frames queued, the frame
+    // that tops the queue up, and the first frame's shortfall from the resampler's delay.
+    CHECK(frames <= elapsed / 5'000'000 + 5);
+    CHECK(paced.in_order.load());
+    CHECK_EQ(paced.step.load(), SL_ERROR_UNSUPPORTED);
+
+    // Shutdown joins the thread: nothing runs after it.
+    sl_audio_shutdown();
+    const uint64_t stopped = paced.frames.load();
+    CHECK_EQ(paced.output.load() / 240, stopped - 1); // every frame's 240 at 48 kHz, less the first frame's 48
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_EQ(paced.frames.load(), stopped);
 }
 
 TEST_CASE("the audio header compiles and works as C") { CHECK_EQ(sl_test_audio_c(), 0); }

@@ -10,6 +10,11 @@
 // resamples the main bus's left and right, clamped, to the output rate and hands them to the capture callback.
 // Neither callback runs with the lock held, so both may call the voice functions. The aux buses and the surround
 // channel have no consumer yet: they are mixed and dropped, as the console dropped surround without Dolby Pro Logic II.
+//
+// Pacing. sl_audio_step runs frames on its caller. With SL_AUDIO_PACE_DEVICE, the audio thread runs one whenever
+// the sink has less than latency_frames' worth queued, and otherwise sleeps half a frame. The null sink keeps a
+// clock: it has played the output rate's worth of frames per second since it last ran dry, and what it was given
+// beyond that is queued.
 #pragma once
 
 #include "audio/resampler.hpp"
@@ -18,14 +23,24 @@
 #include <sonar/base/vector.hpp>
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 
 namespace sonar::audio {
 
 class Engine {
   public:
-    // Fills its rates and callbacks from a checked desc and allocates its slots and buses.
+    Engine() = default;
+    ~Engine() { stop(); }
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    // Fills its rates and callbacks from a checked desc, allocates its slots and buses, and starts the audio thread
+    // when pacing calls for it.
     sl_result init(const sl_audio_desc& desc);
+    // Lets the audio thread finish its frame and joins it. Before shutdown, so its callbacks still reach the voices.
+    void stop();
 
     sl_result step(uint32_t frames);
     uint64_t frame_count() const { return frames_.load(); }
@@ -49,6 +64,12 @@ class Engine {
     Slot* find(sl_voice voice);
     // One frame's mix into output_. Needs voices_.
     void mix();
+    // One frame: the frame callback, the mix, the resampler, the sink and the capture callback. Needs stepping_.
+    void run_frame();
+    void thread_main();
+    // Output frames the sink has queued, and adds frames to it.
+    uint64_t sink_queued();
+    void sink_put(uint32_t frames);
 
     sl_audio_desc desc_{};
     std::mutex voices_;
@@ -59,8 +80,17 @@ class Engine {
     Vector<float> output_; // interleaved left and right
     Resampler resampler_;
     Vector<float> resampled_; // output_ at the output rate
-    std::mutex stepping_;     // one sl_audio_step at a time
+    std::mutex stepping_;     // one frame at a time
     std::atomic<uint64_t> frames_{0};
+
+    std::thread thread_; // the audio thread, with SL_AUDIO_PACE_DEVICE
+    std::mutex wake_mutex_;
+    std::condition_variable wake_;
+    bool stopping_ = false; // needs wake_mutex_
+
+    // The null sink's clock: the output frames given it since start_ns_, when it last ran dry. Audio thread.
+    uint64_t null_start_ns_ = 0;
+    uint64_t null_written_ = 0;
 };
 
 } // namespace sonar::audio

@@ -3,12 +3,17 @@
 // Every call holds the instance for its length, as render_api.cpp's do: it counts itself in `users` before it loads
 // the pointer, and a shutdown clears the pointer before it waits for `users` to reach zero.
 #include "audio/audio.hpp"
+#include "os/host_thread.hpp"
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/memory.hpp>
 
+#include <sonar/base/log.h>
+#include <sonar/base/time.h>
+
+#include <chrono>
 #include <cstring>
-#include <thread>
+#include <system_error>
 
 namespace sonar::audio {
 namespace {
@@ -34,8 +39,63 @@ sl_result Engine::init(const sl_audio_desc& desc) {
     if (const sl_result result = resampler_.init(desc.console_rate, desc.output_rate, 2, desc.frame_samples);
         result != SL_OK)
         return result;
-    return resampled_.resize(size_t{resampler_.max_output()} * 2) ? SL_OK : SL_ERROR_OUT_OF_MEMORY;
+    if (!resampled_.resize(size_t{resampler_.max_output()} * 2))
+        return SL_ERROR_OUT_OF_MEMORY;
+    if (raw(desc.pacing) == SL_AUDIO_PACE_DEVICE) {
+        try {
+            thread_ = std::thread([this] { thread_main(); });
+        } catch (const std::system_error& e) {
+            SL_ERROR("audio", "cannot start the audio thread: %s", e.what());
+            return SL_ERROR_UNSUPPORTED;
+        }
+    }
+    return SL_OK;
 }
+
+void Engine::stop() {
+    {
+        std::lock_guard lock(wake_mutex_);
+        stopping_ = true;
+    }
+    wake_.notify_all();
+    if (thread_.joinable())
+        thread_.join();
+}
+
+void Engine::thread_main() {
+    os::host_thread_set_name("sonar audio");
+    // The queue to keep, in output frames, and half a frame's time to sleep when it is full.
+    const uint64_t target =
+        uint64_t{desc_.latency_frames} * desc_.frame_samples * desc_.output_rate / desc_.console_rate;
+    const std::chrono::nanoseconds nap(uint64_t{desc_.frame_samples} * 500'000'000 / desc_.console_rate);
+    std::unique_lock lock(wake_mutex_);
+    while (!stopping_) {
+        if (sink_queued() < target) {
+            lock.unlock();
+            {
+                std::lock_guard step_lock(stepping_);
+                run_frame();
+            }
+            lock.lock();
+            continue;
+        }
+        wake_.wait_for(lock, nap);
+    }
+}
+
+uint64_t Engine::sink_queued() {
+    const uint64_t now = sl_time_now_ns();
+    const double played = static_cast<double>(now - null_start_ns_) * desc_.output_rate / 1e9;
+    if (played >= static_cast<double>(null_written_)) {
+        // Dry: it plays silence until it is given more, and its clock starts again then.
+        null_start_ns_ = now;
+        null_written_ = 0;
+        return 0;
+    }
+    return null_written_ - static_cast<uint64_t>(played);
+}
+
+void Engine::sink_put(uint32_t frames) { null_written_ += frames; }
 
 Engine::Slot* Engine::find(sl_voice voice) {
     const uint32_t index = handle_index(voice.id);
@@ -151,27 +211,34 @@ void Engine::mix() {
     }
 }
 
+void Engine::run_frame() {
+    const uint64_t frame = frames_.load();
+    if (desc_.frame_fn) {
+        CallbackScope scope;
+        desc_.frame_fn(desc_.frame_user, frame);
+    }
+    {
+        std::lock_guard lock(voices_);
+        mix();
+    }
+    const uint32_t out = resampler_.process(output_.data(), desc_.frame_samples, resampled_.data());
+    if (raw(desc_.pacing) == SL_AUDIO_PACE_DEVICE)
+        sink_put(out);
+    if (desc_.capture_fn && out) {
+        CallbackScope scope;
+        desc_.capture_fn(desc_.capture_user, resampled_.data(), out, 2, desc_.output_rate);
+    }
+    frames_.store(frame + 1);
+}
+
 sl_result Engine::step(uint32_t frames) {
+    if (raw(desc_.pacing) != SL_AUDIO_PACE_MANUAL)
+        return SL_ERROR_UNSUPPORTED;
     if (in_callback)
         return SL_ERROR_BUSY;
     std::lock_guard step_lock(stepping_);
-    for (uint32_t n = 0; n < frames; ++n) {
-        const uint64_t frame = frames_.load();
-        if (desc_.frame_fn) {
-            CallbackScope scope;
-            desc_.frame_fn(desc_.frame_user, frame);
-        }
-        {
-            std::lock_guard lock(voices_);
-            mix();
-        }
-        const uint32_t out = resampler_.process(output_.data(), desc_.frame_samples, resampled_.data());
-        if (desc_.capture_fn && out) {
-            CallbackScope scope;
-            desc_.capture_fn(desc_.capture_user, resampled_.data(), out, 2, desc_.output_rate);
-        }
-        frames_.store(frame + 1);
-    }
+    for (uint32_t n = 0; n < frames; ++n)
+        run_frame();
     return SL_OK;
 }
 
@@ -216,12 +283,14 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
     if (!in)
         return SL_ERROR_INVALID_ARGUMENT;
     out = *in;
-    if (audio::raw(out.pacing) != SL_AUDIO_PACE_MANUAL || audio::raw(out.sink) != SL_AUDIO_SINK_NULL)
+    const uint32_t pacing = audio::raw(out.pacing);
+    if ((pacing != SL_AUDIO_PACE_MANUAL && pacing != SL_AUDIO_PACE_DEVICE) ||
+        audio::raw(out.sink) != SL_AUDIO_SINK_NULL)
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t tier = audio::raw(out.tier);
     if (tier > SL_AUDIO_TIER_LIBERTY)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (out.frame_samples > 4096 || out.max_voices > 1024)
+    if (out.frame_samples > 4096 || out.max_voices > 1024 || out.latency_frames > 64)
         return SL_ERROR_INVALID_ARGUMENT;
     const auto rate_ok = [](uint32_t rate) { return rate == 0 || (rate >= 8000 && rate <= 384000); };
     if (!rate_ok(out.console_rate) || !rate_ok(out.output_rate))
@@ -234,6 +303,8 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
         out.output_rate = out.console_rate;
     if (!out.max_voices)
         out.max_voices = 64;
+    if (!out.latency_frames)
+        out.latency_frames = 3;
     // Liberty mixes at the output rate, with its own resampling.
     if (tier == SL_AUDIO_TIER_LIBERTY)
         return SL_ERROR_UNSUPPORTED;
@@ -245,9 +316,11 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
 void audio_shutdown() {
     State& s = state();
     std::lock_guard lock(s.lifetime);
-    Engine* engine = s.instance.exchange(nullptr);
+    Engine* engine = s.instance.load();
     if (!engine)
         return;
+    engine->stop();
+    s.instance.store(nullptr);
     while (s.users.load() != 0)
         std::this_thread::yield();
     mem_delete(engine);

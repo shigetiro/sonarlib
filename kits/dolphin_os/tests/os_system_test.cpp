@@ -1,5 +1,5 @@
-// The SDK's settings and reset on core os: the settings read and set as the SDK's values, and a reset's code reads
-// back at the next boot as the console reported it.
+// The SDK's settings, reset and main memory on core: the settings read and set as the SDK's values, a reset's code
+// reads back at the next boot as the console reported it, and main memory starts as the console's boot left it.
 #include <sonar/dolphin_os/os.h>
 
 #include "sl_test.hpp"
@@ -94,4 +94,50 @@ TEST_CASE("a reset's code reads back at the next boot as the console reported it
              SL_ERROR_INVALID_ARGUMENT);
     sl_os_set_reset_handler(nullptr, nullptr);
     CHECK_EQ(captured.calls, 0);
+}
+
+TEST_CASE("main memory starts with low memory, and the arena past it") {
+    CHECK(sl_dolphin_os_memory_base() == nullptr);
+    CHECK(sl_dolphin_os_arena_lo() == reinterpret_cast<void*>(-1));
+    CHECK(sl_dolphin_os_arena_hi() == nullptr);
+    CHECK_EQ(sl_dolphin_os_memory_create(SL_DOLPHIN_OS_LOW_MEMORY_SIZE, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_dolphin_os_memory_create(0x100010u, nullptr), SL_ERROR_INVALID_ARGUMENT);
+
+    const uint32_t size = 0x100000u;
+    sl_mem_arena_desc options{};
+    options.guard_size = 64;
+    options.name = "ignored";
+    REQUIRE_EQ(sl_dolphin_os_memory_create(size, &options), SL_OK);
+    CHECK_EQ(sl_dolphin_os_memory_create(size, nullptr), SL_ERROR_ALREADY_INITIALIZED);
+    auto* base = static_cast<unsigned char*>(sl_dolphin_os_memory_base());
+    REQUIRE(base != nullptr);
+    CHECK_EQ(sl_dolphin_os_memory_size(), size);
+    uint32_t recorded = 0;
+    std::memcpy(&recorded, base + SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD, sizeof recorded);
+    CHECK_EQ(recorded, size);
+    CHECK_EQ(base[0], 0);
+    CHECK_EQ(base[SL_DOLPHIN_OS_LOW_MEMORY_SIZE - 1], 0);
+    CHECK(sl_dolphin_os_arena_lo() == base + SL_DOLPHIN_OS_LOW_MEMORY_SIZE);
+    CHECK(sl_dolphin_os_arena_hi() == base + size);
+
+    sl_mem_arena_info info{};
+    REQUIRE_EQ(sl_mem_arena_get_info(sl_dolphin_os_memory_arena(), &info), SL_OK);
+    CHECK_EQ(info.kind, SL_MEM_ARENA_MAIN);
+    CHECK_EQ(info.size, size);
+    CHECK_EQ(info.guard_size, 64u);
+    CHECK_EQ(static_cast<const char*>(info.name), "main memory");
+    base[size - 1] = 0xAB; // the last byte is the game's
+    CHECK_EQ(sl_mem_arena_check(sl_dolphin_os_memory_arena()), SL_OK);
+
+    sl_dolphin_os_set_arena_lo(base + 0x4000);
+    sl_dolphin_os_set_arena_hi(base + 0x8000);
+    CHECK(sl_dolphin_os_arena_lo() == base + 0x4000);
+    CHECK(sl_dolphin_os_arena_hi() == base + 0x8000);
+
+    sl_dolphin_os_memory_destroy();
+    CHECK(sl_dolphin_os_memory_base() == nullptr);
+    CHECK_EQ(sl_dolphin_os_memory_size(), 0u);
+    CHECK_EQ(sl_dolphin_os_memory_arena().id, 0u);
+    CHECK(sl_dolphin_os_arena_lo() == reinterpret_cast<void*>(-1));
+    sl_dolphin_os_memory_destroy();
 }

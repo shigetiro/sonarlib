@@ -7,7 +7,9 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/dolphin_os/os.h>
 
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 
 namespace {
@@ -823,3 +825,82 @@ extern "C" uint32_t sl_dolphin_os_reset_code(void) {
     uint32_t code = 0;
     return sl_os_boot_reset(&code, nullptr, 0, nullptr) ? code : 0;
 }
+
+// ---- Main memory
+
+namespace {
+
+struct Memory {
+    std::mutex m; // serializes create and destroy
+    sl_mem_arena arena{};
+    std::atomic<unsigned char*> base{nullptr};
+    std::atomic<uint32_t> size{0};
+    std::atomic<void*> arena_lo{reinterpret_cast<void*>(-1)}; // the SDK's values before the console's boot set them
+    std::atomic<void*> arena_hi{nullptr};
+};
+
+Memory& memory() {
+    static Memory m;
+    return m;
+}
+
+} // namespace
+
+extern "C" sl_result sl_dolphin_os_memory_create(uint32_t size, const sl_mem_arena_desc* options) {
+    if (size <= SL_DOLPHIN_OS_LOW_MEMORY_SIZE || size % 32u)
+        return SL_ERROR_INVALID_ARGUMENT;
+    Memory& mem = memory();
+    std::lock_guard<std::mutex> lock(mem.m);
+    if (mem.arena.id)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    sl_mem_arena_desc desc{};
+    if (options)
+        desc = *options;
+    desc.size = size;
+    desc.kind = SL_MEM_ARENA_MAIN;
+    desc.name = "main memory";
+    const sl_mem_arena arena = sl_mem_arena_create(&desc);
+    sl_mem_arena_info info{};
+    if (!arena.id || sl_mem_arena_get_info(arena, &info) != SL_OK) {
+        if (arena.id)
+            sl_mem_arena_destroy(arena);
+        SL_ERROR("dolphin_os", "could not create %u bytes of main memory", size);
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    auto* base = static_cast<unsigned char*>(info.base);
+    std::memset(base, 0, SL_DOLPHIN_OS_LOW_MEMORY_SIZE);
+    std::memcpy(base + SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD, &size, sizeof size);
+    mem.arena = arena;
+    mem.size.store(size);
+    mem.arena_lo.store(base + SL_DOLPHIN_OS_LOW_MEMORY_SIZE);
+    mem.arena_hi.store(base + size);
+    mem.base.store(base);
+    return SL_OK;
+}
+
+extern "C" void sl_dolphin_os_memory_destroy(void) {
+    Memory& mem = memory();
+    std::lock_guard<std::mutex> lock(mem.m);
+    if (!mem.arena.id)
+        return;
+    mem.base.store(nullptr);
+    mem.size.store(0);
+    mem.arena_lo.store(reinterpret_cast<void*>(-1));
+    mem.arena_hi.store(nullptr);
+    sl_mem_arena_destroy(mem.arena);
+    mem.arena = sl_mem_arena{};
+}
+
+extern "C" void* sl_dolphin_os_memory_base(void) { return memory().base.load(); }
+extern "C" uint32_t sl_dolphin_os_memory_size(void) { return memory().size.load(); }
+
+extern "C" sl_mem_arena sl_dolphin_os_memory_arena(void) {
+    Memory& mem = memory();
+    std::lock_guard<std::mutex> lock(mem.m);
+    return mem.arena;
+}
+
+extern "C" void* sl_dolphin_os_arena_lo(void) { return memory().arena_lo.load(); }
+extern "C" void* sl_dolphin_os_arena_hi(void) { return memory().arena_hi.load(); }
+extern "C" void sl_dolphin_os_set_arena_lo(void* lo) { memory().arena_lo.store(lo); }
+extern "C" void sl_dolphin_os_set_arena_hi(void* hi) { memory().arena_hi.store(hi); }

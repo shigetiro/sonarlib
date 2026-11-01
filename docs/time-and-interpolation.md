@@ -36,7 +36,7 @@ Every nested wait loop in the game works without change. Other waits for vertica
 
 `sl_clock` is a fixed-rate accumulator over a rational tick rate. It holds exact integer time, so no error builds up over long sessions.
 
-- **Rate changes at runtime.** Animal Crossing runs gameplay at 20 Hz (`SetGameFrame(3)` in `m_play.c`) and menus at 60 Hz. The port turns the game's call into `sl_clock_set_rate` at a tick boundary, as a whole number of retraces per tick. The change takes effect on the next tick, and interpolation across the change uses tick timestamps, so it stays correct.
+- **Rate changes at runtime.** A game may change its tick rate as it runs: Animal Crossing's `SetGameFrame(n)` sets n retraces per tick, although the game only ever sets 1. The port turns such a call into `sl_clock_set_rate` at a tick boundary, as a whole number of retraces per tick. The change takes effect on the next tick, and interpolation across the change uses tick timestamps, so it stays correct.
 - **Variable-rate games.** Games that measure elapsed time each tick run in variable mode. The clock reports real elapsed time, clamped, and frames carry their own timestamps.
 - **Catch-up limit.** After a stall, the runtime runs at most N ticks back to back (default 4). Beyond that, simulation time slows rather than spiraling.
 - **Pause.** On focus loss, the port chooses whether to pause; the console never had to. Paused time is excluded from simulation time.
@@ -46,7 +46,7 @@ Every nested wait loop in the game works without change. Other waits for vertica
 
 The console raised a retrace interrupt at the video rate, and games run code on it apart from their frame loop. Animal Crossing's pad manager runs its own loop on `VIWaitForRetrace`: it reads the pads every retrace, accumulates button edges between game frames, and counts rumble per retrace. sonarlib keeps a virtual retrace clock beside the tick clock:
 
-- Retraces fall at the console video rate. A tick spans a whole number of them: three in Animal Crossing's 20 Hz gameplay, one in its menus.
+- Retraces fall at the console video rate. A tick spans a whole number of them: one in Animal Crossing, two in a 30 Hz game.
 - Only the frame wait maps to `sl_tick_wait`. Other `VIWaitForRetrace` sites call `sl_retrace_wait`, and retrace callbacks run on retraces.
 - In deterministic mode, retraces are virtual: exactly as many per tick as the rate says, independent of wall time.
 
@@ -75,7 +75,7 @@ The presenter runs on the main thread. For each presented frame it:
 | Interpolated | A blend of the previous and current frames | Up to one tick, half a tick on average | Any display rate above the tick rate |
 | Capped | Interpolated, limited to a target rate | As above | Battery and thermal limits |
 
-Each port chooses its default mode. One tick of latency is 17 ms at 60 Hz, 33 ms at 30 Hz, and 50 ms in Animal Crossing's 20 Hz gameplay, so a port weighs smoothness against response for its own game.
+Each port chooses its default mode. One tick of latency is 17 ms at 60 Hz, 33 ms at 30 Hz and 50 ms at 20 Hz, so a port weighs smoothness against response for its own game.
 
 | Pacing | Behavior |
 |---|---|

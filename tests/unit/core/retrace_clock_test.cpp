@@ -105,7 +105,7 @@ TEST_CASE("deterministic mode runs exactly the divisor's retraces per tick, acro
 
 TEST_CASE("real-time retraces fall at their wall deadlines within the tick") {
     ManualTime time(1'000);
-    const sl_rate gameplay = sl_rate_divide(ntsc, 3); // Animal Crossing's 20 Hz
+    const sl_rate gameplay = sl_rate_divide(ntsc, 3); // 20 Hz
     TickClock ticks(fixed(gameplay), time.now());
     RetraceClock retraces(ntsc);
     CHECK(retraces.mode() == RetraceClock::Mode::real_time);

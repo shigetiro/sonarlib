@@ -132,7 +132,7 @@ TEST_CASE("rates validate, reduce and compare exactly") {
 }
 
 TEST_CASE("dividing a rate gives a whole number of retraces per tick") {
-    const sl_rate gameplay = sl_rate_divide(ntsc, 3); // Animal Crossing's SetGameFrame(3)
+    const sl_rate gameplay = sl_rate_divide(ntsc, 3); // three retraces a tick
     CHECK_EQ(gameplay.num, 20000u);
     CHECK_EQ(gameplay.den, 1001u);
     const sl_rate sixty_by_four = sl_rate_divide(sixty, 4);

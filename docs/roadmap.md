@@ -101,7 +101,7 @@ The order puts the riskiest unknowns first:
 
 ## M6: First port, Animal Crossing
 
-Animal Crossing is the first test platform ([decisions.md](decisions.md) D21). Almost all of its 3D drawing passes through one file, emu64, so its seam is the smallest of the measured decompilations. Gameplay ticks at 20 Hz, which makes interpolation easy to judge. It also starts `kits/jsys`, because the game uses JSystem's 2D, kernel and utility libraries.
+Animal Crossing is the first test platform ([decisions.md](decisions.md) D21). Almost all of its 3D drawing passes through one file, emu64, so its seam is the smallest of the measured decompilations. It ticks once per retrace, at the video rate, so interpolation matters only for displays faster than the console's. It also starts `kits/jsys`, because the game uses JSystem's 2D, kernel and utility libraries.
 
 Work:
 
@@ -110,7 +110,7 @@ Work:
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
 - **`kits/ultra`:** Animal Crossing's libultra layer on core `os`, the retrace clock and `input`. Direct SDK calls in about 30 game files become Portability edits ([porting-model.md](porting-model.md)).
 - **Interpolation:** owner tagging at `Actor_draw`, plus matrix-stack identity.
-- **Tick rate:** follows `SetGameFrame`.
+- **Tick rate:** one tick per retrace. `SetGameFrame` maps to `sl_clock_set_retraces_per_tick`; the game only ever sets 1, since the path that sets 3 is never reached.
 - **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).
 - **Audio:** `kits/jaudio`, first part: the DSP channel interface of `jaudio_NES`. The CPU mixes (`rspsim.c`, `emusound.c`) through stream voices.
 - **Platform:** the loop hookup; `padmgr`'s retrace loop on the retrace clock, with rumble; the real calendar; reset through `sl_os_reset`; heap scale factors.
@@ -124,9 +124,9 @@ The port may start as a 32-bit build and then move to 64-bit.
 
 **Exit:**
 
-- Town gameplay runs on Windows, Linux and macOS (64-bit), simulates at 20 Hz and presents smoothly at 144 Hz and 360 Hz.
+- Town gameplay runs on Windows, Linux and macOS (64-bit), simulates at the console's video rate and presents smoothly at 144 Hz and 360 Hz.
 - Port goldens match Dolphin for at least 20 scenes.
-- The replay hash matrix agrees on every private CI host for 36,000 ticks (30 minutes at 20 Hz) of scripted play.
+- The replay hash matrix agrees on every private CI host for 108,000 ticks (30 minutes at 60 Hz) of scripted play.
 - Dolphin traces match for the same replays, or each divergence is explained.
 - The floating-point helpers pass their differential tests.
 - Interpolation shows zero unexplained snaps.

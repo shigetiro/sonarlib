@@ -68,7 +68,7 @@ TEST_CASE("59.94 Hz runs 10^7 ticks with no drift") {
 }
 
 TEST_CASE("a rate change mid-tick takes effect exactly at the next boundary") {
-    // 60 to 20 Hz, both as whole numbers and as NTSC retraces per tick (Animal Crossing's SetGameFrame(3)).
+    // 60 to 20 Hz, both as whole numbers and as NTSC retraces per tick.
     const sl_rate videos[] = {sixty, ntsc};
     for (const sl_rate video : videos) {
         const sl_rate third = sl_rate_divide(video, 3);

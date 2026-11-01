@@ -112,7 +112,7 @@ SL_API sl_result sl_retrace_remove_callback(sl_retrace_fn fn, void* user);
 /* Sets the tick rate from the next tick on. The tick in progress keeps its end, so interpolation across the change
    stays exact. SL_ERROR_INVALID_ARGUMENT for an invalid rate. Any thread. */
 SL_API sl_result sl_clock_set_rate(sl_rate rate);
-/* sl_clock_set_rate(video rate / retraces), such as 3 for Animal Crossing's 20 Hz gameplay. Any thread. */
+/* sl_clock_set_rate(video rate / retraces), such as 2 for a 30 Hz game. Any thread. */
 SL_API sl_result sl_clock_set_retraces_per_tick(uint32_t retraces);
 /* The rate of the next tick; zero when stopped. Any thread. */
 SL_API sl_rate sl_clock_rate(void);

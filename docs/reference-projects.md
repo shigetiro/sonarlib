@@ -58,7 +58,7 @@ Dusklight ([TwilitRealm/dusklight](https://github.com/TwilitRealm/dusklight)) is
 | Engine | Zelda64-engine lineage. Game code builds N64 display lists (`Gfx`) with the `OPEN_DISP` family of macros: about 1,600 uses of `OPEN_DISP` and `CLOSE_DISP`, and 4,331 of all the `*_DISP` macros. It uses a matrix stack (`sys_matrix.c`). |
 | Rendering seam | emu64 (`emu64.c`, 5,586 lines) interprets F3DEX2 display lists into GX. GameCube extensions embed raw GX display lists (`G_DL_GXDL`). |
 | GX outside emu64 | 6 calls in game code (`copy_efb_to_texture` in `m_play.c`), 212 in JSystem 2D, 538 in the NES emulator |
-| Tick rate | `SetGameFrame(n)` sets n vertical blanks per tick. Gameplay sets 3 (20 Hz) in `m_play.c`; menus set 1 (60 Hz). |
+| Tick rate | One tick per retrace (60 Hz on NTSC). `SetGameFrame(n)` passes n vertical blanks per tick to `JFWDisplay::setFrameRate`. Every game state sets 1 (`game_ct`, menus, wipes). The only call that sets 3, in `m_play.c`, ends a frame-buffer transition that needs `fb_mode` to be `FBDEMO_MODE_CREATE`, and nothing sets it, so it never runs. A frame that overruns a retrace waits for the next one and the game slows down; it never catches up. |
 | Audio | `jaudio_NES`, an early JAudio: sequenced voices on DSP channels with custom microcode (`dspinterface.c`), plus CPU mixes from an RSP simulation (`rspsim.c`) and the NES emulator's sound (`emusound.c`) |
 | Hazards | `Gfx` words hold 32-bit pointers. The NES emulator core has about 4,430 lines of assembly. |
 | Existing PC port | ACGC-PC-Port: a custom GX-to-OpenGL 3.3 layer, 32-bit |

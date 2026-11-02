@@ -242,14 +242,6 @@ TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, 
     CHECK_EQ(v[1].position[0], 3.0f);
     CHECK_EQ(v[4].position[0], 1.0f); // the shared draw keeps model space
     CHECK_EQ(stats().problems, 0u);
-
-    // Without a frame, the gathered draws are dropped rather than kept for the next one.
-    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
-    CHECK_EQ(sl_gxf_record(gxf, nullptr), SL_OK);
-    CHECK_EQ(sl_gxf_recorded_vertices(gxf, &v), 6u);
-    const sl_resolved_frame next = record(gxf);
-    CHECK_EQ(next.draw_count, 0u);
-    CHECK_EQ(sl_gxf_record(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
     sl_gxf_destroy(gxf);
 }
 
@@ -415,52 +407,6 @@ TEST_CASE("gx front end: FIFO streams call display lists and skip opcodes GX doe
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: BP writes reach the desc's observer, which may stop the stream after them") {
-    Library library;
-    struct Seen {
-        std::vector<uint32_t> writes;
-        List list; // a display list at 0x1000
-    } seen;
-    seen.list.bp(0x52004000u); // a copy to the XFB
-    while (seen.list.bytes.size() % 32)
-        seen.list.u8(0);
-    sl_gxf_desc desc{};
-    desc.user = &seen;
-    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
-        const std::vector<uint8_t>& bytes = static_cast<Seen*>(user)->list.bytes;
-        return address == 0x1000 && size <= bytes.size() ? bytes.data() : nullptr;
-    };
-    desc.bp = [](void* user, uint32_t value) {
-        static_cast<Seen*>(user)->writes.push_back(value);
-        return value >> 24 == 0x52 ? 1 : 0;
-    };
-    sl_gxf* gxf = standard_frontend(false, &desc);
-    List list;
-    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
-    list.bp(0x45000002u); // draw done
-    const size_t copy = list.bytes.size();
-    list.bp(0x52004000u);
-    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 1).vertex(1, 0, 1).vertex(0, 1, 1);
-    size_t offset = 0;
-    REQUIRE_EQ(run(gxf, list, &offset), SL_GX_DL_STOPPED);
-    CHECK_EQ(offset, copy);
-    REQUIRE_EQ(seen.writes.size(), 2u);
-    CHECK_EQ(seen.writes[0], 0x45000002u);
-    CHECK_EQ(seen.writes[1], 0x52004000u);
-    // The draw before the copy is gathered; the one after it waits for the stream to resume past the copy.
-    CHECK_EQ(record(gxf).draw_count, 1u);
-    const size_t resume = copy + 5;
-    REQUIRE_EQ(sl_gxf_commands(gxf, list.bytes.data() + resume, list.bytes.size() - resume, nullptr), SL_GX_DL_OK);
-    CHECK_EQ(record(gxf).draw_count, 1u);
-    // A write a called display list makes stops at its CALL_DL.
-    List call;
-    call.u8(0).u8(0x40).u32(0x1000).u32(static_cast<uint32_t>(seen.list.bytes.size()));
-    REQUIRE_EQ(run(gxf, call, &offset), SL_GX_DL_STOPPED);
-    CHECK_EQ(offset, size_t{1});
-    CHECK_EQ(seen.writes.size(), 3u);
-    sl_gxf_destroy(gxf);
-}
-
 TEST_CASE("gx front end: preloads and palette loads copy from memory into texture memory") {
     Library library;
     std::vector<uint8_t> memory(0x400);
@@ -616,7 +562,7 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
     while (called.bytes.size() % 32)
         called.u8(0);
     Frame second = log.frames[0];
-    second.fifo = List{}.u8(0x40).u32(0x2000).u32(static_cast<uint32_t>(called.bytes.size())).bp(0x45000002u).bytes;
+    second.fifo = List{}.u8(0x40).u32(0x2000).u32(static_cast<uint32_t>(called.bytes.size())).bytes;
     second.updates.push_back(Update{0, 0x2000, SL_GX_DFF_XF_DATA, called.bytes});
     second.updates[0].position = 0;
     log.frames.push_back(second);
@@ -624,15 +570,8 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
     sl_gx_dff dff;
     REQUIRE_EQ(sl_gx_dff_open(bytes.data(), bytes.size(), &dff), SL_GX_DFF_OK);
 
-    // The desc's memory holds nothing: the log's serves the frames. Its BP observer still gets its user.
-    uint32_t last_bp = 0;
-    sl_gxf_desc desc{};
-    desc.user = &last_bp;
-    desc.bp = [](void* user, uint32_t value) {
-        *static_cast<uint32_t*>(user) = value;
-        return 0;
-    };
-    sl_gxf* gxf = sl_gxf_create(&desc);
+    // The desc's memory holds nothing: the log's serves the frames.
+    sl_gxf* gxf = sl_gxf_create(nullptr);
     REQUIRE(gxf != nullptr);
     sl_gxf_load_dff_state(gxf, &dff);
     // The log's texture memory, which its builder fills with each byte's offset times 7.
@@ -657,7 +596,6 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
         CHECK_EQ(vertices[1].position[0], -4.0f);
         CHECK_EQ(vertices[2].position[2], -9.0f);
     }
-    CHECK_EQ(last_bp, 0x45000002u);
     CHECK_EQ(stats().problems, 0u);
 
     // Afterwards the desc's memory serves streams again: a call it cannot reach stops.

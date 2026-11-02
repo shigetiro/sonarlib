@@ -11,7 +11,7 @@ int sl_test_gx_frontend_c(void) {
     if (!gxf)
         return 1;
     sl_gxf_set_state(gxf, NULL, NULL, NULL);
-    if (sl_gxf_commands(gxf, NULL, 0, NULL) != SL_GX_DL_OK || sl_gxf_record(gxf, NULL) != SL_OK)
+    if (sl_gxf_commands(gxf, NULL, 0, NULL) != SL_GX_DL_OK || sl_gxf_record(gxf, NULL) != SL_ERROR_INVALID_ARGUMENT)
         return 2;
     const sl_gxf_vertex* vertices = NULL;
     if (sl_gxf_recorded_vertices(gxf, &vertices) != 0)

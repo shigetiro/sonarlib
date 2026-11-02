@@ -623,7 +623,6 @@ static_assert(sizeof(sl_gxf_vertex) == 84, "sl_gxf_vertex has padding");
 
 struct sl_gxf {
     sl_gxf_desc desc{};
-    void* bp_user = nullptr; // the desc's user, which a FIFO log's frame swaps out of desc
     sl_gx_register_state registers{};
     sl_gx_vertex_state vertex{};
     uint32_t xf_memory[SL_GXF_XF_MEMORY_WORDS]{};
@@ -1252,7 +1251,7 @@ struct sl_gxf {
                 self->out_of_memory = true;
                 return 1;
             }
-            return self->desc.bp ? self->desc.bp(self->bp_user, value) : 0;
+            return 0;
         };
         c.xf = [](void* user, uint32_t address, const void* values, uint32_t count) {
             static_cast<sl_gxf*>(user)->xf_write(address, values, count);
@@ -1285,21 +1284,6 @@ struct sl_gxf {
         }
     }
 
-    // Starts gathering the next frame, the one gathered becoming the one recorded.
-    void next_frame() {
-        recorded.swap(vertices);
-        vertices.clear();
-        for (Vector<uint32_t>& list : indices)
-            list.clear();
-        views.clear();
-        draws.clear();
-        copies.clear();
-        view_break = false;
-    }
-    void drop() {
-        release_meshes();
-        next_frame();
-    }
     sl_result record(sl_frame* frame) {
         release_meshes();
         bool refused = false;
@@ -1377,7 +1361,14 @@ struct sl_gxf {
             refused = sl_frame_copy(frame, &c.desc) != SL_OK || refused;
         }
 
-        next_frame();
+        recorded.swap(vertices);
+        vertices.clear();
+        for (Vector<uint32_t>& list : indices)
+            list.clear();
+        views.clear();
+        draws.clear();
+        copies.clear();
+        view_break = false;
 
         // Textures no draw bound lately are released; the render module keeps each until the frames that drew it
         // are done with it.
@@ -1414,7 +1405,6 @@ sl_gxf* sl_gxf_create(const sl_gxf_desc* desc) {
         return nullptr;
     if (desc)
         gxf->desc = *desc;
-    gxf->bp_user = gxf->desc.user;
     if (!gxf->desc.max_vertices)
         gxf->desc.max_vertices = default_max_vertices;
     sl_gx_register_state_init(&gxf->registers);
@@ -1508,12 +1498,8 @@ sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_
 }
 
 sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame) {
-    if (!gxf)
+    if (!gxf || !frame)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (!frame) {
-        gxf->drop();
-        return SL_OK;
-    }
     return gxf->record(frame);
 }
 

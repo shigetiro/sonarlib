@@ -261,6 +261,22 @@ TEST_CASE("paired-single instructions pick their lanes as the hardware does") {
     CHECK_EQ(sl_fp_lfs(out), 0x1p-140);
 }
 
+TEST_CASE("integer quantization scales, clamps and truncates as psq_l and psq_st do") {
+    CHECK_EQ(sl_ps_dequantize(-32768, 0), -32768.0);
+    CHECK_EQ(sl_ps_dequantize(65535, 0), 65535.0);
+    CHECK_EQ(sl_ps_dequantize(3, 1), 1.5);
+    CHECK_EQ(sl_ps_dequantize(3, -2), 12.0);
+    CHECK_EQ(sl_ps_dequantize(1, -32), 0x1p32);
+    CHECK_EQ(sl_ps_quantize(1.9, 0, -128, 127), 1);
+    CHECK_EQ(sl_ps_quantize(-1.9, 0, -128, 127), -1);
+    CHECK_EQ(sl_ps_quantize(300.0, 0, -128, 127), 127);
+    CHECK_EQ(sl_ps_quantize(-300.0, 0, -128, 127), -128);
+    CHECK_EQ(sl_ps_quantize(-5.0, 0, 0, 255), 0);
+    CHECK_EQ(sl_ps_quantize(1.5, 1, 0, 255), 3);
+    CHECK_EQ(sl_ps_quantize(1e300, 0, -32768, 32767), 32767);
+    CHECK_EQ(sl_ps_quantize(std::nan(""), 0, -32768, 32767), 0);
+}
+
 TEST_CASE("integer divides give the console's results where C leaves them undefined") {
     CHECK_EQ(sl_int_divwu(7u, 2u), 3u);
     CHECK_EQ(sl_int_divwu(7u, 0u), 0u);

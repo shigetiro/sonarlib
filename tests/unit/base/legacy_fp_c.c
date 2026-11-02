@@ -15,5 +15,7 @@ int sl_test_legacy_fp_c(void) {
     const sl_ps r = sl_ps_madds1(sl_ps_load(pair), sl_ps_load(pair), sl_ps_fill(1.0));
     if (sl_int_divwu(1u, 0u) != 0u || sl_int_divw(-1, 0) != -1)
         return 5;
+    if (sl_ps_quantize(sl_ps_dequantize(-7, 1), 1, -128, 127) != -7)
+        return 6;
     return r.ps0 == 7.0 && r.ps1 == 10.0 ? 0 : 4;
 }

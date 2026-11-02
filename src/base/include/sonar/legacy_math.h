@@ -68,6 +68,30 @@ static inline void sl_ps_store1(float* p, sl_ps v) {
     memcpy(p, &bits, sizeof bits);
 }
 
+/* One lane of psq_l and psq_st with an integer quantization, as OSInitFastCast's qr2 to qr5 (u8, u16, s8, s16) are.
+   scale is the GQR's 6-bit scale field as a signed value, -32 to 31. A load gives the integer times 2^-scale as a
+   single. A store gives the register as a single times 2^scale, clamped to [lo, hi] and truncated toward zero, and
+   0 for a NaN, as Dolphin's interpreter stores one on x86. */
+static inline float sl_ps_quant_scale_(int scale) {
+    const uint32_t bits = (uint32_t)(127 + scale) << 23;
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+static inline double sl_ps_dequantize(int32_t v, int scale) { return (float)v * sl_ps_quant_scale_(-scale); }
+
+static inline int32_t sl_ps_quantize(double x, int scale, int32_t lo, int32_t hi) {
+    const float f = (float)x * sl_ps_quant_scale_(scale);
+    if (f != f)
+        return 0;
+    if (f <= (float)lo)
+        return lo;
+    if (f >= (float)hi)
+        return hi;
+    return (int32_t)f;
+}
+
 /* The moves, which keep each lane's bits. */
 static inline sl_ps sl_ps_merge00(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps0); }
 static inline sl_ps sl_ps_merge01(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps1); }

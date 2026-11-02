@@ -93,11 +93,10 @@ struct MaterialKey {
     uint32_t blend, cull, flags;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
     sl_blend_equation equation;
-    uint8_t pad[1];
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 1,
+static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation),
               "MaterialKey has padding");
 
 struct CachedMaterial {

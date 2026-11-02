@@ -12,7 +12,9 @@
 
 cbuffer Combiner : register(b0, space3) {
     uint stage_count;
-    uint inputs;        // bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n
+    // Bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n; bit 10 + n: coordinates n are
+    // divided by their q.
+    uint inputs;
     uint swap;          // swap table t's source for channel c in bits 8t + 2c
     uint swizzles;      // texture n's channels in bits 2n: 0: r, g, b, a; 1: r, r, r, r; 2: r, r, r, g
     float alpha_cutoff; // 0: keeps every fragment
@@ -75,15 +77,15 @@ SamplerState sampler7 : register(s7, space2);
 struct Input {
     float4 position : SV_Position;
     [[vk::location(0)]] float4 color : TEXCOORD0;
-    [[vk::location(1)]] float2 uv : TEXCOORD1;
+    [[vk::location(1)]] float3 uv : TEXCOORD1; // s, t and q (mesh.hlsli)
     [[vk::location(2)]] float4 color1 : TEXCOORD2;
-    [[vk::location(3)]] float2 uv1 : TEXCOORD3;
-    [[vk::location(4)]] float2 uv2 : TEXCOORD4;
-    [[vk::location(5)]] float2 uv3 : TEXCOORD5;
-    [[vk::location(6)]] float2 uv4 : TEXCOORD6;
-    [[vk::location(7)]] float2 uv5 : TEXCOORD7;
-    [[vk::location(8)]] float2 uv6 : TEXCOORD8;
-    [[vk::location(9)]] float2 uv7 : TEXCOORD9;
+    [[vk::location(3)]] float3 uv1 : TEXCOORD3;
+    [[vk::location(4)]] float3 uv2 : TEXCOORD4;
+    [[vk::location(5)]] float3 uv3 : TEXCOORD5;
+    [[vk::location(6)]] float3 uv4 : TEXCOORD6;
+    [[vk::location(7)]] float3 uv5 : TEXCOORD7;
+    [[vk::location(8)]] float3 uv6 : TEXCOORD8;
+    [[vk::location(9)]] float3 uv7 : TEXCOORD9;
     MOTION_VARYINGS
 };
 
@@ -326,12 +328,14 @@ struct Output {
 [earlydepthstencil]
 #endif
 Output main(Input input) {
-    // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0. The
-    // gradients carry the level bias, which not every backend's sampler can apply.
-    float2 uv[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
-    float2 dx[8], dy[8];
+    // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0, and a
+    // projected one is divided by its q unless q is 0, as Dolphin divides. The gradients carry the level bias, which
+    // not every backend's sampler can apply.
+    const float3 stq[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
+    float2 uv[8], dx[8], dy[8];
     [unroll]
     for (uint n = 0u; n < 8u; ++n) {
+        uv[n] = (inputs & (0x400u << n)) != 0u && stq[n].z != 0.0 ? stq[n].xy / stq[n].z : stq[n].xy;
         if ((inputs & (4u << n)) == 0u)
             uv[n] = float2(0.0, 0.0);
         dx[n] = ddx(uv[n]);

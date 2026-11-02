@@ -56,6 +56,7 @@ constexpr uint32_t pipeline_slots = 1024; // a power of two
 constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
 constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
+constexpr uint8_t no_vector = 0xff;       // PipelineKey::normal_format and the others for a mesh without one
 // The combiner's fragment shader, in the order of the ShaderIds from fs_mesh_combiner: mesh_combiner.frag, its
 // early depth variant, and the variant that writes depth.
 enum CombinerShader : uint8_t { combiner_plain = 1, combiner_early_depth = 2, combiner_writes_depth = 3 };
@@ -102,15 +103,21 @@ struct PipelineKey {
     // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1; a
     // particle set's, whose shader blends each particle with its previous record from instance buffer 1.
     uint8_t vertex_blend = 0;
-    uint8_t unused = 0;
+    // The normal, binormal and tangent, for a combiner draw with coordinate generators alone.
+    uint8_t normal_format = no_vector;
+    uint8_t binormal_format = no_vector;
+    uint8_t tangent_format = no_vector;
+    uint16_t normal_offset = 0;
+    uint16_t binormal_offset = 0;
+    uint16_t tangent_offset = 0;
 
     bool operator==(const PipelineKey&) const = default;
 };
-static_assert(sizeof(PipelineKey) == 50 && std::has_unique_object_representations_v<PipelineKey>);
+static_assert(sizeof(PipelineKey) == 58 && std::has_unique_object_representations_v<PipelineKey>);
 
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{6, 50};
+constexpr PipelineListHeader list_header{7, 58};
 
 // The formats a window's image may have, which 2D layer pipelines are made for.
 bool layer_format(uint32_t format) {
@@ -154,7 +161,12 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     out[46] = key.writes;
     out[47] = key.target;
     out[48] = key.vertex_blend;
-    out[49] = 0;
+    out[49] = key.normal_format;
+    out[50] = key.binormal_format;
+    out[51] = key.tangent_format;
+    sl_store_le16(out + 52, key.normal_offset);
+    sl_store_le16(out + 54, key.binormal_offset);
+    sl_store_le16(out + 56, key.tangent_offset);
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -181,6 +193,12 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     key.writes = in[46];
     key.target = in[47];
     key.vertex_blend = in[48];
+    key.normal_format = in[49];
+    key.binormal_format = in[50];
+    key.tangent_format = in[51];
+    key.normal_offset = sl_load_le16(in + 52);
+    key.binormal_offset = sl_load_le16(in + 54);
+    key.tangent_offset = sl_load_le16(in + 56);
     const sl_blend_equation& e = key.equation;
     const bool equation =
         key.blend == SL_BLEND_CUSTOM
@@ -205,10 +223,16 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     for (uint32_t i = 0; i < extra_uvs; ++i)
         extras =
             extras && uv_fits(key.uv_formats[i], key.uv_offsets[i]) && (key.combiner || key.uv_formats[i] == no_uv);
+    const auto vector_fits = [&](uint8_t format, uint16_t offset) {
+        return color_fits(format, offset) && (key.combiner || format == no_vector);
+    };
+    extras = extras && vector_fits(key.normal_format, key.normal_offset) &&
+             vector_fits(key.binormal_format, key.binormal_offset) &&
+             vector_fits(key.tangent_format, key.tangent_offset);
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
-           (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 && in[49] == 0 &&
+           (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 &&
            key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
@@ -337,6 +361,9 @@ struct MaterialMirror {
     uint32_t indirect_count = 0;
     uint32_t indirects[SL_COMBINER_MAX_INDIRECTS] = {}; // CombinerUniforms::indirects
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
+    uint32_t texgen_count = 0;
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {}; // GenerateUniforms::texgens
+    uint32_t projected = 0;                         // bit n: generator n divides by q
 };
 
 // A mesh draw's vertex uniform buffer (mesh.hlsli), laid out as the shader declares it: each instance's transform,
@@ -361,6 +388,20 @@ struct BlendUniforms {
     float shown_alpha = 1.0f;
     float unused[2] = {};
 };
+
+// A combiner draw's vertex uniform buffer after its transforms and any blend (mesh.hlsli, Generate): the material's
+// coordinate generators and the draw's matrices for them. Pushed through the last generator's rows.
+struct GenerateUniforms {
+    uint32_t texgen_count;
+    // Bit n: the mesh has texture coordinates n; bits 8 and 9: colors 0 and 1; bits 10 to 12: the normal, the
+    // binormal and the tangent.
+    uint32_t inputs;
+    uint32_t unused[2];
+    // Each generator's type in 2 bits, its source in 4 from bit 2, and projected, abc1 and normalize at bits 6 to 8.
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS];
+    float rows[SL_COMBINER_MAX_TEXGENS][6][4]; // each texture matrix's three rows, then its post matrix's
+};
+static_assert(sizeof(GenerateUniforms) == 816);
 
 // A particle set draw's vertex uniform buffer 1 (particles.hlsli): BlendUniforms, then what one unit of view space
 // along x and along y moves a clip position, by the current projection and by the last present's.
@@ -406,7 +447,9 @@ static_assert(sizeof(CopyUniforms) == 64);
 // mesh_combiner.frag's uniform buffer, laid out as the shader declares it.
 struct CombinerUniforms {
     uint32_t stage_count;
-    uint32_t inputs;   // bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n
+    // Bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n; bit 10 + n: coordinates n are
+    // divided by their q.
+    uint32_t inputs;
     uint32_t swap;     // swap table t's source for channel c in bits 8t + 2c
     uint32_t swizzles; // each texture's Swizzle in bits 2n
     float alpha_cutoff;
@@ -454,6 +497,11 @@ struct SamplerSet {
     bool operator==(const SamplerSet&) const = default;
 };
 
+// Whether a draw of the mesh with the material runs the material's coordinate generators: particles take none.
+bool generates(const MeshMirror& mesh, const MaterialMirror& material) {
+    return material.combiner && material.texgen_count && mesh.layout.primitive != SL_PRIMITIVE_PARTICLES;
+}
+
 // Whether two uniform blocks, which have no padding, or two sampler sets are the same.
 template <class T>
 bool same_block(const T& a, const T& b) {
@@ -465,6 +513,7 @@ bool same_block(const SamplerSet& a, const SamplerSet& b) { return a == b; }
 struct PreparedBatch {
     gpu::GraphicsPipeline* pipelines[2] = {}; // its passes'; the first null when the batch is skipped
     const MeshMirror* mesh = nullptr;
+    const MaterialMirror* generates = nullptr; // a combiner draw's material, when it generates coordinates
     uint32_t uniforms = 0; // its fragment uniforms, in PreparedDraws::combiner for a combiner draw, else plain
     uint32_t samplers = 0; // its PreparedDraws::sampler_sets entry, when has_samplers
     uint32_t first = 0, elements = 0;
@@ -909,6 +958,17 @@ const char* mirror_layout(const Mesh& mesh, MeshMirror& m) {
             m.layout.uv_offsets[i] = static_cast<uint16_t>(set->offset);
         }
     }
+    // And what its coordinate generators read.
+    const auto vector = [&mesh](sl_vertex_semantic semantic, uint8_t& format, uint16_t& offset) {
+        const sl_vertex_attribute* a = find_attribute(mesh, semantic);
+        if (a && a->format != SL_VERTEX_UINT8X4) {
+            format = static_cast<uint8_t>(a->format);
+            offset = static_cast<uint16_t>(a->offset);
+        }
+    };
+    vector(SL_VERTEX_NORMAL, m.layout.normal_format, m.layout.normal_offset);
+    vector(SL_VERTEX_BINORMAL, m.layout.binormal_format, m.layout.binormal_offset);
+    vector(SL_VERTEX_TANGENT, m.layout.tangent_format, m.layout.tangent_offset);
     return nullptr;
 }
 
@@ -997,10 +1057,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
         return t.copy_target && c.id == t.id ? c.scale : t.scale;
     }
-    // A combiner draw keeps every set the mesh has; another keeps color 0, and texture coordinates 0 when it is
-    // textured.
+    // A combiner draw keeps every set the mesh has, and its normal, binormal and tangent when it generates
+    // coordinates; another keeps color 0, and texture coordinates 0 when it is textured.
     static PipelineKey draw_key(const MeshMirror& mesh, const MaterialMirror& material, bool textured) {
         PipelineKey key = mesh.layout;
+        if (!generates(mesh, material)) {
+            key.normal_format = key.binormal_format = key.tangent_format = no_vector;
+            key.normal_offset = key.binormal_offset = key.tangent_offset = 0;
+        }
         if (material.combiner) {
             key.combiner = material.combiner_shader;
         } else {
@@ -1209,6 +1273,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
                    uint32_t v, const Mapping& map, uint8_t target, const PreparedDraws& prepared, uint32_t first);
+    void push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
+                       const MeshMirror& mesh, const MaterialMirror* material, GenerateUniforms& last,
+                       uint32_t& last_size, uint32_t& last_slot, bool& blend_pushed) const;
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
     // main target is letterboxed. Main thread.
     void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
@@ -1579,9 +1646,20 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.indirect_count = 0;
     std::memset(m.indirects, 0, sizeof m.indirects);
     std::memset(m.stages, 0, sizeof m.stages);
+    m.texgen_count = 0;
+    std::memset(m.texgens, 0, sizeof m.texgens);
+    m.projected = 0;
     if (!material.has_combiner)
         return;
     const sl_combiner_desc& c = material.combiner;
+    m.texgen_count = c.texgen_count;
+    for (uint32_t n = 0; n < c.texgen_count; ++n) {
+        const sl_combiner_texgen& t = c.texgens[n];
+        m.texgens[n] = uint32_t{t.type} | uint32_t{t.source} << 2 | uint32_t{t.projected} << 6 |
+                       uint32_t{t.abc1} << 7 | uint32_t{t.normalize} << 8;
+        if (t.type == SL_TEXGEN_MATRIX && t.projected)
+            m.projected |= 1u << n;
+    }
     m.stage_count = c.stage_count;
     for (uint32_t i = 0; i < c.stage_count; ++i) {
         m.stages[i][0] = pack_unit(c.stages[i].color);
@@ -1924,7 +2002,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
                               fs];
     } else if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
-        // coordinates 1 to 7. A set the mesh lacks reads the position, which the shader ignores (inputs).
+        // coordinates 1 to 7. A set the mesh lacks reads the position, which the shaders ignore (inputs).
         d.vertex = shaders_[(points ? vs_mesh_combiner_points : vs_mesh_combiner) + vs];
         d.fragment = shaders_[fs_mesh_combiner + (key.combiner - combiner_plain) + fs];
         const auto add = [&d, &key](uint32_t location, uint8_t format, uint16_t offset, bool missing) {
@@ -1937,6 +2015,10 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
         add(3, key.color1_format, key.color1_offset, key.color1_format == no_color);
         for (uint32_t i = 0; i < extra_uvs; ++i)
             add(4 + i, key.uv_formats[i], key.uv_offsets[i], key.uv_formats[i] == no_uv);
+        // The normal, binormal and tangent at 12 to 14, for the generators.
+        add(12, key.normal_format, key.normal_offset, key.normal_format == no_vector);
+        add(13, key.binormal_format, key.binormal_offset, key.binormal_format == no_vector);
+        add(14, key.tangent_format, key.tangent_offset, key.tangent_format == no_vector);
     } else {
         d.vertex = shaders_[mesh_vertex_shader(colored, points, textured) + vs];
         d.fragment = shaders_[(textured ? fs_mesh_textured : fs_mesh) + fs];
@@ -2428,10 +2510,16 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             CombinerUniforms fs{};
             fs.stage_count = material.stage_count;
             fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
-                        (mesh.layout.color1_format != no_color ? 2u : 0u) | (mesh.layout.uv_format != no_uv ? 4u : 0u);
-            for (uint32_t n = 0; n < extra_uvs; ++n)
-                if (mesh.layout.uv_formats[n] != no_uv)
-                    fs.inputs |= 8u << n;
+                        (mesh.layout.color1_format != no_color ? 2u : 0u);
+            if (generates(mesh, material)) {
+                // Each generator's coordinates, and whether they divide by q.
+                fs.inputs |= ((1u << material.texgen_count) - 1u) << 2 | material.projected << 10;
+            } else {
+                fs.inputs |= mesh.layout.uv_format != no_uv ? 4u : 0u;
+                for (uint32_t n = 0; n < extra_uvs; ++n)
+                    if (mesh.layout.uv_formats[n] != no_uv)
+                        fs.inputs |= 8u << n;
+            }
             fs.swap = material.swap;
             fs.swizzles = swizzles;
             fs.alpha_cutoff = material.alpha_cutoff;
@@ -2464,6 +2552,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->pipelines[0] = pipelines[0];
         batch->pipelines[1] = pipelines[1];
         batch->mesh = &mesh;
+        batch->generates = generates(mesh, material) ? &material : nullptr;
         batch->uniforms = uniforms;
         batch->samplers = samplers;
         batch->first = d.range.first;
@@ -2832,6 +2921,45 @@ bool GpuSink::drawable(const sl_view_desc& view) {
            std::isfinite(in.max_depth) && in.width >= 0.0f && in.height >= 0.0f;
 }
 
+// Pushes a combiner draw's generators and the blended matrices it gives them (GenerateUniforms) after its transforms
+// and any blend, unless they repeat what was last pushed there; none for a material without generators.
+void GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
+                            const MeshMirror& mesh, const MaterialMirror* material, GenerateUniforms& last,
+                            uint32_t& last_size, uint32_t& last_slot, bool& blend_pushed) const {
+    GenerateUniforms g{};
+    const uint32_t count = material ? material->texgen_count : 0;
+    g.texgen_count = count;
+    if (material) {
+        const PipelineKey& l = mesh.layout;
+        for (uint32_t n = 0; n < 8; ++n)
+            if ((n ? l.uv_formats[n - 1] : l.uv_format) != no_uv)
+                g.inputs |= 1u << n;
+        g.inputs |= (l.color_format != no_color ? 1u << 8 : 0u) | (l.color1_format != no_color ? 1u << 9 : 0u) |
+                    (l.normal_format != no_vector ? 1u << 10 : 0u) | (l.binormal_format != no_vector ? 1u << 11 : 0u) |
+                    (l.tangent_format != no_vector ? 1u << 12 : 0u);
+        std::memcpy(g.texgens, material->texgens, sizeof g.texgens);
+    }
+    for (uint32_t n = 0; n < count; ++n)
+        for (uint32_t m = 0; m < 2; ++m) {
+            // A zero handle, or one past the draw's, is the identity.
+            const uint32_t entry = m * SL_COMBINER_MAX_TEXGENS + n;
+            const uint32_t id = entry < d.texture_xform_count ? d.texture_xforms[entry].id : 0;
+            const sl_mat34 matrix =
+                id && id <= frame.xform_count ? frame.xforms[id - 1] : sl_mat34_identity();
+            std::memcpy(g.rows[n][m * 3], matrix.m, sizeof matrix.m);
+        }
+    const uint32_t size = static_cast<uint32_t>(offsetof(GenerateUniforms, rows) + count * sizeof g.rows[0]);
+    const uint32_t slot = mesh.layout.vertex_blend ? 2 : 1;
+    if (slot == last_slot && size == last_size && std::memcmp(&g, &last, size) == 0)
+        return;
+    device_->push_uniforms(cmd, gpu::ShaderStage::vertex, slot, &g, size);
+    std::memcpy(&last, &g, size);
+    last_size = size;
+    last_slot = slot;
+    if (slot == 1)
+        blend_pushed = false; // pushed over
+}
+
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
                         const Frame& current, uint32_t v, const Mapping& map, uint8_t target,
                         const PreparedDraws& prepared, uint32_t first_batch) {
@@ -2882,6 +3010,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     gpu::GraphicsPipeline* bound = nullptr;
     const MeshMirror* bound_mesh = nullptr;
     bool blend_pushed = false; // the frame meshes' blend, which is the same for all of them
+    // The combiner's generators last pushed, how much of them and to which slot; slot 1 is the blend's too.
+    GenerateUniforms generate;
+    uint32_t generate_size = 0, generate_slot = 0;
     // What this view last bound and pushed for its fragment shaders, which pipeline binds keep: a draw that would
     // bind or push the same again skips it. Every real binding is non-null, so zeroes mean nothing yet. The push is
     // its block's entry, kind and constant alpha bit (fragment_key()).
@@ -2953,9 +3084,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             if (mesh.layout.vertex_blend && !blend_pushed) {
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &blend_, sizeof blend_);
                 blend_pushed = true;
+                if (generate_slot == 1)
+                    generate_slot = 0;
             }
             bound_mesh = &mesh;
         }
+        if (entry.combiner && !particles)
+            push_generate(cmd, frame, frame.draws[batch[0]].desc, mesh, entry.generates, generate, generate_size,
+                          generate_slot, blend_pushed);
         // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.
         if (entry.has_samplers && entry.samplers != bound_set) {
             const SamplerSet& set = prepared.sampler_sets[entry.samplers];
@@ -3032,6 +3168,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             device_->bind_vertex_buffers(pass, 0, bindings, 2);
             bound_mesh = nullptr;
             blend_pushed = false; // pushed over
+            if (generate_slot == 1)
+                generate_slot = 0;
             ParticleUniforms particle{blend_, {}};
             for (uint32_t b = 0; b < count; ++b) {
                 const uint32_t j = batch[b];

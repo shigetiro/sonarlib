@@ -93,8 +93,8 @@ struct sl_frame {
     sonar::Vector<sl_view_desc> views;
     sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
     sonar::Vector<sonar::render::XformRecord> xforms;
-    // desc.xforms points into refs, desc.textures into texture_refs, and desc.combiner_params into combiner_params
-    // at the draw's own index.
+    // desc.xforms points into refs, desc.texture_xforms into refs just after them, desc.textures into texture_refs,
+    // and desc.combiner_params into combiner_params at the draw's own index.
     sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
     sonar::Vector<sl_xform> refs;

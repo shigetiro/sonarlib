@@ -43,16 +43,18 @@ struct Input {
 struct Output {
     float4 position : SV_Position;
     [[vk::location(0)]] float4 color : TEXCOORD0;
-    [[vk::location(1)]] float2 uv : TEXCOORD1;
 #ifdef MESH_COMBINER
+    [[vk::location(1)]] float3 uv : TEXCOORD1;
     [[vk::location(2)]] float4 color1 : TEXCOORD2;
-    [[vk::location(3)]] float2 uv1 : TEXCOORD3;
-    [[vk::location(4)]] float2 uv2 : TEXCOORD4;
-    [[vk::location(5)]] float2 uv3 : TEXCOORD5;
-    [[vk::location(6)]] float2 uv4 : TEXCOORD6;
-    [[vk::location(7)]] float2 uv5 : TEXCOORD7;
-    [[vk::location(8)]] float2 uv6 : TEXCOORD8;
-    [[vk::location(9)]] float2 uv7 : TEXCOORD9;
+    [[vk::location(3)]] float3 uv1 : TEXCOORD3;
+    [[vk::location(4)]] float3 uv2 : TEXCOORD4;
+    [[vk::location(5)]] float3 uv3 : TEXCOORD5;
+    [[vk::location(6)]] float3 uv4 : TEXCOORD6;
+    [[vk::location(7)]] float3 uv5 : TEXCOORD7;
+    [[vk::location(8)]] float3 uv6 : TEXCOORD8;
+    [[vk::location(9)]] float3 uv7 : TEXCOORD9;
+#else
+    [[vk::location(1)]] float2 uv : TEXCOORD1;
 #endif
     MOTION_VARYINGS
 };
@@ -94,17 +96,20 @@ Output main(Input input, uint vertex : SV_VertexID) {
     Output output;
     output.position = corner_clip(clip_from_model, axes[0], axes[1], position, rotation, size, corner);
     output.color = blend(input.previous_color, input.color, a);
-    output.uv = float2(corner.x + 0.5, 0.5 - corner.y);
+    const float2 uv = float2(corner.x + 0.5, 0.5 - corner.y);
 #ifdef MESH_COMBINER
-    // The color and coordinates a particle set lacks read 0.
+    // As s, t and q. The color and coordinates a particle set lacks read 0.
+    output.uv = float3(uv, 1.0);
     output.color1 = float4(0.0, 0.0, 0.0, 0.0);
-    output.uv1 = float2(0.0, 0.0);
-    output.uv2 = float2(0.0, 0.0);
-    output.uv3 = float2(0.0, 0.0);
-    output.uv4 = float2(0.0, 0.0);
-    output.uv5 = float2(0.0, 0.0);
-    output.uv6 = float2(0.0, 0.0);
-    output.uv7 = float2(0.0, 0.0);
+    output.uv1 = float3(0.0, 0.0, 1.0);
+    output.uv2 = float3(0.0, 0.0, 1.0);
+    output.uv3 = float3(0.0, 0.0, 1.0);
+    output.uv4 = float3(0.0, 0.0, 1.0);
+    output.uv5 = float3(0.0, 0.0, 1.0);
+    output.uv6 = float3(0.0, 0.0, 1.0);
+    output.uv7 = float3(0.0, 0.0, 1.0);
+#else
+    output.uv = uv;
 #endif
 #ifdef MESH_MOTION
     const float shown_alpha = blend_alpha.y;

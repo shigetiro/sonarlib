@@ -857,6 +857,20 @@ TEST_CASE("combiners are checked when their materials are created") {
     c.indirect_count = 1;
     c.indirects[1].texture = 99;
     CHECK(sl_material_create(&desc).id != 0);
+    // Every generator type and source, with each flag; generators past the count are not read.
+    c = combiner_desc();
+    c.texgen_count = SL_COMBINER_MAX_TEXGENS;
+    for (uint8_t n = 0; n < SL_COMBINER_MAX_TEXGENS; ++n)
+        c.texgens[n] = {SL_TEXGEN_MATRIX, static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + n), 1, 1, 1};
+    CHECK(sl_material_create(&desc).id != 0);
+    for (uint8_t source = SL_TEXGEN_FROM_POSITION; source <= SL_TEXGEN_FROM_TANGENT; ++source)
+        c.texgens[source] = {SL_TEXGEN_MATRIX, source, static_cast<uint8_t>(source & 1), 0, 0};
+    c.texgens[6] = {SL_TEXGEN_COLOR0, 0, 0, 0, 0};
+    c.texgens[7] = {SL_TEXGEN_COLOR1, 0, 0, 0, 0};
+    CHECK(sl_material_create(&desc).id != 0);
+    c.texgen_count = 1;
+    c.texgens[1].type = 99;
+    CHECK(sl_material_create(&desc).id != 0);
 
     const auto refused = [&desc](void (*change)(sl_combiner_desc&)) {
         sl_combiner_desc bad = combiner_desc();
@@ -945,7 +959,32 @@ TEST_CASE("combiners are checked when their materials are created") {
             stage = b.stages[0];
         b.stages[SL_COMBINER_MAX_STAGES - 1].color.op = 2; // the last stage counts too
     }));
-    CHECK_EQ(stats().materials, 34u);
+    CHECK(refused([](sl_combiner_desc& b) { b.texgen_count = SL_COMBINER_MAX_TEXGENS + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 2;
+        b.texgens[1].type = 1; // emboss is not taken yet
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 1;
+        b.texgens[0].source = SL_TEXGEN_FROM_TEXCOORD0 + 8;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 1;
+        b.texgens[0] = {SL_TEXGEN_COLOR1, SL_TEXGEN_FROM_NORMAL, 0, 0, 0};
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 1;
+        b.texgens[0].projected = 2;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 1;
+        b.texgens[0].abc1 = 2;
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 1;
+        b.texgens[0].normalize = 2;
+    }));
+    CHECK_EQ(stats().materials, 37u);
 }
 
 TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them") {
@@ -1024,6 +1063,128 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
     params.fog_c = std::numeric_limits<float>::quiet_NaN();
     record(&params, nullptr);
     CHECK_EQ(stats().problems, 2u);
+}
+
+TEST_CASE("draws reference texture matrices among the frame's transforms, and a frame's hash covers them") {
+    sl_render_desc rd = Library::hashing();
+    rd.max_xform_refs = 20;
+    Library lib(rd);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    auto record = [&](const uint32_t* ids, uint32_t count, sl_resolved_frame* resolved) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 place_it = place(1, 2, 3), scroll = place(0.5f, 0, 0);
+        const sl_xform x = sl_xform_set(f, 0, &place_it, 0);
+        sl_xform_set(f, 0, &scroll, SL_XF_LERP);
+        sl_xform texture[2 * SL_COMBINER_MAX_TEXGENS + 1];
+        for (uint32_t i = 0; i < count; ++i)
+            texture[i] = {ids[i]};
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.texture_xforms = count ? texture : nullptr;
+        d.texture_xform_count = count;
+        const sl_result result = sl_frame_draw(f, view, &d);
+        for (sl_xform& t : texture)
+            t = {7}; // the caller's may change since
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        const uint64_t hash = sl_render_frame_hash();
+        if (resolved)
+            REQUIRE_EQ(sl_render_present(1.0f, resolved), SL_OK);
+        return result == SL_OK ? hash : 0;
+    };
+    const uint32_t ids[3] = {2, 0, 1};
+    sl_resolved_frame r;
+    const uint64_t first = record(ids, 3, &r);
+    REQUIRE(first != 0);
+    REQUIRE_EQ(r.draw_count, 1u);
+    REQUIRE_EQ(r.draws[0].desc.texture_xform_count, 3u);
+    REQUIRE(r.draws[0].desc.texture_xforms != nullptr);
+    CHECK_EQ(r.draws[0].desc.texture_xforms[0].id, 2u);
+    CHECK_EQ(r.draws[0].desc.texture_xforms[1].id, 0u); // the identity
+    CHECK_EQ(r.draws[0].desc.texture_xforms[2].id, 1u);
+    CHECK_EQ(r.draws[0].desc.xforms[0].id, 1u);
+
+    CHECK_EQ(record(ids, 3, nullptr), first);
+    const uint32_t other[3] = {2, 0, 2};
+    CHECK(record(other, 3, nullptr) != first);
+    CHECK(record(ids, 2, nullptr) != first);
+    CHECK(record(nullptr, 0, nullptr) != first);
+    // All sixteen, with the frame's only two transforms.
+    uint32_t all[2 * SL_COMBINER_MAX_TEXGENS + 1];
+    for (uint32_t i = 0; i < 2 * SL_COMBINER_MAX_TEXGENS + 1; ++i)
+        all[i] = i & 1 ? 2 : 0;
+    CHECK(record(all, 2 * SL_COMBINER_MAX_TEXGENS, nullptr) != 0);
+    CHECK_EQ(stats().problems, 0u);
+    // Seventeen, a transform not of the frame and a count without entries are refused.
+    CHECK_EQ(record(all, 2 * SL_COMBINER_MAX_TEXGENS + 1, nullptr), 0u);
+    const uint32_t stale[1] = {3};
+    CHECK_EQ(record(stale, 1, nullptr), 0u);
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        d.texture_xform_count = 1;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    CHECK_EQ(stats().problems, 3u);
+    // They count against max_xform_refs with the draw's transforms: 1 + 16 fit in 20, a second draw does not.
+    CHECK_EQ(stats().overflows, 0u);
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 m;
+        const sl_xform x = sl_xform_set(f, 0, &m, 0);
+        sl_xform texture[2 * SL_COMBINER_MAX_TEXGENS] = {};
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.texture_xforms = texture;
+        d.texture_xform_count = 2 * SL_COMBINER_MAX_TEXGENS;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    CHECK_EQ(stats().overflows, 1u);
+}
+
+TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's view") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(1, 0), scroll_id = SL_ID(2, 0);
+    auto record = [&](float scroll, bool cut) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 still = place(0, 0, 0), moved = place(scroll, 0, 0);
+        const sl_xform x = sl_xform_set(f, id, &still, 0);
+        const sl_xform t = sl_xform_set(f, scroll_id, &moved, SL_XF_LERP);
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.texture_xforms = &t;
+        d.texture_xform_count = 1;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        if (cut)
+            CHECK_EQ(sl_camera_cut(f, view), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    record(0.0f, false);
+    record(1.0f, false);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 2u);
+    CHECK(same(r.xforms[1], place(0.25f, 0, 0)));
+    record(3.0f, true);
+    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    CHECK(same(r.xforms[1], place(3.0f, 0, 0)));
+    CHECK_EQ(r.snap_counts[SL_SNAP_CUT], 2u);
 }
 
 TEST_CASE("RGB565 and BC1 convert to RGBA8 for GPUs that cannot sample them") {
@@ -2247,7 +2408,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         reanchored = record(1.0f, false, true, SL_ANCHOR_RIGHT);
     }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0xfb75fd430397a284ull;
+    constexpr uint64_t expected = 0x471a5e4ca0c0c132ull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set

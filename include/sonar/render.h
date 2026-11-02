@@ -198,7 +198,7 @@ SL_API int sl_render_is_initialized(void);
 /* ---- Resources --------------------------------------------------------------------------------------------- */
 
 /* What one vertex attribute means. COLOR and TEXCOORD are color 0 and texture coordinates 0; a combiner also reads
-   color 1 and coordinates 1 to 7. */
+   color 1 and coordinates 1 to 7, and its coordinate generators the normal, binormal and tangent. */
 typedef enum sl_vertex_semantic {
     SL_VERTEX_POSITION = 0,
     SL_VERTEX_NORMAL = 1,
@@ -213,7 +213,9 @@ typedef enum sl_vertex_semantic {
     SL_VERTEX_TEXCOORD4 = 10,
     SL_VERTEX_TEXCOORD5 = 11,
     SL_VERTEX_TEXCOORD6 = 12,
-    SL_VERTEX_TEXCOORD7 = 13
+    SL_VERTEX_TEXCOORD7 = 13,
+    SL_VERTEX_BINORMAL = 14,
+    SL_VERTEX_TANGENT = 15
 } sl_vertex_semantic;
 
 typedef enum sl_vertex_format {
@@ -492,13 +494,50 @@ typedef enum sl_indirect_wrap { /* the coordinate before its offset, wrapped to 
 /* Most indirect lookups one combiner has. */
 #define SL_COMBINER_MAX_INDIRECTS 4
 
-/* An indirect lookup: the draw's texture `texture` sampled at the mesh's coordinates `texcoord`, divided by 2 to the
-   scale_s and scale_t (GXSetIndTexOrder, GXSetIndTexCoordScale). */
+/* An indirect lookup: the draw's texture `texture` sampled at the combiner's coordinates `texcoord`, divided by 2 to
+   the scale_s and scale_t (GXSetIndTexOrder, GXSetIndTexCoordScale). */
 typedef struct sl_combiner_indirect {
     uint8_t texture;          /* 0 to 7 */
     uint8_t texcoord;         /* 0 to 7 */
     uint8_t scale_s, scale_t; /* 0 to 15 */
 } sl_combiner_indirect;
+
+/* Most coordinate generators one combiner has. */
+#define SL_COMBINER_MAX_TEXGENS 8
+
+/* What a coordinate generator makes. The values equal formats/gx's sl_gx_texgen_type's. */
+typedef enum sl_texgen_type {
+    SL_TEXGEN_MATRIX = 0, /* its source through its texture matrix, then its post matrix */
+    SL_TEXGEN_COLOR0 = 2, /* color 0's red and green as s and t */
+    SL_TEXGEN_COLOR1 = 3  /* color 1's */
+} sl_texgen_type;
+
+/* What a matrix generator reads from the mesh. The values equal formats/gx's sl_gx_texgen_row's. */
+typedef enum sl_texgen_source {
+    SL_TEXGEN_FROM_POSITION = 0,
+    SL_TEXGEN_FROM_NORMAL = 1,
+    SL_TEXGEN_FROM_COLOR = 2, /* color 0 */
+    SL_TEXGEN_FROM_BINORMAL = 3,
+    SL_TEXGEN_FROM_TANGENT = 4,
+    SL_TEXGEN_FROM_TEXCOORD0 = 5 /* to SL_TEXGEN_FROM_TEXCOORD0 + 7: texture coordinates 0 to 7 */
+} sl_texgen_source;
+
+/* A coordinate generator, as GXSetTexCoordGen2 sets one: a combiner with generators reads generator n's coordinates
+   as its coordinates n, where one without reads the mesh's set n. A matrix generator takes its source as (x, y, z,
+   1), a texture coordinate as (s, t, 1, 1) and the color as (r, g, b, a), with z read as 1 without abc1, and
+   multiplies it by the draw's texture matrix for it (sl_draw_desc.texture_xforms): its three rows give s, t and q
+   when projected, and its first two give s and t, with q 1, when not. With normalize, (s, t, q) is then made unit
+   length; the post matrix's three rows take (s, t, q, 1) to the coordinates. A projected generator's s and t are
+   divided by q at each fragment, unless q is 0 there. A color generator's s and t are the color's red and green,
+   0 to 1, and its q is 1. A source the mesh lacks reads 0. Particles take no generators: their coordinates are
+   always their own. */
+typedef struct sl_combiner_texgen {
+    uint8_t type;      /* sl_texgen_type */
+    uint8_t source;    /* sl_texgen_source, for a matrix generator; 0 for the others */
+    uint8_t projected; /* 1: three rows, then the division by q; 0: two */
+    uint8_t abc1;      /* 1: a position, normal, binormal, tangent or color keeps its z; 0: its z reads 1 */
+    uint8_t normalize; /* 1: (s, t, q) at unit length before the post matrix; 0: as it is */
+} sl_combiner_texgen;
 
 typedef struct sl_combiner_stage_indirect {
     uint8_t lookup;         /* the indirect lookup, 0 to 3; one past the combiner's count offsets nothing */
@@ -650,6 +689,8 @@ typedef struct sl_combiner_desc {
     uint8_t depth_texture;        /* sl_combiner_depth_texture */
     uint8_t depth_format;         /* sl_combiner_depth_format */
     uint8_t early_depth;          /* 1: the depth test and write come before the combiner; 0: after it */
+    uint8_t texgen_count;         /* 0 to SL_COMBINER_MAX_TEXGENS; 0: the mesh's coordinates, as they are */
+    sl_combiner_texgen texgens[SL_COMBINER_MAX_TEXGENS]; /* those past the count are ignored */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's
@@ -750,8 +791,8 @@ SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
    frame can refer to it: later, never during the call. A stale or zero handle is ignored. Game thread. */
 SL_API void sl_mesh_release(sl_mesh mesh);
 /* Creates a material; the zero handle as for sl_mesh_create, and for a combiner whose stage count is outside 1 to
-   SL_COMBINER_MAX_STAGES, whose stages or swap tables hold a value outside its field's range, or whose comparisons
-   have a bias or a scale, and for a custom blend whose factor or op is unknown. Game thread. */
+   SL_COMBINER_MAX_STAGES, whose stages, swap tables or generators hold a value outside its field's range, or whose
+   comparisons have a bias or a scale, and for a custom blend whose factor or op is unknown. Game thread. */
 SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);
@@ -891,6 +932,13 @@ typedef struct sl_draw_desc {
     /* The combiner's starting registers and konst colors, for a combiner material. Copied; NULL: all 0. */
     const sl_combiner_params* combiner_params;
     sl_anchor anchor; /* in a view anchored SL_ANCHOR_STRETCH; other views ignore it. 0: centered */
+    /* A combiner's generators' matrices (sl_combiner_texgen), as transforms of this frame, which blend by id as the
+       others do: entry n is generator n's texture matrix and entry SL_COMBINER_MAX_TEXGENS + n its post matrix. A
+       zero handle, or an entry past the count, is the identity. Record them with SL_XF_LERP, as a projection's rows
+       do not decompose, and snap one that jumps, such as a scroll that wraps around (SL_XF_SNAP); they snap with a
+       cut of the draw's view, but do not count toward detecting one. Copied. */
+    const sl_xform* texture_xforms;
+    uint32_t texture_xform_count; /* at most 2 * SL_COMBINER_MAX_TEXGENS */
 } sl_draw_desc;
 
 /* Begins the frame to record. NULL when the module is stopped or a frame is already being recorded. Game
@@ -917,9 +965,9 @@ SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world
 SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags);
 
 /* Adds a draw in a view of this frame. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view or transform
-   not of this frame, xform_count without xforms, texture_count without textures or texture_count above
-   SL_DRAW_MAX_TEXTURES; SL_ERROR_BUSY when the frame's draws, transform references or texture references are
-   full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
+   not of this frame, xform_count without xforms, texture_count without textures, texture_count above
+   SL_DRAW_MAX_TEXTURES, texture_xform_count without texture_xforms or above 2 * SL_COMBINER_MAX_TEXGENS;
+   SL_ERROR_BUSY when the frame's draws, transform references or texture references are full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
 SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
 /* Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing

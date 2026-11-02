@@ -78,7 +78,7 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     for (uint32_t i = 0; i < desc.attribute_count; ++i) {
         const sl_vertex_attribute& a = desc.attributes[i];
         const uint32_t size = vertex_format_size(raw(a.format));
-        if (raw(a.semantic) > SL_VERTEX_TEXCOORD7 || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
+        if (raw(a.semantic) > SL_VERTEX_TANGENT || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
             return false;
     }
     switch (raw(desc.index_format)) {
@@ -104,11 +104,22 @@ bool valid_stage_indirect(const sl_combiner_stage_indirect& s) {
            s.bump_alpha <= SL_ITBA_U && s.matrix <= 15 && s.wrap_s <= 7 && s.wrap_t <= 7 && s.add_prev <= 1;
 }
 
-// The stages up to the count, the indirect lookups up to theirs and the swap tables; a konst selection may be one of
-// the values that read 0.
+// A coordinate generator: a matrix one's source, and its switches.
+bool valid_texgen(const sl_combiner_texgen& t) {
+    const bool type = t.type == SL_TEXGEN_MATRIX || t.type == SL_TEXGEN_COLOR0 || t.type == SL_TEXGEN_COLOR1;
+    return type && t.source <= SL_TEXGEN_FROM_TEXCOORD0 + 7 && (t.type == SL_TEXGEN_MATRIX || t.source == 0) &&
+           t.projected <= 1 && t.abc1 <= 1 && t.normalize <= 1;
+}
+
+// The stages up to the count, the indirect lookups and generators up to theirs and the swap tables; a konst
+// selection may be one of the values that read 0.
 bool valid_combiner(const sl_combiner_desc& c) {
-    if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES || c.indirect_count > SL_COMBINER_MAX_INDIRECTS)
+    if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES || c.indirect_count > SL_COMBINER_MAX_INDIRECTS ||
+        c.texgen_count > SL_COMBINER_MAX_TEXGENS)
         return false;
+    for (uint32_t n = 0; n < c.texgen_count; ++n)
+        if (!valid_texgen(c.texgens[n]))
+            return false;
     for (uint32_t j = 0; j < c.indirect_count; ++j) {
         const sl_combiner_indirect& ind = c.indirects[j];
         if (ind.texture >= SL_DRAW_MAX_TEXTURES || ind.texcoord > 7 || ind.scale_s > 15 || ind.scale_t > 15)
@@ -170,7 +181,8 @@ uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : 
 
 // What a batch's draws share: everything but their transforms and anchor, the color as its bits.
 struct DrawState {
-    uint32_t mesh, first, count, material, xform_count, texture_count, cls, flags, params, color[4];
+    uint32_t mesh, first, count, material, xform_count, texture_count, cls, flags, params, texture_xform_count,
+        color[4];
 };
 static_assert(std::has_unique_object_representations_v<DrawState>);
 
@@ -184,6 +196,7 @@ DrawState draw_state(const sl_draw_desc& d) {
                 raw(d.cls),
                 d.flags,
                 d.combiner_params != nullptr,
+                d.texture_xform_count,
                 {}};
     std::memcpy(s.color, &d.color, sizeof s.color);
     return s;
@@ -194,7 +207,9 @@ bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
     return std::memcmp(&sa, &sb, sizeof sa) == 0 &&
            (!a.texture_count ||
             std::memcmp(a.textures, b.textures, sizeof(sl_texture_binding) * a.texture_count) == 0) &&
-           (!a.combiner_params || std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) == 0);
+           (!a.combiner_params || std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) == 0) &&
+           (!a.texture_xform_count ||
+            std::memcmp(a.texture_xforms, b.texture_xforms, sizeof(sl_xform) * a.texture_xform_count) == 0);
 }
 
 uint64_t state_hash(const sl_draw_desc& d) {
@@ -204,6 +219,8 @@ uint64_t state_hash(const sl_draw_desc& d) {
         h = sl_hash64(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
     if (d.combiner_params)
         h = sl_hash64(d.combiner_params, sizeof(sl_combiner_params), h);
+    if (d.texture_xform_count)
+        h = sl_hash64(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
     return h;
 }
 
@@ -414,6 +431,9 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
         m.combiner.indirect_count = desc.combiner->indirect_count;
         std::memcpy(m.combiner.indirects, desc.combiner->indirects,
                     sizeof(sl_combiner_indirect) * desc.combiner->indirect_count);
+        m.combiner.texgen_count = desc.combiner->texgen_count;
+        std::memcpy(m.combiner.texgens, desc.combiner->texgens,
+                    sizeof(sl_combiner_texgen) * desc.combiner->texgen_count);
     }
     copy_name(m.name, desc.debug_name);
     sink_->material_created(id, m);
@@ -590,14 +610,20 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
     bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms) &&
-                 (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES;
+                 (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES &&
+                 (desc.texture_xform_count == 0 || desc.texture_xforms) &&
+                 desc.texture_xform_count <= 2 * SL_COMBINER_MAX_TEXGENS;
     for (uint32_t i = 0; valid && i < desc.xform_count; ++i)
         valid = desc.xforms[i].id != 0 && desc.xforms[i].id <= frame->xform_count;
+    // A texture matrix's zero handle is the identity.
+    for (uint32_t i = 0; valid && i < desc.texture_xform_count; ++i)
+        valid = desc.texture_xforms[i].id <= frame->xform_count;
     if (!valid) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (frame->draw_count == caps_.draws || desc.xform_count > caps_.xform_refs - frame->ref_count ||
+    const uint64_t ref_count = uint64_t{desc.xform_count} + desc.texture_xform_count;
+    if (frame->draw_count == caps_.draws || ref_count > caps_.xform_refs - frame->ref_count ||
         desc.texture_count > caps_.texture_refs - frame->texture_ref_count) {
         count_overflow();
         return SL_ERROR_BUSY;
@@ -605,7 +631,10 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     sl_xform* refs = frame->refs.data() + frame->ref_count;
     if (desc.xform_count)
         std::memcpy(refs, desc.xforms, sizeof(sl_xform) * desc.xform_count);
-    frame->ref_count += desc.xform_count;
+    sl_xform* texture_refs = refs + desc.xform_count;
+    if (desc.texture_xform_count)
+        std::memcpy(texture_refs, desc.texture_xforms, sizeof(sl_xform) * desc.texture_xform_count);
+    frame->ref_count += static_cast<uint32_t>(ref_count);
     sl_texture_binding* textures = frame->texture_refs.data() + frame->texture_ref_count;
     if (desc.texture_count)
         std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
@@ -621,6 +650,7 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     d.desc.xforms = desc.xform_count ? refs : nullptr;
     d.desc.textures = desc.texture_count ? textures : nullptr;
     d.desc.combiner_params = params;
+    d.desc.texture_xforms = desc.texture_xform_count ? texture_refs : nullptr;
     return SL_OK;
 }
 
@@ -853,6 +883,9 @@ void Renderer::prepare(Frame& f) {
             continue;
         for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
             cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
+        for (uint32_t r = 0; r < draw.desc.texture_xform_count; ++r)
+            if (draw.desc.texture_xforms[r].id)
+                cause[draw.desc.texture_xforms[r].id - 1] = SL_SNAP_CUT;
         if (is_frame_mesh(draw.desc.mesh.id) && draw.desc.mesh.id <= f.mesh_count)
             mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
     }

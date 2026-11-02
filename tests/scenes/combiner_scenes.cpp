@@ -997,3 +997,306 @@ SCENE(combiner_depth, 0) {
         }
     });
 }
+
+namespace {
+
+// A vertex for the coordinate generators: a combiner vertex with a normal, a binormal and a tangent.
+struct GeneratorVertex {
+    float x, y, z;
+    sl_vec4 color0, color1;
+    float u0, v0, u1, v1;
+    float normal[3], binormal[3], tangent[3];
+};
+
+const sl_vertex_attribute generator_attributes[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},   {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12},
+    {SL_VERTEX_COLOR1, SL_VERTEX_FLOAT4, 28},    {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 44},
+    {SL_VERTEX_TEXCOORD1, SL_VERTEX_FLOAT2, 52}, {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 60},
+    {SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 72},  {SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 84},
+};
+
+// The rows of a texture or post matrix: s, t and q from (x, y, z, 1).
+sl_mat34 rows(sl_vec4 s, sl_vec4 t, sl_vec4 q = {0, 0, 1, 0}) {
+    return {{{s.x, s.y, s.z, s.w}, {t.x, t.y, t.z, t.w}, {q.x, q.y, q.z, q.w}}};
+}
+
+sl_mat34 translate(float s, float t) { return rows({1, 0, 0, s}, {0, 1, 0, t}); }
+
+// A cell whose one stage shows texture 0 at coordinates `texcoord`, its generators' matrices by draw entry
+// (sl_draw_desc.texture_xforms), and whether its square has the vectors or is a frame mesh.
+struct GeneratorCell {
+    Cell cell;
+    sl_mat34 matrices[2 * SL_COMBINER_MAX_TEXGENS];
+    uint32_t matrix_mask = 0; // entries without a bit are the zero handle
+    float normal[3] = {}, binormal[3] = {}, tangent[3] = {};
+    bool vectors = false;
+    bool frame_mesh = false;
+
+    GeneratorCell& gen(sl_combiner_texgen g) {
+        cell.combiner.texgens[cell.combiner.texgen_count++] = g;
+        return *this;
+    }
+    GeneratorCell& matrix(uint32_t entry, const sl_mat34& m) {
+        matrices[entry] = m;
+        matrix_mask |= 1u << entry;
+        return *this;
+    }
+};
+
+GeneratorCell generator_cell(uint8_t texcoord = 0) {
+    sl_combiner_stage s = stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC),
+                                unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA));
+    s.texture = 0;
+    s.texcoord = texcoord;
+    GeneratorCell g;
+    g.cell = cell(s);
+    return g;
+}
+
+sl_combiner_texgen from(uint8_t source, uint8_t projected = 0, uint8_t abc1 = 1, uint8_t normalize = 0) {
+    return {SL_TEXGEN_MATRIX, source, projected, abc1, normalize};
+}
+
+// Cell i's square as a mesh, or as a frame mesh of the frame being recorded.
+sl_mesh generator_mesh(int index, const GeneratorCell& g, sl_frame* frame) {
+    const Cell& c = g.cell;
+    const float x = static_cast<float>(index % 8 * 20 + 2), y = static_cast<float>(index / 8 * 20 + 2);
+    const float x0 = clip_x(x), x1 = clip_x(x + 16), y0 = clip_y(y + 16), y1 = clip_y(y);
+    const auto vertex = [&](float vx, float vy) {
+        return GeneratorVertex{vx,
+                               vy,
+                               0.5f,
+                               c.color0,
+                               c.color1,
+                               c.uv0[0],
+                               c.uv0[1],
+                               c.uv1[0],
+                               c.uv1[1],
+                               {g.normal[0], g.normal[1], g.normal[2]},
+                               {g.binormal[0], g.binormal[1], g.binormal[2]},
+                               {g.tangent[0], g.tangent[1], g.tangent[2]}};
+    };
+    const GeneratorVertex vertices[] = {vertex(x0, y0), vertex(x1, y0), vertex(x1, y1), vertex(x0, y1)};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 4;
+    desc.vertex_stride = sizeof(GeneratorVertex);
+    desc.attributes = generator_attributes;
+    desc.attribute_count = g.vectors ? 8 : 5;
+    desc.index_count = 6;
+    desc.index_format = SL_INDEX_U16;
+    desc.vertices = vertices;
+    desc.indices = indices;
+    const sl_mesh m = frame ? sl_frame_mesh(frame, static_cast<uint64_t>(index) + 1, &desc) : sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// Texel (x, y) of the 8 by 8 texture the generator scene samples: x * 32 + 16, y * 32 + 16, 100, 255.
+std::vector<uint8_t> grid_texels() {
+    std::vector<uint8_t> texels;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            texels.insert(texels.end(), {static_cast<uint8_t>(x * 32 + 16), static_cast<uint8_t>(y * 32 + 16), 100,
+                                         255});
+    return texels;
+}
+
+} // namespace
+
+// Coordinate generators (sl_combiner_texgen) with the draw's texture and post matrices, each cell showing the texel
+// of the 8 by 8 grid texture its coordinates land on, x * 32 + 16, y * 32 + 16, 100, 255, nearest and clamped: each
+// comment gives the texel. Every coordinate lands in a texel's middle half, and the squares are flat, so position
+// generators read z, 0.5.
+SCENE(combiner_texgen, 0) {
+    constexpr float e = 1.0f / 8.0f; // a texel
+    constexpr uint8_t texcoord1 = SL_TEXGEN_FROM_TEXCOORD0 + 1;
+    std::vector<GeneratorCell> cells;
+    // 2, 5: no generators, the mesh's coordinates.
+    {
+        GeneratorCell g = generator_cell();
+        g.cell.uv0[0] = 2.5f * e;
+        g.cell.uv0[1] = 5.5f * e;
+        cells.push_back(g);
+    }
+    // 1, 6: texture coordinates 0 through the identity, two zero handles.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0));
+        g.cell.uv0[0] = 1.5f * e;
+        g.cell.uv0[1] = 6.5f * e;
+        cells.push_back(g);
+    }
+    // 5, 3: texture coordinates 1, 3.5 and 4.5 texels, moved 2 and -1 texels by the texture matrix, as coordinates 0.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(texcoord1)).matrix(0, translate(2 * e, -e));
+        g.cell.uv1[0] = 3.5f * e;
+        g.cell.uv1[1] = 4.5f * e;
+        cells.push_back(g);
+    }
+    // 3, 1: the stage reads generator 2, coordinates 0 of 0.8125 and 0.3125 halved by texture matrix 2.
+    {
+        GeneratorCell g = generator_cell(2);
+        g.gen(from(texcoord1)).gen(from(texcoord1)).gen(from(SL_TEXGEN_FROM_TEXCOORD0));
+        g.matrix(2, rows({0.5f, 0, 0, 0}, {0, 0.5f, 0, 0}));
+        g.cell.uv0[0] = 0.8125f;
+        g.cell.uv0[1] = 0.3125f;
+        cells.push_back(g);
+    }
+    // 3, 2: the position, z 0.5 read with abc1, times 0.25 plus 0.3125 and times 0.5 plus 0.0625.
+    // 4, 4: the same without abc1, which reads z as 1.
+    const sl_mat34 from_z = rows({0, 0, 0.25f, 0.3125f}, {0, 0, 0.5f, 0.0625f});
+    for (int abc1 : {1, 0}) {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_POSITION, 0, static_cast<uint8_t>(abc1))).matrix(0, from_z);
+        cells.push_back(g);
+    }
+    // 5, 2: projected, coordinates 0 of 1.375 and 0.625 divided by a q of 2.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0, 1)).matrix(0, rows({1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 2}));
+        g.cell.uv0[0] = 1.375f;
+        g.cell.uv0[1] = 0.625f;
+        cells.push_back(g);
+    }
+    // 3, 4: projected with a q of 0, which is not divided.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0, 1)).matrix(0, rows({1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 0}));
+        g.cell.uv0[0] = 3.5f * e;
+        g.cell.uv0[1] = 4.5f * e;
+        cells.push_back(g);
+    }
+
+    // 5, 6: color 0's red and green, 0.6875 and 0.8125.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen({SL_TEXGEN_COLOR0, 0, 0, 0, 0});
+        g.cell.color0 = {0.6875f, 0.8125f, 0, 1};
+        cells.push_back(g);
+    }
+    // 1, 3: color 1's, 0.1875 and 0.4375.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen({SL_TEXGEN_COLOR1, 0, 0, 0, 0});
+        g.cell.color1 = {0.1875f, 0.4375f, 0, 1};
+        cells.push_back(g);
+    }
+    // 4, 2: color 0 through a matrix, its blue, 0.5625, and half its alpha, 0.3125.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_COLOR)).matrix(0, rows({0, 0, 1, 0}, {0, 0, 0, 0.5f}));
+        g.cell.color0 = {0, 0, 0.5625f, 0.625f};
+        cells.push_back(g);
+    }
+    // 4, 1: the normal; 0, 7: the binormal; 7, 0: the tangent, of a mesh with all three.
+    for (uint8_t source : {SL_TEXGEN_FROM_NORMAL, SL_TEXGEN_FROM_BINORMAL, SL_TEXGEN_FROM_TANGENT}) {
+        GeneratorCell g = generator_cell();
+        g.gen(from(source));
+        g.vectors = true;
+        const float vectors[3][3] = {{0.5625f, 0.1875f, 0}, {0.0625f, 0.9375f, 0}, {0.9375f, 0.0625f, 0}};
+        for (int k = 0; k < 3; ++k) {
+            g.normal[k] = vectors[0][k];
+            g.binormal[k] = vectors[1][k];
+            g.tangent[k] = vectors[2][k];
+        }
+        cells.push_back(g);
+    }
+    // 2, 3: coordinates 0 of 3 and 4 with a q of 0, normalized to 0.6, 0.8 and 0, then halved by the post matrix.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0, 1, 1, 1)).matrix(0, rows({1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 0}));
+        g.matrix(SL_COMBINER_MAX_TEXGENS, rows({0.5f, 0, 0, 0}, {0, 0.5f, 0, 0}));
+        g.cell.uv0[0] = 3;
+        g.cell.uv0[1] = 4;
+        cells.push_back(g);
+    }
+    // 7, 6: coordinates 0 of 0.5 and 0.5 moved by the post matrix alone.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0)).matrix(SL_COMBINER_MAX_TEXGENS, translate(0.4375f, 0.3125f));
+        g.cell.uv0[0] = g.cell.uv0[1] = 0.5f;
+        cells.push_back(g);
+    }
+    // 0, 4: texture coordinates 5, which the mesh lacks, read 0, then moved.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0 + 5)).matrix(0, translate(0.5f * e, 4.5f * e));
+        cells.push_back(g);
+    }
+    // 0, 0: the stage reads coordinates 1, past the one generator, which read 0, not the mesh's.
+    {
+        GeneratorCell g = generator_cell(1);
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0));
+        g.cell.uv1[0] = g.cell.uv1[1] = 4.5f * e;
+        cells.push_back(g);
+    }
+    // In order, so each takes over the uniforms the last pushed: 3, 6: a frame mesh, which blends its vertices,
+    // generating from coordinates 1; 6, 1: a frame mesh without generators; 5, 5: a mesh with them; 6, 4: a frame
+    // mesh with them again.
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(texcoord1)).matrix(0, translate(2 * e, -e));
+        g.cell.uv1[0] = 1.5f * e;
+        g.cell.uv1[1] = 7.5f * e;
+        g.frame_mesh = true;
+        cells.push_back(g);
+    }
+    {
+        GeneratorCell g = generator_cell();
+        g.cell.uv0[0] = 6.5f * e;
+        g.cell.uv0[1] = 1.5f * e;
+        g.frame_mesh = true;
+        cells.push_back(g);
+    }
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0)).matrix(0, translate(e, e));
+        g.cell.uv0[0] = g.cell.uv0[1] = 4.5f * e;
+        cells.push_back(g);
+    }
+    {
+        GeneratorCell g = generator_cell();
+        g.gen(from(SL_TEXGEN_FROM_TEXCOORD0)).matrix(0, translate(-e, 4 * e));
+        g.cell.uv0[0] = 7.5f * e;
+        g.cell.uv0[1] = 0.5f * e;
+        g.frame_mesh = true;
+        cells.push_back(g);
+    }
+
+    std::vector<sl_mesh> meshes(cells.size(), sl_mesh{0});
+    std::vector<sl_material> materials;
+    for (size_t i = 0; i < cells.size(); ++i) {
+        if (!cells[i].frame_mesh)
+            meshes[i] = generator_mesh(static_cast<int>(i), cells[i], nullptr);
+        materials.push_back(combiner_material(cells[i].cell));
+    }
+    const std::vector<uint8_t> texels = grid_texels();
+    const sl_texture_binding grid = bind(texture(8, 8, SL_TEXTURE_RGBA8, texels.data()));
+    frame([&](sl_frame* f) {
+        const sl_view_desc desc = view(bytes(51, 77, 102, 255));
+        const sl_view v = sl_frame_view(f, &desc);
+        for (size_t i = 0; i < cells.size(); ++i) {
+            const GeneratorCell& g = cells[i];
+            sl_xform xforms[2 * SL_COMBINER_MAX_TEXGENS] = {};
+            uint32_t count = 0;
+            for (uint32_t entry = 0; entry < 2 * SL_COMBINER_MAX_TEXGENS; ++entry)
+                if (g.matrix_mask & (1u << entry)) {
+                    xforms[entry] = sl_xform_set(f, 0, &g.matrices[entry], SL_XF_LERP);
+                    REQUIRE(xforms[entry].id != 0);
+                    count = entry + 1;
+                }
+            sl_draw_desc d{};
+            d.mesh = g.frame_mesh ? generator_mesh(static_cast<int>(i), g, f) : meshes[i];
+            d.material = materials[i];
+            d.color = white;
+            d.textures = &grid;
+            d.texture_count = 1;
+            d.combiner_params = &g.cell.params;
+            d.texture_xforms = count ? xforms : nullptr;
+            d.texture_xform_count = count;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+        }
+    });
+}

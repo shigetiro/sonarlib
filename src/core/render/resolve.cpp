@@ -314,18 +314,25 @@ void Renderer::detect_cuts(const Frame& cur) {
             }
         }
     }
-    // Everything a cut view's draws use that would have blended, or jumped, snaps as the cut.
+    // Everything a cut view's draws use that would have blended, or jumped, snaps as the cut, texture matrices
+    // included, though only the placing transforms count toward the detection.
+    const auto snap = [this](sl_xform x) {
+        if (x.id == 0)
+            return;
+        const uint32_t i = x.id - 1;
+        if (xform_match_[i] != none || jumped(xform_cause_[i])) {
+            xform_match_[i] = none;
+            xform_cause_[i] = SL_SNAP_AUTO_CUT;
+        }
+    };
     for (uint32_t d = 0; d < cur.draw_count; ++d) {
         const sl_resolved_draw& draw = cur.draws[d];
         if (!cut_detected(draw.view.id - 1))
             continue;
-        for (uint32_t r = 0; r < draw.desc.xform_count; ++r) {
-            const uint32_t i = draw.desc.xforms[r].id - 1;
-            if (xform_match_[i] != none || jumped(xform_cause_[i])) {
-                xform_match_[i] = none;
-                xform_cause_[i] = SL_SNAP_AUTO_CUT;
-            }
-        }
+        for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
+            snap(draw.desc.xforms[r]);
+        for (uint32_t r = 0; r < draw.desc.texture_xform_count; ++r)
+            snap(draw.desc.texture_xforms[r]);
     }
 }
 

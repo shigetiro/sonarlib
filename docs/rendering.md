@@ -193,6 +193,8 @@ The presenter renders submitted frames as many times as the display needs, blend
 
 **Deferred release.** A released mesh, material or texture lives on while a frame that may use it is still in a slot. That is any frame up to the one recording when it was released. The module destroys it at a later begin, submit, create or release, once every such frame has left the slots. A frame that begins after the release must not use it; the null sink reports it if it does.
 
+In deterministic mode each tick boundary moves the presenter's pair up to the two latest frames, and the older of them counts as in use until the next boundary, whether or not a present has moved past it. When a released resource goes, and which slot the next create reuses, then never depends on how many presents ran.
+
 **Identity.** `SL_ID(owner, ordinal)` is a 64-bit key. Its top bit is set, so it is never 0. The owner is mixed into 39 bits and the ordinal takes the low 24. Between `sl_owner_begin` and `sl_owner_end`, a transform set with id 0 gets the owner's next ordinal, which is `SL_ID(owner, n)`. Transforms with id 0 outside an owner have no identity.
 
 **Blending.** `sl_render_present(alpha)` matches the current frame's transforms with the previous frame's by id, then blends:

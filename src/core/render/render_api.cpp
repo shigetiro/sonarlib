@@ -58,9 +58,9 @@ void render_shutdown() {
     mem_delete(renderer);
 }
 
-void render_tick_boundary(uint64_t sim_ns) {
+void render_tick_boundary(uint64_t sim_ns, bool latch) {
     if (Use r; r)
-        r->tick(sim_ns);
+        r->tick(sim_ns, latch);
 }
 
 } // namespace sonar

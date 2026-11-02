@@ -1114,6 +1114,40 @@ TEST_CASE("a released resource lives until no queued or presented frame can use 
     CHECK_EQ(sl_frame_submit(next), SL_OK);
 }
 
+TEST_CASE("latched at each tick, presents never decide when a released resource goes") {
+    uint32_t reused[2] = {};
+    for (const bool presents : {false, true}) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        const sl_mesh kept = make_mesh();
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        const uint64_t id = SL_ID(1, 0);
+        const Mat34 world;
+
+        submit_frame(mesh, material, &id, &world, 1); // frame 1
+        sl_mesh_release(mesh);
+        submit_frame(kept, material, &id, &world, 1); // frame 2
+        sonar::render_tick_boundary(0, true);          // 1 is in use until the next latch
+        submit_frame(kept, material, &id, &world, 1); // frame 3
+        submit_frame(kept, material, &id, &world, 1); // frame 4
+        // Unlatched, this present would let go of 1 and 2, and frame 5's begin would destroy the mesh.
+        if (presents)
+            REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        submit_frame(kept, material, &id, &world, 1); // frame 5
+        CHECK_EQ(stats().pending_releases, 1u);
+        CHECK_EQ(stats().meshes, 2u);
+        sonar::render_tick_boundary(33'000'000, true); // now 4, which the presenter moves past
+        submit_frame(kept, material, &id, &world, 1);  // frame 6: its begin destroys the mesh
+        CHECK_EQ(stats().pending_releases, 0u);
+        CHECK_EQ(stats().meshes, 1u);
+        reused[presents] = make_mesh().id;
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(stats().problems, 0u);
+    }
+    CHECK_EQ(reused[0], reused[1]);
+}
+
 TEST_CASE("transforms blend by identity between the two latest frames") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

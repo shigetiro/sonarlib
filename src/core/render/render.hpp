@@ -89,8 +89,11 @@ class Renderer {
     }
 
     // ---- Any thread ----
-    // A tick began at sim_ns of simulation time: frames begun from now on are stamped with it.
-    void tick(uint64_t sim_ns) { tick_sim_ns_.store(sim_ns, std::memory_order_release); }
+    // A tick began at sim_ns of simulation time: frames begun from now on are stamped with it. With latch, as in
+    // deterministic mode, the presenter's pair moves up to the two latest frames, and the older of them counts as in
+    // use until the next latch, so when a released resource goes, and which handle the next create gets, never
+    // depends on when presents ran. Any thread; with latch, while the game records nothing.
+    void tick(uint64_t sim_ns, bool latch);
     uint64_t frame_hash() const { return last_hash_.load(std::memory_order_relaxed); }
     void stats(sl_render_stats& out) const;
 
@@ -120,7 +123,7 @@ class Renderer {
     void wait_prepared(uint32_t slot, std::atomic<uint64_t>& waits, std::atomic<uint64_t>& wait_ns);
     // Destroys released resources no frame in a slot can still use.
     void collect();
-    uint64_t oldest_in_use(); // the oldest serial in a slot; UINT64_MAX when none
+    uint64_t oldest_in_use(); // the oldest serial in a slot or latched; UINT64_MAX when none
     // Presenter: matches the pair's transforms, views and draws. prev may be null.
     void match(const Frame* prev, const Frame& cur);
     // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
@@ -145,8 +148,12 @@ class Renderer {
     Vector<Pending> pending_;
     uint32_t pending_count_ = 0;
 
-    // Slot roles, under mutex_. latest_[1] is the newest submitted frame, held_ the presenter's pair.
+    // Slot roles, under mutex_. latest_[1] is the newest submitted frame, held_ the presenter's pair. latched_ is
+    // the older serial of the pair the last latch took, UINT64_MAX before one; presents only move past it. A
+    // present holds present_mutex_ throughout, so a latch never moves the pair it is showing.
+    std::mutex present_mutex_;
     std::mutex mutex_;
+    uint64_t latched_ = UINT64_MAX;
     uint32_t recording_slot_ = none;
     uint32_t latest_[2] = {none, none};
     uint32_t held_[2] = {none, none};
@@ -235,7 +242,7 @@ namespace sonar {
 // The library's renderer, for sl_shutdown: shuts it down before the window system.
 void render_shutdown();
 // The runtime's tick boundary: stamps the frames begun from now on with the tick's simulation time, which the
-// history-gap snap compares. Any thread.
-void render_tick_boundary(uint64_t sim_ns);
+// history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.
+void render_tick_boundary(uint64_t sim_ns, bool latch = false);
 
 } // namespace sonar

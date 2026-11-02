@@ -460,9 +460,23 @@ void Renderer::texture_release(sl_texture texture) {
     collect();
 }
 
-uint64_t Renderer::oldest_in_use() {
-    uint64_t oldest = UINT64_MAX;
+void Renderer::tick(uint64_t sim_ns, bool latch) {
+    tick_sim_ns_.store(sim_ns, std::memory_order_release);
+    if (!latch)
+        return;
+    std::lock_guard presenting(present_mutex_);
     std::lock_guard lock(mutex_);
+    held_[0] = latest_[0];
+    held_[1] = latest_[1];
+    latched_ = UINT64_MAX;
+    for (const uint32_t slot : latest_)
+        if (slot != none)
+            latched_ = std::min(latched_, frames_[slot].serial);
+}
+
+uint64_t Renderer::oldest_in_use() {
+    std::lock_guard lock(mutex_);
+    uint64_t oldest = latched_;
     for (const uint32_t slot : {recording_slot_, latest_[0], latest_[1], held_[0], held_[1]})
         if (slot != none)
             oldest = std::min(oldest, frames_[slot].serial);

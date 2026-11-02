@@ -226,7 +226,7 @@ In normal play, interrupt context follows real time: the audio device's clock, t
 | Read and card completions | At the next tick boundary |
 | Depth and occlusion query results | After the port's fixed delay in ticks ([rendering.md](rendering.md)) |
 
-Presentation, audio output and input sampling stay on real time. Only what the game can observe moves.
+Presentation, audio output and input sampling stay on real time. Only what the game can observe moves. Presentation still decides nothing the game sees: the frames a release waits for change only at tick boundaries, so which handle a create returns after a release follows the ticks ([rendering.md](rendering.md)).
 
 **Switch.** Switch games are written for several cores, with real synchronization. They use real threads and fibers directly; Xenoblade 2's job system uses fibers. The token model does not apply to them.
 

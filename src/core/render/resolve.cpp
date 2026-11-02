@@ -385,6 +385,7 @@ void Renderer::track_motion(const Frame& cur) {
 }
 
 sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
+    std::lock_guard presenting(present_mutex_);
     uint32_t prev_slot, cur_slot;
     {
         std::lock_guard lock(mutex_);

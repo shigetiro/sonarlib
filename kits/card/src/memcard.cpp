@@ -1,0 +1,900 @@
+// The virtual memory card (memcard.h): each slot's card in memory, every file as its GCI bytes, written through to
+// the save store. One lock guards the slots; it is never held across a core os call or a callback, since raising the
+// completion interrupt may deliver it at once and its callback may call back in.
+#include <sonar/base/endian.h>
+#include <sonar/base/log.h>
+#include <sonar/base/vector.hpp>
+#include <sonar/card/memcard.h>
+#include <sonar/os.h>
+
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+namespace {
+
+constexpr const char* log_module = "card";
+constexpr const char* gci_section = "card.gci";
+constexpr const char* header_section = "card.header";
+constexpr uint32_t section_version = 1;
+constexpr size_t header_bytes = 32 + 2 + 2 + 2;        // serial, device ID, size in megabits, encoding
+constexpr size_t max_card_name = SL_SAVE_MAX_NAME - 5; // room for "-f<slot>"
+constexpr uint8_t settable_permissions = SL_CARD_PERM_PUBLIC | SL_CARD_PERM_NO_COPY | SL_CARD_PERM_NO_MOVE;
+
+struct File {
+    bool used = false;
+    sl_card_dir_entry entry{};
+    sonar::Vector<uint8_t> gci; // the entry's 64 bytes, kept encoded from `entry` when written, then the blocks
+};
+
+struct Delivery {
+    bool pending = false;
+    sl_memcard_callback fn = nullptr;
+    void* user = nullptr;
+    int32_t result = SL_MEMCARD_READY;
+};
+
+struct Slot {
+    bool inserted = false;
+    bool mounted = false;
+    bool broken = false; // the header save is damaged
+    bool busy = false;
+    char name[max_card_name + 1] = {};
+    uint8_t serial[32] = {};
+    uint16_t device_id = 0;
+    uint16_t size_mbits = 0;
+    uint16_t encoding = 0;
+    uint32_t used_blocks = 0;
+    int32_t result = SL_MEMCARD_NO_CARD;
+    sl_memcard_callback detach = nullptr;
+    void* detach_user = nullptr;
+    File files[SL_CARD_MAX_FILES];
+    Delivery op;
+    Delivery detached;
+};
+
+struct Kit {
+    std::mutex m;
+    bool started = false;
+    sl_memcard_desc desc{};
+    sl_os_irq irq{};
+    Slot slots[SL_MEMCARD_SLOTS];
+};
+
+Kit& kit() {
+    static Kit k;
+    return k;
+}
+
+bool has_store() { return kit().desc.store.id != 0; }
+
+uint32_t now_seconds() { return static_cast<uint32_t>(sl_os_ticks() / sl_os_time_base_hz()); }
+
+uint32_t data_blocks(const Slot& s) {
+    return uint32_t{s.size_mbits} * (SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE) - SL_CARD_SYSTEM_BLOCKS;
+}
+
+bool valid_card_name(const char* name) {
+    const size_t n = name ? std::strlen(name) : 0;
+    if (n == 0 || n > max_card_name)
+        return false;
+    for (size_t i = 0; i < n; ++i) {
+        const char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool valid_mbits(uint32_t mbits) {
+    return mbits == 4 || mbits == 8 || mbits == 16 || mbits == 32 || mbits == 64 || mbits == 128;
+}
+
+void file_save_name(const Slot& s, uint32_t file_no, char (&out)[SL_SAVE_MAX_NAME + 1]) {
+    std::snprintf(out, sizeof out, "%s-f%03u", s.name, static_cast<unsigned>(file_no));
+}
+
+// ---- Who may reach a file ----
+
+bool owns(const sl_card_dir_entry& e) {
+    const sl_memcard_desc& d = kit().desc;
+    return std::memcmp(e.game_code, d.game_code, 4) == 0 && std::memcmp(e.maker_code, d.maker_code, 2) == 0;
+}
+
+bool readable(const sl_card_dir_entry& e) { return owns(e) || (e.permissions & SL_CARD_PERM_PUBLIC) != 0; }
+
+// The entry naming the game's file `name`, for comparing; false when the name is longer than a card's.
+bool name_entry(const char* name, sl_card_dir_entry* out) {
+    if (!name || std::strlen(name) > SL_CARD_NAME_MAX)
+        return false;
+    std::memset(out, 0, sizeof *out);
+    std::memcpy(out->game_code, kit().desc.game_code, 4);
+    std::memcpy(out->maker_code, kit().desc.maker_code, 2);
+    std::memcpy(out->file_name, name, std::strlen(name));
+    return true;
+}
+
+// The slot holding a file the same as `key`, or SL_CARD_MAX_FILES.
+uint32_t find_file(const Slot& s, const sl_card_dir_entry& key) {
+    for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i)
+        if (s.files[i].used && sl_card_dir_entry_same_file(&s.files[i].entry, &key))
+            return i;
+    return SL_CARD_MAX_FILES;
+}
+
+// ---- The save store ----
+
+bool write_header(const Slot& s) {
+    if (!has_store())
+        return true;
+    uint8_t bytes[header_bytes];
+    std::memcpy(bytes, s.serial, 32);
+    sl_store_be16(bytes + 32, s.device_id);
+    sl_store_be16(bytes + 34, s.size_mbits);
+    sl_store_be16(bytes + 36, s.encoding);
+    const sl_save_section section{header_section, section_version, bytes, sizeof bytes};
+    sl_save_write_desc desc{};
+    desc.name = s.name;
+    desc.sections = &section;
+    desc.section_count = 1;
+    return sl_save_write(kit().desc.store, &desc) == SL_OK;
+}
+
+// Writes a file's save from its entry and blocks.
+bool write_file(const Slot& s, uint32_t file_no, File& f) {
+    sl_card_dir_entry_encode(&f.entry, f.gci.data());
+    if (!has_store())
+        return true;
+    char name[SL_SAVE_MAX_NAME + 1];
+    file_save_name(s, file_no, name);
+    sl_save_metadata metadata{};
+    metadata.saved_at_unix_ms = (int64_t{946684800} + f.entry.time) * 1000; // the card counts from 2000
+    const sl_save_section section{gci_section, section_version, f.gci.data(), f.gci.size()};
+    sl_save_write_desc desc{};
+    desc.name = name;
+    desc.metadata = metadata;
+    desc.sections = &section;
+    desc.section_count = 1;
+    return sl_save_write(kit().desc.store, &desc) == SL_OK;
+}
+
+bool remove_file_save(const Slot& s, uint32_t file_no) {
+    if (!has_store())
+        return true;
+    char name[SL_SAVE_MAX_NAME + 1];
+    file_save_name(s, file_no, name);
+    const sl_result r = sl_save_remove(kit().desc.store, name);
+    return r == SL_OK || r == SL_ERROR_NOT_FOUND;
+}
+
+// Writes an entry change through, keeping the old entry when the store refuses it.
+int32_t commit_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
+    const sl_card_dir_entry old = f.entry;
+    f.entry = changed;
+    if (!write_file(s, file_no, f)) {
+        f.entry = old;
+        sl_card_dir_entry_encode(&f.entry, f.gci.data());
+        return SL_MEMCARD_IO_ERROR;
+    }
+    return SL_MEMCARD_READY;
+}
+
+void new_serial(Slot& s) {
+    // An FNV-1a hash of the card's name where the card keeps its flash ID, then the format time, as a card's are.
+    uint64_t hash = 0xcbf29ce484222325u;
+    for (const char* c = s.name; *c; ++c)
+        hash = (hash ^ static_cast<uint8_t>(*c)) * 0x100000001b3u;
+    std::memset(s.serial, 0, sizeof s.serial);
+    for (int i = 0; i < 8; ++i)
+        s.serial[i] = static_cast<uint8_t>(hash >> (56 - 8 * i));
+    const uint64_t ticks = sl_os_ticks();
+    sl_store_be32(s.serial + 12, static_cast<uint32_t>(ticks >> 32));
+    sl_store_be32(s.serial + 16, static_cast<uint32_t>(ticks));
+}
+
+struct NameList {
+    const char* prefix;
+    size_t prefix_length;
+    sonar::Vector<uint32_t> slots;
+    bool failed = false;
+};
+
+int collect_file_save(void* user, const char* name) {
+    auto* list = static_cast<NameList*>(user);
+    if (std::strncmp(name, list->prefix, list->prefix_length) != 0)
+        return 0;
+    const char* digits = name + list->prefix_length;
+    if (std::strlen(digits) != 3)
+        return 0;
+    uint32_t n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (digits[i] < '0' || digits[i] > '9')
+            return 0;
+        n = n * 10 + static_cast<uint32_t>(digits[i] - '0');
+    }
+    if (!list->slots.push_back(n))
+        list->failed = true;
+    return list->failed;
+}
+
+// The directory slots the store holds file saves for, in order.
+bool list_file_saves(const Slot& s, sonar::Vector<uint32_t>& out) {
+    char prefix[SL_SAVE_MAX_NAME + 1];
+    std::snprintf(prefix, sizeof prefix, "%s-f", s.name);
+    NameList list{prefix, std::strlen(prefix), {}};
+    if (sl_save_list(kit().desc.store, collect_file_save, &list) != SL_OK || list.failed)
+        return false;
+    out = std::move(list.slots);
+    return true;
+}
+
+void load_file(Slot& s, uint32_t file_no) {
+    char name[SL_SAVE_MAX_NAME + 1];
+    file_save_name(s, file_no, name);
+    if (file_no >= SL_CARD_MAX_FILES) {
+        SL_WARN(log_module, "%s: directory slot %u is past the card's last", name, static_cast<unsigned>(file_no));
+        return;
+    }
+    sl_save save;
+    if (sl_save_load(kit().desc.store, name, &save, nullptr) != SL_OK) {
+        SL_WARN(log_module, "%s: the save is damaged", name);
+        return;
+    }
+    sl_save_section section;
+    sl_card_dir_entry entry;
+    File& f = s.files[file_no];
+    if (sl_save_find_section(save, gci_section, &section) != SL_OK ||
+        sl_card_gci_read(section.data, section.size, &entry) != SL_CARD_OK) {
+        SL_WARN(log_module, "%s: not a card file", name);
+    } else if (find_file(s, entry) != SL_CARD_MAX_FILES) {
+        SL_WARN(log_module, "%s: the card has another file of its name", name);
+    } else if (s.used_blocks + entry.block_count > data_blocks(s)) {
+        SL_WARN(log_module, "%s: %u blocks do not fit the card", name, static_cast<unsigned>(entry.block_count));
+    } else if (!f.gci.resize(section.size)) {
+        SL_WARN(log_module, "%s: out of memory", name);
+    } else {
+        std::memcpy(f.gci.data(), section.data, section.size);
+        f.entry = entry;
+        f.used = true;
+        s.used_blocks += entry.block_count;
+    }
+    sl_save_release(save);
+}
+
+// Reads the slot's card's header from the store, or formats a new card there. False when the store fails.
+bool load_header(Slot& s, uint16_t size_mbits) {
+    sl_save save;
+    const sl_result r = has_store() ? sl_save_load(kit().desc.store, s.name, &save, nullptr) : SL_ERROR_NOT_FOUND;
+    if (r == SL_ERROR_NOT_FOUND) {
+        s.size_mbits = size_mbits;
+        s.encoding = kit().desc.encoding;
+        new_serial(s);
+        return write_header(s);
+    }
+    if (r != SL_OK && r != SL_ERROR_IO) // SL_ERROR_IO: every copy is damaged
+        return false;
+    sl_save_section section;
+    if (r != SL_OK || sl_save_find_section(save, header_section, &section) != SL_OK || section.size != header_bytes ||
+        !valid_mbits(sl_load_be16(static_cast<const uint8_t*>(section.data) + 34))) {
+        if (r == SL_OK)
+            sl_save_release(save);
+        SL_WARN(log_module, "%s: the card's header save is damaged", s.name);
+        s.size_mbits = size_mbits;
+        s.encoding = kit().desc.encoding;
+        s.broken = true;
+        return true;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(section.data);
+    std::memcpy(s.serial, bytes, 32);
+    s.device_id = sl_load_be16(bytes + 32);
+    s.size_mbits = sl_load_be16(bytes + 34);
+    s.encoding = sl_load_be16(bytes + 36);
+    sl_save_release(save);
+    return true;
+}
+
+// Reads the slot's card from the store: its header, and the file saves under its name, which a new card shows too.
+bool load_card(Slot& s, uint16_t size_mbits) {
+    if (!load_header(s, size_mbits))
+        return false;
+    if (!has_store() || s.broken)
+        return true;
+    sonar::Vector<uint32_t> file_slots;
+    if (!list_file_saves(s, file_slots))
+        return false;
+    for (uint32_t file_no : file_slots)
+        load_file(s, file_no);
+    return true;
+}
+
+void clear_files(Slot& s) {
+    for (File& f : s.files) {
+        f.used = false;
+        f.gci = sonar::Vector<uint8_t>();
+    }
+    s.used_blocks = 0;
+}
+
+// ---- Operations ----
+
+// A slot to work on: its card mounted and not busy. Sets *result to the error otherwise.
+Slot* ready_slot(uint32_t slot, int32_t* result) {
+    Kit& k = kit();
+    if (!k.started || slot >= SL_MEMCARD_SLOTS) {
+        *result = SL_MEMCARD_FATAL_ERROR;
+        return nullptr;
+    }
+    Slot& s = k.slots[slot];
+    if (!s.inserted || !s.mounted) {
+        *result = SL_MEMCARD_NO_CARD;
+        return nullptr;
+    }
+    if (s.busy) {
+        *result = SL_MEMCARD_BUSY;
+        return nullptr;
+    }
+    return &s;
+}
+
+// Ends an operation the lock still guards. With a callback the slot turns busy and the interrupt is to be raised
+// (*raise) once the lock is released.
+int32_t finish(Slot& s, int32_t result, sl_memcard_callback callback, void* user, bool* raise) {
+    if (!callback) {
+        s.result = result;
+        return result;
+    }
+    s.busy = true;
+    s.result = SL_MEMCARD_BUSY;
+    s.op = Delivery{true, callback, user, result};
+    *raise = true;
+    return SL_MEMCARD_READY;
+}
+
+// Fails an operation before it starts: the callback is not called. A busy slot keeps its pending result.
+int32_t refuse(Slot& s, int32_t result) {
+    if (!s.busy)
+        s.result = result;
+    return result;
+}
+
+void raise_completion(bool raise) {
+    if (raise)
+        sl_os_irq_raise(kit().irq);
+}
+
+// Runs an operation under the lock: `work` gets the ready slot and returns its result, or refuses.
+template <class Work>
+int32_t run(uint32_t slot, sl_memcard_callback callback, void* user, Work work) {
+    bool raise = false;
+    int32_t result;
+    {
+        std::lock_guard<std::mutex> lock(kit().m);
+        Slot* s = ready_slot(slot, &result);
+        if (!s)
+            return result;
+        bool started = true;
+        result = work(*s, &started);
+        result = started ? finish(*s, result, callback, user, &raise) : refuse(*s, result);
+    }
+    raise_completion(raise);
+    return result;
+}
+
+// The completion interrupt: each slot's operation, then its detach callback.
+void deliver(void*) {
+    Kit& k = kit();
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+        Delivery op, detached;
+        {
+            std::lock_guard<std::mutex> lock(k.m);
+            Slot& s = k.slots[slot];
+            op = s.op;
+            detached = s.detached;
+            s.op = Delivery{};
+            s.detached = Delivery{};
+            if (op.pending) {
+                s.busy = false;
+                s.result = s.inserted ? op.result : SL_MEMCARD_NO_CARD;
+            }
+        }
+        if (op.pending)
+            op.fn(op.user, slot, op.result);
+        if (detached.pending)
+            detached.fn(detached.user, slot, detached.result);
+    }
+}
+
+} // namespace
+
+extern "C" {
+
+sl_result sl_memcard_init(const sl_memcard_desc* desc) {
+    Kit& k = kit();
+    if (!desc)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_os_is_started())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard<std::mutex> lock(k.m);
+    if (k.started)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    sl_os_irq_desc irq{};
+    irq.fn = deliver;
+    irq.name = "memory card";
+    k.irq = sl_os_irq_create(&irq);
+    if (k.irq.id == 0)
+        return SL_ERROR_OUT_OF_MEMORY;
+    k.desc = *desc;
+    k.started = true;
+    return SL_OK;
+}
+
+void sl_memcard_shutdown(void) {
+    Kit& k = kit();
+    sl_os_irq irq;
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started)
+            return;
+        for (Slot& s : k.slots) {
+            clear_files(s);
+            s = Slot{};
+        }
+        irq = k.irq;
+        k.irq = sl_os_irq{};
+        k.started = false;
+    }
+    sl_os_irq_destroy(irq);
+}
+
+sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
+    Kit& k = kit();
+    if (slot >= SL_MEMCARD_SLOTS || !desc || !valid_card_name(desc->name))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint16_t mbits = desc->size_mbits == 0 ? 16 : desc->size_mbits;
+    if (!valid_mbits(mbits))
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(k.m);
+    if (!k.started)
+        return SL_ERROR_NOT_INITIALIZED;
+    Slot& s = k.slots[slot];
+    if (s.inserted)
+        return SL_ERROR_BUSY;
+    for (const Slot& other : k.slots)
+        if (other.inserted && std::strcmp(other.name, desc->name) == 0)
+            return SL_ERROR_BUSY; // one card cannot be in both slots
+    std::memcpy(s.name, desc->name, std::strlen(desc->name) + 1);
+    s.broken = false;
+    if (!load_card(s, mbits)) {
+        clear_files(s);
+        return SL_ERROR_IO;
+    }
+    s.inserted = true;
+    s.mounted = false;
+    if (!s.busy)
+        s.result = SL_MEMCARD_READY;
+    return SL_OK;
+}
+
+void sl_memcard_eject(uint32_t slot) {
+    Kit& k = kit();
+    bool raise = false;
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started || slot >= SL_MEMCARD_SLOTS || !k.slots[slot].inserted)
+            return;
+        Slot& s = k.slots[slot];
+        if (s.mounted && s.detach) {
+            s.detached = Delivery{true, s.detach, s.detach_user, SL_MEMCARD_NO_CARD};
+            raise = true;
+        }
+        clear_files(s);
+        s.inserted = s.mounted = s.broken = false;
+        s.detach = nullptr;
+        s.detach_user = nullptr;
+        if (!s.busy)
+            s.result = SL_MEMCARD_NO_CARD;
+    }
+    raise_completion(raise);
+}
+
+int32_t sl_memcard_get_result(uint32_t slot) {
+    Kit& k = kit();
+    std::lock_guard<std::mutex> lock(k.m);
+    if (!k.started || slot >= SL_MEMCARD_SLOTS)
+        return SL_MEMCARD_FATAL_ERROR;
+    const Slot& s = k.slots[slot];
+    if (s.busy)
+        return SL_MEMCARD_BUSY;
+    return s.inserted ? s.result : SL_MEMCARD_NO_CARD;
+}
+
+int32_t sl_memcard_probe(uint32_t slot, uint32_t* size_mbits, uint32_t* sector_size) {
+    Kit& k = kit();
+    std::lock_guard<std::mutex> lock(k.m);
+    if (!k.started || slot >= SL_MEMCARD_SLOTS)
+        return SL_MEMCARD_FATAL_ERROR;
+    const Slot& s = k.slots[slot];
+    if (!s.inserted)
+        return SL_MEMCARD_NO_CARD;
+    if (size_mbits)
+        *size_mbits = s.size_mbits;
+    if (sector_size)
+        *sector_size = SL_CARD_BLOCK_SIZE;
+    return SL_MEMCARD_READY;
+}
+
+int32_t sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, void* detach_user, sl_memcard_callback callback,
+                         void* user) {
+    Kit& k = kit();
+    bool raise = false;
+    int32_t result;
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started || slot >= SL_MEMCARD_SLOTS)
+            return SL_MEMCARD_FATAL_ERROR;
+        Slot& s = k.slots[slot];
+        if (!s.inserted)
+            return SL_MEMCARD_NO_CARD;
+        if (s.busy)
+            return SL_MEMCARD_BUSY;
+        s.mounted = true;
+        s.detach = detach;
+        s.detach_user = detach_user;
+        result = s.broken ? SL_MEMCARD_BROKEN : s.encoding != k.desc.encoding ? SL_MEMCARD_ENCODING : SL_MEMCARD_READY;
+        result = finish(s, result, callback, user, &raise);
+    }
+    raise_completion(raise);
+    return result;
+}
+
+int32_t sl_memcard_unmount(uint32_t slot) {
+    Kit& k = kit();
+    std::lock_guard<std::mutex> lock(k.m);
+    if (!k.started || slot >= SL_MEMCARD_SLOTS)
+        return SL_MEMCARD_FATAL_ERROR;
+    Slot& s = k.slots[slot];
+    if (!s.inserted)
+        return SL_MEMCARD_NO_CARD;
+    if (s.busy)
+        return SL_MEMCARD_BUSY;
+    s.mounted = false;
+    s.detach = nullptr;
+    s.detach_user = nullptr;
+    s.result = SL_MEMCARD_READY;
+    return SL_MEMCARD_READY;
+}
+
+int32_t sl_memcard_check(uint32_t slot, sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [](Slot& s, bool*) { return s.broken ? SL_MEMCARD_BROKEN : SL_MEMCARD_READY; });
+}
+
+int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [](Slot& s, bool*) -> int32_t {
+        if (has_store()) {
+            sonar::Vector<uint32_t> file_slots;
+            if (!list_file_saves(s, file_slots))
+                return SL_MEMCARD_IO_ERROR;
+            for (uint32_t file_no : file_slots) {
+                if (!remove_file_save(s, file_no))
+                    return SL_MEMCARD_IO_ERROR;
+                if (file_no < SL_CARD_MAX_FILES && s.files[file_no].used) {
+                    s.used_blocks -= s.files[file_no].entry.block_count;
+                    s.files[file_no] = File{};
+                }
+            }
+        }
+        clear_files(s);
+        s.encoding = kit().desc.encoding;
+        new_serial(s);
+        if (!write_header(s))
+            return SL_MEMCARD_IO_ERROR;
+        s.broken = false;
+        return SL_MEMCARD_READY;
+    });
+}
+
+int32_t sl_memcard_free_space(uint32_t slot, uint32_t* bytes, uint32_t* files) {
+    return run(slot, nullptr, nullptr, [&](Slot& s, bool*) {
+        uint32_t used = 0;
+        for (const File& f : s.files)
+            used += f.used;
+        if (bytes)
+            *bytes = (data_blocks(s) - s.used_blocks) * SL_CARD_BLOCK_SIZE;
+        if (files)
+            *files = SL_CARD_MAX_FILES - used;
+        return SL_MEMCARD_READY;
+    });
+}
+
+int32_t sl_memcard_open(uint32_t slot, const char* name, sl_memcard_file* out) {
+    return run(slot, nullptr, nullptr, [&](Slot& s, bool*) -> int32_t {
+        sl_card_dir_entry key;
+        const uint32_t file_no = name_entry(name, &key) ? find_file(s, key) : SL_CARD_MAX_FILES;
+        if (file_no == SL_CARD_MAX_FILES)
+            return SL_MEMCARD_NO_FILE;
+        if (out)
+            *out = sl_memcard_file{slot, file_no, s.files[file_no].entry.block_count * SL_CARD_BLOCK_SIZE};
+        return SL_MEMCARD_READY;
+    });
+}
+
+int32_t sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memcard_file* out) {
+    return run(slot, nullptr, nullptr, [&](Slot& s, bool*) -> int32_t {
+        if (file_no >= SL_CARD_MAX_FILES)
+            return SL_MEMCARD_FATAL_ERROR;
+        const File& f = s.files[file_no];
+        if (!f.used)
+            return SL_MEMCARD_NO_FILE;
+        if (!readable(f.entry))
+            return SL_MEMCARD_NO_PERMISSION;
+        if (out)
+            *out = sl_memcard_file{slot, file_no, f.entry.block_count * SL_CARD_BLOCK_SIZE};
+        return SL_MEMCARD_READY;
+    });
+}
+
+int32_t sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_memcard_file* out,
+                          sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        *started = false;
+        sl_card_dir_entry entry;
+        if (!name_entry(name, &entry))
+            return SL_MEMCARD_NAME_TOO_LONG;
+        if (size == 0 || size % SL_CARD_BLOCK_SIZE != 0)
+            return SL_MEMCARD_FATAL_ERROR;
+        if (find_file(s, entry) != SL_CARD_MAX_FILES)
+            return SL_MEMCARD_EXIST;
+        uint32_t file_no = 0;
+        while (file_no < SL_CARD_MAX_FILES && s.files[file_no].used)
+            ++file_no;
+        if (file_no == SL_CARD_MAX_FILES)
+            return SL_MEMCARD_NO_ENTRY;
+        const uint32_t blocks = size / SL_CARD_BLOCK_SIZE;
+        if (blocks > data_blocks(s) - s.used_blocks)
+            return SL_MEMCARD_INSUFFICIENT_SPACE;
+
+        File& f = s.files[file_no];
+        if (!f.gci.resize(SL_CARD_GCI_HEADER_SIZE + size_t{size}))
+            return SL_MEMCARD_FATAL_ERROR;
+        *started = true;
+        std::memset(f.gci.data() + SL_CARD_GCI_HEADER_SIZE, 0xff, size);
+        entry.reserved0 = 0xff;
+        entry.time = now_seconds();
+        entry.icon_address = SL_CARD_ADDRESS_NONE;
+        entry.comment_address = SL_CARD_ADDRESS_NONE;
+        entry.permissions = SL_CARD_PERM_PUBLIC; // as the card library creates a file
+        entry.block_count = static_cast<uint16_t>(blocks);
+        entry.reserved1 = 0xffff;
+        f.entry = entry;
+        if (!write_file(s, file_no, f)) {
+            f.gci = sonar::Vector<uint8_t>();
+            return SL_MEMCARD_IO_ERROR;
+        }
+        f.used = true;
+        s.used_blocks += blocks;
+        if (out)
+            *out = sl_memcard_file{slot, file_no, size};
+        return SL_MEMCARD_READY;
+    });
+}
+
+namespace {
+
+// Deletes the game's file in a directory slot, or refuses.
+int32_t delete_file(Slot& s, uint32_t file_no, bool* started) {
+    *started = false;
+    if (file_no >= SL_CARD_MAX_FILES)
+        return SL_MEMCARD_FATAL_ERROR;
+    File& f = s.files[file_no];
+    if (!f.used)
+        return SL_MEMCARD_NO_FILE;
+    if (!owns(f.entry))
+        return SL_MEMCARD_NO_PERMISSION;
+    *started = true;
+    if (!remove_file_save(s, file_no))
+        return SL_MEMCARD_IO_ERROR;
+    s.used_blocks -= f.entry.block_count;
+    f = File{};
+    return SL_MEMCARD_READY;
+}
+
+// The game's file in a directory slot, or the error that refuses an operation on it.
+int32_t own_file(Slot& s, uint32_t file_no) {
+    if (file_no >= SL_CARD_MAX_FILES)
+        return SL_MEMCARD_FATAL_ERROR;
+    if (!s.files[file_no].used)
+        return SL_MEMCARD_NO_FILE;
+    return owns(s.files[file_no].entry) ? SL_MEMCARD_READY : SL_MEMCARD_NO_PERMISSION;
+}
+
+} // namespace
+
+int32_t sl_memcard_delete(uint32_t slot, const char* name, sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        sl_card_dir_entry key;
+        const uint32_t file_no = name_entry(name, &key) ? find_file(s, key) : SL_CARD_MAX_FILES;
+        if (file_no == SL_CARD_MAX_FILES) {
+            *started = false;
+            return SL_MEMCARD_NO_FILE;
+        }
+        return delete_file(s, file_no, started);
+    });
+}
+
+int32_t sl_memcard_delete_slot(uint32_t slot, uint32_t file_no, sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) { return delete_file(s, file_no, started); });
+}
+
+int32_t sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_name, sl_memcard_callback callback,
+                          void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        *started = false;
+        sl_card_dir_entry old_key, new_key;
+        if (!name_entry(new_name, &new_key))
+            return SL_MEMCARD_NAME_TOO_LONG;
+        const uint32_t file_no = name_entry(old_name, &old_key) ? find_file(s, old_key) : SL_CARD_MAX_FILES;
+        if (file_no == SL_CARD_MAX_FILES)
+            return SL_MEMCARD_NO_FILE;
+        const uint32_t clash = find_file(s, new_key);
+        if (clash != SL_CARD_MAX_FILES && clash != file_no)
+            return SL_MEMCARD_EXIST;
+        *started = true;
+        File& f = s.files[file_no];
+        sl_card_dir_entry changed = f.entry;
+        std::memcpy(changed.file_name, new_key.file_name, SL_CARD_NAME_MAX);
+        changed.time = now_seconds();
+        return commit_entry(s, file_no, f, changed);
+    });
+}
+
+namespace {
+
+// The file an open file names, or the error that refuses a transfer: the arguments off their unit or past the
+// file's end, or the file gone or another game's.
+int32_t transfer_file(Slot& s, const sl_memcard_file& file, uint32_t length, uint32_t offset, uint32_t unit, bool write,
+                      File** out) {
+    if (file.file_no >= SL_CARD_MAX_FILES || length % unit != 0 || offset % unit != 0)
+        return SL_MEMCARD_FATAL_ERROR;
+    File& f = s.files[file.file_no];
+    if (!f.used)
+        return SL_MEMCARD_NO_FILE;
+    if (write ? !owns(f.entry) : !readable(f.entry))
+        return SL_MEMCARD_NO_PERMISSION;
+    const uint64_t file_length = uint64_t{f.entry.block_count} * SL_CARD_BLOCK_SIZE;
+    if (uint64_t{offset} + length > file_length)
+        return SL_MEMCARD_LIMIT;
+    *out = &f;
+    return SL_MEMCARD_READY;
+}
+
+} // namespace
+
+int32_t sl_memcard_read(const sl_memcard_file* file, void* buffer, uint32_t length, uint32_t offset,
+                        sl_memcard_callback callback, void* user) {
+    if (!file || (!buffer && length != 0))
+        return SL_MEMCARD_FATAL_ERROR;
+    return run(file->slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        File* f = nullptr;
+        const int32_t r = transfer_file(s, *file, length, offset, SL_MEMCARD_READ_SIZE, false, &f);
+        if (r != SL_MEMCARD_READY) {
+            *started = false;
+            return r;
+        }
+        if (length == 0)
+            return SL_MEMCARD_READY;
+        std::memcpy(buffer, f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset, length);
+        return SL_MEMCARD_READY;
+    });
+}
+
+int32_t sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32_t length, uint32_t offset,
+                         sl_memcard_callback callback, void* user) {
+    if (!file || (!buffer && length != 0))
+        return SL_MEMCARD_FATAL_ERROR;
+    return run(file->slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        File* f = nullptr;
+        const int32_t r = transfer_file(s, *file, length, offset, SL_CARD_BLOCK_SIZE, true, &f);
+        if (r != SL_MEMCARD_READY) {
+            *started = false;
+            return r;
+        }
+        if (length == 0)
+            return SL_MEMCARD_READY;
+        // Keep the bytes the write replaces, to put them back if the store refuses it.
+        sonar::Vector<uint8_t> old;
+        if (!old.resize(length)) {
+            *started = false;
+            return SL_MEMCARD_FATAL_ERROR;
+        }
+        uint8_t* at = f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset;
+        std::memcpy(old.data(), at, length);
+        std::memcpy(at, buffer, length);
+        sl_card_dir_entry changed = f->entry;
+        changed.time = now_seconds();
+        const int32_t result = commit_entry(s, file->file_no, *f, changed);
+        if (result != SL_MEMCARD_READY)
+            std::memcpy(at, old.data(), length);
+        return result;
+    });
+}
+
+int32_t sl_memcard_get_entry(uint32_t slot, uint32_t file_no, sl_card_dir_entry* out) {
+    return run(slot, nullptr, nullptr, [&](Slot& s, bool*) -> int32_t {
+        if (file_no >= SL_CARD_MAX_FILES)
+            return SL_MEMCARD_FATAL_ERROR;
+        const File& f = s.files[file_no];
+        if (!f.used)
+            return SL_MEMCARD_NO_FILE;
+        if (!readable(f.entry))
+            return SL_MEMCARD_NO_PERMISSION;
+        if (out)
+            *out = f.entry;
+        return SL_MEMCARD_READY;
+    });
+}
+
+int32_t sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* graphics,
+                                sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        *started = false;
+        if (!graphics)
+            return SL_MEMCARD_FATAL_ERROR;
+        const int32_t r = own_file(s, file_no);
+        if (r != SL_MEMCARD_READY)
+            return r;
+        if ((graphics->icon_address != SL_CARD_ADDRESS_NONE && graphics->icon_address >= SL_MEMCARD_READ_SIZE) ||
+            (graphics->comment_address != SL_CARD_ADDRESS_NONE &&
+             graphics->comment_address % SL_CARD_BLOCK_SIZE > SL_CARD_BLOCK_SIZE - 64))
+            return SL_MEMCARD_FATAL_ERROR;
+        *started = true;
+        File& f = s.files[file_no];
+        sl_card_dir_entry changed = f.entry;
+        changed.banner_format = graphics->banner_format;
+        changed.icon_address = graphics->icon_address;
+        changed.icon_formats = graphics->icon_formats;
+        changed.icon_speeds = graphics->icon_speeds;
+        changed.comment_address = graphics->comment_address;
+        changed.time = now_seconds();
+        return commit_entry(s, file_no, f, changed);
+    });
+}
+
+int32_t sl_memcard_set_entry(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* entry,
+                             sl_memcard_callback callback, void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        *started = false;
+        if (!entry || sl_card_dir_entry_is_free(entry))
+            return SL_MEMCARD_FATAL_ERROR;
+        const int32_t r = own_file(s, file_no);
+        if (r != SL_MEMCARD_READY)
+            return r;
+        const uint32_t clash = find_file(s, *entry);
+        if (clash != SL_CARD_MAX_FILES && clash != file_no)
+            return SL_MEMCARD_EXIST;
+        *started = true;
+        File& f = s.files[file_no];
+        sl_card_dir_entry changed = *entry;
+        changed.first_block = f.entry.first_block;
+        changed.block_count = f.entry.block_count;
+        return commit_entry(s, file_no, f, changed);
+    });
+}
+
+int32_t sl_memcard_set_permissions(uint32_t slot, uint32_t file_no, uint8_t permissions, sl_memcard_callback callback,
+                                   void* user) {
+    return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
+        *started = false;
+        if (permissions & ~settable_permissions)
+            return SL_MEMCARD_NO_PERMISSION;
+        const int32_t r = own_file(s, file_no);
+        if (r != SL_MEMCARD_READY)
+            return r;
+        *started = true;
+        File& f = s.files[file_no];
+        sl_card_dir_entry changed = f.entry;
+        changed.permissions = static_cast<uint8_t>((f.entry.permissions & ~settable_permissions) | permissions);
+        return commit_entry(s, file_no, f, changed);
+    });
+}
+
+} // extern "C"

@@ -42,7 +42,8 @@ formats/<name>/     each format module: include/sonar/<name>/ (its public C head
                     disc reads GameCube disc images (sonar::fmt_disc); card reads and writes GameCube card images
                     and GCI files (sonar::fmt_card)
 kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os binds the Dolphin SDK's OS objects to
-                    core os (sonar::kit_dolphin_os)
+                    core os (sonar::kit_dolphin_os); card is the console card library's virtual memory card, each
+                    file a GCI in the save store (sonar::kit_card)
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest
                     (sl-symbols), state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), save

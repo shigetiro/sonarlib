@@ -1,7 +1,8 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
-   shuts down. */
+   the memory card kit, not started, for a slot's result, and shuts down. */
 #include <sonar/card/format.h>
+#include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
 #include <sonar/dolphin_os/os.h>
 #include <sonar/gx_frontend.h>
@@ -40,12 +41,13 @@ int main(void) {
     sl_card_image card;
     failed = failed || sl_card_image_open(short_card, sizeof short_card, &card) != SL_CARD_TRUNCATED;
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
+    failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
 #if PACKAGE_TEST_UI
     failed = failed || package_test_ui_page() != 0;
 #endif
     sl_gxf_destroy(gxf);
     sl_shutdown();
     if (failed)
-        fprintf(stderr, "package test: the front end, the disc or card reader or the kit failed\n");
+        fprintf(stderr, "package test: the front end, the disc or card reader or the kits failed\n");
     return failed;
 }

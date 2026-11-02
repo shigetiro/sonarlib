@@ -39,7 +39,8 @@ src/base/           allocators, containers, hashing (SHA-1 too), math, endian, A
                     sonar/legacy_math.h (the paired-single instructions in C)
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
                     display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx);
-                    disc reads GameCube disc images (sonar::fmt_disc)
+                    disc reads GameCube disc images (sonar::fmt_disc); card reads and writes GameCube card images
+                    and GCI files (sonar::fmt_card)
 kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os binds the Dolphin SDK's OS objects to
                     core os (sonar::kit_dolphin_os)
 shaders/            HLSL sources, compiled offline for every backend

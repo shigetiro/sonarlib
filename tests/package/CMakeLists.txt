@@ -6,7 +6,7 @@ project(sonarlib_package_test LANGUAGES C CXX)
 find_package(sonarlib REQUIRED)
 
 add_executable(package_test main.c)
-target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_disc sonar::kit_dolphin_os sonar::gx_frontend)
+target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_card sonar::fmt_disc sonar::kit_dolphin_os sonar::gx_frontend)
 if(TARGET sonar::imgui)
     # The overlay's ImGui, for pages a port draws itself.
     target_sources(package_test PRIVATE ui_page.cpp)

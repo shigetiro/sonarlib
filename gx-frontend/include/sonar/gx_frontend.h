@@ -61,6 +61,10 @@ typedef struct sl_gxf_desc {
        the XFB (BP 0x52). Nonzero stops sl_gxf_commands with SL_GX_DL_STOPPED, error_offset at the write's command,
        or at the CALL_DL whose display list made it. NULL for none. */
     int (*bp)(void* user, uint32_t value);
+    /* Nonzero: palette loads (BP 0x64) keep all 24 bits of their address, reaching 512 MB as textures do, the way
+       the Wii's GPU reads them; for a port whose main memory outgrew the console's. 0: the GameCube's 32 MB, whose
+       top bits some games set. */
+    int wide_palette_addresses;
 } sl_gxf_desc;
 
 /* A front end with every register 0 and no BP mask, or NULL when out of memory. */

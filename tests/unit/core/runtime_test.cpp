@@ -45,6 +45,30 @@ struct Hooks {
     static void block_end(void* user) { ++static_cast<Hooks*>(user)->unblocks; }
 };
 
+// Counts the hold around each tick hook, and whether what the tick fired was delivered before it.
+struct Holds {
+    int depth = 0;
+    bool delivered = false;
+    int ticks = 0;
+    int held_ticks = 0;
+    int delivered_ticks = 0;
+
+    static bool begin(void* user) {
+        Holds& self = *static_cast<Holds*>(user);
+        ++self.depth;
+        self.delivered = false;
+        return true;
+    }
+    static void end(void* user) { --static_cast<Holds*>(user)->depth; }
+    static void deliver(void* user) { static_cast<Holds*>(user)->delivered = true; }
+    static void tick(void* user, const Runtime::Tick&) {
+        Holds& self = *static_cast<Holds*>(user);
+        ++self.ticks;
+        self.held_ticks += self.depth == 1;
+        self.delivered_ticks += self.delivered;
+    }
+};
+
 Runtime::Desc virtual_desc(VirtualTime& time, sl_rate tick_rate = {0, 0}) {
     Runtime::Desc desc;
     desc.tick.rate = tick_rate;
@@ -337,6 +361,30 @@ struct Partitions {
 };
 
 } // namespace
+
+TEST_CASE("with a virtual clock the tick hook runs held, after the tick's retrace is delivered") {
+    VirtualTime time;
+    Runtime runtime;
+    Holds holds;
+    Runtime::Desc desc = virtual_desc(time, ntsc_20hz);
+    desc.hooks.hold_begin = Holds::begin;
+    desc.hooks.hold_end = Holds::end;
+    desc.hooks.fixed_point = Holds::deliver;
+    desc.hooks.tick = Holds::tick;
+    desc.hooks.user = &holds;
+    REQUIRE_EQ(runtime.start(desc), SL_OK); // tick 0 begins outside any wait, so it takes a hold of its own
+    for (int i = 0; i < 3; ++i)
+        REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    // A wait that returns at a retrace inside a tick ends its fixed point before the next tick begins.
+    uint64_t count = 0;
+    REQUIRE_EQ(runtime.wait_retrace(&count), SL_OK);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    CHECK_EQ(holds.ticks, 5);
+    CHECK_EQ(holds.held_ticks, 5);
+    CHECK_EQ(holds.delivered_ticks, 5);
+    CHECK_EQ(holds.depth, 0);
+    runtime.stop();
+}
 
 TEST_CASE("input partitions interleave ticks and retraces in order") {
     VirtualTime time;

@@ -3,6 +3,7 @@
 // callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic
 // mode the thread driving ticks delivers it at a fixed point with the CPU held.
 #include "dump/dump.hpp"
+#include "fs/file_system.hpp"
 #include "input/input.hpp"
 #include "os/cpu.hpp"
 #include "render/render.hpp"
@@ -156,9 +157,9 @@ void retrace_interrupt(void* user) {
 }
 
 // A dump comes first, so it holds the state the game left at the end of the tick before.
-void run_tick_boundary(void*, const Runtime::Tick& tick) {
+void run_tick_boundary(void* user, const Runtime::Tick& tick) {
     dump_tick_boundary(tick.index);
-    render_tick_boundary(tick.sim_ns);
+    render_tick_boundary(tick.sim_ns, static_cast<State*>(user)->deterministic);
     settings_apply(SL_SETTING_APPLY_TICK);
     (void)sl_fs_dispatch();
 }
@@ -305,6 +306,8 @@ sl_result run_loop(State& s, const sl_loop_desc& desc) {
 
 void stop(State& s) {
     s.runtime.stop();
+    if (s.deterministic)
+        fs::global_file_system().set_time({}, false);
     if (s.os.load(std::memory_order_acquire)) {
         if (sl_os_is_started())
             close_os_objects(s);
@@ -360,6 +363,9 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
     rd.hooks.user = &s;
 
     s.deterministic = deterministic;
+    // Reads complete at the first boundary after their submission, at virtual time, whatever the disk took.
+    if (deterministic)
+        fs::global_file_system().set_time(deterministic_time().source(), true);
     if (os && !open_os_objects(s)) {
         close_os_objects(s);
         return SL_ERROR_OUT_OF_MEMORY;

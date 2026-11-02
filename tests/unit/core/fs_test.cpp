@@ -4,6 +4,8 @@
 #include "fs/user_dirs.hpp"
 
 #include <sonar/fs.h>
+#include <sonar/runtime.h>
+#include <sonar/sonar.h>
 
 #include "fs_test_util.hpp"
 
@@ -570,6 +572,48 @@ TEST_CASE("deterministic mode completes every read at the next tick boundary in 
     CHECK_EQ(fs.read_release(handle), SL_OK);
     CHECK_EQ(fs.close(file), SL_OK);
     fs.stop();
+}
+
+TEST_CASE("a deterministic runtime puts the file system in deterministic mode") {
+    TempDir tmp("runtime_deterministic");
+    write_host_file(tmp / "game/data.bin", pattern(4096));
+    sl_init_desc init{};
+    init.log_level = SL_LOG_OFF;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    const sl_fs_desc fs_desc = local_desc(1);
+    REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
+    const std::string host = tmp / "game";
+    const sl_mount_desc mount{"game", host.c_str(), 0};
+    sl_mount mounted{};
+    REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
+    sl_runtime_desc desc{};
+    desc.deterministic = 1;
+    REQUIRE_EQ(sl_runtime_start(&desc), SL_OK);
+    sl_file file{};
+    REQUIRE_EQ(sl_fs_open("game:data.bin", 0, &file), SL_OK);
+
+    // Each tick's boundary waits for the reads submitted before it and completes them at its virtual time.
+    for (int tick = 0; tick < 3; ++tick) {
+        const uint64_t submitted = sl_runtime_time_ns();
+        char buffer[512];
+        sl_read_desc read{};
+        read.file = file;
+        read.offset = 1024;
+        read.buffer = buffer;
+        read.size = sizeof buffer;
+        read.context = SL_READ_COMPLETE_TICK;
+        sl_read handle{};
+        REQUIRE_EQ(sl_fs_read_async(&read, &handle), SL_OK);
+        REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
+        sl_read_result result{};
+        REQUIRE_EQ(sl_fs_read_poll(handle, &result), SL_OK);
+        CHECK_EQ(result.bytes_read, sizeof buffer);
+        CHECK_EQ(result.submit_time_ns, submitted);
+        CHECK_EQ(result.complete_time_ns, sl_runtime_time_ns());
+        CHECK_EQ(sl_fs_read_release(handle), SL_OK);
+    }
+    CHECK_EQ(sl_fs_close(file), SL_OK);
+    sl_shutdown();
 }
 
 namespace {

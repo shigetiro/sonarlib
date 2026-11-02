@@ -155,18 +155,26 @@ void Runtime::begin_fixed_point(Lock& lock) {
     held_ = held;
 }
 
-void Runtime::end_fixed_point(Lock& lock) {
+void Runtime::end_fixed_point(Lock& lock, const Tick* tick) {
     if (!fired_ && fixed_ == Fixed::none)
         return;
     const Hooks hooks = hooks_;
-    const bool held = held_;
+    bool held = held_;
     fixed_ = Fixed::none;
     fired_ = held_ = false;
-    if (!hooks.fixed_point && !held)
+    const bool run_tick = tick && hooks.tick;
+    if (!hooks.fixed_point && !held && !run_tick)
         return;
     lock.unlock();
+    // A wait that returned between the jump and the tick released its hold, so the tick holds again.
+    if (run_tick && !held && clock_.is_virtual && hooks.hold_begin)
+        held = hooks.hold_begin(hooks.user);
     if (hooks.fixed_point)
         hooks.fixed_point(hooks.user);
+    if (run_tick) {
+        InsideScope scope(Inside::tick_hook);
+        hooks.tick(hooks.user, *tick);
+    }
     if (held)
         hooks.hold_end(hooks.user);
     lock.lock();
@@ -186,16 +194,9 @@ bool Runtime::begin_tick(Lock& lock, uint64_t now) {
     ticks_.store(tick_clock_.tick_count(), std::memory_order_release);
     notify();
     fired_ = true;
-    end_fixed_point(lock);
-    if (hooks_.tick) {
-        const Hooks hooks = hooks_;
-        lock.unlock();
-        {
-            InsideScope scope(Inside::tick_hook);
-            hooks.tick(hooks.user, tick);
-        }
-        lock.lock();
-    }
+    // Still held, so what the tick hook delivers and reads (read completions, a dump) lands at the same point of
+    // the game's run every time.
+    end_fixed_point(lock, &tick);
     return true;
 }
 

@@ -56,7 +56,8 @@ class Runtime {
 
     struct Hooks {
         // The tick boundary's work, on the thread that began the tick, outside the lock. The tick's first
-        // retrace has fired by then. It must not stop the runtime.
+        // retrace has fired and been delivered by then, and with a virtual clock the CPU is still held, so nothing
+        // the hook delivers or reads races the game's threads. It must not stop the runtime.
         void (*tick)(void* user, const Tick& tick) = nullptr;
         // Input partitions, under the lock, so they interleave with retraces exactly: tick_locked runs when a
         // tick begins, after the previous tick's last retrace and before the tick's first; retrace runs on every
@@ -156,7 +157,7 @@ class Runtime {
     // The lock is held on entry and on return.
     template <class Done>
     sl_result wait(Lock& lock, bool drive, uint64_t until, Done done);
-    // Begins the next tick if one is due at now, then runs the tick hook outside the lock. True when one began.
+    // Begins the next tick if one is due at now, then ends the fixed point with the tick hook. True when one began.
     bool begin_tick(Lock& lock, uint64_t now);
     // Fires the retraces due at now and wakes the waiters when any fired.
     void poll(uint64_t now);
@@ -167,8 +168,9 @@ class Runtime {
     void wait_idle(Lock& lock);
     // Opens a fixed point on the driving thread: holds the CPU before virtual time moves.
     void begin_fixed_point(Lock& lock);
-    // Ends the open fixed point, if any: delivers what fired, then releases the CPU.
-    void end_fixed_point(Lock& lock);
+    // Ends the open fixed point, if any: delivers what fired, runs the tick hook for tick when one is given, then
+    // releases the CPU.
+    void end_fixed_point(Lock& lock, const Tick* tick = nullptr);
     void notify() {
         ++epoch_;
         changed_.notify_all();

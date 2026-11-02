@@ -1,6 +1,6 @@
 # Installs sonarlib as the CMake package sonarlib (architecture.md, Dependencies): find_package(sonarlib) provides
 # sonar::base, sonar::core, sonar::fmt_card, sonar::fmt_disc, sonar::fmt_gx, sonar::kit_card, sonar::kit_dolphin_os,
-# sonar::gx_frontend and, with the overlay, sonar::imgui.
+# sonar::kit_jaudio, sonar::gx_frontend and, with the overlay, sonar::imgui.
 # The libraries are static, so the private ones they link (the platform and GPU backends, the built-in shaders)
 # install too, without headers, and the package finds SDL3 the way this build did. SDL built from source installs
 # beside sonarlib (cmake/SonarSdl3.cmake). sonar_add_shaders and the host tools are not part of the package.
@@ -9,7 +9,7 @@ include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 
 set(_sl_install_targets sonar_base sonar_platform sonar_gpu sonar_core sonar_fmt_card sonar_fmt_disc sonar_fmt_gx
-    sonar_kit_card sonar_kit_dolphin_os sonar_gx_frontend)
+    sonar_kit_card sonar_kit_dolphin_os sonar_kit_jaudio sonar_gx_frontend)
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
 set_target_properties(sonar_platform PROPERTIES EXPORT_NAME platform)
 set_target_properties(sonar_gpu PROPERTIES EXPORT_NAME gpu)
@@ -19,6 +19,7 @@ set_target_properties(sonar_fmt_disc PROPERTIES EXPORT_NAME fmt_disc)
 set_target_properties(sonar_fmt_gx PROPERTIES EXPORT_NAME fmt_gx)
 set_target_properties(sonar_kit_card PROPERTIES EXPORT_NAME kit_card)
 set_target_properties(sonar_kit_dolphin_os PROPERTIES EXPORT_NAME kit_dolphin_os)
+set_target_properties(sonar_kit_jaudio PROPERTIES EXPORT_NAME kit_jaudio)
 set_target_properties(sonar_gx_frontend PROPERTIES EXPORT_NAME gx_frontend)
 if(TARGET sonar_shaders)
     set_target_properties(sonar_shaders PROPERTIES EXPORT_NAME shaders)
@@ -37,7 +38,7 @@ install(EXPORT sonarlibTargets NAMESPACE sonar:: DESTINATION "${SONAR_INSTALL_CM
 
 # The public headers: core's, base's, the format modules', the kits' and the front end's.
 foreach(dir include src/base/include formats/card/include formats/disc/include formats/gx/include kits/card/include
-        kits/dolphin_os/include gx-frontend/include)
+        kits/dolphin_os/include kits/jaudio/include gx-frontend/include)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/${dir}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 endforeach()

@@ -1,0 +1,11 @@
+# The JAudio DSP microcode rendered on the host (jaudio/dsp.h). Depends on core only (architecture.md rule 4).
+add_library(sonar_kit_jaudio STATIC src/dsp.cpp)
+add_library(sonar::kit_jaudio ALIAS sonar_kit_jaudio)
+target_include_directories(sonar_kit_jaudio PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+                                                 "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_link_libraries(sonar_kit_jaudio PUBLIC sonar::core)
+sl_target_defaults(sonar_kit_jaudio)
+
+if(SONAR_BUILD_TESTS)
+    sl_add_test(kit_jaudio TIER unit SOURCES tests/dsp_test.cpp tests/dsp_c.c LIBRARIES sonar::kit_jaudio)
+endif()

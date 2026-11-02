@@ -113,11 +113,11 @@ Kits read ADPCM coefficient tables from their middleware's sound banks.
 | Kit | Games | Seam |
 |---|---|---|
 | `musyx` | PSO, plus many third-party GameCube games | MusyX's hardware layer: about 40 functions (voice start and stop, pitch, volume, ADSR, sample-rate conversion type, studio and aux routing, streams) mapped to voices and buses |
-| `jaudio` | Twilight Princess and other JAudio2 games; Animal Crossing's earlier JAudio (`jaudio_NES`) | The DSP channel interface. In JAudio2: `JASDsp::TChannel` parameter blocks and about 34 functions. In Animal Crossing: the 27 `DSP_*` functions of `dspinterface.c`. The custom DSP microcode's per-channel work, filters included, becomes voice parameters. |
+| `jaudio` | Twilight Princess and other JAudio2 games; Animal Crossing's earlier JAudio (`jaudio_NES`) | The DSP channel interface. In JAudio2: `JASDsp::TChannel` parameter blocks and about 34 functions. In Animal Crossing: the parameter blocks `dspinterface.c` writes and the microcode's frame commands; the kit renders the microcode itself (`sonar/jaudio/dsp.h`, [decisions.md](decisions.md) D42) and its frames feed a stream voice. |
 | `ax` | Melee (`synth.c` and `axdriver.c`) | AX voice parameter blocks mapped to voices. A port replaces the two files that call AX. |
 | Stream voice (no kit) | Middleware that mixes in software | The middleware's own software synthesis runs as decompiled, and its output feeds a streamed voice. |
 
-Animal Crossing uses both of the last paths. Its sequenced music and sounds play on DSP channels through `jaudio`. It also mixes on the CPU: an N64-style synthesizer (`rspsim.c`) and the NES emulator's sound (`emusound.c`). Those mixes run as decompiled and feed stream voices.
+Animal Crossing uses both of the last two paths. Its sequenced music and sounds play on DSP channels, which `jaudio` renders as the light version of the microcode Dolphin calls Zelda's: AFC, PCM8 and PCM16 samples from ARAM and the oscillators, resampled, filtered by the low-pass and biquad filters, and ramped to the two buffers the frame's output is. That renderer is adapted from Dolphin's. The game takes each 80-sample frame into the block its audio interface plays, so the DSP's output reaches the mix through the interface's stream voices, unchanged by the voice engine. It also mixes on the CPU: an N64-style synthesizer (`rspsim.c`) and the NES emulator's sound (`emusound.c`). Those mixes run as decompiled and feed stream voices.
 
 ARAM transfers become copies into host memory. Kits keep the middleware's ARAM addresses as offsets into a host buffer.
 

@@ -113,7 +113,7 @@ Work:
 - **Interpolation:** owner tagging at `Actor_draw`, plus matrix-stack identity.
 - **Tick rate:** one tick per retrace. `SetGameFrame` maps to `sl_clock_set_retraces_per_tick`; the game only ever sets 1, since the path that sets 3 is never reached.
 - **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).
-- **Audio:** `kits/jaudio`, first part: the DSP channel interface of `jaudio_NES`. The CPU mixes (`rspsim.c`, `emusound.c`) through stream voices.
+- **Audio:** `kits/jaudio`, first part: the DSP microcode of `jaudio_NES` rendered on the host, its frames played through the audio interface's stream voices. The CPU mixes (`rspsim.c`, `emusound.c`) through stream voices.
 - **Platform:** the loop hookup; `padmgr`'s retrace loop on the retrace clock, with rumble; the real calendar; reset through `sl_os_reset`; heap scale factors.
 - **Saves:** `kits/card` and `formats/card`. The game's card code is kept and converts its structures at the card buffer, so saves import from and export to Dolphin.
 - **Seam files:** the EFB copy sites in `m_play.c`.

@@ -13,5 +13,7 @@ int sl_test_legacy_fp_c(void) {
         return 3;
     const float pair[2] = {2.0f, 3.0f};
     const sl_ps r = sl_ps_madds1(sl_ps_load(pair), sl_ps_load(pair), sl_ps_fill(1.0));
+    if (sl_int_divwu(1u, 0u) != 0u || sl_int_divw(-1, 0) != -1)
+        return 5;
     return r.ps0 == 7.0 && r.ps1 == 10.0 ? 0 : 4;
 }

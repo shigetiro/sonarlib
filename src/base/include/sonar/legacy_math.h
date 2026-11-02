@@ -2,7 +2,8 @@
    (porting-model.md, Inline assembly and paired singles). Each function is one instruction with its operands in the
    assembly's order (frD = op(frA, frC, frB)), so a fallback reads line for line against the assembly it replaces;
    the arithmetic is legacy_fp.h's. A port writes its fallbacks in its own tree: sonarlib holds no copy of the
-   console's libraries. Valid C11 and C++20. Any thread. */
+   console's libraries. Also the integer divides, whose results the console defines where C does not. Valid C11 and
+   C++20. Any thread. */
 #ifndef SONAR_LEGACY_MATH_H
 #define SONAR_LEGACY_MATH_H
 
@@ -156,6 +157,24 @@ static inline sl_ps sl_ps_res(sl_ps b) { return sl_ps_make(sl_fp_fres(b.ps0), sl
 
 static inline sl_ps sl_ps_rsqrte(sl_ps b) {
     return sl_ps_make((float)sl_fp_frsqrte(b.ps0), (float)sl_fp_frsqrte(b.ps1));
+}
+
+/* divw and divwu, and the remainders that the console's compilers build from them (divw, mullw, subf), with Gekko's
+   results where C's are undefined and x86's divide traps: a zero divisor, and INT32_MIN / -1. There divwu gives 0,
+   divw gives -1 for a negative dividend and 0 for any other, and a remainder is the dividend less that times the
+   divisor. A port's Portability edit puts one of these where game code relies on such a division. */
+static inline uint32_t sl_int_divwu(uint32_t a, uint32_t b) { return b == 0 ? 0 : a / b; }
+
+static inline int32_t sl_int_divw(int32_t a, int32_t b) {
+    if (b == 0 || (a == INT32_MIN && b == -1))
+        return a < 0 ? -1 : 0;
+    return a / b;
+}
+
+static inline uint32_t sl_int_remwu(uint32_t a, uint32_t b) { return a - sl_int_divwu(a, b) * b; }
+
+static inline int32_t sl_int_remw(int32_t a, int32_t b) {
+    return (int32_t)((uint32_t)a - (uint32_t)sl_int_divw(a, b) * (uint32_t)b);
 }
 
 SL_EXTERN_C_END

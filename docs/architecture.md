@@ -36,7 +36,7 @@ src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend,
 src/base/           allocators, containers, hashing (SHA-1 too), math, endian, ADPCM, logging, job system, and,
                     for game code, sonar/legacy_types.h (the console typedefs at fixed width), sonar/legacy_fp.h
                     (the console's fres and frsqrte estimates, single arithmetic and conversions) and
-                    sonar/legacy_math.h (the paired-single instructions in C)
+                    sonar/legacy_math.h (the paired-single instructions and integer divides in C)
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
                     display-list, texture and material decoders, mesh builder and FIFO-log reader (sonar::fmt_gx);
                     disc reads GameCube disc images (sonar::fmt_disc); card reads and writes GameCube card images

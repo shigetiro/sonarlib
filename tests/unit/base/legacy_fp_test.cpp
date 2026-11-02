@@ -261,4 +261,19 @@ TEST_CASE("paired-single instructions pick their lanes as the hardware does") {
     CHECK_EQ(sl_fp_lfs(out), 0x1p-140);
 }
 
+TEST_CASE("integer divides give the console's results where C leaves them undefined") {
+    CHECK_EQ(sl_int_divwu(7u, 2u), 3u);
+    CHECK_EQ(sl_int_divwu(7u, 0u), 0u);
+    CHECK_EQ(sl_int_remwu(7u, 2u), 1u);
+    CHECK_EQ(sl_int_remwu(7u, 0u), 7u);
+    CHECK_EQ(sl_int_divw(-7, 2), -3);
+    CHECK_EQ(sl_int_remw(-7, 2), -1);
+    CHECK_EQ(sl_int_divw(7, 0), 0);
+    CHECK_EQ(sl_int_divw(0, 0), 0);
+    CHECK_EQ(sl_int_divw(-7, 0), -1);
+    CHECK_EQ(sl_int_remw(-7, 0), -7);
+    CHECK_EQ(sl_int_divw(INT32_MIN, -1), -1);
+    CHECK_EQ(sl_int_remw(INT32_MIN, -1), INT32_MAX); // INT32_MIN - (-1 * -1), wrapped
+}
+
 TEST_CASE("legacy_fp.h compiles as C") { CHECK_EQ(sl_test_legacy_fp_c(), 0); }

@@ -692,9 +692,8 @@ struct sl_gxf {
     // BP 0x65, after 0x64 named the source: copies a palette from memory into TMEM, as Dolphin's BPStructs does.
     void load_tlut() {
         const uint32_t dest = registers.bp[0x65];
-        // The GameCube ignores the address's top bits, which some games set; the Wii reads them all.
-        const uint32_t wide = (registers.bp[0x64] & 0xFFFFFFu) << 5;
-        const uint32_t source = desc.wide_palette_addresses ? wide : wide & 0x01FFFFFFu;
+        // The GameCube ignores the address's top bits, which some games set.
+        const uint32_t source = ((registers.bp[0x64] & 0xFFFFFFu) << 5) & 0x01FFFFFFu;
         const size_t offset = size_t{dest & 0x3FFu} << 9, size = size_t{(dest >> 10) & 0x7FFu} * 32;
         if (!size || offset + size > SL_GXF_TMEM_BYTES || !desc.memory)
             return;

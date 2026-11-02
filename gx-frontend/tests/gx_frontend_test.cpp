@@ -515,29 +515,6 @@ TEST_CASE("gx front end: preloads and palette loads copy from memory into textur
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: wide palette addresses reach past the GameCube's 32 MB") {
-    Library library;
-    std::vector<uint8_t> memory(0x40);
-    for (size_t i = 0; i < memory.size(); ++i)
-        memory[i] = static_cast<uint8_t>(i + 1);
-    sl_gxf_desc desc{};
-    desc.user = &memory;
-    desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
-        const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
-        return address == 0x1E008000u && size <= bytes.size() ? bytes.data() : nullptr;
-    };
-    desc.wide_palette_addresses = 1;
-    sl_gxf* gxf = sl_gxf_create(&desc);
-    REQUIRE(gxf != nullptr);
-    // One line from 0x1E008000, which the GameCube would read at 0x8000.
-    REQUIRE_EQ(run(gxf, List{}.bp(0x64u << 24 | 0x1E008000u >> 5).bp(0x65u << 24 | 1u << 10 | 0x200u)),
-               SL_GX_DL_OK);
-    const uint8_t* tmem = sl_gxf_tmem(gxf);
-    CHECK_EQ(tmem[0x40000], 0x01u);
-    CHECK_EQ(tmem[0x4001F], 0x20u);
-    sl_gxf_destroy(gxf);
-}
-
 TEST_CASE("gx front end: texture maps find their levels in memory and texture memory") {
     Library library;
     std::vector<uint8_t> memory(0x400);

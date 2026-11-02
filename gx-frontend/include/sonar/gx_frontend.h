@@ -55,6 +55,12 @@ typedef struct sl_gxf_desc {
     void* user;
     const void* (*memory)(void* user, uint32_t address, size_t size);
     uint32_t max_vertices; /* one decoded draw's; 0: 65535, the most a GX draw holds */
+    /* Each BP register write, after the front end took it and gathered the draws before it, with the user above
+       even while a FIFO log's frame plays: the register in the top 8 bits, the value in the low 24. For a port to
+       act on what the GPU tells the CPU, such as draw done (BP 0x45), a draw sync token (BP 0x48) and a copy to
+       the XFB (BP 0x52). Nonzero stops sl_gxf_commands with SL_GX_DL_STOPPED, error_offset at the write's command,
+       or at the CALL_DL whose display list made it. NULL for none. */
+    int (*bp)(void* user, uint32_t value);
 } sl_gxf_desc;
 
 /* A front end with every register 0 and no BP mask, or NULL when out of memory. */
@@ -98,7 +104,8 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
 /* Records the gathered draws into frame and starts gathering the next frame. The first view clears color and
    depth to the EFB copy's clear values. The meshes of the frame recorded before are released, so record into
    each frame once. SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw:
-   what it took is recorded. */
+   what it took is recorded. A NULL frame drops the gathered draws instead, as when the render module has no frame
+   to give, and their vertices become the recorded ones. */
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
 /* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles only,

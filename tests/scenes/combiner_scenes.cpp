@@ -1054,7 +1054,7 @@ GeneratorCell generator_cell(uint8_t texcoord = 0) {
 }
 
 sl_combiner_texgen from(uint8_t source, uint8_t projected = 0, uint8_t abc1 = 1, uint8_t normalize = 0) {
-    return {SL_TEXGEN_MATRIX, source, projected, abc1, normalize};
+    return {SL_TEXGEN_MATRIX, source, projected, abc1, normalize, 0};
 }
 
 // Cell i's square as a mesh, or as a frame mesh of the frame being recorded.
@@ -1097,8 +1097,8 @@ std::vector<uint8_t> grid_texels() {
     std::vector<uint8_t> texels;
     for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; ++x)
-            texels.insert(texels.end(), {static_cast<uint8_t>(x * 32 + 16), static_cast<uint8_t>(y * 32 + 16), 100,
-                                         255});
+            texels.insert(texels.end(),
+                          {static_cast<uint8_t>(x * 32 + 16), static_cast<uint8_t>(y * 32 + 16), 100, 255});
     return texels;
 }
 
@@ -1172,14 +1172,14 @@ SCENE(combiner_texgen, 0) {
     // 5, 6: color 0's red and green, 0.6875 and 0.8125.
     {
         GeneratorCell g = generator_cell();
-        g.gen({SL_TEXGEN_COLOR0, 0, 0, 0, 0});
+        g.gen({SL_TEXGEN_COLOR0, 0, 0, 0, 0, 0});
         g.cell.color0 = {0.6875f, 0.8125f, 0, 1};
         cells.push_back(g);
     }
     // 1, 3: color 1's, 0.1875 and 0.4375.
     {
         GeneratorCell g = generator_cell();
-        g.gen({SL_TEXGEN_COLOR1, 0, 0, 0, 0});
+        g.gen({SL_TEXGEN_COLOR1, 0, 0, 0, 0, 0});
         g.cell.color1 = {0.1875f, 0.4375f, 0, 1};
         cells.push_back(g);
     }
@@ -1296,6 +1296,362 @@ SCENE(combiner_texgen, 0) {
             d.combiner_params = &g.cell.params;
             d.texture_xforms = count ? xforms : nullptr;
             d.texture_xform_count = count;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+        }
+    });
+}
+
+namespace {
+
+const sl_vertex_attribute uncolored_attributes[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},   {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 44},
+    {SL_VERTEX_TEXCOORD1, SL_VERTEX_FLOAT2, 52}, {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 60},
+    {SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 72},  {SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 84},
+};
+
+// A light of a lighting cell: where it is from the cell's middle, its rotation's columns and its values.
+struct CellLight {
+    float offset[3];
+    float axes[3][3]; // x, y and z
+    uint8_t color[4];
+    float angle[3], distance[3];
+};
+
+// A cell whose one stage shows a rasterized color, or texture 0 when it generates coordinates, with a normal, a
+// binormal and a tangent, the draw's lights, and whether its square has colors or is turned half a turn about z by
+// its transform.
+struct LightingCell {
+    GeneratorCell g;
+    CellLight lights[SL_COMBINER_MAX_LIGHTS];
+    uint32_t light_count = 0;
+    uint32_t light_mask = 0; // entries without a bit are the zero handle
+    bool colored = true;
+    bool turned = false;
+
+    LightingCell& light(uint32_t entry, const float (&offset)[3], const uint8_t (&color)[4],
+                        const float (&angle)[3] = {1, 0, 0}, const float (&distance)[3] = {1, 0, 0},
+                        const float (&z_axis)[3] = {0, 0, 1}) {
+        CellLight& l = lights[entry];
+        for (int k = 0; k < 3; ++k) {
+            l.offset[k] = offset[k];
+            l.angle[k] = angle[k];
+            l.distance[k] = distance[k];
+            l.axes[0][k] = k == 0 ? 1.0f : 0.0f;
+            l.axes[2][k] = z_axis[k];
+        }
+        // y = z x x, which with these axes keeps the rotation a rotation.
+        l.axes[1][0] = z_axis[1] * l.axes[0][2] - z_axis[2] * l.axes[0][1];
+        l.axes[1][1] = z_axis[2] * l.axes[0][0] - z_axis[0] * l.axes[0][2];
+        l.axes[1][2] = z_axis[0] * l.axes[0][1] - z_axis[1] * l.axes[0][0];
+        for (int k = 0; k < 4; ++k)
+            l.color[k] = color[k];
+        light_count = entry + 1 > light_count ? entry + 1 : light_count;
+        light_mask |= 1u << entry;
+        return *this;
+    }
+};
+
+void set(uint8_t (&out)[4], int r, int g, int b, int a) {
+    out[0] = static_cast<uint8_t>(r);
+    out[1] = static_cast<uint8_t>(g);
+    out[2] = static_cast<uint8_t>(b);
+    out[3] = static_cast<uint8_t>(a);
+}
+
+// A lighting channel's settings: sl_combiner_lighting in order.
+sl_combiner_lighting lighting(uint8_t lit, uint8_t material_source, uint8_t ambient_source = SL_CHANNEL_FROM_REGISTER,
+                              uint8_t lights = 0, uint8_t diffuse = SL_DIFFUSE_NONE,
+                              uint8_t attenuation = SL_ATTENUATION_NONE) {
+    return {lit, material_source, ambient_source, lights, diffuse, attenuation};
+}
+
+// A cell showing rasterized color `channel` from `channel_count` lighting channels, alpha 0's alpha unlit at 255.
+LightingCell lighting_cell(uint8_t channel_count, uint8_t channel = SL_COLOR0A0) {
+    sl_combiner_stage s = stage(unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC),
+                                unit(SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA));
+    s.channel = channel;
+    LightingCell l;
+    l.g.cell = cell(s);
+    l.g.vectors = true;
+    l.g.normal[2] = 1.0f;
+    sl_combiner_desc& c = l.g.cell.combiner;
+    c.channel_count = channel_count;
+    c.lighting[2] = lighting(0, SL_CHANNEL_FROM_REGISTER);
+    set(l.g.cell.params.material[0], 0, 0, 0, 255);
+    return l;
+}
+
+// Cell i's middle in clip space.
+float middle_x(int index) { return clip_x(static_cast<float>(index % 8 * 20 + 10)); }
+float middle_y(int index) { return clip_y(static_cast<float>(index / 8 * 20 + 10)); }
+
+// Cell i's square: at its place, or around the origin for a turned cell's transform to move.
+sl_mesh lighting_mesh(int index, const LightingCell& l) {
+    const Cell& c = l.g.cell;
+    const GeneratorCell& g = l.g;
+    const float x = static_cast<float>(index % 8 * 20 + 2), y = static_cast<float>(index / 8 * 20 + 2);
+    float x0 = clip_x(x), x1 = clip_x(x + 16), y0 = clip_y(y + 16), y1 = clip_y(y), z = 0.5f;
+    if (l.turned) {
+        x0 -= middle_x(index);
+        x1 -= middle_x(index);
+        y0 -= middle_y(index);
+        y1 -= middle_y(index);
+        z = 0.0f;
+    }
+    const auto vertex = [&](float vx, float vy) {
+        return GeneratorVertex{vx,
+                               vy,
+                               z,
+                               c.color0,
+                               c.color1,
+                               c.uv0[0],
+                               c.uv0[1],
+                               c.uv1[0],
+                               c.uv1[1],
+                               {g.normal[0], g.normal[1], g.normal[2]},
+                               {g.binormal[0], g.binormal[1], g.binormal[2]},
+                               {g.tangent[0], g.tangent[1], g.tangent[2]}};
+    };
+    const GeneratorVertex vertices[] = {vertex(x0, y0), vertex(x1, y0), vertex(x1, y1), vertex(x0, y1)};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 4;
+    desc.vertex_stride = sizeof(GeneratorVertex);
+    desc.attributes = l.colored ? generator_attributes : uncolored_attributes;
+    desc.attribute_count = l.colored ? 8 : 6;
+    desc.index_count = 6;
+    desc.index_format = SL_INDEX_U16;
+    desc.vertices = vertices;
+    desc.indices = indices;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+} // namespace
+
+// Lighting channels (sl_combiner_lighting) and the frame's lights, each cell a flat square whose vertices all light
+// the same, so every pixel is the channel's result: the comment gives it. Squares have the normal 0, 0, 1 unless
+// the comment says otherwise. A light far away along a direction lights the square from that direction alone.
+SCENE(combiner_lighting, 0) {
+    constexpr float far = 100000.0f;
+    std::vector<LightingCell> cells;
+    // 200, 100, 50, 255: no channels, the vertex's color, whatever channel 0 says.
+    {
+        LightingCell l = lighting_cell(0);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER);
+        l.g.cell.color0 = bytes(200, 100, 50, 255);
+        cells.push_back(l);
+    }
+    // 200, 150, 100, 50: unlit, the material register.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(0, SL_CHANNEL_FROM_REGISTER);
+        set(l.g.cell.params.material[0], 200, 150, 100, 50);
+        cells.push_back(l);
+    }
+    // 40, 80, 120, 160: unlit, the vertex's color.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(0, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.combiner.lighting[2] = lighting(0, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.color0 = bytes(40, 80, 120, 160);
+        cells.push_back(l);
+    }
+    // 128, 63, 255, 0: lit by the ambient register 128, 64, 255, 0 alone, the material 255: 255 * (l + l / 128)
+    // / 256, rounded down.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER);
+        l.g.cell.combiner.lighting[2] = lighting(1, SL_CHANNEL_FROM_REGISTER);
+        set(l.g.cell.params.ambient[0], 128, 64, 255, 0);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 50, 100, 25, 128: the vertex's 128s as the ambient color, the material 100, 200, 50, 255.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.combiner.lighting[2] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.color0 = bytes(128, 128, 128, 128);
+        set(l.g.cell.params.material[0], 100, 200, 50, 255);
+        cells.push_back(l);
+    }
+    // 119, 69, 44, 220: the ambient 20s plus a light of 100, 50, 25, 200 that neither angle nor distance scale.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 1);
+        l.g.cell.combiner.lighting[2] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 1);
+        l.light(0, {0, 0, 1}, {100, 50, 25, 200});
+        set(l.g.cell.params.ambient[0], 20, 20, 20, 20);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // The ambient 10s, or 200s, the material 255s and a light of 201, 101, 51 straight ahead, by the cosine to the
+    // normal: 170, 89, 49, 255 at 0.8 to a normal of 0, 0.6, 0.8; 38, 118, 159, 255 at -0.8 to its opposite; and
+    // 200, 200, 200, 255 clamped to 0 there.
+    for (int n = 0; n < 3; ++n) {
+        LightingCell l = lighting_cell(1);
+        const auto diffuse = static_cast<uint8_t>(n == 1 ? SL_DIFFUSE_SIGN : SL_DIFFUSE_CLAMP);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 1, diffuse);
+        l.light(0, {0, 0, far}, {201, 101, 51, 255});
+        const float sign = n == 0 ? 1.0f : -1.0f;
+        l.g.normal[1] = 0.6f * sign;
+        l.g.normal[2] = 0.8f * sign;
+        const int ambient = n == 0 ? 10 : 200;
+        set(l.g.cell.params.ambient[0], ambient, ambient, ambient, ambient);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 84, 46, 28, 255: a spot light of 201, 101, 51 1000 ahead, pointing back: 0.25 + 0.5 cos with a cosine of 1,
+    // over 0.000002 d^2, 2, plus the ambient 10s.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] =
+            lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 1, SL_DIFFUSE_NONE, SL_ATTENUATION_SPOT);
+        l.light(0, {0, 0, 1000}, {201, 101, 51, 255}, {0.25f, 0.5f, 0}, {0, 0, 0.000002f});
+        set(l.g.cell.params.ambient[0], 10, 10, 10, 10);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 138, 73, 41, 255: a specular light of 201, 101, 51 whose half-angle, its z axis, is 0, 0.6, 0.8: the square
+    // of the cosine 0.8 to the normal, 0.64, plus the ambient 10s.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 1,
+                                                 SL_DIFFUSE_NONE, SL_ATTENUATION_SPECULAR);
+        l.light(0, {0, 0, 10}, {201, 101, 51, 255}, {0, 0, 1}, {1, 0, 0}, {0, 0.6f, 0.8f});
+        set(l.g.cell.params.ambient[0], 10, 10, 10, 10);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 104, 104, 54, 255: lights 0 and 2, 100, 0, 0 and 0, 100, 50, summed with the ambient 5s; light 1 is the zero
+    // handle and light 3 past the draw's, which the channel names too.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 0xF);
+        l.light(0, {0, 0, 1}, {100, 0, 0, 0}).light(2, {0, 0, 1}, {0, 100, 50, 0});
+        set(l.g.cell.params.ambient[0], 5, 5, 5, 5);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 30, 60, 90, 240: color 1 of two channels, the vertex's color 1 lit by the ambient 128s, its alpha unlit.
+    // 0, 0, 0, 0: the same of one channel, which is zero.
+    for (int count : {2, 1}) {
+        LightingCell l = lighting_cell(static_cast<uint8_t>(count), SL_COLOR1A1);
+        l.g.cell.combiner.lighting[1] = lighting(1, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.combiner.lighting[3] = lighting(0, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.color1 = bytes(60, 120, 180, 240);
+        set(l.g.cell.params.ambient[1], 128, 128, 128, 128);
+        cells.push_back(l);
+    }
+    // 255, 255, 255, 255: unlit from the vertex's color, of a square without colors, which reads white.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] = lighting(0, SL_CHANNEL_FROM_VERTEX);
+        l.g.cell.combiner.lighting[2] = lighting(0, SL_CHANNEL_FROM_VERTEX);
+        l.colored = false;
+        cells.push_back(l);
+    }
+    // 198, 103, 56, 255: a square turned half a turn about z by its transform, which turns its normal 0, -0.6, 0.8
+    // to 0, 0.6, 0.8, lit by 201, 101, 51 from far along 0, 0.28, 0.96, at the cosine 0.936, plus the ambient 10s.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g.cell.combiner.lighting[0] =
+            lighting(1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 1, SL_DIFFUSE_CLAMP);
+        l.light(0, {0, 0.28f * far, 0.96f * far}, {201, 101, 51, 255});
+        l.g.normal[1] = -0.6f;
+        l.g.normal[2] = 0.8f;
+        l.turned = true;
+        set(l.g.cell.params.ambient[0], 10, 10, 10, 10);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 80, 176, 100, 255: texel 2, 5 of the grid texture, at a color generator's coordinates from channel 0 lit by
+    // the ambient 80, 176, 79 and 176 after the material's 255s, not the vertex's black.
+    {
+        LightingCell l = lighting_cell(1);
+        l.g = generator_cell();
+        l.g.vectors = true;
+        l.g.normal[2] = 1.0f;
+        l.g.gen({SL_TEXGEN_COLOR0, 0, 0, 0, 0, 0});
+        sl_combiner_desc& c = l.g.cell.combiner;
+        c.channel_count = 1;
+        c.lighting[0] = lighting(1, SL_CHANNEL_FROM_REGISTER);
+        l.g.cell.color0 = bytes(0, 0, 0, 255);
+        set(l.g.cell.params.ambient[0], 80, 176, 0, 0);
+        set(l.g.cell.params.material[0], 255, 255, 255, 255);
+        cells.push_back(l);
+    }
+    // 144, 144, 100, 255: texel 4, 4, an emboss generator moving coordinates 0 of 2.5 and 5.5 texels along the
+    // direction to a light far ahead, 0, 0, 1, by its dot products with the tangent 0, 0, 0.25 and the binormal 0,
+    // 0, -0.125: 2 texels and -1.
+    {
+        LightingCell l;
+        l.g = generator_cell(1);
+        l.g.vectors = true;
+        l.g.gen(from(SL_TEXGEN_FROM_TEXCOORD0)).gen({SL_TEXGEN_EMBOSS, 0, 0, 0, 0, 0});
+        l.g.tangent[2] = 0.25f;
+        l.g.binormal[2] = -0.125f;
+        l.g.cell.uv0[0] = 2.5f / 8.0f;
+        l.g.cell.uv0[1] = 5.5f / 8.0f;
+        l.light(0, {0, 0, far}, {0, 0, 0, 0});
+        cells.push_back(l);
+    }
+
+    std::vector<sl_mesh> meshes;
+    std::vector<sl_material> materials;
+    for (size_t i = 0; i < cells.size(); ++i) {
+        meshes.push_back(lighting_mesh(static_cast<int>(i), cells[i]));
+        materials.push_back(combiner_material(cells[i].g.cell));
+    }
+    const std::vector<uint8_t> texels = grid_texels();
+    const sl_texture_binding grid = bind(texture(8, 8, SL_TEXTURE_RGBA8, texels.data()));
+    frame([&](sl_frame* f) {
+        const sl_view_desc desc = view(bytes(51, 77, 102, 255));
+        const sl_view v = sl_frame_view(f, &desc);
+        for (size_t i = 0; i < cells.size(); ++i) {
+            const LightingCell& l = cells[i];
+            const int index = static_cast<int>(i);
+            sl_light lights[SL_COMBINER_MAX_LIGHTS] = {};
+            for (uint32_t entry = 0; entry < l.light_count; ++entry) {
+                if (!(l.light_mask & (1u << entry)))
+                    continue;
+                const CellLight& c = l.lights[entry];
+                const float origin[3] = {middle_x(index), middle_y(index), 0.5f};
+                sl_mat34 world;
+                for (int row = 0; row < 3; ++row) {
+                    for (int col = 0; col < 3; ++col)
+                        world.m[row][col] = c.axes[col][row];
+                    world.m[row][3] = origin[row] + c.offset[row];
+                }
+                sl_light_desc ld{};
+                ld.xform = sl_xform_set(f, 0, &world, 0);
+                for (int k = 0; k < 4; ++k)
+                    ld.color[k] = c.color[k];
+                for (int k = 0; k < 3; ++k) {
+                    ld.angle_attenuation[k] = c.angle[k];
+                    ld.distance_attenuation[k] = c.distance[k];
+                }
+                lights[entry] = sl_frame_light(f, &ld);
+                REQUIRE(lights[entry].id != 0);
+            }
+            sl_xform turn{0};
+            if (l.turned) {
+                const sl_mat34 m = {{{-1, 0, 0, middle_x(index)}, {0, -1, 0, middle_y(index)}, {0, 0, 1, 0.5f}}};
+                turn = sl_xform_set(f, 0, &m, 0);
+            }
+            sl_draw_desc d{};
+            d.mesh = meshes[i];
+            d.material = materials[i];
+            d.color = white;
+            d.xforms = turn.id ? &turn : nullptr;
+            d.xform_count = turn.id ? 1 : 0;
+            d.textures = &grid;
+            d.texture_count = 1;
+            d.combiner_params = &l.g.cell.params;
+            d.lights = l.light_count ? lights : nullptr;
+            d.light_count = l.light_count;
             REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
         }
     });

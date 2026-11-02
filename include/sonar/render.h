@@ -25,8 +25,7 @@
    black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
    (sl_render_read_pixels).
 
-   Not covered yet: render targets other than the main one and the 2D layer, lights, queries, instancing, and a
-   classic material's state past its combiner (coordinate generation and lighting). */
+   Not covered yet: render targets other than the main one and the 2D layer, queries and instancing. */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -57,6 +56,11 @@ typedef struct sl_view {
 typedef struct sl_xform {
     uint32_t id;
 } sl_xform;
+
+/* A light of the frame being recorded (sl_frame_light), valid in that frame only. */
+typedef struct sl_light {
+    uint32_t id;
+} sl_light;
 
 /* The frame being recorded. */
 typedef struct sl_frame sl_frame;
@@ -156,6 +160,8 @@ typedef struct sl_render_desc {
     /* per frame: the vertices and indices of its meshes (sl_frame_mesh) together, each rounded up to 16 bytes;
        0: 1 MiB; at most 1 GiB */
     uint32_t max_frame_mesh_bytes;
+    uint32_t max_lights;     /* per frame: sl_frame_light calls; 0: 256 */
+    uint32_t max_light_refs; /* per frame: the lights all draws name together; 0: 2 * max_draws */
     sl_render_sink sink;
     sl_gpu_backend backend; /* the GPU sink's */
     uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
@@ -391,8 +397,9 @@ typedef enum sl_combiner_register {
     SL_TEVREG2 = 3
 } sl_combiner_register;
 
-/* A stage's rasterized color: the mesh's color 0 or color 1, each channel clamped to 0 to 1 and rounded to 0 to
-   255, or zero, or the bump alpha in all four channels (sl_combiner_stage_indirect), 0 until a stage sets it. */
+/* A stage's rasterized color: color 0 or color 1, or zero, or the bump alpha in all four channels
+   (sl_combiner_stage_indirect), 0 until a stage sets it. The colors are the mesh's, each channel clamped to 0 to 1
+   and rounded to 0 to 255, or with lighting channels (sl_combiner_lighting) the channels'. */
 typedef enum sl_combiner_channel {
     SL_COLOR0A0 = 4,
     SL_COLOR1A1 = 5,
@@ -508,6 +515,7 @@ typedef struct sl_combiner_indirect {
 /* What a coordinate generator makes. The values equal formats/gx's sl_gx_texgen_type's. */
 typedef enum sl_texgen_type {
     SL_TEXGEN_MATRIX = 0, /* its source through its texture matrix, then its post matrix */
+    SL_TEXGEN_EMBOSS = 1, /* an earlier generator's coordinates, moved toward a light */
     SL_TEXGEN_COLOR0 = 2, /* color 0's red and green as s and t */
     SL_TEXGEN_COLOR1 = 3  /* color 1's */
 } sl_texgen_type;
@@ -528,16 +536,72 @@ typedef enum sl_texgen_source {
    multiplies it by the draw's texture matrix for it (sl_draw_desc.texture_xforms): its three rows give s, t and q
    when projected, and its first two give s and t, with q 1, when not. With normalize, (s, t, q) is then made unit
    length; the post matrix's three rows take (s, t, q, 1) to the coordinates. A projected generator's s and t are
-   divided by q at each fragment, unless q is 0 there. A color generator's s and t are the color's red and green,
-   0 to 1, and its q is 1. A source the mesh lacks reads 0. Particles take no generators: their coordinates are
-   always their own. */
+   divided by q at each fragment, unless q is 0 there. A color generator's s and t are color 0's or color 1's red
+   and green, 0 to 1, and its q is 1; with lighting channels (sl_combiner_lighting) the channel's, whatever the
+   channel count. An emboss generator, GX's bump mapping, takes the coordinates of an earlier generator, its source,
+   and adds to s and t the unit direction from the vertex to the draw's light `light` dotted with the tangent and
+   with the binormal, all in view space as lighting has them; the tangent and binormal are not made unit length, so
+   the transform's scale sets the bump's strength. Its q is the source's, and it is projected when the source is. A
+   source the mesh lacks reads 0. Particles take no generators: their coordinates are always their own. */
 typedef struct sl_combiner_texgen {
     uint8_t type;      /* sl_texgen_type */
-    uint8_t source;    /* sl_texgen_source, for a matrix generator; 0 for the others */
-    uint8_t projected; /* 1: three rows, then the division by q; 0: two */
+    uint8_t source;    /* sl_texgen_source, for a matrix generator; an earlier generator, for emboss; 0 otherwise */
+    uint8_t projected; /* 1: three rows, then the division by q; 0: two; 0 for emboss */
     uint8_t abc1;      /* 1: a position, normal, binormal, tangent or color keeps its z; 0: its z reads 1 */
     uint8_t normalize; /* 1: (s, t, q) at unit length before the post matrix; 0: as it is */
+    uint8_t light;     /* emboss: the draw's light, 0 to SL_COMBINER_MAX_LIGHTS - 1 (sl_draw_desc.lights); else 0 */
 } sl_combiner_texgen;
+
+/* Most lights one draw names, and the lighting channels a combiner has: COLOR0, COLOR1, ALPHA0 and ALPHA1. */
+#define SL_COMBINER_MAX_LIGHTS 8
+#define SL_COMBINER_LIGHTING_CHANNELS 4
+
+/* Where a lighting channel's material or ambient color comes from. The values equal formats/gx's
+   sl_gx_color_src's. */
+typedef enum sl_channel_source {
+    SL_CHANNEL_FROM_REGISTER = 0, /* the draw's (sl_combiner_params.ambient and material) */
+    SL_CHANNEL_FROM_VERTEX = 1    /* the vertex's color */
+} sl_channel_source;
+
+/* How a light's angle to the surface scales it. The values equal formats/gx's sl_gx_diffuse_fn's. */
+typedef enum sl_diffuse {
+    SL_DIFFUSE_NONE = 0, /* not at all */
+    SL_DIFFUSE_SIGN = 1, /* by the cosine */
+    SL_DIFFUSE_CLAMP = 2 /* by the cosine, at least 0 */
+} sl_diffuse;
+
+/* How a light fades. The values equal formats/gx's sl_gx_attn_fn's. */
+typedef enum sl_attenuation {
+    SL_ATTENUATION_SPECULAR = 0,
+    SL_ATTENUATION_SPOT = 1,
+    SL_ATTENUATION_NONE = 2
+} sl_attenuation;
+
+/* A lighting channel, as GXSetChanCtrl sets one, done per vertex as Dolphin's software renderer does it
+   (Source/Core/VideoBackends/Software/TransformUnit.cpp). COLOR0 and COLOR1 give red, green and blue, ALPHA0 and
+   ALPHA1 alpha. With m the material color and l, unlit, 255, or lit, the ambient color plus each light in the mask
+   added as a float, the sum truncated to 0 to 255, the channel is (m * (l + (l >> 7))) >> 8. A light adds its color
+   times its attenuation, and unless diffuse is NONE times the cosine between the normal and the unit direction L
+   to the light (sl_diffuse); where the vertex is at the light, L is the normal under NONE attenuation and zero
+   otherwise. With a, k and D the light's angle
+   and distance coefficients and direction (sl_light_desc) and d its distance, the attenuation is
+   max(0, a0 + a1 c + a2 c^2) / (k0 + k1 x + k2 x^2): SPOT takes c = max(0, L . D) and x = d; SPECULAR takes
+   c = x = max(0, N . D) where N . L is at least 0, else 0, with k at unit length unless diffuse is NONE; NONE is 1.
+   A division by 0 gives 1 where the numerator is above 0, else 0.
+
+   All of it is in view space: the vertex's position through the draw's first transform and the camera's view, the
+   normal N through their upper 3 x 3, then at unit length, or 0 where the mesh has none. The vertex color is color
+   0's for the color channels and the alpha channels of channel 0, and color 1's for channel 1, as the mesh has them
+   0 to 1 and rounded to 0 to 255; a mesh with color 1 alone gives it to channel 0, and the channels without one
+   read white. */
+typedef struct sl_combiner_lighting {
+    uint8_t lit;             /* 1: the ambient color and lights below; 0: the material color alone */
+    uint8_t material_source; /* sl_channel_source */
+    uint8_t ambient_source;  /* sl_channel_source */
+    uint8_t lights;          /* bit n: the draw's light n (sl_draw_desc.lights) */
+    uint8_t diffuse;         /* sl_diffuse */
+    uint8_t attenuation;     /* sl_attenuation */
+} sl_combiner_lighting;
 
 typedef struct sl_combiner_stage_indirect {
     uint8_t lookup;         /* the indirect lookup, 0 to 3; one past the combiner's count offsets nothing */
@@ -691,6 +755,11 @@ typedef struct sl_combiner_desc {
     uint8_t early_depth;          /* 1: the depth test and write come before the combiner; 0: after it */
     uint8_t texgen_count;         /* 0 to SL_COMBINER_MAX_TEXGENS; 0: the mesh's coordinates, as they are */
     sl_combiner_texgen texgens[SL_COMBINER_MAX_TEXGENS]; /* those past the count are ignored */
+    /* The rasterized colors the lighting channels give, GX's color channel count: 0, the mesh's colors as they
+       are, unlit; 1, color 0 from COLOR0 and ALPHA0 and color 1 zero; 2, color 1 from COLOR1 and ALPHA1 too.
+       Particles are never lit. */
+    uint8_t channel_count;
+    sl_combiner_lighting lighting[SL_COMBINER_LIGHTING_CHANNELS]; /* COLOR0, COLOR1, ALPHA0, ALPHA1 */
 } sl_combiner_desc;
 
 /* A combiner's per-draw values. The registers' starting values and the konst colors are laid out as formats/gx's
@@ -715,6 +784,10 @@ typedef struct sl_combiner_params {
        texture they sample, or 0 for a stage that samples none. */
     uint16_t texcoord_size[8][2];
     uint32_t depth_bias; /* 24 bits, added to a depth texture's texel */
+    /* The lighting channels' registers (sl_combiner_lighting), channel 0's then channel 1's, RGBA8: their alpha is
+       the alpha channels'. */
+    uint8_t ambient[2][4];
+    uint8_t material[2][4];
 } sl_combiner_params;
 
 /* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE.
@@ -939,6 +1012,10 @@ typedef struct sl_draw_desc {
        cut of the draw's view, but do not count toward detecting one. Copied. */
     const sl_xform* texture_xforms;
     uint32_t texture_xform_count; /* at most 2 * SL_COMBINER_MAX_TEXGENS */
+    /* A combiner's lights (sl_combiner_lighting and its emboss generators), lights of this frame: entry n is light
+       n. A zero handle, or an entry past the count, adds nothing to a channel or to an emboss generator. Copied. */
+    const sl_light* lights;
+    uint32_t light_count; /* at most SL_COMBINER_MAX_LIGHTS */
 } sl_draw_desc;
 
 /* Begins the frame to record. NULL when the module is stopped or a frame is already being recorded. Game
@@ -964,10 +1041,28 @@ SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world
    not an earlier transform of this frame, and as sl_xform_set. Game thread. */
 SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags);
 
+/* A light for classic materials' lighting channels (sl_combiner_lighting): GX's GXLightObj. It sits at its
+   transform's translation and points along its transform's z axis, the axis's length kept, so it blends, snaps and
+   cuts as that transform does; draws in a cut view snap their lights' transforms. Its color and coefficients are
+   the current frame's. */
+typedef struct sl_light_desc {
+    sl_xform xform;                /* a transform of this frame */
+    uint8_t color[4];              /* RGBA8 */
+    float angle_attenuation[3];    /* a0, a1 and a2 */
+    float distance_attenuation[3]; /* k0, k1 and k2 */
+} sl_light_desc;
+
+/* Adds a light to the frame, for its draws (sl_draw_desc.lights). The zero handle when the frame is not the one
+   being recorded or desc is NULL, for a transform not of this frame or a coefficient that is not finite, and,
+   counted as an overflow, when the frame has max_lights lights. Game thread. */
+SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
+
 /* Adds a draw in a view of this frame. SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view or transform
    not of this frame, xform_count without xforms, texture_count without textures, texture_count above
-   SL_DRAW_MAX_TEXTURES, texture_xform_count without texture_xforms or above 2 * SL_COMBINER_MAX_TEXGENS;
-   SL_ERROR_BUSY when the frame's draws, transform references or texture references are full. Meshes, materials, textures and ranges are checked by the sink at submit. Game thread. */
+   SL_DRAW_MAX_TEXTURES, texture_xform_count without texture_xforms or above 2 * SL_COMBINER_MAX_TEXGENS,
+   light_count without lights or above SL_COMBINER_MAX_LIGHTS, or a light not of this frame; SL_ERROR_BUSY when the
+   frame's draws, transform, texture or light references are full. Meshes, materials, textures and ranges are
+   checked by the sink at submit. Game thread. */
 SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
 /* Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing
@@ -1150,6 +1245,8 @@ typedef struct sl_resolved_frame {
     const uint8_t* xform_history;
     const sl_camera* previous_cameras; /* indexed as views */
     const uint8_t* view_history;
+    uint32_t light_count;
+    const sl_light_desc* lights; /* as the current frame has them, indexed by sl_light.id - 1; xforms places them */
 } sl_resolved_frame;
 
 /* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)

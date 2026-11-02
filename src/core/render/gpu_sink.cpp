@@ -232,8 +232,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
-           (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 &&
-           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 && key.cull <= SL_CULL_NONE &&
+           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
            uv_fits(key.uv_format, key.uv_offset) && extras;
@@ -362,8 +362,11 @@ struct MaterialMirror {
     uint32_t indirects[SL_COMBINER_MAX_INDIRECTS] = {}; // CombinerUniforms::indirects
     uint32_t stages[SL_COMBINER_MAX_STAGES][4] = {};
     uint32_t texgen_count = 0;
-    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {}; // GenerateUniforms::texgens
-    uint32_t projected = 0;                         // bit n: generator n divides by q
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {};        // GenerateUniforms::texgens
+    uint32_t projected = 0;                                // bit n: generator n divides by q
+    uint32_t channel_count = 0;                            // sl_combiner_desc::channel_count
+    uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS] = {}; // LightUniforms::channels
+    bool lights = false; // its draws push LightUniforms: it lights, or has an emboss generator
 };
 
 // A mesh draw's vertex uniform buffer (mesh.hlsli), laid out as the shader declares it: each instance's transform,
@@ -396,12 +399,29 @@ struct GenerateUniforms {
     // Bit n: the mesh has texture coordinates n; bits 8 and 9: colors 0 and 1; bits 10 to 12: the normal, the
     // binormal and the tangent.
     uint32_t inputs;
-    uint32_t unused[2];
-    // Each generator's type in 2 bits, its source in 4 from bit 2, and projected, abc1 and normalize at bits 6 to 8.
+    uint32_t channel_count; // sl_combiner_desc::channel_count: 0, unlit
+    uint32_t lights;        // 1: LightUniforms is pushed (MaterialMirror::lights)
+    // Each generator's type in 2 bits, its source in 4 from bit 2, projected, abc1 and normalize at bits 6 to 8, and
+    // an emboss generator's light in 3 from bit 9.
     uint32_t texgens[SL_COMBINER_MAX_TEXGENS];
     float rows[SL_COMBINER_MAX_TEXGENS][6][4]; // each texture matrix's three rows, then its post matrix's
 };
 static_assert(sizeof(GenerateUniforms) == 816);
+
+// A lit or embossed combiner draw's vertex uniform buffer after its generators (mesh.hlsli, Light), in view space.
+// Pushed through the last instance's rows.
+struct LightUniforms {
+    // COLOR0, COLOR1, ALPHA0 and ALPHA1: lit at bit 0, the material's and the ambient's sl_channel_source at bits 1
+    // and 2, sl_diffuse in 2 bits from bit 3, sl_attenuation in 2 from bit 5, and the lights in 8 from bit 8, less
+    // those the draw does not have.
+    uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS];
+    uint32_t colors[4]; // ambient 0 and 1, then material 0 and 1, RGBA8 from the low byte
+    // Each light's position, w 1, or 0 when the draw does not have it; its direction; its color, 0 to 255; its
+    // angle and its distance coefficients.
+    float lights[SL_COMBINER_MAX_LIGHTS][5][4];
+    float eye[max_instances][3][4]; // each instance's view from model, its rows
+};
+static_assert(sizeof(LightUniforms) <= 4096);
 
 // A particle set draw's vertex uniform buffer 1 (particles.hlsli): BlendUniforms, then what one unit of view space
 // along x and along y moves a clip position, by the current projection and by the last present's.
@@ -497,9 +517,16 @@ struct SamplerSet {
     bool operator==(const SamplerSet&) const = default;
 };
 
-// Whether a draw of the mesh with the material runs the material's coordinate generators: particles take none.
+// Whether a draw of the mesh with the material runs the material's coordinate generators or lighting channels:
+// particles take neither.
 bool generates(const MeshMirror& mesh, const MaterialMirror& material) {
-    return material.combiner && material.texgen_count && mesh.layout.primitive != SL_PRIMITIVE_PARTICLES;
+    return material.combiner && (material.texgen_count || material.channel_count) &&
+           mesh.layout.primitive != SL_PRIMITIVE_PARTICLES;
+}
+
+// Four RGBA8 bytes as one word, red in the low byte.
+uint32_t pack_rgba8(const uint8_t (&c)[4]) {
+    return uint32_t{c[0]} | uint32_t{c[1]} << 8 | uint32_t{c[2]} << 16 | uint32_t{c[3]} << 24;
 }
 
 // Whether two uniform blocks, which have no padding, or two sampler sets are the same.
@@ -513,7 +540,7 @@ bool same_block(const SamplerSet& a, const SamplerSet& b) { return a == b; }
 struct PreparedBatch {
     gpu::GraphicsPipeline* pipelines[2] = {}; // its passes'; the first null when the batch is skipped
     const MeshMirror* mesh = nullptr;
-    const MaterialMirror* generates = nullptr; // a combiner draw's material, when it generates coordinates
+    const MaterialMirror* generates = nullptr; // a combiner draw's material, when it generates coordinates or lights
     uint32_t uniforms = 0; // its fragment uniforms, in PreparedDraws::combiner for a combiner draw, else plain
     uint32_t samplers = 0; // its PreparedDraws::sampler_sets entry, when has_samplers
     uint32_t first = 0, elements = 0;
@@ -1058,7 +1085,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return t.copy_target && c.id == t.id ? c.scale : t.scale;
     }
     // A combiner draw keeps every set the mesh has, and its normal, binormal and tangent when it generates
-    // coordinates; another keeps color 0, and texture coordinates 0 when it is textured.
+    // coordinates or lights; another keeps color 0, and texture coordinates 0 when it is textured.
     static PipelineKey draw_key(const MeshMirror& mesh, const MaterialMirror& material, bool textured) {
         PipelineKey key = mesh.layout;
         if (!generates(mesh, material)) {
@@ -1649,17 +1676,30 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.texgen_count = 0;
     std::memset(m.texgens, 0, sizeof m.texgens);
     m.projected = 0;
+    m.channel_count = 0;
+    std::memset(m.channels, 0, sizeof m.channels);
+    m.lights = false;
     if (!material.has_combiner)
         return;
     const sl_combiner_desc& c = material.combiner;
     m.texgen_count = c.texgen_count;
     for (uint32_t n = 0; n < c.texgen_count; ++n) {
         const sl_combiner_texgen& t = c.texgens[n];
-        m.texgens[n] = uint32_t{t.type} | uint32_t{t.source} << 2 | uint32_t{t.projected} << 6 |
-                       uint32_t{t.abc1} << 7 | uint32_t{t.normalize} << 8;
-        if (t.type == SL_TEXGEN_MATRIX && t.projected)
+        m.texgens[n] = uint32_t{t.type} | uint32_t{t.source} << 2 | uint32_t{t.projected} << 6 | uint32_t{t.abc1} << 7 |
+                       uint32_t{t.normalize} << 8 | uint32_t{t.light} << 9;
+        // An emboss generator divides as its source does.
+        if (t.type == SL_TEXGEN_MATRIX ? t.projected != 0
+                                       : t.type == SL_TEXGEN_EMBOSS && (m.projected >> t.source & 1u))
             m.projected |= 1u << n;
+        m.lights = m.lights || t.type == SL_TEXGEN_EMBOSS;
     }
+    m.channel_count = c.channel_count;
+    for (uint32_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i) {
+        const sl_combiner_lighting& l = c.lighting[i];
+        m.channels[i] = uint32_t{l.lit} | uint32_t{l.material_source} << 1 | uint32_t{l.ambient_source} << 2 |
+                        uint32_t{l.diffuse} << 3 | uint32_t{l.attenuation} << 5 | uint32_t{l.lights} << 8;
+    }
+    m.lights = m.lights || c.channel_count;
     m.stage_count = c.stage_count;
     for (uint32_t i = 0; i < c.stage_count; ++i) {
         m.stages[i][0] = pack_unit(c.stages[i].color);
@@ -2509,9 +2549,12 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         if (material.combiner) {
             CombinerUniforms fs{};
             fs.stage_count = material.stage_count;
-            fs.inputs = (mesh.layout.color_format != no_color ? 1u : 0u) |
-                        (mesh.layout.color1_format != no_color ? 2u : 0u);
-            if (generates(mesh, material)) {
+            fs.inputs =
+                (mesh.layout.color_format != no_color ? 1u : 0u) | (mesh.layout.color1_format != no_color ? 2u : 0u);
+            // Lit, color 0 is channel 0's, and color 1 channel 1's or zero.
+            if (generates(mesh, material) && material.channel_count)
+                fs.inputs = material.channel_count == 2 ? 3u : 1u;
+            if (generates(mesh, material) && material.texgen_count) {
                 // Each generator's coordinates, and whether they divide by q.
                 fs.inputs |= ((1u << material.texgen_count) - 1u) << 2 | material.projected << 10;
             } else {
@@ -2930,6 +2973,8 @@ void GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     const uint32_t count = material ? material->texgen_count : 0;
     g.texgen_count = count;
     if (material) {
+        g.channel_count = material->channel_count;
+        g.lights = material->lights ? 1u : 0u;
         const PipelineKey& l = mesh.layout;
         for (uint32_t n = 0; n < 8; ++n)
             if ((n ? l.uv_formats[n - 1] : l.uv_format) != no_uv)
@@ -2944,8 +2989,7 @@ void GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
             // A zero handle, or one past the draw's, is the identity.
             const uint32_t entry = m * SL_COMBINER_MAX_TEXGENS + n;
             const uint32_t id = entry < d.texture_xform_count ? d.texture_xforms[entry].id : 0;
-            const sl_mat34 matrix =
-                id && id <= frame.xform_count ? frame.xforms[id - 1] : sl_mat34_identity();
+            const sl_mat34 matrix = id && id <= frame.xform_count ? frame.xforms[id - 1] : sl_mat34_identity();
             std::memcpy(g.rows[n][m * 3], matrix.m, sizeof matrix.m);
         }
     const uint32_t size = static_cast<uint32_t>(offsetof(GenerateUniforms, rows) + count * sizeof g.rows[0]);
@@ -3025,6 +3069,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // Each instance's transforms, as many as one push holds (mesh.hlsli).
     VertexUniforms vs;
     MotionUniforms ms;
+    LightUniforms lu;
+    const Mat34 view_from_world(view.camera.view);
     if (motion) {
         const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
         std::memcpy(ms.pixels_per_clip, pixels, sizeof pixels);
@@ -3106,6 +3152,36 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         const uint32_t first = entry.first;
         const uint32_t elements = entry.elements;
+        // A lit or embossed batch's lights in view space, which its draws share; the draw's lights it lacks are left
+        // out of the channels' masks.
+        const MaterialMirror* const lighting = entry.generates && entry.generates->lights ? entry.generates : nullptr;
+        if (lighting) {
+            const sl_draw_desc& d = frame.draws[batch[0]].desc;
+            uint32_t present = 0;
+            std::memset(lu.lights, 0, sizeof lu.lights);
+            for (uint32_t i = 0; i < d.light_count; ++i) {
+                const uint32_t id = d.lights[i].id;
+                if (!id || id > frame.light_count)
+                    continue;
+                const sl_light_desc& light = frame.lights[id - 1];
+                const Mat34 world =
+                    light.xform.id <= frame.xform_count ? Mat34(frame.xforms[light.xform.id - 1]) : Mat34();
+                const Vec3 position = transform_point(view_from_world, world.column(3));
+                const Vec3 direction = transform_vector(view_from_world, world.column(2));
+                const float rows[5][4] = {
+                    {position.x, position.y, position.z, 1.0f},
+                    {direction.x, direction.y, direction.z, 0.0f},
+                    {static_cast<float>(light.color[0]), static_cast<float>(light.color[1]),
+                     static_cast<float>(light.color[2]), static_cast<float>(light.color[3])},
+                    {light.angle_attenuation[0], light.angle_attenuation[1], light.angle_attenuation[2], 0.0f},
+                    {light.distance_attenuation[0], light.distance_attenuation[1], light.distance_attenuation[2],
+                     0.0f}};
+                std::memcpy(lu.lights[i], rows, sizeof rows);
+                present |= 1u << i;
+            }
+            for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
+                lu.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
+        }
 
         // Stores draw j's transforms as instance n of the next push.
         const auto store_instance = [&](uint32_t j, uint32_t n) {
@@ -3118,6 +3194,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             Mat44 clip = clip_from_world * world;
             if (at.stretched)
                 draw_columns(clip, raw(instance.anchor));
+            if (lighting) {
+                const Mat34 eye = view_from_world * world;
+                std::memcpy(lu.eye[n], eye.m, sizeof eye.m);
+            }
             if (!motion) {
                 store_columns(clip, vs.clip[n]);
                 return;
@@ -3136,6 +3216,19 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             else
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs,
                                        static_cast<uint32_t>(n * sizeof vs.clip[0]));
+            if (lighting) {
+                // The registers are the blended draw's, which may differ from its batch's.
+                const sl_combiner_params* params = (blended ? *blended : frame.draws[batch[0]].desc).combiner_params;
+                for (uint32_t c = 0; c < 2; ++c) {
+                    lu.colors[c] = params ? pack_rgba8(params->ambient[c]) : 0u;
+                    lu.colors[2 + c] = params ? pack_rgba8(params->material[c]) : 0u;
+                }
+                const uint32_t slot = mesh.layout.vertex_blend ? 3 : 2;
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, slot, &lu,
+                                       static_cast<uint32_t>(offsetof(LightUniforms, eye) + n * sizeof lu.eye[0]));
+                if (slot == generate_slot)
+                    generate_slot = 0; // pushed over
+            }
             const auto draw_range = [&] {
                 if (particles)
                     device_->draw(pass, 6, elements, 0, 0); // a quad a particle, its range bound (below)

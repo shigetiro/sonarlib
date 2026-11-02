@@ -42,6 +42,8 @@ struct Capacities {
     uint32_t owner_depth = 16;
     uint32_t frame_meshes = 256;
     uint32_t frame_mesh_bytes = 1u << 20;
+    uint32_t lights = 256;
+    uint32_t light_refs = 8192;
 };
 
 // Where each frame mesh's data starts in the frame's mesh_data: vertices, then indices, each at a multiple of this.
@@ -87,6 +89,8 @@ struct sl_frame {
     uint32_t snap_count = 0;
     uint32_t forget_count = 0;
     uint32_t copy_count = 0;
+    uint32_t light_count = 0;
+    uint32_t light_ref_count = 0;
     uint32_t mesh_count = 0;      // frame meshes
     uint32_t mesh_data_bytes = 0; // of mesh_data
     bool snap_all = false;
@@ -94,12 +98,14 @@ struct sl_frame {
     sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
     sonar::Vector<sonar::render::XformRecord> xforms;
     // desc.xforms points into refs, desc.texture_xforms into refs just after them, desc.textures into texture_refs,
-    // and desc.combiner_params into combiner_params at the draw's own index.
+    // desc.lights into light_refs, and desc.combiner_params into combiner_params at the draw's own index.
     sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;
     sonar::Vector<sl_copy_desc> copies;
+    sonar::Vector<sl_light_desc> lights;
+    sonar::Vector<sl_light> light_refs;
     sonar::Vector<uint64_t> snaps;   // ids, as sl_xform_snap gave them
     sonar::Vector<uint64_t> forgets; // owner prefixes (the id >> 24), from sl_xform_forget before submit
     // The frame's own meshes (sl_frame_mesh), each with its id. mesh_descs[i].attributes points at

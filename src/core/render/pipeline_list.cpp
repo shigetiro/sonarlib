@@ -67,8 +67,7 @@ sl_result read_pipeline_list(const char* path, const PipelineListHeader& header,
     return result;
 }
 
-sl_result write_pipeline_list(const char* path, const PipelineListHeader& header, const void* records,
-                              uint32_t count) {
+sl_result write_pipeline_list(const char* path, const PipelineListHeader& header, const void* records, uint32_t count) {
     if (!path || header.record_size == 0 || (count && !records))
         return SL_ERROR_INVALID_ARGUMENT;
     const size_t body = size_t{count} * header.record_size;

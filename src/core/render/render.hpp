@@ -64,6 +64,7 @@ class Renderer {
     sl_mesh frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
     sl_mesh frame_particles(Frame* frame, uint64_t id, const sl_particle* particles, uint32_t count);
     sl_result copy(Frame* frame, const sl_copy_desc& desc);
+    sl_light frame_light(Frame* frame, const sl_light_desc& desc);
     void owner_begin(Frame* frame, uint64_t owner);
     void owner_end(Frame* frame);
     sl_result xform_snap(Frame* frame, uint64_t id);

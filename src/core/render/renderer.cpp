@@ -27,13 +27,14 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            mesh_ids.resize(caps.frame_meshes) && mesh_data.resize(caps.frame_mesh_bytes) &&
            mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes) &&
            mesh_particles.resize(caps.frame_meshes) &&
-           particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle));
+           particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
+           light_refs.resize(caps.light_refs);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
-    mesh_count = mesh_data_bytes = 0;
+    mesh_count = mesh_data_bytes = light_count = light_ref_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = mesh_sorted_count = 0;
@@ -104,21 +105,31 @@ bool valid_stage_indirect(const sl_combiner_stage_indirect& s) {
            s.bump_alpha <= SL_ITBA_U && s.matrix <= 15 && s.wrap_s <= 7 && s.wrap_t <= 7 && s.add_prev <= 1;
 }
 
-// A coordinate generator: a matrix one's source, and its switches.
-bool valid_texgen(const sl_combiner_texgen& t) {
+// Coordinate generator n: a matrix one's source and switches, or an emboss one's earlier source and light.
+bool valid_texgen(const sl_combiner_texgen& t, uint32_t n) {
+    if (t.type == SL_TEXGEN_EMBOSS)
+        return t.source < n && t.light < SL_COMBINER_MAX_LIGHTS && t.projected == 0 && t.abc1 == 0 && t.normalize == 0;
     const bool type = t.type == SL_TEXGEN_MATRIX || t.type == SL_TEXGEN_COLOR0 || t.type == SL_TEXGEN_COLOR1;
     return type && t.source <= SL_TEXGEN_FROM_TEXCOORD0 + 7 && (t.type == SL_TEXGEN_MATRIX || t.source == 0) &&
-           t.projected <= 1 && t.abc1 <= 1 && t.normalize <= 1;
+           t.projected <= 1 && t.abc1 <= 1 && t.normalize <= 1 && t.light == 0;
+}
+
+bool valid_lighting(const sl_combiner_lighting& l) {
+    return l.lit <= 1 && l.material_source <= SL_CHANNEL_FROM_VERTEX && l.ambient_source <= SL_CHANNEL_FROM_VERTEX &&
+           l.diffuse <= SL_DIFFUSE_CLAMP && l.attenuation <= SL_ATTENUATION_NONE;
 }
 
 // The stages up to the count, the indirect lookups and generators up to theirs and the swap tables; a konst
 // selection may be one of the values that read 0.
 bool valid_combiner(const sl_combiner_desc& c) {
     if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES || c.indirect_count > SL_COMBINER_MAX_INDIRECTS ||
-        c.texgen_count > SL_COMBINER_MAX_TEXGENS)
+        c.texgen_count > SL_COMBINER_MAX_TEXGENS || c.channel_count > 2)
         return false;
     for (uint32_t n = 0; n < c.texgen_count; ++n)
-        if (!valid_texgen(c.texgens[n]))
+        if (!valid_texgen(c.texgens[n], n))
+            return false;
+    for (const sl_combiner_lighting& l : c.lighting)
+        if (!valid_lighting(l))
             return false;
     for (uint32_t j = 0; j < c.indirect_count; ++j) {
         const sl_combiner_indirect& ind = c.indirects[j];
@@ -182,7 +193,7 @@ uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : 
 // What a batch's draws share: everything but their transforms and anchor, the color as its bits.
 struct DrawState {
     uint32_t mesh, first, count, material, xform_count, texture_count, cls, flags, params, texture_xform_count,
-        color[4];
+        light_count, color[4];
 };
 static_assert(std::has_unique_object_representations_v<DrawState>);
 
@@ -197,6 +208,7 @@ DrawState draw_state(const sl_draw_desc& d) {
                 d.flags,
                 d.combiner_params != nullptr,
                 d.texture_xform_count,
+                d.light_count,
                 {}};
     std::memcpy(s.color, &d.color, sizeof s.color);
     return s;
@@ -209,7 +221,8 @@ bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
             std::memcmp(a.textures, b.textures, sizeof(sl_texture_binding) * a.texture_count) == 0) &&
            (!a.combiner_params || std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) == 0) &&
            (!a.texture_xform_count ||
-            std::memcmp(a.texture_xforms, b.texture_xforms, sizeof(sl_xform) * a.texture_xform_count) == 0);
+            std::memcmp(a.texture_xforms, b.texture_xforms, sizeof(sl_xform) * a.texture_xform_count) == 0) &&
+           (!a.light_count || std::memcmp(a.lights, b.lights, sizeof(sl_light) * a.light_count) == 0);
 }
 
 uint64_t state_hash(const sl_draw_desc& d) {
@@ -221,6 +234,8 @@ uint64_t state_hash(const sl_draw_desc& d) {
         h = sl_hash64(d.combiner_params, sizeof(sl_combiner_params), h);
     if (d.texture_xform_count)
         h = sl_hash64(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
+    if (d.light_count)
+        h = sl_hash64(d.lights, sizeof(sl_light) * d.light_count, h);
     return h;
 }
 
@@ -295,6 +310,9 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     // A frame mesh's handle is its index + 1, which must fit a handle's index bits.
     caps_.frame_meshes = std::min(or_default(desc.max_frame_meshes, 256), handle_max_slots - 1);
     caps_.frame_mesh_bytes = std::min(or_default(desc.max_frame_mesh_bytes, 1u << 20), 1u << 30);
+    caps_.lights = or_default(desc.max_lights, 256);
+    caps_.light_refs = or_default(desc.max_light_refs,
+                                  static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
     snap_distance_ = desc.snap_distance;
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
     const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
@@ -434,6 +452,8 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
         m.combiner.texgen_count = desc.combiner->texgen_count;
         std::memcpy(m.combiner.texgens, desc.combiner->texgens,
                     sizeof(sl_combiner_texgen) * desc.combiner->texgen_count);
+        m.combiner.channel_count = desc.combiner->channel_count;
+        std::memcpy(m.combiner.lighting, desc.combiner->lighting, sizeof m.combiner.lighting);
     }
     copy_name(m.name, desc.debug_name);
     sink_->material_created(id, m);
@@ -612,19 +632,24 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms) &&
                  (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES &&
                  (desc.texture_xform_count == 0 || desc.texture_xforms) &&
-                 desc.texture_xform_count <= 2 * SL_COMBINER_MAX_TEXGENS;
+                 desc.texture_xform_count <= 2 * SL_COMBINER_MAX_TEXGENS && (desc.light_count == 0 || desc.lights) &&
+                 desc.light_count <= SL_COMBINER_MAX_LIGHTS;
     for (uint32_t i = 0; valid && i < desc.xform_count; ++i)
         valid = desc.xforms[i].id != 0 && desc.xforms[i].id <= frame->xform_count;
     // A texture matrix's zero handle is the identity.
     for (uint32_t i = 0; valid && i < desc.texture_xform_count; ++i)
         valid = desc.texture_xforms[i].id <= frame->xform_count;
+    // As is a light's: it adds nothing.
+    for (uint32_t i = 0; valid && i < desc.light_count; ++i)
+        valid = desc.lights[i].id <= frame->light_count;
     if (!valid) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
     const uint64_t ref_count = uint64_t{desc.xform_count} + desc.texture_xform_count;
     if (frame->draw_count == caps_.draws || ref_count > caps_.xform_refs - frame->ref_count ||
-        desc.texture_count > caps_.texture_refs - frame->texture_ref_count) {
+        desc.texture_count > caps_.texture_refs - frame->texture_ref_count ||
+        desc.light_count > caps_.light_refs - frame->light_ref_count) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
@@ -639,6 +664,10 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (desc.texture_count)
         std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
     frame->texture_ref_count += desc.texture_count;
+    sl_light* lights = frame->light_refs.data() + frame->light_ref_count;
+    if (desc.light_count)
+        std::memcpy(lights, desc.lights, sizeof(sl_light) * desc.light_count);
+    frame->light_ref_count += desc.light_count;
     sl_combiner_params* params = nullptr;
     if (desc.combiner_params) {
         params = &frame->combiner_params[frame->draw_count];
@@ -651,7 +680,26 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     d.desc.textures = desc.texture_count ? textures : nullptr;
     d.desc.combiner_params = params;
     d.desc.texture_xforms = desc.texture_xform_count ? texture_refs : nullptr;
+    d.desc.lights = desc.light_count ? lights : nullptr;
     return SL_OK;
+}
+
+sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
+    if (!recording(frame))
+        return {0};
+    bool valid = desc.xform.id != 0 && desc.xform.id <= frame->xform_count;
+    for (int i = 0; valid && i < 3; ++i)
+        valid = std::isfinite(desc.angle_attenuation[i]) && std::isfinite(desc.distance_attenuation[i]);
+    if (!valid) {
+        count_problem();
+        return {0};
+    }
+    if (frame->light_count == caps_.lights) {
+        count_overflow();
+        return {0};
+    }
+    frame->lights[frame->light_count] = desc;
+    return {++frame->light_count};
 }
 
 sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
@@ -886,6 +934,9 @@ void Renderer::prepare(Frame& f) {
         for (uint32_t r = 0; r < draw.desc.texture_xform_count; ++r)
             if (draw.desc.texture_xforms[r].id)
                 cause[draw.desc.texture_xforms[r].id - 1] = SL_SNAP_CUT;
+        for (uint32_t r = 0; r < draw.desc.light_count; ++r)
+            if (draw.desc.lights[r].id)
+                cause[f.lights[draw.desc.lights[r].id - 1].xform.id - 1] = SL_SNAP_CUT;
         if (is_frame_mesh(draw.desc.mesh.id) && draw.desc.mesh.id <= f.mesh_count)
             mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
     }

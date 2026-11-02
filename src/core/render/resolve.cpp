@@ -141,6 +141,11 @@ void blend_params(const sl_combiner_params& a, const sl_combiner_params& b, floa
                 for (int c = 0; c < 3; ++c)
                     out.ind_matrix[m][r][c] = static_cast<int16_t>(
                         lerp_int(signed11(a.ind_matrix[m][r][c]), signed11(b.ind_matrix[m][r][c]), t));
+    for (int n = 0; n < 2; ++n)
+        for (int c = 0; c < 4; ++c) {
+            out.ambient[n][c] = static_cast<uint8_t>(lerp_int(a.ambient[n][c], b.ambient[n][c], t));
+            out.material[n][c] = static_cast<uint8_t>(lerp_int(a.material[n][c], b.material[n][c], t));
+        }
 }
 
 } // namespace
@@ -333,6 +338,9 @@ void Renderer::detect_cuts(const Frame& cur) {
             snap(draw.desc.xforms[r]);
         for (uint32_t r = 0; r < draw.desc.texture_xform_count; ++r)
             snap(draw.desc.texture_xforms[r]);
+        for (uint32_t r = 0; r < draw.desc.light_count; ++r)
+            if (draw.desc.lights[r].id)
+                snap(cur.lights[draw.desc.lights[r].id - 1].xform);
     }
 }
 
@@ -483,6 +491,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.xform_history = xform_history_.data();
     r.previous_cameras = previous_cameras_.data();
     r.view_history = view_history_.data();
+    r.light_count = cur.light_count;
+    r.lights = cur.lights.data();
     sink_->present(r, cur, prev);
     presented_.fetch_add(1, std::memory_order_relaxed);
     if (out)

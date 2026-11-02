@@ -167,6 +167,11 @@ sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
     return desc ? r->copy(frame, *desc) : SL_ERROR_INVALID_ARGUMENT;
 }
 
+sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc) {
+    Use r;
+    return r && desc ? r->frame_light(frame, *desc) : sl_light{0};
+}
+
 void sl_owner_begin(sl_frame* frame, uint64_t owner) {
     if (Use r; r)
         r->owner_begin(frame, owner);

@@ -22,11 +22,9 @@ struct PipelineListHeader {
 // Reads the records of a list written with the same header into out, record after record. SL_ERROR_NOT_FOUND when
 // the file is missing, SL_ERROR_VERSION_MISMATCH when it has another format or key version or record size,
 // SL_ERROR_IO when it is damaged or holds more than max_records; out is then empty.
-sl_result read_pipeline_list(const char* path, const PipelineListHeader& header, uint32_t max_records,
-                             ByteBuffer& out);
+sl_result read_pipeline_list(const char* path, const PipelineListHeader& header, uint32_t max_records, ByteBuffer& out);
 
 // Replaces the file atomically with count records from records, creating its directory when missing.
-sl_result write_pipeline_list(const char* path, const PipelineListHeader& header, const void* records,
-                              uint32_t count);
+sl_result write_pipeline_list(const char* path, const PipelineListHeader& header, const void* records, uint32_t count);
 
 } // namespace sonar::render

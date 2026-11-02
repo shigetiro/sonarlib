@@ -4,10 +4,10 @@
 // write a point size. Vertex uniform buffer 0 holds the transform of each instance; attribute 0 is the position,
 // attribute 1 the color and attribute 2 the texture coordinates. A combiner draw's attribute 3 is color 1,
 // attributes 4 to 10 are texture coordinates 1 to 7 and 12 to 14 the normal, binormal and tangent; the next vertex
-// uniform buffer holds its coordinate generators, and its coordinates go out as s, t and q. MESH_MOTION adds the last
-// present's transforms and the motion varyings (motion.hlsli). MESH_BLEND, for a frame mesh, adds attribute 11, the
-// previous frame's position from vertex buffer 1, and vertex uniform buffer 1, which blends it toward the current
-// one.
+// uniform buffer holds its coordinate generators and the one after it its lights, and its coordinates go out as s, t
+// and q. MESH_MOTION adds the last present's transforms and the motion varyings (motion.hlsli). MESH_BLEND, for a
+// frame mesh, adds attribute 11, the previous frame's position from vertex buffer 1, and vertex uniform buffer 1,
+// which blends it toward the current one.
 #ifndef SONAR_SHADERS_MESH_HLSLI
 #define SONAR_SHADERS_MESH_HLSLI
 
@@ -59,12 +59,31 @@ cbuffer Generate : register(b1, space1) {
     // Bit n: the mesh has texture coordinates n; bits 8 and 9: colors 0 and 1; bits 10 to 12: the normal, the
     // binormal and the tangent.
     uint vertex_inputs;
-    uint2 generate_unused;
-    // Generator n in component n % 4 of texgens[n / 4]: its type in 2 bits, its source in 4 from bit 2, and
-    // projected, abc1 and normalize at bits 6 to 8.
+    uint channel_count; // 0: the mesh's colors, unlit
+    uint has_lights;    // 1: Light is pushed, as the draw lights or embosses
+    // Generator n in component n % 4 of texgens[n / 4]: its type in 2 bits, its source in 4 from bit 2, projected,
+    // abc1 and normalize at bits 6 to 8, and an emboss generator's light in 3 from bit 9.
     uint4 texgens[2];
     // Generator n's texture matrix in rows 6n to 6n + 2 and its post matrix in rows 6n + 3 to 6n + 5.
     float4 texgen_rows[48];
+};
+
+// A lit or embossed draw's lights, in view space (gpu_sink.cpp, LightUniforms), in the buffer after Generate. Read
+// only when the draw lights or embosses, which is when the GPU sink pushes it.
+#ifdef MESH_BLEND
+cbuffer Light : register(b3, space1) {
+#else
+cbuffer Light : register(b2, space1) {
+#endif
+    // COLOR0, COLOR1, ALPHA0 and ALPHA1: lit at bit 0, the material's and the ambient's source (1: the vertex) at
+    // bits 1 and 2, the diffuse function in 2 bits from bit 3, the attenuation in 2 from bit 5 and the lights in 8
+    // from bit 8.
+    uint4 channels;
+    uint4 light_colors; // ambient 0 and 1, then material 0 and 1, RGBA8 from the low byte
+    // Light n in rows 5n to 5n + 4: its position (w 0: none), its direction, its color 0 to 255, its angle
+    // coefficients and its distance coefficients.
+    float4 lights[40];
+    float4 eye_rows[192]; // instance i's view from model in rows 3i to 3i + 2
 };
 #endif
 
@@ -119,12 +138,92 @@ struct Output {
 };
 
 #ifdef MESH_COMBINER
+// v at unit length, or as it is, with false, when it has none.
+bool normalize_nonzero(inout float3 v) {
+    const float length_squared = dot(v, v);
+    if (length_squared <= 0.0)
+        return false;
+    v *= rsqrt(length_squared);
+    return true;
+}
+
+float safe_divide(float n, float d) { return d == 0.0 ? (n > 0.0 ? 1.0 : 0.0) : n / d; }
+
+float4 unpack_rgba8(uint c) { return float4(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u, c >> 24); }
+
+// How much of light i's color reaches a vertex at view-space position p with unit normal n through a channel with
+// control c, as Dolphin's software renderer lights it (Source/Core/VideoBackends/Software/TransformUnit.cpp).
+float light_scale(uint i, uint c, float3 p, float3 n) {
+    const float3 dir = lights[i * 5u + 1u].xyz, cos_att = lights[i * 5u + 3u].xyz;
+    float3 dist_att = lights[i * 5u + 4u].xyz;
+    float3 ldir = lights[i * 5u].xyz - p;
+    const uint diffuse = (c >> 3) & 3u, attenuation = (c >> 5) & 3u;
+    float attn = 1.0;
+    if (attenuation == 1u) { // spot
+        const float dist2 = dot(ldir, ldir), dist = sqrt(dist2);
+        if (dist > 0.0)
+            ldir /= dist;
+        const float angle = max(0.0, dot(dir, ldir));
+        attn = safe_divide(max(0.0, cos_att.x + cos_att.y * angle + cos_att.z * angle * angle),
+                           dist_att.x + dist_att.y * dist + dist_att.z * dist2);
+    } else if (attenuation == 0u) { // specular: dir is the half-angle
+        normalize_nonzero(ldir);
+        const float angle = dot(ldir, n) >= 0.0 ? max(0.0, dot(dir, n)) : 0.0;
+        if (diffuse != 0u)
+            normalize_nonzero(dist_att);
+        attn = safe_divide(max(0.0, cos_att.x + cos_att.y * angle + cos_att.z * angle * angle),
+                           dist_att.x + dist_att.y * angle + dist_att.z * angle * angle);
+    } else if (!normalize_nonzero(ldir)) {
+        ldir = n;
+    }
+    if (diffuse == 0u)
+        return attn;
+    const float d = dot(ldir, n);
+    return attn * (diffuse == 1u ? d : max(0.0, d));
+}
+
+// Lighting channel j's color and alpha (render.h, sl_combiner_lighting), 0 to 255, for a vertex at view-space
+// position p with unit normal n and vertex color vtx, 0 to 255.
+float4 channel_color(uint j, float3 p, float3 n, float4 vtx) {
+    float4 result;
+    [unroll]
+    for (uint part = 0u; part < 2u; ++part) {
+        const uint c = channels[j + part * 2u];
+        const float4 material = (c & 2u) != 0u ? vtx : unpack_rgba8(light_colors[2u + j]);
+        float4 l = float4(255.0, 255.0, 255.0, 255.0);
+        if ((c & 1u) != 0u) {
+            l = (c & 4u) != 0u ? vtx : unpack_rgba8(light_colors[j]);
+            for (uint i = 0u; i < 8u; ++i)
+                if ((c >> (8u + i) & 1u) != 0u)
+                    l += lights[i * 5u + 2u] * light_scale(i, c, p, n);
+        }
+        // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
+        const uint4 li = uint4(clamp(l, 0.0, 255.0));
+        const float4 lit = float4((uint4(material) * (li + (li >> 7u))) >> 8u);
+        if (part == 0u)
+            result.rgb = lit.rgb;
+        else
+            result.a = lit.a;
+    }
+    return result;
+}
+
 // Generator n's s, t and q for a vertex with these sources, as Dolphin's vertex shader generator writes them out
-// (Source/Core/VideoCommon/VertexShaderGen.cpp). colors holds colors 0 and 1, uvs the mesh's coordinates.
+// (Source/Core/VideoCommon/VertexShaderGen.cpp). colors holds colors 0 and 1, uvs the mesh's coordinates, earlier
+// the earlier generators' results, and eye the view-space position, tangent and binormal an emboss generator reads.
 float3 generate(uint n, float3 position, float4 colors[2], float2 uvs[8], float3 normal, float3 binormal,
-                float3 tangent) {
+                float3 tangent, float3 earlier[8], float3 eye_position, float3 eye_tangent, float3 eye_binormal) {
     const uint g = texgens[n / 4u][n % 4u];
     const uint type = g & 3u, source = (g >> 2) & 15u;
+    if (type == 1u) {
+        // The unit direction to the light, along the unnormalized tangent and binormal; none for a light the draw
+        // lacks, or at the vertex.
+        const uint light = (g >> 9) & 7u;
+        float3 ldir = lights[light * 5u].xyz - eye_position;
+        if (lights[light * 5u].w == 0.0 || !normalize_nonzero(ldir))
+            ldir = float3(0.0, 0.0, 0.0);
+        return earlier[source] + float3(dot(ldir, eye_tangent), dot(ldir, eye_binormal), 0.0);
+    }
     if (type != 0u)
         return float3(colors[type & 1u].xy, 1.0);
     float4 coord = float4(0.0, 0.0, 1.0, 1.0);
@@ -177,6 +276,39 @@ Output main(Input input, uint instance : SV_InstanceID) {
     output.color1 = input.color1;
     float2 uvs[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
     float3 stq[8];
+    // Colors as the combiner reads them, 0 to 1.
+    float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
+                        (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
+    const float3 normal = (vertex_inputs & 0x400u) != 0u ? input.normal : float3(0.0, 0.0, 0.0);
+    const float3 binormal = (vertex_inputs & 0x800u) != 0u ? input.binormal : float3(0.0, 0.0, 0.0);
+    const float3 tangent = (vertex_inputs & 0x1000u) != 0u ? input.tangent : float3(0.0, 0.0, 0.0);
+    // View space, for lighting and emboss.
+    float3 eye_position = float3(0.0, 0.0, 0.0), eye_normal = eye_position, eye_tangent = eye_position,
+           eye_binormal = eye_position;
+    if (has_lights != 0u) {
+        const uint e = instance * 3u;
+        const float3x4 eye = float3x4(eye_rows[e], eye_rows[e + 1u], eye_rows[e + 2u]);
+        const float3x3 rotation = (float3x3)eye;
+        eye_position = mul(eye, float4(position, 1.0));
+        eye_normal = mul(rotation, normal);
+        normalize_nonzero(eye_normal);
+        eye_tangent = mul(rotation, tangent);
+        eye_binormal = mul(rotation, binormal);
+    }
+    if (channel_count != 0u) {
+        // The vertex colors 0 to 255: color 0's, or color 1's when the mesh has it alone, and color 1's when it has
+        // both; white for a channel without one.
+        const float4 white = float4(255.0, 255.0, 255.0, 255.0);
+        const bool has0 = (vertex_inputs & 0x100u) != 0u, has1 = (vertex_inputs & 0x200u) != 0u;
+        const float4 vtx0 = has0 ? round(colors[0] * 255.0) : has1 ? round(colors[1] * 255.0) : white;
+        const float4 vtx1 = has0 && has1 ? round(colors[1] * 255.0) : white;
+        colors[0] = channel_color(0u, eye_position, eye_normal, vtx0) / 255.0;
+        // Past the channel count, a channel is zero.
+        colors[1] = channel_count > 1u ? channel_color(1u, eye_position, eye_normal, vtx1) / 255.0
+                                       : float4(0.0, 0.0, 0.0, 0.0);
+        output.color = colors[0];
+        output.color1 = colors[1];
+    }
     if (texgen_count == 0u) {
         [unroll]
         for (uint n = 0u; n < 8u; ++n)
@@ -187,15 +319,10 @@ Output main(Input input, uint instance : SV_InstanceID) {
         for (uint n = 0u; n < 8u; ++n)
             if ((vertex_inputs & (1u << n)) == 0u)
                 uvs[n] = float2(0.0, 0.0);
-        // Colors as the combiner reads them, 0 to 1.
-        float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
-                            (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
-        const float3 normal = (vertex_inputs & 0x400u) != 0u ? input.normal : float3(0.0, 0.0, 0.0);
-        const float3 binormal = (vertex_inputs & 0x800u) != 0u ? input.binormal : float3(0.0, 0.0, 0.0);
-        const float3 tangent = (vertex_inputs & 0x1000u) != 0u ? input.tangent : float3(0.0, 0.0, 0.0);
         [unroll]
         for (uint n = 0u; n < 8u; ++n)
-            stq[n] = n < texgen_count ? generate(n, position, colors, uvs, normal, binormal, tangent)
+            stq[n] = n < texgen_count ? generate(n, position, colors, uvs, normal, binormal, tangent, stq, eye_position,
+                                                 eye_tangent, eye_binormal)
                                       : float3(0.0, 0.0, 1.0);
     }
     output.uv = stq[0];

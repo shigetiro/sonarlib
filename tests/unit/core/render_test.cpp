@@ -861,15 +861,22 @@ TEST_CASE("combiners are checked when their materials are created") {
     c = combiner_desc();
     c.texgen_count = SL_COMBINER_MAX_TEXGENS;
     for (uint8_t n = 0; n < SL_COMBINER_MAX_TEXGENS; ++n)
-        c.texgens[n] = {SL_TEXGEN_MATRIX, static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + n), 1, 1, 1};
+        c.texgens[n] = {SL_TEXGEN_MATRIX, static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + n), 1, 1, 1, 0};
     CHECK(sl_material_create(&desc).id != 0);
     for (uint8_t source = SL_TEXGEN_FROM_POSITION; source <= SL_TEXGEN_FROM_TANGENT; ++source)
-        c.texgens[source] = {SL_TEXGEN_MATRIX, source, static_cast<uint8_t>(source & 1), 0, 0};
-    c.texgens[6] = {SL_TEXGEN_COLOR0, 0, 0, 0, 0};
-    c.texgens[7] = {SL_TEXGEN_COLOR1, 0, 0, 0, 0};
+        c.texgens[source] = {SL_TEXGEN_MATRIX, source, static_cast<uint8_t>(source & 1), 0, 0, 0};
+    c.texgens[6] = {SL_TEXGEN_COLOR0, 0, 0, 0, 0, 0};
+    c.texgens[7] = {SL_TEXGEN_COLOR1, 0, 0, 0, 0, 0};
     CHECK(sl_material_create(&desc).id != 0);
     c.texgen_count = 1;
     c.texgens[1].type = 99;
+    CHECK(sl_material_create(&desc).id != 0);
+    // Emboss from an earlier generator, and every lighting value.
+    c.texgen_count = 2;
+    c.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 0, 0, 0, SL_COMBINER_MAX_LIGHTS - 1};
+    c.channel_count = 2;
+    c.lighting[0] = {1, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_VERTEX, 0xFF, SL_DIFFUSE_CLAMP, SL_ATTENUATION_NONE};
+    c.lighting[3] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 0, SL_DIFFUSE_SIGN, SL_ATTENUATION_SPOT};
     CHECK(sl_material_create(&desc).id != 0);
 
     const auto refused = [&desc](void (*change)(sl_combiner_desc&)) {
@@ -962,15 +969,41 @@ TEST_CASE("combiners are checked when their materials are created") {
     CHECK(refused([](sl_combiner_desc& b) { b.texgen_count = SL_COMBINER_MAX_TEXGENS + 1; }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.texgen_count = 2;
-        b.texgens[1].type = 1; // emboss is not taken yet
+        b.texgens[1] = {SL_TEXGEN_EMBOSS, 1, 0, 0, 0, 0}; // emboss reads an earlier generator
     }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 2;
+        b.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 0, 0, 0, SL_COMBINER_MAX_LIGHTS};
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 2;
+        b.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 1, 0, 0, 0};
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 2;
+        b.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 0, 1, 0, 0};
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 2;
+        b.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 0, 0, 1, 0};
+    }));
+    CHECK(refused([](sl_combiner_desc& b) {
+        b.texgen_count = 1;
+        b.texgens[0].light = 1; // only emboss names a light
+    }));
+    CHECK(refused([](sl_combiner_desc& b) { b.channel_count = 3; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.lighting[0].lit = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.lighting[1].material_source = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.lighting[2].ambient_source = 2; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.lighting[3].diffuse = SL_DIFFUSE_CLAMP + 1; }));
+    CHECK(refused([](sl_combiner_desc& b) { b.lighting[3].attenuation = SL_ATTENUATION_NONE + 1; }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.texgen_count = 1;
         b.texgens[0].source = SL_TEXGEN_FROM_TEXCOORD0 + 8;
     }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.texgen_count = 1;
-        b.texgens[0] = {SL_TEXGEN_COLOR1, SL_TEXGEN_FROM_NORMAL, 0, 0, 0};
+        b.texgens[0] = {SL_TEXGEN_COLOR1, SL_TEXGEN_FROM_NORMAL, 0, 0, 0, 0};
     }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.texgen_count = 1;
@@ -984,7 +1017,7 @@ TEST_CASE("combiners are checked when their materials are created") {
         b.texgen_count = 1;
         b.texgens[0].normalize = 2;
     }));
-    CHECK_EQ(stats().materials, 37u);
+    CHECK_EQ(stats().materials, 38u);
 }
 
 TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them") {
@@ -1051,6 +1084,9 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
     CHECK(changed([](sl_combiner_params& o) { o.ind_matrix[2][1][2] = -1; }));
     CHECK(changed([](sl_combiner_params& o) { o.ind_scale_exp[2] = 1; }));
     CHECK(changed([](sl_combiner_params& o) { o.texcoord_size[7][1] = 64; }));
+    // And the lighting channels' colors.
+    CHECK(changed([](sl_combiner_params& o) { o.ambient[1][3] = 1; }));
+    CHECK(changed([](sl_combiner_params& o) { o.material[0][2] = 1; }));
     // NULL reads as zeros, but the hash keeps what was recorded.
     const sl_combiner_params zeros{};
     CHECK(record(&zeros, nullptr) != record(nullptr, nullptr));
@@ -1187,6 +1223,176 @@ TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's vie
     CHECK_EQ(r.snap_counts[SL_SNAP_CUT], 2u);
 }
 
+TEST_CASE("frames hold lights at their transforms, draws reference them, and a frame's hash covers both") {
+    sl_render_desc rd = Library::hashing();
+    rd.max_lights = 2;
+    rd.max_light_refs = 10;
+    Library lib(rd);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    sl_light_desc ld{};
+    ld.color[0] = 255;
+    ld.color[1] = 128;
+    ld.angle_attenuation[0] = 1.0f;
+    ld.distance_attenuation[0] = 1.0f;
+    ld.distance_attenuation[2] = 0.25f;
+    auto record = [&](const sl_light_desc& desc, const uint32_t* ids, uint32_t count, sl_resolved_frame* resolved) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 place_it = place(1, 2, 3), lamp = place(0, 5, 0);
+        const sl_xform x = sl_xform_set(f, 0, &place_it, 0);
+        sl_light_desc l = desc;
+        l.xform = sl_xform_set(f, 0, &lamp, SL_XF_LERP);
+        const sl_light made = sl_frame_light(f, &l);
+        CHECK_EQ(made.id, 1u);
+        l.color[0] = 7; // the caller's may change since
+        sl_light refs[SL_COMBINER_MAX_LIGHTS + 1];
+        for (uint32_t i = 0; i < count; ++i)
+            refs[i] = {ids[i]};
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.lights = count ? refs : nullptr;
+        d.light_count = count;
+        const sl_result result = sl_frame_draw(f, view, &d);
+        for (sl_light& r : refs)
+            r = {9};
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        const uint64_t hash = sl_render_frame_hash();
+        if (resolved)
+            REQUIRE_EQ(sl_render_present(1.0f, resolved), SL_OK);
+        return result == SL_OK ? hash : 0;
+    };
+    const uint32_t ids[2] = {1, 0};
+    sl_resolved_frame r;
+    const uint64_t first = record(ld, ids, 2, &r);
+    REQUIRE(first != 0);
+    REQUIRE_EQ(r.light_count, 1u);
+    REQUIRE(r.lights != nullptr);
+    CHECK_EQ(r.lights[0].xform.id, 2u);
+    CHECK_EQ(r.lights[0].color[0], 255);
+    CHECK_EQ(r.lights[0].distance_attenuation[2], 0.25f);
+    REQUIRE_EQ(r.draw_count, 1u);
+    REQUIRE_EQ(r.draws[0].desc.light_count, 2u);
+    REQUIRE(r.draws[0].desc.lights != nullptr);
+    CHECK_EQ(r.draws[0].desc.lights[0].id, 1u);
+    CHECK_EQ(r.draws[0].desc.lights[1].id, 0u); // adds nothing
+
+    CHECK_EQ(record(ld, ids, 2, nullptr), first);
+    CHECK(record(ld, ids, 1, nullptr) != first);
+    CHECK(record(ld, nullptr, 0, nullptr) != first);
+    const uint32_t swapped[2] = {0, 1};
+    CHECK(record(ld, swapped, 2, nullptr) != first);
+    const auto changed = [&](void (*change)(sl_light_desc&)) {
+        sl_light_desc other = ld;
+        change(other);
+        return record(other, ids, 2, nullptr) != first;
+    };
+    CHECK(changed([](sl_light_desc& l) { l.color[3] = 1; }));
+    CHECK(changed([](sl_light_desc& l) { l.angle_attenuation[1] = 0.5f; }));
+    CHECK(changed([](sl_light_desc& l) { l.distance_attenuation[0] = 2.0f; }));
+    // All eight, naming the frame's only light.
+    const uint32_t all[SL_COMBINER_MAX_LIGHTS + 1] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+    CHECK(record(ld, all, SL_COMBINER_MAX_LIGHTS, nullptr) != 0);
+    CHECK_EQ(stats().problems, 0u);
+    // Nine, a light not of the frame and a count without entries are refused.
+    CHECK_EQ(record(ld, all, SL_COMBINER_MAX_LIGHTS + 1, nullptr), 0u);
+    const uint32_t stale[1] = {2};
+    CHECK_EQ(record(ld, stale, 1, nullptr), 0u);
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        d.light_count = 1;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    CHECK_EQ(stats().problems, 3u);
+    // A light needs a transform of the frame and finite coefficients.
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const Mat34 m;
+        sl_light_desc l = ld;
+        CHECK_EQ(sl_frame_light(f, &l).id, 0u);
+        l.xform = sl_xform_set(f, 0, &m, 0);
+        l.xform.id = 2;
+        CHECK_EQ(sl_frame_light(f, &l).id, 0u);
+        l.xform.id = 1;
+        l.angle_attenuation[2] = std::numeric_limits<float>::infinity();
+        CHECK_EQ(sl_frame_light(f, &l).id, 0u);
+        l.angle_attenuation[2] = 0.0f;
+        l.distance_attenuation[1] = std::numeric_limits<float>::quiet_NaN();
+        CHECK_EQ(sl_frame_light(f, &l).id, 0u);
+        CHECK_EQ(sl_frame_light(nullptr, &l).id, 0u);
+        CHECK_EQ(stats().problems, 8u);
+        // Past max_lights, an overflow.
+        l.distance_attenuation[1] = 0.0f;
+        CHECK_EQ(sl_frame_light(f, &l).id, 1u);
+        CHECK_EQ(sl_frame_light(f, &l).id, 2u);
+        CHECK_EQ(stats().overflows, 0u);
+        CHECK_EQ(sl_frame_light(f, &l).id, 0u);
+        CHECK_EQ(stats().overflows, 1u);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    // References count against max_light_refs: 8 fit in 10, a second draw's do not.
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const sl_light none[SL_COMBINER_MAX_LIGHTS] = {};
+        sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        d.lights = none;
+        d.light_count = SL_COMBINER_MAX_LIGHTS;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    CHECK_EQ(stats().overflows, 2u);
+}
+
+TEST_CASE("a light blends with its transform by id, and snaps with a cut of its draw's view") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(1, 0), lamp_id = SL_ID(2, 0);
+    auto record = [&](float lamp_x, bool cut) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 still = place(0, 0, 0), lamp = place(lamp_x, 0, 0);
+        const sl_xform x = sl_xform_set(f, id, &still, 0);
+        sl_light_desc ld{};
+        ld.xform = sl_xform_set(f, lamp_id, &lamp, SL_XF_LERP);
+        const sl_light light = sl_frame_light(f, &ld);
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.lights = &light;
+        d.light_count = 1;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        if (cut)
+            CHECK_EQ(sl_camera_cut(f, view), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    record(0.0f, false);
+    record(1.0f, false);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 2u);
+    REQUIRE_EQ(r.light_count, 1u);
+    CHECK_EQ(r.lights[0].xform.id, 2u);
+    CHECK(same(r.xforms[1], place(0.25f, 0, 0)));
+    record(3.0f, true);
+    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    CHECK(same(r.xforms[1], place(3.0f, 0, 0)));
+    CHECK_EQ(r.snap_counts[SL_SNAP_CUT], 2u);
+}
+
 TEST_CASE("RGB565 and BC1 convert to RGBA8 for GPUs that cannot sample them") {
     using sonar::render::bc1_to_rgba8;
     using sonar::render::rgb565_to_rgba8;
@@ -1289,7 +1495,7 @@ TEST_CASE("latched at each tick, presents never decide when a released resource 
         submit_frame(mesh, material, &id, &world, 1); // frame 1
         sl_mesh_release(mesh);
         submit_frame(kept, material, &id, &world, 1); // frame 2
-        sonar::render_tick_boundary(0, true);          // 1 is in use until the next latch
+        sonar::render_tick_boundary(0, true);         // 1 is in use until the next latch
         submit_frame(kept, material, &id, &world, 1); // frame 3
         submit_frame(kept, material, &id, &world, 1); // frame 4
         // Unlatched, this present would let go of 1 and 2, and frame 5's begin would destroy the mesh.
@@ -2353,7 +2559,16 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         xs[0] = sl_xform_set(f, 0, &a, 0);
         xs[1] = joint ? sl_xform_set_joint(f, 0, &b, xs[0], SL_XF_LERP) : sl_xform_set(f, 0, &b, SL_XF_LERP);
         sl_owner_end(f);
+        sl_light_desc ld{};
+        ld.xform = xs[0];
+        ld.color[0] = 200;
+        ld.color[3] = 255;
+        ld.angle_attenuation[0] = 1.0f;
+        ld.distance_attenuation[1] = 0.5f;
+        const sl_light light = sl_frame_light(f, &ld);
         sl_draw_desc d = draw_desc(mesh, material, xs, 2);
+        d.lights = &light;
+        d.light_count = 1;
         d.range = {6, 12};
         d.cls = SL_DRAW_CLASS_CHARACTER;
         d.flags = SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS;
@@ -2408,7 +2623,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         reanchored = record(1.0f, false, true, SL_ANCHOR_RIGHT);
     }
     // Pinned: a change to the encoding changes it on purpose, with hash_seed in null_sink.cpp.
-    constexpr uint64_t expected = 0x471a5e4ca0c0c132ull;
+    constexpr uint64_t expected = 0x4964758af87a2bb1ull;
     CHECK_EQ(first, expected);
     CHECK_EQ(again, first);
     CHECK_EQ(reversed, first); // snaps are a set
@@ -2439,10 +2654,13 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
     const Mat34 world = place(0, 0, 0), elsewhere = place(4, 0, 0);
     const sl_xform x = sl_xform_set(f, 0, &world, 0), y = sl_xform_set(f, 0, &elsewhere, 0);
     const sl_texture_binding bound = binding(texture);
+    sl_light_desc ld{};
+    ld.xform = x;
+    const sl_light light = sl_frame_light(f, &ld);
 
     // Kinds of draw: x and y are one state, as transforms and anchors never part a batch; the others each differ
     // in one field from x.
-    enum Kind : uint32_t { kx, ky, kcolor, ktexture, kflag };
+    enum Kind : uint32_t { kx, ky, kcolor, ktexture, kflag, klight };
     auto record = [&](sl_view view, Kind kind, uint32_t flags) {
         sl_draw_desc d = draw_desc(mesh, material, kind == ky ? &y : &x, 1);
         d.flags = flags | (kind == kflag ? SL_DRAW_LIT : 0u);
@@ -2453,6 +2671,10 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
         if (kind == ktexture) {
             d.textures = &bound;
             d.texture_count = 1;
+        }
+        if (kind == klight) {
+            d.lights = &light;
+            d.light_count = 1;
         }
         CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     };
@@ -2465,48 +2687,49 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
     record(a, ky, oi);       // 5
     record(a, ktexture, oi); // 6
     record(a, kflag, oi);    // 7
-    record(a, kx, oi);       // 8
-    record(a, kx, 0);        // 9: ends the run, so 10 is a run of its own
-    record(a, ky, oi);       // 10
-    record(b, kx, oi);       // 11
+    record(a, klight, oi);   // 8
+    record(a, kx, oi);       // 9
+    record(a, kx, 0);        // 10: ends the run, so 11 is a run of its own
+    record(a, ky, oi);       // 11
+    record(b, kx, oi);       // 12
     REQUIRE_EQ(sl_frame_submit(f), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // which waits for the frame to be prepared
 
     REQUIRE_EQ(f->view_first[0], 0u);
-    REQUIRE_EQ(f->view_first[1], 9u);
-    REQUIRE_EQ(f->view_first[2], 12u);
+    REQUIRE_EQ(f->view_first[1], 10u);
+    REQUIRE_EQ(f->view_first[2], 13u);
     const uint32_t* order = f->order.data();
     const uint32_t* batch = f->batch.data();
     // In place around the run, and the run's draws all within it.
     CHECK_EQ(order[0], 1u);
     CHECK_EQ(batch[0], 1u);
-    CHECK_EQ(order[7], 9u);
-    CHECK_EQ(batch[7], 1u);
     CHECK_EQ(order[8], 10u);
     CHECK_EQ(batch[8], 1u);
+    CHECK_EQ(order[9], 11u);
+    CHECK_EQ(batch[9], 1u);
     uint32_t seen = 0;
     uint32_t k = 1;
-    while (k < 7) {
+    while (k < 8) {
         const uint32_t n = batch[k];
         REQUIRE(n >= 1);
-        REQUIRE(k + n <= 7);
+        REQUIRE(k + n <= 8);
         for (uint32_t j = k; j < k + n; ++j)
             seen |= 1u << order[j];
         if (n > 1) {
-            // Only x's state repeats: 2, 5 and 8, by index.
+            // Only x's state repeats: 2, 5 and 9, by index.
             REQUIRE_EQ(n, 3u);
             CHECK_EQ(order[k], 2u);
             CHECK_EQ(order[k + 1], 5u);
-            CHECK_EQ(order[k + 2], 8u);
+            CHECK_EQ(order[k + 2], 9u);
         }
         k += n;
     }
-    CHECK_EQ(seen, 0b1'1110'1100u);
+    CHECK_EQ(seen, 0b11'1110'1100u);
     // View b: an order-independent draw on each side of one in order, so three batches of one.
-    const uint32_t in_b[3] = {0, 4, 11};
+    const uint32_t in_b[3] = {0, 4, 12};
     for (uint32_t i = 0; i < 3; ++i) {
-        CHECK_EQ(order[9 + i], in_b[i]);
-        CHECK_EQ(batch[9 + i], 1u);
+        CHECK_EQ(order[10 + i], in_b[i]);
+        CHECK_EQ(batch[10 + i], 1u);
     }
 }
 

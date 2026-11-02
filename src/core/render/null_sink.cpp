@@ -13,7 +13,7 @@ namespace {
 static_assert(sizeof(sl_draw_class) == sizeof(uint32_t));
 
 // The encoding's version, as the hash's seed: change it with the encoding.
-constexpr uint64_t hash_seed = 0x736c6672616d6538ull; // "slframe8"
+constexpr uint64_t hash_seed = 0x736c6672616d6539ull; // "slframe9"
 
 // Problems logged per frame, and frames whose problems are logged at all; the stats count every one.
 constexpr uint32_t max_logged_problems = 4;
@@ -164,6 +164,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
     w.u32(f.forget_count);
     w.u32(f.copy_count);
     w.u32(f.mesh_count);
+    w.u32(f.light_count);
     w.u32(f.snap_all ? 1 : 0);
     for (uint32_t i = 0; i < f.view_count; ++i) {
         const sl_view_desc& v = f.views[i];
@@ -196,6 +197,14 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u32(x.flags);
         w.u32(x.root);
         w.floats(&x.world.m[0][0], 12);
+    }
+    for (uint32_t i = 0; i < f.light_count; ++i) {
+        const sl_light_desc& l = f.lights[i];
+        w.u32(l.xform.id);
+        w.u32(uint32_t{l.color[0]} | uint32_t{l.color[1]} << 8 | uint32_t{l.color[2]} << 16 |
+              uint32_t{l.color[3]} << 24);
+        w.floats(l.angle_attenuation, 3);
+        w.floats(l.distance_attenuation, 3);
     }
     for (uint32_t i = 0; i < f.draw_count; ++i) {
         const sl_resolved_draw& d = f.draws[i];
@@ -252,10 +261,17 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
             for (const auto& size : params->texcoord_size)
                 w.u32(uint32_t{size[0]} | uint32_t{size[1]} << 16);
             w.u32(params->depth_bias);
+            for (int n = 0; n < 2; ++n)
+                for (const uint8_t* color : {params->ambient[n], params->material[n]})
+                    w.u32(uint32_t{color[0]} | uint32_t{color[1]} << 8 | uint32_t{color[2]} << 16 |
+                          uint32_t{color[3]} << 24);
         }
         w.u32(d.desc.texture_xform_count);
         for (uint32_t r = 0; r < d.desc.texture_xform_count; ++r)
             w.u32(d.desc.texture_xforms[r].id);
+        w.u32(d.desc.light_count);
+        for (uint32_t r = 0; r < d.desc.light_count; ++r)
+            w.u32(d.desc.lights[r].id);
     }
     for (uint32_t i = 0; i < f.copy_count; ++i) {
         const sl_copy_desc& c = f.copies[i];

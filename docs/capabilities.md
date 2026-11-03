@@ -98,6 +98,7 @@ audio          mix on the device thread; middleware on the audio frame thread
 - **Meshes** convert at import into native vertex layouts and triangle lists.
 - **Materials** become pipelines baked at import. Shaders compile offline, and the ubershader covers anything not baked, so no pipeline compile ever blocks a frame.
 - **Draw commands.** Outside display lists the game builds itself, no game code encodes a GPU command stream, and nothing decodes one. A kit's draw is a few handles. Game-built display lists decode once, cached by content hash.
+- **Models.** Display lists and shapes the middleware read every frame compile once into retained models ([decisions.md](decisions.md) D43). Each tick a kit records instances of them, and their vertices never leave the GPU. emu64 transformed and lit every vertex on the CPU each frame and sent each triangle to GX; the kit records a few transforms per object.
 
 ### Middleware work on the GPU
 

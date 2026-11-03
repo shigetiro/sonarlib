@@ -46,6 +46,8 @@ For example, the J3D part of `kits/jsys` replaces the backend functions of JSyst
 
 `J3DModel`'s animation, hierarchy and calculation code still runs as the decompilation has it.
 
+Kits draw through retained models ([decisions.md](decisions.md) D43). The format-level part compiles the middleware's model data into core models, at import where it can, and the backend records instances of them each tick: the BMD's shapes are a model made at load, and `J3DShape::draw` gives its section's values. No kit turns the middleware's draws into core draws one at a time as the middleware issues them; only the GX front end does that, for conversion and as a test reference. Where the middleware is only a renderer, the kit replaces all of it: emu64 interprets display lists, and game code calls only its entry points and reads back nothing but its debug flags, so `kits/emu64` compiles the static lists and records each frame's, and the port's glue calls the kit from emu64's entry points ([rendering.md](rendering.md), Retained models).
+
 Middleware versions drift between games. JSystem in Twilight Princess is not identical to JSystem in Pikmin 2. Kits therefore split into two parts:
 
 - **Format-level code.** It converts BMD/BDL blocks, J2D layouts, or HSD object descriptions into native objects. Formats are stable across versions, so this part is shared.

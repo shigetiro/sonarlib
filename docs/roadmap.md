@@ -9,6 +9,7 @@ The order puts the riskiest unknowns first:
 1. **Can a native material model reproduce TEV content exactly?** Answered by M3's FIFO-log oracle, before any port exists.
 2. **Does interpolation hold up on real game content?** Answered by M4 on synthetic scenes, then by the first port.
 3. **How much port work do 64-bit and endianness need?** Answered by the first port. It may start as a 32-bit build.
+4. **Do compiled middleware models draw exactly what the middleware drew?** Answered by M6's emu64 differential test, before any merging ([decisions.md](decisions.md) D43, R21).
 
 ## M0: Foundation
 
@@ -106,19 +107,19 @@ Animal Crossing is the first test platform ([decisions.md](decisions.md) D21). A
 Work:
 
 - **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, import and the shader bake. `foresta.rel` linked statically.
-- **`kits/emu64`:** a native backend for emu64's F3DEX2 interpreter, including materials built at runtime from combine modes.
+- **`kits/emu64`:** a native replacement for emu64, Animal Crossing's F3DEX2 interpreter: static display lists compiled into core models, each frame's lists recorded as instances of them, and materials built from combine modes ([decisions.md](decisions.md) D43).
+- **Retained models in core:** skinning on the GPU, the mesh cache, models and instances, and merging ([rendering.md](rendering.md), Retained models). They are generic: J3D, HSD, Ninja and grlib use the same path.
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
 - **`kits/dolphin_os`:** the SDK's OS objects on core `os` ([decisions.md](decisions.md) D41), under libultra's threads, message queues and timers and JSystem's `JKRThread`.
 - **`kits/ultra`:** libultra's retrace events and controller reads on the retrace clock and `input`. Direct SDK calls outside OS in about 30 game files become Portability edits ([porting-model.md](porting-model.md)).
-- **Interpolation:** owner tagging at `Actor_draw`, plus matrix-stack identity.
+- **Interpolation:** owner tagging at `Actor_draw`, plus the compiled models' identity: each instance by its actor and list, each joint by its matrix slot.
 - **Tick rate:** one tick per retrace. `SetGameFrame` maps to `sl_clock_set_retraces_per_tick`; the game only ever sets 1, since the path that sets 3 is never reached.
 - **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).
 - **Audio:** `kits/jaudio`, first part: the DSP microcode of `jaudio_NES` rendered on the host, its frames played through the audio interface's stream voices. The CPU mixes (`rspsim.c`, `emusound.c`) through stream voices.
-- **Dynamic Resolutions, including widescreen, dragging windows from base to widescreen, ultrawide scales correctly**
-- **Test all upscaling tools, hook into native menus**
-**Verify all functionality that sonarlib can provide**
-
-- **Dynamic Menu scaling. Changing to any resolution keeps UI elements in correct relative overlay positions, reference pso-rewritten**
+- **Resolution and widescreen:** any window size and aspect ratio, ultrawide included. A window dragged or resized between 4:3 and widescreen lays out again from the next present. Dynamic resolution.
+- **Menu and HUD scaling:** at any resolution and aspect, menus, text and HUD keep their places relative to the display's edges and center, through the 2D layer's anchors. pso-rewritten is the reference for the behavior.
+- **Upscaling:** every upscaler and anti-aliasing mode sonarlib has, tried in the port and switched at runtime from the settings menus.
+- **Every capability:** each feature in [capabilities.md](capabilities.md) that applies to the game shown working in the port, or listed with the reason it does not apply.
 - **Platform:** the loop hookup; `padmgr`'s retrace loop on the retrace clock, with rumble; the real calendar; reset through `sl_os_reset`; heap scale factors.
 - **Saves:** `kits/card` and `formats/card`. The game's card code is kept and converts its structures at the card buffer, so saves import from and export to Dolphin.
 - **Seam files:** the EFB copy sites in `m_play.c`.
@@ -128,18 +129,42 @@ Work:
 
 The port may start as a 32-bit build and then move to 64-bit.
 
-The direct gx stuff is for testing only. this is only complete when we have real validated middleware!!! Reference other docs as needed
+**The GX front end is a test reference only.** The emu64 differential test draws the original emu64 through it. M6 is done only when every draw reaches core through validated kits and the port's build links no front end.
+
+### Steps
+
+The rendering path is built in this order. Each step ends with a proof that a test or a measurement checks, and the next starts once it passes. Correctness comes before speed: merging starts only when Dolphin goldens exist, so each merging step is proved by leaving them, the frame hash and the pixels unchanged.
+
+| Step | Work | Proof |
+|---|---|---|
+| 1 (done) | `kits/emu64`'s materials: one object takes emu64's state commands and gives each draw a cached material, its combiner values and its textures | `kit_emu64` and `core_material_cache` |
+| 2a | Skinning on the GPU sink: one joint a vertex, then weighted envelopes | A GPU test reads back skinned meshes and compares them with the same vertices transformed on the CPU, at both ticks and blended between them |
+| 2b | The mesh cache | A null-sink test: one mesh per content, released after 30 frames unfound |
+| 2c | Models and instances | The null sink resolves an instance to the same draws, transforms and order as its sections recorded one by one, and an instance whose kit records its sections in another order still matches them across ticks |
+| 3 | emu64's compiler: a static display list into a model | Kit tests on hand-built lists: every triangle's vertices, through its slots' matrices, equal emu64's load-time math worked out by hand; each section's material equals the materials object's for the same commands run one by one; holes, `G_CULLDL`, nested calls, vertices reused across matrix loads, and entry and exit state |
+| 4 | emu64's recorder: each frame's lists as instances, transforms, views and frame meshes | Null-sink tests: a scene recorded at two ticks with moved joints keeps every identity and snaps nothing; a menu's orthographic projection becomes a 2D layer view; the frame hash is fixed |
+| 5 | Port glue and a runnable program: emu64's entry points on the kit, the owner hook at `Actor_draw`, main and loop, disc, and pads through `kits/ultra` | Town's first frame, headless. The emu64 differential test passes at its ticks. The first port goldens match Dolphin at 1x with enhancements off. Game code calls only emu64's entry points and its debug flags. |
+| 6 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
+| 7 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 6's |
+| 8 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
+| 9 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
+
+The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
 - Town gameplay runs on Windows, Linux and macOS (64-bit), simulates at the console's video rate and presents smoothly at 144 Hz and 360 Hz.
-- Port goldens match Dolphin for at least 20 scenes.
+- Port goldens match Dolphin for at least 20 scenes, at 1x with every enhancement off.
+- The emu64 differential test passes at every golden tick.
+- The town replay stays within the performance budgets ([validation.md](validation.md)) at 360 Hz. Its CPU time per tick and per presented frame, and its draws and batches, are published beside the GX front end's drawing the original emu64 in the same build.
+- Windows resized between 4:3, 16:9 and 21:9 while the game runs keep the 3D view's vertical field of view and the 2D layer's anchors, and each upscaler has a golden at its tier.
+- Every capability that applies to the game is shown working or listed with its reason.
 - The replay hash matrix agrees on every private CI host for 108,000 ticks (30 minutes at 60 Hz) of scripted play.
 - Dolphin traces match for the same replays, or each divergence is explained.
 - The floating-point helpers pass their differential tests.
 - Interpolation shows zero unexplained snaps.
 - A town saved in Dolphin loads in the port, and a town saved in the port loads in Dolphin, including as the visited town in the second slot.
-- Seam audit counts are published.
+- Seam complete: the port's build links no GX front end. Seam audit counts are published.
 
 ## M7: JSystem and Twilight Princess
 
@@ -147,7 +172,7 @@ Twilight Princess is the second test platform. It completes `kits/jsys`, the kit
 
 Work:
 
-- **Kits:** the rest of `kits/jsys` (J3D, JPA, JFW) and of `kits/jaudio` (JAudio2).
+- **Kits:** the rest of `kits/jsys` (J3D, JPA, JFW) and of `kits/jaudio` (JAudio2). J3D's models compile at import into core models, through M6's retained path: shapes' display lists through `formats/gx`, envelopes as weighted skinning, joints from `J3DMtxBuffer`, and animated material values as instance values. JPA's particles are particle sets.
 - **Port:**
   - Twilight Princess's game seam files: weather, the draw list, `m_Do_graphic`, `m_Do_ext`;
   - the depth query adapted for `GXPeekZ` callers;
@@ -161,7 +186,7 @@ Work:
 - Port goldens match Dolphin.
 - Behavior driven by depth queries matches the original in its replay tests.
 - Seam audit counts are published.
-- A comparison with Dusklight is published: lines of port code, decompilation files edited, CPU time per presented frame at 144 Hz and 360 Hz, and snaps per hour of replay.
+- A comparison with Dusklight is published: lines of port code, decompilation files edited, CPU time per tick and per presented frame at 144 Hz and 360 Hz, GPU draw calls per frame, and snaps per hour of replay.
 
 ## M8: Enhancements, scene understanding and mods
 
@@ -202,12 +227,14 @@ Wii games draw through the same GPU pipeline as the GameCube, so `formats/gx`, c
 **Entry criterion:** a Switch target's platform and rendering code is matched and named. For Xenoblade Chronicles 2, that means the `ml::Dev*` devices and grlib's NVN users.
 
 - `kits/sead`: a sead platform layer on sonarlib, for games built on sead.
-- `kits/mldev`: the `ml::Dev*` devices and grlib, for Xenoblade 2.
+- `kits/mldev`: the `ml::Dev*` devices and grlib, for Xenoblade 2. grlib's models become core models at import, recorded as instances with the same identity and merging as the GameCube kits ([decisions.md](decisions.md) D43).
 - Programmable materials fed by offline Maxwell shader translation, or by rewritten shaders.
 - The real-thread and fiber model.
 
 **Exit:** set when the entry criterion is met and the seam is measured.
 
-## Later test platforms
+## Later test platforms and ports
 
 Other decompilations serve as test content without becoming ports. Their FIFO logs join the oracle corpus, and their middleware tests kit design. Melee (HSD) is the first candidate, because it is fully matched and has a different middleware from both ports. A kit or port for it is built only when it tests something the first two do not.
+
+Phantasy Star Online Episode I & II Plus becomes a port once its decompilation is matched: Ninja and Ginja's models compiled into core models through the retained path, MusyX through `kits/musyx`, and the GX calls its game files make converted to kits and seam files. pso-rewritten is the reference for its presentation and menus.

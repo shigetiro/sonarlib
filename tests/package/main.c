@@ -1,12 +1,13 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
-   the memory card kit, not started, for a slot's result, asks the emu64 kit for a combine mode's stages, renders a
-   frame of the JAudio DSP kit, not started, and shuts down. */
+   the memory card kit, not started, for a slot's result, asks the emu64 kit for a combine mode's stages and a
+   geometry mode's culling, renders a frame of the JAudio DSP kit, not started, and shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
 #include <sonar/dolphin_os/os.h>
 #include <sonar/emu64/combine.h>
+#include <sonar/emu64/render_mode.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
 #include <sonar/sonar.h>
@@ -48,6 +49,10 @@ int main(void) {
     sl_combiner_desc combiner;
     sl_emu64_combiner_init(&combiner);
     failed = failed || sl_emu64_combine(&combiner, 0xD0F2FE17u, 0xF8AFF04Fu, 1).texgen_count != 2;
+    sl_emu64_render_state render;
+    sl_emu64_render_init(&render, &combiner);
+    sl_emu64_cullmode(&render, 0x400u); /* G_CULL_BACK */
+    failed = failed || render.material.cull != SL_CULL_BACK;
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;

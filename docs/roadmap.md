@@ -11,6 +11,17 @@ The order puts the riskiest unknowns first:
 3. **How much port work do 64-bit and endianness need?** Answered by the first port. It may start as a 32-bit build.
 4. **Do compiled middleware models draw exactly what the middleware drew?** Answered by M6's emu64 differential test, before any merging ([decisions.md](decisions.md) D43, R21).
 
+## How a step is built
+
+A milestone with a step table is built one step at a time, by a person or an agent, the same way each time:
+
+- **Spec first.** A step's spec is its row and the text its row points to. It names the files the step adds or changes, the public declarations as they will be written, what each does, the tests by name and tier with their cases, what the step leaves out, and the documents that change with it. A step is not started while any of these is open.
+- **Only the spec.** A step builds what its spec names and nothing else: no other API, option, file, test, fallback or generalization, and no change outside its files beyond the calls that use what it adds. Anything else worth doing is written down for a later step.
+- **A gap stops the step.** Where the spec is silent, or the code it builds on is not as the spec says, the step stops until the spec is settled in its own document, and goes on from the settled text. A guess is never built.
+- **Done is proved.** The step's proof passes along with every earlier test: `check-tests` on the `dev` preset (`cmake --preset dev`, `cmake --build --preset dev --target check-tests`); also on `gpu` when the step changes GPU code, and on `asan-gpu` when it changes the GPU sink or device; a `ci-clang` build without warnings; and `clang-format` leaving its files as they are. A frame hash or golden changes only where the spec says it will, and each change is looked at before it is committed.
+- **Reviewed against the spec.** Before a commit, the diff is read against the spec: what the spec does not ask for comes out, and what it asks for and is missing goes in.
+- **Docs follow the code.** In the same commit, the documents describe what the step built as it is, not as planned.
+
 ## M0: Foundation
 
 - Repository layout, CMake presets, and CI on Linux, Windows and macOS.
@@ -108,11 +119,11 @@ Work:
 
 - **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, import and the shader bake. `foresta.rel` linked statically.
 - **`kits/emu64`:** a native replacement for emu64, Animal Crossing's F3DEX2 interpreter: static display lists compiled into core models, each frame's lists recorded as instances of them, and materials built from combine modes ([decisions.md](decisions.md) D43).
-- **Retained models in core:** skinning on the GPU, the mesh cache, models and instances, and merging ([rendering.md](rendering.md), Retained models). They are generic: J3D, HSD, Ninja and grlib use the same path.
+- **Retained models in core:** skinning on the GPU, models and instances, depth offsets, normal matrices and merging ([rendering.md](rendering.md), Retained models). They are generic: J3D, HSD, Ninja and grlib use the same path.
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
 - **`kits/dolphin_os`:** the SDK's OS objects on core `os` ([decisions.md](decisions.md) D41), under libultra's threads, message queues and timers and JSystem's `JKRThread`.
 - **`kits/ultra`:** libultra's retrace events and controller reads on the retrace clock and `input`. Direct SDK calls outside OS in about 30 game files become Portability edits ([porting-model.md](porting-model.md)).
-- **Interpolation:** owner tagging at `Actor_draw`, plus the compiled models' identity: each instance by its actor and list, each joint by its matrix slot.
+- **Interpolation:** owner markers at `Actor_draw`, plus the compiled models' identity: each instance by its owner and place among the owner's instances, each transform by its owner and matrix address.
 - **Tick rate:** one tick per retrace. `SetGameFrame` maps to `sl_clock_set_retraces_per_tick`; the game only ever sets 1, since the path that sets 3 is never reached.
 - **Pointers and types:** `Gfx` widening, `sonar/legacy_types.h`, and per-unit `char` signedness ([porting-model.md](porting-model.md)).
 - **Audio:** `kits/jaudio`, first part: the DSP microcode of `jaudio_NES` rendered on the host, its frames played through the audio interface's stream voices. The CPU mixes (`rspsim.c`, `emusound.c`) through stream voices.
@@ -133,23 +144,25 @@ The port may start as a 32-bit build and then move to 64-bit.
 
 ### Steps
 
-The rendering path is built in this order. Each step ends with a proof that a test or a measurement checks, and the next starts once it passes. Correctness comes before speed: merging starts only when Dolphin goldens exist, so each merging step is proved by leaving them, the frame hash and the pixels unchanged.
+The rendering path is built in this order, each step as [How a step is built](#how-a-step-is-built) says, and the next starts once its proof passes. Correctness comes before speed: merging starts only when Dolphin goldens exist, so each merging step is proved by leaving them, the frame hash and the pixels unchanged.
 
 | Step | Work | Proof |
 |---|---|---|
 | 1 (done) | `kits/emu64`'s materials: one object takes emu64's state commands and gives each draw a cached material, its combiner values and its textures | `kit_emu64` and `core_material_cache` |
-| 2a | Skinning on the GPU sink: one joint a vertex, then weighted envelopes | A GPU test reads back skinned meshes and compares them with the same vertices transformed on the CPU, at both ticks and blended between them |
-| 2b | The mesh cache | A null-sink test: one mesh per content, released after 30 frames unfound |
-| 2c | Models and instances | The null sink resolves an instance to the same draws, transforms and order as its sections recorded one by one, and an instance whose kit records its sections in another order still matches them across ticks |
-| 3 | emu64's compiler: a static display list into a model | Kit tests on hand-built lists: every triangle's vertices, through its slots' matrices, equal emu64's load-time math worked out by hand; each section's material equals the materials object's for the same commands run one by one; holes, `G_CULLDL`, nested calls, vertices reused across matrix loads, and entry and exit state |
-| 4 | emu64's recorder: each frame's lists as instances, transforms, views and frame meshes | Null-sink tests: a scene recorded at two ticks with moved joints keeps every identity and snaps nothing; a menu's orthographic projection becomes a 2D layer view; the frame hash is fixed |
-| 5 | Port glue and a runnable program: emu64's entry points on the kit, the owner hook at `Actor_draw`, main and loop, disc, and pads through `kits/ultra` | Town's first frame, headless. The emu64 differential test passes at its ticks. The first port goldens match Dolphin at 1x with enhancements off. Game code calls only emu64's entry points and its debug flags. |
-| 6 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
-| 7 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 6's |
-| 8 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
-| 9 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
+| 2a | Rigid skinning on the GPU sink: one joint a vertex | `gpu_render`: skinned meshes read back as the same vertices drawn rigidly by each joint, at both ticks and blended, batched, lit and with motion vectors |
+| 2b | Models and instances in core | `core_render`: an instance gives the draws its sections give recorded one by one, and its draws match across ticks in any recording order |
+| 2c | A material's depth offset | `gpu_render`: an offset decides the depth test between equal depths |
+| 2d | Normal matrices | `gpu_render`: a draw lit through a normal matrix unlike its transform's equals the CPU's lighting through that matrix |
+| 3 | emu64's draw state: tiles from the tile commands, N64 texels, texture matrices and generators, decal offsets | `kit_emu64`, against emu64's handlers worked by hand |
+| 4 | emu64's compiler: a static display list into a program and models | `kit_emu64` on hand-built lists, against emu64's load-time math worked by hand |
+| 5 | emu64's recorder: each frame's lists as instances, transforms, normal matrices, lights, views and frame meshes | `kit_emu64` on the null sink: a scene at two ticks keeps every identity and snaps nothing, its lighting equals emu64's, and its frame hash is fixed |
+| 6 | Port glue and a runnable program | Town's first frame, headless; the emu64 differential test at its ticks; the first port goldens against Dolphin at 1x with enhancements off |
+| 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
+| 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
+| 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
+| 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6 are specified in [Step specs](#step-specs) below. Steps 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -165,6 +178,284 @@ The other work above runs beside these steps, each item with its own tests.
 - Interpolation shows zero unexplained snaps.
 - A town saved in Dolphin loads in the port, and a town saved in the port loads in Dolphin, including as the visited town in the second slot.
 - Seam complete: the port's build links no GX front end. Seam audit counts are published.
+
+### Step specs
+
+Each spec below is the whole of its step ([How a step is built](#how-a-step-is-built)). "As emu64 does" names the function of that name in the decompilation's `src/static/libforest/emu64/emu64.c` (`seg2k0` is in `emu64_utility.c` beside it), on ac-decomp-sonar's `port` branch, which the step follows as its source reads; a test's expected values are worked out by hand from that source, never taken from a run of the code under test. Paths are sonarlib's unless they say otherwise.
+
+#### Step 2a: rigid skinning on the GPU sink
+
+- **Does:** a draw whose mesh has joints draws each vertex by the transform its joint names, `xforms[joint]`, on the GPU.
+- **Files:** `include/sonar/render.h` (comments only); `src/core/render/sink.hpp` (the mesh's highest joint), `renderer.cpp`, `null_sink.cpp`, `gpu_sink.cpp`; `shaders/mesh.hlsli`, ten new vertex shaders, `shaders/CMakeLists.txt`; `cmake/SonarShaders.cmake`; `tests/gpu/render_test.cpp`, `tests/unit/core/render_test.cpp`, `tests/unit/shaders/library_test.cpp`.
+- **Declarations:** none new. The comments on `SL_VERTEX_JOINTS`, `SL_VERTEX_WEIGHTS`, `sl_mesh_desc`, `sl_draw_desc.xforms` and `sl_frame_mesh` say what Behavior says.
+- **Behavior:**
+  - **Meshes:** JOINTS is `SL_VERTEX_UINT8X4`, and only x is read. `sl_mesh_create` refuses JOINTS in another format or on a line or point mesh; `sl_frame_mesh` refuses JOINTS. WEIGHTS is accepted and ignored. The renderer keeps each mesh's highest joint; NULL vertices give 0.
+  - **Check:** the null sink's submit check, which the GPU sink also runs, counts a draw whose `xform_count` is not above its mesh's highest joint as a problem, and the sink skips the draw.
+  - **Storage buffers:**
+    - `transforms`: three float4 rows a transform, the resolved frame's `xforms`. Written once a present, and only when the frame has a skinned draw, into a buffer that grows, through a cycling transfer buffer as `copy_previous_particles` writes.
+    - `previous_transforms`: the same from `previous_xforms`, with motion vectors only.
+    - `refs`: per frame slot, the `uint` handle ids of each skinned draw's `xforms`, written by the preparation worker.
+    - Registers `t0`, `t1` and `t2` (`transforms`, `refs`, `previous_transforms`) in `space0`.
+  - **Uniforms:** `b0` in `space1` holds per instance `SkinInstance { float4x4 clip_from_world; float4x4 previous_clip_from_world; uint4 joints; }`. `previous_clip_from_world` is there with motion vectors only, after `float4 pixels_per_clip`, which comes first. `joints.x` is where the draw's entries start in `refs`. The anchor is in `clip_from_world`. 51 instances fit a push, 28 with motion vectors.
+  - **Shader:** `MESH_SKIN` in `mesh.hlsli`. `h = refs[joints.x + joint]`, `M = transforms[h - 1]`; the position goes to world space by `M`, and the normal, binormal and tangent by `M`'s 3x3. The rest runs as a rigid draw whose model is the identity: `clip_from_world`, `LightUniforms`' eye rows holding view from world, and generators reading the world-space attributes. There is no branch for handle 0, which recording refuses.
+  - **Shaders:** `mesh_skin`, `mesh_color_skin`, `mesh_uv_skin`, `mesh_color_uv_skin` and `mesh_combiner_skin`, each with a `_motion` form. `sonar_add_shaders` gains `STORAGE_SOURCES`: shaders built without GLSL and ESSL, as the `gl` backend has no storage buffers.
+  - **Pipelines:** `PipelineKey` gains `uint16_t joints_offset` (0xFFFF: none; vertex location 15) and is 60 bytes; `list_header` becomes `{9, 60}`. `ShaderId`, `shader_names`, `mesh_vertex_shader`, `mirror_layout` and `create_pipeline` take the skinned forms.
+  - **Batching:** order-independent skinned draws batch as instances, as rigid ones do.
+- **Leaves out:** weights (M7), the `gl` backend (not built), point meshes, frame meshes, merging, and per-draw values in storage buffers.
+- **Proof:**
+  - `gpu_render`:
+    - two quads, one by joint 0 and one by joint 1, read back equal to the same quads drawn rigidly by each transform (edges between pixel centers), in color and motion vectors, at alpha 0, 0.5 and 1 between two ticks;
+    - 120 skinned order-independent draws, more than a push, equal the same draws in order;
+    - a lit combiner draw on a turned joint equals the rigid draw, within 2;
+    - a generator reading the position, with matrix M on a skinned draw, equals the rigid draw by the joint with M times the joint;
+    - a stretched view's anchor moves a skinned draw as it moves the rigid one.
+  - `core_render`: the joint check (one problem, the draw skipped) and each refusal.
+  - `shaders_library`: the ten shaders, with two storage buffers each (three with motion vectors) and no GLSL or ESSL.
+- **Docs:** rendering.md (Retained models, Skinning); validation.md (the `gpu_render` paragraph).
+
+#### Step 2b: models and instances in core
+
+- **Does:** a model is made once from sections, each a draw's mesh, range, material, values and joints; an instance records every section's draw in one call, with this tick's joints and its overrides.
+- **Files:** `include/sonar/render.h`; `src/core/render/render.hpp`, `frame.hpp`, `renderer.cpp`, `render_api.cpp`, `resolve.cpp`, `null_sink.cpp`; `tests/unit/core/render_test.cpp`, `render_c.c`.
+- **Declarations:**
+
+  ```c
+  typedef struct sl_model { uint32_t id; } sl_model;
+  typedef struct sl_model_section {
+      uint32_t mesh; /* index into the model's meshes */
+      sl_range range;
+      sl_material material; /* 0: every instance gives one */
+      const sl_texture_binding* textures;
+      uint32_t texture_count;
+      const uint32_t* joints; /* draw transform n is the instance's joints[joints[n]]; NULL: the instance's joints */
+      uint32_t joint_count;
+      sl_vec4 color;
+      const sl_combiner_params* combiner_params;
+      sl_draw_class cls;
+      uint32_t flags; /* SL_DRAW_* */
+  } sl_model_section;
+  typedef struct sl_model_desc {
+      const sl_mesh* meshes;
+      uint32_t mesh_count;
+      const sl_model_section* sections;
+      uint32_t section_count;
+      uint32_t joint_count;
+      const char* debug_name;
+  } sl_model_desc;
+  SL_API sl_model sl_model_create(const sl_model_desc* desc);
+  SL_API void sl_model_release(sl_model model);
+
+  #define SL_SECTION_SKIP 0x1u /* sl_instance_section.flags: the section draws nothing */
+  typedef struct sl_instance_section {
+      uint32_t flags;
+      sl_material material;                      /* 0: the section's */
+      const sl_vec4* color;                      /* NULL: the section's */
+      const sl_combiner_params* combiner_params; /* NULL: the section's */
+      const sl_texture_binding* textures;        /* with texture_count 0: the section's */
+      uint32_t texture_count;
+      const sl_xform* texture_xforms;
+      uint32_t texture_xform_count;
+      const sl_light* lights;
+      uint32_t light_count;
+      sl_mesh mesh; /* a frame mesh in place of the section's mesh and range; 0: the section's */
+      sl_range range;
+  } sl_instance_section;
+  typedef struct sl_instance_desc {
+      sl_model model;
+      const sl_xform* joints;
+      uint32_t joint_count;                /* the model's */
+      const sl_instance_section* sections; /* NULL, or one per section */
+      sl_anchor anchor;
+      uint64_t id;
+  } sl_instance_desc;
+  SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc);
+  ```
+
+  Appended: `uint32_t max_models` to `sl_render_desc` (live and pending release; 0: 4096), and `uint32_t models` to `sl_render_stats` (alive, counting those pending release).
+- **Behavior:**
+  - **Models:** a model holds its meshes' and materials' handles, not the resources; the sink checks them at submit, as a draw's. Release is deferred as a mesh's.
+  - **`sl_model_create` refuses**, with the zero handle: a NULL desc; `mesh_count` 0 or NULL `meshes`; `section_count` 0 or NULL `sections`; a section's mesh index past `mesh_count`; `joint_count` 0; a section's joint index not below `joint_count`; a section `joint_count` with NULL `joints`; `texture_count` above `SL_DRAW_MAX_TEXTURES`, or NULL `textures` with a count; `max_models` reached; the module stopped.
+  - **Recording:** `sl_frame_instance` records one draw per section not skipped, in section order, each as `sl_frame_draw` would record:
+    - mesh and range: the instance section's frame mesh and range when its mesh is not 0, else the section's;
+    - material: the instance section's when not 0, else the section's;
+    - transforms: the instance's `joints[section.joints[n]]` for each n, or the instance's joints when `section.joints` is NULL;
+    - color and combiner values: the instance section's when not NULL, else the section's;
+    - textures: the instance section's when its `texture_count` is above 0, else the section's;
+    - texture transforms and lights: the instance section's;
+    - class and flags: the section's; anchor: the instance's.
+  - **Limits:** the draws count against `max_draws`, and their transforms, texture transforms, textures and lights against the reference limits. When any is full, `SL_ERROR_BUSY`, counted as one overflow, and nothing of the instance is recorded.
+  - **Refusals:** `SL_ERROR_INVALID_ARGUMENT` for a NULL frame or desc, a view not of this frame, a zero, stale or released model, `joint_count` other than the model's, a zero joint or one not of this frame, and override counts or handles `sl_frame_draw` would refuse.
+  - **Identity:** an `id` of 0 inside an owner gives `SL_ID(owner, n)`, n counting that owner's instances from 0 apart from its transforms and frame meshes; 0 outside any owner gives none, and the draws match as plain draws do. An instance's draws match the previous frame's by (instance id, model, section index), whatever order the instances were recorded in. Values blend only when mesh, range and material agree, and snap when the draw's first transform snaps, as for plain draws. `sl_xform_forget(owner)` stops the owner's instances matching, as it stops its transforms.
+  - **Hash:** the frame hash gains a trailing section, the instance draws' ids, only when the frame has instance draws, so frames without them hash as before.
+- **Leaves out:** any GPU sink change (instance draws reach it as plain draws), merging, models from imported data, weights.
+- **Proof** (`core_render`):
+  - an instance resolves to the draws, transforms, values and order its sections give recorded one by one with `sl_frame_draw`;
+  - each override replaces its own field and nothing else; `SL_SECTION_SKIP` drops its section; a joint map picks the instance's joints;
+  - two instances of one model recorded in the opposite order the next tick blend with their own previous draws;
+  - id 0 under an owner gives `SL_ID(owner, n)` with its own count; outside any owner, the draws match as plain draws;
+  - every refusal of create and of recording; `SL_ERROR_BUSY` at each limit with nothing recorded and one overflow;
+  - `models` counts a released model until it is destroyed; `max_models`;
+  - a frame without instances hashes as before; one with them hashes to a fixed value;
+  - `render_c.c` compiles the declarations as C.
+- **Docs:** rendering.md (Retained models, Models); time-and-interpolation.md (Identity).
+
+#### Step 2c: a material's depth offset
+
+- **Does:** a material moves its fragments' depth by a constant, as GX's decal offset in emu64's projections does.
+- **Files:** `include/sonar/render.h`; `src/core/render/sink.hpp` (the material's offset), `renderer.cpp`, `material_cache.cpp`, `gpu_sink.cpp`; `tests/gpu/render_test.cpp`, `tests/unit/core/material_cache_test.cpp`, `tests/unit/core/render_test.cpp`.
+- **Declarations:** appended to `sl_material_desc`: `float depth_offset; /* added to clip z times w: depth moves by it; 0: none */`.
+- **Behavior:** clip z += `depth_offset` × w. `sl_material_create` and `sl_material_cache_get` refuse a value that is not finite; the offset is part of the cache's key, with or without `SL_MATERIAL_NO_DEPTH_TEST`, as the depth written moves too. The GPU sink folds it into every clip matrix the draw uses (row 2 += offset × row 3): rigid, skinned, frame mesh and particle draws, and the previous clip for motion vectors.
+- **Leaves out:** slope-scaled offsets; the null sink draws nothing, so only the refusal reaches it.
+- **Proof:**
+  - `gpu_render`: a draw at the depth of one before it, under `SL_DEPTH_LESS`, passes with −0.0001 and fails with 0 and +0.0001, for rigid, skinned and frame mesh draws;
+  - `core_material_cache`: two offsets give two materials; NaN and infinity are refused and not kept;
+  - `core_render`: `sl_material_create` refuses NaN and infinity.
+- **Docs:** rendering.md (Materials, a line on the offset).
+
+#### Step 2d: normal matrices
+
+- **Does:** a transform can carry its own normal matrix, GX's, for lighting and for skinned attributes.
+- **Files:** `include/sonar/render.h`; `src/core/render/frame.hpp`, `renderer.cpp`, `render_api.cpp`, `resolve.cpp`, `gpu_sink.cpp`; `shaders/mesh.hlsli`; `tests/gpu/render_test.cpp`, `tests/unit/core/render_test.cpp`, `render_c.c`.
+- **Declarations:**
+  - `SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* normal);`
+  - Appended to `sl_resolved_frame`: `const sl_mat34* normal_xforms; /* indexed as xforms: the normal matrix set, or the transform's own matrix; NULL when the frame sets none */`.
+- **Behavior:**
+  - **Setting:** GX's normal matrix for a transform of this frame; its translation is ignored. Once per transform per frame. `SL_ERROR_INVALID_ARGUMENT` for a NULL frame or normal, a frame not being recorded, a transform not of this frame, an element that is not finite, or a second call for the same transform.
+  - **Use:** a rigid draw's lighting and emboss take the eye normal as the view's rotation times N; its generators still read model-space attributes. A skinned draw takes its normal, binormal and tangent to world space through its joint's N in place of the joint's 3x3.
+  - **Blending:** element by element when the transform blends and both frames set one; else the current frame's.
+  - **Hash:** a trailing section, the normal matrices set, only when the frame sets one.
+  - **GPU sink:** `LightUniforms` takes six rows an instance, the position's then the normal's, so a lit batch holds at most 32; `transforms` takes six rows a transform; `previous_transforms` keeps three. `mesh.hlsli` takes the eye normal from the normal rows.
+- **Leaves out:** normal matrices for frame meshes and particles; a normal matrix's own identity (it blends with its transform).
+- **Proof:**
+  - `gpu_render`: a lit draw whose N differs from its 3x3 equals the CPU's lighting through N, within 2, rigid and skinned; a lit batch of 40 instances; blending at 0.5 equals the CPU's at the blended N; an emboss generator reads N; with none set, every earlier readback is unchanged.
+  - `core_render`: each refusal; the resolved matrices, set, unset and blended; a frame without normal matrices hashes as before.
+  - `render_c.c` compiles the declaration as C.
+- **Docs:** rendering.md (Retained models, Normal matrices); time-and-interpolation.md (a line on normal matrices).
+
+#### Step 3: emu64's draw state
+
+- **Does:** the kit keeps emu64's tiles from its tile commands, converts N64 texels, and gives each draw its texture matrices, generators and decal offset, as emu64's handlers and dirty_check do.
+- **Files:** in `kits/emu64`: `include/sonar/emu64/texture.h`, `material.h`; `src/texture.cpp`, new `src/texture.hpp`, new `src/tiles.cpp`, new `src/texconv.cpp`, `src/material.cpp`; `CMakeLists.txt`; `tests/texture_test.cpp`, new `tests/tiles_test.cpp`, `tests/material_test.cpp`, `tests/material_c.c`, `tests/texture_c.c`.
+- **Declarations:**
+  - `texture.h`: `SL_API int sl_emu64_tile_command(sl_emu64_textures* textures, uint32_t w0, uintptr_t w1, const void* image);` takes G_SETTIMG, G_SETTILE, G_SETTILE_DOLPHIN, G_SETTILESIZE, G_LOADBLOCK, G_LOADTILE and G_LOADTLUT, `image` being the address G_SETTIMG's w1 resolves to, and returns 1, or 0 for any other command byte. `SL_API void sl_emu64_textures_reset(sl_emu64_textures* textures);` is emu64_init's: every tile black, the tile state zeroed, the palettes kept.
+  - `material.h`:
+    - `sl_emu64_materials_create(sl_emu64_textures* textures)`, whose tiles it reads;
+    - `SL_API void sl_emu64_set_texture(sl_emu64_materials* materials, uint32_t w0, uint32_t w1);` G_TEXTURE's words, the scales in w1;
+    - `SL_API void sl_emu64_set_texture_adjust(sl_emu64_materials* materials, uint32_t mode);` G_SPECIAL_1's texture adjust mode;
+    - `SL_API void sl_emu64_set_look_at(sl_emu64_materials* materials, const int8_t x[3], const int8_t y[3]);` G_MV_LIGHT's look-at directions;
+    - in `sl_emu64_draw_material`, `reserved` becomes `uint8_t texture_matrices` (bit n: `texture_mtx[n]` is used), and `sl_mat34 texture_mtx[2]` is appended.
+  - `src/texture.hpp` (internal): the texture setup dirty_check runs, which reports whether tile 0 or 1 was dirty, and an accessor for the state `texture_matrix` and `draw_rectangle` read: the texture scales, tile sizes and shifts, and the adjust mode.
+- **Behavior:**
+  - **Tiles:** each command as its emu64 handler (dl_G_SETTIMG, dl_G_SETTILE, dl_G_SETTILE_DOLPHIN, dl_G_SETTILESIZE, dl_G_LOADBLOCK, dl_G_LOADTILE, dl_G_LOADTLUT). Wrap as setup_texture_tile picks it; point sampled under othermode high's BILERP or COPY rules as emu64 reads them.
+  - **N64 texels:** converted as texconv_block_new and texconv_tile_new do, the odd-line swap included; sizes as get_dol_wd_ht gives them, with the blocks {8, 8}, {8, 4}, {4, 4} and {4, 4}; palettes as tlutconv_new, RGBA5551 to RGB5A3, IA16 refused. Converted texels are kept by content and released after 30 frames unused.
+  - **Draws:** `sl_emu64_material` runs dirty_check's texture block with (tile, level, 1) for triangles, (tile, 0, 0) for a texture rectangle and (−1, −1, 0) for a fill rectangle, then texture_matrix and texture_gen as emu64 does. G_TEXTURE's scale is delayed as emu64 delays it: it reaches the matrix only when tile 0 or 1 is next dirty. The generators' configuration goes into the material.
+  - **Decals:** the depth offset is −0.0001 or +0.0001 by emu64's decal rule for the projection, 0 otherwise (step 2c).
+- **Leaves out:** display lists, transforms and recording (steps 4 and 5); the port's glue.
+- **Proof** (`kit_emu64`), each case worked by hand from emu64's handler:
+  - each tile command's state, and a block and a tile load of each N64 size with the odd-line swap;
+  - each palette conversion, and IA16 refused;
+  - wrap and point sampling from each of setup_texture_tile's cases;
+  - the texture matrix for both adjust modes, for BILERP and not, and the delayed scale;
+  - texture_gen's matrices with a look-at;
+  - the decal offset for a perspective and an orthographic projection;
+  - `sl_emu64_textures_reset` blackens the tiles and keeps the palettes;
+  - the C files compile the declarations as C.
+- **Docs:** rendering.md (Retained models, the emu64 paragraph); texture.h's and material.h's header comments.
+
+#### Step 4: emu64's compiler
+
+- **Does:** a static display list becomes a program: models for its geometry, and the operations a frame replays around them.
+- **Files:** in `kits/emu64`: new `include/sonar/emu64/gfx.h`; new `src/compile.hpp`, `src/compile.cpp`; `CMakeLists.txt`; new `tests/compile_test.cpp`.
+- **Declarations:** `gfx.h`: `typedef struct sl_emu64_gfx { uint32_t w0; uintptr_t w1; } sl_emu64_gfx;`, a command as the port's widened `Gfx` holds it. The compiler is internal (`compile.hpp`).
+- **Behavior:**
+  - **Operations:** a program is a list of operations, and every command of emu64's dispatch table becomes exactly one of them:
+    - state, replayed through the materials and textures objects or kept for the recorder: G_SETCOMBINE, G_SETCOMBINE_NOTEV, G_SETCOMBINE_TEV, G_SETOTHERMODE_H, G_SETOTHERMODE_L, G_RDPSETOTHERMODE, G_GEOMETRYMODE, G_SETPRIMCOLOR, G_SETENVCOLOR, G_SETBLENDCOLOR, G_SETFOGCOLOR, G_SETFILLCOLOR, G_SETTEXEDGEALPHA, G_SETPRIMDEPTH, G_SETSCISSOR, G_TEXTURE, G_SPECIAL_1, G_MOVEWORD, G_MOVEMEM, and the tile commands of step 3;
+    - section: a model's section, from G_VTX, G_TRI1, G_TRI2, G_QUAD, G_TRIN, G_TRIN_INDEPEND and G_QUADN;
+    - matrix: a static G_MTX, read at compile;
+    - matrix hole: a G_MTX whose matrix is not static;
+    - pop matrix: G_POPMTX;
+    - vertex hole: a G_VTX that is not static, with the triangles that use its vertices;
+    - list hole: a G_DL or G_BRANCH_Z into a list that is not static;
+    - cull: G_CULLDL's bounds;
+    - rect: G_TEXRECT and G_FILLRECT;
+    - ucode: G_LOAD_UCODE, tracking the microcode type;
+    - control: G_ENDDL; G_DL into a static list, which is inlined; G_BRANCH_Z, always taken as emu64 takes it, with the G_RDPHALF_1 before it;
+    - nothing, as emu64 only counts or logs them: G_LINE3D, G_MODIFYVTX, G_SETCIMG, G_SETZIMG, G_RDPFULLSYNC, G_RDPLOADSYNC, G_RDPPIPESYNC, G_RDPTILESYNC, G_NOOP and G_SPNOOP, and S2DEX's commands.
+  - **Segments:** an address seg2k0 resolves through a segment is resolved at replay, through the segment table G_MOVEWORD's G_MW_SEGMENT sets: a state command keeps its segmented address, and a G_MTX, G_VTX, G_DL or G_BRANCH_Z through a segment is a hole of its kind. A list hole whose list is static at replay runs that list's program. The compiler counts each hole by kind.
+  - **Models:** one per run of sections between holes.
+  - **Slots:** each vertex's position matrix is the one set_position gives it:
+    - a shared vertex (flag 0, or any under G_TEXTURE_GEN): the top of the position matrix stack when it loads;
+    - a nonshared vertex in a shared group: the current matrix at the triangle;
+    - a nonshared group: the matrix the last G_MTX loaded into NONSHARED, still that one after G_POPMTX.
+    - The normal's source is the last G_MTX's model-view matrix, rows normalized, which G_POPMTX leaves stale.
+    - A vertex used under two slots is duplicated. A group set_position draws on the CPU is drawn on the CPU here too, and counted.
+    - Normals are s8 to float, normalized under G_TEXTURE_GEN. A skinned section's generator matrix is mf × V3.
+  - **Static:** a list is static by emu64's texture-cache rule. A program records the ranges it read and their hash. A range marked written compiles the program again at its next use. A program can hash its ranges again, which a validation run does at every use (step 6's `SL_EMU64_VALIDATE`): a changed range is counted, logged and compiled again.
+- **Leaves out:** recording a frame (step 5); compiling at import (step 8); merging models (step 7).
+- **Proof** (`kit_emu64`, on hand-built lists): every triangle's vertices, through their slots' matrices, equal emu64's load-time math worked by hand; each section's material equals the materials object's for the same commands run one by one; each hole kind, and each through a segment; G_CULLDL; nested and branched lists; vertices reused across matrix loads; G_POPMTX's stale matrices; the CPU fallback counted; a written range recompiles; every command of the dispatch table lands in its operation.
+- **Docs:** rendering.md (Retained models, the emu64 paragraph).
+
+#### Step 5: emu64's recorder
+
+- **Does:** each frame's lists, compiled or not, become instances, transforms, normal matrices, lights, views and frame meshes.
+- **Files:** in `kits/emu64`: `include/sonar/emu64/gfx.h`; new `src/record.hpp`, `src/record.cpp`; `CMakeLists.txt`; new `tests/record_test.cpp`.
+- **Declarations:** `gfx.h` gains `#define SL_EMU64_TAG_OWNER 0x53u`: a G_NOOP of that tag opens the owner in its w1, and one with w1 0 closes it. Markers are written only into the frame's own lists, which the recorder walks; the compiler still makes G_NOOP nothing. The recorder is internal (`record.hpp`).
+- **Behavior:**
+  - **Views:** a view is appended at each projection, viewport or scissor change; the port raises `max_views` (256); overflow is counted. Rectangles draw in an NDC view.
+  - **Rectangles:** frame meshes, their corners and coordinates as draw_rectangle and fill_rectangle compute them, from step 3's accessor.
+  - **Ids:**
+    - instances: id 0, which core makes `SL_ID(owner, n)` in recording order (step 2b); the recorder counts them the same way for the ids derived from them;
+    - transforms: `SL_ID(owner, k)`, k the order in which each distinct matrix address first appears under the owner;
+    - lights: the same, by their own count;
+    - texture matrices: `SL_ID(instance, section × 16 + entry)`;
+    - a hole's frame mesh: `SL_ID(instance, section)`;
+    - other geometry: `SL_ID(owner, k)` by its own count.
+  - **Camera:** a view's camera is emu64's position matrix and projection; world matrices are the model-view stack's.
+  - **Lighting:** per slot, N = V3⁻¹ · normrows(W3), with the stale matrix after a pop; lights placed at V⁻¹ · L.
+  - Draws outside any marker have no identity and draw unblended, as core gives them.
+- **Leaves out:** the port's glue and program (step 6); merging; marker sites besides `Actor_draw`, which step 9 adds where its snap count shows them.
+- **Proof** (`kit_emu64`, on the null sink): a scene recorded at two ticks with moved joints keeps every identity and snaps nothing; its lighting equals emu64's worked by hand; a menu's orthographic projection becomes its own view; the frame hash is a fixed value.
+- **Docs:** rendering.md (Retained models, the recorder paragraph); time-and-interpolation.md (owner markers and derived ids).
+
+#### Step 6: port glue and a runnable program
+
+- **Does:** the kit replaces emu64's entry points, and Animal Crossing runs on it headless.
+- **Files:** in `kits/emu64`: new `include/sonar/emu64/emu64.h`, new `src/emu64.cpp`, `CMakeLists.txt`, new `tests/emu64_test.cpp`. In ac-decomp-sonar (branch `port`): emu64's entry points on the kit, the owner markers at `Actor_draw`, `lat_atena_v` marked written, clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`), main and loop, disc, pads through `kits/ultra`, and the differential test.
+- **Declarations** (`emu64.h`):
+
+  ```c
+  typedef struct sl_emu64 sl_emu64;
+  #define SL_EMU64_VALIDATE 0x1u /* every use of a program hashes its ranges again (step 4) */
+  typedef struct sl_emu64_stats {
+      uint64_t compiles;   /* lists compiled, again included */
+      uint64_t recompiles; /* of those, after a write or a changed hash */
+      uint64_t matrix_holes, vertex_holes, list_holes; /* replayed */
+      uint64_t cpu_groups;     /* vertex groups drawn on the CPU, as set_position draws them */
+      uint64_t view_overflows; /* views past max_views */
+      uint32_t programs;       /* alive */
+      uint32_t instances;      /* recorded by the last task */
+  } sl_emu64_stats;
+  /* Its own materials and textures objects, as emu64_init leaves them. NULL when out of memory. */
+  SL_API sl_emu64* sl_emu64_create(uint32_t flags);
+  SL_API void sl_emu64_destroy(sl_emu64* emu);
+  /* Lists, vertices, matrices and texels in [begin, end) are static: the executable's read-only and initialized
+     data, and each range emu64_texture_cache_data_entry_set registers. */
+  SL_API void sl_emu64_static_range(sl_emu64* emu, const void* begin, const void* end);
+  /* The game wrote static data in [begin, end): programs that read it compile again at their next use. */
+  SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
+  /* emu64_init then emu64_taskstart: records the lists from gfx on into frame. */
+  SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
+  /* The owner is gone: sl_xform_forget(owner) before the next task. */
+  SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);
+  /* emu64_refresh: every program hashes its ranges again at its next use. */
+  SL_API void sl_emu64_refresh(sl_emu64* emu);
+  SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
+  ```
+
+- **Behavior:** emu64's entry points call the kit and nothing else; game code calls only those entry points and reads back nothing but its debug flags. Owners are arena offsets, so ids are the same from run to run.
+- **Leaves out:** merging (step 7), import-time compiling (step 8), presentation features (step 9), J2D and EFB copies (step 10).
+- **Proof:** `kit_emu64` on the null sink: a static list compiles once across tasks, `sl_emu64_written` and a changed hash under `SL_EMU64_VALIDATE` compile it again, `sl_emu64_refresh` hashes again, `sl_emu64_forget` stops the owner matching, and each stat counts; town's first frame, headless; the emu64 differential test at its ticks, comparing clip-space triangles, eye normals, colors and coordinates after their matrices with the original emu64 through the GX front end; the first port goldens against Dolphin at 1x with enhancements off.
+- **Docs:** the port's notes; validation.md (the emu64 differential test as built).
 
 ## M7: JSystem and Twilight Princess
 

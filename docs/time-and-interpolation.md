@@ -109,6 +109,8 @@ Each tick's frame keeps the identity of everything that moves. When rendering a 
 
 A draw takes its identity from its first transform: the nth draw of a transform matches the nth draw of the transform it blends from, when both draw the same range of the same mesh in the same material. If the transform snaps, so do its draws' parameters. Integer values are lerped and rounded to the nearest. A value that cannot be blended is taken from the current frame: a fog coefficient that is not finite, fog B with another shift, an indirect matrix with another scale, or combiner parameters that only one of the two draws has. The resolved frame flags each draw whose values were blended (`sl_resolved_frame.draw_blends`). The GPU sink takes a flagged draw out of its batch and draws it alone with its own uniforms.
 
+Planned for M6 ([roadmap.md](roadmap.md), Step specs 2b and 2d): an instance's draws (`sl_frame_instance`, [rendering.md](rendering.md), Retained models) take their identity from the instance and the section instead: each matches the previous frame's draw of the same instance id, model and section, whatever order the instances were recorded in, and blends and snaps as other draws do. A transform's normal matrix (`sl_xform_set_normal`) blends element by element when the transform blends and both frames set one, and is otherwise the current frame's.
+
 At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. The `sweep_scene` test checks this at every rate.
 
 The two latest frames are the previous tick's and the current tick's only while each tick submits one. When a tick begins without a frame, such as during a load or a stall, the presenter holds the latest frame at alpha 1 until the next one arrives. Blending would show the last tick's step again on every tick of the wait, moving everything backward and forward.
@@ -130,6 +132,8 @@ Identity is a 64-bit key made of an owner and an ordinal. It comes from three so
    - Animal Crossing: `Actor_draw`.
 
    Everything drawn inside a boundary takes the owner's identity plus its ordinal within that owner's draws. This covers game seam files and transitional GX front-end draws. Animal Crossing uses the Zelda64 engine's matrix stack and display-list macros (`Matrix_push`, `OPEN_DISP`), so this is the same scheme Ship of Harkinian and Zelda64Recomp use.
+
+   Planned for M6 ([roadmap.md](roadmap.md), Step specs 5 and 6): Animal Crossing's port writes each owner into the frame's display lists as markers at `Actor_draw`, which `kits/emu64` reads. An owner is the actor's arena offset, so ids hold from run to run. Within it, instances count in recording order, transforms by the order their matrix addresses first appear, and lights the same way; texture matrices and a hole's geometry take ids made from their instance and section. Draws outside every marker have no identity.
 3. **Heuristic matching**, off by default. Draws without identity are matched by material, mesh and nearby position. Automatic matching produces artifacts (RT64's documentation calls its version experimental), so it is a last resort, shown in the overlay.
 
 A draw with no identity is drawn at its current-tick state, without blending.

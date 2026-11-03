@@ -90,6 +90,8 @@ A port records an input replay from boot, then captures frames at chosen ticks:
 
 The reference is Dolphin running the same input movie, dumping the same ticks. Port goldens check the whole chain: game code, kits, loading, and rendering.
 
+`kit_emu64` checks the TEV stages emu64's combiner makes from N64 combine modes against values worked out by hand from emu64's GX calls: the state `emu64_init` leaves; the G_SETCOMBINE_TEV form in one cycle and two, its second cycle left out only when both its color and alpha pass the previous stage on; a hand-mapped mode; the general mapping's single stages, lerps and subtractions split over two stages; a fourth stage that a later mode sets only part of; and modes that read TEXEL1, among them emu64's check of the second cycle's alpha even in one cycle. G_SETCOMBINE_NOTEV and a null description are covered too. The kit's stages have not been drawn against Dolphin yet; the port's goldens cover that.
+
 ## Frame-rate sweep
 
 For any scene, from synthetic tests up to a port's replay, the sweep runs the same input sequence at presentation rates of:

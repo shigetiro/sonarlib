@@ -7,7 +7,10 @@
 // uniform buffer holds its coordinate generators and the one after it its lights, and its coordinates go out as s, t
 // and q. MESH_MOTION adds the last present's transforms and the motion varyings (motion.hlsli). MESH_BLEND, for a
 // frame mesh, adds attribute 11, the previous frame's position from vertex buffer 1, and vertex uniform buffer 1,
-// which blends it toward the current one.
+// which blends it toward the current one. MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's joints,
+// and the vertex storage buffers of the frame's transforms, the draws' handles to them and, with MESH_MOTION, the
+// last present's transforms: the transform x of its joints names takes the vertex to world space, and the rest draws
+// it as a rigid draw whose model is the identity.
 #ifndef SONAR_SHADERS_MESH_HLSLI
 #define SONAR_SHADERS_MESH_HLSLI
 
@@ -20,7 +23,37 @@
 
 // Model space to clip space, stored column by column: element (row r, column c) is float c * 4 + r. A batch of
 // draws is drawn as instances, as many as the buffer holds within the 4 KiB SDL_GPU binds of it on Vulkan.
+#ifdef MESH_SKIN
+// A draw of a mesh with joints: world space to clip space, as a rigid draw's model space, and in joints.x where its
+// transforms' handles start in refs.
+struct SkinInstance {
+    float4x4 clip_from_world;
 #ifdef MESH_MOTION
+    float4x4 previous_clip_from_world; // as the last present had it
+#endif
+    uint4 joints;
+};
+cbuffer Transform : register(b0, space1) {
+#ifdef MESH_MOTION
+    float4 pixels_per_clip; // x and y: the viewport's half size in pixels, y negated, as pixels go down
+    SkinInstance instances[28];
+#else
+    SkinInstance instances[51];
+#endif
+};
+
+// A transform, world from model: its three rows.
+struct JointTransform {
+    float4 rows[3];
+};
+StructuredBuffer<JointTransform> transforms : register(t0, space0); // the frame's, by handle id - 1
+StructuredBuffer<uint> refs : register(t1, space0);                 // each draw's transforms' handle ids, in order
+#ifdef MESH_MOTION
+StructuredBuffer<JointTransform> previous_transforms : register(t2, space0); // as the last present had them
+#endif
+
+float3x4 joint_matrix(JointTransform t) { return float3x4(t.rows[0], t.rows[1], t.rows[2]); }
+#elif defined(MESH_MOTION)
 struct Instance {
     float4x4 clip_from_model;
     float4x4 previous_clip_from_model; // as the last present had it
@@ -83,7 +116,7 @@ cbuffer Light : register(b2, space1) {
     // Light n in rows 5n to 5n + 4: its position (w 0: none), its direction, its color 0 to 255, its angle
     // coefficients and its distance coefficients.
     float4 lights[40];
-    float4 eye_rows[192]; // instance i's view from model in rows 3i to 3i + 2
+    float4 eye_rows[192]; // instance i's view from model (from world with MESH_SKIN) in rows 3i to 3i + 2
 };
 #endif
 
@@ -112,6 +145,9 @@ struct Input {
     [[vk::location(12)]] float3 normal : TEXCOORD12;
     [[vk::location(13)]] float3 binormal : TEXCOORD13;
     [[vk::location(14)]] float3 tangent : TEXCOORD14;
+#endif
+#ifdef MESH_SKIN
+    [[vk::location(15)]] uint4 joints : TEXCOORD15; // x alone is read
 #endif
 };
 
@@ -257,12 +293,19 @@ float3 generate(uint n, float3 position, float4 colors[2], float2 uvs[8], float3
 
 Output main(Input input, uint instance : SV_InstanceID) {
     Output output;
-#ifdef MESH_BLEND
+#ifdef MESH_SKIN
+    // The handle of the transform the vertex's joint names, which takes it to world space.
+    const uint h = refs[instances[instance].joints.x + input.joints.x];
+    const float3x4 world_from_model = joint_matrix(transforms[h - 1u]);
+    const float3 position = mul(world_from_model, float4(input.position, 1.0));
+#elif defined(MESH_BLEND)
     const float3 position = blend_position(input.previous_position, input.position, blend_alpha.x);
 #else
     const float3 position = input.position;
 #endif
-#ifdef MESH_MOTION
+#ifdef MESH_SKIN
+    output.position = mul(instances[instance].clip_from_world, float4(position, 1.0));
+#elif defined(MESH_MOTION)
     output.position = mul(instances[instance].clip_from_model, float4(position, 1.0));
 #else
     output.position = mul(clip_from_model[instance], float4(position, 1.0));
@@ -279,9 +322,18 @@ Output main(Input input, uint instance : SV_InstanceID) {
     // Colors as the combiner reads them, 0 to 1.
     float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
                         (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
+#ifdef MESH_SKIN
+    // To world space by the joint's transform, as the position.
+    const float3x3 world_rotation = (float3x3)world_from_model;
+    const float3 normal = (vertex_inputs & 0x400u) != 0u ? mul(world_rotation, input.normal) : float3(0.0, 0.0, 0.0);
+    const float3 binormal =
+        (vertex_inputs & 0x800u) != 0u ? mul(world_rotation, input.binormal) : float3(0.0, 0.0, 0.0);
+    const float3 tangent = (vertex_inputs & 0x1000u) != 0u ? mul(world_rotation, input.tangent) : float3(0.0, 0.0, 0.0);
+#else
     const float3 normal = (vertex_inputs & 0x400u) != 0u ? input.normal : float3(0.0, 0.0, 0.0);
     const float3 binormal = (vertex_inputs & 0x800u) != 0u ? input.binormal : float3(0.0, 0.0, 0.0);
     const float3 tangent = (vertex_inputs & 0x1000u) != 0u ? input.tangent : float3(0.0, 0.0, 0.0);
+#endif
     // View space, for lighting and emboss.
     float3 eye_position = float3(0.0, 0.0, 0.0), eye_normal = eye_position, eye_tangent = eye_position,
            eye_binormal = eye_position;
@@ -339,12 +391,18 @@ Output main(Input input, uint instance : SV_InstanceID) {
 #ifdef MESH_MOTION
     const float4 pixels = float4(pixels_per_clip.xy, 1.0, 1.0);
     output.motion_current = output.position * pixels;
+#ifdef MESH_SKIN
+    // Where the last present showed the vertex: by its joint's transform as it was then.
+    const float3 shown = mul(joint_matrix(previous_transforms[h - 1u]), float4(input.position, 1.0));
+    output.motion_previous = mul(instances[instance].previous_clip_from_world, float4(shown, 1.0)) * pixels;
+#else
 #ifdef MESH_BLEND
     const float3 shown = blend_position(input.previous_position, input.position, blend_alpha.y);
 #else
     const float3 shown = input.position;
 #endif
     output.motion_previous = mul(instances[instance].previous_clip_from_model, float4(shown, 1.0)) * pixels;
+#endif
 #endif
 #ifdef MESH_POINTS
     output.point_size = 1.0;

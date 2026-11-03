@@ -366,6 +366,16 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                 SL_WARN("render", "frame %llu: draw %u range %u+%u is outside mesh \"%s\" (%llu)", serial, i,
                         d.range.first, d.range.count, own ? "frame mesh" : mesh->name,
                         static_cast<unsigned long long>(total));
+            // A mesh with joints needs a transform for each joint its vertices name.
+            bool joints = false;
+            for (uint32_t a = 0; mesh && a < mesh->attribute_count; ++a)
+                joints = joints || mesh->attributes[a].semantic == SL_VERTEX_JOINTS;
+            if (joints && d.xform_count <= mesh->highest_joint) {
+                ok = false;
+                if (p.add())
+                    SL_WARN("render", "frame %llu: draw %u has %u transforms for mesh \"%s\", whose joints reach %u",
+                            serial, i, d.xform_count, mesh->name, mesh->highest_joint);
+            }
         }
         if (!resources.material(d.material.id, f.serial)) {
             ok = false;

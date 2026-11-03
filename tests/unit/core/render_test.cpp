@@ -2546,6 +2546,80 @@ TEST_CASE("the null sink checks draws of frame meshes, and a frame's hash covers
     CHECK_EQ(stats().problems, 2u);
 }
 
+TEST_CASE("a mesh's joints are UINT8X4 of triangles, and a draw of it needs a transform for each joint") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    // A quad whose first two corners name joint 0 and the others joint 2 in x; y to w name 7, which nothing reads,
+    // and the weights are ignored. Its highest joint is 2, so a draw of it needs three transforms.
+    struct Vertex {
+        float position[3];
+        uint8_t joints[4];
+        uint8_t weights[4];
+    };
+    const Vertex vertices[4] = {{{0, 0, 0}, {0, 7, 7, 7}, {255, 0, 0, 0}},
+                                {{1, 0, 0}, {0, 7, 7, 7}, {255, 0, 0, 0}},
+                                {{1, 1, 0}, {2, 7, 7, 7}, {255, 0, 0, 0}},
+                                {{0, 1, 0}, {2, 7, 7, 7}, {255, 0, 0, 0}}};
+    sl_vertex_attribute attributes[3] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                         {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12},
+                                         {SL_VERTEX_WEIGHTS, SL_VERTEX_UNORM8X4, 16}};
+    sl_mesh_desc desc = quad_desc();
+    desc.vertex_stride = sizeof(Vertex);
+    desc.attributes = attributes;
+    desc.attribute_count = 3;
+    desc.vertices = vertices;
+    desc.debug_name = "skinned quad";
+    const sl_mesh skinned = sl_mesh_create(&desc);
+    CHECK(skinned.id != 0);
+    // NULL vertices name joint 0 alone: one transform is enough.
+    sl_mesh_desc zeros = desc;
+    zeros.vertices = nullptr;
+    const sl_mesh zeroed = sl_mesh_create(&zeros);
+    CHECK(zeroed.id != 0);
+
+    // Refused: joints in another format, and joints on lines or points.
+    sl_mesh_desc bad = desc;
+    attributes[1].format = SL_VERTEX_UNORM8X4;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    attributes[1].format = SL_VERTEX_UINT8X4;
+    bad.index_count = 0;
+    bad.index_format = SL_INDEX_NONE;
+    bad.indices = nullptr;
+    bad.primitive = SL_PRIMITIVE_LINES;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    bad.primitive = SL_PRIMITIVE_POINTS;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    bad.primitive = SL_PRIMITIVE_TRIANGLES;
+    CHECK(sl_mesh_create(&bad).id != 0); // the same, unindexed, of triangles
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    CHECK_EQ(sl_frame_mesh(f, 0, &desc).id, 0u); // problem 1: a frame mesh has no joints
+    const Mat34 at = place(0, 0, 0);
+    const sl_xform x[3] = {sl_xform_set(f, SL_ID(1, 0), &at, 0), sl_xform_set(f, SL_ID(2, 0), &at, 0),
+                           sl_xform_set(f, SL_ID(3, 0), &at, 0)};
+    sl_draw_desc d = draw_desc(skinned, material, x, 2);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 0, problem 2: joint 2 has no transform
+    d = draw_desc(skinned, material, x, 3);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 1
+    d = draw_desc(zeroed, material, x, 1);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 2
+    d = draw_desc(zeroed, material, nullptr, 0);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 3, problem 3: joint 0 has none
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(f->draw_ok[0], uint8_t{0});
+    CHECK_EQ(f->draw_ok[1], uint8_t{1});
+    CHECK_EQ(f->draw_ok[2], uint8_t{1});
+    CHECK_EQ(f->draw_ok[3], uint8_t{0});
+    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(stats().problems, 3u);
+    CHECK_EQ(stats().frames_invalid, 1u);
+}
+
 TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {
     auto record = [](float x, bool reverse_snaps, bool joint = true, sl_anchor anchor = SL_ANCHOR_LEFT) {
         const sl_mesh mesh = make_mesh();

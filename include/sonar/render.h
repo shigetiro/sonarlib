@@ -210,8 +210,8 @@ typedef enum sl_vertex_semantic {
     SL_VERTEX_NORMAL = 1,
     SL_VERTEX_COLOR = 2,
     SL_VERTEX_TEXCOORD = 3,
-    SL_VERTEX_JOINTS = 4, /* indices into the draw's transforms */
-    SL_VERTEX_WEIGHTS = 5,
+    SL_VERTEX_JOINTS = 4,  /* UINT8X4: x is the vertex's joint, an index into the draw's transforms */
+    SL_VERTEX_WEIGHTS = 5, /* accepted and ignored for now */
     SL_VERTEX_COLOR1 = 6,
     SL_VERTEX_TEXCOORD1 = 7, /* to SL_VERTEX_TEXCOORD7, in order */
     SL_VERTEX_TEXCOORD2 = 8,
@@ -263,7 +263,9 @@ typedef enum sl_primitive {
    SNORM16), the color (FLOAT3, FLOAT4 or UNORM8X4, else white) and the first texture coordinates (FLOAT2 or
    SNORM16X2, which needs a texture to show). A combiner also reads color 1 and texture coordinates 1 to 7, in the
    same formats; the GPU sink ignores the other attributes for now. Lines and points are one pixel of the main target
-   wide, at any render scale. */
+   wide, at any render scale. A triangle mesh may have joints (SL_VERTEX_JOINTS, UINT8X4 alone): each vertex is then
+   drawn by the transform its joint names, x of the four, its position, normal, binormal and tangent taken to world
+   space by it. Joints in another format, or on lines or points, make the desc invalid. Weights are ignored. */
 typedef struct sl_mesh_desc {
     uint32_t vertex_count;
     uint32_t vertex_stride; /* bytes; at least the end of every attribute */
@@ -589,11 +591,11 @@ typedef enum sl_attenuation {
    c = x = max(0, N . D) where N . L is at least 0, else 0, with k at unit length unless diffuse is NONE; NONE is 1.
    A division by 0 gives 1 where the numerator is above 0, else 0.
 
-   All of it is in view space: the vertex's position through the draw's first transform and the camera's view, the
-   normal N through their upper 3 x 3, then at unit length, or 0 where the mesh has none. The vertex color is color
-   0's for the color channels and the alpha channels of channel 0, and color 1's for channel 1, as the mesh has them
-   0 to 1 and rounded to 0 to 255; a mesh with color 1 alone gives it to channel 0, and the channels without one
-   read white. */
+   All of it is in view space: the vertex's position through the draw's first transform, or its joint's for a mesh
+   with joints, and the camera's view, the normal N through their upper 3 x 3, then at unit length, or 0 where the
+   mesh has none. The vertex color is color 0's for the color channels and the alpha channels of channel 0, and color
+   1's for channel 1, as the mesh has them 0 to 1 and rounded to 0 to 255; a mesh with color 1 alone gives it to
+   channel 0, and the channels without one read white. */
 typedef struct sl_combiner_lighting {
     uint8_t lit;             /* 1: the ambient color and lights below; 0: the material color alone */
     uint8_t material_source; /* sl_channel_source */
@@ -1024,7 +1026,9 @@ typedef struct sl_draw_desc {
     sl_mesh mesh;
     sl_range range;
     sl_material material;
-    /* The draw's transforms in this frame: one for a rigid mesh, one per joint for a skinned one. Copied. */
+    /* The draw's transforms in this frame: one for a rigid mesh, one per joint for a mesh with joints, whose vertex
+       is drawn by entry x of its joints. A mesh with joints needs more than its highest joint: else the sink counts
+       a problem and skips the draw. Copied. */
     const sl_xform* xforms;
     uint32_t xform_count;
     sl_vec4 color; /* a constant color for the material, used as given */
@@ -1098,14 +1102,14 @@ SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc
 
 /* Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing
    (rendering.md, Immediate geometry). The desc is as sl_mesh_create's, except that the vertices, and the indices
-   of an indexed mesh, are required; both are copied into the frame. The handle draws it in this frame only, as
-   sl_draw_desc.mesh. `id` is its identity, as a transform's: 0 inside an owner gives SL_ID(owner, n), n counting
-   that owner's frame meshes from 0 apart from its transforms, and 0 outside any owner gives none. The presenter
-   matches it with the previous frame's mesh of the same id, vertex count, stride and attributes
-   (sl_resolved_frame.previous_frame_meshes). sl_xform_snap, sl_xform_forget, sl_frame_snap_all and a cut of a view
-   that draws it snap it as they snap a transform. The zero handle when the frame is not the one being recorded or
-   the desc is NULL or invalid, and, counted as an overflow, when the frame has max_frame_meshes meshes or its data
-   would pass max_frame_mesh_bytes. Game thread. */
+   of an indexed mesh, are required; both are copied into the frame. Joints (SL_VERTEX_JOINTS) make the desc
+   invalid. The handle draws it in this frame only, as sl_draw_desc.mesh. `id` is its identity, as a transform's: 0
+   inside an owner gives SL_ID(owner, n), n counting that owner's frame meshes from 0 apart from its transforms, and
+   0 outside any owner gives none. The presenter matches it with the previous frame's mesh of the same id, vertex
+   count, stride and attributes (sl_resolved_frame.previous_frame_meshes). sl_xform_snap, sl_xform_forget,
+   sl_frame_snap_all and a cut of a view that draws it snap it as they snap a transform. The zero handle when the
+   frame is not the one being recorded or the desc is NULL or invalid, and, counted as an overflow, when the frame
+   has max_frame_meshes meshes or its data would pass max_frame_mesh_bytes. Game thread. */
 SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
 
 /* One particle of a particle set (sl_frame_particles): a quad facing the camera, centered on its position. */

@@ -81,6 +81,10 @@ bool valid_mesh(const sl_mesh_desc& desc) {
         const uint32_t size = vertex_format_size(raw(a.format));
         if (raw(a.semantic) > SL_VERTEX_TANGENT || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
             return false;
+        // Joints are UINT8X4, of triangles alone.
+        if (a.semantic == SL_VERTEX_JOINTS &&
+            (a.format != SL_VERTEX_UINT8X4 || desc.primitive != SL_PRIMITIVE_TRIANGLES))
+            return false;
     }
     switch (raw(desc.index_format)) {
     case SL_INDEX_NONE: return desc.index_count == 0 && !desc.indices;
@@ -394,6 +398,15 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.attribute_count = desc.attribute_count;
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
     copy_name(m.name, desc.debug_name);
+    m.highest_joint = 0;
+    for (uint32_t a = 0; a < desc.attribute_count && desc.vertices; ++a) {
+        if (desc.attributes[a].semantic != SL_VERTEX_JOINTS)
+            continue;
+        const auto* bytes = static_cast<const uint8_t*>(desc.vertices) + desc.attributes[a].offset;
+        for (uint32_t v = 0; v < desc.vertex_count; ++v)
+            m.highest_joint = std::max<uint32_t>(m.highest_joint, bytes[size_t{v} * desc.vertex_stride]);
+        break;
+    }
     sink_->mesh_created(id, m, desc.vertices, desc.indices);
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};
@@ -707,7 +720,10 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
 sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
     if (!recording(frame))
         return {0};
-    if (!valid_mesh(desc) || !desc.vertices || (desc.index_count && !desc.indices)) {
+    bool valid = valid_mesh(desc) && desc.vertices && (!desc.index_count || desc.indices);
+    for (uint32_t a = 0; valid && a < desc.attribute_count; ++a)
+        valid = desc.attributes[a].semantic != SL_VERTEX_JOINTS; // a frame mesh has no joints
+    if (!valid) {
         count_problem();
         return {0};
     }

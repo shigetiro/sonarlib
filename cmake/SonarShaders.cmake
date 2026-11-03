@@ -166,16 +166,17 @@ endforeach()
 list(JOIN _sl_formats ", " _sl_formats)
 message(STATUS "sonarlib: shader formats: ${_sl_formats}")
 
-# sonar_add_shaders(<target> SOURCES <name>.<vert|frag>.hlsl... [LIBRARY <identifier>] [INCLUDE_DIRS <dirs...>]
-#                   [DEFINES <NAME[=VALUE]>...])
+# sonar_add_shaders(<target> SOURCES <name>.<vert|frag>.hlsl... [STORAGE_SOURCES <name>.<vert|frag>.hlsl...]
+#                   [LIBRARY <identifier>] [INCLUDE_DIRS <dirs...>] [DEFINES <NAME[=VALUE]>...])
 #
 # Compiles each HLSL shader to every enabled format at build time and links the results into <target> as the
 # sl_shader_blob_library sonar::<identifier> (sonar/base/shader_blob.h), declared in the generated header
 # <sonar/shaders/<identifier>.hpp>. The file name gives the stage (.vert or .frag) and the shader's name (the file
-# name without .hlsl); the entry point is main. LIBRARY defaults to <target>_shaders. A change to a shader or to
-# any file it includes rebuilds it.
+# name without .hlsl); the entry point is main. STORAGE_SOURCES are shaders that read storage buffers, which GLSL
+# 330 and ESSL 300 do not have: they are built without GLSL and ESSL. LIBRARY defaults to <target>_shaders. A
+# change to a shader or to any file it includes rebuilds it.
 function(sonar_add_shaders target)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "" "LIBRARY" "SOURCES;INCLUDE_DIRS;DEFINES")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "LIBRARY" "SOURCES;STORAGE_SOURCES;INCLUDE_DIRS;DEFINES")
     if(NOT arg_SOURCES)
         message(FATAL_ERROR "sonar_add_shaders(${target}): give SOURCES")
     endif()
@@ -204,7 +205,11 @@ function(sonar_add_shaders target)
     set(symbols "")
     set(sources "")
     set(manifest "")
-    foreach(source IN LISTS arg_SOURCES)
+    foreach(source IN LISTS arg_SOURCES arg_STORAGE_SOURCES)
+        set(storage FALSE)
+        if(source IN_LIST arg_STORAGE_SOURCES)
+            set(storage TRUE)
+        endif()
         cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
         get_filename_component(file_name "${source}" NAME)
         if(NOT file_name MATCHES "^(.+)\\.(vert|frag)\\.hlsl$")
@@ -257,7 +262,7 @@ function(sonar_add_shaders target)
         endif()
         foreach(format msl glsl essl)
             string(TOUPPER ${format} upper)
-            if(SONAR_SHADERS_${upper})
+            if(SONAR_SHADERS_${upper} AND NOT (storage AND NOT format STREQUAL "msl"))
                 list(APPEND cross_args --${format} "${base}.${format}")
                 list(APPEND cross_outputs "${base}.${format}")
                 list(APPEND manifest "${format}|${stage}|${base}.${format}")

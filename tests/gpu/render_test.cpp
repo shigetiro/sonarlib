@@ -3,7 +3,9 @@
 // textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
 // order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null
 // sink's, the pipeline list, a combiner's pipeline included, the render scale, at init and changed while running, and
-// a display wider than the logical size, with views, draws and copies placed by their anchors. Needs a GPU.
+// a display wider than the logical size, with views, draws and copies placed by their anchors. Meshes with joints
+// read back as their vertices drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances,
+// lit, through a generator and by their anchors. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -1390,6 +1392,449 @@ TEST_CASE("gpu render: order-independent draws, drawn as instances, look and mov
     CHECK(green > 100);
     CHECK_EQ(blue, 0u);
     CHECK(moving > 200);
+}
+
+namespace {
+
+// A vertex of a mesh with joints (SL_VERTEX_JOINTS): its position and its joints, of which x names its transform.
+struct SkinVertex {
+    float x, y, z;
+    uint8_t joints[4];
+};
+
+// quad()'s rectangle, its vertices with `joints`, appended to `out`.
+void skin_quad(std::vector<SkinVertex>& out, float x0, float y0, float x1, float y1, float z,
+               std::array<uint8_t, 4> joints) {
+    const float corners[6][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y0}, {x1, y1}, {x0, y1}};
+    for (const auto& c : corners)
+        out.push_back({c[0], c[1], z, {joints[0], joints[1], joints[2], joints[3]}});
+}
+
+sl_mesh skin_mesh(const std::vector<SkinVertex>& vertices) {
+    static const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                     {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12}};
+    sl_mesh_desc desc{};
+    desc.vertex_count = static_cast<uint32_t>(vertices.size());
+    desc.vertex_stride = sizeof(SkinVertex);
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.vertices = vertices.data();
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// The main target's every pixel, at whatever size it has.
+std::vector<uint8_t> target_pixels() {
+    uint32_t w = 0, h = 0;
+    REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+    std::vector<uint8_t> data(size_t{w} * h * 4);
+    REQUIRE_EQ(sl_render_read_pixels(data.data(), 0), SL_OK);
+    return data;
+}
+
+// A combiner of one stage, of identity swap tables, whose konst inputs read K0.
+sl_combiner_desc one_stage() {
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    combiner.stages[0].konst_color = SL_KCSEL_K0;
+    combiner.stages[0].konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    return combiner;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: a mesh with joints draws each vertex by its joint's transform, as rigid draws by each, at "
+          "alpha and with motion vectors") {
+    // A square by joint 0 and a wider quad by joint 1, as one mesh with joints and as two rigid meshes drawn by the
+    // same transforms, over two ticks: the square goes from -0.5, 0 to 0, 0, the wide quad from 0.5, 0.5 to 0.5,
+    // -0.5. Each vertex's joints y to w name the other joint, which nothing reads. Every edge, at each tick and
+    // halfway, is on a pixel's edge, between pixel centers.
+    struct Shown {
+        std::vector<uint8_t> pixels;
+        std::vector<float> motion;
+    };
+    const auto run = [](bool skinned) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS);
+        const sl_material opaque = material();
+        std::vector<SkinVertex> vertices;
+        skin_quad(vertices, -0.125f, -0.125f, 0.125f, 0.125f, 0.5f, {0, 1, 1, 1});
+        skin_quad(vertices, -0.25f, -0.125f, 0.25f, 0.125f, 0.5f, {1, 0, 0, 0});
+        const sl_mesh both = skinned ? skin_mesh(vertices) : sl_mesh{0};
+        const sl_mesh square = skinned ? sl_mesh{0} : quad(-0.125f, -0.125f, 0.125f, 0.125f, 0.5f);
+        const sl_mesh wide = skinned ? sl_mesh{0} : quad(-0.25f, -0.125f, 0.25f, 0.125f, 0.5f);
+        const auto submit = [&](float square_x, float wide_y) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            const Mat34 square_world = Mat34::from_translation(Vec3{square_x, 0.0f, 0.0f}),
+                        wide_world = Mat34::from_translation(Vec3{0.5f, wide_y, 0.0f});
+            const sl_xform joints[2] = {sl_xform_set(frame, 7, &square_world, 0),
+                                        sl_xform_set(frame, 8, &wide_world, 0)};
+            if (skinned) {
+                sl_draw_desc d{};
+                d.mesh = both;
+                d.material = opaque;
+                d.color = {1, 1, 1, 1};
+                d.xforms = joints;
+                d.xform_count = 2;
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            } else {
+                draw(frame, v, {square, opaque, {1, 1, 1, 1}, joints[0]});
+                draw(frame, v, {wide, opaque, {1, 1, 1, 1}, joints[1]});
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        submit(-0.5f, 0.5f);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        submit(0.0f, -0.5f);
+        std::vector<Shown> shown;
+        for (const float alpha : {0.0f, 0.5f, 1.0f}) {
+            REQUIRE_EQ(sl_render_present(alpha, nullptr), SL_OK);
+            Shown s{std::vector<uint8_t>(size_t{size} * size * 4), std::vector<float>(size_t{size} * size * 2)};
+            REQUIRE_EQ(sl_render_read_pixels(s.pixels.data(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_motion(s.motion.data(), 0), SL_OK);
+            shown.push_back(std::move(s));
+        }
+        return shown;
+    };
+    const std::vector<Shown> rigid = run(false), skinned = run(true);
+    REQUIRE_EQ(rigid.size(), 3u);
+    REQUIRE_EQ(skinned.size(), 3u);
+    for (size_t p = 0; p < 3; ++p) {
+        CHECK(skinned[p].pixels == rigid[p].pixels);
+        CHECK(skinned[p].motion == rigid[p].motion);
+    }
+
+    // Where the quads are, by hand: x -0.5 is pixel 16, -0.25 pixel 24, 0 pixel 32 and 0.5 pixel 48; y 0.5 is row
+    // 16, 0 row 32 and -0.5 row 48. Motion is the last present's place less this one's, in pixels.
+    const auto lit = [&](size_t p, uint32_t x, uint32_t y) {
+        return skinned[p].pixels[(size_t{y} * size + x) * 4] == 255;
+    };
+    const auto moved = [&](size_t p, uint32_t x, uint32_t y, float mx, float my) {
+        const float* m = &skinned[p].motion[(size_t{y} * size + x) * 2];
+        return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
+    };
+    // At alpha 0, the places of the frame before, which the last present showed.
+    CHECK(lit(0, 16, 32) && lit(0, 48, 16) && !lit(0, 32, 32));
+    CHECK(moved(0, 16, 32, 0.0f, 0.0f) && moved(0, 48, 16, 0.0f, 0.0f));
+    // Halfway, the square at 24, 32, its edges at 20 and 28, from 16, 32; the wide quad at 48, 32 from 48, 16.
+    CHECK(lit(1, 20, 32) && lit(1, 27, 32) && !lit(1, 19, 32) && !lit(1, 28, 32));
+    CHECK(lit(1, 48, 32) && !lit(1, 48, 16));
+    CHECK(moved(1, 24, 32, -8.0f, 0.0f) && moved(1, 48, 32, 0.0f, -16.0f));
+    // At alpha 1, the square at 32, 32 from 24, 32; the wide quad at 48, 48 from 48, 32.
+    CHECK(lit(2, 32, 32) && lit(2, 48, 48) && !lit(2, 24, 32));
+    CHECK(moved(2, 32, 32, -8.0f, 0.0f) && moved(2, 48, 48, 0.0f, -16.0f));
+}
+
+TEST_CASE("gpu render: order-independent draws by joints, drawn as instances, look and move as when drawn in order") {
+    // 120 overlapping cells, each two halves by its own two joints, at their own depths, in two colors: batches of 80
+    // and 40, more than one push of draws by joints holds, with motion vectors and without. Every anchor in a
+    // stretched view. The first two draws, and every seventeenth in a third color whose whole batch is skipped, have
+    // one transform where their joints need two, so each batch begins with a draw that is skipped. Two frames, the
+    // second presented halfway, so each cell moves.
+    const auto run = [](uint32_t render_flags, uint32_t flags, std::vector<uint8_t>& pixels,
+                        std::vector<float>& motion) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, render_flags);
+        REQUIRE_EQ(sl_render_set_aspect(2, 1), SL_OK);
+        std::vector<SkinVertex> vertices;
+        skin_quad(vertices, 0.0f, 0.0f, 0.15f, 0.3f, 0.0f, {0, 0, 0, 0});
+        skin_quad(vertices, 0.0f, 0.0f, 0.15f, 0.3f, 0.0f, {1, 1, 1, 1});
+        const sl_mesh cell = skin_mesh(vertices);
+        const sl_material opaque = material();
+        for (uint32_t frame_index = 0; frame_index < 2; ++frame_index) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc stretched = anchored(SL_ANCHOR_STRETCH, {}, {0, 0, 0, 1});
+            const sl_view v = sl_frame_view(frame, &stretched);
+            for (uint32_t i = 0; i < 120; ++i) {
+                const float step = 0.05f * static_cast<float>(frame_index);
+                const float x = -1.0f + 0.2f * static_cast<float>(i % 10) + step;
+                const float y = -1.0f + 0.16f * static_cast<float>(i / 10) - step;
+                const float z = 0.1f + 0.007f * static_cast<float>(i);
+                const Mat34 left = Mat34::from_translation(Vec3{x, y, z}),
+                            right = Mat34::from_translation(Vec3{x + 0.15f, y, z});
+                const sl_xform joints[2] = {sl_xform_set(frame, SL_ID(1, 2 * i), &left, 0),
+                                            sl_xform_set(frame, SL_ID(1, 2 * i + 1), &right, 0)};
+                const bool skipped = i % 17 == 16;
+                sl_draw_desc d{};
+                d.mesh = cell;
+                d.material = opaque;
+                d.xforms = joints;
+                d.xform_count = skipped || i < 2 ? 1 : 2;
+                d.color = skipped ? sl_vec4{0, 0, 1, 1} : i % 3 == 0 ? sl_vec4{1, 0, 0, 1} : sl_vec4{0, 1, 0, 1};
+                d.flags = flags;
+                d.anchor = static_cast<sl_anchor>(i % 4);
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f, nullptr), SL_OK);
+        }
+        pixels = target_pixels();
+        if (render_flags & SL_RENDER_MOTION_VECTORS) {
+            motion.resize(pixels.size() / 2);
+            REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        }
+    };
+    for (const uint32_t render_flags : {0u, SL_RENDER_MOTION_VECTORS}) {
+        std::vector<uint8_t> in_order, batched;
+        std::vector<float> in_order_motion, batched_motion;
+        run(render_flags, 0, in_order, in_order_motion);
+        run(render_flags, SL_DRAW_ORDER_INDEPENDENT, batched, batched_motion);
+        CHECK(in_order == batched);
+        CHECK(in_order_motion == batched_motion);
+        // Both colors are drawn, and with motion vectors they move; the third is not drawn.
+        size_t red = 0, green = 0, blue = 0, moving = 0;
+        for (size_t p = 0; p < in_order.size(); p += 4) {
+            red += in_order[p] == 255 && in_order[p + 1] == 0;
+            green += in_order[p] == 0 && in_order[p + 1] == 255;
+            blue += in_order[p + 2] != 0;
+        }
+        for (size_t m = 0; m < in_order_motion.size(); m += 2)
+            moving += in_order_motion[m] != 0.0f;
+        CHECK(red > 100);
+        CHECK(green > 100);
+        CHECK_EQ(blue, 0u);
+        CHECK(render_flags == 0 || moving > 200);
+    }
+}
+
+TEST_CASE("gpu render: a lit draw by a turned joint is lit as the rigid draw by its transform") {
+    Library lib;
+    // A square 0.5 a side around the origin, its normal 0, -0.6, 0.8, turned half a turn about z and moved to the
+    // view's middle at depth 0.5 by its transform, which turns the normal to 0, 0.6, 0.8. A light of 201, 101, 51 far
+    // along 0, 0.28, 0.96 lights it at the cosine 0.936, clamped, plus the ambient 10s, the material 255s:
+    // 198, 103, 56 (the combiner_lighting scene's turned cell), and alpha 0 unlit, the material's 255. The mesh with
+    // joints names joint 1, the turn, after a transform that would move it out of the view.
+    struct Vertex {
+        float position[3];
+        float normal[3];
+        uint8_t joints[4];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12},
+                                              {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 24}};
+    const float corners[6][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {0.25f, 0.25f},
+                                 {-0.25f, -0.25f}, {0.25f, 0.25f},  {-0.25f, 0.25f}};
+    Vertex vertices[6];
+    for (uint32_t i = 0; i < 6; ++i)
+        vertices[i] = {{corners[i][0], corners[i][1], 0.0f}, {0.0f, -0.6f, 0.8f}, {1, 0, 0, 0}};
+    sl_mesh_desc mesh_desc{};
+    mesh_desc.vertex_count = 6;
+    mesh_desc.vertex_stride = sizeof(Vertex);
+    mesh_desc.attributes = attributes;
+    mesh_desc.attribute_count = 2;
+    mesh_desc.vertices = vertices;
+    const sl_mesh rigid = sl_mesh_create(&mesh_desc);
+    mesh_desc.attribute_count = 3;
+    const sl_mesh skinned = sl_mesh_create(&mesh_desc);
+    REQUIRE((rigid.id != 0 && skinned.id != 0));
+    // Rasterized color 0 from one channel lit by light 0, its alpha unlit.
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    sl_material_desc md{};
+    md.combiner = &combiner;
+    const sl_material lit = sl_material_create(&md);
+    REQUIRE(lit.id != 0);
+    sl_combiner_params params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        params.ambient[0][k] = 10;
+        params.material[0][k] = 255;
+    }
+
+    const auto shown = [&](bool by_joint) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        constexpr float far = 100000.0f;
+        const sl_mat34 away = {{{1, 0, 0, 4}, {0, 1, 0, 4}, {0, 0, 1, 0}}};
+        const sl_mat34 turn = {{{-1, 0, 0, 0}, {0, -1, 0, 0}, {0, 0, 1, 0.5f}}};
+        const sl_mat34 light_at = {{{1, 0, 0, 0}, {0, 1, 0, 0.28f * far}, {0, 0, 1, 0.5f + 0.96f * far}}};
+        const sl_xform joints[2] = {sl_xform_set(frame, 0, &away, 0), sl_xform_set(frame, 0, &turn, 0)};
+        sl_light_desc ld{};
+        ld.xform = sl_xform_set(frame, 0, &light_at, 0);
+        ld.color[0] = 201;
+        ld.color[1] = 101;
+        ld.color[2] = 51;
+        ld.color[3] = 255;
+        const sl_light light = sl_frame_light(frame, &ld);
+        REQUIRE(light.id != 0);
+        sl_draw_desc d{};
+        d.mesh = by_joint ? skinned : rigid;
+        d.material = lit;
+        d.color = {1, 1, 1, 1};
+        d.xforms = by_joint ? joints : joints + 1;
+        d.xform_count = by_joint ? 2 : 1;
+        d.combiner_params = &params;
+        d.lights = &light;
+        d.light_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return Pixels();
+    };
+    const Pixels by_transform = shown(false), by_joint = shown(true);
+    // The square covers pixels 24 to 39 across and down.
+    for (const uint32_t at : {24u, 31u, 39u}) {
+        CHECK(near(by_transform.at(at, at), Rgba{198, 103, 56, 255}, 2));
+        CHECK(near(by_joint.at(at, at), by_transform.at(at, at), 2));
+        CHECK(near(by_joint.at(63 - at, at), by_transform.at(63 - at, at), 2));
+    }
+    CHECK_PIXEL(by_joint, 23, 32, 0, 0, 0, 255);
+    CHECK_PIXEL(by_joint, 40, 32, 0, 0, 0, 255);
+}
+
+TEST_CASE("gpu render: a generator reads a mesh with joints in world space, as a rigid draw by the joint reads it "
+          "through its matrix times the joint") {
+    Library lib;
+    // A matrix generator from the position, through the texture matrix M, s = 0.5 x + 0.5 and t = 0.5 - 0.5 y, picks
+    // texel (x / 8, y / 8) of an 8 by 8 texture, nearest, for a world-space position at logical pixel (x, y), every
+    // pixel's middle a sixteenth of a texel or more from a texel's edge; texel (x, y) is x * 32 + 16, y * 32 + 16,
+    // 100, 255. A square 0.5 a side around the origin, turned a quarter turn about z and moved by 0.25, -0.25 and to
+    // depth 0.5 by its joint J, covers pixels 32 to 47 across and down. The rigid draw's matrix is M J: s = 0.625 -
+    // 0.5 y and t = 0.625 - 0.5 x of the square's own position.
+    std::vector<uint8_t> texels;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            texels.insert(texels.end(),
+                          {static_cast<uint8_t>(x * 32 + 16), static_cast<uint8_t>(y * 32 + 16), 100, 255});
+    sl_texture_desc texture_desc{};
+    texture_desc.width = texture_desc.height = 8;
+    texture_desc.format = SL_TEXTURE_RGBA8;
+    texture_desc.data = texels.data();
+    sl_texture_binding grid{};
+    grid.texture = sl_texture_create(&texture_desc);
+    REQUIRE(grid.texture.id != 0);
+    grid.sampler.wrap_u = grid.sampler.wrap_v = SL_WRAP_CLAMP;
+    grid.sampler.min_filter = grid.sampler.mag_filter = grid.sampler.mip_filter = SL_FILTER_NEAREST;
+    // Texture 0 at generator 0's coordinates.
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR_ZERO;
+    combiner.texgen_count = 1;
+    combiner.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_POSITION, 0, 1, 0, 0};
+    sl_material_desc md{};
+    md.combiner = &combiner;
+    const sl_material generated = sl_material_create(&md);
+    REQUIRE(generated.id != 0);
+    std::vector<SkinVertex> vertices;
+    skin_quad(vertices, -0.25f, -0.25f, 0.25f, 0.25f, 0.0f, {0, 0, 0, 0});
+    const sl_mesh skinned = skin_mesh(vertices), rigid = quad(-0.25f, -0.25f, 0.25f, 0.25f, 0.0f);
+
+    const auto shown = [&](bool by_joint) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        const sl_mat34 joint = {{{0, -1, 0, 0.25f}, {1, 0, 0, -0.25f}, {0, 0, 1, 0.5f}}};
+        const sl_mat34 m = {{{0.5f, 0, 0, 0.5f}, {0, -0.5f, 0, 0.5f}, {0, 0, 1, 0}}};
+        const sl_mat34 m_joint = {{{0, -0.5f, 0, 0.625f}, {-0.5f, 0, 0, 0.625f}, {0, 0, 1, 0.5f}}};
+        const sl_xform j = sl_xform_set(frame, 0, &joint, 0);
+        const sl_xform matrix = sl_xform_set(frame, 0, by_joint ? &m : &m_joint, SL_XF_LERP);
+        sl_draw_desc d{};
+        d.mesh = by_joint ? skinned : rigid;
+        d.material = generated;
+        d.color = {1, 1, 1, 1};
+        d.xforms = &j;
+        d.xform_count = 1;
+        d.textures = &grid;
+        d.texture_count = 1;
+        d.texture_xforms = &matrix;
+        d.texture_xform_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return Pixels();
+    };
+    const Pixels by_transform = shown(false), by_joint = shown(true);
+    uint32_t differ = 0, wrong = 0;
+    for (uint32_t y = 0; y < size; ++y)
+        for (uint32_t x = 0; x < size; ++x) {
+            const bool inside = x >= 32 && x < 48 && y >= 32 && y < 48;
+            const Rgba want =
+                inside ? Rgba{static_cast<int>(x / 8 * 32 + 16), static_cast<int>(y / 8 * 32 + 16), 100, 255} : black;
+            differ += !near(by_joint.at(x, y), by_transform.at(x, y), 0);
+            wrong += !near(by_joint.at(x, y), want, 0);
+        }
+    CHECK_EQ(differ, 0u);
+    CHECK_EQ(wrong, 0u);
+    sl_texture_release(grid.texture);
+}
+
+TEST_CASE("gpu render: in a stretched view a draw by joints keeps its shape where its anchor puts it, as a rigid "
+          "draw") {
+    // The stretched view's bands of the case above, each a square 0.5 a side around the origin moved to its band by
+    // its transform, as a mesh with joints and as a rigid mesh.
+    const auto run = [](bool skinned) {
+        Library lib;
+        CHECK_EQ(sl_render_set_aspect(2, 1), SL_OK);
+        const sl_material opaque = material();
+        std::vector<SkinVertex> vertices;
+        skin_quad(vertices, -0.25f, -0.25f, 0.25f, 0.25f, 0.5f, {0, 0, 0, 0});
+        const sl_mesh square = skinned ? skin_mesh(vertices) : quad(-0.25f, -0.25f, 0.25f, 0.25f, 0.5f);
+        const struct {
+            sl_anchor anchor;
+            float x, y;
+            sl_vec4 color;
+        } bands[] = {{SL_ANCHOR_CENTER, -0.75f, 0.75f, {1, 0, 0, 1}},
+                     {SL_ANCHOR_LEFT, -0.75f, 0.25f, {0, 1, 0, 1}},
+                     {SL_ANCHOR_RIGHT, 0.75f, -0.25f, {0, 0, 1, 1}},
+                     {SL_ANCHOR_STRETCH, -0.75f, -0.75f, {1, 1, 1, 1}}};
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc stretched = anchored(SL_ANCHOR_STRETCH, {}, {0.5f, 0.5f, 0.5f, 1});
+        const sl_view v = sl_frame_view(frame, &stretched);
+        for (const auto& band : bands) {
+            const Mat34 world = Mat34::from_translation(Vec3{band.x, band.y, 0.0f});
+            const sl_xform x = sl_xform_set(frame, 0, &world, 0);
+            sl_draw_desc d{};
+            d.mesh = square;
+            d.material = opaque;
+            d.color = band.color;
+            d.xforms = &x;
+            d.xform_count = 1;
+            d.anchor = band.anchor;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+
+        const Target t;
+        REQUIRE_EQ(t.width(), 2 * size);
+        CHECK_PIXEL(t, 31, 8, 128, 128, 128, 255); // centered: logical columns 0 to 15 at 32 to 47
+        CHECK_PIXEL(t, 32, 8, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 47, 8, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 48, 8, 128, 128, 128, 255);
+        CHECK_PIXEL(t, 0, 24, 0, 255, 0, 255); // left: at 0 to 15
+        CHECK_PIXEL(t, 15, 24, 0, 255, 0, 255);
+        CHECK_PIXEL(t, 16, 24, 128, 128, 128, 255);
+        CHECK_PIXEL(t, 111, 40, 128, 128, 128, 255); // right: logical 48 to 63 at 112 to 127
+        CHECK_PIXEL(t, 112, 40, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 127, 40, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 0, 56, 255, 255, 255, 255); // stretched: twice as wide, 0 to 31
+        CHECK_PIXEL(t, 31, 56, 255, 255, 255, 255);
+        CHECK_PIXEL(t, 32, 56, 128, 128, 128, 255);
+        return target_pixels();
+    };
+    CHECK(run(true) == run(false));
 }
 
 TEST_CASE("gpu render: on a wider display a copy reads its view's place") {

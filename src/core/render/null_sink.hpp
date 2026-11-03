@@ -6,6 +6,7 @@
 //     is one of the frame's own;
 //   - every texture binding's sampler has known wrap modes and filters, and finite levels and bias;
 //   - every draw's range lies inside its mesh, and is not empty;
+//   - every draw of a mesh with joints has more transforms than the mesh's highest joint;
 //   - every view renders to SL_TARGET_MAIN, with a viewport of no negative size;
 //   - every copy's texture is alive, a copy target and large enough, and its source lies inside the main target,
 //     at least 2 x 2 for a half copy, and has finite clear values;

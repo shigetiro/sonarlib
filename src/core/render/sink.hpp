@@ -41,6 +41,8 @@ struct Mesh {
     uint32_t attribute_count = 0;
     sl_vertex_attribute attributes[SL_MESH_MAX_ATTRIBUTES] = {};
     char name[debug_name_max] = {};
+    // The highest joint its vertices name (SL_VERTEX_JOINTS' x): 0 without joints or with NULL vertices.
+    uint32_t highest_joint = 0;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
     bool released = false;
     uint64_t last_serial = 0;

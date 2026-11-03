@@ -1,0 +1,4 @@
+// mesh_uv.vert for a mesh with joints, each vertex drawn by its joint's transform (mesh.hlsli).
+#define MESH_SKIN
+#define MESH_UV
+#include "mesh.hlsli"

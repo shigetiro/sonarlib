@@ -57,6 +57,7 @@ constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
 constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
 constexpr uint8_t no_vector = 0xff;       // PipelineKey::normal_format and the others for a mesh without one
+constexpr uint16_t no_joints = 0xffff;    // PipelineKey::joints_offset for a mesh without joints
 // The combiner's fragment shader, in the order of the ShaderIds from fs_mesh_combiner: mesh_combiner.frag, its
 // early depth variant, and the variant that writes depth.
 enum CombinerShader : uint8_t { combiner_plain = 1, combiner_early_depth = 2, combiner_writes_depth = 3 };
@@ -111,17 +112,19 @@ struct PipelineKey {
     uint16_t normal_offset = 0;
     uint16_t binormal_offset = 0;
     uint16_t tangent_offset = 0;
+    // The joints' offset, for a triangle mesh with joints, whose shader reads x of them at vertex location 15.
+    uint16_t joints_offset = no_joints;
 
     bool operator==(const PipelineKey&) const = default;
 };
-static_assert(sizeof(PipelineKey) == 58 && std::has_unique_object_representations_v<PipelineKey>);
+static_assert(sizeof(PipelineKey) == 60 && std::has_unique_object_representations_v<PipelineKey>);
 
 // Where PipelineKey::depth keeps the sl_depth_compare.
 constexpr uint32_t depth_compare_shift = 2, depth_compare_bits = 7u << depth_compare_shift;
 
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{8, 58};
+constexpr PipelineListHeader list_header{9, 60};
 
 // The formats a window's image may have, which 2D layer pipelines are made for.
 bool layer_format(uint32_t format) {
@@ -171,6 +174,7 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     sl_store_le16(out + 52, key.normal_offset);
     sl_store_le16(out + 54, key.binormal_offset);
     sl_store_le16(out + 56, key.tangent_offset);
+    sl_store_le16(out + 58, key.joints_offset);
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -203,6 +207,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     key.normal_offset = sl_load_le16(in + 52);
     key.binormal_offset = sl_load_le16(in + 54);
     key.tangent_offset = sl_load_le16(in + 56);
+    key.joints_offset = sl_load_le16(in + 58);
     const sl_blend_equation& e = key.equation;
     const bool equation =
         key.blend == SL_BLEND_CUSTOM
@@ -233,6 +238,10 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     extras = extras && vector_fits(key.normal_format, key.normal_offset) &&
              vector_fits(key.binormal_format, key.binormal_offset) &&
              vector_fits(key.tangent_format, key.tangent_offset);
+    // Only a triangle mesh, never a frame mesh, has joints.
+    extras = extras && (key.joints_offset == no_joints ||
+                        (key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0 &&
+                         uint32_t{key.joints_offset} + vertex_format_size(SL_VERTEX_UINT8X4) <= key.stride));
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
@@ -387,8 +396,27 @@ struct MotionUniforms {
         float previous_clip[16];
     } instances[max_motion_instances];
 };
+// A draw of a mesh with joints (mesh.hlsli, MESH_SKIN): each instance's clip from world, with motion vectors the
+// last present's after it, and where its transforms' handles start in its slot's GpuSink::SkinRefs, in joints[0].
+// With motion vectors the viewport's half size comes first.
+constexpr uint32_t max_skin_instances = 51, max_skin_motion_instances = 28;
+struct SkinUniforms {
+    struct {
+        float clip[16];
+        uint32_t joints[4];
+    } instances[max_skin_instances];
+};
+struct SkinMotionUniforms {
+    float pixels_per_clip[4];
+    struct {
+        float clip[16];
+        float previous_clip[16];
+        uint32_t joints[4];
+    } instances[max_skin_motion_instances];
+};
 // Within the 4 KiB SDL_GPU binds of a uniform buffer on Vulkan.
-static_assert(sizeof(VertexUniforms) <= 4096 && sizeof(MotionUniforms) <= 4096);
+static_assert(sizeof(VertexUniforms) <= 4096 && sizeof(MotionUniforms) <= 4096 && sizeof(SkinUniforms) <= 4096 &&
+              sizeof(SkinMotionUniforms) <= 4096);
 // A frame mesh draw's vertex uniform buffer 1 (mesh.hlsli, MESH_BLEND): the present's alpha, and the alpha that
 // stands for what the last present showed.
 struct BlendUniforms {
@@ -424,7 +452,7 @@ struct LightUniforms {
     // Each light's position, w 1, or 0 when the draw does not have it; its direction; its color, 0 to 255; its
     // angle and its distance coefficients.
     float lights[SL_COMBINER_MAX_LIGHTS][5][4];
-    float eye[max_instances][3][4]; // each instance's view from model, its rows
+    float eye[max_instances][3][4]; // each instance's view from model, its rows; from world for a mesh with joints
 };
 static_assert(sizeof(LightUniforms) <= 4096);
 
@@ -674,6 +702,18 @@ enum ShaderId : uint32_t {
     vs_mesh_color_uv_points_blend_motion,
     vs_mesh_combiner_blend_motion,
     vs_mesh_combiner_points_blend_motion,
+    // The same for meshes with joints (mesh.hlsli, MESH_SKIN), which are triangles and not frame meshes, in the
+    // order mesh_vertex_shader() counts them in, without motion vectors, then with them.
+    vs_mesh_skin,
+    vs_mesh_color_skin,
+    vs_mesh_uv_skin,
+    vs_mesh_color_uv_skin,
+    vs_mesh_combiner_skin,
+    vs_mesh_skin_motion,
+    vs_mesh_color_skin_motion,
+    vs_mesh_uv_skin_motion,
+    vs_mesh_color_uv_skin_motion,
+    vs_mesh_combiner_skin_motion,
     // Particle sets' (particles.hlsli): plain and for a combiner, without motion vectors, then with them.
     vs_particles,
     vs_particles_combiner,
@@ -714,6 +754,7 @@ enum ShaderId : uint32_t {
 };
 constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
 constexpr uint32_t blend_vertex = vs_mesh_blend - vs_mesh;
+constexpr uint32_t skin_motion_vertex = vs_mesh_skin_motion - vs_mesh_skin;
 constexpr uint32_t particle_motion_vertex = vs_particles_motion - vs_particles;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
@@ -757,6 +798,16 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color_uv_points_blend_motion.vert",
                                                     "mesh_combiner_blend_motion.vert",
                                                     "mesh_combiner_points_blend_motion.vert",
+                                                    "mesh_skin.vert",
+                                                    "mesh_color_skin.vert",
+                                                    "mesh_uv_skin.vert",
+                                                    "mesh_color_uv_skin.vert",
+                                                    "mesh_combiner_skin.vert",
+                                                    "mesh_skin_motion.vert",
+                                                    "mesh_color_skin_motion.vert",
+                                                    "mesh_uv_skin_motion.vert",
+                                                    "mesh_color_uv_skin_motion.vert",
+                                                    "mesh_combiner_skin_motion.vert",
                                                     "particles.vert",
                                                     "particles_combiner.vert",
                                                     "particles_motion.vert",
@@ -789,7 +840,10 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "solid_color_motion_ms.frag",
                                                     "copy.frag"};
 
-ShaderId mesh_vertex_shader(bool colored, bool points, bool uv) {
+// A mesh with joints is never points.
+ShaderId mesh_vertex_shader(bool colored, bool points, bool uv, bool skinned) {
+    if (skinned)
+        return static_cast<ShaderId>(vs_mesh_skin + (colored ? 1u : 0u) + (uv ? 2u : 0u));
     return static_cast<ShaderId>(vs_mesh + (colored ? 1u : 0u) + (points ? 2u : 0u) + (uv ? 4u : 0u));
 }
 // The overlay's renderer's (render/ui_renderer.hpp), which the device must take too.
@@ -1013,6 +1067,9 @@ const char* mirror_layout(const Mesh& mesh, MeshMirror& m) {
     vector(SL_VERTEX_NORMAL, m.layout.normal_format, m.layout.normal_offset);
     vector(SL_VERTEX_BINORMAL, m.layout.binormal_format, m.layout.binormal_offset);
     vector(SL_VERTEX_TANGENT, m.layout.tangent_format, m.layout.tangent_offset);
+    // Joints, which only a triangle mesh has (sl_mesh_create), name each vertex's transform.
+    if (const sl_vertex_attribute* joints = find_attribute(mesh, SL_VERTEX_JOINTS))
+        m.layout.joints_offset = static_cast<uint16_t>(joints->offset);
     return nullptr;
 }
 
@@ -1229,6 +1286,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void mirror_frame_meshes(const Frame& frame);
     void upload_frame_meshes(const Frame& frame);
     void copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
+    void upload_refs(const Frame& frame);
+    void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
     // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
     // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
     // A matched particle set blends from the previous records copied for the pair.
@@ -1417,6 +1476,27 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     PreviousParticles previous_particles_;
     MeshMirror no_mesh_;
     std::atomic<bool> frame_mesh_logged_{false};
+    // The handle ids of each skinned draw's transforms, by the frame's slot, draw d's from starts[d]: copied by
+    // prepare to the slot's buffer, which grows to hold them. A skinned draw is one of a mesh with joints.
+    struct SkinRefs {
+        Vector<uint32_t> starts; // by draw
+        uint32_t count = 0;      // of handle ids; 0 when the frame has no skinned draw or they could not be copied
+        gpu::Buffer* data = nullptr;
+        gpu::TransferBuffer* transfer = nullptr;
+        uint32_t capacity = 0; // bytes of both
+    };
+    SkinRefs skin_refs_[frame_slots];
+    // The transforms of the frame presented last, three rows each, and with motion vectors the last present's in
+    // previous: copied at each present whose frame has a skinned draw. Main thread.
+    struct SkinTransforms {
+        gpu::Buffer* data = nullptr;
+        gpu::Buffer* previous = nullptr;         // with motion vectors; else null
+        gpu::TransferBuffer* transfer = nullptr; // data's, then previous's at capacity
+        uint32_t capacity = 0;                   // bytes of each buffer, and of the transfer buffer for each
+        bool ready = false;                      // the frame presented last's are in them
+    };
+    SkinTransforms skin_transforms_;
+    std::atomic<bool> skin_logged_{false};
     Vector<MaterialMirror> materials_; // by handle index
     Vector<TextureMirror> textures_;   // by handle index
     PipelineSlot pipelines_[pipeline_slots];
@@ -1463,6 +1543,13 @@ GpuSink::~GpuSink() {
     }
     device_->release(previous_particles_.data);
     device_->release(previous_particles_.transfer);
+    for (SkinRefs& s : skin_refs_) {
+        device_->release(s.data);
+        device_->release(s.transfer);
+    }
+    device_->release(skin_transforms_.data);
+    device_->release(skin_transforms_.previous);
+    device_->release(skin_transforms_.transfer);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_)
@@ -2024,12 +2111,14 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     const bool colored = key.color_format != no_color;
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
+    const bool skinned = key.joints_offset != no_joints; // never points nor a frame mesh's
     // The 2D layer has no depth and no motion. On the main target every draw takes the motion shaders where it has
     // motion, its write masked where the draw writes none, so a depth color is always the next target.
     const bool layer = key.target != 0;
     const bool motion = motion_vectors_ && !layer, moves = motion && writes_motion(key);
     const bool depth_color = depth_colors_ && !layer;
-    const uint32_t vs = (motion ? motion_vertex : 0) + (key.vertex_blend ? blend_vertex : 0),
+    const uint32_t vs = skinned ? (motion ? skin_motion_vertex : 0)
+                                : (motion ? motion_vertex : 0) + (key.vertex_blend ? blend_vertex : 0),
                    fs = (motion ? motion_fragment : 0) + (depth_color ? depth_color_fragment : 0);
     gpu::GraphicsPipelineDesc d{};
     d.vertex_layout.buffers[0].stride = key.stride;
@@ -2061,7 +2150,10 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     } else if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shaders ignore (inputs).
-        d.vertex = shaders_[(points ? vs_mesh_combiner_points : vs_mesh_combiner) + vs];
+        d.vertex = shaders_[(skinned  ? vs_mesh_combiner_skin
+                             : points ? vs_mesh_combiner_points
+                                      : vs_mesh_combiner) +
+                            vs];
         d.fragment = shaders_[fs_mesh_combiner + (key.combiner - combiner_plain) + fs];
         const auto add = [&d, &key](uint32_t location, uint8_t format, uint16_t offset, bool missing) {
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {
@@ -2078,7 +2170,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
         add(13, key.binormal_format, key.binormal_offset, key.binormal_format == no_vector);
         add(14, key.tangent_format, key.tangent_offset, key.tangent_format == no_vector);
     } else {
-        d.vertex = shaders_[mesh_vertex_shader(colored, points, textured) + vs];
+        d.vertex = shaders_[mesh_vertex_shader(colored, points, textured, skinned) + vs];
         d.fragment = shaders_[(textured ? fs_mesh_textured : fs_mesh) + fs];
         if (colored)
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {1, 0, vertex_format(key.color_format),
@@ -2094,6 +2186,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {11, 1, vertex_format(key.position_format),
                                                                          key.position_offset};
     }
+    if (skinned) // the joints, of which the shader reads x
+        d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {15, 0, gpu::VertexFormat::ubyte4,
+                                                                         key.joints_offset};
     d.primitive = primitive(key.primitive);
     d.rasterizer.cull = cull_mode(key.cull);
     d.rasterizer.front_face = gpu::FrontFace::counter_clockwise;
@@ -2490,11 +2585,120 @@ void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved
     }
 }
 
+// The handle ids of the frame's skinned draws' transforms, each draw's in order, to the slot's buffer, the copy
+// submitted ahead of the frame's draws. Preparation worker.
+void GpuSink::upload_refs(const Frame& frame) {
+    SkinRefs& s = skin_refs_[frame.slot];
+    s.count = 0;
+    const auto skinned = [&](uint32_t d) {
+        return frame.draw_ok[d] && mesh_mirror(frame, frame.draws[d].desc.mesh).layout.joints_offset != no_joints;
+    };
+    uint32_t count = 0;
+    for (uint32_t d = 0; d < frame.draw_count; ++d)
+        if (skinned(d))
+            count += frame.draws[d].desc.xform_count;
+    if (count == 0)
+        return;
+    const char* problem = nullptr;
+    if (s.starts.size() < frame.draw_count && !s.starts.resize(frame.draw_count))
+        problem = "out of memory";
+    const uint32_t bytes = count * uint32_t{sizeof(uint32_t)};
+    if (!problem && bytes > s.capacity) {
+        device_->release(s.data);
+        device_->release(s.transfer);
+        s.capacity = std::bit_ceil(std::max(bytes, 64u << 10));
+        s.data = device_->create_buffer({gpu::buffer_graphics_storage, s.capacity, "skin refs"});
+        s.transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, s.capacity, "skin refs"});
+        if (!s.data || !s.transfer) {
+            device_->release(s.data);
+            device_->release(s.transfer);
+            s.data = nullptr;
+            s.transfer = nullptr;
+            s.capacity = 0;
+            problem = "could not have a buffer";
+        }
+    }
+    auto* mapped = problem ? nullptr : static_cast<uint32_t*>(device_->map(s.transfer, true));
+    if (mapped) {
+        uint32_t n = 0;
+        for (uint32_t d = 0; d < frame.draw_count; ++d) {
+            if (!skinned(d))
+                continue;
+            const sl_draw_desc& draw = frame.draws[d].desc;
+            s.starts[d] = n;
+            for (uint32_t r = 0; r < draw.xform_count; ++r)
+                mapped[n++] = draw.xforms[r].id;
+        }
+        device_->unmap(s.transfer);
+        bool ok = false;
+        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
+            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
+            ok = pass != nullptr;
+            if (pass) {
+                ok = device_->upload(pass, s.transfer, 0, {s.data, 0, bytes}, true);
+                device_->end_copy_pass(pass);
+            }
+            ok = device_->submit(cmd) && ok;
+        }
+        if (ok) {
+            s.count = count;
+            return;
+        }
+    }
+    if (!skin_logged_.exchange(true, std::memory_order_relaxed))
+        SL_WARN("render", "the GPU sink's meshes with joints are not drawn: %s",
+                problem ? problem : "their transforms' handles could not be copied");
+}
+
+// The transforms of a frame with a skinned draw, and with motion vectors the last present's, to the buffers its
+// skinned draws read, ahead of its draws.
+void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current) {
+    SkinTransforms& t = skin_transforms_;
+    if (skin_refs_[current.slot].count == 0)
+        return;
+    const uint32_t bytes = frame.xform_count * uint32_t{sizeof(sl_mat34)};
+    if (bytes > t.capacity) {
+        device_->release(t.data);
+        device_->release(t.previous);
+        device_->release(t.transfer);
+        t.capacity = std::bit_ceil(std::max(bytes, 64u << 10));
+        t.data = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity, "transforms"});
+        if (motion_vectors_)
+            t.previous = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity, "previous transforms"});
+        t.transfer = device_->create_transfer_buffer(
+            {gpu::TransferUsage::upload, (motion_vectors_ ? 2 : 1) * t.capacity, "transforms"});
+        if (!t.data || (motion_vectors_ && !t.previous) || !t.transfer) {
+            device_->release(t.data);
+            device_->release(t.previous);
+            device_->release(t.transfer);
+            t = {};
+            if (!skin_logged_.exchange(true, std::memory_order_relaxed))
+                SL_WARN("render",
+                        "the GPU sink could not have a buffer for transforms: meshes with joints are not drawn");
+            return;
+        }
+    }
+    auto* mapped = static_cast<uint8_t*>(device_->map(t.transfer, true));
+    if (!mapped)
+        return;
+    std::memcpy(mapped, frame.xforms, bytes);
+    if (motion_vectors_)
+        std::memcpy(mapped + t.capacity, frame.previous_xforms ? frame.previous_xforms : frame.xforms, bytes);
+    device_->unmap(t.transfer);
+    if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
+        // Transforms are 48 bytes: copies work in multiples of 4.
+        t.ready = device_->upload(pass, t.transfer, 0, {t.data, 0, bytes}, true) &&
+                  (!motion_vectors_ || device_->upload(pass, t.transfer, t.capacity, {t.previous, 0, bytes}, true));
+        device_->end_copy_pass(pass);
+    }
+}
+
 // The main target's views, ahead of present: the mirrors the frame names were written before its submit, and its
 // pipelines and samplers were made by it. A frame left unprepared, out of memory, is prepared view by view at
 // present instead.
 void GpuSink::prepare(const Frame& frame) {
     upload_frame_meshes(frame);
+    upload_refs(frame);
     PreparedDraws& out = prepared_[frame.slot];
     out.clear();
     if (!out.view_batch.resize(frame.view_count))
@@ -2898,6 +3102,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         }
         destroyed_copies_.clear();
     }
+    skin_transforms_.ready = false; // until this present copies the frame's
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     gpu::RenderPass* pass = nullptr;
     const bool keep = frame.copy_count != 0;
@@ -2905,6 +3110,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
         copy_previous_particles(cmd, frame);
+        copy_transforms(cmd, frame, current);
         pass = begin_main_pass(cmd, true, keep);
         if (!pass)
             device_->cancel(cmd);
@@ -3086,16 +3292,24 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const auto fragment_key = [](uint32_t entry, bool combiner, bool constant) {
         return uint64_t{entry} << 2 | (combiner ? 2u : 0u) | (constant ? 1u : 0u);
     };
-    // Each instance's transforms, as many as one push holds (mesh.hlsli).
+    // Each instance's transforms, as many as one push holds (mesh.hlsli), or a skinned draw's clip from world and
+    // where its transforms' handles start.
     VertexUniforms vs;
     MotionUniforms ms;
+    SkinUniforms ss;
+    SkinMotionUniforms sms;
     LightUniforms lu;
     const Mat34 view_from_world(view.camera.view);
     if (motion) {
         const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
         std::memcpy(ms.pixels_per_clip, pixels, sizeof pixels);
+        std::memcpy(sms.pixels_per_clip, pixels, sizeof pixels);
     }
     const uint32_t per_push = motion ? max_motion_instances : max_instances;
+    const uint32_t per_skin_push = motion ? max_skin_motion_instances : max_skin_instances;
+    // Skinned draws read the frame's transforms and their handles from storage buffers, bound for the first.
+    const SkinRefs& refs = skin_refs_[current.slot];
+    bool skin_bound = false;
     const uint32_t* order = current.order.data();
     for (uint32_t k = current.view_first[v], end = current.view_first[v + 1], next = first_batch; k < end; ++next) {
         // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
@@ -3106,6 +3320,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         if (!entry.pipelines[0])
             continue;
         const MeshMirror& mesh = *entry.mesh;
+        const bool skinned = mesh.layout.joints_offset != no_joints;
+        if (skinned && (!skin_transforms_.ready || refs.count == 0))
+            continue; // their transforms or handles could not be copied (logged)
         gpu::GraphicsPipeline* const* pipelines = entry.pipelines;
         // Pushes the batch's fragment uniforms, or with a blended draw's color or combiner parameters in place of
         // the batch's, which nothing pushed later shares.
@@ -3154,6 +3371,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                     generate_slot = 0;
             }
             bound_mesh = &mesh;
+        }
+        if (skinned && !skin_bound) {
+            gpu::Buffer* const buffers[3] = {skin_transforms_.data, refs.data, skin_transforms_.previous};
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, motion ? 3 : 2);
+            skin_bound = true;
         }
         if (entry.combiner && !particles)
             push_generate(cmd, frame, frame.draws[batch[0]].desc, mesh, entry.generates, generate, generate_size,
@@ -3206,6 +3428,26 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         // Stores draw j's transforms as instance n of the next push.
         const auto store_instance = [&](uint32_t j, uint32_t n) {
             const sl_draw_desc& instance = frame.draws[j].desc;
+            if (skinned) {
+                // Its vertices reach world space by their joints' transforms (mesh.hlsli).
+                Mat44 clip = clip_from_world, previous_clip = previous_clip_from_world;
+                if (at.stretched) {
+                    draw_columns(clip, raw(instance.anchor));
+                    draw_columns(previous_clip, raw(instance.anchor));
+                }
+                if (lighting)
+                    std::memcpy(lu.eye[n], view_from_world.m, sizeof view_from_world.m);
+                const uint32_t joints[4] = {refs.starts[j], 0, 0, 0};
+                if (!motion) {
+                    store_columns(clip, ss.instances[n].clip);
+                    std::memcpy(ss.instances[n].joints, joints, sizeof joints);
+                    return;
+                }
+                store_columns(clip, sms.instances[n].clip);
+                store_columns(previous_clip, sms.instances[n].previous_clip);
+                std::memcpy(sms.instances[n].joints, joints, sizeof joints);
+                return;
+            }
             Mat34 world, previous;
             if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
                 world = frame.xforms[instance.xforms[0].id - 1];
@@ -3230,7 +3472,13 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         };
         // Pushes n stored instances and draws them in each pass.
         const auto draw_instances = [&](uint32_t n, const sl_draw_desc* blended) {
-            if (motion)
+            if (skinned && motion)
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &sms,
+                                       static_cast<uint32_t>(sizeof sms.pixels_per_clip + n * sizeof sms.instances[0]));
+            else if (skinned)
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &ss,
+                                       static_cast<uint32_t>(n * sizeof ss.instances[0]));
+            else if (motion)
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &ms,
                                        static_cast<uint32_t>(sizeof ms.pixels_per_clip + n * sizeof ms.instances[0]));
             else
@@ -3305,9 +3553,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             continue;
         }
         // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it.
+        const uint32_t instances = skinned ? per_skin_push : per_push;
         for (uint32_t b = 0; b < count;) {
             uint32_t n = 0;
-            for (; b < count && n < per_push; ++b)
+            for (; b < count && n < instances; ++b)
                 if (current.draw_ok[batch[b]] && !(blends && blends[batch[b]]))
                     store_instance(batch[b], n++);
             if (n)

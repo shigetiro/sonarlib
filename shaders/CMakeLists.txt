@@ -87,5 +87,16 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     ui.vert.hlsl
     upscale.frag.hlsl
     vertex_color.frag.hlsl
+STORAGE_SOURCES
+    mesh_color_skin.vert.hlsl
+    mesh_color_skin_motion.vert.hlsl
+    mesh_color_uv_skin.vert.hlsl
+    mesh_color_uv_skin_motion.vert.hlsl
+    mesh_combiner_skin.vert.hlsl
+    mesh_combiner_skin_motion.vert.hlsl
+    mesh_skin.vert.hlsl
+    mesh_skin_motion.vert.hlsl
+    mesh_uv_skin.vert.hlsl
+    mesh_uv_skin_motion.vert.hlsl
 )
 sl_target_defaults(sonar_shaders)

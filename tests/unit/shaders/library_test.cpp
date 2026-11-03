@@ -33,6 +33,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_color_points_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_color_points_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_color_points_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"mesh_color_skin.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 2, 1}},
+    {"mesh_color_skin_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 3, 1}},
     {"mesh_color_uv.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
     {"mesh_color_uv_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_color_uv_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
@@ -41,6 +43,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_color_uv_points_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_color_uv_points_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_color_uv_points_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"mesh_color_uv_skin.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 2, 1}},
+    {"mesh_color_uv_skin_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 3, 1}},
     {"mesh_combiner.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 0, 1}},
     {"mesh_combiner.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 3}},
     {"mesh_combiner_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 4}},
@@ -61,6 +65,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_combiner_points_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 4}},
     {"mesh_combiner_points_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 4}},
     {"mesh_combiner_points_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 3}},
+    {"mesh_combiner_skin.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 2, 3}},
+    {"mesh_combiner_skin_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 3, 3}},
     {"mesh_motion.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1}},
     {"mesh_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
     {"mesh_motion_ms.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1}},
@@ -69,6 +75,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_points_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_points_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_points_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"mesh_skin.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 2, 1}},
+    {"mesh_skin_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 3, 1}},
     {"mesh_textured.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1}},
     {"mesh_textured_motion.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1}},
     {"mesh_textured_motion_ms.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1}},
@@ -81,6 +89,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_uv_points_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_uv_points_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"mesh_uv_points_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1}},
+    {"mesh_uv_skin.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 2, 1}},
+    {"mesh_uv_skin_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 3, 1}},
     {"particles.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"particles_combiner.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
     {"particles_combiner_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 2}},
@@ -110,6 +120,13 @@ constexpr bool format_enabled[SL_SHADER_BLOB_FORMAT_COUNT] = {
     SONAR_TEST_SHADERS_ESSL != 0,
 };
 
+// Whether a shader has a format: every enabled one, but GLSL and ESSL, which have no storage buffers, only for a
+// shader that reads none (sonar_add_shaders' STORAGE_SOURCES).
+bool has_format(const Expected& shader, sl_shader_blob_format format) {
+    return format_enabled[format] &&
+           !(shader.resources.storage_buffers != 0 && (format == SL_SHADER_BLOB_GLSL || format == SL_SHADER_BLOB_ESSL));
+}
+
 std::string_view text_of(const sl_shader_blob* blob) {
     return std::string_view(reinterpret_cast<const char*>(blob->data), blob->size);
 }
@@ -137,7 +154,7 @@ TEST_CASE("the library holds every built-in shader, sorted by name") {
     CHECK(sl_shader_blob_library_find(&library, nullptr) == nullptr);
 }
 
-TEST_CASE("every shader has every enabled format, in format order") {
+TEST_CASE("every shader has every enabled format, in format order, but GLSL and ESSL with storage buffers") {
     for (const Expected& expected : expected_shaders) {
         const sl_shader_blob_set* set = sl_shader_blob_library_find(&sonar::builtin_shaders, expected.name);
         REQUIRE(set != nullptr);
@@ -145,7 +162,7 @@ TEST_CASE("every shader has every enabled format, in format order") {
         uint32_t count = 0;
         for (int format = 0; format < SL_SHADER_BLOB_FORMAT_COUNT; ++format) {
             const sl_shader_blob* blob = sl_shader_blob_set_find(set, static_cast<sl_shader_blob_format>(format));
-            CHECK_EQ(blob != nullptr, format_enabled[format]);
+            CHECK_EQ(blob != nullptr, has_format(expected, static_cast<sl_shader_blob_format>(format)));
             if (blob == nullptr)
                 continue;
             CHECK(blob == &set->blobs[count]);
@@ -189,6 +206,8 @@ TEST_CASE("source formats are NUL-terminated text with the expected header") {
         if (!format_enabled[source.format])
             continue;
         for (const Expected& expected : expected_shaders) {
+            if (!has_format(expected, source.format))
+                continue;
             const sl_shader_blob* blob = blob_of(expected.name, source.format);
             REQUIRE(blob != nullptr);
             CHECK_EQ(blob->data[blob->size], uint8_t{0});

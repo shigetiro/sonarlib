@@ -83,7 +83,8 @@ struct PipelineKey {
     uint8_t uv_format = no_uv; // the texture coordinates' sl_vertex_format, for a textured or combiner draw alone
     uint8_t blend = 0;         // sl_blend
     uint8_t cull = 0;          // sl_cull; SL_CULL_NONE for lines and points, which have no faces
-    uint8_t depth = 0;         // SL_MATERIAL_NO_DEPTH_TEST and SL_MATERIAL_NO_DEPTH_WRITE
+    // SL_MATERIAL_NO_DEPTH_TEST and SL_MATERIAL_NO_DEPTH_WRITE, and in bits 2 to 4 the sl_depth_compare.
+    uint8_t depth = 0;
     // The combiner's CombinerShader, whose shaders read color 1 and coordinates 1 to 7 too; 0: none.
     uint8_t combiner = 0;
     uint16_t stride = 0;
@@ -115,9 +116,12 @@ struct PipelineKey {
 };
 static_assert(sizeof(PipelineKey) == 58 && std::has_unique_object_representations_v<PipelineKey>);
 
+// Where PipelineKey::depth keeps the sl_depth_compare.
+constexpr uint32_t depth_compare_shift = 2, depth_compare_bits = 7u << depth_compare_shift;
+
 // The pipeline list's records (render/pipeline_list.hpp): a key's fields in order, little-endian. Bump the version
 // when a field changes meaning.
-constexpr PipelineListHeader list_header{7, 58};
+constexpr PipelineListHeader list_header{8, 58};
 
 // The formats a window's image may have, which 2D layer pipelines are made for.
 bool layer_format(uint32_t format) {
@@ -234,7 +238,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
            (key.target == 0 || layer_format(key.target)) && key.vertex_blend <= 1 && key.cull <= SL_CULL_NONE &&
            (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
-           (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) == 0 && key.stride <= max_stride &&
+           (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
+           key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
            uv_fits(key.uv_format, key.uv_offset) && extras;
 }
@@ -817,6 +822,18 @@ gpu::CullMode cull_mode(uint32_t cull) {
     case SL_CULL_BACK: return gpu::CullMode::back;
     case SL_CULL_FRONT: return gpu::CullMode::front;
     default: return gpu::CullMode::none;
+    }
+}
+
+gpu::CompareOp depth_compare(sl_depth_compare compare) {
+    switch (compare) {
+    case SL_DEPTH_LESS: return gpu::CompareOp::less;
+    case SL_DEPTH_EQUAL: return gpu::CompareOp::equal;
+    case SL_DEPTH_GEQUAL: return gpu::CompareOp::greater_equal;
+    case SL_DEPTH_GREATER: return gpu::CompareOp::greater;
+    case SL_DEPTH_NEQUAL: return gpu::CompareOp::not_equal;
+    case SL_DEPTH_NEVER: return gpu::CompareOp::never;
+    default: return gpu::CompareOp::less_equal;
     }
 }
 
@@ -1658,7 +1675,8 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.id = id;
     m.blend = static_cast<uint8_t>(material.blend);
     m.cull = static_cast<uint8_t>(material.cull);
-    m.depth = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE));
+    m.depth = static_cast<uint8_t>((material.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE)) |
+                                   static_cast<uint32_t>(material.depth_compare) << depth_compare_shift);
     m.equation = material.blend_equation;
     m.writes = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE));
     m.alpha_cutoff = material.alpha_cutoff;
@@ -2083,7 +2101,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.depth_stencil.depth_test = !layer;
     d.depth_stencil.depth_write = !layer && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
     d.depth_stencil.depth_compare =
-        key.depth & SL_MATERIAL_NO_DEPTH_TEST ? gpu::CompareOp::always : gpu::CompareOp::less_equal;
+        key.depth & SL_MATERIAL_NO_DEPTH_TEST
+            ? gpu::CompareOp::always
+            : depth_compare(static_cast<sl_depth_compare>(key.depth >> depth_compare_shift));
     d.color_targets[0] =
         color_target(key.blend, key.equation, key.writes, layer ? static_cast<gpu::Format>(key.target) : color_format);
     d.color_target_count = 1;

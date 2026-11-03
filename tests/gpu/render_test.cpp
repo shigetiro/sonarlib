@@ -235,6 +235,59 @@ TEST_CASE("gpu render: nearer depth wins, unless the material skips the test") {
     CHECK_PIXEL(Pixels(), 32, 32, 0, 255, 0, 255);
 }
 
+TEST_CASE("gpu render: a material's depth compare") {
+    Library lib;
+    const sl_mesh near_quad = fullscreen(0.25f), far_quad = fullscreen(0.75f);
+    const auto compare = [](sl_depth_compare depth_compare, uint32_t flags = 0) {
+        sl_material_desc desc{};
+        desc.flags = flags;
+        desc.depth_compare = depth_compare;
+        const sl_material m = sl_material_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    const sl_material opaque = material();
+    const sl_vec4 green = {0, 1, 0, 1}, red = {1, 0, 0, 1}, blue = {0, 0, 1, 1};
+
+    // The near quad drawn first, then one at the same depth or farther, which draws where it passes.
+    const struct {
+        sl_depth_compare compare;
+        bool equal, farther;
+    } cases[] = {
+        {SL_DEPTH_LEQUAL, true, false}, {SL_DEPTH_LESS, false, false},   {SL_DEPTH_EQUAL, true, false},
+        {SL_DEPTH_GEQUAL, true, true},  {SL_DEPTH_GREATER, false, true}, {SL_DEPTH_NEQUAL, false, true},
+        {SL_DEPTH_NEVER, false, false},
+    };
+    // Bit 2n: compare n drew over the near quad at its depth; bit 2n + 1: farther. Where it did not, the near
+    // quad shows.
+    const Rgba green8{0, 255, 0, 255}, blue8{0, 0, 255, 255}, red8{255, 0, 0, 255};
+    uint32_t drew = 0, expected = 0;
+    for (const auto& c : cases) {
+        const sl_material m = compare(c.compare);
+        const uint32_t bit = 2u * static_cast<uint32_t>(c.compare);
+        present(view(), {{near_quad, opaque, green}, {near_quad, m, blue}});
+        Rgba p = Pixels().at(32, 32);
+        CHECK(near(p, blue8) || near(p, green8));
+        drew |= (near(p, blue8) ? 1u : 0u) << bit;
+        present(view(), {{near_quad, opaque, green}, {far_quad, m, red}});
+        p = Pixels().at(32, 32);
+        CHECK(near(p, red8) || near(p, green8));
+        drew |= (near(p, red8) ? 2u : 0u) << bit;
+        expected |= ((c.equal ? 1u : 0u) | (c.farther ? 2u : 0u)) << bit;
+    }
+    CHECK_EQ(drew, expected);
+
+    // The test is against what earlier draws wrote: a LESS draw over the cleared target passes, and then the
+    // same quad again does not.
+    const sl_material less = compare(SL_DEPTH_LESS);
+    present(view(), {{near_quad, less, green}, {near_quad, less, blue}});
+    CHECK_PIXEL(Pixels(), 32, 32, 0, 255, 0, 255);
+    // Without the test, the compare is ignored, even one out of range.
+    const sl_material no_test = compare(static_cast<sl_depth_compare>(SL_DEPTH_NEVER + 1), SL_MATERIAL_NO_DEPTH_TEST);
+    present(view(), {{near_quad, opaque, green}, {far_quad, no_test, red}});
+    CHECK_PIXEL(Pixels(), 32, 32, 255, 0, 0, 255);
+}
+
 TEST_CASE("gpu render: blend modes and the alpha cutoff") {
     Library lib;
     const sl_mesh quad_mesh = fullscreen();

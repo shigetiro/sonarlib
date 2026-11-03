@@ -167,6 +167,7 @@ bool valid_equation(const sl_blend_equation& e) {
 bool valid_material(const sl_material_desc& desc) {
     return raw(desc.blend) <= SL_BLEND_CUSTOM &&
            (desc.blend != SL_BLEND_CUSTOM || valid_equation(desc.blend_equation)) && raw(desc.cull) <= SL_CULL_NONE &&
+           (desc.flags & SL_MATERIAL_NO_DEPTH_TEST || raw(desc.depth_compare) <= SL_DEPTH_NEVER) &&
            std::isfinite(desc.alpha_cutoff) && (!desc.combiner || valid_combiner(*desc.combiner));
 }
 
@@ -421,6 +422,7 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     m.flags = desc.flags;
     m.alpha_cutoff = desc.alpha_cutoff;
     m.blend_equation = desc.blend == SL_BLEND_CUSTOM ? desc.blend_equation : sl_blend_equation{};
+    m.depth_compare = desc.flags & SL_MATERIAL_NO_DEPTH_TEST ? SL_DEPTH_LEQUAL : desc.depth_compare;
     m.has_combiner = desc.combiner != nullptr;
     m.combiner = {};
     if (desc.combiner) {

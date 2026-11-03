@@ -231,6 +231,15 @@ TEST_CASE("meshes and materials are checked when they are created") {
     material.alpha_cutoff = NAN;
     CHECK_EQ(sl_material_create(&material).id, 0u);
     material.alpha_cutoff = 0.5f;
+    // A depth compare must be known unless the material skips the test.
+    material.depth_compare = static_cast<sl_depth_compare>(SL_DEPTH_NEVER + 1);
+    CHECK_EQ(sl_material_create(&material).id, 0u);
+    material.flags = SL_MATERIAL_NO_DEPTH_TEST;
+    CHECK(sl_material_create(&material).id != 0);
+    material.flags = 0;
+    material.depth_compare = SL_DEPTH_NEVER;
+    CHECK(sl_material_create(&material).id != 0);
+    material.depth_compare = SL_DEPTH_LEQUAL;
     material.blend = static_cast<sl_blend>(SL_BLEND_CUSTOM + 1);
     CHECK_EQ(sl_material_create(&material).id, 0u);
     // A custom blend's factors and ops must be known; the other blends ignore the equation.
@@ -248,7 +257,7 @@ TEST_CASE("meshes and materials are checked when they are created") {
     material.blend = SL_BLEND_ALPHA;
     CHECK(sl_material_create(&material).id != 0);
     CHECK_EQ(stats().meshes, 2u);
-    CHECK_EQ(stats().materials, 1u);
+    CHECK_EQ(stats().materials, 3u);
 }
 
 TEST_CASE("a frame records within its capacities and refuses what does not fit") {

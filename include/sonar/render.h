@@ -790,6 +790,18 @@ typedef struct sl_combiner_params {
     uint8_t material[2][4];
 } sl_combiner_params;
 
+/* sl_material_desc.depth_compare: the depth test, which keeps a fragment whose depth is less than or equal to the
+   target's for LEQUAL, and so on. SL_MATERIAL_NO_DEPTH_TEST keeps every fragment. */
+typedef enum sl_depth_compare {
+    SL_DEPTH_LEQUAL = 0,
+    SL_DEPTH_LESS = 1,
+    SL_DEPTH_EQUAL = 2,
+    SL_DEPTH_GEQUAL = 3,
+    SL_DEPTH_GREATER = 4,
+    SL_DEPTH_NEQUAL = 5,
+    SL_DEPTH_NEVER = 6
+} sl_depth_compare;
+
 /* sl_material_desc.flags. NO_DEPTH_TEST draws over what is drawn but still writes depth, unless NO_DEPTH_WRITE.
    NO_COLOR_WRITE leaves the target's red, green and blue, NO_ALPHA_WRITE its alpha; with both, a draw writes depth
    alone. */
@@ -811,6 +823,7 @@ typedef struct sl_material_desc {
     const char* debug_name;
     const sl_combiner_desc* combiner; /* copied; NULL: the fixed function */
     sl_blend_equation blend_equation; /* SL_BLEND_CUSTOM's; ignored for the other blends */
+    sl_depth_compare depth_compare;   /* ignored with SL_MATERIAL_NO_DEPTH_TEST */
 } sl_material_desc;
 
 /* How a texture's texels are stored. The values equal formats/gx's sl_gx_target 0 to 4, so its decoders' output

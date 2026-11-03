@@ -1,10 +1,10 @@
-// emu64's combiner (combine.h): emu64::combine and the combine_tev, combine_manual and combine_auto it calls, and the
+// emu64's combiner (combine.hpp): emu64::combine and the combine_tev, combine_manual and combine_auto it calls, and the
 // TEV state of emu64_init, from src/static/libforest/emu64/emu64.c in the Animal Crossing decompilation (ac-decomp).
 // Each GX call becomes the stage fields it sets; a null texture, coordinates or color in GXSetTevOrder become what
 // GX writes for them: no texture, coordinates 0 and color zero. emu64's tables and its hand-mapped modes are copied
 // as they are, with their quirks: combine_auto rejects a mode whose second cycle's alpha reads TEXEL1 even in one
 // cycle, and always maps the second cycle in two.
-#include <sonar/emu64/combine.h>
+#include "combine.hpp"
 
 #include <cstdint>
 
@@ -402,7 +402,9 @@ bool combine_auto(sl_combiner_desc& desc, const Mode& m, bool two_cycle) {
 
 } // namespace
 
-void sl_emu64_combiner_init(sl_combiner_desc* desc) {
+namespace sonar::emu64 {
+
+void combiner_init(sl_combiner_desc* desc) {
     if (!desc)
         return;
     // GXInit's TEV registers are zero but for stage 0's GX_REPLACE, and emu64_init2 and emu64_init set stages 0 to 7
@@ -432,10 +434,10 @@ void sl_emu64_combiner_init(sl_combiner_desc* desc) {
             desc->swap[t][c] = swap[t][c];
 }
 
-sl_emu64_combine_result sl_emu64_combine(sl_combiner_desc* desc, uint32_t w0, uint32_t w1, uint32_t cycle_type) {
+CombineResult combine(sl_combiner_desc* desc, uint32_t w0, uint32_t w1, uint32_t cycle_type) {
     sl_combiner_desc scratch{};
     if (!desc) {
-        sl_emu64_combiner_init(&scratch);
+        combiner_init(&scratch);
         desc = &scratch;
     }
     const bool two_cycle = (cycle_type & 1) != 0;
@@ -478,3 +480,5 @@ sl_emu64_combine_result sl_emu64_combine(sl_combiner_desc* desc, uint32_t w0, ui
     set_order(s[0], Order::ras);
     return {SL_EMU64_COMBINE_UNSUPPORTED, 2};
 }
+
+} // namespace sonar::emu64

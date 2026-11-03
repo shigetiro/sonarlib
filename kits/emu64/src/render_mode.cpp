@@ -1,8 +1,9 @@
-// emu64's render state (render_mode.h): emu64::zmode, blend_mode, alpha_compare and cullmode, dirty_check's fog, and
+// emu64's render state (render_mode.hpp): emu64::zmode, blend_mode, alpha_compare and cullmode, dirty_check's fog, and
 // the render state of emu64_init2 and emu64_init, from src/static/libforest/emu64/emu64.c in the Animal Crossing
 // decompilation (ac-decomp), with guMtxXFM1F_dol3 from emu64_utility.c and GXSetFog from dolphin/gx/GXPixel.c. Each
 // GX call becomes the material, combiner and parameter fields GX's state maps to.
-#include <sonar/emu64/render_mode.h>
+#include "render_mode.hpp"
+
 #include <sonar/legacy_fp.h>
 
 #include <cstdint>
@@ -140,7 +141,9 @@ float unproject(const sl_emu64_projection& p, float z) {
 
 } // namespace
 
-void sl_emu64_render_init(sl_emu64_render_state* state, sl_combiner_desc* combiner) {
+namespace sonar::emu64 {
+
+void render_init(RenderState* state, sl_combiner_desc* combiner) {
     if (state) {
         sl_material_desc& m = state->material;
         // emu64_init2: GX_CULL_BACK, GX_BM_NONE, both writes, GX_LEQUAL with depth writes; emu64_init: no alpha
@@ -167,7 +170,7 @@ void sl_emu64_render_init(sl_emu64_render_state* state, sl_combiner_desc* combin
     }
 }
 
-void sl_emu64_zmode(sl_emu64_render_state* state, uint32_t othermode_low, uint32_t geometry_mode) {
+void zmode(RenderState* state, uint32_t othermode_low, uint32_t geometry_mode) {
     if (!state)
         return;
     sl_material_desc& m = state->material;
@@ -191,7 +194,7 @@ void sl_emu64_zmode(sl_emu64_render_state* state, uint32_t othermode_low, uint32
     }
 }
 
-void sl_emu64_blend_mode(sl_emu64_render_state* state, uint32_t othermode_low, uint32_t geometry_mode) {
+void blend_mode(RenderState* state, uint32_t othermode_low, uint32_t geometry_mode) {
     if (!state)
         return;
     sl_material_desc& m = state->material;
@@ -207,8 +210,7 @@ void sl_emu64_blend_mode(sl_emu64_render_state* state, uint32_t othermode_low, u
         set_opaque(m);
 }
 
-void sl_emu64_alpha_compare(sl_combiner_desc* combiner, uint32_t othermode_low, uint8_t blend_alpha,
-                            uint8_t tex_edge_alpha) {
+void alpha_compare(sl_combiner_desc* combiner, uint32_t othermode_low, uint8_t blend_alpha, uint8_t tex_edge_alpha) {
     if (!combiner)
         return;
     // Coverage times alpha, read as alpha, on an opaque or interpenetrating surface that clamps coverage.
@@ -221,7 +223,7 @@ void sl_emu64_alpha_compare(sl_combiner_desc* combiner, uint32_t othermode_low, 
     combiner->early_depth = 0;
 }
 
-void sl_emu64_cullmode(sl_emu64_render_state* state, uint32_t geometry_mode) {
+void cullmode(RenderState* state, uint32_t geometry_mode) {
     if (!state)
         return;
     const uint32_t cull = (geometry_mode >> 8 & G_CULL_FRONT >> 8) | (geometry_mode >> 10 & G_CULL_BACK >> 10);
@@ -229,8 +231,8 @@ void sl_emu64_cullmode(sl_emu64_render_state* state, uint32_t geometry_mode) {
     state->material.cull = cull == GX_CULL_BACK ? SL_CULL_FRONT : cull == GX_CULL_FRONT ? SL_CULL_BACK : SL_CULL_NONE;
 }
 
-int sl_emu64_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t othermode_low, uint32_t geometry_mode,
-                 int16_t zmult, int16_t zoffset, const sl_emu64_projection* projection, uint32_t color) {
+int fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t othermode_low, uint32_t geometry_mode,
+        int16_t zmult, int16_t zoffset, const sl_emu64_projection* projection, uint32_t color) {
     if (othermode_low >> 30 != G_BL_CLR_FOG || (geometry_mode & G_FOG) == 0 || zmult == 0) {
         set_fog(combiner, params, GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, color);
         return 0;
@@ -245,3 +247,5 @@ int sl_emu64_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_
             projection->nearz, projection->farz, color);
     return 1;
 }
+
+} // namespace sonar::emu64

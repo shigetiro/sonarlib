@@ -1,14 +1,12 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
-   the memory card kit, not started, for a slot's result, asks the emu64 kit for a combine mode's stages, a
-   geometry mode's culling, the fog without the blender's fog color and a tile's native texture, renders a
-   frame of the JAudio DSP kit, not started, and shuts down. */
+   the memory card kit, not started, for a slot's result, asks the emu64 kit for a culled draw's material and a
+   tile's native texture, renders a frame of the JAudio DSP kit, not started, and shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
 #include <sonar/dolphin_os/os.h>
-#include <sonar/emu64/combine.h>
-#include <sonar/emu64/render_mode.h>
+#include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
@@ -48,15 +46,14 @@ int main(void) {
     failed = failed || sl_card_image_open(short_card, sizeof short_card, &card) != SL_CARD_TRUNCATED;
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
-    sl_combiner_desc combiner;
-    sl_emu64_combiner_init(&combiner);
-    failed = failed || sl_emu64_combine(&combiner, 0xD0F2FE17u, 0xF8AFF04Fu, 1).texgen_count != 2;
-    sl_emu64_render_state render;
-    sl_emu64_render_init(&render, &combiner);
-    sl_emu64_cullmode(&render, 0x400u); /* G_CULL_BACK */
-    failed = failed || render.material.cull != SL_CULL_BACK;
-    sl_combiner_params fog;
-    failed = failed || sl_emu64_fog(&combiner, &fog, 0, 0, 0, 0, NULL, 0) != 0 || fog.fog_b_magnitude != 4194319u;
+    sl_emu64_materials* materials = sl_emu64_materials_create();
+    sl_emu64_draw_material draw;
+    failed = failed || materials == NULL;
+    sl_emu64_set_combine(materials, 0xD0F2FE17u, 0xF8AFF04Fu);
+    sl_emu64_set_geometry_mode(materials, 0x400u); /* G_CULL_BACK */
+    failed = failed || sl_emu64_material(materials, SL_EMU64_DRAW_TRIANGLES, 0, &draw) != 1 || draw.material.id == 0 ||
+             draw.combine_path != SL_EMU64_COMBINE_TEV;
+    sl_emu64_materials_destroy(materials);
     sl_emu64_textures* textures = sl_emu64_textures_create();
     sl_texture_binding binding;
     failed = failed || textures == NULL || sl_emu64_bind_tile(textures, 0, &binding) != 1 || binding.texture.id == 0;

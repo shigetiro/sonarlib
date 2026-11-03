@@ -3,7 +3,7 @@
 // descriptions. Every expected value is worked out here from emu64's GX calls (emu64.c in the Animal Crossing
 // decompilation), gbi.h's render modes, gbi_extensions.h's decal modes and GXSetFog (dolphin/gx/GXPixel.c), its
 // values in single precision as the console computes them.
-#include <sonar/emu64/render_mode.h>
+#include "render_mode.hpp"
 
 #include "sl_test.hpp"
 
@@ -12,9 +12,9 @@
 #include <cstring>
 #include <initializer_list>
 
-extern "C" int sl_test_emu64_render_mode_c(void);
-
 namespace {
+
+namespace emu64 = sonar::emu64;
 
 // gbi.h's render mode bits in othermode low, and its geometry mode's culling (F3DEX2).
 constexpr uint32_t G_AC_THRESHOLD = 1, G_AC_DITHER = 3;
@@ -41,9 +41,9 @@ constexpr uint32_t NO_COLOR = SL_MATERIAL_NO_COLOR_WRITE, NO_ALPHA = SL_MATERIAL
 constexpr uint32_t UNLIT = SL_MATERIAL_UNLIT;
 
 struct Fresh {
-    sl_emu64_render_state state{};
+    emu64::RenderState state{};
     sl_combiner_desc combiner{};
-    Fresh() { sl_emu64_render_init(&state, &combiner); }
+    Fresh() { emu64::render_init(&state, &combiner); }
 };
 
 // A material's depth and write flags with its depth compare, as one value to check.
@@ -77,7 +77,7 @@ constexpr uint32_t comps(sl_compare comp0, uint32_t ref0, sl_compare comp1, uint
 bool off(const sl_combiner_desc& c) { return c.alpha_test == 0 && comps(c) == 0 && c.alpha_op == SL_AOP_AND; }
 
 TEST_CASE("kit emu64: init is GX's render state after emu64_init") {
-    sl_emu64_render_state state{};
+    emu64::RenderState state{};
     sl_combiner_desc c{};
     state.material.flags = UNLIT | NO_COLOR | NO_DEPTH;
     state.material.alpha_cutoff = 0.5f;
@@ -98,7 +98,7 @@ TEST_CASE("kit emu64: init is GX's render state after emu64_init") {
     c.write = 1;
     c.depth_texture = SL_COMBINER_DEPTH_TEXTURE_ADD;
     c.depth_format = 2;
-    sl_emu64_render_init(&state, &c);
+    emu64::render_init(&state, &c);
 
     // GX_CULL_BACK, GX_BM_NONE, color writes without alpha writes (emu64_init's), GX_LEQUAL with depth writes.
     const sl_material_desc& m = state.material;
@@ -111,7 +111,7 @@ TEST_CASE("kit emu64: init is GX's render state after emu64_init") {
     CHECK_EQ(m.debug_name, "kept");
 
     // GX_ALWAYS twice, GX_ZT_DISABLE with GX_TF_Z8, GX_FOG_NONE without range adjustment, no destination alpha,
-    // and GX_PF_RGBA6_Z24 dithered; the stages stay sl_emu64_combiner_init's.
+    // and GX_PF_RGBA6_Z24 dithered; the stages stay emu64::combiner_init's.
     CHECK(off(c));
     CHECK_EQ(c.early_depth, 0);
     CHECK_EQ(c.depth_texture, SL_COMBINER_DEPTH_TEXTURE_OFF);
@@ -154,7 +154,7 @@ TEST_CASE("kit emu64: zmode tests depth less, or as the decal mode says") {
          }) {
         Fresh f;
         f.state.material.flags |= UNLIT;
-        sl_emu64_zmode(&f.state, t.othermode_low, t.geometry_mode);
+        emu64::zmode(&f.state, t.othermode_low, t.geometry_mode);
         CHECK_EQ(depth(f.state.material), t.expected);
         CHECK_EQ(f.state.material.flags & UNLIT, UNLIT);
         CHECK(opaque(f.state.material));
@@ -166,20 +166,20 @@ TEST_CASE("kit emu64: zmode's writes stay until a decal that tests depth sets th
     Fresh f;
     sl_material_desc& m = f.state.material;
     // The special GEQUAL decal writes alpha alone.
-    sl_emu64_zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_GEQUAL);
+    emu64::zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_GEQUAL);
     CHECK_EQ(depth(m), depth(NO_DEPTH | NO_COLOR, SL_DEPTH_GEQUAL));
     // What is not a decal, or does not test depth, leaves the writes so.
-    sl_emu64_zmode(&f.state, OPA_SURF, 0);
+    emu64::zmode(&f.state, OPA_SURF, 0);
     CHECK_EQ(depth(m), depth(NO_COLOR, SL_DEPTH_LESS));
-    sl_emu64_zmode(&f.state, Z_UPD | ZMODE_DEC, G_DECAL_SPECIAL);
+    emu64::zmode(&f.state, Z_UPD | ZMODE_DEC, G_DECAL_SPECIAL);
     CHECK_EQ(depth(m), depth(NO_TEST | NO_COLOR, SL_DEPTH_LEQUAL));
-    sl_emu64_zmode(&f.state, ZMODE_DEC, G_DECAL_EQUAL);
+    emu64::zmode(&f.state, ZMODE_DEC, G_DECAL_EQUAL);
     CHECK_EQ(depth(m), depth(NO_TEST | NO_DEPTH | NO_COLOR, SL_DEPTH_LEQUAL));
     // The special LEQUAL decal after it writes color again, and no alpha.
-    sl_emu64_zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_LEQUAL);
+    emu64::zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_LEQUAL);
     CHECK_EQ(depth(m), depth(NO_DEPTH | NO_ALPHA, SL_DEPTH_LEQUAL));
-    sl_emu64_zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_GEQUAL);
-    sl_emu64_zmode(&f.state, OPA_DECAL | Z_UPD, G_DECAL_GEQUAL);
+    emu64::zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_GEQUAL);
+    emu64::zmode(&f.state, OPA_DECAL | Z_UPD, G_DECAL_GEQUAL);
     CHECK_EQ(depth(m), depth(NO_ALPHA, SL_DEPTH_GEQUAL));
 }
 
@@ -216,8 +216,8 @@ TEST_CASE("kit emu64: blend_mode blends by source alpha, or by destination alpha
         // From a blend and from opaque alike.
         for (const bool from_blend : {false, true}) {
             if (from_blend)
-                sl_emu64_blend_mode(&f.state, XLU_DECAL, G_DECAL_SPECIAL);
-            sl_emu64_blend_mode(&f.state, t.othermode_low, t.geometry_mode);
+                emu64::blend_mode(&f.state, XLU_DECAL, G_DECAL_SPECIAL);
+            emu64::blend_mode(&f.state, t.othermode_low, t.geometry_mode);
             if (t.src == ZERO)
                 CHECK(opaque(m));
             else
@@ -271,11 +271,11 @@ TEST_CASE("kit emu64: alpha_compare tests the blend alpha and the texture edge a
             Fresh f;
             sl_combiner_desc& c = f.combiner;
             if (from_on) {
-                sl_emu64_alpha_compare(&c, TEX_EDGE | G_AC_THRESHOLD, 0x10, 0x20);
+                emu64::alpha_compare(&c, TEX_EDGE | G_AC_THRESHOLD, 0x10, 0x20);
                 c.alpha_op = SL_AOP_OR;
                 c.early_depth = 1;
             }
-            sl_emu64_alpha_compare(&c, t.othermode_low, t.blend_alpha, t.tex_edge_alpha);
+            emu64::alpha_compare(&c, t.othermode_low, t.blend_alpha, t.tex_edge_alpha);
             if (t.expected == 0) {
                 CHECK(off(c));
             } else {
@@ -307,8 +307,8 @@ TEST_CASE("kit emu64: cullmode swaps front and back, and both cull every triangl
         // From each earlier culling.
         for (const uint32_t before : {0u, G_CULL_FRONT, G_CULL_BACK, G_CULL_FRONT | G_CULL_BACK}) {
             Fresh f;
-            sl_emu64_cullmode(&f.state, before);
-            sl_emu64_cullmode(&f.state, t.geometry_mode);
+            emu64::cullmode(&f.state, before);
+            emu64::cullmode(&f.state, t.geometry_mode);
             CHECK_EQ(f.state.material.cull, t.cull);
             CHECK_EQ(f.state.cull_all, t.cull_all);
             CHECK(opaque(f.state.material));
@@ -321,23 +321,23 @@ TEST_CASE("kit emu64: the calls set only their own state") {
     Fresh f;
     sl_material_desc& m = f.state.material;
     sl_combiner_desc& c = f.combiner;
-    sl_emu64_zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_GEQUAL);
-    sl_emu64_blend_mode(&f.state, XLU_SURF, 0);
-    sl_emu64_alpha_compare(&c, TEX_EDGE | G_AC_THRESHOLD, 0x40, 144);
-    sl_emu64_cullmode(&f.state, G_CULL_FRONT | G_CULL_BACK);
+    emu64::zmode(&f.state, XLU_DECAL, G_DECAL_SPECIAL | G_DECAL_GEQUAL);
+    emu64::blend_mode(&f.state, XLU_SURF, 0);
+    emu64::alpha_compare(&c, TEX_EDGE | G_AC_THRESHOLD, 0x40, 144);
+    emu64::cullmode(&f.state, G_CULL_FRONT | G_CULL_BACK);
     // Each call after leaves the others' state as it is.
-    sl_emu64_cullmode(&f.state, G_CULL_BACK);
+    emu64::cullmode(&f.state, G_CULL_BACK);
     CHECK_EQ(depth(m), depth(NO_DEPTH | NO_COLOR, SL_DEPTH_GEQUAL));
     CHECK(blends(m, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA));
     CHECK_EQ(comps(c), comps(SL_COMPARE_GEQUAL, 0x40, SL_COMPARE_GEQUAL, 144));
     CHECK_EQ(m.cull, SL_CULL_BACK);
     CHECK_EQ(f.state.cull_all, 0);
-    sl_emu64_zmode(&f.state, OPA_SURF, 0);
+    emu64::zmode(&f.state, OPA_SURF, 0);
     CHECK(blends(m, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA));
     CHECK_EQ(comps(c), comps(SL_COMPARE_GEQUAL, 0x40, SL_COMPARE_GEQUAL, 144));
     CHECK_EQ(m.cull, SL_CULL_BACK);
-    sl_emu64_blend_mode(&f.state, OPA_SURF, 0);
-    sl_emu64_alpha_compare(&c, OPA_SURF, 0x40, 144);
+    emu64::blend_mode(&f.state, OPA_SURF, 0);
+    emu64::alpha_compare(&c, OPA_SURF, 0x40, 144);
     CHECK_EQ(depth(m), depth(NO_COLOR, SL_DEPTH_LESS));
     CHECK_EQ(m.cull, SL_CULL_BACK);
     CHECK(opaque(m));
@@ -346,19 +346,19 @@ TEST_CASE("kit emu64: the calls set only their own state") {
 }
 
 TEST_CASE("kit emu64: a null description is skipped") {
-    sl_emu64_render_init(nullptr, nullptr);
-    sl_emu64_zmode(nullptr, OPA_SURF, 0);
-    sl_emu64_blend_mode(nullptr, XLU_SURF, 0);
-    sl_emu64_alpha_compare(nullptr, TEX_EDGE, 0, 144);
-    sl_emu64_cullmode(nullptr, G_CULL_BACK);
-    sl_emu64_render_state state{};
+    emu64::render_init(nullptr, nullptr);
+    emu64::zmode(nullptr, OPA_SURF, 0);
+    emu64::blend_mode(nullptr, XLU_SURF, 0);
+    emu64::alpha_compare(nullptr, TEX_EDGE, 0, 144);
+    emu64::cullmode(nullptr, G_CULL_BACK);
+    emu64::RenderState state{};
     sl_combiner_desc c{};
     c.output = SL_COMBINER_OUTPUT_RGBA8;
-    sl_emu64_render_init(&state, nullptr);
+    emu64::render_init(&state, nullptr);
     CHECK_EQ(state.material.cull, SL_CULL_FRONT);
     CHECK_EQ(c.output, SL_COMBINER_OUTPUT_RGBA8);
     state.material.cull = SL_CULL_NONE;
-    sl_emu64_render_init(nullptr, &c);
+    emu64::render_init(nullptr, &c);
     CHECK_EQ(c.output, SL_COMBINER_OUTPUT_RGBA6_DITHER);
     CHECK_EQ(state.material.cull, SL_CULL_NONE);
 }
@@ -451,7 +451,7 @@ TEST_CASE("kit emu64: fog is linear between the depths the projection gives the 
          }) {
         sl_combiner_desc c{};
         sl_combiner_params p{};
-        CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, t.zmult, t.zoffset, &t.projection, 0x12345678u), 1);
+        CHECK_EQ(emu64::fog(&c, &p, BL_FOG, G_FOG, t.zmult, t.zoffset, &t.projection, 0x12345678u), 1);
         check_fog(fog_values(c, p), t.want);
         // G_SETFOGCOLOR's red, green and blue; its alpha is not GX's
         CHECK_EQ(p.fog_color[0], 0x12);
@@ -482,7 +482,7 @@ TEST_CASE("kit emu64: fog's values are the console's, to their bits") {
          }) {
         sl_combiner_desc c{};
         sl_combiner_params p{};
-        CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &t.projection, 0), 1);
+        CHECK_EQ(emu64::fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &t.projection, 0), 1);
         check_fog(fog_values(c, p), t.want);
     }
 }
@@ -504,8 +504,8 @@ TEST_CASE("kit emu64: no fog without the blender's fog color, G_FOG or a multipl
         sl_combiner_desc c{};
         sl_combiner_params p{};
         const sl_emu64_projection fog = perspective(1.0f, 3.0f);
-        CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &fog, 0), 1);
-        CHECK_EQ(sl_emu64_fog(&c, &p, t.othermode_low, t.geometry_mode, t.zmult, ZOFFSET, nullptr, 0xAABBCCDDu), 0);
+        CHECK_EQ(emu64::fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &fog, 0), 1);
+        CHECK_EQ(emu64::fog(&c, &p, t.othermode_low, t.geometry_mode, t.zmult, ZOFFSET, nullptr, 0xAABBCCDDu), 0);
         check_fog(fog_values(c, p), {SL_FOG_NONE, 0, 0, HALF, 1});
         CHECK_EQ(p.fog_color[0], 0xAA);
         CHECK_EQ(p.fog_color[1], 0xBB);
@@ -520,7 +520,7 @@ TEST_CASE("kit emu64: fog sets only its own fields, and skips a null description
     std::memset(&p0, 0x5A, sizeof p0);
     c = c0, p = p0;
     const sl_emu64_projection proj = perspective(1.0f, 3.0f);
-    CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
+    CHECK_EQ(emu64::fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
     const FogValues want{SL_FOG_LINEAR, 0x3F400000u, 0x40800000u, 6291478, 2};
     check_fog(fog_values(c, p), want);
     c0.fog = c.fog;
@@ -531,14 +531,12 @@ TEST_CASE("kit emu64: fog sets only its own fields, and skips a null description
 
     sl_combiner_desc c1{};
     sl_combiner_params p1{};
-    CHECK_EQ(sl_emu64_fog(nullptr, &p1, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
-    CHECK_EQ(sl_emu64_fog(&c1, nullptr, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
+    CHECK_EQ(emu64::fog(nullptr, &p1, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
+    CHECK_EQ(emu64::fog(&c1, nullptr, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
     check_fog(fog_values(c1, p1), want);
     CHECK_EQ(std::memcmp(p1.fog_color, p.fog_color, sizeof p.fog_color), 0);
-    CHECK_EQ(sl_emu64_fog(nullptr, nullptr, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0), 1);
-    CHECK_EQ(sl_emu64_fog(nullptr, nullptr, 0, 0, 0, 0, nullptr, 0), 0);
+    CHECK_EQ(emu64::fog(nullptr, nullptr, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0), 1);
+    CHECK_EQ(emu64::fog(nullptr, nullptr, 0, 0, 0, 0, nullptr, 0), 0);
 }
-
-TEST_CASE("kit emu64: the render state header compiles as C") { CHECK_EQ(sl_test_emu64_render_mode_c(), 0); }
 
 } // namespace

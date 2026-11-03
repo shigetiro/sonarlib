@@ -2,7 +2,7 @@
 // mode, the general mapping's one-stage cycles and split subtractions, the stages a later mode leaves alone, modes
 // that read TEXEL1, G_SETCOMBINE_NOTEV and a null description. Every expected value is worked out here from emu64's
 // GX calls (emu64.c in the Animal Crossing decompilation) and gbi.h's command layout.
-#include <sonar/emu64/combine.h>
+#include "combine.hpp"
 
 #include "sl_test.hpp"
 
@@ -10,9 +10,9 @@
 #include <cstring>
 #include <initializer_list>
 
-extern "C" int sl_test_emu64_combine_c(void);
-
 namespace {
+
+namespace emu64 = sonar::emu64;
 
 // A unit's inputs, a to d from the high byte.
 constexpr uint32_t in(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return a << 24 | b << 16 | c << 8 | d; }
@@ -87,14 +87,14 @@ Words setcombine(uint32_t a0, uint32_t b0, uint32_t c0, uint32_t d0, uint32_t Aa
 // The same mode as G_SETCOMBINE_NOTEV, the command byte emu64 gives one it could not rewrite.
 Words notev(Words w) { return {(w.w0 & 0xFFFFFF) | 0xCFu << 24, w.w1}; }
 
-sl_emu64_combine_result combine(sl_combiner_desc& d, Words w, uint32_t cycle_type) {
-    return sl_emu64_combine(&d, w.w0, w.w1, cycle_type);
+emu64::CombineResult combine(sl_combiner_desc& d, Words w, uint32_t cycle_type) {
+    return emu64::combine(&d, w.w0, w.w1, cycle_type);
 }
 
 sl_combiner_desc fresh() {
     sl_combiner_desc d;
     std::memset(&d, 0xA5, sizeof d);
-    sl_emu64_combiner_init(&d);
+    emu64::combiner_init(&d);
     return d;
 }
 
@@ -167,7 +167,7 @@ TEST_CASE("kit emu64: init is GX's TEV state after emu64_init") {
 
 TEST_CASE("kit emu64: a G_SETCOMBINE_TEV command in one cycle") {
     sl_combiner_desc d = fresh();
-    const sl_emu64_combine_result r = combine(d, tev, 0);
+    const emu64::CombineResult r = combine(d, tev, 0);
     CHECK_EQ(r.path, SL_EMU64_COMBINE_TEV);
     CHECK_EQ(r.texgen_count, 1);
     CHECK_EQ(d.stage_count, 1);
@@ -191,7 +191,7 @@ TEST_CASE("kit emu64: a G_SETCOMBINE_TEV command in one cycle") {
 TEST_CASE("kit emu64: a G_SETCOMBINE_TEV command in two cycles") {
     for (uint32_t cycle_type : {1u, 3u}) { // G_CYC_2CYCLE, and G_CYC_FILL, whose low bit is set too
         sl_combiner_desc d = fresh();
-        const sl_emu64_combine_result r = combine(d, tev, cycle_type);
+        const emu64::CombineResult r = combine(d, tev, cycle_type);
         CHECK_EQ(r.path, SL_EMU64_COMBINE_TEV);
         CHECK_EQ(r.texgen_count, 2);
         CHECK_EQ(d.stage_count, 2);
@@ -206,12 +206,12 @@ TEST_CASE("kit emu64: a G_SETCOMBINE_TEV command in two cycles") {
 
     // A second cycle that passes PREV on in both color and alpha is left out; in either alone it is kept.
     sl_combiner_desc d = fresh();
-    sl_emu64_combine_result r = combine(d, tev_pass, 1);
+    emu64::CombineResult r = combine(d, tev_pass, 1);
     CHECK_EQ(r.texgen_count, 1);
     CHECK_EQ(d.stage_count, 1);
     CHECK(white(d.stages[1]));
     CHECK_EQ(order(d.stages[1]), NONE);
-    r = sl_emu64_combine(&d, tev.w0, tev_pass.w1, 1);
+    r = emu64::combine(&d, tev.w0, tev_pass.w1, 1);
     CHECK_EQ(r.texgen_count, 2);
     CHECK_EQ(d.stage_count, 2);
     CHECK_EQ(inputs(d.stages[1].color), PASS_COLOR);
@@ -226,7 +226,7 @@ TEST_CASE("kit emu64: a hand-mapped mode") {
         for (uint32_t cycle_type = 0; cycle_type < 4; ++cycle_type) {
             sl_combiner_desc d = fresh();
             combine(d, split_both, 1); // four stages, the first three of which the mode's reset replaces
-            const sl_emu64_combine_result r = combine(d, w, cycle_type);
+            const emu64::CombineResult r = combine(d, w, cycle_type);
             CHECK_EQ(r.path, SL_EMU64_COMBINE_MANUAL);
             CHECK_EQ(r.texgen_count, 2);
             CHECK_EQ(d.stage_count, 2);
@@ -247,7 +247,7 @@ TEST_CASE("kit emu64: a hand-mapped mode") {
 TEST_CASE("kit emu64: the general mapping, one stage a cycle") {
     for (const Words w : {one_stage, notev(one_stage)}) {
         sl_combiner_desc d = fresh();
-        sl_emu64_combine_result r = combine(d, w, 0);
+        emu64::CombineResult r = combine(d, w, 0);
         CHECK_EQ(r.path, SL_EMU64_COMBINE_AUTO);
         CHECK_EQ(r.texgen_count, 2);
         CHECK_EQ(d.stage_count, 1);
@@ -284,7 +284,7 @@ TEST_CASE("kit emu64: the general mapping, one stage a cycle") {
 
 TEST_CASE("kit emu64: the general mapping subtracts N64's b in a second stage") {
     sl_combiner_desc d = fresh();
-    const sl_emu64_combine_result r = combine(d, split, 0);
+    const emu64::CombineResult r = combine(d, split, 0);
     CHECK_EQ(r.path, SL_EMU64_COMBINE_AUTO);
     CHECK_EQ(d.stage_count, 2);
     // (0 - TEXEL0) * SHADE + ENVIRONMENT, then PREV - PRIMITIVE * SHADE
@@ -345,7 +345,7 @@ TEST_CASE("kit emu64: a mode the general mapping cannot read draws white") {
     for (const Words w : {texel1, texel1_alpha, notev(texel1)}) {
         sl_combiner_desc d = fresh();
         combine(d, split_both, 1);
-        const sl_emu64_combine_result r = combine(d, w, 0);
+        const emu64::CombineResult r = combine(d, w, 0);
         CHECK_EQ(r.path, SL_EMU64_COMBINE_UNSUPPORTED);
         CHECK_EQ(r.texgen_count, 2);
         CHECK_EQ(d.stage_count, 1);
@@ -372,19 +372,17 @@ TEST_CASE("kit emu64: a mode the general mapping cannot read draws white") {
 }
 
 TEST_CASE("kit emu64: a null description gives only the result") {
-    sl_emu64_combiner_init(nullptr);
-    sl_emu64_combine_result r = sl_emu64_combine(nullptr, tev.w0, tev.w1, 1);
+    emu64::combiner_init(nullptr);
+    emu64::CombineResult r = emu64::combine(nullptr, tev.w0, tev.w1, 1);
     CHECK(r.path == SL_EMU64_COMBINE_TEV && r.texgen_count == 2);
-    r = sl_emu64_combine(nullptr, tev_pass.w0, tev_pass.w1, 1);
+    r = emu64::combine(nullptr, tev_pass.w0, tev_pass.w1, 1);
     CHECK(r.path == SL_EMU64_COMBINE_TEV && r.texgen_count == 1);
-    r = sl_emu64_combine(nullptr, manual.w0, manual.w1, 0);
+    r = emu64::combine(nullptr, manual.w0, manual.w1, 0);
     CHECK(r.path == SL_EMU64_COMBINE_MANUAL && r.texgen_count == 2);
-    r = sl_emu64_combine(nullptr, one_stage.w0, one_stage.w1, 0);
+    r = emu64::combine(nullptr, one_stage.w0, one_stage.w1, 0);
     CHECK(r.path == SL_EMU64_COMBINE_AUTO && r.texgen_count == 2);
-    r = sl_emu64_combine(nullptr, 0xFC2FFFFFu, 0xFFFFFFFFu, 0); // TEXEL1 as the first cycle's a
+    r = emu64::combine(nullptr, 0xFC2FFFFFu, 0xFFFFFFFFu, 0); // TEXEL1 as the first cycle's a
     CHECK(r.path == SL_EMU64_COMBINE_UNSUPPORTED && r.texgen_count == 2);
 }
-
-TEST_CASE("kit emu64: the header compiles as C") { CHECK_EQ(sl_test_emu64_combine_c(), 0); }
 
 } // namespace

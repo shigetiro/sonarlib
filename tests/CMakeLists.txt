@@ -79,6 +79,7 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
+    sl_add_test(gpu_gx_textures TIER gpu SOURCES gpu/gx_texture_test.cpp LIBRARIES sonar::fmt_gx sonar::kit_emu64)
     if(TARGET gpu_render)
         target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")
     endif()
@@ -120,7 +121,8 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_device gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
+    foreach(test gpu_device gpu_gx_textures gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window
+             oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")

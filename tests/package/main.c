@@ -1,14 +1,15 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
    the memory card kit, not started, for a slot's result, asks the emu64 kit for a combine mode's stages, a
-   geometry mode's culling and the fog without the blender's fog color, renders a frame of the JAudio DSP kit, not
-   started, and shuts down. */
+   geometry mode's culling, the fog without the blender's fog color and a tile's native texture, renders a
+   frame of the JAudio DSP kit, not started, and shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
 #include <sonar/dolphin_os/os.h>
 #include <sonar/emu64/combine.h>
 #include <sonar/emu64/render_mode.h>
+#include <sonar/emu64/texture.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
 #include <sonar/sonar.h>
@@ -56,6 +57,10 @@ int main(void) {
     failed = failed || render.material.cull != SL_CULL_BACK;
     sl_combiner_params fog;
     failed = failed || sl_emu64_fog(&combiner, &fog, 0, 0, 0, 0, NULL, 0) != 0 || fog.fog_b_magnitude != 4194319u;
+    sl_emu64_textures* textures = sl_emu64_textures_create();
+    sl_texture_binding binding;
+    failed = failed || textures == NULL || sl_emu64_bind_tile(textures, 0, &binding) != 1 || binding.texture.id == 0;
+    sl_emu64_textures_destroy(textures);
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;

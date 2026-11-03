@@ -1,0 +1,69 @@
+/* emu64's textures (rendering.md, Resources). emu64 keeps eight tiles and sixteen palettes. In setup_texture_tile
+   and dirty_check it points a tile at texels in one of GX's texture formats, an N64 tile's after converting them
+   and a Dolphin tile's as they are, with the wrap modes it works out for the tile and the point sampling othermode
+   high asks for; in dl_G_LOADTLUT it loads a palette. The kit keeps the same tiles and palettes, and makes a tile a
+   native texture and sampler when a draw binds it, through formats/gx's texture cache. The port's emu64 glue calls
+   it where emu64 hands its tiles and palettes to GX.
+
+   A tile's texels stay in place and are read when a draw binds the tile, again after the tile or its palette changes
+   and at each frame. A palette is copied when it loads, its entries in the host's byte order (decisions.md D16). No
+   tile has mipmaps, and a tile not point sampled is filtered linearly. emu64's debug flags (aflags) are left clear,
+   as the game leaves them. Game thread, as the render module's textures are. */
+#ifndef SONAR_EMU64_TEXTURE_H
+#define SONAR_EMU64_TEXTURE_H
+
+#include <sonar/base/config.h>
+#include <sonar/gx/texture.h>
+#include <sonar/render.h>
+
+#include <stdint.h>
+
+SL_EXTERN_C_BEGIN
+
+#define SL_EMU64_TILES 8u             /* emu64's NUM_TILES */
+#define SL_EMU64_PALETTES 16u         /* emu64's NUM_TLUTS */
+#define SL_EMU64_PALETTE_ENTRIES 256u /* the entries a palette keeps: the most a CI8 texel reads */
+
+/* A tile's texture. */
+typedef struct sl_emu64_tile {
+    const void* texels;      /* NULL: the tile has no texture */
+    uint32_t width, height;  /* 1 to 1024 */
+    uint32_t format;         /* sl_gx_texture_format */
+    uint32_t wrap_s, wrap_t; /* sl_gx_wrap; 3 repeats */
+    uint32_t palette;        /* for a CI format, the palette it reads: 0 to 15 */
+    int nearest;             /* not 0: point sampled */
+} sl_emu64_tile;
+
+typedef struct sl_emu64_textures sl_emu64_textures;
+
+/* emu64's tiles and palettes as emu64_init leaves them: every tile its black texture, 8 x 4 I8 texels of 0x88,
+   clamped and linear, and every palette entry 0. NULL when out of memory. */
+SL_API sl_emu64_textures* sl_emu64_textures_create(void);
+/* Releases the native textures it made: before the render module stops, whose textures they are. NULL is
+   ignored. */
+SL_API void sl_emu64_textures_destroy(sl_emu64_textures* textures);
+
+/* dl_G_LOADTLUT's load: count RGB5A3 entries copied into palette palette, 0 to 15. It keeps the first 256, and
+   entries past count keep what they held. Returns 1, or 0, changing nothing, for a palette past 15 or NULL entries
+   with a count. */
+SL_API int sl_emu64_load_palette(sl_emu64_textures* textures, uint32_t palette, const uint16_t* entries,
+                                 uint32_t count);
+
+/* setup_texture_tile's and dirty_check's tile: tile tile, 0 to 7, is tile's texture from now on. Returns 1, or 0,
+   changing nothing, for a tile past 7, a NULL desc, a side out of range, a format GX has no texels for, a wrap mode
+   past 3 or a CI format's palette past 15. */
+SL_API int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const sl_emu64_tile* desc);
+
+/* Tile tile's texture as a native texture, for the draw's texture binding tile, which emu64's TEV stages read as
+   texture map tile: its texels, through a CI format's palette, and its sampler. Returns 1, or 0, with out's texture
+   the zero handle, which a combiner reads as white, for a tile without texels or when the render module refuses the
+   texture; out's sampler is the tile's even then, and zeroed for a tile past 7. */
+SL_API int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out);
+
+/* Starts a new frame, once per frame emu64 draws: tiles read their texels again, and textures nothing has bound for
+   30 frames are released. */
+SL_API void sl_emu64_textures_frame(sl_emu64_textures* textures);
+
+SL_EXTERN_C_END
+
+#endif

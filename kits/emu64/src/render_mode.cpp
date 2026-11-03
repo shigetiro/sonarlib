@@ -1,9 +1,12 @@
-// emu64's render state (render_mode.h): emu64::zmode, blend_mode, alpha_compare and cullmode, and the render state of
-// emu64_init2 and emu64_init, from src/static/libforest/emu64/emu64.c in the Animal Crossing decompilation
-// (ac-decomp). Each GX call becomes the material and combiner fields GX's state maps to.
+// emu64's render state (render_mode.h): emu64::zmode, blend_mode, alpha_compare and cullmode, dirty_check's fog, and
+// the render state of emu64_init2 and emu64_init, from src/static/libforest/emu64/emu64.c in the Animal Crossing
+// decompilation (ac-decomp), with guMtxXFM1F_dol3 from emu64_utility.c and GXSetFog from dolphin/gx/GXPixel.c. Each
+// GX call becomes the material, combiner and parameter fields GX's state maps to.
 #include <sonar/emu64/render_mode.h>
+#include <sonar/legacy_fp.h>
 
 #include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -13,10 +16,13 @@ constexpr uint32_t AA_EN = 0x8, Z_CMP = 0x10, Z_UPD = 0x20, IM_RD = 0x40, CVG_DS
                    ZMODE_DEC = 0xC00, CVG_X_ALPHA = 0x1000, ALPHA_CVG_SEL = 0x2000, FORCE_BL = 0x4000;
 constexpr uint32_t G_DECAL_LEQUAL = 0x00, G_DECAL_GEQUAL = 0x10, G_DECAL_EQUAL = 0x20, G_DECAL_ALWAYS = 0x30,
                    G_DECAL_SPECIAL = 0x40, G_DECAL_ALL = G_DECAL_ALWAYS | G_DECAL_SPECIAL;
-constexpr uint32_t G_CULL_FRONT = 0x200, G_CULL_BACK = 0x400;
+constexpr uint32_t G_CULL_FRONT = 0x200, G_CULL_BACK = 0x400, G_FOG = 0x10000;
+// The blender's fog color, as the first cycle's color in othermode low's top two bits.
+constexpr uint32_t G_BL_CLR_FOG = 3;
 
-// GX's cull modes.
+// GX's cull modes and fog types.
 constexpr uint32_t GX_CULL_FRONT = 1, GX_CULL_BACK = 2, GX_CULL_ALL = 3;
+constexpr uint32_t GX_FOG_NONE = 0, GX_FOG_PERSP_LIN = 2;
 
 constexpr uint32_t depth_flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
 constexpr uint32_t write_flags = SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE;
@@ -71,6 +77,65 @@ void set_alpha_test(sl_combiner_desc& c, sl_compare comp0, uint8_t ref0, sl_comp
     c.alpha_ref[1] = test1 ? ref1 : 0;
     if (!c.alpha_test)
         c.alpha_comp[0] = c.alpha_comp[1] = 0;
+}
+
+// The console's 1 << n as an int (slw), whose count is taken mod 64, giving 0 from 32.
+int32_t shift_one(uint32_t n) {
+    n &= 63;
+    return n < 32 ? static_cast<int32_t>(1u << n) : 0;
+}
+
+// A fog register's A or C: the float's sign, exponent and top 11 mantissa bits.
+float fog_register(float x) {
+    uint32_t bits;
+    std::memcpy(&bits, &x, sizeof bits);
+    bits &= 0xFFFFF000u;
+    std::memcpy(&x, &bits, sizeof x);
+    return x;
+}
+
+// GXSetFog, each operation the single-precision one the console's object makes, in its order (legacy_fp.h).
+void set_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t type, float startz, float endz,
+             float nearz, float farz, uint32_t color) {
+    float a = 0.0f, b = 0.5f, c = 0.0f;
+    if (farz != nearz && endz != startz) {
+        const float depth = sl_fp_subs(farz, nearz), span = sl_fp_subs(endz, startz);
+        const float product = sl_fp_muls(farz, nearz);
+        b = sl_fp_divs(farz, depth);
+        c = sl_fp_divs(startz, span);
+        a = sl_fp_divs(product, sl_fp_muls(depth, span));
+    }
+    // B's mantissa, from 0.5 to 1, and exponent, unless B is not positive; the exponent wraps as an unsigned.
+    uint32_t exponent = 0;
+    while (b > 1.0) {
+        b = sl_fp_muls(b, 0.5f);
+        ++exponent;
+    }
+    while (b > 0.0f && b < 0.5) {
+        b = sl_fp_muls(b, 2.0f);
+        --exponent;
+    }
+    if (combiner)
+        combiner->fog = type == GX_FOG_PERSP_LIN ? SL_FOG_LINEAR : SL_FOG_NONE;
+    if (params) {
+        params->fog_a = fog_register(sl_fp_divs(a, static_cast<float>(shift_one(exponent + 1))));
+        params->fog_c = fog_register(c);
+        // Below 2^24 from a mantissa; the runtime's conversion to unsigned (__cvt_fp2unsigned) gives 0 for the rest,
+        // negative or a NaN.
+        const float magnitude = sl_fp_muls(8.388638e6f, b);
+        params->fog_b_magnitude = magnitude > 0.0f ? static_cast<uint32_t>(magnitude) : 0;
+        params->fog_b_shift = static_cast<uint8_t>((exponent + 1) & 31);
+        params->fog_color[0] = static_cast<uint8_t>(color >> 24);
+        params->fog_color[1] = static_cast<uint8_t>(color >> 16);
+        params->fog_color[2] = static_cast<uint8_t>(color >> 8);
+    }
+}
+
+// guMtxXFM1F_dol3: the depth before the projection that it takes to z.
+float unproject(const sl_emu64_projection& p, float z) {
+    if (p.type == 0)
+        return sl_fp_divs(-p.mtx[2][3], sl_fp_adds(z, p.mtx[2][2]));
+    return sl_fp_divs(sl_fp_subs(z, p.mtx[2][3]), p.mtx[2][2]);
 }
 
 } // namespace
@@ -162,4 +227,21 @@ void sl_emu64_cullmode(sl_emu64_render_state* state, uint32_t geometry_mode) {
     const uint32_t cull = (geometry_mode >> 8 & G_CULL_FRONT >> 8) | (geometry_mode >> 10 & G_CULL_BACK >> 10);
     state->cull_all = cull == GX_CULL_ALL;
     state->material.cull = cull == GX_CULL_BACK ? SL_CULL_FRONT : cull == GX_CULL_FRONT ? SL_CULL_BACK : SL_CULL_NONE;
+}
+
+int sl_emu64_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t othermode_low, uint32_t geometry_mode,
+                 int16_t zmult, int16_t zoffset, const sl_emu64_projection* projection, uint32_t color) {
+    if (othermode_low >> 30 != G_BL_CLR_FOG || (geometry_mode & G_FOG) == 0 || zmult == 0) {
+        set_fog(combiner, params, GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, color);
+        return 0;
+    }
+    // gsSPFogPosition's range back from the factors, 0 to 1000 between the near and far planes; emu64 converts it as
+    // unsigned, so a negative one becomes a large one.
+    const int32_t min = 500 - zoffset * 500 / zmult;
+    const int32_t max = 128000 / zmult + min;
+    const float near_z = sl_fp_divs(sl_fp_subs(static_cast<float>(static_cast<uint32_t>(min)), 1000.0f), 1064.0f);
+    const float far_z = sl_fp_divs(sl_fp_subs(static_cast<float>(static_cast<uint32_t>(max)), 1000.0f), 1016.0f);
+    set_fog(combiner, params, GX_FOG_PERSP_LIN, -unproject(*projection, near_z), -unproject(*projection, far_z),
+            projection->nearz, projection->farz, color);
+    return 1;
 }

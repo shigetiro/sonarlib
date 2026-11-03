@@ -1,12 +1,15 @@
 // emu64's render state: the state emu64_init leaves, zmode's depth tests and decal writes, blend_mode's blends,
-// alpha_compare's two comparisons, cullmode's swapped faces, what each call leaves alone and null descriptions. Every
-// expected value is worked out here from emu64's GX calls (emu64.c in the Animal Crossing decompilation), gbi.h's
-// render modes and gbi_extensions.h's decal modes.
+// alpha_compare's two comparisons, cullmode's swapped faces, dirty_check's fog, what each call leaves alone and null
+// descriptions. Every expected value is worked out here from emu64's GX calls (emu64.c in the Animal Crossing
+// decompilation), gbi.h's render modes, gbi_extensions.h's decal modes and GXSetFog (dolphin/gx/GXPixel.c), its
+// values in single precision as the console computes them.
 #include <sonar/emu64/render_mode.h>
 
 #include "sl_test.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 
 extern "C" int sl_test_emu64_render_mode_c(void);
@@ -358,6 +361,182 @@ TEST_CASE("kit emu64: a null description is skipped") {
     sl_emu64_render_init(nullptr, &c);
     CHECK_EQ(c.output, SL_COMBINER_OUTPUT_RGBA6_DITHER);
     CHECK_EQ(state.material.cull, SL_CULL_NONE);
+}
+
+// The blender's first cycle taking the fog color (G_BL_CLR_FOG, othermode low's top two bits), and G_FOG.
+constexpr uint32_t BL_FOG = 0xC0000000u, G_FOG = 0x10000;
+// G_MW_FOG's multiplier and offset for which emu64 finds the range 1000 to 1127 (500 - -1001 * 500 / 1001, and
+// 128000 / 1001 more), the depths 0 and 0.125 before the projection ((1000 - 1000) / 1064, (1127 - 1000) / 1016).
+constexpr int16_t ZMULT = 1001, ZOFFSET = -1001;
+// GXSetFog's B of 0.5 when it has no depths: a magnitude of 8388638 * 0.5 and a shift of 1.
+constexpr uint32_t HALF = 4194319;
+
+uint32_t bits(float f) {
+    uint32_t b;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+float from_bits(uint32_t b) {
+    float f;
+    std::memcpy(&f, &b, sizeof f);
+    return f;
+}
+
+// A projection whose depth is mtx[2][2] and mtx[2][3]; emu64 reads nothing else of the matrix, here NaN.
+sl_emu64_projection projection(uint8_t type, float m22, float m23, float nearz, float farz) {
+    sl_emu64_projection p;
+    for (auto& row : p.mtx)
+        for (float& v : row)
+            v = from_bits(0xFFC0DEADu);
+    p.mtx[2][2] = m22, p.mtx[2][3] = m23;
+    p.nearz = nearz, p.farz = farz, p.type = type;
+    return p;
+}
+// Perspective (GX_PERSPECTIVE): -(-mtx[2][3] / (z + mtx[2][2])) takes 0 and 0.125 to 2 and 2.5.
+sl_emu64_projection perspective(float nearz, float farz) { return projection(0, -0.625f, -1.25f, nearz, farz); }
+// Orthographic (GX_ORTHOGRAPHIC): -((z - mtx[2][3]) / mtx[2][2]) takes 0 and 0.125 to -0 and -0.125.
+sl_emu64_projection orthographic(float nearz, float farz) { return projection(1, 1.0f, 0.0f, nearz, farz); }
+
+struct FogValues {
+    uint8_t fog;
+    uint32_t a, c, magnitude;
+    uint8_t shift;
+};
+FogValues fog_values(const sl_combiner_desc& c, const sl_combiner_params& p) {
+    return {c.fog, bits(p.fog_a), bits(p.fog_c), p.fog_b_magnitude, p.fog_b_shift};
+}
+void check_fog(const FogValues& got, const FogValues& want) {
+    CHECK_EQ(got.fog, want.fog);
+    CHECK_EQ(got.a, want.a);
+    CHECK_EQ(got.c, want.c);
+    CHECK_EQ(got.magnitude, want.magnitude);
+    CHECK_EQ(got.shift, want.shift);
+}
+
+TEST_CASE("kit emu64: fog is linear between the depths the projection gives the fog factors") {
+    struct Case {
+        int16_t zmult, zoffset;
+        sl_emu64_projection projection;
+        FogValues want;
+    };
+    for (const Case& t : std::initializer_list<Case>{
+             // startz 2, endz 2.5: A = 1 * 3 / ((3 - 1) * 0.5) = 3, B = 3 / 2 = 0.75 * 2^1, C = 2 / 0.5 = 4; a is
+             // A / 2^2, the magnitude 8388638 * 0.75 = 6291478.5 truncated.
+             {ZMULT, ZOFFSET, perspective(1.0f, 3.0f), {SL_FOG_LINEAR, 0x3F400000u, 0x40800000u, 6291478, 2}},
+             // startz -0, endz -0.125: A = -3 / (4 * -0.125) = 6, B = 1 / 4 = 0.5 * 2^-1, C = -0 / -0.125 = 0; a is
+             // A / 2^0.
+             {ZMULT, ZOFFSET, orthographic(-3.0f, 1.0f), {SL_FOG_LINEAR, 0x40C00000u, 0, HALF, 0}},
+             // any type but 0 is orthographic
+             {ZMULT, ZOFFSET, projection(2, 1.0f, 0.0f, -3.0f, 1.0f), {SL_FOG_LINEAR, 0x40C00000u, 0, HALF, 0}},
+             // near 0: A = 0, B = 4 / 4 = 1, a mantissa of 1 itself, C = 2 / 0.5 = 4; the magnitude is 8388638 * 1
+             {ZMULT, ZOFFSET, perspective(0.0f, 4.0f), {SL_FOG_LINEAR, 0, 0x40800000u, 8388638, 1}},
+             // gSPFogPosition(970, 1000)'s factors, 4266 and -4010, give back the range 969 (500 - -4010 * 500 / 4266,
+             // truncated) to 999 (128000 / 4266 more), the depths -0.029135339 and -0.00098425197, which a GX
+             // perspective with near 47 and far 3000 (mtx[2][2] -47 / 2953, mtx[2][3] -141000 / 2953) takes to
+             // startz 1059.8583 and endz 2825.2837: A = 141000 / (2953 * 1765.4254) rounds to 0x3CDD8FFF, one below
+             // dividing by each in turn, a is A / 2^2, B = 3000 / 2953 = 0.50796 * 2^1, C = 1059.8583 / 1765.4254.
+             {4266,
+              -4010,
+              projection(0, from_bits(0xBC82624Fu), from_bits(0xC23EFE02u), 47.0f, 3000.0f),
+              {SL_FOG_LINEAR, 0x3BDD8000u, 0x3F19A000u, 4261075, 2}},
+             // equal near and far: no depths, A 0, B 0.5, C 0
+             {ZMULT, ZOFFSET, perspective(2.0f, 2.0f), {SL_FOG_LINEAR, 0, 0, HALF, 1}},
+             // equal startz and endz: an mtx[2][2] of 0 takes both depths to -inf, so no depths either
+             {ZMULT, ZOFFSET, projection(1, 0.0f, -1.0f, -3.0f, 1.0f), {SL_FOG_LINEAR, 0, 0, HALF, 1}},
+             // The range -500 to -128500 (500 - -2 * 500 / -1, and 128000 / -1 more), converted as unsigned:
+             // 4294966796 and 4294838796, as floats 4294966784 and 4294838784, give the depths 4036622 and
+             // 4227202.5, so startz -4036622 and endz -4227202.5, 190580.5 nearer: C = 21.180666 (0x41A97201),
+             // A = -3 / (4 * -190580.5) = 3.9353449e-6 (0x36840C5B), B as above.
+             {-1, -2, orthographic(-3.0f, 1.0f), {SL_FOG_LINEAR, 0x36840000u, 0x41A97000u, HALF, 0}},
+         }) {
+        sl_combiner_desc c{};
+        sl_combiner_params p{};
+        CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, t.zmult, t.zoffset, &t.projection, 0x12345678u), 1);
+        check_fog(fog_values(c, p), t.want);
+        // G_SETFOGCOLOR's red, green and blue; its alpha is not GX's
+        CHECK_EQ(p.fog_color[0], 0x12);
+        CHECK_EQ(p.fog_color[1], 0x34);
+        CHECK_EQ(p.fog_color[2], 0x56);
+    }
+}
+
+TEST_CASE("kit emu64: fog's values are the console's, to their bits") {
+    struct Case {
+        sl_emu64_projection projection;
+        FogValues want;
+    };
+    for (const Case& t : std::initializer_list<Case>{
+             // B = 1 / 8 = 0.5 * 2^-2: the shift's -1 is slw's count 63, which shifts the 1 out, and a is
+             // A / 0 = 7 / 0, infinite; the shift field keeps -1's low 5 bits.
+             {orthographic(-7.0f, 1.0f), {SL_FOG_LINEAR, 0x7F800000u, 0, HALF, 31}},
+             // B = 1 / (1 + 2^35), 2^-35 as a float, = 0.5 * 2^-34: a shift of -33, slw's count 31, makes INT_MIN,
+             // so a is A / -2^31 = 8 / -2^31.
+             {orthographic(-34359738368.0f, 1.0f), {SL_FOG_LINEAR, 0xB1800000u, 0, HALF, 31}},
+             // B = inf / inf and A = inf * 0 / ...: the console's default NaN, positive (0x7FC00000; x86's is
+             // negative). B is not positive, so it keeps its exponent and a magnitude of 0.
+             {perspective(0.0f, INFINITY), {SL_FOG_LINEAR, 0x7FC00000u, 0x40800000u, 0, 1}},
+             // A NaN in the matrix carries through, its sign flipped by the negation, its low 12 bits dropped by the
+             // register; NaN depths are unequal, so not degenerate.
+             {projection(1, 1.0f, from_bits(0xFFC12345u), -3.0f, 1.0f),
+              {SL_FOG_LINEAR, 0x7FC12000u, 0x7FC12000u, HALF, 0}},
+         }) {
+        sl_combiner_desc c{};
+        sl_combiner_params p{};
+        CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &t.projection, 0), 1);
+        check_fog(fog_values(c, p), t.want);
+    }
+}
+
+TEST_CASE("kit emu64: no fog without the blender's fog color, G_FOG or a multiplier") {
+    struct Case {
+        uint32_t othermode_low, geometry_mode;
+        int16_t zmult;
+    };
+    for (const Case& t : std::initializer_list<Case>{
+             {0, G_FOG, ZMULT},
+             {0x40000000u | OPA_SURF, G_FOG, ZMULT},
+             {0x80000000u, G_FOG | G_ZBUFFER, ZMULT},
+             {0x30000000u, G_FOG, ZMULT}, // the second cycle's fog color
+             {BL_FOG | OPA_SURF, ~G_FOG, ZMULT},
+             {BL_FOG, G_FOG, 0},
+         }) {
+        // after fog, so each value is set again: GXSetFog(GX_FOG_NONE, 0, 0, 0, 0, color), no depths
+        sl_combiner_desc c{};
+        sl_combiner_params p{};
+        const sl_emu64_projection fog = perspective(1.0f, 3.0f);
+        CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &fog, 0), 1);
+        CHECK_EQ(sl_emu64_fog(&c, &p, t.othermode_low, t.geometry_mode, t.zmult, ZOFFSET, nullptr, 0xAABBCCDDu), 0);
+        check_fog(fog_values(c, p), {SL_FOG_NONE, 0, 0, HALF, 1});
+        CHECK_EQ(p.fog_color[0], 0xAA);
+        CHECK_EQ(p.fog_color[1], 0xBB);
+        CHECK_EQ(p.fog_color[2], 0xCC);
+    }
+}
+
+TEST_CASE("kit emu64: fog sets only its own fields, and skips a null description") {
+    sl_combiner_desc c, c0;
+    sl_combiner_params p, p0;
+    std::memset(&c0, 0x5A, sizeof c0);
+    std::memset(&p0, 0x5A, sizeof p0);
+    c = c0, p = p0;
+    const sl_emu64_projection proj = perspective(1.0f, 3.0f);
+    CHECK_EQ(sl_emu64_fog(&c, &p, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
+    const FogValues want{SL_FOG_LINEAR, 0x3F400000u, 0x40800000u, 6291478, 2};
+    check_fog(fog_values(c, p), want);
+    c0.fog = c.fog;
+    p0.fog_a = p.fog_a, p0.fog_c = p.fog_c, p0.fog_b_magnitude = p.fog_b_magnitude, p0.fog_b_shift = p.fog_b_shift;
+    std::memcpy(p0.fog_color, p.fog_color, sizeof p0.fog_color);
+    CHECK_EQ(std::memcmp(&c, &c0, sizeof c), 0);
+    CHECK_EQ(std::memcmp(&p, &p0, sizeof p), 0);
+
+    sl_combiner_desc c1{};
+    sl_combiner_params p1{};
+    CHECK_EQ(sl_emu64_fog(nullptr, &p1, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
+    CHECK_EQ(sl_emu64_fog(&c1, nullptr, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0x12345678u), 1);
+    check_fog(fog_values(c1, p1), want);
+    CHECK_EQ(std::memcmp(p1.fog_color, p.fog_color, sizeof p.fog_color), 0);
+    CHECK_EQ(sl_emu64_fog(nullptr, nullptr, BL_FOG, G_FOG, ZMULT, ZOFFSET, &proj, 0), 1);
+    CHECK_EQ(sl_emu64_fog(nullptr, nullptr, 0, 0, 0, 0, nullptr, 0), 0);
 }
 
 TEST_CASE("kit emu64: the render state header compiles as C") { CHECK_EQ(sl_test_emu64_render_mode_c(), 0); }

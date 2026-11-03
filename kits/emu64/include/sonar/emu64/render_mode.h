@@ -1,7 +1,8 @@
 /* emu64's render state on classic materials (rendering.md, Classic materials). emu64 turns the render mode in
    othermode low and the geometry mode into GX's blending, color and alpha writes, depth test, alpha test and culling,
-   in its zmode, blend_mode, alpha_compare and cullmode; the kit sets the same state in a material description and in
-   the combiner description combine.h fills, which the port's emu64 glue keeps as emu64's GX state and draws with.
+   in its zmode, blend_mode, alpha_compare and cullmode, and with its fog factors and projection into GX's fog, in
+   dirty_check; the kit sets the same state in a material description, in the combiner description combine.h fills
+   and in a draw's combiner parameters, which the port's emu64 glue keeps as emu64's GX state and draws with.
    As with GX's state, a call sets only what emu64's sets, and the rest keeps what earlier calls left: zmode sets the
    color and alpha writes only for a decal that tests depth, and emu64 calls alpha_compare only when othermode low is
    dirtied (when it changes, by G_SETTEXEDGEALPHA and by a rectangle), so a new blend color reaches the alpha test
@@ -55,6 +56,28 @@ SL_API void sl_emu64_alpha_compare(sl_combiner_desc* combiner, uint32_t othermod
 /* Sets state's culling as emu64's cullmode sets GX's for the geometry mode: G_CULL_FRONT is GX_CULL_BACK, core's
    SL_CULL_FRONT, G_CULL_BACK GX_CULL_FRONT, core's SL_CULL_BACK, and both GX_CULL_ALL. */
 SL_API void sl_emu64_cullmode(sl_emu64_render_state* state, uint32_t geometry_mode);
+
+/* emu64's projection as its fog reads it, as emu64 keeps it for GX when a G_MTX command loads one: the matrix
+   (projection_mtx), the near and far distances emu64 finds in it, and its type (projection_type): 0,
+   GX_PERSPECTIVE, or else orthographic. */
+typedef struct sl_emu64_projection {
+    float mtx[4][4];
+    float nearz, farz;
+    uint8_t type;
+} sl_emu64_projection;
+
+/* Sets combiner's fog, and params' fog_a, fog_c, fog_b_magnitude, fog_b_shift and fog_color, as emu64's dirty_check
+   sets GX's fog when it is dirtied (by emu64_init, G_SETFOGCOLOR, G_MW_FOG, a projection's G_MTX, and a change of
+   othermode low or of the geometry mode's G_FOG): linear fog between the depths the projection gives the N64 fog
+   factors, G_MW_FOG's multiplier and offset, when the first cycle of othermode low's blender takes the fog color,
+   the geometry mode has G_FOG and the multiplier is not 0, and no fog otherwise. color is G_SETFOGCOLOR's,
+   0xRRGGBBAA. The values are those GXSetFog's registers decode to (formats/gx), computed as the console computes
+   them, to their bits on every host, a NaN's included; core skips a draw whose fog_a or fog_c is not finite. Returns 1
+   for fog, after which emu64 clears the dirty flag, and 0 for none, after which it leaves the flag set and sets the
+   same again at the next check. projection is read only for fog; combiner or params may be null. */
+SL_API int sl_emu64_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t othermode_low,
+                        uint32_t geometry_mode, int16_t zmult, int16_t zoffset, const sl_emu64_projection* projection,
+                        uint32_t color);
 
 SL_EXTERN_C_END
 

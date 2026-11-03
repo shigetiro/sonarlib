@@ -18,5 +18,14 @@ int sl_test_emu64_render_mode_c(void) {
         return 3;
     /* G_CULL_FRONT | G_CULL_BACK */
     sl_emu64_cullmode(&state, 0x600u);
-    return state.cull_all == 1 && state.material.cull == SL_CULL_NONE ? 0 : 4;
+    if (state.cull_all != 1 || state.material.cull != SL_CULL_NONE)
+        return 4;
+    /* the blender's fog color and G_FOG, with no multiplier: no fog, GXSetFog's B of 0.5 */
+    sl_combiner_params params;
+    if (sl_emu64_fog(&combiner, &params, 0xC0000000u, 0x10000u, 0, 0, NULL, 0x11223344u) != 0)
+        return 5;
+    return combiner.fog == SL_FOG_NONE && params.fog_b_magnitude == 4194319u && params.fog_b_shift == 1 &&
+                   params.fog_color[0] == 0x11
+               ? 0
+               : 6;
 }

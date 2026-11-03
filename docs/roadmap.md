@@ -128,6 +128,8 @@ Work:
 
 The port may start as a 32-bit build and then move to 64-bit.
 
+The direct gx stuff is for testing only. this is only complete when we have real validated middleware!!! Reference other docs as needed
+
 **Exit:**
 
 - Town gameplay runs on Windows, Linux and macOS (64-bit), simulates at the console's video rate and presents smoothly at 144 Hz and 360 Hz.

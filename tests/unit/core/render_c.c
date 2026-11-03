@@ -1,4 +1,5 @@
-/* Compiled as C11: the render header is valid C, and a C caller can record, submit and present a frame. */
+/* Compiled as C11: the render header is valid C, and a C caller can record, submit and present a frame and
+   cache materials. */
 #include <sonar/render.h>
 
 #include <math.h>
@@ -110,6 +111,15 @@ int sl_test_render_c(void) {
          sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
     ok = ok && stats.problems == 4 && stats.frames_invalid == 1;
+
+    /* A cache finds the same description under another name. */
+    sl_material_cache* cache = sl_material_cache_create();
+    material_desc.debug_name = "cached";
+    sl_material cached = sl_material_cache_get(cache, &material_desc);
+    material_desc.debug_name = "again";
+    ok = ok && cached.id != 0 && sl_material_cache_get(cache, &material_desc).id == cached.id;
+    sl_material_cache_frame(cache);
+    sl_material_cache_destroy(cache);
 
     sl_mesh_release(mesh);
     sl_material_release(material);

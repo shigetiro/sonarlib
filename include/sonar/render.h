@@ -882,6 +882,24 @@ SL_API void sl_mesh_release(sl_mesh mesh);
 SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);
+
+/* Materials made at runtime (rendering.md, Classic materials): for a kit whose middleware builds its materials
+   while it runs, from state it meets again and again. A cache makes one material per distinct description and
+   releases one that nothing has found for 30 frames. Descriptions are the same when they draw the same as
+   described: the debug name, the parts of the combiner past its counts, a custom equation without SL_BLEND_CUSTOM
+   and a depth compare with SL_MATERIAL_NO_DEPTH_TEST are left out. Game thread, as materials are. */
+typedef struct sl_material_cache sl_material_cache;
+
+/* An empty cache, or NULL when out of memory. */
+SL_API sl_material_cache* sl_material_cache_create(void);
+/* Releases the materials it made: before the render module stops, whose materials they are. NULL is ignored. */
+SL_API void sl_material_cache_destroy(sl_material_cache* cache);
+/* The material for desc, made the first time the cache meets its description, with its debug name. The zero handle
+   for a NULL desc or one sl_material_create refuses, which is not kept, so a later call tries again. */
+SL_API sl_material sl_material_cache_get(sl_material_cache* cache, const sl_material_desc* desc);
+/* Starts a new frame: materials nothing has found for 30 frames are released. Once per frame drawn. */
+SL_API void sl_material_cache_frame(sl_material_cache* cache);
+
 /* Creates a texture. The zero handle when the module is stopped, the desc is invalid (a side of 0 or above 16384,
    an unknown format or flag, more levels than the sides halve to, no data, or a copy target of another format or
    more than one level) or max_textures are alive. Game thread. */

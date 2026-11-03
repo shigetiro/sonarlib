@@ -1,0 +1,118 @@
+// Materials made at runtime (render.h, sl_material_cache): one material per description, found again by its bytes
+// with what it ignores zeroed, and released once unfound for 30 frames, as formats/gx's texture cache keeps textures.
+#include <sonar/render.h>
+
+#include <sonar/base/hash.h>
+#include <sonar/base/memory.hpp>
+#include <sonar/base/vector.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace {
+
+constexpr uint64_t material_seed = 0x736c6d6174637831; // "slmatcx1"
+constexpr uint64_t frames_kept = 30;                   // frames a material nothing finds stays cached for
+
+// A description as bytes: the blend, cull, flags, alpha cutoff and depth compare as 32-bit values, the equation,
+// whether there is a combiner, then the combiner. Every byte is written, so equal keys are equal descriptions.
+struct Key {
+    static constexpr size_t header = 5 * sizeof(uint32_t) + sizeof(sl_blend_equation) + 1;
+    uint8_t bytes[header + sizeof(sl_combiner_desc)];
+};
+
+// The combiner as it draws: the stages, indirect lookups and generators past their counts, and the lighting
+// channels past the channel count, zeroed.
+void canonical(sl_combiner_desc& c) {
+    for (size_t i = c.stage_count; i < SL_COMBINER_MAX_STAGES; ++i)
+        c.stages[i] = sl_combiner_stage{};
+    for (size_t i = c.indirect_count; i < SL_COMBINER_MAX_INDIRECTS; ++i)
+        c.indirects[i] = sl_combiner_indirect{};
+    for (size_t i = c.texgen_count; i < SL_COMBINER_MAX_TEXGENS; ++i)
+        c.texgens[i] = sl_combiner_texgen{};
+    // COLOR0, COLOR1, ALPHA0 and ALPHA1: channel 0 is the first and third, channel 1 the second and fourth.
+    for (size_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i)
+        if (i % 2 >= c.channel_count)
+            c.lighting[i] = sl_combiner_lighting{};
+}
+
+void make_key(const sl_material_desc& d, Key& key) {
+    std::memset(&key, 0, sizeof key);
+    float cutoff = d.alpha_cutoff;
+    uint32_t cutoff_bits;
+    std::memcpy(&cutoff_bits, &cutoff, sizeof cutoff_bits);
+    const bool custom = d.blend == SL_BLEND_CUSTOM;
+    const uint32_t words[5] = {static_cast<uint32_t>(d.blend), static_cast<uint32_t>(d.cull), d.flags, cutoff_bits,
+                               d.flags & SL_MATERIAL_NO_DEPTH_TEST ? 0u : static_cast<uint32_t>(d.depth_compare)};
+    std::memcpy(key.bytes, words, sizeof words);
+    const sl_blend_equation equation = custom ? d.blend_equation : sl_blend_equation{};
+    std::memcpy(key.bytes + sizeof words, &equation, sizeof equation);
+    if (d.combiner) {
+        key.bytes[Key::header - 1] = 1;
+        sl_combiner_desc c = *d.combiner;
+        canonical(c);
+        std::memcpy(key.bytes + Key::header, &c, sizeof c);
+    }
+}
+
+struct CachedMaterial {
+    uint64_t hash;
+    sl_material handle;
+    uint64_t used; // the frame that last found it
+    Key key;
+};
+
+} // namespace
+
+struct sl_material_cache {
+    sonar::Vector<CachedMaterial> materials;
+    uint64_t frame = 0;
+};
+
+sl_material_cache* sl_material_cache_create(void) { return sonar::mem_new<sl_material_cache>(); }
+
+void sl_material_cache_destroy(sl_material_cache* cache) {
+    if (!cache)
+        return;
+    for (const CachedMaterial& m : cache->materials)
+        sl_material_release(m.handle);
+    sonar::mem_delete(cache);
+}
+
+sl_material sl_material_cache_get(sl_material_cache* cache, const sl_material_desc* desc) {
+    if (!cache || !desc)
+        return {};
+    CachedMaterial entry;
+    make_key(*desc, entry.key);
+    entry.hash = sl_hash64(entry.key.bytes, sizeof entry.key.bytes, material_seed);
+    for (CachedMaterial& m : cache->materials)
+        if (m.hash == entry.hash && std::memcmp(m.key.bytes, entry.key.bytes, sizeof entry.key.bytes) == 0) {
+            m.used = cache->frame;
+            return m.handle;
+        }
+    entry.handle = sl_material_create(desc);
+    if (!entry.handle.id)
+        return {};
+    entry.used = cache->frame;
+    if (!cache->materials.push_back(entry)) {
+        sl_material_release(entry.handle);
+        return {};
+    }
+    return entry.handle;
+}
+
+// The render module keeps a released material until the frames that drew it are done with it.
+void sl_material_cache_frame(sl_material_cache* cache) {
+    if (!cache)
+        return;
+    ++cache->frame;
+    size_t kept = 0;
+    for (size_t i = 0; i < cache->materials.size(); ++i) {
+        if (cache->frame - cache->materials[i].used > frames_kept)
+            sl_material_release(cache->materials[i].handle);
+        else
+            cache->materials[kept++] = cache->materials[i];
+    }
+    (void)cache->materials.resize(kept); // shrinking cannot fail
+}

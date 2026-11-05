@@ -315,12 +315,12 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
 #### Step 2d: normal matrices
 
 - **Does:** a transform can carry its own normal matrix, GX's, for lighting and for skinned attributes.
-- **Files:** `include/sonar/render.h`; `src/core/render/frame.hpp`, `renderer.cpp`, `render_api.cpp`, `resolve.cpp`, `gpu_sink.cpp`; `shaders/mesh.hlsli`; `tests/gpu/render_test.cpp`, `tests/unit/core/render_test.cpp`, `render_c.c`.
+- **Files:** `include/sonar/render.h`; `src/core/render/render.hpp`, `frame.hpp`, `renderer.cpp`, `render_api.cpp`, `resolve.cpp`, `null_sink.cpp`, `gpu_sink.cpp`; `shaders/mesh.hlsli`; `tests/gpu/render_test.cpp`, `tests/unit/core/render_test.cpp`, `render_c.c`.
 - **Declarations:**
   - `SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* normal);`
   - Appended to `sl_resolved_frame`: `const sl_mat34* normal_xforms; /* indexed as xforms: the normal matrix set, or the transform's own matrix; NULL when the frame sets none */`.
 - **Behavior:**
-  - **Setting:** GX's normal matrix for a transform of this frame; its translation is ignored. Once per transform per frame. `SL_ERROR_INVALID_ARGUMENT` for a NULL frame or normal, a frame not being recorded, a transform not of this frame, an element that is not finite, or a second call for the same transform; `SL_ERROR_NOT_INITIALIZED` when the module is stopped. A refusal of a call with a frame counts as a problem, as `sl_frame_draw`'s do.
+  - **Setting:** GX's normal matrix for a transform of this frame; its translation is ignored. Once per transform per frame. `SL_ERROR_INVALID_ARGUMENT` for a NULL frame or normal, a frame not being recorded, a transform not of this frame, an element that is not finite, or a second call for the same transform; `SL_ERROR_NOT_INITIALIZED` when the module is stopped. Each refusal counts as a problem but a NULL normal, as `sl_frame_draw`'s count all but a NULL desc.
   - **Use:** a rigid draw's lighting and emboss take the eye normal, binormal and tangent through the view's rotation times its first transform's N, as GX takes all three through the normal matrix; its generators still read model-space attributes. A frame mesh draw is a rigid draw here. A skinned draw takes its normal, binormal and tangent to world space through its joint's N in place of the joint's 3x3, and to view space through the view's rotation.
   - **Blending:** element by element when the transform blends and both frames set one; else the current frame's.
   - **Hash:** a trailing section after the instances', written only when the frame sets a normal matrix: for each transform in recorded order, u32 1 and N's twelve floats row by row when it has one set, else u32 0. The seed is unchanged.

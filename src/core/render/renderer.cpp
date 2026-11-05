@@ -16,13 +16,14 @@
 
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
-           draws.resize(caps.draws) && combiner_params.resize(caps.draws) && refs.resize(caps.xform_refs) &&
-           texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) && forgets.resize(caps.snaps) &&
-           owners.resize(caps.owner_depth) && trs.resize(caps.xforms) && local.resize(caps.xforms) &&
-           snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) && xform_draw.resize(caps.xforms) &&
-           next_draw.resize(caps.draws) && order.resize(caps.draws) && batch.resize(caps.draws) &&
-           draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) &&
-           copies.resize(caps.copies) && copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
+           draws.resize(caps.draws) && combiner_params.resize(caps.draws) && draw_instances.resize(caps.draws) &&
+           refs.resize(caps.xform_refs) && texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) &&
+           forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
+           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) &&
+           xform_draw.resize(caps.xforms) && next_draw.resize(caps.draws) && instance_sorted.resize(caps.draws) &&
+           order.resize(caps.draws) && batch.resize(caps.draws) && draw_keys.resize(caps.draws) &&
+           view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) && copies.resize(caps.copies) &&
+           copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
            mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
            mesh_ids.resize(caps.frame_meshes) && mesh_data.resize(caps.frame_mesh_bytes) &&
            mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes) &&
@@ -34,10 +35,10 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
-    mesh_count = mesh_data_bytes = light_count = light_ref_count = 0;
+    mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
-    sorted_count = mesh_sorted_count = 0;
+    sorted_count = mesh_sorted_count = instance_sorted_count = 0;
     hash = 0;
     problems = 0;
 }
@@ -186,6 +187,67 @@ bool valid_texture(const sl_texture_desc& desc) {
            (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1));
 }
 
+// Whether sl_frame_draw takes a draw's texture bindings, texture matrices and lights in frame f. Its view and
+// transforms are checked apart.
+bool valid_references(const Frame& f, const sl_draw_desc& desc) {
+    bool valid = (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES &&
+                 (desc.texture_xform_count == 0 || desc.texture_xforms) &&
+                 desc.texture_xform_count <= 2 * SL_COMBINER_MAX_TEXGENS && (desc.light_count == 0 || desc.lights) &&
+                 desc.light_count <= SL_COMBINER_MAX_LIGHTS;
+    // A texture matrix's zero handle is the identity.
+    for (uint32_t i = 0; valid && i < desc.texture_xform_count; ++i)
+        valid = desc.texture_xforms[i].id <= f.xform_count;
+    // As is a light's: it adds nothing.
+    for (uint32_t i = 0; valid && i < desc.light_count; ++i)
+        valid = desc.lights[i].id <= f.light_count;
+    return valid;
+}
+
+// Whether an instance leaves section s out.
+bool skipped(const sl_instance_desc& desc, uint32_t s) {
+    return desc.sections && (desc.sections[s].flags & SL_SECTION_SKIP);
+}
+
+// The draw an instance records for section s, its transforms the instance's joints before the section's joint map.
+sl_draw_desc section_draw(const Model& model, uint32_t s, const sl_instance_desc& desc) {
+    const sl_model_section& section = model.sections[s];
+    sl_draw_desc d{};
+    d.mesh = model.meshes[section.mesh];
+    d.range = section.range;
+    d.material = section.material;
+    d.xforms = desc.joints;
+    d.xform_count = section.joints ? section.joint_count : desc.joint_count;
+    d.color = section.color;
+    d.cls = section.cls;
+    d.flags = section.flags;
+    d.textures = section.textures;
+    d.texture_count = section.texture_count;
+    d.combiner_params = section.combiner_params;
+    d.anchor = desc.anchor;
+    if (!desc.sections)
+        return d;
+    const sl_instance_section& o = desc.sections[s];
+    if (o.mesh.id) {
+        d.mesh = o.mesh;
+        d.range = o.range;
+    }
+    if (o.material.id)
+        d.material = o.material;
+    if (o.color)
+        d.color = *o.color;
+    if (o.combiner_params)
+        d.combiner_params = o.combiner_params;
+    if (o.texture_count) {
+        d.textures = o.textures;
+        d.texture_count = o.texture_count;
+    }
+    d.texture_xforms = o.texture_xforms;
+    d.texture_xform_count = o.texture_xform_count;
+    d.lights = o.lights;
+    d.light_count = o.light_count;
+    return d;
+}
+
 // A copy's format, flags, filter and gamma; its view, texture and source are checked elsewhere.
 bool valid_copy(const sl_copy_desc& desc) {
     const uint32_t format = raw(desc.format);
@@ -325,11 +387,14 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     const uint32_t max_textures = std::min(or_default(desc.max_textures, default_resources), handle_max_slots);
     resources_.materials = HandlePool<Material, 256>(max_materials);
     resources_.textures = HandlePool<Texture, 256>(max_textures);
+    const uint32_t max_models = std::min(or_default(desc.max_models, default_resources), handle_max_slots);
+    models_ = HandlePool<Model, 256>(max_models);
 
     for (Frame& frame : frames_)
         if (!frame.allocate(caps_))
             return SL_ERROR_OUT_OF_MEMORY;
-    if (!forgets_.resize(caps_.snaps) || !pending_.resize(size_t{max_meshes} + max_materials + max_textures) ||
+    if (!forgets_.resize(caps_.snaps) ||
+        !pending_.resize(size_t{max_meshes} + max_materials + max_textures + max_models) ||
         !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
         !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
@@ -372,6 +437,7 @@ void Renderer::shutdown() {
     resources_.meshes.clear();
     resources_.materials.clear();
     resources_.textures.clear();
+    models_.clear();
     sink_->destroy();
     sink_ = nullptr;
     recording_ = nullptr;
@@ -515,6 +581,70 @@ void Renderer::texture_release(sl_texture texture) {
     collect();
 }
 
+sl_model Renderer::model_create(const sl_model_desc& desc) {
+    bool valid = desc.mesh_count && desc.meshes && desc.section_count && desc.sections && desc.joint_count;
+    size_t textures = 0, joints = 0, params = 0;
+    for (uint32_t s = 0; valid && s < desc.section_count; ++s) {
+        const sl_model_section& section = desc.sections[s];
+        valid = section.mesh < desc.mesh_count && (section.joint_count == 0 || section.joints) &&
+                section.texture_count <= SL_DRAW_MAX_TEXTURES && (section.texture_count == 0 || section.textures);
+        for (uint32_t n = 0; valid && n < section.joint_count; ++n)
+            valid = section.joints[n] < desc.joint_count;
+        textures += section.texture_count;
+        joints += section.joint_count;
+        params += section.combiner_params ? 1 : 0;
+    }
+    if (!valid)
+        return {0};
+    collect();
+    const uint32_t id = models_.create();
+    if (!id)
+        return {0};
+    Model& m = *models_.get(id);
+    if (!m.meshes.assign(desc.meshes, desc.mesh_count) || !m.sections.assign(desc.sections, desc.section_count) ||
+        !m.textures.resize(textures) || !m.joints.resize(joints) || !m.combiner_params.resize(params)) {
+        (void)models_.destroy(id);
+        return {0};
+    }
+    // A joint map of no joints stays one, apart from NULL: its draws have no transforms.
+    static constexpr uint32_t no_joints = 0;
+    textures = joints = params = 0;
+    for (sl_model_section& section : m.sections) {
+        if (section.texture_count) {
+            std::memcpy(&m.textures[textures], section.textures, sizeof(sl_texture_binding) * section.texture_count);
+            section.textures = &m.textures[textures];
+            textures += section.texture_count;
+        } else {
+            section.textures = nullptr;
+        }
+        if (section.joint_count) {
+            std::memcpy(&m.joints[joints], section.joints, sizeof(uint32_t) * section.joint_count);
+            section.joints = &m.joints[joints];
+            joints += section.joint_count;
+        } else if (section.joints) {
+            section.joints = &no_joints;
+        }
+        if (section.combiner_params) {
+            m.combiner_params[params] = *section.combiner_params;
+            section.combiner_params = &m.combiner_params[params++];
+        }
+    }
+    m.joint_count = desc.joint_count;
+    copy_name(m.name, desc.debug_name);
+    live_models_.fetch_add(1, std::memory_order_relaxed);
+    return {id};
+}
+
+void Renderer::model_release(sl_model model) {
+    Model* m = models_.get(model.id);
+    if (!m || m->released)
+        return;
+    m->released = true;
+    m->last_serial = serial_;
+    pending_[pending_count_++] = {model.id, Kind::model};
+    collect();
+}
+
 void Renderer::tick(uint64_t sim_ns, bool latch) {
     tick_sim_ns_.store(sim_ns, std::memory_order_release);
     if (!latch)
@@ -550,6 +680,7 @@ void Renderer::collect() {
         case Kind::mesh: last = resources_.meshes.get(p.id)->last_serial; break;
         case Kind::material: last = resources_.materials.get(p.id)->last_serial; break;
         case Kind::texture: last = resources_.textures.get(p.id)->last_serial; break;
+        case Kind::model: last = models_.get(p.id)->last_serial; break;
         }
         if (last >= oldest) {
             pending_[kept++] = p;
@@ -570,6 +701,10 @@ void Renderer::collect() {
             (void)resources_.textures.destroy(p.id);
             sink_->texture_destroyed(p.id);
             textures_.fetch_sub(1, std::memory_order_relaxed);
+            break;
+        case Kind::model:
+            (void)models_.destroy(p.id);
+            live_models_.fetch_sub(1, std::memory_order_relaxed);
             break;
         }
     }
@@ -645,18 +780,9 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
     bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms) &&
-                 (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES &&
-                 (desc.texture_xform_count == 0 || desc.texture_xforms) &&
-                 desc.texture_xform_count <= 2 * SL_COMBINER_MAX_TEXGENS && (desc.light_count == 0 || desc.lights) &&
-                 desc.light_count <= SL_COMBINER_MAX_LIGHTS;
+                 valid_references(*frame, desc);
     for (uint32_t i = 0; valid && i < desc.xform_count; ++i)
         valid = desc.xforms[i].id != 0 && desc.xforms[i].id <= frame->xform_count;
-    // A texture matrix's zero handle is the identity.
-    for (uint32_t i = 0; valid && i < desc.texture_xform_count; ++i)
-        valid = desc.texture_xforms[i].id <= frame->xform_count;
-    // As is a light's: it adds nothing.
-    for (uint32_t i = 0; valid && i < desc.light_count; ++i)
-        valid = desc.lights[i].id <= frame->light_count;
     if (!valid) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
@@ -668,13 +794,71 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
+    store_draw(frame, view, desc, nullptr, {});
+    return SL_OK;
+}
+
+sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc& desc) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const Model* model = models_.get(desc.model.id);
+    bool valid = view.id != 0 && view.id <= frame->view_count && model && !model->released &&
+                 desc.joint_count == model->joint_count && desc.joints;
+    for (uint32_t i = 0; valid && i < desc.joint_count; ++i)
+        valid = desc.joints[i].id != 0 && desc.joints[i].id <= frame->xform_count;
+    // Each section's draw is checked as sl_frame_draw checks one, and what they take of the frame is added up, so
+    // the instance is recorded whole or not at all.
+    const uint32_t section_count = valid ? static_cast<uint32_t>(model->sections.size()) : 0;
+    uint64_t draws = 0, refs = 0, textures = 0, lights = 0;
+    for (uint32_t s = 0; valid && s < section_count; ++s) {
+        if (skipped(desc, s))
+            continue;
+        const sl_draw_desc d = section_draw(*model, s, desc);
+        valid = valid_references(*frame, d);
+        ++draws;
+        refs += uint64_t{d.xform_count} + d.texture_xform_count;
+        textures += d.texture_count;
+        lights += d.light_count;
+    }
+    if (!valid) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (draws > caps_.draws - frame->draw_count || refs > caps_.xform_refs - frame->ref_count ||
+        textures > caps_.texture_refs - frame->texture_ref_count ||
+        lights > caps_.light_refs - frame->light_ref_count) {
+        count_overflow();
+        return SL_ERROR_BUSY;
+    }
+    uint64_t id = desc.id;
+    if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
+        OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
+        id = sl_id_make(owner.owner, owner.next_instance++);
+    }
+    const uint32_t instance = ++frame->instance_count;
+    for (uint32_t s = 0; s < section_count; ++s) {
+        if (skipped(desc, s))
+            continue;
+        store_draw(frame, view, section_draw(*model, s, desc), model->sections[s].joints,
+                   {id, desc.model.id, s, instance});
+        ++frame->instance_draws;
+    }
+    return SL_OK;
+}
+
+void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, const uint32_t* joint_map,
+                          const DrawInstance& from) {
     sl_xform* refs = frame->refs.data() + frame->ref_count;
-    if (desc.xform_count)
+    if (joint_map) {
+        for (uint32_t n = 0; n < desc.xform_count; ++n)
+            refs[n] = desc.xforms[joint_map[n]];
+    } else if (desc.xform_count) {
         std::memcpy(refs, desc.xforms, sizeof(sl_xform) * desc.xform_count);
+    }
     sl_xform* texture_refs = refs + desc.xform_count;
     if (desc.texture_xform_count)
         std::memcpy(texture_refs, desc.texture_xforms, sizeof(sl_xform) * desc.texture_xform_count);
-    frame->ref_count += static_cast<uint32_t>(ref_count);
+    frame->ref_count += desc.xform_count + desc.texture_xform_count;
     sl_texture_binding* textures = frame->texture_refs.data() + frame->texture_ref_count;
     if (desc.texture_count)
         std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
@@ -688,6 +872,7 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
         params = &frame->combiner_params[frame->draw_count];
         *params = *desc.combiner_params;
     }
+    frame->draw_instances[frame->draw_count] = from;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
     d.view = view;
     d.desc = desc;
@@ -696,7 +881,6 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     d.desc.combiner_params = params;
     d.desc.texture_xforms = desc.texture_xform_count ? texture_refs : nullptr;
     d.desc.lights = desc.light_count ? lights : nullptr;
-    return SL_OK;
 }
 
 sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
@@ -808,7 +992,7 @@ void Renderer::owner_begin(Frame* frame, uint64_t owner) {
     if (!recording(frame))
         return;
     if (frame->owner_depth < caps_.owner_depth)
-        frame->owners[frame->owner_depth] = {owner, 0, 0};
+        frame->owners[frame->owner_depth] = {owner, 0, 0, 0};
     else
         ++frame->owner_overflows;
     ++frame->owner_depth;
@@ -963,12 +1147,31 @@ void Renderer::prepare(Frame& f) {
     for (uint32_t d = f.draw_count; d-- > 0;) {
         const sl_draw_desc& draw = f.draws[d].desc;
         f.next_draw[d] = UINT32_MAX;
-        if (draw.xform_count) {
+        if (draw.xform_count && f.draw_instances[d].id == 0) {
             const uint32_t x = draw.xforms[0].id - 1;
             f.next_draw[d] = first_draw[x];
             first_draw[x] = d;
         }
     }
+    // The draws of instances with an id match by it instead, sorted. An id given to more than one instance matches
+    // nothing, so all its draws are marked.
+    InstanceKey* keys = f.instance_sorted.data();
+    uint32_t k = 0;
+    for (uint32_t d = 0; d < f.draw_count; ++d)
+        if (const DrawInstance& from = f.draw_instances[d]; from.id)
+            keys[k++] = {from.id, from.model, from.section, d, 0};
+    std::sort(keys, keys + k, [](const InstanceKey& a, const InstanceKey& b) {
+        return instance_before(a, b) || (!instance_before(b, a) && a.draw < b.draw);
+    });
+    for (uint32_t first = 0, end = 0; first < k; first = end) {
+        const uint32_t instance = f.draw_instances[keys[first].draw].instance;
+        bool shared = false;
+        for (end = first + 1; end < k && keys[end].id == keys[first].id; ++end)
+            shared = shared || f.draw_instances[keys[end].draw].instance != instance;
+        for (uint32_t r = first; shared && r < end; ++r)
+            keys[r].repeated = 1;
+    }
+    f.instance_sorted_count = k;
     const uint64_t* snaps = f.snaps.data();
     const uint64_t* forgets = f.forgets.data();
     for (uint32_t i = 0; i < f.xform_count; ++i) {
@@ -1048,6 +1251,7 @@ void Renderer::stats(sl_render_stats& out) const {
     out.meshes = meshes_.load(std::memory_order_relaxed);
     out.materials = materials_.load(std::memory_order_relaxed);
     out.textures = textures_.load(std::memory_order_relaxed);
+    out.models = live_models_.load(std::memory_order_relaxed);
     out.pending_releases = pending_releases_.load(std::memory_order_relaxed);
     out.prepare_ns = prepare_ns_.load(std::memory_order_relaxed);
     out.present_waits = present_waits_.load(std::memory_order_relaxed);

@@ -19,8 +19,9 @@
 // Matching. The presenter matches the current frame's transforms with the previous frame's by merge-join once per
 // pair of frames, decides which snap and why, and then blends at each present's alpha. Two snaps are decided for the
 // pair as a whole: a history gap, from the simulation times the runtime's ticks stamp on each frame, and a camera cut
-// detected per view. Draws match through their first transform, and those whose color or combiner parameters
-// changed blend them too. Frame meshes match by id, as transforms do.
+// detected per view. Draws match through their first transform, and those of instances with an id by the instance's
+// id, model and section; those whose color or combiner parameters changed blend them too. Frame meshes match by id,
+// as transforms do.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
 // Nothing allocates after init(), except creating resources.
@@ -29,6 +30,7 @@
 #include "render/frame.hpp"
 #include "render/sink.hpp"
 
+#include <sonar/base/handle_pool.hpp>
 #include <sonar/base/jobs.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
@@ -38,6 +40,21 @@
 #include <mutex>
 
 namespace sonar::render {
+
+// A model (render.h, sl_model_create): copies of its desc's arrays. Each section's textures, joints and combiner
+// parameters point into the vectors here, which never change after create.
+struct Model {
+    Vector<sl_mesh> meshes;
+    Vector<sl_model_section> sections;
+    Vector<sl_texture_binding> textures;
+    Vector<uint32_t> joints;
+    Vector<sl_combiner_params> combiner_params;
+    uint32_t joint_count = 0;
+    char name[debug_name_max] = {};
+    // Once released, as a mesh: frames up to last_serial were begun before the release.
+    bool released = false;
+    uint64_t last_serial = 0;
+};
 
 class Renderer {
   public:
@@ -56,11 +73,14 @@ class Renderer {
     void material_release(sl_material material);
     sl_texture texture_create(const sl_texture_desc& desc);
     void texture_release(sl_texture texture);
+    sl_model model_create(const sl_model_desc& desc);
+    void model_release(sl_model model);
 
     Frame* frame_begin();
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
     sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
+    sl_result instance(Frame* frame, sl_view view, const sl_instance_desc& desc);
     sl_mesh frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
     sl_mesh frame_particles(Frame* frame, uint64_t id, const sl_particle* particles, uint32_t count);
     sl_result copy(Frame* frame, const sl_copy_desc& desc);
@@ -102,7 +122,7 @@ class Renderer {
     static constexpr uint32_t slot_count = frame_slots;
     static constexpr uint32_t none = UINT32_MAX;
 
-    enum class Kind : uint8_t { mesh, material, texture };
+    enum class Kind : uint8_t { mesh, material, texture, model };
     struct Pending {
         uint32_t id;
         Kind kind;
@@ -110,6 +130,10 @@ class Renderer {
 
     // The frame being recorded, when `frame` is it; counts a refused call otherwise.
     bool recording(const Frame* frame);
+    // Copies a checked draw that fits into the frame being recorded, from the instance `from`. With a joint map, the
+    // draw's transform n is desc.xforms[joint_map[n]].
+    void store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, const uint32_t* joint_map,
+                    const DrawInstance& from);
     // Copies a checked frame mesh into the frame being recorded, with its id: the handle, or the zero handle counted
     // as an overflow.
     sl_mesh store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
@@ -139,6 +163,7 @@ class Renderer {
     float snap_distance_ = 0.0f;
     RenderSink* sink_ = nullptr;
     Resources resources_;
+    HandlePool<Model, 256> models_; // game thread
     Frame frames_[slot_count];
 
     // Game thread.
@@ -227,6 +252,7 @@ class Renderer {
     std::atomic<uint32_t> meshes_{0};
     std::atomic<uint32_t> materials_{0};
     std::atomic<uint32_t> textures_{0};
+    std::atomic<uint32_t> live_models_{0};
     std::atomic<uint32_t> pending_releases_{0};
     std::atomic<uint32_t> duplicate_logs_{0}; // frames whose repeated ids were logged
     std::atomic<uint64_t> prepare_ns_{0};

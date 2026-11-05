@@ -313,6 +313,13 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u64(f.snaps[i]);
     for (uint32_t i = 0; i < f.forget_count; ++i)
         w.u64(f.forgets[i]);
+    // Only a frame with instance draws has this, so frames without them hash as before.
+    for (uint32_t d = 0; f.instance_draws && d < f.draw_count; ++d) {
+        const DrawInstance& from = f.draw_instances[d];
+        w.u64(from.id);
+        w.u32(from.model);
+        w.u32(from.section);
+    }
     w.flush();
     return sl_hash_digest(&state);
 }

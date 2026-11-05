@@ -25,7 +25,7 @@
    black bars (rendering.md, GPU sink). With no window it renders all the same, for captures and tests
    (sl_render_read_pixels).
 
-   Not covered yet: render targets other than the main one and the 2D layer, queries and instancing. */
+   Not covered yet: render targets other than the main one and the 2D layer, and queries. */
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
@@ -179,6 +179,7 @@ typedef struct sl_render_desc {
                             scale, snaps; 0: never by distance */
     const char* pipeline_cache; /* the GPU sink's pipeline list, a host path (rendering.md, Pipelines); NULL:
                                    "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
+    uint32_t max_models;        /* live and pending release at once; 0: 4096 */
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
@@ -1100,6 +1101,92 @@ SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
    checked by the sink at submit. Game thread. */
 SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
+/* A model (rendering.md, Retained models): meshes and sections made once, which each frame records instances of. A
+   zero handle is invalid; a released one is stale. */
+typedef struct sl_model {
+    uint32_t id;
+} sl_model;
+
+/* One draw of a model: a range of one of its meshes in a material, with its textures and values, by some of the
+   instance's joints. */
+typedef struct sl_model_section {
+    uint32_t mesh; /* index into the model's meshes */
+    sl_range range;
+    sl_material material;               /* 0: every instance gives one */
+    const sl_texture_binding* textures; /* at most SL_DRAW_MAX_TEXTURES. Copied. */
+    uint32_t texture_count;
+    const uint32_t* joints; /* draw transform n is the instance's joints[joints[n]]; NULL: the instance's joints */
+    uint32_t joint_count;
+    sl_vec4 color;
+    const sl_combiner_params* combiner_params; /* Copied; NULL: none */
+    sl_draw_class cls;
+    uint32_t flags; /* SL_DRAW_* */
+} sl_model_section;
+
+typedef struct sl_model_desc {
+    const sl_mesh* meshes; /* copied */
+    uint32_t mesh_count;
+    const sl_model_section* sections; /* copied */
+    uint32_t section_count;
+    uint32_t joint_count; /* the transforms each instance gives */
+    const char* debug_name;
+} sl_model_desc;
+
+/* Creates a model. It holds its meshes' and materials' handles, not the resources: the sink checks them at submit,
+   as a draw's. The zero handle when the module is stopped, desc is NULL, mesh_count is 0 or meshes NULL,
+   section_count is 0 or sections NULL, joint_count is 0, max_models are alive, or a section has a mesh index
+   past mesh_count, a joint index not below joint_count, a joint_count without joints, more than
+   SL_DRAW_MAX_TEXTURES texture bindings or a texture_count without them. Game thread. */
+SL_API sl_model sl_model_create(const sl_model_desc* desc);
+/* Releases a model, as sl_mesh_release: it is destroyed once no queued or presented frame can refer to it.
+   Instances of it can no longer be recorded. A stale or zero handle is ignored. Game thread. */
+SL_API void sl_model_release(sl_model model);
+
+#define SL_SECTION_SKIP 0x1u /* sl_instance_section.flags: the section draws nothing */
+
+/* What one instance changes of one section: each field left 0 or NULL keeps the section's. */
+typedef struct sl_instance_section {
+    uint32_t flags;
+    sl_material material;                      /* 0: the section's */
+    const sl_vec4* color;                      /* NULL: the section's */
+    const sl_combiner_params* combiner_params; /* NULL: the section's */
+    const sl_texture_binding* textures;        /* with texture_count 0: the section's */
+    uint32_t texture_count;
+    const sl_xform* texture_xforms; /* as sl_draw_desc's; the section has none */
+    uint32_t texture_xform_count;
+    const sl_light* lights; /* as sl_draw_desc's; the section has none */
+    uint32_t light_count;
+    sl_mesh mesh; /* a frame mesh in place of the section's mesh and range; 0: the section's */
+    sl_range range;
+} sl_instance_section;
+
+typedef struct sl_instance_desc {
+    sl_model model;
+    const sl_xform* joints;              /* transforms of this frame */
+    uint32_t joint_count;                /* the model's */
+    const sl_instance_section* sections; /* NULL, or one per section */
+    sl_anchor anchor;
+    uint64_t id;
+} sl_instance_desc;
+
+/* Adds an instance of a model in a view of this frame: one draw per section not skipped, in section order, each as
+   sl_frame_draw records it. A draw takes the section's mesh, range, material, textures, color, combiner parameters,
+   class and flags, where the instance's section does not give its own, the instance's anchor, and its transforms
+   from the instance's joints through the section's joint map.
+
+   `id` is its identity: 0 inside an owner gives SL_ID(owner, n), n counting that owner's instances from 0 apart
+   from its transforms and frame meshes, and 0 outside any owner gives none, so its draws match as other draws do.
+   With an id, each of its draws matches the previous frame's draw of the same instance id, model and section,
+   whatever order the instances were recorded in, and blends when both draw the same range of the same mesh in the
+   same material and its first transform blends. An id given to more than one instance in a frame matches nothing
+   in it or in the next frame. sl_xform_forget stops an owner's instances matching.
+
+   SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view not of this frame, a zero, stale or released model, a
+   joint_count other than the model's, a zero joint or one not of this frame, and an instance section's texture, texture
+   matrix or light counts or handles sl_frame_draw refuses; SL_ERROR_BUSY, recording nothing of it, when its draws do
+   not fit in the frame's draws, transform, texture or light references. Game thread. */
+SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc);
+
 /* Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing
    (rendering.md, Immediate geometry). The desc is as sl_mesh_create's, except that the vertices, and the indices
    of an indexed mesh, are required; both are copied into the frame. Joints (SL_VERTEX_JOINTS) make the desc
@@ -1211,9 +1298,9 @@ SL_API sl_result sl_xform_snap(sl_frame* frame, uint64_t id);
 SL_API sl_result sl_camera_cut(sl_frame* frame, sl_view view);
 /* Nothing in this frame blends, cameras included: a scene load. Game thread. */
 SL_API void sl_frame_snap_all(sl_frame* frame);
-/* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform or frame mesh of
-   SL_ID(owner, n) matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between submits.
-   Game thread. */
+/* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform, frame mesh or
+   instance of SL_ID(owner, n) matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between
+   submits. Game thread. */
 SL_API sl_result sl_xform_forget(uint64_t owner);
 
 /* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first
@@ -1316,6 +1403,7 @@ typedef struct sl_render_stats {
     uint64_t present_wait_ns; /* and how long they waited */
     uint64_t begin_waits;     /* sl_frame_begin calls that waited for one */
     uint64_t begin_wait_ns;
+    uint32_t models; /* alive, counting those pending release */
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

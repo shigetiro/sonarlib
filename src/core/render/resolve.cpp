@@ -293,6 +293,28 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 blended_draws_[blended_count_++] = d;
             }
         }
+    // An instance's draw with an id matches by merge-join on (instance id, model, section), on the same terms, and
+    // when its first transform blends. An id given to more than one instance in either frame, or whose owner was
+    // forgotten, matches nothing.
+    const uint64_t* forgets = cur.forgets.data();
+    for (uint32_t k = 0, j = 0; prev && k < cur.instance_sorted_count; ++k) {
+        const InstanceKey& c = cur.instance_sorted[k];
+        while (j < prev->instance_sorted_count && instance_before(prev->instance_sorted[j], c))
+            ++j;
+        if (j == prev->instance_sorted_count || instance_before(c, prev->instance_sorted[j]))
+            continue;
+        const InstanceKey& p = prev->instance_sorted[j];
+        if (c.repeated || p.repeated || std::binary_search(forgets, forgets + cur.forget_count, owner_prefix(c.id)))
+            continue;
+        const sl_draw_desc& a = prev->draws[p.draw].desc;
+        const sl_draw_desc& b = cur.draws[c.draw].desc;
+        if (b.xform_count == 0 || xform_cause_[b.xforms[0].id - 1] != SL_SNAP_NONE || a.mesh.id != b.mesh.id ||
+            a.material.id != b.material.id || a.range.first != b.range.first || a.range.count != b.range.count ||
+            !params_changed(a, b))
+            continue;
+        draw_match_[c.draw] = p.draw;
+        blended_draws_[blended_count_++] = c.draw;
+    }
     if (blended_count_) {
         std::copy(cur.draws.data(), cur.draws.data() + cur.draw_count, out_draws_.data());
         std::fill(draw_blends_.data(), draw_blends_.data() + cur.draw_count, uint8_t{0});

@@ -123,6 +123,16 @@ void sl_texture_release(sl_texture texture) {
         r->texture_release(texture);
 }
 
+sl_model sl_model_create(const sl_model_desc* desc) {
+    Use r;
+    return r && desc ? r->model_create(*desc) : sl_model{0};
+}
+
+void sl_model_release(sl_model model) {
+    if (Use r; r)
+        r->model_release(model);
+}
+
 sl_frame* sl_frame_begin(void) {
     Use r;
     return r ? r->frame_begin() : nullptr;
@@ -148,6 +158,13 @@ sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc)
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     return desc ? r->draw(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc) {
+    Use r;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? r->instance(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {

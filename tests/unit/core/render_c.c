@@ -121,12 +121,34 @@ int sl_test_render_c(void) {
     sl_material_cache_frame(cache);
     sl_material_cache_destroy(cache);
 
+    /* A model of the triangle, and two instances of it by one joint: the second skips its only section. */
+    sl_model_section section = {.mesh = 0, .material = material, .color = {1, 1, 1, 1}, .cls = SL_DRAW_CLASS_WORLD};
+    sl_model_desc model_desc = {
+        .meshes = &mesh, .mesh_count = 1, .sections = &section, .section_count = 1, .joint_count = 1};
+    sl_model model = sl_model_create(&model_desc);
+    frame = sl_frame_begin();
+    sl_view_desc model_view = {.viewport = {0, 0, 320, 240, 0, 1}};
+    view = sl_frame_view(frame, &model_view);
+    sl_mat34 world = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    sl_xform joint = sl_xform_set(frame, 7, &world, 0);
+    sl_instance_section skip = {.flags = SL_SECTION_SKIP};
+    sl_instance_desc instance = {.model = model, .joints = &joint, .joint_count = 1, .id = SL_ID(3, 0)};
+    sl_instance_desc skipped = {.model = model, .joints = &joint, .joint_count = 1, .sections = &skip};
+    ok = ok && model.id != 0 && frame && sl_frame_instance(frame, view, &instance) == SL_OK &&
+         sl_frame_instance(frame, view, &skipped) == SL_OK && sl_frame_submit(frame) == SL_OK;
+    sl_render_get_stats(&stats);
+    ok = ok && stats.models == 1 && stats.problems == 4 && sl_render_present(1.0f, &resolved) == SL_OK &&
+         resolved.draw_count == 1 && resolved.draws[0].desc.xform_count == 1 &&
+         resolved.draws[0].desc.xforms[0].id == joint.id;
+    sl_model_release(model);
+
     sl_mesh_release(mesh);
     sl_material_release(material);
     sl_texture_release(texture);
     sl_texture_release(target);
     sl_shutdown();
     sl_render_get_stats(&stats);
-    ok = ok && !sl_render_is_initialized() && stats.frames_submitted == 0 && sl_frame_begin() == NULL;
+    ok = ok && !sl_render_is_initialized() && stats.frames_submitted == 0 && sl_frame_begin() == NULL &&
+         sl_model_create(&model_desc).id == 0 && sl_frame_instance(NULL, view, &instance) == SL_ERROR_NOT_INITIALIZED;
     return ok ? 0 : 2;
 }

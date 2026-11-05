@@ -69,8 +69,27 @@ struct IdIndex {
 
 struct OwnerEntry {
     uint64_t owner;
-    uint32_t next;      // the next ordinal for an id-0 transform
-    uint32_t next_mesh; // and for an id-0 frame mesh
+    uint32_t next;          // the next ordinal for an id-0 transform
+    uint32_t next_mesh;     // and for an id-0 frame mesh
+    uint32_t next_instance; // and for an id-0 instance
+};
+
+// The instance that recorded a draw (sl_frame_instance), and which of its model's sections the draw is: all 0 for a
+// plain draw.
+struct DrawInstance {
+    uint64_t id;       // the instance's; 0: none
+    uint32_t model;    // its model's handle
+    uint32_t section;  // the section's index in the model
+    uint32_t instance; // the frame's instances counted from 1, which tells two instances of one id apart
+};
+
+// A draw of an instance with an id, for matching by merge-join: its instance's id, model and section, then the draw.
+struct InstanceKey {
+    uint64_t id;
+    uint32_t model;
+    uint32_t section;
+    uint32_t draw;
+    uint32_t repeated; // 1: the id is given to more than one instance of the frame, so it matches nothing
 };
 
 } // namespace sonar::render
@@ -93,6 +112,8 @@ struct sl_frame {
     uint32_t light_ref_count = 0;
     uint32_t mesh_count = 0;      // frame meshes
     uint32_t mesh_data_bytes = 0; // of mesh_data
+    uint32_t instance_count = 0;  // sl_frame_instance calls recorded
+    uint32_t instance_draws = 0;  // draws they recorded
     bool snap_all = false;
     sonar::Vector<sl_view_desc> views;
     sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
@@ -101,6 +122,7 @@ struct sl_frame {
     // desc.lights into light_refs, and desc.combiner_params into combiner_params at the draw's own index.
     sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
+    sonar::Vector<sonar::render::DrawInstance> draw_instances; // per draw
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;
     sonar::Vector<sl_copy_desc> copies;
@@ -135,9 +157,12 @@ struct sl_frame {
     sonar::Vector<uint32_t> mesh_particles;
     sonar::Vector<sonar::render::IdIndex> particle_sorted;
     // The draws whose first transform each transform is, in recorded order: xform_draw[x] is the first and
-    // next_draw[d] the one after d, UINT32_MAX ending the list. Draws match the previous frame's through them.
+    // next_draw[d] the one after d, UINT32_MAX ending the list. Draws match the previous frame's through them, except
+    // those of instances with an id, which match through instance_sorted, by instance id, model and section.
     sonar::Vector<uint32_t> xform_draw;
     sonar::Vector<uint32_t> next_draw;
+    sonar::Vector<sonar::render::InstanceKey> instance_sorted;
+    uint32_t instance_sorted_count = 0;
     // The order sinks draw in (rendering.md, Ordering): draw indices, each view's in turn. view_first[v] is view v's
     // first, and view_first[view_count] one past the last. Each run of order-independent draws is grouped so draws
     // that differ only in their transforms and anchor are next to each other, as a batch; batch[k] is the length of
@@ -163,6 +188,15 @@ using Frame = sl_frame;
 
 // The prefix of every id SL_ID(owner, n) gives: bits 24 to 63.
 constexpr uint64_t owner_prefix(uint64_t id) { return id >> 24; }
+
+// Whether instance draw a comes before b by instance id, model and section, the order they match in.
+constexpr bool instance_before(const InstanceKey& a, const InstanceKey& b) {
+    if (a.id != b.id)
+        return a.id < b.id;
+    if (a.model != b.model)
+        return a.model < b.model;
+    return a.section < b.section;
+}
 
 // A frame mesh's handle is its index + 1 with generation 0, which no pooled handle has: resource lookups refuse it.
 constexpr bool is_frame_mesh(uint32_t id) { return id != 0 && handle_generation(id) == 0; }

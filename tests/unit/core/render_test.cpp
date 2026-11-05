@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <thread>
 
@@ -2618,6 +2619,670 @@ TEST_CASE("a mesh's joints are UINT8X4 of triangles, and a draw of it needs a tr
     CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     CHECK_EQ(stats().problems, 3u);
     CHECK_EQ(stats().frames_invalid, 1u);
+}
+namespace {
+
+const sl_vec4 red = {1.0f, 0.0f, 0.0f, 1.0f}, green = {0.0f, 1.0f, 0.0f, 1.0f}, blue = {0.0f, 0.0f, 1.0f, 1.0f};
+const sl_vec4 white = {1.0f, 1.0f, 1.0f, 1.0f};
+
+bool same_color(const sl_vec4& a, const sl_vec4& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
+// Whether two resolved draws are recorded the same: view, mesh, range, material, transforms, textures, values,
+// class, flags, anchor, texture matrices and lights.
+bool same_draw(const sl_resolved_draw& a, const sl_resolved_draw& b) {
+    const sl_draw_desc& x = a.desc;
+    const sl_draw_desc& y = b.desc;
+    bool same = a.view.id == b.view.id && x.mesh.id == y.mesh.id && x.range.first == y.range.first &&
+                x.range.count == y.range.count && x.material.id == y.material.id && x.xform_count == y.xform_count &&
+                x.texture_count == y.texture_count && same_color(x.color, y.color) &&
+                (x.combiner_params == nullptr) == (y.combiner_params == nullptr) && x.cls == y.cls &&
+                x.flags == y.flags && x.anchor == y.anchor && x.texture_xform_count == y.texture_xform_count &&
+                x.light_count == y.light_count;
+    for (uint32_t i = 0; same && i < x.xform_count; ++i)
+        same = x.xforms[i].id == y.xforms[i].id;
+    for (uint32_t i = 0; same && i < x.texture_count; ++i)
+        same = std::memcmp(&x.textures[i], &y.textures[i], sizeof x.textures[i]) == 0;
+    for (uint32_t i = 0; same && i < x.texture_xform_count; ++i)
+        same = x.texture_xforms[i].id == y.texture_xforms[i].id;
+    for (uint32_t i = 0; same && i < x.light_count; ++i)
+        same = x.lights[i].id == y.lights[i].id;
+    return same &&
+           (!x.combiner_params || std::memcmp(x.combiner_params, y.combiner_params, sizeof *x.combiner_params) == 0);
+}
+
+// What a figure model is made of: two meshes, a material, a texture binding and combiner values.
+struct Figure {
+    sl_mesh a = make_mesh(), b = make_mesh();
+    sl_material material = make_material();
+    sl_texture_binding texture = binding(make_texture());
+    sl_combiner_params params{};
+
+    Figure() { params.konst[0][0] = 7; }
+
+    // Three sections over the two meshes and three joints: all of mesh a by every joint, textured, with combiner
+    // values, as a lit character; part of mesh b by joints 2 and 0; and the start of mesh a by joint 1. The desc
+    // lives on this function's stack, so the model works from its own copy.
+    sl_model create() const {
+        const sl_mesh meshes[2] = {a, b};
+        const uint32_t map1[2] = {2, 0}, map2[1] = {1};
+        const sl_texture_binding bound = texture;
+        const sl_combiner_params values = params;
+        sl_model_section s[3]{};
+        s[0].range = {0, 36};
+        s[0].material = material;
+        s[0].textures = &bound;
+        s[0].texture_count = 1;
+        s[0].color = red;
+        s[0].combiner_params = &values;
+        s[0].cls = SL_DRAW_CLASS_CHARACTER;
+        s[0].flags = SL_DRAW_LIT;
+        s[1].mesh = 1;
+        s[1].range = {6, 12};
+        s[1].material = material;
+        s[1].joints = map1;
+        s[1].joint_count = 2;
+        s[1].color = green;
+        s[2].range = {0, 6};
+        s[2].material = material;
+        s[2].joints = map2;
+        s[2].joint_count = 1;
+        s[2].color = blue;
+        sl_model_desc desc{};
+        desc.meshes = meshes;
+        desc.mesh_count = 2;
+        desc.sections = s;
+        desc.section_count = 3;
+        desc.joint_count = 3;
+        desc.debug_name = "figure";
+        return sl_model_create(&desc);
+    }
+
+    // The three sections' draws by joints j, as sl_frame_draw takes them, written out by hand; `mapped` holds the
+    // three transforms the joint maps pick.
+    void draws(const sl_xform* j, sl_xform* mapped, sl_draw_desc* out) const {
+        mapped[0] = j[2];
+        mapped[1] = j[0];
+        mapped[2] = j[1];
+        out[0] = draw_desc(a, material, j, 3);
+        out[0].range = {0, 36};
+        out[0].textures = &texture;
+        out[0].texture_count = 1;
+        out[0].color = red;
+        out[0].combiner_params = &params;
+        out[0].cls = SL_DRAW_CLASS_CHARACTER;
+        out[0].flags = SL_DRAW_LIT;
+        out[1] = draw_desc(b, material, mapped, 2);
+        out[1].range = {6, 12};
+        out[1].color = green;
+        out[2] = draw_desc(a, material, mapped + 2, 1);
+        out[2].range = {0, 6};
+        out[2].color = blue;
+    }
+};
+
+// Three joints with ids SL_ID(1, 0) to SL_ID(1, 2), at the same place every frame.
+void set_joints(sl_frame* f, sl_xform* j) {
+    for (uint32_t n = 0; n < 3; ++n) {
+        const Mat34 world = place(static_cast<float>(n), 0.0f, 0.0f);
+        j[n] = sl_xform_set(f, SL_ID(1, n), &world, 0);
+    }
+}
+
+sl_instance_desc instance_desc(sl_model model, const sl_xform* joints, uint64_t id = 0) {
+    sl_instance_desc desc{};
+    desc.model = model;
+    desc.joints = joints;
+    desc.joint_count = 3;
+    desc.id = id;
+    return desc;
+}
+
+uint8_t blended(const sl_resolved_frame& r, uint32_t d) { return r.draw_blends ? r.draw_blends[d] : 0; }
+
+} // namespace
+
+TEST_CASE("an instance records the draws its sections give, as sl_frame_draw records them one by one") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    CHECK_EQ(stats().models, 1u);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    (void)sl_frame_view(f, &vd);
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3], mapped[3];
+    set_joints(f, j);
+    sl_instance_desc id = instance_desc(model, j);
+    id.anchor = SL_ANCHOR_RIGHT;
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+    sl_draw_desc d[3];
+    fig.draws(j, mapped, d);
+    for (sl_draw_desc& draw : d) {
+        draw.anchor = SL_ANCHOR_RIGHT;
+        CHECK_EQ(sl_frame_draw(f, view, &draw), SL_OK);
+    }
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 6u);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK(same_draw(r.draws[i], r.draws[i + 3]));
+    // By hand: the joint maps pick joints 2 and 0, then 1.
+    CHECK_EQ(r.draws[1].desc.xform_count, 2u);
+    CHECK_EQ(r.draws[1].desc.xforms[0].id, j[2].id);
+    CHECK_EQ(r.draws[1].desc.xforms[1].id, j[0].id);
+    CHECK_EQ(r.draws[2].desc.xform_count, 1u);
+    CHECK_EQ(r.draws[2].desc.xforms[0].id, j[1].id);
+    CHECK_EQ(r.draws[0].desc.combiner_params->konst[0][0], 7);
+}
+
+TEST_CASE("each instance override replaces its own field, and a skipped section draws nothing") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    const sl_material other = make_material();
+    sl_combiner_params values{};
+    values.konst[0][0] = 9;
+    const sl_texture_binding textures[2] = {binding(make_texture()), binding(make_texture())};
+    const sl_vec4 yellow = {1.0f, 1.0f, 0.0f, 1.0f};
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3], mapped[3];
+    set_joints(f, j);
+    const Mat34 turn = place(0.0f, 0.0f, 0.0f, 0.5f);
+    const sl_xform matrices[2] = {sl_xform_set(f, 0, &turn, 0), {0}};
+    sl_light_desc ld{};
+    ld.xform = j[0];
+    ld.color[3] = 255;
+    const sl_light light = sl_frame_light(f, &ld);
+    const sl_mesh_desc quad = quad_desc();
+    const sl_mesh own = sl_frame_mesh(f, 0, &quad);
+    REQUIRE(own.id != 0);
+    sl_draw_desc base[3];
+    fig.draws(j, mapped, base);
+
+    // One instance per override, of section 0 alone, each followed by section 0's draw with that field changed.
+    constexpr uint32_t kinds = 7;
+    for (uint32_t k = 0; k < kinds; ++k) {
+        sl_instance_section s[3]{};
+        s[1].flags = s[2].flags = SL_SECTION_SKIP;
+        sl_draw_desc want = base[0];
+        switch (k) {
+        case 0: s[0].material = want.material = other; break;
+        case 1:
+            s[0].color = &yellow;
+            want.color = yellow;
+            break;
+        case 2: s[0].combiner_params = want.combiner_params = &values; break;
+        case 3:
+            s[0].textures = want.textures = textures;
+            s[0].texture_count = want.texture_count = 2;
+            break;
+        case 4:
+            s[0].texture_xforms = want.texture_xforms = matrices;
+            s[0].texture_xform_count = want.texture_xform_count = 2;
+            break;
+        case 5:
+            s[0].lights = want.lights = &light;
+            s[0].light_count = want.light_count = 1;
+            break;
+        default:
+            s[0].mesh = want.mesh = own;
+            s[0].range = want.range = {0, 6};
+            break;
+        }
+        sl_instance_desc id = instance_desc(model, j);
+        id.sections = s;
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &want), SL_OK);
+    }
+    // Sections that override nothing are the model's own, as NULL sections are.
+    const sl_instance_section none[3]{};
+    sl_instance_desc id = instance_desc(model, j);
+    id.sections = none;
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+    for (const sl_draw_desc& draw : base)
+        CHECK_EQ(sl_frame_draw(f, view, &draw), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 2 * kinds + 6);
+    for (uint32_t k = 0; k < kinds; ++k)
+        CHECK(same_draw(r.draws[2 * k], r.draws[2 * k + 1]));
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK(same_draw(r.draws[2 * kinds + i], r.draws[2 * kinds + 3 + i]));
+}
+
+TEST_CASE("instances with ids match by id, model and section, whatever order they are recorded in") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    const sl_material other = make_material();
+
+    // Each instance draws all three sections in one color, by the same joints, so only ids tell them apart.
+    struct Shot {
+        uint64_t id;
+        sl_vec4 color;
+        sl_material material; // 0: the sections'
+    };
+    const auto record = [&](std::initializer_list<Shot> shots, uint64_t snap = 0) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_xform j[3];
+        set_joints(f, j);
+        if (snap)
+            CHECK_EQ(sl_xform_snap(f, snap), SL_OK);
+        for (const Shot& shot : shots) {
+            sl_instance_section s[3]{};
+            for (sl_instance_section& section : s) {
+                section.color = &shot.color;
+                section.material = shot.material;
+            }
+            sl_instance_desc id = instance_desc(model, j, shot.id);
+            id.sections = s;
+            CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        }
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    const uint64_t a = SL_ID(5, 0), b = SL_ID(6, 0);
+    const sl_vec4 a_half = {0.5f, 0.5f, 0.0f, 1.0f}; // red to green
+    const sl_vec4 b_half = {0.5f, 0.5f, 1.0f, 1.0f}; // blue to white
+    sl_resolved_frame r;
+
+    // Recorded the other way round, each blends with its own previous draws.
+    record({{a, red, {0}}, {b, blue, {0}}});
+    record({{b, white, {0}}, {a, green, {0}}});
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 6u);
+    for (uint32_t s = 0; s < 3; ++s) {
+        CHECK_EQ(blended(r, s), 1);
+        CHECK_EQ(blended(r, 3 + s), 1);
+        CHECK(same_color(r.draws[s].desc.color, b_half));
+        CHECK(same_color(r.draws[3 + s].desc.color, a_half));
+    }
+
+    // A snapped joint snaps the draws it is first transform of, section 0's; another material blends nothing.
+    record({{b, blue, {0}}, {a, red, other}}, SL_ID(1, 0));
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    const uint8_t snapped[6] = {0, 1, 1, 0, 0, 0};
+    for (uint32_t d = 0; d < 6; ++d)
+        CHECK_EQ(blended(r, d), snapped[d]);
+
+    // An id given to two instances matches nothing, in its frame or the next.
+    record({{a, white, {0}}, {a, white, {0}}, {b, white, {0}}});
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 9u);
+    for (uint32_t d = 0; d < 9; ++d)
+        CHECK_EQ(blended(r, d), d >= 6 ? 1 : 0);
+    record({{a, red, {0}}, {b, red, {0}}});
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t d = 0; d < 6; ++d)
+        CHECK_EQ(blended(r, d), d >= 3 ? 1 : 0);
+
+    // A forgotten owner's instances match nothing.
+    record({{a, white, {0}}, {b, white, {0}}});
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(blended(r, 0), 1);
+    CHECK_EQ(sl_xform_forget(5), SL_OK);
+    record({{a, red, {0}}, {b, red, {0}}});
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t d = 0; d < 6; ++d)
+        CHECK_EQ(blended(r, d), d >= 3 ? 1 : 0);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("an instance's id 0 is SL_ID(owner, n) with its own count, and outside owners it matches as plain draws") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    struct Shot {
+        uint64_t id;
+        sl_vec4 color;
+    };
+    // Plain: section 0's draw before the instances. Owned: the instances under owner 9, after a transform and a
+    // frame mesh of id 0 there.
+    const auto record = [&](std::initializer_list<Shot> shots, bool owned, bool plain = false) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_xform j[3], mapped[3];
+        set_joints(f, j);
+        if (plain) {
+            sl_draw_desc d[3];
+            fig.draws(j, mapped, d);
+            d[0].color = green;
+            CHECK_EQ(sl_frame_draw(f, view, &d[0]), SL_OK);
+        }
+        if (owned) {
+            sl_owner_begin(f, 9);
+            const Mat34 world;
+            CHECK(sl_xform_set(f, 0, &world, 0).id != 0);
+            const sl_mesh_desc quad = quad_desc();
+            CHECK(sl_frame_mesh(f, 0, &quad).id != 0);
+        }
+        for (const Shot& shot : shots) {
+            sl_instance_section s[3]{};
+            for (sl_instance_section& section : s)
+                section.color = &shot.color;
+            sl_instance_desc id = instance_desc(model, j, shot.id);
+            id.sections = s;
+            CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        }
+        if (owned)
+            sl_owner_end(f);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    sl_resolved_frame r;
+
+    // Under owner 9 the two instances are SL_ID(9, 0) and SL_ID(9, 1), whatever its transforms and frame meshes
+    // took: given those ids outside it, in the other order, each blends with its own.
+    record({{0, red}, {0, blue}}, true);
+    record({{SL_ID(9, 1), white}, {SL_ID(9, 0), green}}, false);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 6u);
+    for (uint32_t s = 0; s < 3; ++s) {
+        CHECK_EQ(blended(r, s), 1);
+        CHECK(same_color(r.draws[s].desc.color, {0.5f, 0.5f, 1.0f, 1.0f}));
+        CHECK(same_color(r.draws[3 + s].desc.color, {0.5f, 0.5f, 0.0f, 1.0f}));
+    }
+
+    // Outside owners, id 0 is none: the draws match through their first transforms as plain draws do, so a plain
+    // draw recorded first takes section 0's place among joint 0's draws.
+    record({{0, red}}, false);
+    record({{0, white}}, false, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 4u);
+    const uint8_t plain[4] = {1, 0, 1, 1};
+    for (uint32_t d = 0; d < 4; ++d)
+        CHECK_EQ(blended(r, d), plain[d]);
+    CHECK(same_color(r.draws[0].desc.color, {0.5f, 0.5f, 0.0f, 1.0f}));
+    CHECK(same_color(r.draws[2].desc.color, {1.0f, 0.5f, 0.5f, 1.0f}));
+
+    // The draws of an instance with an id are left out of that: a plain draw after one blends with nothing.
+    record({{SL_ID(4, 0), red}}, false);
+    record({{SL_ID(4, 0), white}}, false, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    const uint8_t apart[4] = {0, 1, 1, 1};
+    for (uint32_t d = 0; d < 4; ++d)
+        CHECK_EQ(blended(r, d), apart[d]);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("models refuse what they cannot draw, instances what sl_frame_draw refuses, and nothing is half recorded") {
+    sl_model_section section{};
+    section.material = sl_material{1};
+    const sl_mesh mesh{1};
+    sl_model_desc good{};
+    good.meshes = &mesh;
+    good.mesh_count = 1;
+    good.sections = &section;
+    good.section_count = 1;
+    good.joint_count = 1;
+    CHECK_EQ(sl_model_create(&good).id, 0u); // the module is stopped
+
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const uint32_t joint = 0, past = 1;
+    sl_texture_binding bound[SL_DRAW_MAX_TEXTURES + 1] = {};
+    for (uint32_t k = 0; k < 10; ++k) {
+        sl_model_desc desc = good;
+        sl_model_section s = section;
+        desc.sections = &s;
+        switch (k) {
+        case 0: desc.mesh_count = 0; break;
+        case 1: desc.meshes = nullptr; break;
+        case 2: desc.section_count = 0; break;
+        case 3: desc.sections = nullptr; break;
+        case 4:
+            s.mesh = 1; // past mesh_count
+            break;
+        case 5: desc.joint_count = 0; break;
+        case 6:
+            s.joints = &past;
+            s.joint_count = 1;
+            break;
+        case 7: s.joint_count = 1; break;
+        case 8:
+            s.textures = bound;
+            s.texture_count = SL_DRAW_MAX_TEXTURES + 1;
+            break;
+        default: s.texture_count = 1; break;
+        }
+        CHECK_EQ(sl_model_create(&desc).id, 0u);
+    }
+    CHECK_EQ(sl_model_create(nullptr).id, 0u);
+    section.joints = &joint;
+    section.joint_count = 1;
+    CHECK(sl_model_create(&good).id != 0); // the same with a joint map that fits
+    CHECK_EQ(stats().models, 1u);
+    CHECK_EQ(stats().problems, 0u);
+
+    const Figure fig;
+    const sl_model model = fig.create(), released = fig.create();
+    REQUIRE(model.id != 0);
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3];
+    set_joints(f, j);
+    sl_model_release(released);
+    const sl_xform zero[3] = {{0}, j[1], j[2]}, stranger[3] = {j[0], {9}, j[2]};
+    const sl_xform matrices[2 * SL_COMBINER_MAX_TEXGENS + 1] = {};
+    const sl_light lights[SL_COMBINER_MAX_LIGHTS + 1] = {};
+    const sl_xform bad_matrix = {9};
+    const sl_light bad_light = {1};
+    constexpr uint32_t refusals = 17;
+    for (uint32_t k = 0; k < refusals; ++k) {
+        sl_instance_desc desc = instance_desc(model, j);
+        sl_instance_section s[3]{};
+        desc.sections = s;
+        sl_view in = view;
+        switch (k) {
+        case 0: in = sl_view{0}; break;
+        case 1: in = sl_view{2}; break;
+        case 2: desc.model = sl_model{0}; break;
+        case 3:
+            desc.model = sl_model{model.id + (1u << 20)}; // stale: another generation
+            break;
+        case 4: desc.model = released; break;
+        case 5: desc.joint_count = 2; break;
+        case 6: desc.joints = nullptr; break;
+        case 7: desc.joints = zero; break;
+        case 8: desc.joints = stranger; break;
+        case 9:
+            s[2].textures = bound;
+            s[2].texture_count = SL_DRAW_MAX_TEXTURES + 1;
+            break;
+        case 10: s[2].texture_count = 1; break;
+        case 11:
+            s[1].texture_xforms = matrices;
+            s[1].texture_xform_count = 2 * SL_COMBINER_MAX_TEXGENS + 1;
+            break;
+        case 12: s[1].texture_xform_count = 1; break;
+        case 13:
+            s[1].texture_xforms = &bad_matrix;
+            s[1].texture_xform_count = 1;
+            break;
+        case 14:
+            s[0].lights = lights;
+            s[0].light_count = SL_COMBINER_MAX_LIGHTS + 1;
+            break;
+        case 15: s[0].light_count = 1; break;
+        default:
+            s[0].lights = &bad_light;
+            s[0].light_count = 1;
+            break;
+        }
+        CHECK_EQ(sl_frame_instance(f, in, &desc), SL_ERROR_INVALID_ARGUMENT);
+    }
+    const sl_instance_desc fine = instance_desc(model, j);
+    CHECK_EQ(sl_frame_instance(f, view, nullptr), SL_ERROR_INVALID_ARGUMENT); // not counted, as sl_frame_draw's
+    CHECK_EQ(sl_frame_instance(nullptr, view, &fine), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, refusals + 1);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(sl_frame_instance(f, view, &fine), SL_ERROR_INVALID_ARGUMENT); // the frame is spent
+    CHECK_EQ(stats().problems, refusals + 2);
+    CHECK_EQ(stats().overflows, 0u);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    CHECK_EQ(r.draw_count, 0u);
+}
+
+TEST_CASE("an instance that does not fit records nothing, at each of the frame's limits") {
+    // The figure takes 3 draws, 6 transform references and 1 texture reference: once leaves 2, 6, 2 and 1.
+    sl_render_desc desc = Library::hashing();
+    desc.max_draws = 5;
+    desc.max_xform_refs = 12;
+    desc.max_texture_refs = 3;
+    desc.max_light_refs = 1;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    const sl_xform identity[4] = {};
+    const sl_texture_binding textures[3] = {fig.texture, fig.texture, fig.texture};
+    const sl_light light = {0};
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3];
+    set_joints(f, j);
+    const sl_instance_desc whole = instance_desc(model, j);
+    CHECK_EQ(sl_frame_instance(f, view, &whole), SL_OK);
+    CHECK_EQ(sl_frame_instance(f, view, &whole), SL_ERROR_BUSY); // 3 draws
+    // Section 0 alone, with more than is left of one reference limit each.
+    for (uint32_t k = 0; k < 4; ++k) {
+        sl_instance_section s[3]{};
+        s[1].flags = s[2].flags = SL_SECTION_SKIP;
+        if (k == 0) {
+            s[0].texture_xforms = identity; // 3 + 4 transforms
+            s[0].texture_xform_count = 4;
+        } else if (k == 1) {
+            s[0].textures = textures;
+            s[0].texture_count = 3;
+        } else {
+            s[0].lights = &light; // fits once, then the light references are spent
+            s[0].light_count = 1;
+        }
+        sl_instance_desc one = whole;
+        one.sections = s;
+        CHECK_EQ(sl_frame_instance(f, view, &one), k == 2 ? SL_OK : SL_ERROR_BUSY);
+    }
+    CHECK_EQ(stats().overflows, 4u);
+    CHECK_EQ(stats().problems, 0u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    CHECK_EQ(r.draw_count, 4u);
+    CHECK_EQ(r.draws[3].desc.light_count, 1u);
+}
+
+TEST_CASE("models count until a released one is destroyed, within max_models") {
+    sl_render_desc desc = Library::hashing();
+    desc.max_models = 1;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const uint64_t id = SL_ID(1, 0);
+    const Mat34 world;
+    CHECK_EQ(stats().models, 0u);
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    CHECK_EQ(stats().models, 1u);
+    CHECK_EQ(fig.create().id, 0u); // max_models
+
+    // Released while a frame records an instance of it: that frame may still use it.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3];
+    set_joints(f, j);
+    const sl_instance_desc instance = instance_desc(model, j);
+    CHECK_EQ(sl_frame_instance(f, view, &instance), SL_OK);
+    sl_model_release(model);
+    sl_model_release(model);             // twice is harmless
+    CHECK_EQ(sl_frame_submit(f), SL_OK); // frame 1
+    CHECK_EQ(stats().models, 1u);
+    CHECK_EQ(stats().pending_releases, 1u);
+    CHECK_EQ(fig.create().id, 0u); // pending release still counts
+
+    // As the release of a mesh: frame 1 is held until the presenter lets go of it.
+    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 2
+    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // holds frames 1 and 2
+    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 3
+    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 4
+    CHECK_EQ(stats().models, 1u);
+    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // lets go of 1 and 2
+    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 5: its begin destroys the model
+    CHECK_EQ(stats().models, 0u);
+    CHECK_EQ(stats().pending_releases, 0u);
+    CHECK(fig.create().id != 0);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("a frame's hash covers its instance draws' ids, models and sections, and only when it has some") {
+    // In a fresh library, so the handles come out the same: the figure's draws recorded plain, plain after a model
+    // exists, or as an instance with the given id.
+    enum Kind { plain, plain_with_model, instance };
+    const auto record = [](Kind kind, uint64_t id = 0) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        const Figure fig;
+        const sl_model model = kind == plain ? sl_model{0} : fig.create();
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_xform j[3], mapped[3];
+        set_joints(f, j);
+        if (kind == instance) {
+            const sl_instance_desc desc = instance_desc(model, j, id);
+            CHECK_EQ(sl_frame_instance(f, view, &desc), SL_OK);
+        } else {
+            sl_draw_desc d[3];
+            fig.draws(j, mapped, d);
+            for (const sl_draw_desc& draw : d)
+                CHECK_EQ(sl_frame_draw(f, view, &draw), SL_OK);
+        }
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        CHECK_EQ(stats().problems, 0u);
+        return sl_render_frame_hash();
+    };
+    const uint64_t before = record(plain);
+    CHECK(before != 0);
+    CHECK_EQ(record(plain_with_model), before);
+    const uint64_t with = record(instance, SL_ID(3, 0));
+    CHECK(with != before); // the same draws, with their instance's
+    CHECK(record(instance, SL_ID(3, 1)) != with);
+    CHECK(record(instance) != with);
+    CHECK(record(instance) != before); // an instance without an id still has its model and sections
+    // Pinned: a change to the encoding changes it on purpose.
+    CHECK_EQ(with, 0xf577ac40c25bc22bull);
 }
 
 TEST_CASE("frame hashes cover the recorded values and nothing else, the same on every host") {

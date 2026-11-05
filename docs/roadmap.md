@@ -335,7 +335,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
 #### Step 3: emu64's draw state
 
 - **Does:** the kit keeps emu64's tiles from its tile commands, converts N64 texels, and gives each draw its texture matrices, generators and decal offset, as emu64's handlers and dirty_check do.
-- **Files:** in `kits/emu64`: `include/sonar/emu64/texture.h`, `material.h`; `src/texture.cpp`, new `src/texture.hpp`, new `src/tiles.cpp`, new `src/texconv.cpp`, `src/material.cpp`, `src/material.hpp`; `CMakeLists.txt`; `tests/texture_test.cpp`, new `tests/tiles_test.cpp`, `tests/material_test.cpp`, `tests/material_c.c`, `tests/texture_c.c`.
+- **Files:** in `kits/emu64`: `include/sonar/emu64/texture.h`, `material.h`; `src/texture.cpp`, new `src/texture.hpp`, new `src/tiles.cpp`, new `src/texconv.cpp`, `src/material.cpp`, `src/material.hpp`; `CMakeLists.txt`; new `tests/tiles_test.cpp`, `tests/material_test.cpp`, `tests/material_c.c`, `tests/texture_c.c`. Outside it, `tests/package/main.c`, which creates the textures before the materials.
 - **Declarations:**
   - `texture.h`:
     - `SL_API int sl_emu64_tile_command(sl_emu64_textures* textures, uint32_t w0, uintptr_t w1, const void* image);` takes G_SETTIMG, G_SETTILE, G_SETTILE_DOLPHIN, G_SETTILESIZE, G_LOADBLOCK, G_LOADTILE and G_LOADTLUT, and returns 1, or 0, changing nothing, for any other command byte or a NULL `textures`. `image` is the address seg2k0 resolves the command's address to: G_SETTIMG's image, and a Dolphin G_LOADTLUT's palette; the other commands ignore it.
@@ -357,17 +357,21 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - Only G_SETTILE, G_SETTILE_DOLPHIN and G_SETTILESIZE mark a tile dirty. A geometry mode that changes G_TEXTURE_GEN marks all eight dirty (dl_G_GEOMETRYMODE).
     - G_LOADBLOCK writes no TMEM map entry past the map's 128, where emu64 writes past its array.
     - G_LOADTLUT loads palette `tlut_name` and each one after it, 16 entries on, while entries remain and the palette is below 16; emu64 goes on past 15, and never ends for a count that is not a multiple of 16.
+    - A Dolphin G_LOADTLUT loads its first 256 entries at most, as `sl_emu64_load_palette` keeps them. A NULL palette is an address like any other: it is compared and kept, and loads nothing.
     - Memory is read where `image` points, as given. emu64 rounds a Dolphin tile's image and a Dolphin palette down to 32 bytes when it is not aligned; the kit does not, as the host's layout need not keep the console's alignment.
     - Texels are read in the console's byte order, and palettes in the host's (texture.h, decisions.md D16).
   - **Setup:** a dirty tile is set up as dirty_check sets it up: a Dolphin tile from its G_SETTILE_DOLPHIN, else as setup_texture_tile does.
     - A setup that emu64 returns from early leaves the tile as it was: line 0, a TMEM entry with no address, or no converted texels.
+    - A block load of G_IM_SIZ_32b leaves the tile as it was: emu64 shifts its height left by 2 − 3, and what that gives on the console is not known.
+    - A size formats/gx refuses (`sl_gx_texture_size` 0: a side past 1024, or 0) converts nothing and leaves the tile as it was; texture_info is still written, as emu64 writes it, so texture_matrix reads its width and height.
+    - A Dolphin tile whose image is NULL is a tile without texels, which a draw binds as white.
     - The format is fmtxtbl's, I4 where it has none. A format formats/gx has no texels for leaves the tile as it was, as a refused `sl_emu64_set_tile` does.
     - Wrap is as setup_texture_tile picks it, and a Dolphin tile's is its own.
     - A tile is point sampled when othermode high has no G_TF_BILERP or has G_CYC_COPY at its setup, and linear otherwise.
   - **N64 texels:**
     - Converted as texconv_tile does, through texconv_block_new and texconv_tile_new as setup_texture_tile calls them, the odd-line swap (tmem_swap) included. A line size of 0, which the tile path and a block load with `th` above 0 pass, swaps no line: emu64 divides by 0 there, which gives 0 on the console.
     - Sizes are as get_dol_wd_ht gives them, with the blocks {8, 8}, {8, 4}, {4, 4} and {4, 4}.
-    - What texconv_tile leaves unwritten reads 0: G_IM_SIZ_32b, and a last block row or column that its loop skips (a side one past a multiple of its block, or of 1).
+    - texconv_tile writes its blocks one after another, so the kit's texels are its output as it is: G_IM_SIZ_32b writes nothing, and a last block row or column its loop skips (a side one past a multiple of its block, or of 1) writes nothing, the block rows after a skipped column landing a block earlier than GX reads them. What it leaves unwritten reads 0.
     - Palettes are converted as dl_G_LOADTLUT asks tlutconv_new to: always from RGBA5551 to RGB5A3, whatever othermode high's TLUT type, so IA16 never arises. A Dolphin palette, or one from a Dolphin image, is copied as it is. A load from the palette's last address since the reset changes nothing, as emu64 compares it.
     - Converted texels are kept by content. A setup converts into a buffer found by its format, width, height and bytes, which are compared in full: setups that convert to the same texels share one buffer. A buffer that no tile has held at `sl_emu64_textures_frame` for 30 frames is released.
     - emu64's caches key by source address alone, so emu64 can show an earlier conversion after the bytes, or the tile's size or format, at that address change. The kit shows the texels as they are at the setup.
@@ -382,7 +386,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **Matrix:** TEX0 through its texture matrix, as a 2x4 generator, after texture_matrix sets that generator.
     - **Normal:** the normal through its texture matrix, as a 3x4 generator, after texture_gen sets it.
     - The draw's material describes each generator its stages read as GXSetTexCoordGen2 sets one: TEX0 as `SL_TEXGEN_MATRIX` from `SL_TEXGEN_FROM_TEXCOORD0`, not projected, `abc1` 0; the normal as `SL_TEXGEN_MATRIX` from `SL_TEXGEN_FROM_NORMAL`, projected, `abc1` 1.
-    - `texture_matrices` has bit n set for a generator in the matrix or normal state, and `texture_mtx[n]` is the matrix emu64 loaded for it: a 2x4's rows 0 and 1, with row 2 (0, 0, 1, 0). A generator in the identity state has its bit clear and `texture_mtx[n]` the identity.
+    - `texture_matrices` has bit n set for a generator the draw's stages read (below the material's generator count) in the matrix or normal state, and `texture_mtx[n]` is the matrix emu64 loaded for it: a 2x4's rows 0 and 1, with row 2 (0, 0, 1, 0). A generator in the identity state has its bit clear and `texture_mtx[n]` the identity.
     - Generators past 1, and a fill rectangle's count of 0, stay as material.h gives them.
   - **Decals:** a triangle draw's depth offset is −0.0001 under G_DECAL_LEQUAL and +0.0001 under G_DECAL_GEQUAL, when othermode low has ZMODE_DEC and the geometry mode has G_ZBUFFER and not G_DECAL_EQUAL's bit; it is 0 otherwise, and for rectangles. It is the same under either projection type: set_position moves the vertex in view space so that its z / w under the projection changes by exactly that, which step 2c's constant offset gives. The kit's `same_desc` (`src/material.cpp`) compares `depth_offset`.
 - **Leaves out:** display lists, transforms and recording (steps 4 and 5); the port's glue. Multiplying a normal generator's matrix by the model view, for a skinned section, is step 4's.

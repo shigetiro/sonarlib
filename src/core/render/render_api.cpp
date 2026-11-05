@@ -153,6 +153,13 @@ sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world,
     return r && world ? r->xform_set(frame, id, *world, flags, root) : sl_xform{0};
 }
 
+sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* normal) {
+    Use r;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    return normal ? r->xform_set_normal(frame, xform, *normal) : SL_ERROR_INVALID_ARGUMENT;
+}
+
 sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc) {
     Use r;
     if (!r)

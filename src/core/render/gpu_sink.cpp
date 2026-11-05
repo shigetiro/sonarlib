@@ -443,7 +443,8 @@ struct GenerateUniforms {
 static_assert(sizeof(GenerateUniforms) == 816);
 
 // A lit or embossed combiner draw's vertex uniform buffer after its generators (mesh.hlsli, Light), in view space.
-// Pushed through the last instance's rows.
+// Pushed through the last instance's rows, which leave room for fewer instances than other draws push.
+constexpr uint32_t max_lit_instances = 32;
 struct LightUniforms {
     // COLOR0, COLOR1, ALPHA0 and ALPHA1: lit at bit 0, the material's and the ambient's sl_channel_source at bits 1
     // and 2, sl_diffuse in 2 bits from bit 3, sl_attenuation in 2 from bit 5, and the lights in 8 from bit 8, less
@@ -453,7 +454,10 @@ struct LightUniforms {
     // Each light's position, w 1, or 0 when the draw does not have it; its direction; its color, 0 to 255; its
     // angle and its distance coefficients.
     float lights[SL_COMBINER_MAX_LIGHTS][5][4];
-    float eye[max_instances][3][4]; // each instance's view from model, its rows; from world for a mesh with joints
+    // Each instance's view from model, its rows, then the rows that take its normals to view space: the view's
+    // rotation times its normal matrix (sl_xform_set_normal), or times its own. Both are the view from world for a
+    // mesh with joints, whose normals reach world space by their joints' normal matrices.
+    float eye[max_lit_instances][6][4];
 };
 static_assert(sizeof(LightUniforms) <= 4096);
 
@@ -1494,13 +1498,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t capacity = 0; // bytes of both
     };
     SkinRefs skin_refs_[frame_slots];
-    // The transforms of the frame presented last, three rows each, and with motion vectors the last present's in
-    // previous: copied at each present whose frame has a skinned draw. Main thread.
+    // The transforms of the frame presented last, six rows each, the transform's and then its normal matrix's, and
+    // with motion vectors the last present's in previous, three rows each: copied at each present whose frame has a
+    // skinned draw. Main thread.
     struct SkinTransforms {
         gpu::Buffer* data = nullptr;
-        gpu::Buffer* previous = nullptr;         // with motion vectors; else null
+        gpu::Buffer* previous = nullptr;         // with motion vectors, half data's size; else null
         gpu::TransferBuffer* transfer = nullptr; // data's, then previous's at capacity
-        uint32_t capacity = 0;                   // bytes of each buffer, and of the transfer buffer for each
+        uint32_t capacity = 0;                   // bytes of data, and of the transfer buffer for it
         bool ready = false;                      // the frame presented last's are in them
     };
     SkinTransforms skin_transforms_;
@@ -2665,7 +2670,8 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     SkinTransforms& t = skin_transforms_;
     if (skin_refs_[current.slot].count == 0)
         return;
-    const uint32_t bytes = frame.xform_count * uint32_t{sizeof(sl_mat34)};
+    // Each transform's rows, then its normal matrix's; the last present's alone.
+    const uint32_t previous_bytes = frame.xform_count * uint32_t{sizeof(sl_mat34)}, bytes = 2 * previous_bytes;
     if (bytes > t.capacity) {
         device_->release(t.data);
         device_->release(t.previous);
@@ -2673,9 +2679,9 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         t.capacity = std::bit_ceil(std::max(bytes, 64u << 10));
         t.data = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity, "transforms"});
         if (motion_vectors_)
-            t.previous = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity, "previous transforms"});
+            t.previous = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity / 2, "previous transforms"});
         t.transfer = device_->create_transfer_buffer(
-            {gpu::TransferUsage::upload, (motion_vectors_ ? 2 : 1) * t.capacity, "transforms"});
+            {gpu::TransferUsage::upload, t.capacity + (motion_vectors_ ? t.capacity / 2 : 0), "transforms"});
         if (!t.data || (motion_vectors_ && !t.previous) || !t.transfer) {
             device_->release(t.data);
             device_->release(t.previous);
@@ -2690,14 +2696,19 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     auto* mapped = static_cast<uint8_t*>(device_->map(t.transfer, true));
     if (!mapped)
         return;
-    std::memcpy(mapped, frame.xforms, bytes);
+    const sl_mat34* normals = frame.normal_xforms ? frame.normal_xforms : frame.xforms;
+    for (uint32_t i = 0; i < frame.xform_count; ++i) {
+        std::memcpy(mapped + 2 * i * sizeof(sl_mat34), &frame.xforms[i], sizeof(sl_mat34));
+        std::memcpy(mapped + (2 * i + 1) * sizeof(sl_mat34), &normals[i], sizeof(sl_mat34));
+    }
     if (motion_vectors_)
-        std::memcpy(mapped + t.capacity, frame.previous_xforms ? frame.previous_xforms : frame.xforms, bytes);
+        std::memcpy(mapped + t.capacity, frame.previous_xforms ? frame.previous_xforms : frame.xforms, previous_bytes);
     device_->unmap(t.transfer);
     if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
         // Transforms are 48 bytes: copies work in multiples of 4.
-        t.ready = device_->upload(pass, t.transfer, 0, {t.data, 0, bytes}, true) &&
-                  (!motion_vectors_ || device_->upload(pass, t.transfer, t.capacity, {t.previous, 0, bytes}, true));
+        t.ready =
+            device_->upload(pass, t.transfer, 0, {t.data, 0, bytes}, true) &&
+            (!motion_vectors_ || device_->upload(pass, t.transfer, t.capacity, {t.previous, 0, previous_bytes}, true));
         device_->end_copy_pass(pass);
     }
 }
@@ -3447,8 +3458,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 }
                 offset_depth(clip, entry.depth_offset);
                 offset_depth(previous_clip, entry.depth_offset);
-                if (lighting)
-                    std::memcpy(lu.eye[n], view_from_world.m, sizeof view_from_world.m);
+                if (lighting) {
+                    std::memcpy(lu.eye[n][0], view_from_world.m, sizeof view_from_world.m);
+                    std::memcpy(lu.eye[n][3], view_from_world.m, sizeof view_from_world.m);
+                }
                 const uint32_t joints[4] = {refs.starts[j], 0, 0, 0};
                 if (!motion) {
                     store_columns(clip, ss.instances[n].clip);
@@ -3460,18 +3473,21 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 std::memcpy(sms.instances[n].joints, joints, sizeof joints);
                 return;
             }
-            Mat34 world, previous;
+            Mat34 world, previous, normal;
             if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
                 world = frame.xforms[instance.xforms[0].id - 1];
                 previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
+                normal = frame.normal_xforms ? Mat34(frame.normal_xforms[instance.xforms[0].id - 1]) : world;
             }
             Mat44 clip = clip_from_world * world;
             if (at.stretched)
                 draw_columns(clip, raw(instance.anchor));
             offset_depth(clip, entry.depth_offset);
             if (lighting) {
-                const Mat34 eye = view_from_world * world;
-                std::memcpy(lu.eye[n], eye.m, sizeof eye.m);
+                // Only the normal rows' 3x3 is read, so the normal matrix's translation is ignored.
+                const Mat34 eye = view_from_world * world, eye_normal = view_from_world * normal;
+                std::memcpy(lu.eye[n][0], eye.m, sizeof eye.m);
+                std::memcpy(lu.eye[n][3], eye_normal.m, sizeof eye_normal.m);
             }
             if (!motion) {
                 store_columns(clip, vs.clip[n]);
@@ -3567,8 +3583,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             }
             continue;
         }
-        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it.
-        const uint32_t instances = skinned ? per_skin_push : per_push;
+        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it. A
+        // lit or embossed batch pushes at most max_lit_instances at a time, which its light rows hold.
+        const uint32_t pushed_instances = skinned ? per_skin_push : per_push;
+        const uint32_t instances = lighting ? std::min(pushed_instances, max_lit_instances) : pushed_instances;
         for (uint32_t b = 0; b < count;) {
             uint32_t n = 0;
             for (; b < count && n < instances; ++b)

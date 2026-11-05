@@ -1606,6 +1606,141 @@ TEST_CASE("transforms blend by identity between the two latest frames") {
     CHECK_EQ(r.draws[0].desc.xform_count, 4u);
 }
 
+TEST_CASE("normal matrices are set once per transform, resolve as their transforms' and blend by element") {
+    const Mat34 turned = place(0, 0, 0, pi / 2), tilted = place(9, 9, 9, pi / 5);
+    sl_mat34 scaled = place(0, 0, 0);
+    scaled.m[0][0] = 3.0f;
+    scaled.m[2][1] = -2.0f;
+    CHECK_EQ(sl_xform_set_normal(nullptr, sl_xform{1}, &turned), SL_ERROR_NOT_INITIALIZED);
+
+    // In a fresh library, so the handles come out the same: one draw of one transform, with or without a normal
+    // matrix. Without, the pinned hashes of the cases above and below hold, so frames without hash as before.
+    const auto hashed = [&](const sl_mat34* normal) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 at = place(1, 2, 3);
+        const sl_xform x = sl_xform_set(f, 0, &at, 0);
+        if (normal)
+            CHECK_EQ(sl_xform_set_normal(f, x, normal), SL_OK);
+        const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        CHECK_EQ(stats().problems, 0u);
+        return sl_render_frame_hash();
+    };
+    const uint64_t without = hashed(nullptr);
+    const uint64_t with = hashed(&scaled); // exact elements, so the same on every host
+    CHECK(without != 0);
+    CHECK(with != without);
+    CHECK_EQ(hashed(&scaled), with);
+    sl_mat34 nudged = scaled;
+    nudged.m[2][3] = std::nextafter(0.0f, 1.0f); // its translation is ignored, but hashed as recorded
+    CHECK(hashed(&nudged) != with);
+    // Pinned: a change to the encoding changes it on purpose.
+    CHECK_EQ(with, 0xbb05a220b66b1418ull);
+
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t ids[3] = {SL_ID(1, 0), SL_ID(2, 0), SL_ID(3, 0)};
+    // Records the three transforms, one draw of them, the given normal matrices (NULL for none) and the snap of
+    // the first when asked.
+    const auto record = [&](const Mat34* worlds, const sl_mat34* const* normals, bool snap_first) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_xform x[3];
+        for (uint32_t i = 0; i < 3; ++i)
+            x[i] = sl_xform_set(f, ids[i], &worlds[i], 0);
+        for (uint32_t i = 0; i < 3; ++i)
+            if (normals[i])
+                CHECK_EQ(sl_xform_set_normal(f, x[i], normals[i]), SL_OK);
+        if (snap_first)
+            CHECK_EQ(sl_xform_snap(f, ids[0]), SL_OK);
+        const sl_draw_desc d = draw_desc(mesh, material, x, 3);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+
+    // Refusals: each counts as a problem but the NULL normal.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 first[3] = {place(0, 0, 0), place(4, 0, 0), place(8, 0, 0)};
+    sl_xform x[3];
+    for (uint32_t i = 0; i < 3; ++i)
+        x[i] = sl_xform_set(f, ids[i], &first[i], 0);
+    const uint64_t problems = stats().problems;
+    CHECK_EQ(sl_xform_set_normal(f, x[0], nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, problems);
+    CHECK_EQ(sl_xform_set_normal(nullptr, x[0], &turned), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_normal(f, sl_xform{0}, &turned), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_normal(f, sl_xform{4}, &turned), SL_ERROR_INVALID_ARGUMENT); // not of this frame
+    sl_mat34 bad = turned;
+    bad.m[1][2] = NAN;
+    CHECK_EQ(sl_xform_set_normal(f, x[0], &bad), SL_ERROR_INVALID_ARGUMENT);
+    bad = turned;
+    bad.m[0][3] = INFINITY; // the translation too
+    CHECK_EQ(sl_xform_set_normal(f, x[0], &bad), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_normal(f, x[0], &turned), SL_OK);
+    CHECK_EQ(sl_xform_set_normal(f, x[0], &turned), SL_ERROR_INVALID_ARGUMENT); // once per transform
+    const sl_draw_desc d = draw_desc(mesh, material, x, 3);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(sl_xform_set_normal(f, x[1], &turned), SL_ERROR_INVALID_ARGUMENT); // not being recorded
+    CHECK_EQ(stats().problems, problems + 7);
+    CHECK_EQ(stats().frames_invalid, 0u);
+
+    // Set and unset: the set one as recorded, the others their transforms' own matrices.
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE(r.normal_xforms);
+    CHECK(same(r.normal_xforms[0], turned));
+    CHECK(same(r.normal_xforms[1], r.xforms[1]));
+    CHECK(same(r.normal_xforms[2], r.xforms[2]));
+
+    // Both frames set the first's, the current only the second's, and neither the third's.
+    const Mat34 second[3] = {place(2, 0, 0, pi / 3), place(6, 0, 0), place(10, 0, 0, pi / 4)};
+    const sl_mat34* const normals[3] = {&scaled, &tilted, nullptr};
+    record(second, normals, false);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE(r.normal_xforms);
+    sl_mat34 mid;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            mid.m[i][j] = sonar::lerp(turned.m[i][j], scaled.m[i][j], 0.5f);
+    CHECK(same(r.normal_xforms[0], mid));
+    CHECK(same(r.normal_xforms[1], tilted));
+    CHECK(same(r.normal_xforms[2], r.xforms[2])); // blended as its transform
+    CHECK(!same(r.xforms[2], second[2]));
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    CHECK(same(r.normal_xforms[0], scaled));
+
+    // A snapped transform does not blend, so neither does its normal matrix.
+    const sl_mat34* const first_only[3] = {&turned, nullptr, nullptr};
+    record(first, first_only, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE(r.normal_xforms);
+    CHECK(same(r.normal_xforms[0], turned));
+    CHECK(same(r.normal_xforms[1], r.xforms[1]));
+
+    // A frame that sets none resolves none, though the frame before set some.
+    const sl_mat34* const none[3] = {};
+    record(second, none, false);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK(!r.normal_xforms);
+    CHECK_EQ(stats().problems, problems + 7);
+}
+
 TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repeated ids") {
     sl_render_desc desc = Library::hashing();
     desc.snap_distance = 5.0f;

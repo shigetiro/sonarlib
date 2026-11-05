@@ -62,6 +62,8 @@ int sl_test_render_c(void) {
         sl_owner_begin(frame, 42);
         sl_xform xform = sl_xform_set(frame, 0, &world, 0);
         sl_xform joint = sl_xform_set_joint(frame, 0, &world, xform, 0);
+        sl_mat34 normal = {{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}}};
+        ok = ok && sl_xform_set_normal(frame, joint, &normal) == SL_OK;
         sl_owner_end(frame);
         sl_draw_desc draw = {.mesh = mesh,
                              .material = material,
@@ -88,6 +90,8 @@ int sl_test_render_c(void) {
     ok = ok && sl_render_present(0.5f, &resolved) == SL_OK && resolved.serial == 2 && resolved.previous_serial == 1 &&
          resolved.xform_count == 2 && resolved.xforms[0].m[0][3] == 1.5f &&
          fabsf(resolved.xforms[1].m[0][3] - 1.5f) < 1e-6f && resolved.snaps[0] == SL_SNAP_NONE &&
+         resolved.normal_xforms && resolved.normal_xforms[0].m[0][3] == 1.5f &&
+         resolved.normal_xforms[1].m[0][1] == 1.0f && resolved.normal_xforms[1].m[1][0] == -1.0f &&
          resolved.draw_count == 1 && resolved.draws[0].desc.texture_count == 1 &&
          resolved.draws[0].desc.textures[0].texture.id == texture.id &&
          resolved.draws[0].desc.textures[0].sampler.wrap_v == SL_WRAP_MIRROR &&

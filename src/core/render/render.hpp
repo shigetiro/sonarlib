@@ -79,6 +79,7 @@ class Renderer {
     Frame* frame_begin();
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
     sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
+    sl_result xform_set_normal(Frame* frame, sl_xform xform, const sl_mat34& normal);
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
     sl_result instance(Frame* frame, sl_view view, const sl_instance_desc& desc);
     sl_mesh frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
@@ -194,6 +195,7 @@ class Renderer {
     Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
     Vector<sl_mat34> out_xforms_;
+    Vector<sl_mat34> out_normals_; // each transform's normal matrix, blended, when the current frame sets one
     Vector<sl_view_desc> out_views_;
     // Draws whose color or combiner parameters blend, matched for the pair, and what the present shows for them:
     // a copy of the current frame's draws, each blended draw's parameters in out_params_ at its own index.

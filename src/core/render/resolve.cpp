@@ -461,6 +461,17 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             out_xforms_[i] = blend(prev->trs[p], cur.trs[i], t);
         }
     }
+    // A normal matrix blends element by element when its transform blends and both frames set one; otherwise it
+    // is the current frame's, or the transform's own matrix when the current frame sets none for it.
+    for (uint32_t i = 0; cur.normal_count && i < cur.xform_count; ++i) {
+        const uint32_t p = xform_match_[i];
+        if (!cur.has_normal[i])
+            out_normals_[i] = out_xforms_[i];
+        else if (p == none || t >= 1.0f || !prev->has_normal[p])
+            out_normals_[i] = cur.normals[i];
+        else
+            out_normals_[i] = lerp_elements(prev->normals[p], cur.normals[i], t);
+    }
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         out_views_[v] = cur.views[v];
         const uint32_t u = view_match_[v];
@@ -515,6 +526,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.view_history = view_history_.data();
     r.light_count = cur.light_count;
     r.lights = cur.lights.data();
+    r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
     sink_->present(r, cur, prev);
     presented_.fetch_add(1, std::memory_order_relaxed);
     if (out)

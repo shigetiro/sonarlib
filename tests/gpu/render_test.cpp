@@ -5,14 +5,16 @@
 // sink's, the pipeline list, a combiner's pipeline included, the render scale, at init and changed while running, and
 // a display wider than the logical size, with views, draws and copies placed by their anchors. Meshes with joints
 // read back as their vertices drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances,
-// lit, through a generator and by their anchors. A material's depth offset decides the depth test between equal
-// depths. Needs a GPU.
+// lit, through a generator and by their anchors. Lighting and emboss take normals through a transform's normal
+// matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides the depth test
+// between equal depths. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -1699,6 +1701,188 @@ TEST_CASE("gpu render: a lit draw by a turned joint is lit as the rigid draw by 
     CHECK_PIXEL(by_joint, 40, 32, 0, 0, 0, 255);
 }
 
+TEST_CASE("gpu render: a lit draw takes its normals through its transform's normal matrix, rigid, by joints, blended "
+          "and in a batch of 40") {
+    Library lib;
+    // The case above's square, normal and light, seen by a camera turned half a turn about z, which turns the light
+    // and the normals alike. The turn's normal matrix N, which differs from its 3x3, takes the normal instead, so
+    // the square is lit as lit_through(N) works it out on the CPU, as mesh.hlsli lights it.
+    struct Vertex {
+        float position[3];
+        float normal[3];
+        uint8_t joints[4];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12},
+                                              {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 24}};
+    const float corners[6][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
+    // A square `half` from the origin each way, rigid or by joint 1.
+    const auto square = [&](float half, bool with_joints) {
+        Vertex vertices[6];
+        for (uint32_t i = 0; i < 6; ++i)
+            vertices[i] = {{half * corners[i][0], half * corners[i][1], 0.0f}, {0.0f, -0.6f, 0.8f}, {1, 0, 0, 0}};
+        sl_mesh_desc mesh_desc{};
+        mesh_desc.vertex_count = 6;
+        mesh_desc.vertex_stride = sizeof(Vertex);
+        mesh_desc.attributes = attributes;
+        mesh_desc.attribute_count = with_joints ? 3 : 2;
+        mesh_desc.vertices = vertices;
+        const sl_mesh m = sl_mesh_create(&mesh_desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    const sl_mesh rigid = square(0.25f, false), skinned = square(0.25f, true), cell = square(0.1f, false);
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    sl_material_desc md{};
+    md.combiner = &combiner;
+    const sl_material lit = sl_material_create(&md);
+    REQUIRE(lit.id != 0);
+    sl_combiner_params params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        params.ambient[0][k] = 10;
+        params.material[0][k] = 255;
+    }
+    // The normal 0, -0.6, 0.8 through n's 3x3 at unit length, lit by the light along 0, 0.28, 0.96 at its clamped
+    // cosine plus the ambient 10s, truncated, then the material's 255s scaled by that in 256ths.
+    const auto lit_through = [](const sl_mat34& n) {
+        float eye[3];
+        for (int row = 0; row < 3; ++row)
+            eye[row] = n.m[row][1] * -0.6f + n.m[row][2] * 0.8f;
+        const float cosine = std::max(0.0f, (0.28f * eye[1] + 0.96f * eye[2]) /
+                                                std::sqrt(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]));
+        const float color[3] = {201, 101, 51};
+        int out[3];
+        for (int k = 0; k < 3; ++k) {
+            const int l = static_cast<int>(std::min(255.0f, 10.0f + color[k] * cosine));
+            out[k] = (255 * (l + (l >> 7))) >> 8;
+        }
+        return Rgba{out[0], out[1], out[2], 255};
+    };
+    const sl_mat34 turn = {{{-1, 0, 0, 0}, {0, -1, 0, 0}, {0, 0, 1, 0.5f}}};
+    sl_view_desc turned = view();
+    turned.camera.view = {{{-1, 0, 0, 0}, {0, -1, 0, 0}, {0, 0, 1, 0}}};
+    // Records the light, far along 0, 0.28, 0.96 from the square's middle.
+    const auto light = [](sl_frame* frame) {
+        constexpr float far = 100000.0f;
+        const sl_mat34 light_at = {{{1, 0, 0, 0}, {0, 1, 0, 0.28f * far}, {0, 0, 1, 0.5f + 0.96f * far}}};
+        sl_light_desc ld{};
+        ld.xform = sl_xform_set(frame, 0, &light_at, 0);
+        ld.color[0] = 201;
+        ld.color[1] = 101;
+        ld.color[2] = 51;
+        ld.color[3] = 255;
+        const sl_light l = sl_frame_light(frame, &ld);
+        REQUIRE(l.id != 0);
+        return l;
+    };
+
+    // Presents the square with the turn's normal matrix `first` (NULL: none) at alpha 1, then `second` at alpha.
+    const auto shown = [&](bool by_joint, const sl_mat34* first, const sl_mat34* second, float alpha) {
+        const auto submit = [&](const sl_mat34* normal) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view v = sl_frame_view(frame, &turned);
+            const sl_mat34 away = {{{1, 0, 0, 4}, {0, 1, 0, 4}, {0, 0, 1, 0}}};
+            const sl_xform joints[2] = {sl_xform_set(frame, SL_ID(1, 0), &away, 0),
+                                        sl_xform_set(frame, SL_ID(1, 1), &turn, 0)};
+            if (normal)
+                REQUIRE_EQ(sl_xform_set_normal(frame, joints[1], normal), SL_OK);
+            const sl_light l = light(frame);
+            sl_draw_desc d{};
+            d.mesh = by_joint ? skinned : rigid;
+            d.material = lit;
+            d.color = {1, 1, 1, 1};
+            d.xforms = by_joint ? joints : joints + 1;
+            d.xform_count = by_joint ? 2 : 1;
+            d.combiner_params = &params;
+            d.lights = &l;
+            d.light_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        if (first) {
+            submit(first);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        }
+        submit(second);
+        REQUIRE_EQ(sl_render_present(alpha, nullptr), SL_OK);
+        return Pixels();
+    };
+    // z doubled, which the turn's 3x3 does not, with a translation, which is ignored; then y and z halved.
+    const sl_mat34 doubled = {{{-1, 0, 0, 5}, {0, 1, 0, -3}, {0, 0, 2, 9}}};
+    const sl_mat34 halved = {{{-1, 0, 0, 0}, {0, 0.5f, 0, 0}, {0, 0, 0.5f, 0}}};
+    sl_mat34 mid;
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 4; ++col)
+            mid.m[row][col] = 0.5f * (doubled.m[row][col] + halved.m[row][col]);
+    const Rgba own = lit_through(turn), through = lit_through(doubled), blended = lit_through(mid);
+    CHECK(near(own, Rgba{198, 103, 56, 255}, 0)); // the case above's
+    CHECK(!near(through, own, 4));
+    CHECK(!near(blended, through, 4));
+    CHECK(!near(blended, lit_through(halved), 4));
+    for (const bool by_joint : {false, true}) {
+        const Pixels plain = shown(by_joint, nullptr, nullptr, 1.0f), set = shown(by_joint, nullptr, &doubled, 1.0f),
+                     halfway = shown(by_joint, &doubled, &halved, 0.5f);
+        // The square covers pixels 24 to 39 across and down.
+        for (const uint32_t at : {24u, 31u, 39u}) {
+            CHECK(near(plain.at(at, at), own, 2));
+            CHECK(near(set.at(at, at), through, 2));
+            CHECK(near(set.at(63 - at, at), through, 2));
+            CHECK(near(halfway.at(at, at), blended, 2));
+        }
+        CHECK_PIXEL(set, 23, 32, 0, 0, 0, 255);
+        CHECK_PIXEL(set, 40, 32, 0, 0, 0, 255);
+    }
+
+    // 40 order-independent lit draws of one state, so one batch, past the 32 a lit batch pushes at a time: each a
+    // square 0.2 a side turned by its own transform into its cell of 8 by 8 pixels, 8 to a row from the top left,
+    // its normal matrix scaling z by its own amount.
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view v = sl_frame_view(frame, &turned);
+    const sl_light l = light(frame);
+    sl_mat34 normals[40];
+    for (uint32_t i = 0; i < 40; ++i) {
+        // The camera's half turn negates x and y.
+        const float x = -1.0f + 0.25f * static_cast<float>(i % 8) + 0.125f,
+                    y = 1.0f - 0.25f * static_cast<float>(i / 8) - 0.125f;
+        const sl_mat34 world = {{{-1, 0, 0, -x}, {0, -1, 0, -y}, {0, 0, 1, 0.5f}}};
+        normals[i] = {{{-1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0.25f + 0.1f * static_cast<float>(i), 0}}};
+        const sl_xform xform = sl_xform_set(frame, SL_ID(2, i), &world, 0);
+        REQUIRE_EQ(sl_xform_set_normal(frame, xform, &normals[i]), SL_OK);
+        sl_draw_desc d{};
+        d.mesh = cell;
+        d.material = lit;
+        d.color = {1, 1, 1, 1};
+        d.xforms = &xform;
+        d.xform_count = 1;
+        d.combiner_params = &params;
+        d.lights = &l;
+        d.light_count = 1;
+        d.flags = SL_DRAW_ORDER_INDEPENDENT;
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+    }
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    const Pixels batch;
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 40; ++i)
+        wrong += !near(batch.at(i % 8 * 8 + 4, i / 8 * 8 + 4), lit_through(normals[i]), 2);
+    CHECK_EQ(wrong, 0u);
+    CHECK(!near(lit_through(normals[0]), lit_through(normals[39]), 4));
+    CHECK_PIXEL(batch, 4, 44, 0, 0, 0, 255); // below the last row
+}
+
 TEST_CASE("gpu render: a generator reads a mesh with joints in world space, as a rigid draw by the joint reads it "
           "through its matrix times the joint") {
     Library lib;
@@ -1777,6 +1961,127 @@ TEST_CASE("gpu render: a generator reads a mesh with joints in world space, as a
         }
     CHECK_EQ(differ, 0u);
     CHECK_EQ(wrong, 0u);
+    sl_texture_release(grid.texture);
+}
+
+TEST_CASE("gpu render: an emboss generator reads the tangent and binormal through the normal matrix, rigid and by "
+          "joints") {
+    Library lib;
+    // The case above's 8 by 8 texture, nearest, read at an emboss generator's coordinates: coordinates 0 of 2.5 and
+    // 5.5 texels at every vertex, moved along the direction to a light far ahead, 0, 0, 1, by its dot products with
+    // the tangent 0, 0, 0.25 and the binormal 0, 0, -0.125 in view space. A square 0.5 a side moved to depth 0.5 by
+    // its transform, whose 3x3 is the identity, covers pixels 24 to 39 across and down. Its normal matrix doubles z,
+    // so the coordinates move 4 texels and -2, to texel 6, 3, as embossed() works out on the CPU, where the
+    // transform's own matrix moves them 2 and -1, to texel 4, 4.
+    std::vector<uint8_t> texels;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            texels.insert(texels.end(),
+                          {static_cast<uint8_t>(x * 32 + 16), static_cast<uint8_t>(y * 32 + 16), 100, 255});
+    sl_texture_desc texture_desc{};
+    texture_desc.width = texture_desc.height = 8;
+    texture_desc.format = SL_TEXTURE_RGBA8;
+    texture_desc.data = texels.data();
+    sl_texture_binding grid{};
+    grid.texture = sl_texture_create(&texture_desc);
+    REQUIRE(grid.texture.id != 0);
+    grid.sampler.wrap_u = grid.sampler.wrap_v = SL_WRAP_CLAMP;
+    grid.sampler.min_filter = grid.sampler.mag_filter = grid.sampler.mip_filter = SL_FILTER_NEAREST;
+    // Texture 0 at generator 1's coordinates: generator 0's, coordinates 0 as they are, embossed toward light 0.
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 1;
+    s.channel = SL_COLOR_ZERO;
+    combiner.texgen_count = 2;
+    combiner.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_TEXCOORD0, 0, 1, 0, 0};
+    combiner.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 0, 0, 0, 0};
+    sl_material_desc md{};
+    md.combiner = &combiner;
+    const sl_material embossed_material = sl_material_create(&md);
+    REQUIRE(embossed_material.id != 0);
+    struct Vertex {
+        float position[3];
+        float tangent[3];
+        float binormal[3];
+        float uv[2];
+        uint8_t joints[4];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12},
+                                              {SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 24},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 36},
+                                              {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 44}};
+    const float corners[6][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {0.25f, 0.25f},
+                                 {-0.25f, -0.25f}, {0.25f, 0.25f},  {-0.25f, 0.25f}};
+    Vertex vertices[6];
+    for (uint32_t i = 0; i < 6; ++i)
+        vertices[i] = {{corners[i][0], corners[i][1], 0.0f},
+                       {0.0f, 0.0f, 0.25f},
+                       {0.0f, 0.0f, -0.125f},
+                       {2.5f / 8.0f, 5.5f / 8.0f},
+                       {0, 0, 0, 0}};
+    sl_mesh_desc mesh_desc{};
+    mesh_desc.vertex_count = 6;
+    mesh_desc.vertex_stride = sizeof(Vertex);
+    mesh_desc.attributes = attributes;
+    mesh_desc.attribute_count = 4;
+    mesh_desc.vertices = vertices;
+    const sl_mesh rigid = sl_mesh_create(&mesh_desc);
+    mesh_desc.attribute_count = 5;
+    const sl_mesh skinned = sl_mesh_create(&mesh_desc);
+    REQUIRE((rigid.id != 0 && skinned.id != 0));
+    // The texel the coordinates land on with the tangent and binormal through n's 3x3, the light along 0, 0, 1.
+    const auto embossed = [](const sl_mat34& n) {
+        const float s_moved = 2.5f / 8.0f + n.m[2][2] * 0.25f, t_moved = 5.5f / 8.0f + n.m[2][2] * -0.125f;
+        const int x = static_cast<int>(std::floor(s_moved * 8.0f)), y = static_cast<int>(std::floor(t_moved * 8.0f));
+        return Rgba{x * 32 + 16, y * 32 + 16, 100, 255};
+    };
+
+    const sl_mat34 world = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0.5f}}};
+    const sl_mat34 doubled = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 2, 0}}};
+    const auto shown = [&](bool by_joint, const sl_mat34* normal) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        const sl_xform x = sl_xform_set(frame, 0, &world, 0);
+        if (normal)
+            REQUIRE_EQ(sl_xform_set_normal(frame, x, normal), SL_OK);
+        constexpr float far = 100000.0f;
+        const sl_mat34 light_at = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0.5f + far}}};
+        sl_light_desc ld{};
+        ld.xform = sl_xform_set(frame, 0, &light_at, 0);
+        const sl_light light = sl_frame_light(frame, &ld);
+        REQUIRE(light.id != 0);
+        sl_draw_desc d{};
+        d.mesh = by_joint ? skinned : rigid;
+        d.material = embossed_material;
+        d.color = {1, 1, 1, 1};
+        d.xforms = &x;
+        d.xform_count = 1;
+        d.textures = &grid;
+        d.texture_count = 1;
+        d.lights = &light;
+        d.light_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return Pixels();
+    };
+    CHECK(near(embossed(world), Rgba{144, 144, 100, 255}, 0));
+    CHECK(near(embossed(doubled), Rgba{208, 112, 100, 255}, 0));
+    for (const bool by_joint : {false, true}) {
+        const Pixels plain = shown(by_joint, nullptr), through = shown(by_joint, &doubled);
+        for (const uint32_t at : {24u, 31u, 39u}) {
+            CHECK(near(plain.at(at, at), embossed(world), 0));
+            CHECK(near(through.at(at, at), embossed(doubled), 0));
+            CHECK(near(through.at(63 - at, at), embossed(doubled), 0));
+        }
+        CHECK_PIXEL(through, 23, 32, 0, 0, 0, 255);
+    }
     sl_texture_release(grid.texture);
 }
 

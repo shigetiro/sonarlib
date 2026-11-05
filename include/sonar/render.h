@@ -544,8 +544,9 @@ typedef enum sl_texgen_source {
    channel count. An emboss generator, GX's bump mapping, takes the coordinates of an earlier generator, its source,
    and adds to s and t the unit direction from the vertex to the draw's light `light` dotted with the tangent and
    with the binormal, all in view space as lighting has them; the tangent and binormal are not made unit length, so
-   the transform's scale sets the bump's strength. Its q is the source's, and it is projected when the source is. A
-   source the mesh lacks reads 0. Particles take no generators: their coordinates are always their own. */
+   the scale of the transform, or of its normal matrix (sl_xform_set_normal), sets the bump's strength. Its q is the
+   source's, and it is projected when the source is. A source the mesh lacks reads 0. Particles take no generators:
+   their coordinates are always their own. */
 typedef struct sl_combiner_texgen {
     uint8_t type;      /* sl_texgen_type */
     uint8_t source;    /* sl_texgen_source, for a matrix generator; an earlier generator, for emboss; 0 otherwise */
@@ -1079,6 +1080,18 @@ SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world
    not an earlier transform of this frame, and as sl_xform_set. Game thread. */
 SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags);
 
+/* Sets GX's normal matrix for a transform of this frame: lighting and emboss take a rigid draw's normal, binormal
+   and tangent, a frame mesh's included, to view space by the view's rotation times its first transform's, as GX
+   takes all three through the normal matrix, and a skinned vertex's to world space by its joint's in place of the
+   joint's 3x3; generators still read a rigid draw's attributes in model space. Its translation is ignored. It
+   blends element by element when the transform blends and both frames set one, and is otherwise the current
+   frame's, or the transform's own matrix where the current frame sets none (time-and-interpolation.md). Once per
+   transform per frame. SL_ERROR_INVALID_ARGUMENT for a NULL frame or normal, a frame not being recorded, a
+   transform not of this frame, an element that is not finite, or a second call for the same transform;
+   SL_ERROR_NOT_INITIALIZED when the module is stopped. Each refusal but a NULL normal counts as a problem. Game
+   thread. */
+SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* normal);
+
 /* A light for classic materials' lighting channels (sl_combiner_lighting): GX's GXLightObj. It sits at its
    transform's translation and points along its transform's z axis, the axis's length kept, so it blends, snaps and
    cuts as that transform does; draws in a cut view snap their lights' transforms. Its color and coefficients are
@@ -1370,7 +1383,9 @@ typedef struct sl_resolved_frame {
     const sl_camera* previous_cameras; /* indexed as views */
     const uint8_t* view_history;
     uint32_t light_count;
-    const sl_light_desc* lights; /* as the current frame has them, indexed by sl_light.id - 1; xforms places them */
+    const sl_light_desc* lights;   /* as the current frame has them, indexed by sl_light.id - 1; xforms places them */
+    const sl_mat34* normal_xforms; /* indexed as xforms: the normal matrix set, or the transform's own matrix; NULL
+                                      when the frame sets none */
 } sl_resolved_frame;
 
 /* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)

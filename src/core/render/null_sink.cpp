@@ -320,6 +320,12 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u32(from.model);
         w.u32(from.section);
     }
+    // Only a frame that sets a normal matrix has this, so frames without them hash as before.
+    for (uint32_t i = 0; f.normal_count && i < f.xform_count; ++i) {
+        w.u32(f.has_normal[i]);
+        if (f.has_normal[i])
+            w.floats(&f.normals[i].m[0][0], 12);
+    }
     w.flush();
     return sl_hash_digest(&state);
 }

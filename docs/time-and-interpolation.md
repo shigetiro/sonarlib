@@ -111,7 +111,7 @@ A draw takes its identity from its first transform: the nth draw of a transform 
 
 The draws of an instance with an id (`sl_frame_instance`, [rendering.md](rendering.md), Retained models) take their identity from the instance and the section instead: each matches the previous frame's draw of the same instance id, model and section, whatever order the instances were recorded in, when both draw the same range of the same mesh in the same material, and snaps when its first transform snaps. They are left out of matching through transforms, so a draw's place among its first transform's draws counts only plain draws and draws of instances without an id, which match as plain draws do. An id given to more than one instance in a frame matches nothing in it or in the next frame, and `sl_xform_forget(owner)` stops the owner's instances matching.
 
-Planned for M6 ([roadmap.md](roadmap.md), Step spec 2d): a transform's normal matrix (`sl_xform_set_normal`) blends element by element when the transform blends and both frames set one, and is otherwise the current frame's.
+A transform's normal matrix (`sl_xform_set_normal`, [rendering.md](rendering.md), Retained models) blends element by element when the transform blends and both frames set one, and is otherwise the current frame's, or the transform's own presented matrix where the current frame sets none. It has no identity of its own: it matches, snaps and cuts with its transform.
 
 At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. The `sweep_scene` test checks this at every rate.
 

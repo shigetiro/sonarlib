@@ -9,8 +9,8 @@
 // frame mesh, adds attribute 11, the previous frame's position from vertex buffer 1, and vertex uniform buffer 1,
 // which blends it toward the current one. MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's joints,
 // and the vertex storage buffers of the frame's transforms, the draws' handles to them and, with MESH_MOTION, the
-// last present's transforms: the transform x of its joints names takes the vertex to world space, and the rest draws
-// it as a rigid draw whose model is the identity.
+// last present's transforms: the transform x of its joints names takes the vertex to world space, its normal matrix
+// takes the normal, binormal and tangent there, and the rest draws it as a rigid draw whose model is the identity.
 #ifndef SONAR_SHADERS_MESH_HLSLI
 #define SONAR_SHADERS_MESH_HLSLI
 
@@ -42,17 +42,20 @@ cbuffer Transform : register(b0, space1) {
 #endif
 };
 
-// A transform, world from model: its three rows.
+// A transform, world from model: its three rows, then its normal matrix's (gpu_sink.cpp, copy_transforms).
 struct JointTransform {
+    float4 rows[3];
+    float4 normal_rows[3];
+};
+// A transform as the last present had it: its three rows alone.
+struct ShownTransform {
     float4 rows[3];
 };
 StructuredBuffer<JointTransform> transforms : register(t0, space0); // the frame's, by handle id - 1
 StructuredBuffer<uint> refs : register(t1, space0);                 // each draw's transforms' handle ids, in order
 #ifdef MESH_MOTION
-StructuredBuffer<JointTransform> previous_transforms : register(t2, space0); // as the last present had them
+StructuredBuffer<ShownTransform> previous_transforms : register(t2, space0); // as the last present had them
 #endif
-
-float3x4 joint_matrix(JointTransform t) { return float3x4(t.rows[0], t.rows[1], t.rows[2]); }
 #elif defined(MESH_MOTION)
 struct Instance {
     float4x4 clip_from_model;
@@ -116,7 +119,10 @@ cbuffer Light : register(b2, space1) {
     // Light n in rows 5n to 5n + 4: its position (w 0: none), its direction, its color 0 to 255, its angle
     // coefficients and its distance coefficients.
     float4 lights[40];
-    float4 eye_rows[192]; // instance i's view from model (from world with MESH_SKIN) in rows 3i to 3i + 2
+    // Instance i's view from model in rows 6i to 6i + 2, and in rows 6i + 3 to 6i + 5 the rows whose 3x3 takes its
+    // normal, binormal and tangent to view space: the view's rotation times its normal matrix. Both are the view
+    // from world with MESH_SKIN. 32 instances.
+    float4 eye_rows[192];
 };
 #endif
 
@@ -296,7 +302,8 @@ Output main(Input input, uint instance : SV_InstanceID) {
 #ifdef MESH_SKIN
     // The handle of the transform the vertex's joint names, which takes it to world space.
     const uint h = refs[instances[instance].joints.x + input.joints.x];
-    const float3x4 world_from_model = joint_matrix(transforms[h - 1u]);
+    const JointTransform joint = transforms[h - 1u];
+    const float3x4 world_from_model = float3x4(joint.rows[0], joint.rows[1], joint.rows[2]);
     const float3 position = mul(world_from_model, float4(input.position, 1.0));
 #elif defined(MESH_BLEND)
     const float3 position = blend_position(input.previous_position, input.position, blend_alpha.x);
@@ -323,12 +330,14 @@ Output main(Input input, uint instance : SV_InstanceID) {
     float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
                         (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
 #ifdef MESH_SKIN
-    // To world space by the joint's transform, as the position.
-    const float3x3 world_rotation = (float3x3)world_from_model;
-    const float3 normal = (vertex_inputs & 0x400u) != 0u ? mul(world_rotation, input.normal) : float3(0.0, 0.0, 0.0);
+    // To world space by the joint's normal matrix.
+    const float3x3 world_from_normal =
+        (float3x3)float3x4(joint.normal_rows[0], joint.normal_rows[1], joint.normal_rows[2]);
+    const float3 normal = (vertex_inputs & 0x400u) != 0u ? mul(world_from_normal, input.normal) : float3(0.0, 0.0, 0.0);
     const float3 binormal =
-        (vertex_inputs & 0x800u) != 0u ? mul(world_rotation, input.binormal) : float3(0.0, 0.0, 0.0);
-    const float3 tangent = (vertex_inputs & 0x1000u) != 0u ? mul(world_rotation, input.tangent) : float3(0.0, 0.0, 0.0);
+        (vertex_inputs & 0x800u) != 0u ? mul(world_from_normal, input.binormal) : float3(0.0, 0.0, 0.0);
+    const float3 tangent =
+        (vertex_inputs & 0x1000u) != 0u ? mul(world_from_normal, input.tangent) : float3(0.0, 0.0, 0.0);
 #else
     const float3 normal = (vertex_inputs & 0x400u) != 0u ? input.normal : float3(0.0, 0.0, 0.0);
     const float3 binormal = (vertex_inputs & 0x800u) != 0u ? input.binormal : float3(0.0, 0.0, 0.0);
@@ -338,9 +347,9 @@ Output main(Input input, uint instance : SV_InstanceID) {
     float3 eye_position = float3(0.0, 0.0, 0.0), eye_normal = eye_position, eye_tangent = eye_position,
            eye_binormal = eye_position;
     if (has_lights != 0u) {
-        const uint e = instance * 3u;
+        const uint e = instance * 6u;
         const float3x4 eye = float3x4(eye_rows[e], eye_rows[e + 1u], eye_rows[e + 2u]);
-        const float3x3 rotation = (float3x3)eye;
+        const float3x3 rotation = (float3x3)float3x4(eye_rows[e + 3u], eye_rows[e + 4u], eye_rows[e + 5u]);
         eye_position = mul(eye, float4(position, 1.0));
         eye_normal = mul(rotation, normal);
         normalize_nonzero(eye_normal);
@@ -393,7 +402,9 @@ Output main(Input input, uint instance : SV_InstanceID) {
     output.motion_current = output.position * pixels;
 #ifdef MESH_SKIN
     // Where the last present showed the vertex: by its joint's transform as it was then.
-    const float3 shown = mul(joint_matrix(previous_transforms[h - 1u]), float4(input.position, 1.0));
+    const ShownTransform previous = previous_transforms[h - 1u];
+    const float3 shown =
+        mul(float3x4(previous.rows[0], previous.rows[1], previous.rows[2]), float4(input.position, 1.0));
     output.motion_previous = mul(instances[instance].previous_clip_from_world, float4(shown, 1.0)) * pixels;
 #else
 #ifdef MESH_BLEND

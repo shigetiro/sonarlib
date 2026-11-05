@@ -1,16 +1,18 @@
 // emu64's materials: the state emu64_init leaves, the setters' dirty flags, dirty_check's colors, fill color,
 // combine mode, render state, fog and lighting channels, what rectangles set and later draws keep, the generators
-// and lighting channel a draw's description has, one material per look across draws and frames, and what the kit
-// refuses. The combine mode's stages and the render state's values are emu64::combine's, zmode's, alpha_compare's
-// and fog's, which their own tests check; here they are expected where emu64's dirty_check and rectangles call them.
-// Materials are made through the null sink's render module. Expected values come from emu64.c in the Animal
-// Crossing decompilation.
+// and lighting channel a draw's description has, the tiles each draw sets up, texture_matrix's and texture_gen's
+// matrices and when they change, a decal's depth offset, one material per look across draws and frames, and what
+// the kit refuses. The combine mode's stages and the render state's values are emu64::combine's, zmode's,
+// alpha_compare's and fog's, which their own tests check; here they are expected where emu64's dirty_check and
+// rectangles call them. Materials are made through the null sink's render module. Expected values come from emu64.c in
+// the Animal Crossing decompilation.
 #include <sonar/emu64/material.h>
 #include <sonar/sonar.h>
 
 #include "combine.hpp"
 #include "material.hpp"
 #include "render_mode.hpp"
+#include "texture.hpp"
 
 #include "sl_test.hpp"
 
@@ -31,6 +33,8 @@ constexpr uint32_t G_CULL_FRONT = 0x200, G_CULL_BACK = 0x400, G_FOG = 0x10000, G
 constexpr uint32_t TEXEL0 = 1, SHADE = 4, C_0 = 31, A_TEXEL0 = 1, A_SHADE = 4, A_0 = 7;
 
 constexpr uint32_t depth_flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+
+const sl_mat34 identity = sl_mat34_identity();
 
 // sl_init and the null sink's render module for one test case; sl_shutdown at its end.
 class Library {
@@ -117,11 +121,17 @@ sl_combiner_desc combined(Words w, uint32_t cycle_type = 0) {
     return c;
 }
 
-// The materials for one test case, destroyed at its end.
+// The materials for one test case and the textures they set up, destroyed at its end.
 class Materials {
   public:
-    Materials() : m(sl_emu64_materials_create()) { REQUIRE(m != nullptr); }
-    ~Materials() { sl_emu64_materials_destroy(m); }
+    Materials() : textures(sl_emu64_textures_create()), m(sl_emu64_materials_create(textures)) {
+        REQUIRE(textures != nullptr);
+        REQUIRE(m != nullptr);
+    }
+    ~Materials() {
+        sl_emu64_materials_destroy(m);
+        sl_emu64_textures_destroy(textures);
+    }
     Materials(const Materials&) = delete;
     Materials& operator=(const Materials&) = delete;
 
@@ -136,10 +146,50 @@ class Materials {
         return out;
     }
 
+    sl_emu64_textures* textures;
     sl_emu64_materials* m;
     sl_material_desc desc{};
     sl_combiner_desc combiner{};
 };
+
+// gbi.h's texture filter, G_TEXTURE_GEN, and the decal bits of othermode low and the geometry mode.
+constexpr uint32_t G_TF_BILERP = 0x2000, G_TEXTURE_GEN = 0x40000;
+constexpr uint32_t ZMODE_DEC = 0xC00, G_ZBUFFER = 0x1, G_DECAL_GEQUAL = 0x10, G_DECAL_EQUAL = 0x20,
+                   G_DECAL_ALWAYS = 0x30;
+
+// G_TEXTURE's w0: on, with tile and level.
+constexpr uint32_t texture(uint32_t tile, uint32_t level = 0) { return 0xD7u << 24 | level << 11 | tile << 8 | 1; }
+
+// An I8 image's texels, 32 x 4.
+const uint8_t image[128] = {};
+
+// gDPLoadTextureTile's commands: texels (s0, t0) to (s1, t1) of an I8 image 32 texels wide into tile, line 2 at TMEM 0.
+void load_tile(sl_emu64_textures* t, uint32_t tile, uint32_t s0, uint32_t t0, uint32_t s1, uint32_t t1) {
+    const uint32_t settile = 0xF5u << 24 | 4u << 21 | 1u << 19 | 2u << 9;
+    const uint32_t corner = s0 << 14 | t0 << 2, end = s1 << 14 | t1 << 2;
+    REQUIRE_EQ(sl_emu64_tile_command(t, 0xFDu << 24 | 4u << 21 | 1u << 19 | 31, 0, image), 1);
+    REQUIRE_EQ(sl_emu64_tile_command(t, settile, 7u << 24, nullptr), 1);
+    REQUIRE_EQ(sl_emu64_tile_command(t, 0xF4u << 24 | corner, 7u << 24 | end, nullptr), 1);
+    REQUIRE_EQ(sl_emu64_tile_command(t, settile, tile << 24, nullptr), 1);
+    REQUIRE_EQ(sl_emu64_tile_command(t, 0xF2u << 24 | corner, tile << 24 | end, nullptr), 1);
+}
+
+// Texel times shade from tile 0, a 16 x 4 tile of texels (s0, 0) to (s0 + 15, 3), G_TEXTURE on at tile 0 with scales
+// of 0, and othermode high.
+void textured(Materials& t, uint32_t s0, uint32_t othermode_high = G_TF_BILERP) {
+    sl_emu64_set_combine(t.m, modulate.w0, modulate.w1);
+    sl_emu64_set_othermode_high(t.m, othermode_high);
+    sl_emu64_set_texture(t.m, texture(0), 0);
+    load_tile(t.textures, 0, s0, 0, s0 + 15, 3);
+}
+
+bool equal(const sl_mat34& a, const sl_mat34& b) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            if (a.m[r][c] != b.m[r][c])
+                return false;
+    return true;
+}
 
 } // namespace
 
@@ -148,7 +198,10 @@ TEST_CASE("kit emu64 materials: the state emu64_init leaves") {
     Materials t;
     const sl_emu64_draw_material out = t.draw();
     CHECK(out.material.id != 0);
-    CHECK_EQ(out.reserved, 0);
+    CHECK_EQ(out.texture_matrices, 0);
+    for (const sl_mat34& mtx : out.texture_mtx)
+        CHECK(std::memcmp(&mtx, &identity, sizeof mtx) == 0);
+    CHECK_EQ(t.desc.depth_offset, 0.0f);
     CHECK_EQ(out.cull_all, 0);
     // dirty_check maps the zeroed combine mode, othermode and geometry mode.
     const sl_combiner_desc gx = combined({0, 0});
@@ -421,6 +474,166 @@ TEST_CASE("kit emu64 materials: copy mode's rectangles") {
     CHECK_EQ(t.desc.flags & depth_flags, depth_flags);
 }
 
+TEST_CASE("kit emu64 materials: texture_matrix's matrices from the tile and G_TEXTURE's scales") {
+    // Bilinear with the N64 adjust: half a texel off. A 16 x 4 tile at (0, 0) at a scale of 32: S from -16 to 496,
+    // T from -16 to 112.
+    {
+        Materials t;
+        textured(t, 0);
+        const sl_emu64_draw_material out = t.draw();
+        CHECK_EQ(out.texture_matrices, 1);
+        CHECK(equal(out.texture_mtx[0], {{{1.0f / 512, 0, 0, 0.03125f}, {0, 1.0f / 128, 0, 0.125f}, {0, 0, 1, 0}}}));
+        CHECK(equal(out.texture_mtx[1], identity));
+        CHECK_EQ(t.combiner.texgens[0].source, SL_TEXGEN_FROM_TEXCOORD0);
+    }
+    // The Dolphin adjust, or point sampling, moves nothing: S from 0 to 512, T from 0 to 128.
+    const sl_mat34 unmoved{{{1.0f / 512, 0, 0, 0}, {0, 1.0f / 128, 0, 0}, {0, 0, 1, 0}}};
+    {
+        Materials t;
+        sl_emu64_set_texture_adjust(t.m, 1);
+        textured(t, 0);
+        CHECK(equal(t.draw().texture_mtx[0], unmoved));
+    }
+    {
+        Materials t;
+        textured(t, 0, 0);
+        CHECK(equal(t.draw().texture_mtx[0], unmoved));
+    }
+    // A corner 2 texels in: S from 48 to 560.
+    {
+        Materials t;
+        textured(t, 2);
+        CHECK_EQ(t.draw().texture_mtx[0].m[0][3], -0.09375f);
+    }
+}
+
+TEST_CASE("kit emu64 materials: G_TEXTURE's scales reach the matrix once tile 0 or 1 is next dirty") {
+    Materials t;
+    textured(t, 0);
+    CHECK_EQ(t.draw().texture_mtx[0].m[0][0], 1.0f / 512);
+    // An S scale word of 0x8000 is a scale of 64, kept until a tile is dirty.
+    sl_emu64_set_texture(t.m, texture(2), 0x8000u << 16);
+    CHECK_EQ(t.draw().texture_mtx[0].m[0][0], 1.0f / 512);
+    // Tile 1 dirty, though G_TEXTURE's tiles are 2 and 3: S from -32 to 992.
+    REQUIRE_EQ(sl_emu64_tile_command(t.textures, 0xF2u << 24, 1u << 24, nullptr), 1);
+    const sl_emu64_draw_material out = t.draw();
+    CHECK_EQ(out.texture_mtx[0].m[0][0], 1.0f / 1024);
+    CHECK_EQ(out.texture_mtx[0].m[0][3], 0.03125f);
+    CHECK_EQ(out.texture_mtx[0].m[1][1], 1.0f / 128);
+}
+
+TEST_CASE("kit emu64 materials: texture_gen's normal generators through the look-at") {
+    Materials t;
+    const int8_t x[3] = {64, 0, 0}, y[3] = {0, -64, 32};
+    sl_emu64_set_look_at(t.m, 0, x);
+    sl_emu64_set_look_at(t.m, 1, y);
+    textured(t, 2);
+    sl_emu64_set_geometry_mode(t.m, G_TEXTURE_GEN);
+    CHECK_EQ(t.textures->commands.dirty, 0xFF);
+    sl_emu64_draw_material out = t.draw();
+    // The look-at's rows over 128, mapped from -1..1 to 0..1, at 2^21 / 32 / 64 = 1024, from the corner 2 texels in
+    // and over the tile's 16 x 4.
+    CHECK_EQ(out.texture_matrices, 1);
+    CHECK(equal(out.texture_mtx[0], {{{16, 0, 0, 31.875f}, {0, -64, 32, 128}, {0, 0, 0, 1}}}));
+    CHECK_EQ(t.combiner.texgens[0].type, SL_TEXGEN_MATRIX);
+    CHECK_EQ(t.combiner.texgens[0].source, SL_TEXGEN_FROM_NORMAL);
+    CHECK_EQ(t.combiner.texgens[0].projected, 1);
+    CHECK_EQ(t.combiner.texgens[0].abc1, 1);
+    // A new look-at waits for a dirty tile too.
+    const int8_t half[3] = {32, 0, 0};
+    sl_emu64_set_look_at(t.m, 0, half);
+    CHECK_EQ(t.draw().texture_mtx[0].m[0][0], 16.0f);
+    REQUIRE_EQ(sl_emu64_tile_command(t.textures, 0xF2u << 24 | 8u << 12, 68u << 12 | 12, nullptr), 1);
+    out = t.draw();
+    CHECK_EQ(out.texture_mtx[0].m[0][0], 8.0f);
+    CHECK_EQ(out.texture_mtx[0].m[0][3], 31.875f);
+    // Off again, every tile is dirty, and the generator reads TEX0 through texture_matrix's matrix.
+    t.textures->commands.dirty = 0;
+    sl_emu64_set_geometry_mode(t.m, 0);
+    CHECK_EQ(t.textures->commands.dirty, 0xFF);
+    out = t.draw();
+    CHECK_EQ(t.combiner.texgens[0].source, SL_TEXGEN_FROM_TEXCOORD0);
+    CHECK_EQ(out.texture_mtx[0].m[2][2], 1.0f);
+}
+
+TEST_CASE("kit emu64 materials: the tiles each draw sets up") {
+    Materials t;
+    // Triangles: G_TEXTURE's tile through its level plus one.
+    sl_emu64_set_texture(t.m, texture(2, 1), 0);
+    t.textures->commands.dirty = 0xFF;
+    t.draw();
+    CHECK_EQ(t.textures->commands.dirty, 0xE3);
+    // A texture rectangle: its tile and the next, 7 and 0.
+    t.draw(SL_EMU64_DRAW_TEXTURE_RECTANGLE, 7);
+    CHECK_EQ(t.textures->commands.dirty, 0x62);
+    // A fill rectangle: none.
+    t.draw(SL_EMU64_DRAW_FILL_RECTANGLE);
+    CHECK_EQ(t.textures->commands.dirty, 0x62);
+}
+
+TEST_CASE("kit emu64 materials: a texture rectangle's generators read TEX0 through no matrix for later triangles") {
+    {
+        Materials t;
+        textured(t, 0);
+        REQUIRE_EQ(t.draw().texture_matrices, 1);
+        t.draw(SL_EMU64_DRAW_TEXTURE_RECTANGLE, 0);
+        const sl_emu64_draw_material out = t.draw();
+        CHECK_EQ(out.texture_matrices, 0);
+        CHECK(equal(out.texture_mtx[0], identity));
+    }
+    // Copy mode's keeps generator 1's: a G_SETCOMBINE_TEV mode's two cycles read coordinates 0 and 1.
+    Materials t;
+    sl_emu64_set_combine(t.m, tev.w0, tev.w1);
+    sl_emu64_set_othermode_high(t.m, G_CYC_2CYCLE | G_TF_BILERP);
+    sl_emu64_set_texture(t.m, texture(0), 0);
+    load_tile(t.textures, 0, 0, 0, 15, 3);
+    load_tile(t.textures, 1, 0, 0, 15, 3);
+    sl_emu64_draw_material out = t.draw();
+    REQUIRE_EQ(out.texture_matrices, 3);
+    const sl_mat34 second = out.texture_mtx[1];
+    sl_emu64_set_othermode_high(t.m, G_CYC_COPY | G_TF_BILERP);
+    t.draw(SL_EMU64_DRAW_TEXTURE_RECTANGLE, 0);
+    sl_emu64_set_othermode_high(t.m, G_CYC_2CYCLE | G_TF_BILERP);
+    out = t.draw();
+    CHECK_EQ(out.texture_matrices, 2);
+    CHECK(equal(out.texture_mtx[0], identity));
+    CHECK(equal(out.texture_mtx[1], second));
+}
+
+TEST_CASE("kit emu64 materials: a decal's depth offset") {
+    Materials t;
+    const auto offset = [&](uint32_t othermode_low, uint32_t geometry_mode, uint32_t draw = SL_EMU64_DRAW_TRIANGLES) {
+        sl_emu64_set_othermode_low(t.m, othermode_low);
+        sl_emu64_set_geometry_mode(t.m, geometry_mode);
+        t.draw(draw);
+        return t.desc.depth_offset;
+    };
+    CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER), -0.0001f);
+    CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER | G_DECAL_GEQUAL), 0.0001f);
+    CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER | G_DECAL_EQUAL), 0.0f);
+    CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER | G_DECAL_ALWAYS), 0.0f);
+    CHECK_EQ(offset(ZMODE_DEC, 0), 0.0f);
+    CHECK_EQ(offset(0x800, G_ZBUFFER), 0.0f);
+    CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER, SL_EMU64_DRAW_FILL_RECTANGLE), 0.0f);
+    CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER, SL_EMU64_DRAW_TEXTURE_RECTANGLE), 0.0f);
+}
+
+TEST_CASE("kit emu64 materials: a decal's offset is part of its material") {
+    Library library;
+    Materials t;
+    sl_emu64_set_othermode_low(t.m, ZMODE_DEC);
+    sl_emu64_set_geometry_mode(t.m, G_ZBUFFER);
+    const sl_material moved = t.draw().material;
+    const sl_material_desc a = t.desc;
+    sl_emu64_set_geometry_mode(t.m, G_ZBUFFER | G_DECAL_EQUAL);
+    const sl_material still = t.draw().material;
+    REQUIRE(moved.id != 0);
+    CHECK(still.id != moved.id);
+    CHECK(a.blend == t.desc.blend && a.cull == t.desc.cull && a.flags == t.desc.flags &&
+          a.depth_compare == t.desc.depth_compare);
+    CHECK(a.depth_offset != t.desc.depth_offset);
+}
+
 TEST_CASE("kit emu64 materials: one material per look, across draws, frames and tasks") {
     Library library;
     Materials t;
@@ -449,7 +662,7 @@ TEST_CASE("kit emu64 materials: one material per look, across draws, frames and 
     sl_emu64_materials_frame(t.m);
     CHECK_EQ(kept(), 1u);
     sl_emu64_materials_destroy(t.m);
-    t.m = sl_emu64_materials_create();
+    t.m = sl_emu64_materials_create(t.textures);
     REQUIRE(t.m != nullptr);
     CHECK_EQ(kept(), 0u);
 }

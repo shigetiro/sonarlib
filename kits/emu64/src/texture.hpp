@@ -1,0 +1,144 @@
+// emu64's textures (texture.h) as the kit's files share them: the tiles and palettes, the tile commands' state
+// (tiles.cpp), the converted texels (texconv.cpp), and what the materials' draw path reads: dirty_check's texture
+// block and each tile's state as texture_matrix, texture_gen and draw_rectangle read it.
+#pragma once
+
+#include <sonar/emu64/texture.h>
+
+#include <sonar/base/vector.hpp>
+#include <sonar/gx/texture_cache.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sonar::emu64 {
+
+struct Tile {
+    sl_emu64_tile desc;
+    uint64_t serial; // changes whenever desc does
+};
+
+// Entries big-endian, as formats/gx's decoder reads a palette.
+struct Palette {
+    uint8_t entries[SL_EMU64_PALETTE_ENTRIES * 2] = {};
+    uint64_t serial = 0;
+};
+
+// What a tile's texture was found to be, kept until the tile or its palette changes, or the next frame.
+struct Found {
+    uint64_t tile = 0, palette = 0, frame = 0;
+    bool valid = false;
+    sl_texture texture{};
+};
+
+// G_SETTILE's fields (Gsettile).
+struct SetTile {
+    uint8_t fmt, siz;
+    uint16_t line, tmem;
+    uint8_t palette, ct, mt, maskt, shiftt, cs, ms, masks, shifts;
+};
+
+// G_SETTILE_DOLPHIN's fields (Gsettile_dolphin) that emu64 reads.
+struct SetTileDolphin {
+    uint8_t tlut_name, wrap_s, wrap_t, shift_s, shift_t;
+};
+
+// settilesize_dolphin_cmds: G_SETTILESIZE's corner in sixteenths of a texel and its lengths less 1, in either form.
+struct TileSize {
+    uint16_t sl, tl, slen, tlen;
+};
+
+// G_SETTIMG's word and the image seg2k0 resolves its address to (now_setimg).
+struct SetImage {
+    uint32_t w0;
+    uintptr_t image;
+};
+
+// A TMEM map entry (tmem_t): the memory a load points at, the last G_LOADBLOCK's and G_LOADTILE's words, and the
+// image they loaded from.
+struct TmemEntry {
+    uintptr_t addr;
+    uint32_t loadblock[2], loadtile[2];
+    uint32_t setimg;
+};
+
+// texture_info: what a tile's setup, or a G_SETTILE_DOLPHIN, found.
+struct TextureInfo {
+    uintptr_t img_addr;
+    uint16_t width, height;
+    uint8_t format, size;
+};
+
+constexpr size_t tmem_entries = 128; // TMEM_ENTRIES
+
+// The tile commands' state, which emu64_init zeroes.
+struct Commands {
+    SetTile settile[SL_EMU64_TILES];
+    SetTileDolphin settile_dolphin[SL_EMU64_TILES];
+    bool use_dolphin[SL_EMU64_TILES];
+    TileSize settilesize[SL_EMU64_TILES];
+    TextureInfo texture_info[SL_EMU64_TILES];
+    SetImage now_setimg;
+    TmemEntry tmem_map[tmem_entries];
+    uintptr_t tlut_addresses[SL_EMU64_PALETTES];
+    uint8_t dirty; // bit n: tile n
+};
+
+// Converted texels, kept by content.
+struct Buffer {
+    uint64_t hash;
+    uint32_t format, width, height;
+    size_t size;
+    uint8_t* bytes;
+    uint64_t held; // the last frame a tile held it
+};
+
+} // namespace sonar::emu64
+
+struct sl_emu64_textures {
+    sl_gx_texture_cache* cache = nullptr;
+    sonar::emu64::Tile tiles[SL_EMU64_TILES];
+    sonar::emu64::Palette palettes[SL_EMU64_PALETTES];
+    sonar::emu64::Found found[SL_EMU64_TILES];
+    uint64_t serial = 0;
+    uint64_t frame = 0;
+    sonar::emu64::Commands commands{};
+    sonar::Vector<sonar::emu64::Buffer> buffers;
+    sonar::Vector<uint8_t> scratch; // where a setup converts before its buffer is found
+};
+
+namespace sonar::emu64 {
+
+// A tile's state as texture_matrix, texture_gen and draw_rectangle read it.
+struct TileState {
+    uint16_t sl, tl;        // settilesize_dolphin_cmds' sl and tl, in sixteenths of a texel
+    uint16_t width, height; // texture_info's; 0 until the tile is set up after a reset
+    uint8_t shifts, shiftt; // G_SETTILE's, or a Dolphin tile's own
+};
+
+TileState tile_state(const sl_emu64_textures& textures, uint32_t tile);
+
+// dirty_check's texture block: sets up each dirty tile from tile to tile + n_tiles + 1, each & 7, and returns
+// whether tile 0 or 1 was dirty on entry. tile is 0 or more.
+bool texture_block(sl_emu64_textures& textures, int tile, int n_tiles, uint32_t othermode_high);
+
+// dl_G_GEOMETRYMODE's change of G_TEXTURE_GEN: every tile dirty.
+void dirty_tiles(sl_emu64_textures& textures);
+
+// texconv_tile's conversion of the N64 texels at source, a row wd texels wide, from (0, 0) to (end_wd, end_ht), into
+// a buffer of size bytes kept by its content and the format, width and height GX reads it as. nullptr when out of
+// memory.
+const uint8_t* convert_texels(sl_emu64_textures& textures, uintptr_t source, uint32_t wd, uint32_t fmt, uint32_t siz,
+                              uint32_t end_wd, uint32_t end_ht, uint32_t line_siz, size_t size, uint32_t format,
+                              uint32_t width, uint32_t height);
+
+// rgba5551_to_rgb5a3.
+uint16_t rgba5551_to_rgb5a3(uint16_t rgba5551);
+
+// At sl_emu64_textures_frame: buffers a tile holds are held this frame, and those unheld for 30 frames released.
+void buffers_frame(sl_emu64_textures& textures);
+
+// Releases every buffer, at sl_emu64_textures_destroy.
+void buffers_release(sl_emu64_textures& textures);
+
+} // namespace sonar::emu64

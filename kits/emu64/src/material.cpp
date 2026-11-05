@@ -1,14 +1,16 @@
 // emu64's materials (material.h): the state emu64_init leaves, the setters' dirty flags as emu64's dl_ handlers set
-// them, dirty_check's colors, fog, combine mode, render state and lighting channels, and what fill_rectangle and
-// draw_rectangle set before they draw, from src/static/libforest/emu64/emu64.c in the Animal Crossing decompilation
-// (ac-decomp). GX's state is kept as a combiner description, a render state and combiner parameters
-// (combine.hpp, render_mode.hpp); each draw's material is that state with its coordinate generators and lighting
-// channels as core describes them, found in the material cache (render.h).
+// them, dirty_check's texture block, colors, fog, combine mode, render state and lighting channels, texture_matrix
+// and texture_gen, set_position's decal offset, and what fill_rectangle and draw_rectangle set before they draw, from
+// src/static/libforest/emu64/emu64.c in the Animal Crossing decompilation (ac-decomp). GX's state is kept as a
+// combiner description, a render state, combiner parameters and coordinate generators 0 and 1 (combine.hpp,
+// render_mode.hpp); each draw's material is that state with its coordinate generators and lighting channels as core
+// describes them, found in the material cache (render.h).
 #include <sonar/emu64/material.h>
 
 #include "combine.hpp"
 #include "material.hpp"
 #include "render_mode.hpp"
+#include "texture.hpp"
 
 #include <sonar/base/memory.hpp>
 
@@ -19,8 +21,9 @@ namespace {
 
 namespace emu64 = sonar::emu64;
 
-// emu64's dirty flags, as dirty_check reads them: the fill color's two are read together, and the blend color's,
-// which dirty_check never reads, and the projection's and tiles', which belong to the draw path, are left out.
+// emu64's dirty flags, as dirty_check reads them: the fill color's two are read together, and the blend color's and
+// G_TEXTURE's, which dirty_check never reads, and the projection's, which belongs to the draw path, are left out.
+// The tiles' are the textures' (texture.hpp), and the texture matrices' is the materials' own.
 enum Dirty : uint32_t {
     PRIM = 1u << 0,
     ENV = 1u << 1,
@@ -35,9 +38,28 @@ enum Dirty : uint32_t {
     ALL = (1u << 10) - 1
 };
 
-// gbi.h's cycle types in othermode high, and its lighting bits in the geometry mode.
-constexpr uint32_t G_MDSFT_CYCLETYPE = 20, G_CYC_COPY = 2u << G_MDSFT_CYCLETYPE;
-constexpr uint32_t G_FOG = 0x10000, G_LIGHTING = 0x20000, G_LIGHTING_POSITIONAL = 0x400000;
+// gbi.h's cycle types and texture filter in othermode high, its decal mode in othermode low, and its bits in the
+// geometry mode.
+constexpr uint32_t G_MDSFT_CYCLETYPE = 20, G_CYC_COPY = 2u << G_MDSFT_CYCLETYPE, G_TF_BILERP = 0x2000;
+constexpr uint32_t ZMODE_DEC = 0xC00;
+constexpr uint32_t G_ZBUFFER = 0x1, G_DECAL_GEQUAL = 0x10, G_DECAL_EQUAL = 0x20, G_DECAL_ALWAYS = 0x30;
+constexpr uint32_t G_FOG = 0x10000, G_LIGHTING = 0x20000, G_TEXTURE_GEN = 0x40000, G_LIGHTING_POSITIONAL = 0x400000;
+constexpr uint32_t G_TA_DOLPHIN = 1;
+
+// dl_G_TEXTURE's scale for a scale word of 0, and the word's numerator (TEXTURE_SCALE, TEXTURE_SCALE_CONV).
+constexpr float texture_scale = 32.0f, texture_scale_conv = texture_scale * 65536.0f;
+
+// set_position's move of a decal's depth.
+constexpr float decal_offset = 0.0001f;
+
+// texture_matrix's and texture_gen's shift_tbl: a G_SETTILE shift's scale.
+constexpr float shift_tbl[16] = {1.0f,         2.0f,        4.0f,        8.0f,       16.0f,   32.0f,
+                                 64.0f,        128.0f,      256.0f,      512.0f,     1024.0f, 1.0f / 32.0f,
+                                 1.0f / 16.0f, 1.0f / 8.0f, 1.0f / 4.0f, 1.0f / 2.0f};
+
+// What coordinate generator 0 or 1 reads, as GX keeps it: TEX0 through no matrix, TEX0 through its 2x4 texture
+// matrix (texture_matrix), or the normal through its 3x4 one (texture_gen).
+enum class Generator : uint8_t { IDENTITY, MATRIX, NORMAL };
 
 constexpr uint8_t default_tex_edge_alpha = 144;
 
@@ -96,8 +118,10 @@ struct sl_emu64_materials {
     emu64::RenderState render;
     sl_combiner_params params;
     sl_combiner_lighting color0, alpha0;
-    uint8_t texgen_count; // GXSetNumTexGens; every generator emu64 sets reads TEX0 through a 2x4 matrix
+    uint8_t texgen_count; // GXSetNumTexGens
     uint8_t combine_path;
+    Generator generators[2];
+    sl_mat34 generator_mtx[2]; // a MATRIX generator's 2x4 in rows 0 and 1, with row 2 (0, 0, 1, 0); a NORMAL's 3x4
 
     // emu64's.
     uint32_t combine_w0, combine_w1;
@@ -108,7 +132,14 @@ struct sl_emu64_materials {
     sl_emu64_projection projection;
     uint32_t light_count, ambient;
     uint8_t tex_edge_alpha;
+    uint32_t texture_w0, texture_w1; // texture_gfx: G_TEXTURE's words
+    float scale_s, scale_t;          // texture_scale_s and texture_scale_t
+    uint8_t adjust;                  // texture_adjust_mode
+    int8_t look_at[2][3];            // lookAt: x, then y
+    bool texture_mtx_dirty;          // EMU64_DIRTY_FLAG_TEX_MTX
     uint32_t dirty;
+
+    sl_emu64_textures* textures = nullptr;
 
     // The last draw's material, while the frame has not changed.
     bool last_valid = false;
@@ -130,6 +161,10 @@ void reset(sl_emu64_materials& m) {
     m.color0 = m.alpha0 = unlit(SL_CHANNEL_FROM_REGISTER);
     m.texgen_count = 2;
     m.combine_path = SL_EMU64_COMBINE_TEV;
+    for (int n = 0; n < 2; ++n) {
+        m.generators[n] = Generator::IDENTITY;
+        m.generator_mtx[n] = sl_mat34_identity();
+    }
 
     m.combine_w0 = m.combine_w1 = 0;
     m.othermode_high = m.othermode_low = m.geometry_mode = 0;
@@ -140,10 +175,108 @@ void reset(sl_emu64_materials& m) {
         m.projection.mtx[i][i] = 1.0f;
     m.light_count = m.ambient = 0;
     m.tex_edge_alpha = default_tex_edge_alpha;
+    m.texture_w0 = m.texture_w1 = 0;
+    m.scale_s = m.scale_t = texture_scale;
+    m.adjust = 0;
+    std::memset(m.look_at, 0, sizeof m.look_at);
+    m.texture_mtx_dirty = false;
     m.dirty = ALL;
 }
 
-// dirty_check, but for the tiles, texture matrices and projection the draw path keeps.
+bool texture_on(const sl_emu64_materials& m) { return (m.texture_w0 & 0xFF) != 0; }
+
+// MTXConcat's a times b, 3x4 matrices with a fourth row (0, 0, 0, 1).
+sl_mat34 concat(const sl_mat34& a, const sl_mat34& b) {
+    sl_mat34 r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            r.m[i][j] =
+                a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + (j == 3 ? a.m[i][3] : 0.0f);
+    return r;
+}
+
+// MTXScale's and MTXTrans's matrices.
+sl_mat34 scale(float x, float y, float z) {
+    return {{{x, 0.0f, 0.0f, 0.0f}, {0.0f, y, 0.0f, 0.0f}, {0.0f, 0.0f, z, 0.0f}}};
+}
+sl_mat34 trans(float x, float y, float z) {
+    return {{{1.0f, 0.0f, 0.0f, x}, {0.0f, 1.0f, 0.0f, y}, {0.0f, 0.0f, 1.0f, z}}};
+}
+
+// texture_gen: generator tex reads the normal through the look-at, G_TEXTURE's scale and the tile's shift, corner
+// and size. emu64's model-view matrix there is never used.
+void texture_gen(sl_emu64_materials& m, uint32_t tex, const emu64::TileState& tile) {
+    sl_mat34 ml{};
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 3; ++c)
+            ml.m[r][c] = static_cast<float>(m.look_at[r][c]) / 128.0f;
+    ml.m[2][2] = 1.0f;
+    const sl_mat34 mn = concat(trans(0.5f, 0.5f, 1.0f), scale(0.5f, 0.5f, 0.0f));
+    sl_mat34 mf = concat(mn, ml);
+    const float x = ((64.0f * 32768.0f) / m.scale_s) / 64.0f;
+    const float y = ((64.0f * 32768.0f) / m.scale_t) / 64.0f;
+    mf = concat(scale(x, y, 1.0f), mf);
+    mf = concat(scale(1.0f / shift_tbl[tile.shifts & 0xF], 1.0f / shift_tbl[tile.shiftt & 0xF], 1.0f), mf);
+    const float x0 = static_cast<float>(tile.sl) / 16.0f;
+    const float y0 = static_cast<float>(tile.tl) / 16.0f;
+    mf = concat(trans(-x0, -y0, 0.0f), mf);
+    const float x1 = 1.0f / static_cast<float>(tile.width);
+    const float y1 = 1.0f / static_cast<float>(tile.height);
+    mf = concat(scale(x1, y1, 1.0f), mf);
+    m.generators[tex] = Generator::NORMAL;
+    m.generator_mtx[tex] = mf;
+}
+
+// C_MTXLightOrtho's matrix, as a 2x4 GX loads: rows 0 and 1, with row 2 (0, 0, 1, 0).
+sl_mat34 light_ortho(float t, float b, float l, float r, float scale_s, float scale_t, float trans_s, float trans_t) {
+    sl_mat34 m{};
+    float tmp = 1 / (r - l);
+    m.m[0][0] = 2 * tmp * scale_s;
+    m.m[0][3] = trans_s + scale_s * (tmp * -(r + l));
+    tmp = 1 / (t - b);
+    m.m[1][1] = 2 * tmp * scale_t;
+    m.m[1][3] = trans_t + scale_t * (tmp * -(t + b));
+    m.m[2][2] = 1.0f;
+    return m;
+}
+
+// texture_matrix: generators 0 and 1 read TEX0 through their tiles' corner and size at G_TEXTURE's scale and the
+// tiles' shifts, half a texel off for bilinear filtering, or the normal under G_TEXTURE_GEN.
+void texture_matrix(sl_emu64_materials& m) {
+    if (!texture_on(m))
+        return;
+    const bool point =
+        m.adjust == G_TA_DOLPHIN || (m.othermode_high & G_TF_BILERP) == 0 || (m.othermode_high & G_CYC_COPY) != 0;
+    const float bilerp_adjust = point ? 0.0f : 8.0f;
+    for (uint32_t tex = 0; tex < 2; ++tex) {
+        const emu64::TileState tile = emu64::tile_state(*m.textures, tex);
+        if (tile.width == 0 || tile.height == 0)
+            continue;
+        const float t_uls = m.scale_s * shift_tbl[tile.shifts & 0xF];
+        const float t_ult = m.scale_t * shift_tbl[tile.shiftt & 0xF];
+        const float uls = t_uls * ((static_cast<float>(tile.sl) - bilerp_adjust) * (1.0f / 16.0f));
+        const float ult = t_ult * ((static_cast<float>(tile.tl) - bilerp_adjust) * (1.0f / 16.0f));
+        const float lrs = uls + t_uls * static_cast<float>(tile.width);
+        const float lrt = ult + t_ult * static_cast<float>(tile.height);
+        m.generators[tex] = Generator::MATRIX;
+        m.generator_mtx[tex] = light_ortho(ult, lrt, uls, lrs, 0.5f, -0.5f, 0.5f, 0.5f);
+        if (m.geometry_mode & G_TEXTURE_GEN)
+            texture_gen(m, tex, tile);
+    }
+}
+
+// set_position's decal offset: the depth a decal moves by.
+float decal_depth_offset(const sl_emu64_materials& m) {
+    if ((m.othermode_low & ZMODE_DEC) != ZMODE_DEC || (m.geometry_mode & G_ZBUFFER) == 0 ||
+        (m.geometry_mode & G_DECAL_EQUAL) != 0)
+        return 0.0f;
+    const uint32_t decal_mode = m.geometry_mode & G_DECAL_ALWAYS;
+    if (decal_mode == 0)
+        return -decal_offset;
+    return decal_mode == G_DECAL_GEQUAL ? decal_offset : 0.0f;
+}
+
+// dirty_check, but for the projection the draw path keeps. Its texture block runs first, in sl_emu64_material.
 void dirty_check(sl_emu64_materials& m) {
     sl_combiner_params& p = m.params;
     if (m.dirty & PRIM)
@@ -224,10 +357,15 @@ void rectangle(sl_emu64_materials& m, uint32_t draw, uint8_t tile) {
         }
         m.texgen_count = 0;
     } else {
-        // Generator 0, and 1 outside copy mode, read TEX0 through the identity, as every generator here does.
+        // Generator 0, and 1 outside copy mode, read TEX0 through the identity.
         set_order(s[0], tile, 0, SL_COLOR_ZERO);
-        if (!copy)
+        m.generators[0] = Generator::IDENTITY;
+        m.generator_mtx[0] = sl_mat34_identity();
+        if (!copy) {
             set_order(s[1], static_cast<uint8_t>((tile + 1) & 7), 1, SL_COLOR_ZERO);
+            m.generators[1] = Generator::IDENTITY;
+            m.generator_mtx[1] = sl_mat34_identity();
+        }
     }
     m.color0 = m.alpha0 = unlit(SL_CHANNEL_FROM_REGISTER);
     m.render.material.cull = SL_CULL_NONE;
@@ -236,7 +374,8 @@ void rectangle(sl_emu64_materials& m, uint32_t draw, uint8_t tile) {
 }
 
 // The draw's combiner: GX's state with the generators its stages read and the lighting channel, if they read one.
-uint8_t draw_combiner(const sl_emu64_materials& m, sl_combiner_desc& c) {
+// Sets out's textures, and its texture matrices for generators 0 and 1 that the stages read below GX's count.
+void draw_combiner(const sl_emu64_materials& m, sl_combiner_desc& c, sl_emu64_draw_material& out) {
     c = m.combiner;
     uint8_t textures = 0, texcoords = 0;
     bool rasterized = false;
@@ -256,6 +395,15 @@ uint8_t draw_combiner(const sl_emu64_materials& m, sl_combiner_desc& c) {
         g = sl_combiner_texgen{};
         g.type = SL_TEXGEN_MATRIX;
         g.source = static_cast<uint8_t>(n < m.texgen_count ? SL_TEXGEN_FROM_TEXCOORD0 : SL_TEXGEN_FROM_TEXCOORD0 + 7);
+        if (n >= 2 || n >= m.texgen_count || m.generators[n] == Generator::IDENTITY)
+            continue;
+        if (m.generators[n] == Generator::NORMAL) {
+            g.source = SL_TEXGEN_FROM_NORMAL;
+            g.projected = 1;
+            g.abc1 = 1;
+        }
+        out.texture_matrices = static_cast<uint8_t>(out.texture_matrices | 1u << n);
+        out.texture_mtx[n] = m.generator_mtx[n];
     }
     c.channel_count = rasterized ? 1 : 0;
     for (sl_combiner_lighting& l : c.lighting)
@@ -264,20 +412,24 @@ uint8_t draw_combiner(const sl_emu64_materials& m, sl_combiner_desc& c) {
         c.lighting[0] = m.color0;
         c.lighting[2] = m.alpha0;
     }
-    return textures;
+    out.textures = textures;
 }
 
 bool same_desc(const sl_material_desc& a, const sl_material_desc& b) {
     return a.blend == b.blend && a.cull == b.cull && a.flags == b.flags && a.depth_compare == b.depth_compare &&
+           a.depth_offset == b.depth_offset &&
            std::memcmp(&a.blend_equation, &b.blend_equation, sizeof a.blend_equation) == 0;
 }
 
 } // namespace
 
-sl_emu64_materials* sl_emu64_materials_create(void) {
+sl_emu64_materials* sl_emu64_materials_create(sl_emu64_textures* textures) {
+    if (!textures)
+        return nullptr;
     sl_emu64_materials* m = sonar::mem_new<sl_emu64_materials>();
     if (!m)
         return nullptr;
+    m->textures = textures;
     m->cache = sl_material_cache_create();
     if (!m->cache) {
         sonar::mem_delete(m);
@@ -334,6 +486,8 @@ void sl_emu64_set_geometry_mode(sl_emu64_materials* m, uint32_t geometry_mode) {
         m->dirty |= LIGHTING;
     if (changed & G_FOG)
         m->dirty |= FOG;
+    if (changed & G_TEXTURE_GEN)
+        emu64::dirty_tiles(*m->textures);
     m->dirty |= GEOMETRY;
 }
 
@@ -411,24 +565,62 @@ void sl_emu64_set_lights(sl_emu64_materials* m, uint32_t count, uint32_t ambient
     m->dirty |= LIGHTS;
 }
 
+// dl_G_TEXTURE: the scales change with the words, and reach a texture matrix when texture_matrix next runs.
+void sl_emu64_set_texture(sl_emu64_materials* m, uint32_t w0, uint32_t w1) {
+    if (!m || (w0 == m->texture_w0 && w1 == m->texture_w1))
+        return;
+    m->texture_w0 = w0;
+    m->texture_w1 = w1;
+    const auto s = static_cast<uint16_t>(w1 >> 16), t = static_cast<uint16_t>(w1);
+    m->scale_s = s == 0 ? texture_scale : texture_scale_conv / static_cast<float>(s);
+    m->scale_t = t == 0 ? texture_scale : texture_scale_conv / static_cast<float>(t);
+}
+
+void sl_emu64_set_texture_adjust(sl_emu64_materials* m, uint32_t mode) {
+    if (m)
+        m->adjust = static_cast<uint8_t>(mode);
+}
+
+void sl_emu64_set_look_at(sl_emu64_materials* m, uint32_t axis, const int8_t dir[3]) {
+    if (!m || axis > 1 || !dir)
+        return;
+    for (int i = 0; i < 3; ++i)
+        m->look_at[axis][i] = dir[i];
+}
+
 int sl_emu64_material(sl_emu64_materials* m, uint32_t draw, uint32_t tile, sl_emu64_draw_material* out) {
     if (out)
         *out = sl_emu64_draw_material{};
     if (!m || !out || draw > SL_EMU64_DRAW_TEXTURE_RECTANGLE || (draw == SL_EMU64_DRAW_TEXTURE_RECTANGLE && tile > 7))
         return 0;
+    // dirty_check's texture block, then texture_matrix for triangles; none for a fill rectangle, emu64's tile -1.
+    if (draw == SL_EMU64_DRAW_TRIANGLES) {
+        if (emu64::texture_block(*m->textures, static_cast<int>(m->texture_w0 >> 8 & 7),
+                                 static_cast<int>(m->texture_w0 >> 11 & 7), m->othermode_high))
+            m->texture_mtx_dirty = true;
+        if (m->texture_mtx_dirty) {
+            m->texture_mtx_dirty = false;
+            texture_matrix(*m);
+        }
+    } else if (draw == SL_EMU64_DRAW_TEXTURE_RECTANGLE) {
+        if (emu64::texture_block(*m->textures, static_cast<int>(tile), 0, m->othermode_high))
+            m->texture_mtx_dirty = true;
+    }
     dirty_check(*m);
     if (draw != SL_EMU64_DRAW_TRIANGLES)
         rectangle(*m, draw, static_cast<uint8_t>(tile));
 
     sl_combiner_desc combiner;
     std::memset(&combiner, 0, sizeof combiner);
-    out->textures = draw_combiner(*m, combiner);
+    out->texture_mtx[0] = out->texture_mtx[1] = sl_mat34_identity();
+    draw_combiner(*m, combiner, *out);
     out->params = m->params;
     out->cull_all = m->render.cull_all;
     out->combine_path = m->combine_path;
 
     sl_material_desc desc = m->render.material;
     desc.alpha_cutoff = 0.0f;
+    desc.depth_offset = draw == SL_EMU64_DRAW_TRIANGLES ? decal_depth_offset(*m) : 0.0f;
     desc.debug_name = "emu64";
     desc.combiner = &combiner;
     if (m->last_valid && same_desc(desc, m->last_desc) &&
@@ -454,4 +646,18 @@ void sl_emu64_materials_frame(sl_emu64_materials* m) {
 
 const sl_material_desc& sonar::emu64::last_description(const sl_emu64_materials& materials) {
     return materials.last_desc;
+}
+
+sonar::emu64::TextureState sonar::emu64::texture_state(const sl_emu64_materials& m) {
+    TextureState s{};
+    s.on = texture_on(m);
+    s.tile = static_cast<uint8_t>(m.texture_w0 >> 8 & 7);
+    s.level = static_cast<uint8_t>(m.texture_w0 >> 11 & 7);
+    s.scale_s = m.scale_s;
+    s.scale_t = m.scale_t;
+    s.adjust = m.adjust;
+    std::memcpy(s.look_at, m.look_at, sizeof s.look_at);
+    s.othermode_high = m.othermode_high;
+    s.textures = m.textures;
+    return s;
 }

@@ -46,15 +46,15 @@ int main(void) {
     failed = failed || sl_card_image_open(short_card, sizeof short_card, &card) != SL_CARD_TRUNCATED;
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
-    sl_emu64_materials* materials = sl_emu64_materials_create();
+    sl_emu64_textures* textures = sl_emu64_textures_create();
+    sl_emu64_materials* materials = sl_emu64_materials_create(textures);
     sl_emu64_draw_material draw;
-    failed = failed || materials == NULL;
+    failed = failed || textures == NULL || materials == NULL;
     sl_emu64_set_combine(materials, 0xD0F2FE17u, 0xF8AFF04Fu);
     sl_emu64_set_geometry_mode(materials, 0x400u); /* G_CULL_BACK */
     failed = failed || sl_emu64_material(materials, SL_EMU64_DRAW_TRIANGLES, 0, &draw) != 1 || draw.material.id == 0 ||
              draw.combine_path != SL_EMU64_COMBINE_TEV;
     sl_emu64_materials_destroy(materials);
-    sl_emu64_textures* textures = sl_emu64_textures_create();
     sl_texture_binding binding;
     failed = failed || textures == NULL || sl_emu64_bind_tile(textures, 0, &binding) != 1 || binding.texture.id == 0;
     sl_emu64_textures_destroy(textures);

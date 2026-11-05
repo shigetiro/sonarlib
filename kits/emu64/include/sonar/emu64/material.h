@@ -1,15 +1,17 @@
 /* emu64's materials (rendering.md, Classic materials). emu64, Animal Crossing's F3DEX2 interpreter, keeps the N64's
-   combine mode, othermode, geometry mode, colors, fog and lights, marks what each command changes dirty, and before
-   each draw turns what is dirty into GX's TEV stages, blending, depth, alpha test, culling, fog and lighting
-   channels (dirty_check), which a rectangle then partly overrides (fill_rectangle, draw_rectangle). The kit keeps
-   the same state, takes the same commands and makes the same choices, and gives each draw a cached native material
-   and the combiner values it draws with. The port's emu64 glue calls it where emu64 handles those commands and draws;
-   it never sees GX's state.
+   combine mode, othermode, geometry mode, colors, fog, lights, G_TEXTURE and look-at, marks what each command changes
+   dirty, and before each draw turns what is dirty into GX's tiles, TEV stages, blending, depth, alpha test, culling,
+   fog, lighting channels and texture matrices (dirty_check, texture_matrix, texture_gen), which a rectangle then
+   partly overrides (fill_rectangle, draw_rectangle). The kit keeps the same state, takes the same commands and makes
+   the same choices, sets up the tiles of the textures it is made with (texture.h), and gives each draw a cached
+   native material, the combiner values it draws with and its texture matrices. The port's emu64 glue calls it where
+   emu64 handles those commands and draws; it never sees GX's state.
 
    GX's state is kept as emu64 leaves it, history included: a combine mode sets only the stages emu64 sets, and the
    others keep what earlier modes and rectangles left, a new blend color reaches the alpha test only when othermode
    low is next dirtied, and a fill rectangle's lighting channel and coordinate generators stay until emu64 sets them
-   again. A draw's material is the material that state draws as, found again by its description (render.h,
+   again. G_TEXTURE's scales and the look-at reach a texture matrix only when it is next made, after tile 0 or 1 is
+   next dirty. A draw's material is the material that state draws as, found again by its description (render.h,
    sl_material_cache), so the same look keeps one material however it was reached.
 
    The mapping is emu64's, with its debug flags (aflags) clear, as the game leaves them, onto an RGBA6 EFB:
@@ -25,8 +27,13 @@
    - A stage's texture n is emu64's texture map n, the tile of that number (texture.h's sl_emu64_bind_tile), and its
      coordinates n are coordinate generator n's. A generator reads the mesh's coordinates 0 through the draw's
      texture matrix for it (sl_draw_desc.texture_xforms); one past GX's count reads coordinates 7, which an emu64
-     mesh never has, and gives 0 as GX does. Triangles' texture matrices, and the normal generators G_TEXTURE_GEN
-     gives them, come with emu64's draw path.
+     mesh never has, and gives 0 as GX does. Generators 0 and 1 keep what emu64 last set them to: coordinates 0
+     through no matrix, as emu64_init and a texture rectangle leave them; through the 2x4 matrix texture_matrix
+     makes from the tile's corner, size and shifts and G_TEXTURE's scales; or, under G_TEXTURE_GEN, the normal
+     through the 3x4 one texture_gen makes with the look-at. The normal's model-view matrix is the draw path's.
+   - A triangle's decal under othermode low's ZMODE_DEC, with G_ZBUFFER and without G_DECAL_EQUAL, moves its depth
+     by -0.0001 under G_DECAL_LEQUAL and +0.0001 under G_DECAL_GEQUAL (sl_material_desc.depth_offset), as
+     set_position moves its vertices.
    - One lighting channel: lit by the draw's lights 0 to n - 1 with the ambient color for G_LIGHTING, with SPOT
      attenuation for G_LIGHTING_POSITIONAL, its alpha the vertex's; the vertex's color and alpha otherwise; a
      rectangle's white.
@@ -36,6 +43,8 @@
 #define SONAR_EMU64_MATERIAL_H
 
 #include <sonar/base/config.h>
+#include <sonar/base/math.h>
+#include <sonar/emu64/texture.h>
 #include <sonar/render.h>
 
 #include <stdint.h>
@@ -78,18 +87,22 @@ typedef struct sl_emu64_draw_material {
     uint8_t textures;          /* bit n: a stage samples texture n, to bind as emu64's tile n */
     uint8_t cull_all;          /* 1: GX_CULL_ALL, under which triangles draw nothing, and lines still draw */
     uint8_t combine_path;      /* sl_emu64_combine_path of the last combine mode emu64 mapped */
-    uint8_t reserved;          /* 0 */
+    uint8_t texture_matrices;  /* bit n: coordinate generator n reads through texture_mtx[n] */
+    sl_mat34 texture_mtx[2];   /* generator 0's and 1's matrix: a 2x4's rows with row 2 (0, 0, 1, 0), a normal
+                                  generator's 3x4, or, with its bit clear, the identity */
 } sl_emu64_draw_material;
 
 typedef struct sl_emu64_materials sl_emu64_materials;
 
-/* emu64's state as emu64_init leaves it, with every flag dirty. NULL when out of memory. */
-SL_API sl_emu64_materials* sl_emu64_materials_create(void);
+/* emu64's state as emu64_init leaves it, with every flag dirty, setting up the tiles of textures, which outlive the
+   materials. NULL for NULL textures, or when out of memory. */
+SL_API sl_emu64_materials* sl_emu64_materials_create(sl_emu64_textures* textures);
 /* Releases the materials it made: before the render module stops, whose materials they are. NULL is ignored. */
 SL_API void sl_emu64_materials_destroy(sl_emu64_materials* materials);
 
-/* emu64_init, which the game runs before each display list task: emu64's and GX's state as create leaves them. The
-   materials stay cached. */
+/* emu64_init, which the game runs before each display list task: emu64's and GX's state as create leaves them, with
+   coordinate generators 0 and 1 reading through no matrix. The materials stay cached. The textures' part is
+   sl_emu64_textures_reset: the port calls both. */
 SL_API void sl_emu64_materials_reset(sl_emu64_materials* materials);
 
 /* A combine mode, G_SETCOMBINE's, G_SETCOMBINE_NOTEV's or G_SETCOMBINE_TEV's two words, w0 the one with the command
@@ -113,6 +126,16 @@ SL_API void sl_emu64_set_fog_color(sl_emu64_materials* materials, uint32_t color
 SL_API void sl_emu64_set_fill_color(sl_emu64_materials* materials, uint32_t fill);
 SL_API void sl_emu64_set_tex_edge_alpha(sl_emu64_materials* materials, uint8_t alpha);
 
+/* G_TEXTURE's words: on, tile and level in w0, the S and T scales in w1. */
+SL_API void sl_emu64_set_texture(sl_emu64_materials* materials, uint32_t w0, uint32_t w1);
+
+/* G_SPECIAL_1's G_SPECIAL_TA_MODE parameter: G_TA_N64 (0) or G_TA_DOLPHIN (1). */
+SL_API void sl_emu64_set_texture_adjust(sl_emu64_materials* materials, uint32_t mode);
+
+/* G_MOVEMEM's look-at direction: axis 0 for G_MVO_LOOKATX, 1 for G_MVO_LOOKATY. Another axis, or a NULL dir, is
+   ignored. */
+SL_API void sl_emu64_set_look_at(sl_emu64_materials* materials, uint32_t axis, const int8_t dir[3]);
+
 /* G_MW_FOG's fog factors: the multiplier and offset. */
 SL_API void sl_emu64_set_fog_factors(sl_emu64_materials* materials, int16_t zmult, int16_t zoffset);
 
@@ -123,8 +146,10 @@ SL_API void sl_emu64_set_projection(sl_emu64_materials* materials, const sl_emu6
    light after them, the ambient one, 0xRRGGBBAA. */
 SL_API void sl_emu64_set_lights(sl_emu64_materials* materials, uint32_t count, uint32_t ambient);
 
-/* The material and values a draw of kind draw (sl_emu64_draw) draws with: emu64's dirty_check, then for a rectangle
-   what fill_rectangle or draw_rectangle sets before it draws. tile is a texture rectangle's tile, 0 to 7, and is
+/* The material and values a draw of kind draw (sl_emu64_draw) draws with: emu64's dirty_check, its texture block
+   first, setting up the dirty tiles from G_TEXTURE's tile through its level plus one for triangles and from tile
+   through the one after it for a texture rectangle, and texture_matrix for triangles; then for a rectangle what
+   fill_rectangle or draw_rectangle sets before it draws. tile is a texture rectangle's tile, 0 to 7, and is
    otherwise ignored. Returns 1, or 0, with out zeroed, for a draw past TEXTURE_RECTANGLE, a tile past 7 or a NULL
    argument; out's material is the zero handle when the render module refuses it. */
 SL_API int sl_emu64_material(sl_emu64_materials* materials, uint32_t draw, uint32_t tile, sl_emu64_draw_material* out);

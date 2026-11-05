@@ -15,10 +15,11 @@ namespace {
 constexpr uint64_t material_seed = 0x736c6d6174637831; // "slmatcx1"
 constexpr uint64_t frames_kept = 30;                   // frames a material nothing finds stays cached for
 
-// A description as bytes: the blend, cull, flags, alpha cutoff and depth compare as 32-bit values, the equation,
-// whether there is a combiner, then the combiner. Every byte is written, so equal keys are equal descriptions.
+// A description as bytes: the blend, cull, flags, alpha cutoff, depth compare and depth offset as 32-bit values, the
+// equation, whether there is a combiner, then the combiner. Every byte is written, so equal keys are equal
+// descriptions.
 struct Key {
-    static constexpr size_t header = 5 * sizeof(uint32_t) + sizeof(sl_blend_equation) + 1;
+    static constexpr size_t header = 6 * sizeof(uint32_t) + sizeof(sl_blend_equation) + 1;
     uint8_t bytes[header + sizeof(sl_combiner_desc)];
 };
 
@@ -39,12 +40,18 @@ void canonical(sl_combiner_desc& c) {
 
 void make_key(const sl_material_desc& d, Key& key) {
     std::memset(&key, 0, sizeof key);
-    float cutoff = d.alpha_cutoff;
-    uint32_t cutoff_bits;
+    float cutoff = d.alpha_cutoff, offset = d.depth_offset;
+    uint32_t cutoff_bits, offset_bits;
     std::memcpy(&cutoff_bits, &cutoff, sizeof cutoff_bits);
+    std::memcpy(&offset_bits, &offset, sizeof offset_bits);
     const bool custom = d.blend == SL_BLEND_CUSTOM;
-    const uint32_t words[5] = {static_cast<uint32_t>(d.blend), static_cast<uint32_t>(d.cull), d.flags, cutoff_bits,
-                               d.flags & SL_MATERIAL_NO_DEPTH_TEST ? 0u : static_cast<uint32_t>(d.depth_compare)};
+    // The offset counts without a depth test too: the depth written moves.
+    const uint32_t words[6] = {static_cast<uint32_t>(d.blend),
+                               static_cast<uint32_t>(d.cull),
+                               d.flags,
+                               cutoff_bits,
+                               d.flags & SL_MATERIAL_NO_DEPTH_TEST ? 0u : static_cast<uint32_t>(d.depth_compare),
+                               offset_bits};
     std::memcpy(key.bytes, words, sizeof words);
     const sl_blend_equation equation = custom ? d.blend_equation : sl_blend_equation{};
     std::memcpy(key.bytes + sizeof words, &equation, sizeof equation);

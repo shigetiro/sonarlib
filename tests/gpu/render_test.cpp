@@ -5,7 +5,8 @@
 // sink's, the pipeline list, a combiner's pipeline included, the render scale, at init and changed while running, and
 // a display wider than the logical size, with views, draws and copies placed by their anchors. Meshes with joints
 // read back as their vertices drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances,
-// lit, through a generator and by their anchors. Needs a GPU.
+// lit, through a generator and by their anchors. A material's depth offset decides the depth test between equal
+// depths. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -1835,6 +1836,71 @@ TEST_CASE("gpu render: in a stretched view a draw by joints keeps its shape wher
         return target_pixels();
     };
     CHECK(run(true) == run(false));
+}
+
+TEST_CASE("gpu render: a material's depth offset decides the depth test between equal depths, for rigid, skinned and "
+          "frame mesh draws") {
+    // A green quad, then a blue one at its depth, 0.5 with w 1, under SL_DEPTH_LESS: the blue draws over it only
+    // when its offset brings it nearer, to 0.4999; at 0.5 and 0.5001 the green shows. Either is many of a depth
+    // target's steps from 0.5.
+    Library lib;
+    const sl_mesh whole_target = fullscreen();
+    const sl_material opaque = material();
+    std::vector<SkinVertex> vertices;
+    skin_quad(vertices, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f, {0, 0, 0, 0});
+    const sl_mesh by_joint = skin_mesh(vertices);
+    const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
+    const sl_view_desc full = view();
+    enum class Kind { rigid, skinned, frame_mesh };
+    const struct {
+        float offset;
+        bool drawn;
+    } cases[] = {{-0.0001f, true}, {0.0f, false}, {0.0001f, false}};
+    for (const Kind kind : {Kind::rigid, Kind::skinned, Kind::frame_mesh})
+        for (const auto& c : cases) {
+            sl_material_desc desc{};
+            desc.depth_compare = SL_DEPTH_LESS;
+            desc.depth_offset = c.offset;
+            const sl_material less = sl_material_create(&desc);
+            REQUIRE(less.id != 0);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view v = sl_frame_view(frame, &full);
+            draw(frame, v, {whole_target, opaque, {0, 1, 0, 1}});
+            sl_draw_desc d{};
+            d.mesh = whole_target;
+            d.material = less;
+            d.color = {0, 0, 1, 1};
+            sl_xform joint = {0};
+            if (kind == Kind::skinned) {
+                const Mat34 identity;
+                joint = sl_xform_set(frame, 7, &identity, 0);
+                d.mesh = by_joint;
+                d.xforms = &joint;
+                d.xform_count = 1;
+            } else if (kind == Kind::frame_mesh) {
+                sl_mesh_desc m{};
+                m.vertex_count = 6;
+                m.vertex_stride = 12;
+                m.attributes = position3;
+                m.attribute_count = 1;
+                m.vertices = corners;
+                d.mesh = sl_frame_mesh(frame, SL_ID(1, 0), &m);
+                REQUIRE(d.mesh.id != 0);
+            }
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            const Pixels p;
+            if (c.drawn)
+                CHECK_PIXEL(p, 32, 32, 0, 0, 255, 255);
+            else
+                CHECK_PIXEL(p, 32, 32, 0, 255, 0, 255);
+            sl_material_release(less);
+        }
+    sl_render_stats st;
+    sl_render_get_stats(&st);
+    CHECK_EQ(st.problems, 0u);
 }
 
 TEST_CASE("gpu render: on a wider display a copy reads its view's place") {

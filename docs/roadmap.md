@@ -151,7 +151,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 1 (done) | `kits/emu64`'s materials: one object takes emu64's state commands and gives each draw a cached material, its combiner values and its textures | `kit_emu64` and `core_material_cache` |
 | 2a (done) | Rigid skinning on the GPU sink: one joint a vertex | `gpu_render`: skinned meshes read back as the same vertices drawn rigidly by each joint, at both ticks and blended, batched, lit and with motion vectors |
 | 2b (done) | Models and instances in core | `core_render`: an instance gives the draws its sections give recorded one by one, and its draws match across ticks in any recording order |
-| 2c | A material's depth offset | `gpu_render`: an offset decides the depth test between equal depths |
+| 2c (done) | A material's depth offset | `gpu_render`: an offset decides the depth test between equal depths |
 | 2d | Normal matrices | `gpu_render`: a draw lit through a normal matrix unlike its transform's equals the CPU's lighting through that matrix |
 | 3 | emu64's draw state: tiles from the tile commands, N64 texels, texture matrices and generators, decal offsets | `kit_emu64`, against emu64's handlers worked by hand |
 | 4 | emu64's compiler: a static display list into a program and models | `kit_emu64` on hand-built lists, against emu64's load-time math worked by hand |

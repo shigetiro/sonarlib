@@ -1,12 +1,13 @@
 // Materials made at runtime (render.h, sl_material_cache): one material per description as it draws, the parts a
-// description's draws ignore left out, release after 30 frames unfound, and descriptions the render module refuses.
-// Materials are made through the null sink's render module.
+// description's draws ignore left out, the depth offset kept, release after 30 frames unfound, and descriptions the
+// render module refuses. Materials are made through the null sink's render module.
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 
 #include <cstdint>
+#include <limits>
 
 namespace {
 
@@ -143,6 +144,37 @@ TEST_CASE("material cache: the parts a description's draws ignore are left out")
     b.blend_equation.color_dst = SL_BLEND_FACTOR_ZERO;
     CHECK(sl_material_cache_get(cache, &b).id != custom.id);
     CHECK_EQ(kept(), 8u);
+    sl_material_cache_destroy(cache);
+}
+
+TEST_CASE("material cache: two depth offsets give two materials, with or without a depth test") {
+    Library library;
+    sl_material_cache* cache = sl_material_cache_create();
+    REQUIRE(cache != nullptr);
+    sl_material_desc a{};
+    a.blend = SL_BLEND_OPAQUE;
+    const sl_material none = sl_material_cache_get(cache, &a);
+    REQUIRE(none.id != 0);
+    sl_material_desc b = a;
+    b.depth_offset = -0.0001f;
+    const sl_material nearer = sl_material_cache_get(cache, &b);
+    CHECK(nearer.id != 0);
+    CHECK(nearer.id != none.id);
+    CHECK_EQ(sl_material_cache_get(cache, &b).id, nearer.id);
+    CHECK_EQ(kept(), 2u);
+    // Without the test, the depth written still moves.
+    a.flags = b.flags = SL_MATERIAL_NO_DEPTH_TEST;
+    const sl_material untested = sl_material_cache_get(cache, &a);
+    CHECK(untested.id != 0);
+    CHECK(sl_material_cache_get(cache, &b).id != untested.id);
+    CHECK_EQ(kept(), 4u);
+
+    // An offset that is not finite is refused, and not kept.
+    b.depth_offset = std::numeric_limits<float>::quiet_NaN();
+    CHECK_EQ(sl_material_cache_get(cache, &b).id, 0u);
+    b.depth_offset = std::numeric_limits<float>::infinity();
+    CHECK_EQ(sl_material_cache_get(cache, &b).id, 0u);
+    CHECK_EQ(kept(), 4u);
     sl_material_cache_destroy(cache);
 }
 

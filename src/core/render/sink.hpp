@@ -113,6 +113,7 @@ struct Material {
     float alpha_cutoff = 0.0f;
     sl_blend_equation blend_equation = {};            // SL_BLEND_CUSTOM's; zeroed for the other blends
     sl_depth_compare depth_compare = SL_DEPTH_LEQUAL; // LEQUAL with SL_MATERIAL_NO_DEPTH_TEST
+    float depth_offset = 0.0f;                        // added to clip z times w
     bool has_combiner = false;
     sl_combiner_desc combiner = {}; // its stages past the count zeroed
     char name[debug_name_max] = {};

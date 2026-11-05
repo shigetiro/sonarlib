@@ -366,6 +366,7 @@ struct MaterialMirror {
     uint8_t combiner_shader = 0; // its CombinerShader
     bool constant_alpha = false; // the combiner's sl_combiner_desc::constant_alpha
     float alpha_cutoff = 0.0f;
+    float depth_offset = 0.0f; // folded into each clip matrix its draws use (offset_depth())
     // A combiner's stages and swap tables as mesh_combiner.frag reads them (CombinerUniforms).
     uint32_t stage_count = 0;
     uint32_t swap = 0;
@@ -577,6 +578,7 @@ struct PreparedBatch {
     uint32_t uniforms = 0; // its fragment uniforms, in PreparedDraws::combiner for a combiner draw, else plain
     uint32_t samplers = 0; // its PreparedDraws::sampler_sets entry, when has_samplers
     uint32_t first = 0, elements = 0;
+    float depth_offset = 0.0f; // its material's
     uint8_t pass_count = 0;
     bool combiner = false;
     bool constant = false;     // its first pass writes the constant alpha (DrawPass)
@@ -1082,6 +1084,12 @@ gpu::AddressMode address_mode(uint32_t wrap) {
 }
 
 gpu::Filter filter(uint32_t f) { return f == SL_FILTER_NEAREST ? gpu::Filter::nearest : gpu::Filter::linear; }
+
+// A material's depth offset folded into a clip matrix: clip z moves by offset times clip w.
+void offset_depth(Mat44& clip, float offset) {
+    for (int c = 0; c < 4; ++c)
+        clip.m[2][c] += offset * clip.m[3][c];
+}
 
 // Column by column, as the shaders' float4x4 reads it.
 void store_columns(const Mat44& m, float (&out)[16]) {
@@ -1767,6 +1775,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.equation = material.blend_equation;
     m.writes = static_cast<uint8_t>(material.flags & (SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE));
     m.alpha_cutoff = material.alpha_cutoff;
+    m.depth_offset = material.depth_offset;
     m.combiner = material.has_combiner;
     m.constant_alpha = false;
     m.combiner_shader = 0;
@@ -2824,6 +2833,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->samplers = samplers;
         batch->first = d.range.first;
         batch->elements = d.range.count ? d.range.count : mesh.elements - d.range.first; // checked at submit
+        batch->depth_offset = material.depth_offset;
         batch->pass_count = static_cast<uint8_t>(pass_count);
         batch->combiner = material.combiner;
         batch->constant = passes[0].constant;
@@ -3435,6 +3445,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                     draw_columns(clip, raw(instance.anchor));
                     draw_columns(previous_clip, raw(instance.anchor));
                 }
+                offset_depth(clip, entry.depth_offset);
+                offset_depth(previous_clip, entry.depth_offset);
                 if (lighting)
                     std::memcpy(lu.eye[n], view_from_world.m, sizeof view_from_world.m);
                 const uint32_t joints[4] = {refs.starts[j], 0, 0, 0};
@@ -3456,6 +3468,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             Mat44 clip = clip_from_world * world;
             if (at.stretched)
                 draw_columns(clip, raw(instance.anchor));
+            offset_depth(clip, entry.depth_offset);
             if (lighting) {
                 const Mat34 eye = view_from_world * world;
                 std::memcpy(lu.eye[n], eye.m, sizeof eye.m);
@@ -3467,6 +3480,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             Mat44 previous_clip = previous_clip_from_world * previous;
             if (at.stretched)
                 draw_columns(previous_clip, raw(instance.anchor));
+            offset_depth(previous_clip, entry.depth_offset);
             store_columns(clip, ms.instances[n].clip);
             store_columns(previous_clip, ms.instances[n].previous_clip);
         };
@@ -3541,6 +3555,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 for (uint32_t n = 0; n < 2; ++n) {
                     if (at.stretched)
                         draw_columns(projections[n], raw(instance.anchor));
+                    offset_depth(projections[n], entry.depth_offset); // the axes' z moves by their w, as the center's
                     for (uint32_t r = 0; r < 4; ++r) {
                         particle.axes[n * 2][r] = projections[n].m[r][0];
                         particle.axes[n * 2 + 1][r] = projections[n].m[r][1];

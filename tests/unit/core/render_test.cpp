@@ -232,6 +232,11 @@ TEST_CASE("meshes and materials are checked when they are created") {
     material.alpha_cutoff = NAN;
     CHECK_EQ(sl_material_create(&material).id, 0u);
     material.alpha_cutoff = 0.5f;
+    material.depth_offset = NAN;
+    CHECK_EQ(sl_material_create(&material).id, 0u);
+    material.depth_offset = std::numeric_limits<float>::infinity();
+    CHECK_EQ(sl_material_create(&material).id, 0u);
+    material.depth_offset = -0.0001f;
     // A depth compare must be known unless the material skips the test.
     material.depth_compare = static_cast<sl_depth_compare>(SL_DEPTH_NEVER + 1);
     CHECK_EQ(sl_material_create(&material).id, 0u);

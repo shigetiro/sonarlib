@@ -827,6 +827,7 @@ typedef struct sl_material_desc {
     const sl_combiner_desc* combiner; /* copied; NULL: the fixed function */
     sl_blend_equation blend_equation; /* SL_BLEND_CUSTOM's; ignored for the other blends */
     sl_depth_compare depth_compare;   /* ignored with SL_MATERIAL_NO_DEPTH_TEST */
+    float depth_offset;               /* added to clip z times w: depth moves by it; 0: none */
 } sl_material_desc;
 
 /* How a texture's texels are stored. The values equal formats/gx's sl_gx_target 0 to 4, so its decoders' output
@@ -881,7 +882,8 @@ SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
 SL_API void sl_mesh_release(sl_mesh mesh);
 /* Creates a material; the zero handle as for sl_mesh_create, and for a combiner whose stage count is outside 1 to
    SL_COMBINER_MAX_STAGES, whose stages, swap tables or generators hold a value outside its field's range, or whose
-   comparisons have a bias or a scale, and for a custom blend whose factor or op is unknown. Game thread. */
+   comparisons have a bias or a scale, for a custom blend whose factor or op is unknown, and for a depth offset that
+   is not finite. Game thread. */
 SL_API sl_material sl_material_create(const sl_material_desc* desc);
 /* Releases a material, as sl_mesh_release. Game thread. */
 SL_API void sl_material_release(sl_material material);

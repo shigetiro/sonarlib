@@ -169,7 +169,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6c are specified in [Step specs](#step-specs) below. Steps 6d to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6d are specified in [Step specs](#step-specs) below. Steps 6e to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -615,11 +615,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 
 **6c: Animal Crossing's importer, for Town's first frame,** specified in full in [Step 6c](#step-6c-animal-crossings-importer-for-towns-first-frame) below.
 
-**6d: `kits/vi` and `kits/pad`.** ([decisions.md](decisions.md) D44)
-
-- **Does:** the SDK's video and pad libraries on the runtime's retrace clock and `input`, for any GameCube port, the way `kits/card` serves the card library.
-- **Must settle:** which VI functions the kit takes and what each does on core: the retrace wait (`sl_retrace_wait`), the retrace count, the pre- and post-retrace callbacks in interrupt context at each virtual retrace ([platform.md](platform.md), Console CPU model), and the frame buffer, black and mode calls, which present nothing since frames go through `render`. Which PAD functions: reads into the SDK's `PADStatus` layout with its error codes for missing pads, resets, recalibration, the motor through rumble, and the analog mode; the virtual controller profile's GameCube buttons and sticks ([platform.md](platform.md), Virtual controllers); reads sampled at their retrace's deadline ([platform.md](platform.md), Timing, recording and text). The SDK's `Padclamp.c` stays as the decompilation has it.
-- **Docs:** platform.md (Input), architecture.md.
+**6d: `kits/vi` and `kits/pad`,** specified in full in [Step 6d](#step-6d-kitsvi-and-kitspad) below.
 
 **6e: the port's program.**
 
@@ -1011,6 +1007,190 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 - **Docs:**
   - porting-model.md (Import): archives kept whole, with their directories laid out again for the host; what stays in the console's byte order and what is swapped; `sonar_add_schema`'s `LANGUAGE`.
   - `port/README.md`, the port's notes: the package's entries, and each archive's converted files and the ones not yet converted.
+
+#### Step 6d: `kits/vi` and `kits/pad`
+
+- **Does:** two kits, for any GameCube port ([decisions.md](decisions.md) D44).
+  - `kits/vi` puts the Dolphin SDK's video library on the runtime's retrace clock: retrace waits, the retrace count, and the pre- and post-retrace callbacks at each virtual retrace.
+  - `kits/pad` puts the pad library on `input`: reads in the SDK's `PADStatus` layout, sampled at their partition's deadline, and the motor through rumble.
+  - A port's glue defines the SDK's functions on them, as it does on `kits/dolphin_os` and `kits/card`. Animal Crossing's glue is step 6e's. This step changes sonarlib only.
+- **Settled here,** from the list in [Steps 6b to 6g](#steps-6b-to-6g-from-packages-to-the-first-goldens):
+  - **VI's functions:**
+    - The kit takes `VIWaitForRetrace`, `VIGetRetraceCount`, the two callback setters, `VISetNextFrameBuffer`, `VISetBlack`, `VIFlush`, the frame buffer getters, `VIGetTvFormat` and `VIGetDTVStatus`.
+    - The retrace interrupt is the SDK's (`vi.c:165-216`): the count goes up, the pre-retrace callback runs, flushed settings take effect, then the post-retrace callback runs and waiting threads wake. The runtime's retrace callback does this, in interrupt context when os runs.
+    - The frame buffer and black calls are latched as the console latched them, and they present nothing, since frames go through `render`. The kit reports them, so a port's presenter can follow them.
+    - The glue (step 6e) defines `VIInit` on `sl_vi_init`, and `VIConfigure` and `VIConfigurePan` with no work.
+  - **PAD's functions:**
+    - The kit takes `PADInit`, `PADRead`, `PADControlMotor`, `PADControlAllMotors` and `PADSetSpec`.
+    - `PADReset` and `PADRecalibrate` have nothing to do: a virtual controller needs no probe, and `input`'s bindings own its calibration. The glue defines them to return true with no work.
+    - The analog mode: every read gives what mode 3 gives, 8-bit sticks and triggers, with analog A and B 0, since the GameCube profile has no analog A or B. Animal Crossing sets mode 3 (`JUTGamePad.cpp:72`). A port whose game depends on another mode's reduced precision handles it in its glue.
+    - `Padclamp.c` stays as the decompilation has it, and the port compiles it.
+  - **Sampling** ([platform.md](platform.md), Input):
+    - A read takes one of `input`'s two views. The default is the retrace view (`tick_view` 0), for games that read from a retrace callback or a retrace loop, such as Animal Crossing's `padmgr`. The tick view is for games that read once per frame.
+    - A button pressed and released within one partition reads as held in that read, so a tap shorter than a retrace is never lost.
+  - **Interrupt context:**
+    - The game's VI callbacks run inside the runtime's retrace callback, so they may call only non-blocking functions, such as the kit's own setters and `kits/dolphin_os`'s message sends.
+    - A thread that spins on the retrace count without blocking stops time in deterministic mode ([platform.md](platform.md), Console CPU model). Animal Crossing's three such loops (`boot.c:416`, `JUTConsole.cpp:397`, `JUTException.cpp:556`) are step 6e's Portability edits.
+- **Files** (sonarlib):
+  - `kits/CMakeLists.txt`;
+  - new `kits/vi/CMakeLists.txt`, `kits/vi/include/sonar/vi/vi.h`, `kits/vi/src/vi.cpp`, `kits/vi/tests/vi_test.cpp`, `kits/vi/tests/vi_c.c`;
+  - new `kits/pad/CMakeLists.txt`, `kits/pad/include/sonar/pad/pad.h`, `kits/pad/src/pad.cpp`, `kits/pad/tests/pad_test.cpp`, `kits/pad/tests/pad_c.c`;
+  - the docs below.
+
+  The targets are `sonar::kit_vi` and `sonar::kit_pad`, laid out as `kits/card` is. Each links only `sonar::core`, and neither depends on the other (architecture.md, rule 4). Their tests are `kit_vi` and `kit_pad`, unit tier.
+- **Declarations** (C, `SL_EXTERN_C_BEGIN`):
+
+  ```c
+  /* vi.h */
+  #define SL_VI_TV_NTSC 0 /* the SDK's VI_NTSC to VI_EURGB60 */
+  #define SL_VI_TV_PAL 1
+  #define SL_VI_TV_MPAL 2
+  #define SL_VI_TV_DEBUG 3
+  #define SL_VI_TV_DEBUG_PAL 4
+  #define SL_VI_TV_EURGB60 5
+
+  typedef void (*sl_vi_retrace_callback)(uint32_t count); /* VIRetraceCallback */
+
+  typedef struct sl_vi_desc {
+      uint32_t tv_format; /* SL_VI_TV_*: the disc's region, as the port knows it */
+  } sl_vi_desc;
+
+  /* VIInit. NULL desc: NTSC. SL_ERROR_NOT_INITIALIZED when the runtime is not running,
+     SL_ERROR_ALREADY_INITIALIZED when started, SL_ERROR_INVALID_ARGUMENT for a format past 5, a runtime
+     callback's error. Main thread. */
+  SL_API sl_result sl_vi_init(const sl_vi_desc* desc);
+  /* Removes the runtime callback and clears the kit's state. Before sl_runtime_stop. Main thread. */
+  SL_API void sl_vi_shutdown(void);
+
+  SL_API sl_result sl_vi_wait_for_retrace(void);                      /* VIWaitForRetrace */
+  SL_API uint32_t sl_vi_retrace_count(void);                          /* VIGetRetraceCount */
+  SL_API sl_vi_retrace_callback sl_vi_set_pre_retrace_callback(sl_vi_retrace_callback callback);
+  SL_API sl_vi_retrace_callback sl_vi_set_post_retrace_callback(sl_vi_retrace_callback callback);
+  SL_API void sl_vi_set_next_frame_buffer(void* frame_buffer);        /* VISetNextFrameBuffer */
+  SL_API void sl_vi_set_black(int black);                             /* VISetBlack */
+  SL_API void sl_vi_flush(void);                                      /* VIFlush */
+  SL_API void* sl_vi_next_frame_buffer(void);                         /* VIGetNextFrameBuffer */
+  SL_API void* sl_vi_current_frame_buffer(void);                      /* VIGetCurrentFrameBuffer */
+  SL_API int sl_vi_black(void);                                       /* the black in effect */
+  SL_API uint32_t sl_vi_tv_format(void);                              /* VIGetTvFormat */
+  SL_API uint32_t sl_vi_dtv_status(void);                             /* VIGetDTVStatus */
+
+  /* pad.h */
+  #define SL_PAD_MAX_CHANNELS 4
+  #define SL_PAD_CHAN0_BIT 0x80000000u /* channel n: SL_PAD_CHAN0_BIT >> n */
+  #define SL_PAD_ERR_NONE 0
+  #define SL_PAD_ERR_NO_CONTROLLER (-1)
+  #define SL_PAD_ERR_NOT_READY (-2)
+  #define SL_PAD_ERR_TRANSFER (-3)
+  #define SL_PAD_MOTOR_STOP 0
+  #define SL_PAD_MOTOR_RUMBLE 1
+  #define SL_PAD_MOTOR_STOP_HARD 2
+
+  /* PADStatus, field for field: 12 bytes, err at 0x0A. */
+  typedef struct sl_pad_status {
+      uint16_t button; /* PAD_BUTTON_* (sonar/input.h's SL_GC_BUTTON_*) */
+      int8_t stick_x;
+      int8_t stick_y;
+      int8_t substick_x;
+      int8_t substick_y;
+      uint8_t trigger_l;
+      uint8_t trigger_r;
+      uint8_t analog_a;
+      uint8_t analog_b;
+      int8_t err; /* SL_PAD_ERR_* */
+  } sl_pad_status;
+
+  typedef struct sl_pad_desc {
+      int32_t tick_view; /* nonzero: SL_INPUT_VIEW_TICK; 0: SL_INPUT_VIEW_RETRACE */
+  } sl_pad_desc;
+
+  /* PADInit: enables the four channels. NULL desc means every default; a second call replaces the desc. Any
+     thread. */
+  SL_API sl_result sl_pad_init(const sl_pad_desc* desc);
+  /* Disables the channels. Any thread. */
+  SL_API void sl_pad_shutdown(void);
+  /* PADRead: fills status[0..3] and returns the channels read without error, each SL_PAD_CHAN0_BIT >> n. Where
+     input.h's views may be read. */
+  SL_API uint32_t sl_pad_read(sl_pad_status status[SL_PAD_MAX_CHANNELS]);
+  /* PADControlMotor. SL_ERROR_INVALID_ARGUMENT for a channel past 3 or a command past 2,
+     SL_ERROR_NOT_INITIALIZED before sl_pad_init. Any thread. */
+  SL_API sl_result sl_pad_control_motor(int32_t channel, uint32_t command);
+  /* PADControlAllMotors: commands[0..3], each as above. */
+  SL_API sl_result sl_pad_control_all_motors(const uint32_t commands[SL_PAD_MAX_CHANNELS]);
+  /* PADSetSpec; 5, the SDK's, until set. Any thread. */
+  SL_API void sl_pad_set_spec(uint32_t spec);
+  ```
+
+  `pad.h` includes `sonar/input.h`. Each header asserts its layouts statically: `sl_pad_status` is 12 bytes, with each field at `PADStatus`'s offset. The glue checks the SDK's structure and constants against them, as `dolphin_os.c` does.
+- **Behavior:**
+  - **`kits/vi`:**
+    - `sl_vi_init` registers one runtime retrace callback. For retrace index i, it runs the following with count = (uint32_t)(i + 1), which equals `sl_vi_retrace_count()` there:
+      1. the pre-retrace callback, if set, with count;
+      2. a pending flush takes effect: the next frame buffer becomes the current one, and the black set last becomes the black in effect;
+      3. the post-retrace callback, if set, with count.
+    - `sl_vi_wait_for_retrace` is `sl_retrace_wait(NULL)`, with its errors, including `SL_ERROR_UNSUPPORTED` from a callback or interrupt context. With os, a game thread other than the tick thread returns after the retrace's callbacks have run.
+    - `sl_vi_retrace_count` is the low 32 bits of `sl_retrace_count`.
+    - The setters return the previous callback. NULL means none.
+    - `sl_vi_set_next_frame_buffer` and `sl_vi_set_black` take effect at the first retrace after the next `sl_vi_flush`. `sl_vi_next_frame_buffer` returns the last frame buffer set, at once.
+    - After `sl_vi_init`, black is in effect (1) and both frame buffers are NULL, as `VIInit` leaves them (`vi.c:451`).
+    - `sl_vi_tv_format` is the desc's format.
+    - `sl_vi_dtv_status` is 1 while `sl_os_settings`' `component_cable` is on, and 0 otherwise.
+    - Every function but init and shutdown is lock-free and safe on any thread and in the callbacks.
+  - **`kits/pad`:**
+    - **`sl_pad_read`**, for each channel n:
+      - Before `sl_pad_init`, after `sl_pad_shutdown`, when `sl_input_gc_read(n, view, …)` fails, or when the pad is not connected: every field 0, err `SL_PAD_ERR_NO_CONTROLLER`.
+      - Otherwise:
+        - button is the held buttons, plus those pressed in the partition and no longer held;
+        - the sticks and triggers are the profile's;
+        - analog A and B are 0;
+        - err is `SL_PAD_ERR_NONE`, and the channel's bit is in the result.
+    - **The motor:**
+      - `sl_pad_control_motor` sends the command to `sl_input_rumble(channel, …)`. STOP, RUMBLE and STOP_HARD map to `SL_INPUT_RUMBLE_STOP`, `_START` and `_HARD_STOP`.
+      - STOP_HARD becomes STOP while the spec is below 2 (`Pad.c:461`).
+      - `sl_pad_control_all_motors` checks all four commands before sending any.
+    - The kit keeps its state in atomics. `sl_pad_read` is a game-side call of `input`'s, and the motor calls are safe on any thread.
+- **Leaves out:**
+  - VI: `VIGetNextField`, `VIGetCurrentLine`, `VISetTrapFilter`, `VISetGamma` and `VIEnableDimming`, which Melee, Twilight Princess and Phantasy Star Online call, until a port needs them. Also anything a render mode configures.
+  - PAD: `PADSetSamplingRate`, `PADSetSamplingCallback`, `PADSync`, `PADGetType` and `PADGetSpec`, and analog modes other than 3.
+  - Animal Crossing's glue and its Portability edits (step 6e).
+- **Proof:**
+  - **`kit_vi`** (unit), in deterministic mode:
+    - Init:
+      - `sl_vi_init` before the runtime runs gives `SL_ERROR_NOT_INITIALIZED`, and twice gives `SL_ERROR_ALREADY_INITIALIZED`.
+      - After `sl_vi_shutdown` no callback runs, and init works again.
+    - Without os, n calls of `sl_vi_wait_for_retrace` give `sl_vi_retrace_count()` n, equal to the runtime's count.
+    - The callbacks:
+      - pre and then post run once per retrace, with the runtime's index + 1, and `sl_vi_retrace_count()` gives the same inside them;
+      - each setter returns the previous callback, and NULL stops it.
+    - Latching:
+      - a next frame buffer and black, set without a flush, change nothing at the next retrace;
+      - after a flush, the pre-retrace callback still sees the old ones, and the post-retrace callback sees the new;
+      - `sl_vi_next_frame_buffer` gives the new one at once.
+    - The state after init is black 1 with NULL frame buffers.
+    - With os: the callbacks run in interrupt context (`sl_os_irq_active`). A game thread other than the tick thread, waiting in `sl_vi_wait_for_retrace`, returns after both callbacks of its retrace ran. The wait from a callback gives `SL_ERROR_UNSUPPORTED`.
+    - `sl_vi_tv_format` is the desc's. `sl_vi_dtv_status` follows `component_cable` through `sl_os_settings_set`.
+    - `vi_c.c` compiles `vi.h` as C.
+  - **`kit_pad`** (unit). `input` is started with a backend that records rumble. A gamepad is added and its events are reported through `sl_input_device_add` and `sl_input_device_event`, and partitions are begun with `sl_input_begin_retrace` and `sl_input_begin_tick`.
+    - Before `sl_pad_init`, every channel reads `SL_PAD_ERR_NO_CONTROLLER` with zero fields, and the result is 0.
+    - One pad on port 0:
+      - its buttons, sticks and triggers read as the profile maps them, with analog A and B 0 and err 0, and the result is `SL_PAD_CHAN0_BIT`;
+      - channels 1 to 3 read `SL_PAD_ERR_NO_CONTROLLER` with zero fields.
+    - The deadline: an event stamped at a retrace's deadline is in that retrace's read, and one stamped after it is in the next.
+    - A press and release inside one partition reads as held in that read and released in the next.
+    - With `tick_view` set, reads follow the tick partition, not later retraces.
+    - Removing the device reads `SL_PAD_ERR_NO_CONTROLLER`, and adding it again restores channel 0.
+    - The motor:
+      - RUMBLE reaches the backend at `sl_input_update` with intensity 1;
+      - STOP reaches it with intensity 0;
+      - STOP_HARD reaches it with `hard_stop` 1, and after `sl_pad_set_spec(1)` with 0;
+      - `sl_pad_control_all_motors` reaches each port;
+      - a bad channel or command gives `SL_ERROR_INVALID_ARGUMENT` and sends nothing.
+    - `pad_c.c` compiles `pad.h` as C, with the layout assertions.
+  - **Gates:** dev `check-tests`, ci-clang without warnings, clang-format clean.
+- **Docs:**
+  - platform.md (Input): how `kits/pad` reads a profile; its views and the tap rule.
+  - architecture.md: the two kits in the module table.
+  - time-and-interpolation.md: `kits/vi`'s retrace interrupt, where it describes `VIWaitForRetrace`.
 
 ## M7: JSystem and Twilight Princess
 

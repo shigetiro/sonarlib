@@ -137,7 +137,7 @@ struct Irq {
 struct Cpu {
     std::mutex m;
     std::condition_variable idle_cv;    // the CPU became idle, a thread exited, a host thread parked, the
-                                        // tick thread changed, os began stopping
+                                        // tick thread changed, blocked or was suspended, os began stopping
     std::condition_variable service_cv; // work for the service thread
 
     ThreadList ready;
@@ -257,6 +257,13 @@ void set_tick_thread(std::thread::id id);
 bool wait_quiescent(const std::atomic<bool>& stop);
 // The same check, with the CPU held by the caller (sl_os_hold_begin).
 bool quiescent();
+// Normal mode's driver (runtime_api.cpp), which fires retraces on time while the tick thread waits in os: blocks
+// until stop is set or os is stopping (false), or the tick thread is a game thread that waits in os or is
+// suspended (true), whatever the other game threads do. It waits on idle_cv, which every change it reads notifies.
+// Any thread outside the model.
+bool wait_tick_waiting(const std::atomic<bool>& stop);
+// The same check, once. Any thread outside the model, under the runtime's mutex too.
+bool tick_thread_waiting();
 
 // Copies a name into a fixed buffer.
 void copy_name(char (&out)[32], const char* name);

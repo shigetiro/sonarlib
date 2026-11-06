@@ -188,7 +188,7 @@ void Runtime::end_fixed_point(Lock& lock, const Tick* tick) {
         return;
     lock.unlock();
     // A wait that returned between the jump and the tick released its hold, so the tick holds again.
-    if (run_tick && !held && clock_.is_virtual && hooks.hold_begin)
+    if (run_tick && !held && (clock_.is_virtual || hold_ticks_) && hooks.hold_begin)
         held = hooks.hold_begin(hooks.user);
     if (hooks.fixed_point)
         hooks.fixed_point(hooks.user);
@@ -368,6 +368,43 @@ sl_result Runtime::idle_retrace() {
     }
     idle_step_ = false;
     changed_.notify_all();
+    if (--inside_ == 0)
+        idle_.notify_all();
+    return result;
+}
+
+sl_result Runtime::realtime_retrace(const std::atomic<bool>& stop) {
+    Lock lock(mutex_);
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (clock_.is_virtual || tick_clock_.paused())
+        return SL_ERROR_UNSUPPORTED;
+    // The tick's next retrace, or once its retraces have fired, the next tick's deadline, where its first falls.
+    const uint64_t deadline = std::min(retrace_clock_.next_deadline(), tick_clock_.next_deadline());
+    if (deadline == UINT64_MAX)
+        return SL_ERROR_UNSUPPORTED;
+    const Clock clock = clock_;
+    // Inside, so stop() waits out the sleep; nothing else is set, so a tick thread that wakes meanwhile drives.
+    ++inside_;
+    lock.unlock();
+    clock.sleep_until(clock.sleep_user, deadline);
+    lock.lock();
+    sl_result result = SL_ERROR_BUSY;
+    if (!running() || stop.load(std::memory_order_acquire))
+        result = SL_ERROR_NOT_INITIALIZED;
+    else if (tick_clock_.paused())
+        result = SL_ERROR_UNSUPPORTED;
+    else if (!driving_ && !idle_step_ && (!hooks_.tick_waiting || hooks_.tick_waiting(hooks_.user))) {
+        idle_step_ = true;
+        driving_ = true;
+        hold_ticks_ = true;
+        const uint64_t target = retrace_clock_.count() + 1;
+        result = wait(lock, true, UINT64_MAX, [&](uint64_t) { return retrace_clock_.count() >= target; });
+        hold_ticks_ = false;
+        driving_ = false;
+        idle_step_ = false;
+        changed_.notify_all();
+    }
     if (--inside_ == 0)
         idle_.notify_all();
     return result;

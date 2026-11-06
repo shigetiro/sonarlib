@@ -73,20 +73,26 @@ uint64_t occurrence(const AlarmNode& node) {
     return node.start + node.index * node.period;
 }
 
-// The idle driver's conditions apart from the CPU being idle: the tick thread is a game thread that waits in os or
-// is suspended, and no game thread can run or is in a blocking host call.
-bool settled(const Cpu& c) {
-    if (c.running || c.irq_active || !c.ready.empty() || c.tick_thread == std::thread::id())
+// The tick thread is a game thread that waits in os or is suspended.
+bool tick_waits(const Cpu& c) {
+    if (c.tick_thread == std::thread::id())
         return false;
     bool tick = false;
-    bool host = false;
     c.threads.for_each([&](uint32_t, const Thread& t) {
-        if (t.state == ThreadState::Host)
-            host = true;
-        else if (t.state != ThreadState::Exited && t.host_id == c.tick_thread)
+        if (t.state != ThreadState::Exited && t.host_id == c.tick_thread)
             tick = t.state == ThreadState::Waiting || t.suspend_count != 0;
     });
-    return tick && !host;
+    return tick;
+}
+
+// The idle driver's conditions apart from the CPU being idle: the tick thread waits (tick_waits), and no game
+// thread can run or is in a blocking host call.
+bool settled(const Cpu& c) {
+    if (c.running || c.irq_active || !c.ready.empty())
+        return false;
+    bool host = false;
+    c.threads.for_each([&](uint32_t, const Thread& t) { host = host || t.state == ThreadState::Host; });
+    return !host && tick_waits(c);
 }
 
 void service_main(void* arg) {
@@ -308,6 +314,9 @@ void handoff(Lock& lock, Cpu& c, Thread* thread, bool yield) {
         } else if (thread->state == ThreadState::Running) {
             thread->state = ThreadState::Ready; // suspended: ready, but off the list until resumed
         }
+        // The tick thread waiting or suspended is what normal mode's driver waits for, whoever runs next.
+        if (!runnable(thread) && thread->host_id == c.tick_thread)
+            c.idle_cv.notify_all();
         yield = false;
         c.running = nullptr;
         pass_token(lock, c);
@@ -475,6 +484,28 @@ bool quiescent() {
         return false;
     Lock lock(c->m);
     return !c->stopping && settled(*c);
+}
+
+bool wait_tick_waiting(const std::atomic<bool>& stop) {
+    Cpu* c = cpu();
+    if (!c)
+        return false;
+    Lock lock(c->m);
+    for (;;) {
+        if (stop.load(std::memory_order_acquire) || c->stopping)
+            return false;
+        if (tick_waits(*c))
+            return true;
+        c->idle_cv.wait(lock);
+    }
+}
+
+bool tick_thread_waiting() {
+    Cpu* c = cpu();
+    if (!c)
+        return false;
+    Lock lock(c->m);
+    return !c->stopping && tick_waits(*c);
 }
 
 } // namespace sonar::os

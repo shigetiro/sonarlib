@@ -3,6 +3,7 @@
 #include "os/time_source.hpp"
 #include "os_test_util.hpp"
 
+#include <sonar/base/time.h>
 #include <sonar/runtime.h>
 
 #include <atomic>
@@ -494,4 +495,162 @@ TEST_CASE("deterministic mode: time runs on through a deadlock the game made") {
     sl_os_thread_start(make_thread(deadlock_b, &d, 4, "deadlock-b"));
     CHECK(wait_real([] { return sl_retrace_count() > 1000; }));
     sl_runtime_stop();
+}
+
+// ---- Normal mode: retraces on time while the tick thread waits in os --------------------------------------------
+//
+// Each case runs os and the runtime in normal mode, at 20 Hz ticks over NTSC retraces (3 per tick), on the host's
+// clock, so its bounds are generous.
+
+namespace {
+
+sl_result start_normal_runtime() {
+    sl_runtime_desc rd{};
+    rd.tick_rate = sl_rate_divide(ntsc, 3);
+    return sl_runtime_start(&rd);
+}
+
+std::chrono::milliseconds real_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+}
+
+struct OnTime {
+    uint64_t start_ns = 0; // the host clock before sl_runtime_start: every deadline is at least this far past it
+    std::atomic<int> early{0};
+    std::atomic<int> wrong_context{0};
+    std::atomic<uint64_t> runs{0};
+};
+
+void on_time_retrace(void* user, uint64_t retrace) {
+    auto* t = static_cast<OnTime*>(user);
+    if (!sl_os_irq_active())
+        t->wrong_context.fetch_add(1);
+    if (sl_runtime_time_ns() < t->start_ns + sl_rate_time_ns(ntsc, retrace))
+        t->early.fetch_add(1);
+    t->runs.fetch_add(1);
+}
+
+struct Pad {
+    sl_os_queue queue{};
+    int stalled = 0; // waits whose count did not rise
+};
+
+// Waits for 30 retraces, as a pad manager's loop does, then wakes the tick thread.
+void* pad_retraces(void* arg) {
+    auto* p = static_cast<Pad*>(arg);
+    uint64_t last = sl_retrace_count();
+    for (int i = 0; i < 30; ++i) {
+        uint64_t count = 0;
+        if (sl_retrace_wait(&count) != SL_OK || count <= last)
+            ++p->stalled;
+        last = count;
+    }
+    (void)sl_os_queue_send(p->queue, p, SL_OS_BLOCK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("normal mode: retraces come on time while the tick thread waits on a queue, and it takes the ticks back") {
+    Library library;
+    REQUIRE(library.ready);
+    Os os;
+    REQUIRE(os.started);
+    Attach main_thread(5);
+    OnTime on_time;
+    on_time.start_ns = sl_time_now_ns();
+    REQUIRE_EQ(start_normal_runtime(), SL_OK);
+    REQUIRE_EQ(sl_retrace_add_callback(on_time_retrace, &on_time), SL_OK);
+    const uint64_t ticks = sl_tick_count();
+    Pad pad;
+    pad.queue = sl_os_queue_create(nullptr);
+    const sl_os_thread pad_thread = make_thread(pad_retraces, &pad, 10, "pad");
+    sl_os_thread_start(pad_thread);
+    const auto start = std::chrono::steady_clock::now();
+    void* message = nullptr;
+    CHECK_EQ(sl_os_queue_receive(pad.queue, &message, SL_OS_BLOCK), SL_OK);
+    CHECK_EQ(message, static_cast<void*>(&pad));
+    CHECK(real_since(start) < std::chrono::seconds(2));
+    CHECK_EQ(pad.stalled, 0);
+    CHECK(sl_tick_count() >= ticks + 9);
+    CHECK(on_time.runs.load() >= 30);
+    CHECK_EQ(on_time.early.load(), 0);
+    CHECK_EQ(on_time.wrong_context.load(), 0);
+    finish(pad_thread);
+
+    // The tick thread's own waits drive again, the driver never in their way.
+    sl_tick_info previous{};
+    REQUIRE_EQ(sl_tick_wait(&previous), SL_OK);
+    for (int i = 0; i < 4; ++i) {
+        sl_tick_info info{};
+        CHECK_EQ(sl_tick_wait(&info), SL_OK);
+        CHECK_EQ(info.index, previous.index + 1);
+        previous = info;
+    }
+    CHECK_EQ(on_time.early.load(), 0);
+    CHECK_EQ(sl_retrace_remove_callback(on_time_retrace, &on_time), SL_OK);
+    sl_runtime_stop();
+    sl_os_queue_destroy(pad.queue);
+}
+
+TEST_CASE("normal mode: a sleeping tick thread wakes on time, retraces going on meanwhile") {
+    Library library;
+    REQUIRE(library.ready);
+    Os os;
+    REQUIRE(os.started);
+    Attach main_thread(5);
+    REQUIRE_EQ(start_normal_runtime(), SL_OK);
+    const uint64_t retraces = sl_retrace_count();
+    const auto start = std::chrono::steady_clock::now();
+    sl_os_thread_sleep(retrace_ticks(10));
+    CHECK(real_since(start) < std::chrono::seconds(2));
+    CHECK(sl_retrace_count() >= retraces + 5);
+    sl_runtime_stop();
+}
+
+TEST_CASE("normal mode: a tick thread outside os gets no retraces from the driver") {
+    Library library;
+    REQUIRE(library.ready);
+    Os os;
+    REQUIRE(os.started);
+    REQUIRE_EQ(start_normal_runtime(), SL_OK); // this host thread, not a game thread, is the tick thread
+    Scene scene;
+    const sl_os_thread wait_thread = make_thread(background, &scene, 5, "waiter");
+    sl_os_thread_start(wait_thread);
+    REQUIRE(wait_real([&] { return thread_waiting(wait_thread); }));
+    sleep_real_ms(50);
+    CHECK_EQ(sl_retrace_count(), 1u);
+    // The tick thread's own wait fires the next tick's retraces, which wake it.
+    CHECK_EQ(sl_tick_wait(nullptr), SL_OK);
+    finish(wait_thread);
+    sl_runtime_stop();
+}
+
+namespace {
+
+// Becomes the tick thread, then waits on a queue nothing fills; sl_os_stop abandons it.
+void* forever_waiter(void* arg) {
+    (void)sl_tick_wait(nullptr);
+    void* message = nullptr;
+    (void)sl_os_queue_receive(*static_cast<sl_os_queue*>(arg), &message, SL_OS_BLOCK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("normal mode: sl_runtime_stop joins the driver, after which no retrace fires") {
+    Library library;
+    REQUIRE(library.ready);
+    Os os;
+    REQUIRE(os.started);
+    REQUIRE_EQ(start_normal_runtime(), SL_OK);
+    sl_os_queue queue = sl_os_queue_create(nullptr);
+    sl_os_thread_start(make_thread(forever_waiter, &queue, 5, "waiter"));
+    CHECK(wait_real([] { return sl_retrace_count() > 10; }));
+    sl_runtime_stop();
+    const uint64_t retraces = sl_retrace_count();
+    const uint64_t ticks = sl_tick_count();
+    sleep_real_ms(50);
+    CHECK_EQ(sl_retrace_count(), retraces);
+    CHECK_EQ(sl_tick_count(), ticks);
 }

@@ -305,6 +305,8 @@ uint32_t sl_os_thread_suspend(sl_os_thread handle) {
     const uint32_t previous = thread->suspend_count++;
     if (thread->list == &c->ready)
         c->ready.remove(thread);
+    if (thread->host_id == c->tick_thread)
+        c->idle_cv.notify_all();
     if (ctx == Context::Game && thread == tls_thread)
         handoff(lock, *c, thread);
     // In interrupt context the interrupted thread gives the token up at the handoff point it was interrupted at.

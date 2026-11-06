@@ -18,6 +18,9 @@
 // library's idle driver moves time one retrace at a time with idle_retrace(), as the tick thread's own retrace
 // wait would, whenever its hooks say nothing else can run.
 //
+// Normal mode. While the tick thread waits outside the runtime, the same driver fires each retrace at its wall
+// deadline with realtime_retrace(), beginning ticks as they fall due, whenever its hooks say the tick thread waits.
+//
 // Thread-safe: a mutex guards the clocks. Retrace callbacks run under it, like interrupts; the tick boundary's
 // work and the blocking hooks run outside it. Never allocates.
 #pragma once
@@ -81,6 +84,9 @@ class Runtime {
         // An idle step's check, under the lock, inside the hold hold_begin took: true when nothing but the step
         // can move the game on. Null: always true.
         bool (*quiescent)(void* user) = nullptr;
+        // A real-time step's check, under the lock, at the retrace's deadline: true while the tick thread still
+        // waits outside the runtime. Null: always true.
+        bool (*tick_waiting)(void* user) = nullptr;
         void* user = nullptr;
     };
 
@@ -131,6 +137,14 @@ class Runtime {
     // hook no longer holds, changing nothing; SL_ERROR_NOT_INITIALIZED when stopped; SL_ERROR_UNSUPPORTED with a
     // host clock or while paused. The tick thread's waits meanwhile wait for the step to end, then drive as before.
     sl_result idle_retrace();
+    // One step of the driver with a host clock: sleeps, without the lock, until the next retrace's deadline, then
+    // fires it and begins the ticks due as the tick thread's own retrace wait would, when no thread drives ticks
+    // and the tick_waiting hook still holds. The tick hook runs inside a CPU hold (hold_begin), as the tick thread
+    // runs it holding its token; retraces need none. SL_OK when it fired; SL_ERROR_BUSY when a thread drives ticks
+    // or the hook no longer holds, changing nothing; SL_ERROR_NOT_INITIALIZED when stopped or stop is set;
+    // SL_ERROR_UNSUPPORTED with a virtual clock or while paused. The tick thread's waits during the step wait for
+    // it to end, then drive as before; during the sleep they drive as if there were no driver.
+    sl_result realtime_retrace(const std::atomic<bool>& stop);
     // Blocks until the runtime is not paused and no thread drives ticks (true), or stop is set or the runtime
     // stops (false), so a driver given SL_ERROR_BUSY or SL_ERROR_UNSUPPORTED never spins.
     bool wait_steppable(const std::atomic<bool>& stop);
@@ -208,9 +222,10 @@ class Runtime {
     Hooks hooks_;
     std::thread::id tick_thread_;
     uint64_t epoch_ = 0;
-    uint32_t inside_ = 0;    // threads inside a wait or the tick hook
-    bool driving_ = false;   // a thread is beginning ticks: inside wait_tick, a tick thread's wait_retrace, or a step
-    bool idle_step_ = false; // inside idle_retrace
+    uint32_t inside_ = 0;     // threads inside a wait or the tick hook
+    bool driving_ = false;    // a thread is beginning ticks: inside wait_tick, a tick thread's wait_retrace, or a step
+    bool idle_step_ = false;  // inside idle_retrace, or realtime_retrace's step
+    bool hold_ticks_ = false; // a host clock's tick hooks run in a CPU hold: realtime_retrace's step
     // The driving thread's fixed point: none, opened (the CPU held, the deadline not yet reached), or reached
     // (time jumped, what fell due not yet delivered).
     enum class Fixed : uint8_t { none, opened, reached };

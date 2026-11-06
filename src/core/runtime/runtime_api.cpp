@@ -1,8 +1,9 @@
 // The C API over the library's one runtime: host or virtual time, the tick boundary's work, the game's retrace
 // callbacks, and the CPU token for game threads (os.h). With os started, retraces raise an interrupt that runs the
 // callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic
-// mode the thread driving ticks delivers it at a fixed point with the CPU held. While the tick thread waits in os
-// and no game thread can run, the idle driver moves time instead, one retrace at a time.
+// mode the thread driving ticks delivers it at a fixed point with the CPU held. In deterministic mode, while the
+// tick thread waits in os and no game thread can run, the idle driver moves time instead, one retrace at a time;
+// in normal mode, while the tick thread waits in os, it fires each retrace at its wall deadline.
 #include "dump/dump.hpp"
 #include "fs/file_system.hpp"
 #include "input/input.hpp"
@@ -94,7 +95,7 @@ struct State {
     // Callback mode: a loop runs, and sl_runtime_quit asked it to return.
     std::atomic<bool> looping{false};
     std::atomic<bool> quit{false};
-    // Deterministic mode with os: the idle driver, and the flag that stops it. Written only by start and stop.
+    // With os: the idle driver, and the flag that stops it. Written only by start and stop.
     os::HostThread driver{};
     std::atomic<bool> driver_stop{false};
     bool driver_running = false;
@@ -172,11 +173,30 @@ void run_tick_boundary(void* user, const Runtime::Tick& tick) {
 // The idle step's check, inside its hold: still nothing in the game can run.
 bool idle_quiescent(void*) { return os::quiescent(); }
 
+// The real-time step's check: the tick thread still waits in os.
+bool tick_waiting(void*) { return os::tick_thread_waiting(); }
+
+// Normal mode: fires each retrace at its wall deadline while the tick thread waits in os, as the console's video
+// interrupt came whatever its CPU did, so a main thread that waits on a queue for the retrace's messages gets them.
+void realtime_driver(State& s) {
+    while (os::wait_tick_waiting(s.driver_stop)) {
+        const sl_result result = s.runtime.realtime_retrace(s.driver_stop);
+        if (result == SL_ERROR_NOT_INITIALIZED)
+            break;
+        if ((result == SL_ERROR_BUSY || result == SL_ERROR_UNSUPPORTED) && !s.runtime.wait_steppable(s.driver_stop))
+            break;
+    }
+}
+
 // Deterministic mode: moves time one retrace at a time while every game thread waits, as the tick thread's own
 // retrace wait would, so an alarm, a retrace or a timeout it waits for still comes.
 void idle_driver(void* user) {
     State& s = *static_cast<State*>(user);
     os::host_thread_set_name("sl-idle-driver");
+    if (!s.deterministic) {
+        realtime_driver(s);
+        return;
+    }
     while (os::wait_quiescent(s.driver_stop)) {
         const sl_result result = s.runtime.idle_retrace();
         if (result == SL_ERROR_NOT_INITIALIZED)
@@ -408,6 +428,7 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
     rd.hooks.hold_end = release_cpu;
     rd.hooks.fixed_point = deliver_interrupts;
     rd.hooks.quiescent = idle_quiescent;
+    rd.hooks.tick_waiting = tick_waiting;
     rd.hooks.user = &s;
 
     s.deterministic = deterministic;
@@ -420,7 +441,7 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
     }
     s.os.store(os, std::memory_order_release);
     sl_result result = s.runtime.start(rd);
-    if (result == SL_OK && os && deterministic && !start_driver(s))
+    if (result == SL_OK && os && !start_driver(s))
         result = SL_ERROR_OUT_OF_MEMORY;
     if (result != SL_OK)
         stop(s);

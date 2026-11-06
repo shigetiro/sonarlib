@@ -10,9 +10,9 @@
    Retraces. The console's vertical retraces fall at the video rate, and a tick at video_rate / n
    (sl_clock_set_retraces_per_tick) holds exactly n of them, the first on the tick's deadline. Code that waited
    for retraces outside the frame loop, such as a pad manager's loop, calls sl_retrace_wait. A retrace fires while
-   some thread waits in sl_tick_wait or sl_retrace_wait; one that falls while every thread is busy fires at the
-   next wait, so the count per tick never changes. Retraces never run ahead of the ticks: a thread waiting past
-   the current tick's retraces waits for the next tick.
+   some thread waits in sl_tick_wait or sl_retrace_wait, or, with os, while the tick thread waits in os (below);
+   one that falls while every thread is busy fires at the next wait, so the count per tick never changes. Retraces never
+   run ahead of the ticks: a thread waiting past the current tick's retraces waits for the next tick.
 
    The tick thread. The thread that last called sl_tick_wait, or sl_runtime_start, owns the ticks. When it waits
    for a retrace past the last one of its tick, the wait begins the next tick as sl_tick_wait would, so a loop
@@ -20,6 +20,11 @@
    thread that is a game thread may also wait in os, on a queue, a mutex, a condition, a sleep or a join, or be
    suspended: while it does and no other game thread can run, the runtime's own thread moves time retrace by
    retrace as the tick thread's retrace wait would, beginning ticks as they fall due, until a game thread can run.
+   With os in normal mode the same thread fires each retrace at its deadline while the tick thread waits in os,
+   whatever the other game threads do, as the console's video interrupt came whatever its CPU did, and begins
+   ticks as they fall due. It runs the tick boundary's work holding the CPU (sl_os_hold_begin), as the tick
+   thread runs it holding its token, so a tick waits for the running game threads to block. A tick thread outside
+   os is never covered: its retraces wait for its next wait.
 
    Deterministic mode (decisions.md D29). Time is virtual and starts at 0: a wait moves it to its deadline at
    once, so ticks and retraces depend only on the waits the game makes, never on the host. With os, time also
@@ -80,10 +85,11 @@ typedef struct sl_tick_info {
 /* Starts the clocks and begins tick 0 on the calling thread, which becomes the tick thread. NULL means every
    default. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when running,
    SL_ERROR_INVALID_ARGUMENT for an invalid rate or mode, or a deterministic setting that differs from os's.
-   Main thread. */
+   The thread that owns the ticks: the main thread, or in game-thread mode the game thread that runs the game's
+   main, which leaves the main thread to present. */
 SL_API sl_result sl_runtime_start(const sl_runtime_desc* desc);
 /* Stops the clocks. Every wait returns SL_ERROR_NOT_INITIALIZED, and this returns once none is left; retrace
-   callbacks are forgotten. sl_shutdown stops the runtime too. Main thread. */
+   callbacks are forgotten. sl_shutdown stops the runtime too. The main thread, or the thread that started it. */
 SL_API void sl_runtime_stop(void);
 SL_API int sl_runtime_is_running(void);
 /* The runtime's clock in nanoseconds: host time, or virtual time in deterministic mode. 0 when stopped. Any

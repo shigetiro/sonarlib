@@ -159,17 +159,20 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 5 (done) | emu64's recorder: each frame's lists as instances, transforms, normal matrices, lights, views and frame meshes | `kit_emu64` on the null sink: a scene at two ticks keeps every identity and snaps nothing, its lighting equals emu64's, and its frame hash is fixed |
 | 6a (done) | emu64's entry points on the kit: a task recorded into a frame, static ranges, writes, refreshes, forgotten owners and stats | `kit_emu64` on the null sink |
 | 6b (done) | Packages: `tools/schema`'s converters, `tools/import`'s framework, and packages mounted through `fs` | Synthetic tests: a schema's structures converted and widened field by field, an import repeated to the same package bytes, a package mounted, read and refused at another importer version |
-| 6c | Animal Crossing's importer, for the data Town's first frame loads | An import from a verified disc twice gives the same packages, and each converted structure equals the disc's read in the console's byte order, field by field |
-| 6d | `kits/vi` and `kits/pad`: the SDK's video and pad libraries on the runtime's retrace clock and `input`, for any GameCube port | `kit_vi` and `kit_pad` in deterministic mode: retrace waits, counts and callbacks at each virtual retrace, reads sampled at their deadlines, the motor reaching rumble |
-| 6e | The port's program: its 64-bit edits, the glue, the kit behind emu64's entry points, the SDK's GX units feeding the GX front end for the files `seam-policy.toml` lists, and the loop | Town's first frame, headless, with a frame hash fixed across runs; the seam audit's first counts |
-| 6f | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
-| 6g | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
+| 6c (done) | Animal Crossing's importer, for the data Town's first frame loads | An import from a verified disc twice gives the same packages, and each converted structure equals the disc's read in the console's byte order, field by field |
+| 6d (done) | `kits/vi` and `kits/pad`: the SDK's video and pad libraries on the runtime's retrace clock and `input`, for any GameCube port | `kit_vi` and `kit_pad` in deterministic mode: retrace waits, counts and callbacks at each virtual retrace, reads sampled at their deadlines, the motor reaching rumble |
+| 6e | Time while every game thread waits: in deterministic mode, retraces and ticks go on while the tick thread is blocked in `os` and no other game thread can run | `runtime_os`: a tick thread asleep across retraces sees them fire, ticks begin and its sleep end at its time, in one order run after run |
+| 6f | The port's program to play's first frame: its 64-bit edits on that path, the glue, the SDK's GX units on a discarded sink, and the loop, with emu64's entry points doing nothing | Headless and deterministic, the program reaches play's first frame and prints the same counts run after run |
+| 6g | emu64 on the kit: the glue behind emu64's entry points, owners and markers | Town's first frame, headless, with a frame hash fixed across runs |
+| 6h | The GX seam: the SDK's GX units feeding the GX front end for the files `seam-policy.toml` lists; `tools/seam-audit` | Their draws recorded beside the kit's, the frame hash fixed; the seam audit's first counts |
+| 6i | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
+| 6j | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
 | 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6d are specified in [Step specs](#step-specs) below. Steps 6e to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6e are specified in [Step specs](#step-specs) below. Steps 6f to 6j and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -438,7 +441,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **end**: G_ENDDL;
     - **abort**: a command byte outside emu64's table, at which emu64 stops the task;
     - **nothing**, as emu64 only counts or logs them: G_LINE3D, G_MODIFYVTX, G_LOAD_UCODE (whose microcode type nothing reads), G_SETCIMG, G_SETZIMG, G_RDPFULLSYNC, G_RDPLOADSYNC, G_RDPPIPESYNC, G_RDPTILESYNC, G_SPNOOP, and each byte the table gives dl_G_NOOP (G_NOOP's 0x00 among them), or no handler.
-  - **Static:** a list is static by emu64's texture-cache rule: its first command lies in a static range. The port adds the executable's read-only and initialized data and each range `emu64_texture_cache_data_entry_set` registers (step 6e). A list that is not static compiles each time it runs, into a transient program: every G_VTX in it is a vertex hole, and it has no models. A static program records the ranges it read, its commands and its loads' vertices, and their hash (`sl_hash64`). A range marked written drops each program that read it, which compiles again at its next use; hashing again compiles again a program whose hash changed, and counts it.
+  - **Static:** a list is static by emu64's texture-cache rule: its first command lies in a static range. The port adds the executable's read-only and initialized data and each range `emu64_texture_cache_data_entry_set` registers (step 6g). A list that is not static compiles each time it runs, into a transient program: every G_VTX in it is a vertex hole, and it has no models. A static program records the ranges it read, its commands and its loads' vertices, and their hash (`sl_hash64`). A range marked written drops each program that read it, which compiles again at its next use; hashing again compiles again a program whose hash changed, and counts it.
   - **Vertices:** the compiler follows emu64's 128 vertex entries through the program:
     - an entry is the caller's until the program loads it, a load's, or a vertex hole's; a program starts with every entry the caller's, at a list's first command or at a call's return;
     - a load fills entries from v0 = (vn >> 1) − n, as dl_G_VTX computes it; entries at or past 128 are not loaded, and counted, where emu64 writes past its array;
@@ -491,7 +494,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **GX list:** the visitor, counted.
   - **Views:** the visitor gets a view change after each projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR.
   - **Bound:** a task that runs 1<<22 operations ends, counted, where emu64 would loop; a model it leaves open gives no instance.
-- **Leaves out:** recording the events into a frame, and identity (step 5); the port's entry points (steps 6a and 6e).
+- **Leaves out:** recording the events into a frame, and identity (step 5); the port's entry points (steps 6a and 6g).
 - **Proof** (`kit_emu64`, on hand-built lists, the expected values worked by hand from emu64's handlers):
   - every compiled vertex, through its joint's matrices, equals dl_G_VTX's and set_position's results, for shared loads, nonshared groups and nonshared vertices in shared groups;
   - G_POPMTX's stale NONSHARED matrices and stale `model_view_mtx`, and a vertex drawn under two matrices;
@@ -509,14 +512,14 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
 - **Does:** step 4b's visitor: each task's events become instances, transforms, normal matrices, lights, views and frame meshes.
 - **Files:** in `kits/emu64`: `include/sonar/emu64/gfx.h`, `include/sonar/emu64/material.h`; `src/material.cpp`, `src/compile.hpp`, `src/compile.cpp`, `src/replay.hpp`, `src/replay.cpp`; new `src/record.hpp`, `src/record.cpp`; `CMakeLists.txt`; `tests/material_test.cpp`, `tests/compile_test.cpp`, `tests/replay_test.cpp`, new `tests/record_test.cpp`.
 - **Declarations:**
-  - `gfx.h` gains `#define SL_EMU64_TAG_OWNER 0x53u`: a G_NOOP whose tag (w0 bits 16 to 23, as `Gnoop` reads it) is 0x53 opens the owner in its w1, and one with w1 0 closes the innermost. emu64's `dl_G_NOOP` only logs an unknown tag, so a marker changes nothing it draws. Markers are written only into the frame's own lists (step 6e).
+  - `gfx.h` gains `#define SL_EMU64_TAG_OWNER 0x53u`: a G_NOOP whose tag (w0 bits 16 to 23, as `Gnoop` reads it) is 0x53 opens the owner in its w1, and one with w1 0 closes the innermost. emu64's `dl_G_NOOP` only logs an unknown tag, so a marker changes nothing it draws. Markers are written only into the frame's own lists (step 6g).
   - `sl_emu64_draw_material` gains `uint8_t normal_matrices;`: bit n, generator n reads the normal (texture_gen), a subset of `texture_matrices`.
   - `compile.hpp`: `Op::owner`, a G_NOOP of that tag; every other G_NOOP stays `Op::nothing`. A model ends before an owner operation, and before G_MOVEMEM's G_MV_LIGHT and G_MOVEWORD's G_MW_NUMLIGHT and G_MW_LIGHTCOL, which change the lights, besides 4a's model ends.
   - `replay.hpp`: `JointMatrices` gains `uintptr_t address`: for a current capture, the address (after seg2k0) of the model-view G_MTX that last set the stack's top, kept per level so a pop gives back the level below's; for a nonshared capture, that of the G_MTX that last loaded GX's NONSHARED; 0 where none has since reset. `Visitor` gains `virtual void owner(const Replay& replay, uint64_t owner);`, called where the owner operation runs, 0 closing.
   - `record.hpp`, internal: `struct RecordCounts { uint32_t views_over, stray_closes, open_owners, singular_views, empty_tiles, refused; };` and `class Recorder final : public Visitor`, made on a frame being recorded and the textures, with `finish()`, which closes the owners left open, each counted in `open_owners`, and `counts()`.
 - **Behavior:**
   - **Spaces:** V is emu64's position matrix, which holds the camera (Animal Crossing multiplies its look-at into the projection with `G_MTX_MUL`, which emu64 copies into `position_mtx`). Everything is recorded in world space under a view whose camera is V, so that core's view-space values are GX's: a joint's world matrix is V⁻¹ times its position matrix; its normal matrix (`sl_xform_set_normal`) is V3⁻¹ times its capture's normal matrix, the stale one after a pop as the capture keeps it, so the view's rotation times it gives GX's `normrows(W3)`; a light sits at V⁻¹ · L. V3 is V's 3x3 with column 3 zero. A V that cannot be inverted is counted (`singular_views`) and replaced by the identity everywhere, the view's camera included.
-  - **Views:** a view's camera is V and emu64's projection with GX's depth moved to core's (row 2 plus row 3, as `sl_gxf_projection` does); its viewport is emu64's `GXSetViewport` arguments, near and far as given, and its scissor `GXSetScissor`'s, in the game's logical pixels, on `SL_TARGET_MAIN`, with id 0, no clears and anchor 0. A viewport of negative width or height is turned upright with the projection's row 0 or 1 negated. A view is appended before the first draw after a projection, viewport or scissor change or after an NDC view, so a change nothing draws under makes none; a change appends a view even when its values equal the last one's. Rectangles draw in an NDC view: the identity camera view, `ortho_mtx`'s projection (`C_MTXOrtho(1, -1, -1, 1, -1, 1)`) converted the same way, and the current viewport and scissor, appended before the first rectangle after a change or a 3D draw; it is keyed by the viewport and scissor alone. A view whose viewport or scissor has no area takes no draws, as core would read a width of 0 as the whole target. Past `max_views`, the zero handle is counted (`views_over`) and its draws are dropped; the port raises `max_views` to 256 (step 6e).
+  - **Views:** a view's camera is V and emu64's projection with GX's depth moved to core's (row 2 plus row 3, as `sl_gxf_projection` does); its viewport is emu64's `GXSetViewport` arguments, near and far as given, and its scissor `GXSetScissor`'s, in the game's logical pixels, on `SL_TARGET_MAIN`, with id 0, no clears and anchor 0. A viewport of negative width or height is turned upright with the projection's row 0 or 1 negated. A view is appended before the first draw after a projection, viewport or scissor change or after an NDC view, so a change nothing draws under makes none; a change appends a view even when its values equal the last one's. Rectangles draw in an NDC view: the identity camera view, `ortho_mtx`'s projection (`C_MTXOrtho(1, -1, -1, 1, -1, 1)`) converted the same way, and the current viewport and scissor, appended before the first rectangle after a change or a 3D draw; it is keyed by the viewport and scissor alone. A view whose viewport or scissor has no area takes no draws, as core would read a width of 0 as the whole target. Past `max_views`, the zero handle is counted (`views_over`) and its draws are dropped; the port raises `max_views` to 256 (step 6g).
   - **Instances:** an instance's model is its program model's; its joints are transforms, a section is skipped (`SL_SECTION_SKIP`) when its material is the zero handle or `cull_all`, and otherwise takes its material, `params`, a binding of tile n (`sl_emu64_bind_tile`) for each bit n of `textures` (the zero binding, not counted, where the tile cannot be bound), its texture matrices and the current lights.
   - **Transforms:** a joint's transform is recorded the first time its key, its address with its two matrices and V, appears under the owner (or in the frame, outside owners), and reused for the key after that, so one transform never carries a repeated id. Joints blend decomposed (flags 0). A texture matrix is `texture_mtx[n]` for each bit n of `texture_matrices`, times V3 where bit n of `normal_matrices` is set, as the section's normals reach the generator in world space; it is recorded with `SL_XF_LERP` and is entry n of `texture_xforms`.
   - **Lights:** each instance section and CPU draw takes `light_count` lights, the current ones; the recorder records them anew when the count, a slot in use, V or the stretch between owner markers differs from the set it last recorded, so each owner's lights take its own ids. When one is refused, the sections and CPU draws that take them are dropped until the lights are recorded anew. A light's transform, recorded with `SL_XF_LERP`, has translation V⁻¹ · L, column 2 V3⁻¹ · D and columns 0 and 1 zero, where L is the slot's position and D, angle and distance coefficients are dirty_check's: for a slot with `kc`, D (1, 0, 0), angle (0, 0, 0) and distance (kc, k1, kq); otherwise D 0, angle (1, 2, 3) and distance (4, 5, 6). Its color is the slot's.
@@ -531,7 +534,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - **Owners:** an owner operation calls `sl_owner_begin` with w1, or `sl_owner_end` for w1 0; a close with none open is counted (`stray_closes`) and ignored. An open whose scope the recorder cannot hold is dropped with its close.
   - **GX lists:** the replay counts them; they draw nothing until step 10 moves their source off GX.
   - **Refusals:** a zero handle or a refusal from core is counted (`refused`) and what needed it is dropped.
-- **Leaves out:** the port's glue and program (step 6e); merging; view ids, clears and anchors past these defaults (step 9); marker sites besides `Actor_draw`, which step 9 adds where its snap count shows them.
+- **Leaves out:** the port's glue and program (steps 6f and 6g); merging; view ids, clears and anchors past these defaults (step 9); marker sites besides `Actor_draw`, which step 9 adds where its snap count shows them.
 - **Proof** (`kit_emu64`, on the null sink, values worked by hand from emu64.c):
   - a scene inside owner markers recorded at two ticks with moved joints keeps every instance, transform, light and frame mesh id, and the second tick's resolved frame counts no snaps;
   - its lighting equals emu64's: for a joint, the view's rotation times its normal matrix times a normal equals `normrows(W3)` times it, and V times a light's transform gives L and D;
@@ -544,7 +547,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
 
 #### Step 6a: emu64's entry points on the kit
 
-- **Does:** one object holds the kit's materials, textures, static ranges, program cache and replay, and records a task into a frame, for the port's glue to call from emu64's entry points (step 6e).
+- **Does:** one object holds the kit's materials, textures, static ranges, program cache and replay, and records a task into a frame, for the port's glue to call from emu64's entry points (step 6g).
 - **Files:** in `kits/emu64`: new `include/sonar/emu64/emu64.h`, new `src/emu64.cpp`; `src/compile.hpp`, `src/compile.cpp`; `src/replay.hpp`, `src/replay.cpp`; `src/record.hpp`, `src/record.cpp`; `CMakeLists.txt`; new `tests/emu64_test.cpp`, new `tests/emu64_c.c`.
 - **Declarations** (`emu64.h`, which includes `gfx.h` and `sonar/render.h`):
 
@@ -595,7 +598,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - `programs`: the programs the cache keeps, transient ones not;
     - `instances`: the instances core took in the last task (`RecordCounts::instances`).
     `sl_emu64_get_stats` ignores a NULL out and zeroes out for a NULL emu.
-- **Leaves out:** the port's glue and program, `max_views` and owner markers at `Actor_draw` (step 6e); merging (step 7); import-time compiling (step 8); presentation features (step 9); J2D and EFB copies (step 10).
+- **Leaves out:** the port's glue and program, `max_views` and owner markers at `Actor_draw` (steps 6f and 6g); merging (step 7); import-time compiling (step 8); presentation features (step 9); J2D and EFB copies (step 10).
 - **Proof** (`kit_emu64`, on the null sink, each frame begun and submitted by the test):
   - a static list run in two tasks compiles once: `compiles` 1, `programs` 1;
   - `sl_emu64_written` over its commands compiles it again at the next task (`compiles` 2, `recompiles` 1), and a write elsewhere does not;
@@ -607,9 +610,11 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - `emu64_c.c` compiles `emu64.h` as C.
 - **Docs:** rendering.md (Retained models, the emu64 paragraph: the entry points and stats).
 
-#### Steps 6b to 6g: from packages to the first goldens
+#### Steps 6b to 6j: from packages to the first goldens
 
-Step 6 was one row, "port glue and a runnable program", until 6a took the kit's entry points. The rest is six steps, in this order, each specified in a document change of its own before it starts. The port's `port` branch at 8404023e links no executable yet and has no DVD, VI, PAD or GX symbols; its `port-old` branch had them through adapters on the disc image and the GX front end, and is a record of what the port needs, never a source. Disc data reaches the game through the importer's packages from the first frame on, with no converters at load as an interim. The SDK's own GX units serve only the files `seam-policy.toml` lists and the differential test; emu64 in the program is the kit. VI and PAD are kits of their own, for any GameCube port ([decisions.md](decisions.md) D44).
+Step 6 was one row, "port glue and a runnable program", until 6a took the kit's entry points. The rest is nine steps, in this order, each specified in a document change of its own before it starts. The port's `port` branch at 8404023e links no executable yet and has no DVD, VI, PAD or GX symbols; its `port-old` branch had them through adapters on the disc image and the GX front end, and is a record of what the port needs, never a source. Disc data reaches the game through the importer's packages from the first frame on, with no converters at load as an interim. The SDK's own GX units serve only the files `seam-policy.toml` lists and the differential test; emu64 in the program is the kit. VI and PAD are kits of their own, for any GameCube port ([decisions.md](decisions.md) D44).
+
+The program's step, once one row, is four. Linking the game showed 144 undefined symbols (DVD 17, VI 12, PAD 10, GX 97, and 8 others) and 13 of the SDK's 21 GX units not compiling on the host. Booting showed that deterministic time stops while the tick thread sleeps, which boot does for 2.5 seconds (`boot.c:262`). So time comes first, then the program running to play's first frame with emu64's entry points doing nothing, then the kit behind them, then the seam.
 
 **6b: packages,** specified in full in [Step 6b](#step-6b-packages) below.
 
@@ -617,19 +622,33 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 
 **6d: `kits/vi` and `kits/pad`,** specified in full in [Step 6d](#step-6d-kitsvi-and-kitspad) below.
 
-**6e: the port's program.**
+**6e: time while every game thread waits,** specified in full in [Step 6e](#step-6e-time-while-every-game-thread-waits) below.
 
-- **Does:** Animal Crossing builds as one executable and runs on sonarlib headless to Town's first frame.
-- **Must settle:** the 64-bit Portability edits `port-old` needed and `port` lacks: `JKRExpHeap`'s block header (0x10 bytes on the console, 24 on LP64), jsyswrap's `SystemHeapSize` less 0xD0, `operator new` and `delete`, `Mtx_t`'s `long` (`gbi.h:1135`, which moves `guMtxF2L`'s words and breaks the perspective test at `emu64.c:4323`), `seg2k0`'s `(u32)` cast (`emu64.c:4131`) as `uaddr`, `tmem_swap` through `sl_int_divwu`, static `const Gfx` lists the game rewrites made writable (`ac_animal_logo.c`, `m_player_tools.c_inc`), the spin loops in jaudio's `dvdthread.c` and `os.c` yielding, and `_f_rodata` and `_e_data` (`emu64.c:353`). The glue: DVD and ARAM transfers on the packages; the SDK's OS calls on `kits/dolphin_os`, VI and PAD on step 6d's kits; the loop in game-thread mode ([decisions.md](decisions.md) D12), `JFWDisplay::waitForTick` on `sl_tick_wait` and `SetGameFrame` on `sl_clock_set_retraces_per_tick`; the game silent, since step 6c imports no audio data, until `kits/jaudio`'s glue and audio's import are specified. The system font, which `JUTResFont` reads big-endian and which is linked into the executable rather than on the disc: converters at load are ruled out, so it reaches the game converted, through the importer reading the disc's executable or through the build's extraction step. emu64's entry points on the kit: `emu64_init` and `emu64_cleanup` with no work of their own, `emu64_taskstart` as `sl_emu64_task`, `emu64_refresh`, `emu64_texture_cache_data_entry_set` as `sl_emu64_static_range`, foresta's static range registered by the glue, since `boot.c`'s registration never runs once `LoadLink` is replaced, and the debug flags kept by the glue; owners as arena offsets; the owner markers at `Actor_draw` (`m_actor.c:259`); `lat_atena_v` marked written (`m_address_ovl.c`, `mAD_address_draw_init`); `max_views` raised to 256; clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`). The SDK's GX units compiled for the files `seam-policy.toml` lists (JFWDisplay, J2D's graphics contexts, `JUTResFont`, `JUTVideo`, `JUTGraphFifo`, `m_play`'s EFB copies, `shutdown.c`), their FIFO writes going to a host buffer that the glue hands to `sl_gxf_commands`, and the front end's draws recorded beside the kit's; `tools/seam-audit`'s first form. The headless run's configuration as [validation.md](validation.md) (Port goldens) sets it.
+**6f: the port's program, to play's first frame.**
+
+- **Does:** Animal Crossing builds as one executable and runs on sonarlib headless, in deterministic mode, from boot to play's first frame, with emu64's entry points doing nothing yet.
+- **Must settle:** the 64-bit Portability edits on that path (`JKRExpHeap`'s block header, jsyswrap's `SystemHeapSize` less 0xD0, `operator new` and `delete`, static `const Gfx` lists the game rewrites, jaudio's spin loops, libc64's names); the glue for DVD on the package, VI and PAD on step 6d's kits, and the OS calls `kits/dolphin_os` does not yet bind; the SDK's GX units compiled on the host, writing into a sink that discards; the loop in game-thread mode ([decisions.md](decisions.md) D12), `JFWDisplay::waitForTick` on `sl_tick_wait` and `SetGameFrame` on `sl_clock_set_retraces_per_tick`; the game silent, since step 6c imports no audio data; the system font, linked into the executable and read big-endian by `JUTResFont`, converted by the build; the program's command line and how a run proves it reached play.
 - **Docs:** the port's notes; porting-model.md (Platform glue) where the glue's shape is generic.
 
-**6f: the emu64 differential test.** ([validation.md](validation.md), Differential tests)
+**6g: emu64 on the kit.**
+
+- **Does:** emu64's entry points on `kits/emu64`, so play's first frame is recorded, with a frame hash fixed across runs.
+- **Must settle:** `emu64_init` and `emu64_cleanup` with no work of their own, `emu64_taskstart` as `sl_emu64_task`, `emu64_refresh`, `emu64_texture_cache_data_entry_set` as `sl_emu64_static_range`, foresta's static range registered by the glue, since `boot.c`'s registration never runs once `LoadLink` is replaced, and the debug flags kept by the glue; owners as arena offsets; the owner markers at `Actor_draw` (`m_actor.c:259`); `lat_atena_v` marked written (`m_address_ovl.c`, `mAD_address_draw_init`); `max_views` raised to 256; clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`); `Mtx_t`'s `long` (`gbi.h:1135`); the headless run's configuration as [validation.md](validation.md) (Port goldens) sets it.
+- **Docs:** the port's notes.
+
+**6h: the GX seam.**
+
+- **Does:** the SDK's GX units feed the GX front end for the files `seam-policy.toml` lists (JFWDisplay, J2D's graphics contexts, `JUTResFont`, `JUTVideo`, `JUTGraphFifo`, `m_play`'s EFB copies, `shutdown.c`), and their draws are recorded beside the kit's. `tools/seam-audit`'s first counts.
+- **Must settle:** step 6f's write sink handed to `sl_gxf_commands` at each flush; host memory the front end reads through GX's addresses; `tools/seam-audit`'s first form over `compile_commands.json` and `seam-policy.toml`; `famicom.cpp`'s GX calls.
+- **Docs:** porting-model.md (Seam), validation.md where the seam audit is described.
+
+**6i: the emu64 differential test.** ([validation.md](validation.md), Differential tests)
 
 - **Does:** at each tick the test runs, the frame recorded through the kit and through the original emu64 drawing into the GX front end, from the same game state, compared triangle by triangle.
-- **Must settle:** how the original emu64 is built beside the kit in the same program, through the SDK's GX units, with the port's 64-bit `long` in its perspective test; the ticks; each comparison's tolerance (clip-space positions, eye-space normals, colors and texture coordinates after their matrices, materials by description, textures by content); how a difference names its display list and command.
+- **Must settle:** how the original emu64 is built beside the kit in the same program, through the SDK's GX units, with the port's 64-bit `long` in its perspective test, `seg2k0`'s `(u32)` cast (`emu64.c:4131`), `tmem_swap` through `sl_int_divwu`, and `_f_rodata` and `_e_data` (`emu64.c:353`); the ticks; each comparison's tolerance (clip-space positions, eye-space normals, colors and texture coordinates after their matrices, materials by description, textures by content); how a difference names its display list and command.
 - **Docs:** validation.md (the emu64 differential test as built).
 
-**6g: the first port goldens.** ([validation.md](validation.md), Port goldens)
+**6j: the first port goldens.** ([validation.md](validation.md), Port goldens)
 
 - **Does:** frames at chosen ticks of an input replay from boot, compared with Dolphin's for the same input movie, at 1x with enhancements off.
 - **Must settle:** Dolphin capture (`tools/capture`): the build, the movie and the frame dump; the scenes and ticks; the tolerance; where goldens live, since nothing derived from the game's data is committed ([porting-model.md](porting-model.md), Bring your own game).
@@ -637,7 +656,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 
 #### Step 6b: packages
 
-- **Does:** the generic half of importing ([porting-model.md](porting-model.md), Import; [decisions.md](decisions.md) D16). `sl-schema` turns a schema, the console layout of a game's structures, into C converters to and from the port's own structures. `sonar::import` reads a disc, runs a port's conversions, reuses what an earlier run made, and writes one package with its provenance. `fs` mounts a package, and `sl-package` lists, verifies and extracts one. A port's importer is a host program of the port's, built with sonarlib's tools (`SONAR_BUILD_TOOLS`), that links `sonar::import` and the converters (step 6c); the player's disc goes through `sl-disc verify` first, then the importer, and the program mounts the package as `game:` (step 6e). Descriptions are written by hand from the decompilation's headers.
+- **Does:** the generic half of importing ([porting-model.md](porting-model.md), Import; [decisions.md](decisions.md) D16). `sl-schema` turns a schema, the console layout of a game's structures, into C converters to and from the port's own structures. `sonar::import` reads a disc, runs a port's conversions, reuses what an earlier run made, and writes one package with its provenance. `fs` mounts a package, and `sl-package` lists, verifies and extracts one. A port's importer is a host program of the port's, built with sonarlib's tools (`SONAR_BUILD_TOOLS`), that links `sonar::import` and the converters (step 6c); the player's disc goes through `sl-disc verify` first, then the importer, and the program mounts the package as `game:` (step 6f). Descriptions are written by hand from the decompilation's headers.
 - **Files:** new `tools/schema/main.cpp`, `schema.hpp`, `schema.cpp` (`sl-schema`); new `tools/import/include/sonar/import.h`, `tools/import/import.cpp` (`sonar::import`); new `tools/package/main.cpp` (`sl-package`); `tools/CMakeLists.txt`; `cmake/SonarTools.cmake` (`sonar_add_schema`); new `src/core/fs/package_format.hpp`, `package_format.cpp`, `package_mount.cpp`; `src/core/fs/mount.hpp`, `file_system.cpp`; `include/sonar/fs.h`; `src/core/CMakeLists.txt`; `CMakeLists.txt` (`SONAR_BUILD_TOOLS`'s description); `formats/disc/tests/disc_test.cpp`, whose `make_image` moves to new `formats/disc/tests/disc_image.hpp`; new `tests/unit/tools/schema_test.schema`, `schema_test.h`, `schema_test.cpp`, `schema_c.c`, `schema_cxx.cpp`, `import_test.cpp`, `import_c.c`, new `tests/unit/core/fs_package_test.cpp`; `tests/CMakeLists.txt`. `sl_mount_desc`'s two new members are spelled out, as `NULL, 0`, in the existing positional initializers that `-Wmissing-field-initializers` would otherwise fail: `examples/tick30/scene.c`, `tests/unit/core/dump_test.cpp`, `tests/unit/core/fs_test.cpp` and `src/core/fs/file_system.cpp`.
 - **The schema.** A `.schema` file is UTF-8 text: `#` to the end of a line is a comment, tokens are separated by blanks, numbers are decimal or `0x` hexadecimal.
 
@@ -760,7 +779,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - `sonar/legacy_endian.h`, until game code first converts run-time data (saves), since converters use base's `endian.h`;
   - a `LANGUAGE` option on `sonar_add_schema` for structure headers only a C++ compiler reads, until a C++ game's importer needs one;
   - compression, memory mapping, more than one package per mount, entries made from other entries, parallel conversion, pruning the cache, packages for another ABI than the importer's build;
-  - Animal Crossing's importer and the build steps that verify, import and mount (steps 6c and 6e); mods' packages ([decisions.md](decisions.md) Q16); the shader bake's package.
+  - Animal Crossing's importer and the build steps that verify, import and mount (steps 6c and 6f); mods' packages ([decisions.md](decisions.md) Q16); the shader bake's package.
 - **Proof:**
   - **`tools_schema`** (`schema_test.cpp` on the converters `sl-schema` generates from `schema_test.schema` into `schema_test.h`'s structures):
     - console bytes worked out by hand convert field by field for every type: each width signed and unsigned, `f32` and `f64`, arrays, nested arrays, structures inside structures, `bytes`, bits, `ptr` with `offset` and `null`; padding and unnamed members come out 0;
@@ -802,7 +821,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - `tex_boy.bin`, `pallet_boy.bin` and `face_boy.bin` (`m_player_lib.c`).
   - The trace could not rule out the first frame reading villagers' names and messages: `npc_name_str_table.bin`, `message_data_table.bin` and `message_data.bin`, in `forest_2nd.arc`. They are imported too.
   - `foresta.rel.szs` is not read once `LoadLink` is replaced (`boot.c:178`), and `/static.map` is only named.
-- **Settled here**, from the list in [Steps 6b to 6g](#steps-6b-to-6g-from-packages-to-the-first-goldens):
+- **Settled here**, from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
   - **Archives stay whole.** Each `.arc` is one entry: the archive, with its directory converted to the host's layout and byte order, which the game's own JKR code reads as written. No Portability edit is needed.
     - The files cannot be entries of their own. The game mounts archives by name and reads their files through ARAM addresses, adding offsets to them (`JW_GetAramAddress`, `jsyswrap.cpp:433`), and `JKRCompArchive` depends on the directory's order.
     - `SDIFileEntry`'s `mData` (`JKRArchive.h:114`) makes an entry 0x18 bytes on a 64-bit host, against the console's 0x14. So the importer lays the directory out again at the host's sizes, through the game's own structure types, and the file data keeps every offset.
@@ -964,14 +983,14 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - `ac_import_lib` defines `F3DEX_GBI_2` and `_LANGUAGE_C` itself, publicly, as the port's tests and `famicom_core.cpp` do. `m_field_make.h` needs them, and the game's units take them from configure.py's flags (`cflags_common`), which `ac_headers` does not carry.
     - `ac-import` and both tests link `ac_import_lib`.
 - **Leaves out:**
-  - **Audio:** `audiorom.img`, whose bank tables jaudio turns into pointers in place (`Nas_BankOfsToAddr_Inner`, `system.c:814`), and the boot jingle's sequence, bank and wave set, linked into the executable. Step 6e runs the game silent. Audio's import is specified with kits/jaudio's glue.
-  - **The system font** `JUTResFONT_Ascfont_fix12`, linked into the executable rather than read from the disc (step 6e).
+  - **Audio:** `audiorom.img`, whose bank tables jaudio turns into pointers in place (`Nas_BankOfsToAddr_Inner`, `system.c:814`), and the boot jingle's sequence, bank and wave set, linked into the executable. Step 6f runs the game silent. Audio's import is specified with kits/jaudio's glue.
+  - **The system font** `JUTResFONT_Ascfont_fix12`, linked into the executable rather than read from the disc (step 6f).
   - **Every other file in the archives**, kept as the console's bytes and listed in the port's notes as not yet converted:
     - in `forest_1st.arc`: the mail, `ps`, `psz`, `select`, `super` and `superz` tables;
     - in `forest_2nd.arc`: `fgnpcdata.bin`, `my_original.bin`, `needlework.bin`, the room floor and wall, the stock and island schedules, and the `.bti` images;
     - all of `famicom.arc`'s contents.
   - **Other inputs:** compressed archives, and compressed files under a rule; `foresta.rel.szs`, `/static.map` and the stream files.
-  - **Build steps:** verifying, importing and mounting in the build (step 6e).
+  - **Build steps:** verifying, importing and mounting in the build (step 6f).
 - **Proof:**
   - **`tools_schema_nested`** (sonarlib):
     - `schema_nested.schema` describes `Outer::Inner`, a nested structure with a member function, and is added with `LANGUAGE CXX`.
@@ -1013,13 +1032,13 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 - **Does:** two kits, for any GameCube port ([decisions.md](decisions.md) D44).
   - `kits/vi` puts the Dolphin SDK's video library on the runtime's retrace clock: retrace waits, the retrace count, and the pre- and post-retrace callbacks at each virtual retrace.
   - `kits/pad` puts the pad library on `input`: reads in the SDK's `PADStatus` layout, sampled at their partition's deadline, and the motor through rumble.
-  - A port's glue defines the SDK's functions on them, as it does on `kits/dolphin_os` and `kits/card`. Animal Crossing's glue is step 6e's. This step changes sonarlib only.
-- **Settled here,** from the list in [Steps 6b to 6g](#steps-6b-to-6g-from-packages-to-the-first-goldens):
+  - A port's glue defines the SDK's functions on them, as it does on `kits/dolphin_os` and `kits/card`. Animal Crossing's glue is step 6f's. This step changes sonarlib only.
+- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
   - **VI's functions:**
     - The kit takes `VIWaitForRetrace`, `VIGetRetraceCount`, the two callback setters, `VISetNextFrameBuffer`, `VISetBlack`, `VIFlush`, the frame buffer getters, `VIGetTvFormat` and `VIGetDTVStatus`.
     - The retrace interrupt is the SDK's (`vi.c:165-216`): the count goes up, the pre-retrace callback runs, flushed settings take effect, then the post-retrace callback runs and waiting threads wake. The runtime's retrace callback does this, in interrupt context when os runs.
     - The frame buffer and black calls are latched as the console latched them, and they present nothing, since frames go through `render`. The kit reports them, so a port's presenter can follow them.
-    - The glue (step 6e) defines `VIInit` on `sl_vi_init`, and `VIConfigure` and `VIConfigurePan` with no work.
+    - The glue (step 6f) defines `VIInit` on `sl_vi_init`, and `VIConfigure` and `VIConfigurePan` with no work.
   - **PAD's functions:**
     - The kit takes `PADInit`, `PADRead`, `PADControlMotor`, `PADControlAllMotors` and `PADSetSpec`.
     - `PADReset` and `PADRecalibrate` have nothing to do: a virtual controller needs no probe, and `input`'s bindings own its calibration. The glue defines them to return true with no work.
@@ -1030,7 +1049,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - A button pressed and released within one partition reads as held in that read, so a tap shorter than a retrace is never lost.
   - **Interrupt context:**
     - The game's VI callbacks run inside the runtime's retrace callback, so they may call only non-blocking functions, such as the kit's own setters and `kits/dolphin_os`'s message sends.
-    - A thread that spins on the retrace count without blocking stops time in deterministic mode ([platform.md](platform.md), Console CPU model). Animal Crossing's three such loops (`boot.c:416`, `JUTConsole.cpp:397`, `JUTException.cpp:556`) are step 6e's Portability edits.
+    - A thread that spins on the retrace count without blocking stops time in deterministic mode ([platform.md](platform.md), Console CPU model). Animal Crossing's three such loops (`boot.c:416`, `JUTConsole.cpp:397`, `JUTException.cpp:556`) are Portability edits the port makes once its path reaches them; step 6f's path does not.
 - **Files** (sonarlib):
   - `kits/CMakeLists.txt`;
   - new `kits/vi/CMakeLists.txt`, `kits/vi/include/sonar/vi/vi.h`, `kits/vi/src/vi.cpp`, `kits/vi/tests/vi_test.cpp`, `kits/vi/tests/vi_c.c`;
@@ -1154,7 +1173,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 - **Leaves out:**
   - VI: `VIGetNextField`, `VIGetCurrentLine`, `VISetTrapFilter`, `VISetGamma` and `VIEnableDimming`, which Melee, Twilight Princess and Phantasy Star Online call, until a port needs them. Also anything a render mode configures.
   - PAD: `PADSetSamplingRate`, `PADSetSamplingCallback`, `PADSync`, `PADGetType` and `PADGetSpec`, and analog modes other than 3.
-  - Animal Crossing's glue and its Portability edits (step 6e).
+  - Animal Crossing's glue and its Portability edits (step 6f).
 - **Proof:**
   - **`kit_vi`** (unit), in deterministic mode:
     - Init:
@@ -1195,6 +1214,56 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - platform.md (Input): how `kits/pad` reads a profile; its views and the tap rule.
   - architecture.md: the two kits in the module table.
   - time-and-interpolation.md: `kits/vi`'s retrace interrupt, where it describes `VIWaitForRetrace`.
+
+#### Step 6e: time while every game thread waits
+
+- **Does:** in deterministic mode, time no longer stops when the tick thread blocks in `os`. When the tick thread waits on a queue, a mutex, a condition, a sleep or a join, and no other game thread can run, the runtime moves time to the next retrace as the tick thread's own wait would: due alarms fire, the retrace's interrupt runs, a tick begins when the retrace is past the current tick's last, and woken threads run. It repeats until a game thread can run. The console did the same: the CPU idled and the video interrupt kept coming. This step changes sonarlib only.
+- **Why:** Animal Crossing's boot sleeps 2.5 seconds on its main thread (`msleep(2500)`, `boot.c:262`), which is the tick thread until the graph thread's first `sl_tick_wait`, and a loader that waits for a read or an alarm on the tick thread does the same. Today that wait never ends in deterministic mode. Only the thread driving ticks moves virtual time, and it is the one blocked.
+- **Settled here:**
+  - **Who moves time:** a host thread of the runtime's, the idle driver, started by `sl_runtime_start` when os runs in deterministic mode and joined by `sl_runtime_stop`. It never becomes the tick thread: `sl_tick_wait` from the tick thread afterwards begins the tick after the ones the driver began, and never fails with `SL_ERROR_BUSY` because of the driver.
+  - **When:** each step needs all of the following, checked with the CPU held (`sl_os_hold_begin`), so nothing changes while it moves time:
+    - the runtime is running, not paused, and no thread is driving ticks (inside `sl_tick_wait`, or in the tick thread's `sl_retrace_wait`);
+    - the tick thread is a game thread, created or attached, in `SL_OS_THREAD_WAITING`, or suspended;
+    - no game thread is ready, running, in interrupt context or in a blocking host call (`SL_OS_THREAD_HOST`). A thread in a host call may be about to send the message the others wait for, and when it returns depends on the host, so time waits for it.
+
+    A tick thread outside os, such as a test's host thread, is never covered: it may be running, and only it knows. Neither is normal mode (see Leaves out).
+  - **What one step does:** exactly what the tick thread's `sl_retrace_wait` does when it drives: time jumps to the next retrace's deadline; if that retrace is past the current tick's last, the next tick begins, running the tick boundary's work (dumps, render, settings, `sl_fs_dispatch`) on the driver's thread; the retrace fires; then the fixed point delivers the alarms due and the retrace's interrupt, before the hold ends. The game threads the step woke then run, and the driver waits for the CPU to go idle again before it checks for the next step.
+  - **A sleeping tick thread** (`sl_os_thread_sleep`, an alarm it waits for) wakes at the first retrace fixed point at or after its time, as any thread does in deterministic mode.
+  - **Spin loops:** a yield (`sl_os_thread_yield`) lets equal and higher priority threads run but never moves time, so a spin loop waiting for another thread or for interrupt context must block. The Portability edit for one calls `sl_os_thread_sleep(1)`, which waits for the next fixed point in deterministic mode and one console tick in normal mode. This replaces platform.md's yield.
+  - **A deadlock the game made**, every game thread waiting on another, no longer hangs: time runs on, retrace by retrace, with nothing woken, as the console's would.
+- **Files** (sonarlib):
+  - `src/core/os/cpu.hpp`, `src/core/os/cpu.cpp`, and `thread.cpp` where a thread's host thread is recorded: os's internal quiescence check and wait, below;
+  - `src/core/runtime/runtime.hpp`, `src/core/runtime/runtime.cpp`: `Runtime::idle_retrace`, below;
+  - `src/core/runtime/runtime_api.cpp`: the idle driver;
+  - `include/sonar/runtime.h` and `include/sonar/os.h`: their header comments;
+  - `tests/unit/core/runtime_os_test.cpp`;
+  - the docs below.
+- **Internal interfaces** (C++, not public):
+  - `os::Thread` records its host thread's `std::thread::id` when the host thread first runs game code or attaches.
+  - `bool os::wait_quiescent(std::thread::id tick_thread, const std::atomic<bool>& stop)` blocks until stop is set, os is stopping, or the CPU is idle and the conditions above hold for the game thread on `tick_thread`; it returns true in the last case. It waits on `Cpu::idle_cv`, which every state change it reads already notifies or is made to notify, so it never polls.
+  - `bool os::quiescent(std::thread::id tick_thread)` checks the same conditions with the CPU held, under os's lock.
+  - `sl_result Runtime::idle_retrace()` does one step's runtime part as above, with the virtual clock: `SL_OK` when it moved time, `SL_ERROR_BUSY` when a thread drives ticks, `SL_ERROR_NOT_INITIALIZED` when stopped, `SL_ERROR_UNSUPPORTED` with a host clock or while paused. It sets `driving_` while it runs, leaves `tick_thread_` alone, and runs the hooks as a driving `wait_retrace` does, `hold_begin` first. The driver checks `os::quiescent` from inside that hold, through a hook or a flag the driver passes, and does nothing when it no longer holds.
+  - `std::thread::id Runtime::tick_thread_id() const`.
+  - `sl_runtime_stop` sets the driver's stop flag, notifies `idle_cv` and joins the driver before stopping the runtime, so no step runs during or after the stop.
+- **Behavior kept:**
+  - Normal mode is unchanged.
+  - Deterministic runs that never block the tick thread in os give the same order as before: `runtime_os`'s existing scene keeps its log.
+  - A tick thread that waits in `sl_tick_wait` or `sl_retrace_wait` drives time itself, as before; the driver steps only while it waits elsewhere.
+- **Leaves out:**
+  - **Normal mode.** While the tick thread waits outside the runtime, retraces still wait for its next tick or retrace wait and then fire together, so other threads' retrace waits stall meanwhile. Covering it needs a driver that sleeps to each retrace's wall deadline and yields to the tick thread as soon as it wakes; it is specified when a port's normal-mode run needs it.
+  - Speeding through long sleeps: one step per retrace, so a sleep of an hour is about 216,000 steps.
+- **Proof:** new cases in **`runtime_os`** (unit), each with os and the runtime deterministic, at 20 Hz ticks over NTSC retraces (3 per tick) as the existing scene runs:
+  - **The sleeping tick thread.** An attached main thread starts the runtime, then sleeps for 10 retraces' worth of console ticks (`sl_os_ns_to_ticks(sl_rate_time_ns(ntsc, 10))`). A retrace callback logs each retrace with its virtual time; a pad thread at a higher priority logs each `sl_retrace_wait` return; the tick hook's effect is seen through `sl_tick_count`. Expected, worked out by hand from the rules above: retraces 1 to 10 fire in order, each at its own time; ticks 1, 2 and 3 begin at retraces 3, 6 and 9; the pad thread logs counts 2 to 11 in order; the sleep returns at retrace 10's fixed point, with `sl_os_ticks` at that retrace's time. The main thread's next `sl_tick_wait` returns tick 4, at retrace 12. The whole log is the same across 10 runs.
+  - **An alarm through a queue.** The tick thread waits on a queue that an alarm, due 4 retraces later, fills from interrupt context: the wait returns at retrace 4's fixed point.
+  - **A host call holds time.** While the tick thread waits on a queue, a lower-priority game thread gives up the token (`sl_os_token_release`) and sleeps 50 ms of real time in the host. `sl_retrace_count` is unchanged when it acquires the token again. Its then sending to the queue wakes the tick thread before any retrace fires.
+  - **A tick thread outside os.** The test's host thread starts the runtime without attaching and a game thread sleeps: no retrace fires within 50 ms of real time, as today. The host thread's `sl_tick_wait` then drives as before.
+  - **Stop.** `sl_runtime_stop`, from a host thread while the attached tick thread sleeps a whole minute of console time, returns, and the driver thread has been joined (no step logged after it).
+  - **A deadlock.** Two game threads, one the tick thread, each wait on a queue only the other fills. The test's host thread sees `sl_retrace_count` pass 1000, within 10 seconds of real time, and `sl_runtime_stop` still returns.
+  - **Gates:** dev `check-tests`, ci-clang without warnings, clang-format clean; asan-gpu is not needed, as no GPU code changes. The existing `runtime_os`, `os_*`, `kit_vi` and `kit_dolphin_os` tests pass unchanged.
+- **Docs:**
+  - platform.md (Console CPU model): the Spin loops rule's sleep in place of a yield; in Deterministic mode, that time keeps moving while every game thread waits, retrace by retrace.
+  - time-and-interpolation.md: the tick thread's paragraph, the same.
+  - `include/sonar/runtime.h`'s comment ("The tick thread" and "Deterministic mode").
 
 ## M7: JSystem and Twilight Princess
 

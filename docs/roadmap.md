@@ -1830,6 +1830,26 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - The render module starts with `SL_RENDER_CAPTURE_FRAMES` under `--diff` only.
   - **The ticks:** every task in a frame from boot to play's first frame, where the run ends. The program's end is step 6f's: at the submit of the frame that holds play's first task, now the fourth of that tick.
   - **The comparison:** `sl_capture_compare(kit, reference, NULL, &difference)`: the default tolerance, nothing ignored. A difference is a finding, not a failure to work around: the builder stops on the first and reports it, with the line below, and the settle decides whether the kit is fixed in this step or the test ignores it, with its reason.
+  - **What the first run found.** The builder's first `--diff` run had 336 of 338 tasks differ, the first at tick 154. These are settled here:
+    - **Representation, not rendering.** The first two differences are in fields no sink reads. So the capture leaves them out, as it leaves out what is evaluated into the vertices (`src/core/render/capture.cpp`; rendering.md, Captures):
+      - **`SL_MATERIAL_UNLIT`:** the GX front end sets it on every material (`gx_frontend.cpp:411`) and the kit on none, and nothing in core or a sink reads it. A capture's material flags leave it out.
+      - **The fog registers with fog off:** the kit's `set_fog` fills them as `GXSetFog(GX_FOG_NONE, …)` computes them (`kits/emu64/src/render_mode.cpp`), and the front end copies them only with fog on (`gx_frontend.cpp:956-957`). With the combiner's `fog` at `SL_FOG_NONE`, a capture's parameters have every `fog_` field zeroed. With `depth_texture` none, `depth_bias` is zeroed too, by the same rule (the front end copies it only with a depth texture, `:958-959`).
+      - **Not an ignore flag:** neither is an `SL_CAPTURE_IGNORE_*` flag, since the parts left out are on screen in no sink, whatever the comparison's caller asks.
+    - **Zero-initialized statics in GX's address space.** Under `--diff`, 38 pointers are unmapped. The reference's `GXInitTexObj` (`GXTexture.c:217`) is given the field's textures, which the game loads at run time into zero-initialized arrays (`earth_tex_dummy` and its kin, `src/game/m_bg_tex.c:34`, filled through `m_field_make.c:863`). The kit reads them through their host pointers. The reference reads them through GX's address space, which step 6h left without zero-initialized statics (step 6h, Zero-initialized statics). So the space now takes them, after the data:
+
+      ```c
+      /* The zero-initialized data of the image holding sonarlib, as sl_mem_image_data gives its initialized data:
+         in address order, the first max ranges written to out and the count returned; 0 where the host gives no
+         way to read them. Any thread. */
+      SL_API uint32_t sl_mem_image_zero_data(sl_mem_range* out, uint32_t max);
+      ```
+
+      - **On ELF,** a range is each non-executable loaded segment's part past its file size (`p_filesz` to `p_memsz`). `image_layout` records these beside its data ranges (`src/core/dump/image.cpp`).
+      - **`ac_gx_map_memory`** (`dolphin_gx.c`) maps them after the data ranges, by the same layout rules, the table's 16 ranges shared. This supersedes step 6h's note: a zero-initialized static's pointer is unmapped only where its range is not mapped.
+      - **The static ranges** the kit and the reference's `texture_cache_select` take stay the initialized data alone, as the console's `_f_rodata` to `_e_data` leaves out `.bss`.
+      - **A default run** maps more and draws the same: its line stays step 6h's.
+    - **Tick 712** (play's first frame): with the two above left out, one task still differs, in triangle 0's material (depth compare, alpha reference, texture count, texture coordinate sizes). The reference's lost textures may explain it. The builder reruns with both settled and reports what is left, with its cause.
+    - **`compiles 923`** under `--diff`, against 920 without: the builder confirms the cause (the heaps start 0x14400 bytes later). The count is not compared.
   - **The report.** A kit draw's label (`sl_frame_label`, below) is the host address of the command that made it. The glue names it:
     - in one of the task's eleven lists (`emu64_glue.c`'s `list_fields`, of `game_class_p->graph`, between the list's `buf_p` and `head_p`): the list's field name less `_thaga` and the command's index, `polygon_opaque 412`;
     - in main memory or an image data range: `static` and its GX address, found as `ac_gx_address` finds it but not counted;
@@ -1841,7 +1861,9 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 - **Files:**
   - sonarlib:
     - `gx-frontend/include/sonar/gx_frontend.h`, `src/gx_frontend.cpp`, `tests/gx_frontend_test.cpp`, `tests/gx_frontend_c.c`;
-    - `kits/emu64/src/record.cpp`, `replay.hpp`, `replay.cpp`; the kit's test (labels).
+    - `kits/emu64/src/record.cpp`, `replay.hpp`, `replay.cpp`; the kit's test (labels);
+    - `src/core/render/capture.cpp`, `tests/unit/core/render_capture_test.cpp` (the fields left out);
+    - `include/sonar/mem.h`, `src/core/dump/image.hpp`, `image.cpp`, `src/core/mem/image.cpp`, `tests/unit/core/mem_image_test.cpp`, and `tests/unit/core/c_headers.c` if it lists mem.h's declarations (`sl_mem_image_zero_data`).
   - The port (a branch from step 6h's):
     - `src/static/libforest/emu64/emu64.c`, `emu64_utility.c` (the 64-bit edits and `emu64_ref_set_buffers`);
     - `port/adapter/emu64_glue.c`, `dolphin_gx.c`, `dolphin_os.c` (the buffers), `main.c`, `include/port/gx_sink.h`, `include/port/emu64_glue.h`;
@@ -1854,13 +1876,16 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 - **Proof:**
   - **`gx_frontend`** (sonarlib): a front end given another's state with `sl_gxf_get_state` and `sl_gxf_set_state`, after commands that set registers, a vertex format and XF memory, decodes the same draw from the same bytes as the first: equal `sl_gxf_recorded_vertices` and resolved draws; NULL outputs are skipped; a NULL front end changes nothing. The C header test compiles the declaration.
   - **The kit's test** (sonarlib): a task with an instance, a CPU draw and a rectangle, on the null sink with `SL_RENDER_CAPTURE_FRAMES`, gives draws labeled with those commands' addresses, and the same frame hash as without labels.
+  - **`render_capture`** (sonarlib): two draws that differ only in `SL_MATERIAL_UNLIT`, in a `fog_` field with fog off, or in `depth_bias` without a depth texture compare equal; with fog on, a `fog_` field that differs is a `params` difference.
+  - **`mem_image`** (sonarlib): a zero-initialized static array lies in a range `sl_mem_image_zero_data` gives and in none of `sl_mem_image_data`'s, and an initialized one in none of the zero ranges; the ranges are in address order and do not overlap; a `max` below the count writes `max` and returns the count; on a host that is not ELF it returns 0.
   - **`ac_port_diff`** (port, `diff_test.cmake`, skipped without a disc as `ac_port_play` is): `ac_port --diff` exits 0 at play's first frame with `tasks` above 0 and `different 0` and `refused 0`. The builder reports the line, and the play line of the same run.
   - **`ac_port_play`** unchanged: the three runs print step 6h's line exactly (`hash 6e0a566910e35caa …`).
   - **`ac_seam_audit`**: `stale 0`, `unlisted 0`, with emu64's directory listed.
   - **Gates:** sonarlib's dev check-tests, ci-clang with no warnings, and clang-format, with no asan-gpu (no GPU sink change); the port's build with no new warnings and its `ctest` on `orig/GAFE01_00`; the matching build unchanged.
 - **Docs:**
   - validation.md, Differential tests: the emu64 test as built: the flag, the ticks, the two frames, the comparison, the report.
-  - rendering.md, emu64's paragraph: the kit's labels.
+  - rendering.md, emu64's paragraph: the kit's labels. Captures: the material flags and parameters left out.
+  - porting-model.md, the GX address space: the zero-initialized ranges after the data. `mem.h`: `sl_mem_image_zero_data`.
   - `gx_frontend.h`: `sl_gxf_get_state`.
   - `port/README.md`: `--diff` and the test.
 

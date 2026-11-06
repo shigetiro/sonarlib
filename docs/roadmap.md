@@ -646,7 +646,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 #### Step 6b: packages
 
 - **Does:** the generic half of importing ([porting-model.md](porting-model.md), Import; [decisions.md](decisions.md) D16). `sl-schema` turns a schema, the console layout of a game's structures, into C converters to and from the port's own structures. `sonar::import` reads a disc, runs a port's conversions, reuses what an earlier run made, and writes one package with its provenance. `fs` mounts a package, and `sl-package` lists, verifies and extracts one. A port's importer is a host program of the port's, built with sonarlib's tools (`SONAR_BUILD_TOOLS`), that links `sonar::import` and the converters (step 6c); the player's disc goes through `sl-disc verify` first, then the importer, and the program mounts the package as `game:` (step 6e). Descriptions are written by hand from the decompilation's headers.
-- **Files:** new `tools/schema/main.cpp`, `schema.hpp`, `schema.cpp` (`sl-schema`); new `tools/import/include/sonar/import.h`, `tools/import/import.cpp` (`sonar::import`); new `tools/package/main.cpp` (`sl-package`); `tools/CMakeLists.txt`; `cmake/SonarTools.cmake` (`sonar_add_schema`); new `src/core/fs/package_format.hpp`, `package_format.cpp`, `package_mount.cpp`; `src/core/fs/mount.hpp`, `file_system.cpp`; `include/sonar/fs.h`; `formats/disc/tests/disc_test.cpp`, whose `make_image` moves to new `formats/disc/tests/disc_image.hpp`; new `tests/schema/schema_test.schema`, `schema_test.h`, `schema_test.cpp`, `schema_c.c`, new `tests/import/import_test.cpp`, `import_c.c`, new `tests/core/fs_package_test.cpp`; `tests/CMakeLists.txt`.
+- **Files:** new `tools/schema/main.cpp`, `schema.hpp`, `schema.cpp` (`sl-schema`); new `tools/import/include/sonar/import.h`, `tools/import/import.cpp` (`sonar::import`); new `tools/package/main.cpp` (`sl-package`); `tools/CMakeLists.txt`; `cmake/SonarTools.cmake` (`sonar_add_schema`); new `src/core/fs/package_format.hpp`, `package_format.cpp`, `package_mount.cpp`; `src/core/fs/mount.hpp`, `file_system.cpp`; `include/sonar/fs.h`; `src/core/CMakeLists.txt`; `CMakeLists.txt` (`SONAR_BUILD_TOOLS`'s description); `formats/disc/tests/disc_test.cpp`, whose `make_image` moves to new `formats/disc/tests/disc_image.hpp`; new `tests/unit/tools/schema_test.schema`, `schema_test.h`, `schema_test.cpp`, `schema_c.c`, `schema_cxx.cpp`, `import_test.cpp`, `import_c.c`, new `tests/unit/core/fs_package_test.cpp`; `tests/CMakeLists.txt`. `sl_mount_desc`'s two new members are spelled out, as `NULL, 0`, in the existing positional initializers that `-Wmissing-field-initializers` would otherwise fail: `examples/tick30/scene.c`, `tests/unit/core/dump_test.cpp`, `tests/unit/core/fs_test.cpp` and `src/core/fs/file_system.cpp`.
 - **The schema.** A `.schema` file is UTF-8 text: `#` to the end of a line is a comment, tokens are separated by blanks, numbers are decimal or `0x` hexadecimal.
 
   ```
@@ -670,13 +670,13 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - `bits <type> <offset> { <member>:<width> ... }` reads one unsigned field of an integer type and gives its bits to the members in order from the most significant bit, as the console's compiler allocates bitfields. Each member takes its bits unsigned. Bits past the last member are padding.
   - Errors, each with its line and nothing written: a field past `size`; two fields over one byte; a type or structure not declared before; a policy on the wrong type; bits past their field's width; a member named twice; a structure named twice; a malformed line.
 - **Generated C** (`sl-schema <in.schema> -o <out.c> -H <out.h> --prefix <p> [--include <header>]...`):
-  - for each structure, `void <p>_<Name>_from_console(<type>* dst, const void* src)`: zeroes `*dst`, so padding and members the schema does not name are 0, then assigns each field;
-  - and `int <p>_<Name>_to_console(void* dst, const <type>* src)`: writes the structure's `size` bytes, padding as 0. It returns 0, with dst's contents unspecified, when an `offset` member's value does not fit in 32 bits, and 1 otherwise;
+  - for each structure, `void <p>_<Name>_from_console(<type>* dst, const void* src)`: zeroes `*dst`, so padding and members the schema does not name are 0, then assigns each field. Every assignment converts to the member's type explicitly, so enum members build as C++ and narrowing passes `-Wconversion`: through `static_cast<std::remove_reference_t<decltype(member)>>` in C++, `(__typeof__(member))` in C under GCC and Clang, and no cast in other C compilers;
+  - and `int <p>_<Name>_to_console(void* dst, const <type>* src)`: writes the structure's `size` bytes, padding and `null` pointers as 0, `offset` pointers as their members' values. It returns 0, with dst's contents unspecified, when an `offset` member's value does not fit in 32 bits, and 1 otherwise;
   - `#define <P>_<NAME>_CONSOLE_SIZE`, with `<P>` and `<NAME>` upper-cased;
   - static assertions that each array member has the schema's count, each `bytes` member its size, and each `ptr` member is pointer-wide;
   - includes of the given headers and `sonar/base/endian.h`.
 
-  The output is the same bytes for the same input, and it builds as C and as C++. `sonar_add_schema(<target> <schema> PREFIX <p> [INCLUDES <headers>...])` runs `sl-schema` into the build tree whenever the schema changes and adds the output to the target; like `sonar_add_symbol_manifest`, it needs the tools in the build. `sonar::import` is a static library in `tools/import`, linking `sonar::fmt_disc` and core's internals for the package format. None of the three is installed.
+  The output is the same bytes for the same input, and it builds as C and as C++. `sonar_add_schema(<target> <schema> PREFIX <p> [INCLUDES <headers>...])` runs `sl-schema` into the build tree whenever the schema changes and adds the output to the target, compiled as C; like `sonar_add_symbol_manifest`, it needs the tools in the build. `sonar::import` is a static library in `tools/import`, linking `sonar::fmt_disc` and core's internals for the package format. None of the three is installed.
 - **Declarations** (`sonar/import.h`, C, for host programs):
 
   ```c
@@ -738,34 +738,35 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - **Provenance** follows the names, as UTF-8 lines, each field separated by a tab:
     - the first line: `source`, the disc's ID, its disc number and its revision;
     - then, for each entry in table order: `entry`, its path, its recipe and its recipe version;
-    - then one `input` line per input: the disc path as found, the offset, the size and the SHA-1 of the bytes in hex.
+    - then one `input` line per input: the disc path as found, the offset, the size and the SHA-1 of the bytes in hex. Numbers are decimal; the disc number is as the header stores it, 0 for the first disc.
   - **Data:** each entry's data starts at the first multiple of 32 at or after the end of the one before it; the first starts after the provenance. Data is in table order. Gaps are zero bytes, and the file ends where the last entry's data ends.
 - **Behavior:**
-  - **Begin** checks the desc. The source is an image when it is a file and a directory otherwise: the directory's `sys/boot.bin` gives the disc header and `files/` the disc's files. Begin creates the cache directory. It returns `SL_ERROR_INVALID_ARGUMENT` for a bad desc, `SL_ERROR_NOT_FOUND` for a missing source and `SL_ERROR_IO` for one formats/disc refuses.
+  - **Begin** checks the desc. The source is an image when it is a file and a directory otherwise: the directory's `sys/boot.bin` gives the disc header and `files/` the disc's files. Begin creates the cache directory. It returns `SL_ERROR_INVALID_ARGUMENT` for a bad desc, `SL_ERROR_NOT_FOUND` for a missing source, and `SL_ERROR_IO` for an image formats/disc refuses or a directory whose `sys/boot.bin` is missing or not a disc header (`sl_disc_identify`). The output's directory is created at finish, so begin and abort leave no output behind.
   - **Add,** in order:
-    1. It normalizes the entry's path. It refuses (`SL_ERROR_INVALID_ARGUMENT`) a path `fs` would refuse, a path equal under folding to one added before, a missing convert, a bad recipe, and an input range past its file's end. A missing input file is `SL_ERROR_NOT_FOUND`.
+    1. It normalizes the entry's path. It refuses (`SL_ERROR_INVALID_ARGUMENT`) a path `fs` would refuse, a path equal under folding to one added before, a path equal under folding to a directory of one added before or with a directory equal under folding to one added before (so no path is both a file and a directory), a path or found input path with a byte below 0x20, which provenance lines cannot hold, a missing convert, a bad recipe, and an input range past its file's end. A missing input file is `SL_ERROR_NOT_FOUND`.
     2. It reads the inputs.
-    3. Its key is the SHA-1 of the importer id and version, the ABI bytes, the recipe and its version, the input count, and each input's size and bytes.
-    4. A cache file `<cache>/<key in hex>` whose stored `sl_hash64` matches its bytes is reused (`reused`). Otherwise convert runs and its writes, concatenated, become the entry's bytes (`converted`), stored as the 8-byte hash and the bytes, written atomically. A cache file that fails its hash is converted again and replaced.
+    3. Its key is the SHA-1 of the importer id and a NUL, its version as a little-endian `u32`, the three ABI bytes, the recipe and a NUL, its version as a `u32`, the input count as a `u32`, and each input's size as a `u64` followed by its bytes.
+    4. A cache file `<cache>/<key in hex>` whose stored `sl_hash64` matches its bytes is reused (`reused`). Otherwise convert runs and its writes, concatenated, become the entry's bytes (`converted`), stored as the 8-byte little-endian hash and the bytes, written atomically. A cache file that fails its hash is converted again and replaced.
     5. A convert that fails, or writes after an earlier write failed out of memory, fails the add with its result.
 
-    After a failed add, finish returns that first failure and writes nothing. The add's inputs and outputs are not kept in memory past the call.
+    After a failed add, refusals included, finish returns that first failure and writes nothing. The add's inputs and outputs are not kept in memory past the call.
   - **Finish** writes the package from the cache files, in the format above, to `<output>.tmp`, syncs it, renames it over the output and syncs the directory. It checks each cache file's hash again, and a mismatch fails it with `SL_ERROR_IO`. An import with no entries writes a package with none. On any failure the temporary file is removed and the output is left as it was. **Abort** removes nothing but its own temporary file.
   - **Determinism:** the same source bytes, desc and entries, added in any order, give the same package bytes, whether the outputs were converted or reused.
-  - **Mount** with `SL_MOUNT_PACKAGE`: host_path names a package file.
+  - **Mount** with `SL_MOUNT_PACKAGE`: host_path names a package file; a directory there is `SL_ERROR_NOT_FOUND`, as a file is to a host-directory mount. The mount strips `SL_MOUNT_PACKAGE` before choosing its backend.
     - `SL_MOUNT_WRITABLE` or `SL_MOUNT_CREATE` with it, a NULL importer, or one that is not a valid id, is `SL_ERROR_INVALID_ARGUMENT`. A missing file is `SL_ERROR_NOT_FOUND`.
-    - **Damaged files** are `SL_ERROR_IO`: a bad magic or header hash; a file size unequal to the header's; a bad tables hash; a structure past the file; entries out of order, equal under folding or not normalized; a gap, flag or reserved field that is not zero.
+    - **Damaged files** are `SL_ERROR_IO`: a bad magic or header hash; a file size unequal to the header's; a bad tables hash; a structure past the file; entries out of order, equal under folding or not normalized; an entry's path equal under folding to another's directory; a gap, flag or reserved field that is not zero.
     - **Version mismatches** are `SL_ERROR_VERSION_MISMATCH`, checked after the header hash: a newer format version; another importer id or version than the desc's; another ABI than the running build's.
-    - Entries are files and the prefixes of their paths are directories, the root included. `SL_MOUNT_CASE_INSENSITIVE` finds an entry under folding.
+    - Entries are files and the prefixes of their paths are directories, the root included. Opening a directory is what it is on a host-directory mount. `SL_MOUNT_CASE_INSENSITIVE` finds an entry under folding.
     - Each entry's data hash is checked at its first open in the mount, and the result is kept: a mismatch is `SL_ERROR_IO` from that open and every later one.
     - Reads are positional into the file, which the mount keeps open, from any thread. Writes, removals, new directories and atomic writes are `SL_ERROR_UNSUPPORTED`, and so is `host_path`.
   - **`sl-package`:**
     - `list <package>` prints the header's importer, version and ABI, and each entry's path, size and hash; with `--provenance`, also each entry's recipe and inputs;
-    - `verify <package>` checks everything the mount checks and every entry's data hash, and exits 1 at the first failure, naming it;
+    - `verify <package>` checks everything the mount checks but the importer's id and version, which it has no desc to compare with (it checks only that the id is well formed), and every entry's data hash, and exits 1 at the first failure, naming it;
     - `extract <package> <directory>` writes each entry as a file.
 - **Leaves out:**
   - schemas made from DWARF or headers, until a port's game has DWARF to read; unions and variable-length data, which a port's convert code handles; signed bitfield members;
   - `sonar/legacy_endian.h`, until game code first converts run-time data (saves), since converters use base's `endian.h`;
+  - a `LANGUAGE` option on `sonar_add_schema` for structure headers only a C++ compiler reads, until a C++ game's importer needs one;
   - compression, memory mapping, more than one package per mount, entries made from other entries, parallel conversion, pruning the cache, packages for another ABI than the importer's build;
   - Animal Crossing's importer and the build steps that verify, import and mount (steps 6c and 6e); mods' packages ([decisions.md](decisions.md) Q16); the shader bake's package.
 - **Proof:**
@@ -774,7 +775,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - `to_console` of the result gives the original bytes with padding 0, and returns 0 for an offset past 32 bits;
     - each error above, from a schema given as text to `schema.cpp`'s parser, names its line;
     - two runs of `sl-schema` write the same bytes;
-    - `schema_c.c` compiles the generated C as C.
+    - `schema_c.c` calls a converter from C, through the generated header; `schema_cxx.cpp` includes the generated `.c` and is compiled as C++ in an object library the test never links, so the same output builds both ways.
   - **`tools_import`** (`import_test.cpp`, on a synthetic disc both as an extracted directory and as an image from `disc_image.hpp`):
     - an import gives a package whose entries are the converts' bytes;
     - a second run into a new output reuses every entry (`converted` 0) and writes the same bytes;
@@ -782,7 +783,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - a new recipe version converts only its entries;
     - entries added in another order give the same bytes;
     - a failed convert leaves an existing output unchanged;
-    - each refusal above returns its result;
+    - each refusal above returns its result, a path that would be both a file and a directory included;
     - a damaged cache file is converted again;
     - the provenance lines name each input's offset, size and SHA-1;
     - `import_c.c` compiles `import.h` as C.
@@ -791,7 +792,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - directories list and stat as their entries imply;
     - a case-insensitive mount finds an entry under folding;
     - layered over a host directory, the newer layer wins;
-    - each damage above is `SL_ERROR_IO` and each mismatch `SL_ERROR_VERSION_MISMATCH`: a flipped byte in the header, the tables or the padding, another importer id or version, a newer format version, another ABI byte;
+    - each damage above is `SL_ERROR_IO`, an entry under another entry's path included, and each mismatch `SL_ERROR_VERSION_MISMATCH`: a flipped byte in the header, the tables or the padding, another importer id or version, a newer format version, another ABI byte;
     - a flipped data byte fails that entry's open and no other;
     - writes are refused;
     - `sl-package verify` passes the good package and fails each damaged one.

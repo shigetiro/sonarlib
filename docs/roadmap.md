@@ -169,7 +169,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6a are specified in [Step specs](#step-specs) below. Steps 6b to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6b are specified in [Step specs](#step-specs) below. Steps 6c to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -611,11 +611,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
 
 Step 6 was one row, "port glue and a runnable program", until 6a took the kit's entry points. The rest is six steps, in this order, each specified in a document change of its own before it starts. The port's `port` branch at 8404023e links no executable yet and has no DVD, VI, PAD or GX symbols; its `port-old` branch had them through adapters on the disc image and the GX front end, and is a record of what the port needs, never a source. Disc data reaches the game through the importer's packages from the first frame on, with no converters at load as an interim. The SDK's own GX units serve only the files `seam-policy.toml` lists and the differential test; emu64 in the program is the kit. VI and PAD are kits of their own, for any GameCube port ([decisions.md](decisions.md) D44).
 
-**6b: packages.** The generic half of importing ([porting-model.md](porting-model.md), Import; [decisions.md](decisions.md) D16).
-
-- **Does:** `tools/schema` turns structure descriptions into converters; `tools/import` stages, hashes, records provenance, rebuilds incrementally and writes packages; `fs` mounts a package.
-- **Must settle:** what a schema describes (integers, floats, enums, bitfields, arrays, nested structures, offsets and pointers, each width and byte order) and where descriptions come from (the decompilation's DWARF where it has it, its headers otherwise); the converters' form (generated C, the import direction, and whether the reverse direction for run-time data such as saves is here or later); `sonar/legacy_endian.h`'s single-field helpers; the package format (entries, sections, alignment, the importer version, content hashes); how `fs` mounts one (read-only, names looked up as the disc's are) and refuses another importer version; the provenance record; what an incremental rebuild keys on; how a port's importer is built and run after `sl-disc verify`.
-- **Docs:** porting-model.md (Import), architecture.md, platform.md (Files).
+**6b: packages,** specified in full in [Step 6b](#step-6b-packages) below.
 
 **6c: Animal Crossing's importer, for Town's first frame.**
 
@@ -646,6 +642,160 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 - **Does:** frames at chosen ticks of an input replay from boot, compared with Dolphin's for the same input movie, at 1x with enhancements off.
 - **Must settle:** Dolphin capture (`tools/capture`): the build, the movie and the frame dump; the scenes and ticks; the tolerance; where goldens live, since nothing derived from the game's data is committed ([porting-model.md](porting-model.md), Bring your own game).
 - **Docs:** validation.md (Port goldens as built).
+
+#### Step 6b: packages
+
+- **Does:** the generic half of importing ([porting-model.md](porting-model.md), Import; [decisions.md](decisions.md) D16). `sl-schema` turns a schema, the console layout of a game's structures, into C converters to and from the port's own structures. `sonar::import` reads a disc, runs a port's conversions, reuses what an earlier run made, and writes one package with its provenance. `fs` mounts a package, and `sl-package` lists, verifies and extracts one. A port's importer is a host program of the port's, built with sonarlib's tools (`SONAR_BUILD_TOOLS`), that links `sonar::import` and the converters (step 6c); the player's disc goes through `sl-disc verify` first, then the importer, and the program mounts the package as `game:` (step 6e). Descriptions are written by hand from the decompilation's headers.
+- **Files:** new `tools/schema/main.cpp`, `schema.hpp`, `schema.cpp` (`sl-schema`); new `tools/import/include/sonar/import.h`, `tools/import/import.cpp` (`sonar::import`); new `tools/package/main.cpp` (`sl-package`); `tools/CMakeLists.txt`; `cmake/SonarTools.cmake` (`sonar_add_schema`); new `src/core/fs/package_format.hpp`, `package_format.cpp`, `package_mount.cpp`; `src/core/fs/mount.hpp`, `file_system.cpp`; `include/sonar/fs.h`; `formats/disc/tests/disc_test.cpp`, whose `make_image` moves to new `formats/disc/tests/disc_image.hpp`; new `tests/schema/schema_test.schema`, `schema_test.h`, `schema_test.cpp`, `schema_c.c`, new `tests/import/import_test.cpp`, `import_c.c`, new `tests/core/fs_package_test.cpp`; `tests/CMakeLists.txt`.
+- **The schema.** A `.schema` file is UTF-8 text: `#` to the end of a line is a comment, tokens are separated by blanks, numbers are decimal or `0x` hexadecimal.
+
+  ```
+  struct ArcHeader size 0x20 type "SArcHeader"    # console name, console size in bytes, the port's C type
+      u32  signature      0x00
+      u32  file_length    0x04
+      ptr  nodes          0x08                    # a console pointer or offset, kept for the game to relocate
+      ptr  owner          0x0C null               # set by the game at run time
+      u8   name[16]       0x10 bytes              # copied as they are
+  end
+  struct Node size 8 type "SNode"
+      ArcHeader header    0x00                    # a structure declared earlier, by its console name
+      bits u32 0x04 { kind:4 count:12 index:16 }  # from the most significant bit
+  end
+  ```
+
+  - A field line is `<type> <member>[<n>]... <offset> [<policy>]`: the console field at `<offset>` from the structure's start goes to the port structure's member `<member>`, by name, so the port's compiler lays out the host side and a member the schema names wrongly fails the build.
+  - Types: `u8 s8 u16 s16 u32 s32 u64 s64 f32 f64`, read in the console's byte order (big-endian) and assigned to the member, which converts them to its own type, so an enum is its integer width; a structure declared earlier in the file, by its console name; `ptr`, 4 bytes.
+  - `[n]` makes an array of n, outermost first; elements follow each other at the element's console size.
+  - Policies: `bytes`, on `u8` and `s8` arrays only, copies the bytes as they are. On `ptr`, `offset` (the default) keeps the value, widened, in a pointer-wide member, a pointer or `uintptr_t`, for the game's own relocation to add its base ([porting-model.md](porting-model.md), Data), and `null` leaves 0, for pointers the game sets at run time.
+  - `bits <type> <offset> { <member>:<width> ... }` reads one unsigned field of an integer type and gives its bits to the members in order from the most significant bit, as the console's compiler allocates bitfields. Each member takes its bits unsigned. Bits past the last member are padding.
+  - Errors, each with its line and nothing written: a field past `size`; two fields over one byte; a type or structure not declared before; a policy on the wrong type; bits past their field's width; a member named twice; a structure named twice; a malformed line.
+- **Generated C** (`sl-schema <in.schema> -o <out.c> -H <out.h> --prefix <p> [--include <header>]...`):
+  - for each structure, `void <p>_<Name>_from_console(<type>* dst, const void* src)`: zeroes `*dst`, so padding and members the schema does not name are 0, then assigns each field;
+  - and `int <p>_<Name>_to_console(void* dst, const <type>* src)`: writes the structure's `size` bytes, padding as 0. It returns 0, with dst's contents unspecified, when an `offset` member's value does not fit in 32 bits, and 1 otherwise;
+  - `#define <P>_<NAME>_CONSOLE_SIZE`, with `<P>` and `<NAME>` upper-cased;
+  - static assertions that each array member has the schema's count, each `bytes` member its size, and each `ptr` member is pointer-wide;
+  - includes of the given headers and `sonar/base/endian.h`.
+
+  The output is the same bytes for the same input, and it builds as C and as C++. `sonar_add_schema(<target> <schema> PREFIX <p> [INCLUDES <headers>...])` runs `sl-schema` into the build tree whenever the schema changes and adds the output to the target; like `sonar_add_symbol_manifest`, it needs the tools in the build. `sonar::import` is a static library in `tools/import`, linking `sonar::fmt_disc` and core's internals for the package format. None of the three is installed.
+- **Declarations** (`sonar/import.h`, C, for host programs):
+
+  ```c
+  typedef struct sl_import sl_import;
+  typedef struct sl_import_output sl_import_output;
+  typedef struct sl_import_desc {
+      const char* source;  /* a disc image formats/disc opens, or a directory in sl-disc's extracted layout */
+      const char* output;  /* the package to write; its directory is created if missing */
+      const char* cache;   /* the directory of reusable outputs; created if missing */
+      const char* importer; /* the port importer's id: 1 to 31 characters of a-z, 0-9, '_', '-' and '.' */
+      uint32_t importer_version;
+  } sl_import_desc;
+  typedef struct sl_import_input {
+      const char* path;      /* a file on the disc, found without regard to ASCII case */
+      uint64_t offset, size; /* size 0: to the file's end */
+  } sl_import_input;
+  /* Writes the entry's bytes through sl_import_write. inputs[i] holds sizes[i] bytes of input i. */
+  typedef sl_result (*sl_import_convert_fn)(void* user, const void* const* inputs, const size_t* sizes,
+                                            sl_import_output* out);
+  typedef struct sl_import_entry {
+      const char* path; /* the entry's path in the package */
+      const sl_import_input* inputs;
+      uint32_t input_count;
+      const char* recipe;      /* the conversion's name, 1 to 63 characters, as for importer */
+      uint32_t recipe_version; /* bumped whenever the conversion's code changes what it writes */
+      sl_import_convert_fn convert;
+      void* user;
+  } sl_import_entry;
+  typedef struct sl_import_stats {
+      uint32_t entries, converted, reused;
+      uint64_t package_size;
+  } sl_import_stats;
+  SL_API sl_result sl_import_begin(const sl_import_desc* desc, sl_import** out);
+  SL_API sl_result sl_import_add(sl_import* imp, const sl_import_entry* entry);
+  SL_API sl_result sl_import_write(sl_import_output* out, const void* data, size_t size);
+  /* Writes the package and frees imp. stats may be NULL. */
+  SL_API sl_result sl_import_finish(sl_import* imp, sl_import_stats* stats);
+  /* Frees imp, writing nothing. NULL is ignored. */
+  SL_API void sl_import_abort(sl_import* imp);
+  ```
+
+  `fs.h` gains `#define SL_MOUNT_PACKAGE 0x8u` and, at the end of `sl_mount_desc`, `const char* importer; uint32_t importer_version;`, read only with `SL_MOUNT_PACKAGE`.
+- **The package format** (`src/core/fs/package_format.hpp`, which the writer and the mount share; every integer little-endian, offsets from the file's start):
+  - **Header,** 128 bytes at 0:
+    - 0: `u8[8]` magic `"SLPACK\x1A\n"`;
+    - 8: `u16` format version 1; 10: `u16` header size 128; 12: `u32` flags 0;
+    - 16: `u8` pointer size, 17: `u8` `long` size, 18: `u8` byte order (1, little), 19: `u8` 0. These three are the ABI of the importer's build, which laid out the converted structures;
+    - 20: `u32` importer version; 24: `u32` entry count; 28: `u32` entry size 48;
+    - 32: `u64` file size;
+    - 40: `u64` names offset; 48: `u64` names size;
+    - 56: `u64` provenance offset; 64: `u64` provenance size;
+    - 72: `u64` tables hash: `sl_hash64` (XXH3-64), seed 0, of the entry table, names and provenance;
+    - 80: `char[32]` importer id, NUL-padded;
+    - 112: `u64` 0; 120: `u64` header hash, `sl_hash64`, seed 0, of bytes 0 to 119.
+
+    Bytes 0 to 11 and 120 to 127 keep their meaning in every format version.
+  - **Entry table** at 128, in byte-wise order of the entries' paths. Each entry is 48 bytes: `u64` name offset, `u32` name length, `u32` flags 0, `u64` data offset, `u64` data size, `u64` data hash (`sl_hash64`, seed 0), `u64` 0.
+  - **Names** follow the table: each path NUL-terminated, in table order. A path is in the form `fs` normalizes a path inside a mount to ([fs.h](../include/sonar/fs.h), Virtual paths), and no two paths are equal under ASCII case folding.
+  - **Provenance** follows the names, as UTF-8 lines, each field separated by a tab:
+    - the first line: `source`, the disc's ID, its disc number and its revision;
+    - then, for each entry in table order: `entry`, its path, its recipe and its recipe version;
+    - then one `input` line per input: the disc path as found, the offset, the size and the SHA-1 of the bytes in hex.
+  - **Data:** each entry's data starts at the first multiple of 32 at or after the end of the one before it; the first starts after the provenance. Data is in table order. Gaps are zero bytes, and the file ends where the last entry's data ends.
+- **Behavior:**
+  - **Begin** checks the desc. The source is an image when it is a file and a directory otherwise: the directory's `sys/boot.bin` gives the disc header and `files/` the disc's files. Begin creates the cache directory. It returns `SL_ERROR_INVALID_ARGUMENT` for a bad desc, `SL_ERROR_NOT_FOUND` for a missing source and `SL_ERROR_IO` for one formats/disc refuses.
+  - **Add,** in order:
+    1. It normalizes the entry's path. It refuses (`SL_ERROR_INVALID_ARGUMENT`) a path `fs` would refuse, a path equal under folding to one added before, a missing convert, a bad recipe, and an input range past its file's end. A missing input file is `SL_ERROR_NOT_FOUND`.
+    2. It reads the inputs.
+    3. Its key is the SHA-1 of the importer id and version, the ABI bytes, the recipe and its version, the input count, and each input's size and bytes.
+    4. A cache file `<cache>/<key in hex>` whose stored `sl_hash64` matches its bytes is reused (`reused`). Otherwise convert runs and its writes, concatenated, become the entry's bytes (`converted`), stored as the 8-byte hash and the bytes, written atomically. A cache file that fails its hash is converted again and replaced.
+    5. A convert that fails, or writes after an earlier write failed out of memory, fails the add with its result.
+
+    After a failed add, finish returns that first failure and writes nothing. The add's inputs and outputs are not kept in memory past the call.
+  - **Finish** writes the package from the cache files, in the format above, to `<output>.tmp`, syncs it, renames it over the output and syncs the directory. It checks each cache file's hash again, and a mismatch fails it with `SL_ERROR_IO`. An import with no entries writes a package with none. On any failure the temporary file is removed and the output is left as it was. **Abort** removes nothing but its own temporary file.
+  - **Determinism:** the same source bytes, desc and entries, added in any order, give the same package bytes, whether the outputs were converted or reused.
+  - **Mount** with `SL_MOUNT_PACKAGE`: host_path names a package file.
+    - `SL_MOUNT_WRITABLE` or `SL_MOUNT_CREATE` with it, a NULL importer, or one that is not a valid id, is `SL_ERROR_INVALID_ARGUMENT`. A missing file is `SL_ERROR_NOT_FOUND`.
+    - **Damaged files** are `SL_ERROR_IO`: a bad magic or header hash; a file size unequal to the header's; a bad tables hash; a structure past the file; entries out of order, equal under folding or not normalized; a gap, flag or reserved field that is not zero.
+    - **Version mismatches** are `SL_ERROR_VERSION_MISMATCH`, checked after the header hash: a newer format version; another importer id or version than the desc's; another ABI than the running build's.
+    - Entries are files and the prefixes of their paths are directories, the root included. `SL_MOUNT_CASE_INSENSITIVE` finds an entry under folding.
+    - Each entry's data hash is checked at its first open in the mount, and the result is kept: a mismatch is `SL_ERROR_IO` from that open and every later one.
+    - Reads are positional into the file, which the mount keeps open, from any thread. Writes, removals, new directories and atomic writes are `SL_ERROR_UNSUPPORTED`, and so is `host_path`.
+  - **`sl-package`:**
+    - `list <package>` prints the header's importer, version and ABI, and each entry's path, size and hash; with `--provenance`, also each entry's recipe and inputs;
+    - `verify <package>` checks everything the mount checks and every entry's data hash, and exits 1 at the first failure, naming it;
+    - `extract <package> <directory>` writes each entry as a file.
+- **Leaves out:**
+  - schemas made from DWARF or headers, until a port's game has DWARF to read; unions and variable-length data, which a port's convert code handles; signed bitfield members;
+  - `sonar/legacy_endian.h`, until game code first converts run-time data (saves), since converters use base's `endian.h`;
+  - compression, memory mapping, more than one package per mount, entries made from other entries, parallel conversion, pruning the cache, packages for another ABI than the importer's build;
+  - Animal Crossing's importer and the build steps that verify, import and mount (steps 6c and 6e); mods' packages ([decisions.md](decisions.md) Q16); the shader bake's package.
+- **Proof:**
+  - **`tools_schema`** (`schema_test.cpp` on the converters `sl-schema` generates from `schema_test.schema` into `schema_test.h`'s structures):
+    - console bytes worked out by hand convert field by field for every type: each width signed and unsigned, `f32` and `f64`, arrays, nested arrays, structures inside structures, `bytes`, bits, `ptr` with `offset` and `null`; padding and unnamed members come out 0;
+    - `to_console` of the result gives the original bytes with padding 0, and returns 0 for an offset past 32 bits;
+    - each error above, from a schema given as text to `schema.cpp`'s parser, names its line;
+    - two runs of `sl-schema` write the same bytes;
+    - `schema_c.c` compiles the generated C as C.
+  - **`tools_import`** (`import_test.cpp`, on a synthetic disc both as an extracted directory and as an image from `disc_image.hpp`):
+    - an import gives a package whose entries are the converts' bytes;
+    - a second run into a new output reuses every entry (`converted` 0) and writes the same bytes;
+    - changing one input byte converts only the entries that read it;
+    - a new recipe version converts only its entries;
+    - entries added in another order give the same bytes;
+    - a failed convert leaves an existing output unchanged;
+    - each refusal above returns its result;
+    - a damaged cache file is converted again;
+    - the provenance lines name each input's offset, size and SHA-1;
+    - `import_c.c` compiles `import.h` as C.
+  - **`core_fs_package`** (`fs_package_test.cpp`, on packages from `sonar::import`):
+    - mounted, an entry reads whole and in parts from several threads;
+    - directories list and stat as their entries imply;
+    - a case-insensitive mount finds an entry under folding;
+    - layered over a host directory, the newer layer wins;
+    - each damage above is `SL_ERROR_IO` and each mismatch `SL_ERROR_VERSION_MISMATCH`: a flipped byte in the header, the tables or the padding, another importer id or version, a newer format version, another ABI byte;
+    - a flipped data byte fails that entry's open and no other;
+    - writes are refused;
+    - `sl-package verify` passes the good package and fails each damaged one.
+- **Docs:** porting-model.md (Import: the framework as built; Data: the schema's form), platform.md (Files: `game:` and packages), architecture.md (tools; `fs` packages), `fs.h`'s mount comment.
 
 ## M7: JSystem and Twilight Princess
 

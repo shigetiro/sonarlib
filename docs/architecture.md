@@ -8,7 +8,7 @@
    game adapter: the game's seam files, loop hookup, asset importer
         │
  kits/            middleware adapters, shared across games
-   dolphin_os · hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · ultra · sead · mldev
+   dolphin_os · vi · pad · hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · sead · mldev
    card
         │
  gx-frontend      transitional GX front end, linked only by ports with listed seam files, and by tests (D20)

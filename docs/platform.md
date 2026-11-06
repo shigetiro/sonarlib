@@ -44,7 +44,7 @@ Competitive and timing-sensitive play depends on how stick values reach the game
 - **Text input.** Uses SDL3's text input and on-screen keyboard where available, for games with name entry.
 - **Accessibility.** Any profile input can be bound to any device input or combination, and a hold can become a toggle. The post-processing chain has color-vision filters ([rendering.md](rendering.md)). Changes that need game code, such as subtitles or slower timing windows, are port Changes.
 
-Kits map profiles to middleware: `JUTGamePad` reads, HSD's pad code, and the libultra controller calls behind Animal Crossing's `padmgr` (`kits/ultra`). On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
+Kits map profiles to the SDK's pad reads (`kits/pad`, [decisions.md](decisions.md) D44), which `JUTGamePad`, HSD's pad code and Animal Crossing's `padmgr` all reach. On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
 
 ## Files
 

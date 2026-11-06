@@ -75,12 +75,10 @@ Calls outside GX are counted the same way. Most are short, and a port replaces t
 | `OSReport` | Logging |
 | Data and instruction cache operations | Removed |
 | Locked cache used as scratch memory, as in Twilight Princess's movie player | A host buffer; the DMA calls become copies |
-| `VIWaitForRetrace` | `sl_retrace_wait` |
-| `PADControlMotor` | Rumble through `input` |
 
-The SDK's OS calls need no edits: `OSDisableInterrupts`, `OSGetTime`, the message queues, threads and alarms are defined by the port's glue on `kits/dolphin_os`, which binds the game's objects to core `os` ([decisions.md](decisions.md) D41).
+The SDK's OS calls need no edits: `OSDisableInterrupts`, `OSGetTime`, the message queues, threads and alarms are defined by the port's glue on `kits/dolphin_os`, which binds the game's objects to core `os` ([decisions.md](decisions.md) D41). Nor do its video and pad calls: the glue defines them on `kits/vi` and `kits/pad`, so `VIWaitForRetrace` waits for the runtime's retrace and `PADControlMotor` reaches rumble through `input` ([decisions.md](decisions.md) D44).
 
-Animal Crossing makes such calls from about 30 files. Most of its OS use goes through its own N64-style OS layer instead: libultra, reimplemented on Dolphin OS, with threads, message queues, timers, retrace events and controller reads. Its threads, message queues and timers are built on the SDK's OS objects, so they run on core `os` through `kits/dolphin_os` unchanged. `kits/ultra` replaces the rest of its backend, the retrace events and controller reads, with the retrace clock and `input`, and its math and formatting code stays as the decompilation has it.
+Animal Crossing makes such calls from about 30 files. Most of its OS use goes through its own N64-style OS layer instead: libultra, reimplemented on Dolphin OS, with threads, message queues, timers, retrace events and controller reads. Its threads, message queues and timers are built on the SDK's OS objects, so they run on core `os` through `kits/dolphin_os` unchanged. Its retrace events are a stub the game never relies on: `padmgr` waits with `VIWaitForRetrace`, JFWDisplay paces frames, and controller reads go through `JUTGamePad` to `PADRead`, so `kits/vi` and `kits/pad` serve them unchanged too. Its math and formatting code stays as the decompilation has it.
 
 ### 3. Platform glue
 
@@ -98,9 +96,9 @@ These are usually one small file each.
 GX knowledge is split into two parts with different rules:
 
 - **The display-list decoder** in `formats/gx` keeps no state of its own: the caller passes in the state a list starts from. It turns GX command bytes, with the register writes they carry, into native meshes and materials. Kits use it at runtime for display lists the game builds itself (GD calls, `GXCallDisplayList` on CPU-built lists), cached by content hash.
-- **The GX front end** (`gx-frontend`) is a separate, stateful library on top of the decoder. It accepts GX-shaped calls and turns them into native frames: state blocks become cached immutable materials, immediate vertices become transient meshes, and copies become copy operations. The Dolphin FIFO-log oracle in [validation.md](validation.md) feeds FIFO logs through it.
+- **The GX front end** (`gx-frontend`) is a separate, stateful library on top of the decoder. It accepts GX's command stream, the bytes the SDK's GX library writes to the FIFO, and turns them into native frames: state blocks become cached immutable materials, immediate vertices become transient meshes, and copies become copy operations. The Dolphin FIFO-log oracle in [validation.md](validation.md) feeds FIFO logs through it.
 
-A port may link the front end to compile seam files unchanged while they are being converted. That gives a booting port early, with these rules:
+A port may link the front end to compile seam files unchanged while they are being converted. It compiles the SDK's own GX units for them, with their FIFO writes going to a host buffer that the glue hands to the front end, so the seam files' calls reach it as the console's GPU would have read them. That gives a booting port early, with these rules:
 
 - Core and kits never use the front end.
 - `seam-policy.toml` lists every game file that calls it. The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when the list is empty. Kit use of the stateless decoder for game-built lists does not count against it.

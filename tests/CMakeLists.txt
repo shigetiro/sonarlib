@@ -4,6 +4,7 @@ sl_target_defaults(sonar_test_harness)
 
 sl_add_test(base_adpcm TIER unit SOURCES unit/base/adpcm_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_alloc TIER unit SOURCES unit/base/alloc_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_alloc_new TIER unit SOURCES unit/base/alloc_new_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_log TIER unit SOURCES unit/base/log_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_endian TIER unit SOURCES unit/base/endian_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_math TIER unit SOURCES unit/base/math_test.cpp LIBRARIES sonar::base)

@@ -2,16 +2,40 @@
 
 #include <atomic>
 #include <cstddef>
-#include <new>
+#include <cstdlib>
+
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 namespace sonar {
 namespace {
 
+/* The C allocator, never the replaceable global operator new: a port may replace that with its game's, which can
+   call back into the library and take a lock the caller holds (porting-model.md, Statically linked modules). */
 void* system_alloc(void*, size_t size, size_t align) {
-    return ::operator new(size, std::align_val_t{align}, std::nothrow);
+    // Both are powers of two, so the larger is a multiple of sizeof(void*), as posix_memalign needs.
+    if (align < alignof(std::max_align_t))
+        align = alignof(std::max_align_t);
+    if (align < sizeof(void*))
+        align = sizeof(void*);
+    if (size == 0)
+        size = 1;
+#ifdef _WIN32
+    return _aligned_malloc(size, align);
+#else
+    void* ptr = nullptr;
+    return posix_memalign(&ptr, align, size) == 0 ? ptr : nullptr;
+#endif
 }
 
-void system_free(void*, void* ptr, size_t, size_t align) { ::operator delete(ptr, std::align_val_t{align}); }
+void system_free(void*, void* ptr, size_t, size_t) {
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
+    std::free(ptr);
+#endif
+}
 
 const sl_allocator system_allocator{system_alloc, system_free, nullptr};
 

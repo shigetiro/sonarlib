@@ -91,6 +91,13 @@ Each game's port also supplies:
 
 These are usually one small file each.
 
+A GameCube port's glue takes the same shape in every game, because the SDK calls it implements are the same:
+
+- **DVD on a mounted package.** The importer's package is mounted, case-insensitive, and the DVD calls read it. The glue lists the package once into a table sorted by path, and an entry number is the index into that table. A path the game names is relative to the disc's root. Reads complete at once: an asynchronous read calls its callback before it returns, and the command block's status is idle.
+- **The main thread bound in `OSInit`.** `OSInit` binds the thread that calls it, the program's main thread, as a game thread at the SDK's main priority, after it creates main memory. The game's other threads are created through the OS glue and are game threads from the start.
+- **VI and PAD on their kits.** The VI calls go to `kit_vi`, so retraces, the retrace count and the post-retrace callback come from the runtime's ticks, and the game's own frame waits pace on them. The PAD calls go to `kit_pad`, which reads sonarlib's virtual controllers; with no input module, every channel reads no controller.
+- **The SDK's GX units on a sink until their seam files are converted.** The SDK's own GX units are compiled for the host, with their FIFO writes going to a sink the glue keeps, in the console's byte order. Display lists the game builds go into their buffers as on the console. Addresses the units write as 32-bit values are offsets into main memory. The FIFO unit itself is not compiled, since the glue keeps the FIFO, and the GPU's status, draw-done and draw-sync complete at once. The sink counts and discards the bytes until the [GX front end](#the-transitional-gx-front-end) reads them, and it goes away as the seam files that call GX are converted.
+
 ## The transitional GX front end
 
 GX knowledge is split into two parts with different rules:
@@ -134,6 +141,7 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 | `u32` fields that hold pointers | Widen the field in the port. A decompilation can spell such fields with address typedefs that are `u32` and `int` in the matching build and `uintptr_t` and `intptr_t` in the port (Animal Crossing's `uaddr` and `saddr`), so widening one leaves the matching build unchanged. Where a field is part of an on-disc layout, the importer widens the layout. Arena guards and sanitizer replays find the fields that were missed. |
 | Display lists that hold pointers (N64 `Gfx` words in Animal Crossing) | Widen `Gfx` to hold a full pointer, as libultraship does. Animal Crossing's address macro, `_GADDR`, keeps the pointer whole in the port. |
 | Segment bases built by masking a pointer: emu64 sets each one to `0x80000000 + (addr & 0x0FFFFFFF)` | Segment tables hold host pointers. The five sites that mask become Portability edits that keep the pointer whole and resolve a segmented address as base plus offset. |
+| Pools the game sizes in console bytes for structures that are larger on the host. Animal Crossing's jaudio carves its audio heap from a fixed array by byte counts, and its channel, sub-track and command structures are between a quarter larger and twice as large on the host, so its misc heap runs out. | The pool is grown by a Portability edit, by a margin the port shows is enough: a run that reaches its proof point, and the pool's size and use measured there. Animal Crossing grows jaudio's heap by `0x20000` in both places that size it, the array and the size its thread passes on. |
 | Integer division by zero, and `INT32_MIN / -1`. PowerPC's divides give a result where x86's trap: emu64 divides by a zero tile line on purpose. | Portability edits through `sl_int_divw` and `sl_int_divwu` and their remainders in `sonar/legacy_math.h`, which give Gekko's results. |
 | Undefined behavior the original compiler did not exploit: signed overflow, type punning through pointers, null checks after a dereference | Game code builds in the `exact-sim` profile with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks` on GCC and Clang. MSVC does no type-based alias analysis and has no documented switch for wrapping signed arithmetic, so the replay hash matrix compares its build with the others, and sanitizer replays list signed overflow sites ([decisions.md](decisions.md) R18). |
 
@@ -260,7 +268,9 @@ GameCube and Wii games load relocatable modules (RELs) for actors and scenes. A 
 
 On the console, a module unloaded and loaded again started with fresh `.data` and `.bss`. Each module's data is linked into its own section, and the adapter keeps a copy of its initial contents. Before calling a prolog again, it restores the data and clears the `.bss`, so the module starts as it did on the console.
 
-The game's global `operator new` and `delete` are wrapped. Allocations from threads the game does not own, or before the game's heaps exist, go to the host allocator; `delete` picks the allocator by address range.
+The game's global `operator new` and `delete` are wrapped. Allocations from threads the game does not own, or before the game's heaps exist, go to the host allocator; `delete` picks the allocator by address range. The host compiler's sized (`std::size_t`) and aligned (`std::align_val_t`) forms of each are defined the same way, so no form bypasses the rule: a host allocation honours the alignment asked.
+
+The rule asks core os which thread is running, which takes os's lock, so sonarlib never reaches the game's `operator new`. Its base system allocator takes memory from the C allocator (`posix_memalign` and `free`, or `_aligned_malloc` and `_aligned_free` on Windows), never the replaceable global `operator new`, so what sonarlib allocates through `sl_mem_alloc` never meets the rule, and growing a pool under os's lock cannot re-enter it. The `base_alloc_new` test checks this by replacing every form. What the host's C++ library allocates for sonarlib, such as `std::thread`'s state, does meet the rule, but on the main thread at start-up, outside any of core's locks.
 
 ## Seam audit
 

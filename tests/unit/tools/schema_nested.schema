@@ -1,0 +1,9 @@
+# The console layout tools_schema_nested converts (schema_nested_test.cpp) into a class's nested structure, a type
+# only a C++ compiler reads, so sonar_add_schema compiles the converters with LANGUAGE CXX.
+struct Inner size 0x10 type "Outer::Inner"
+    u16  id      0x00
+    s16  delta   0x02
+    u32  flag    0x04
+    ptr  data    0x08 null
+    ptr  offset  0x0C
+end

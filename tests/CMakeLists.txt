@@ -57,6 +57,14 @@ if(TARGET sl-schema)
         sl_target_defaults(tools_schema_cxx)
         add_dependencies(tools_schema_cxx tools_schema)
     endif()
+    # The converters compiled as C++ (LANGUAGE CXX), into a class's nested structure.
+    sl_add_test(tools_schema_nested TIER unit SOURCES unit/tools/schema_nested_test.cpp)
+    if(TARGET tools_schema_nested)
+        sonar_add_schema(tools_schema_nested unit/tools/schema_nested.schema PREFIX nested LANGUAGE CXX
+                         INCLUDES schema_nested.hpp)
+        target_include_directories(tools_schema_nested PRIVATE unit/tools)
+        target_link_libraries(tools_schema_nested PRIVATE sonar::base)
+    endif()
 endif()
 if(TARGET sonar_import)
     sl_add_test(tools_import TIER unit SOURCES unit/tools/import_test.cpp unit/tools/import_c.c

@@ -418,7 +418,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - the program cache, keyed by (list, G_TEXTURE_GEN at entry): finding or compiling a program, marking a range written, and hashing every program's ranges again at its next use;
     - the program: its operations, captures, models, ranges and hash, and its counts, as Behavior says. Each model keeps its vertices and indices as well as its core mesh and model, for the tests and for step 8.
 - **Behavior:**
-  - **Reading:** the compiler reads the list's commands from its first, as emu64's dispatch loop does after a G_DL, until G_ENDDL, a jump or an abort. It never follows a G_DL. Each command advances as its handler moves `gfx_p`: G_TEXRECT takes 3 commands, G_MOVEWORD's G_MW_CLIP 4 and G_MW_LIGHTCOL 2, G_MOVEMEM's G_MV_MATRIX 2, G_TRIN, G_TRIN_INDEPEND and G_QUADN their faces' commands, and G_TRI2 the run of G_TRI1 and G_TRI2 commands it draws as one. emu64's debug flags (aflags) are clear and its polygons on. A static list whose commands run past the range holding its first command ends with a jump to the first command outside it, as does a list that passes 1<<20 commands; both are counted.
+  - **Reading:** the compiler reads the list's commands from its first, as emu64's dispatch loop does after a G_DL, until G_ENDDL, a call, a jump or an abort. It never follows a G_DL. Each command advances as its handler moves `gfx_p`: G_TEXRECT takes 3 commands, G_MOVEWORD's G_MW_CLIP 4 and G_MW_LIGHTCOL 2, G_MOVEMEM's G_MV_MATRIX 2, G_TRIN, G_TRIN_INDEPEND and G_QUADN their faces' commands, and G_TRI2 the run of G_TRI1 and G_TRI2 commands it draws as one. emu64's debug flags (aflags) are clear and its polygons on. A static list whose commands run past the range holding its first command ends with a jump to the first command outside it, as does a list that passes 1<<20 commands; both are counted. An operation that starts inside the range is read whole, G_TRI2's run included, its commands outside the range read and hashed with the program, and the jump goes to the command after it.
   - **Operations:** each command becomes one operation, which step 4b runs:
     - **state**, the command's words as they are, its address resolved and the memory it names read only at replay: G_SETCOMBINE, G_SETCOMBINE_NOTEV, G_SETCOMBINE_TEV, G_SETOTHERMODE_H, G_SETOTHERMODE_L, G_RDPSETOTHERMODE, G_GEOMETRYMODE, G_SETPRIMCOLOR, G_SETENVCOLOR, G_SETBLENDCOLOR, G_SETFOGCOLOR, G_SETFILLCOLOR, G_SETTEXEDGEALPHA, G_SETPRIMDEPTH, G_SETSCISSOR, G_TEXTURE, G_SPECIAL_1, G_MOVEWORD, G_MOVEMEM, G_RDPHALF_1, and step 3's tile commands;
     - **matrix**: G_MTX, its parameters and address. The matrix is read at replay, wherever it lies;
@@ -428,21 +428,21 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **draw**: G_TRI1, G_TRI2 with its run, G_TRIN, G_TRIN_INDEPEND, G_QUADN and G_QUAD (Draws);
     - **cull**: G_CULLDL's first and last vertex;
     - **rect**: G_TEXRECT with its two following commands, and G_FILLRECT;
-    - **call**: G_DL with G_DL_PUSH. **Jump**: G_DL with G_DL_NOPUSH, and G_BRANCH_Z, which emu64 always takes, to the address in `rdpHalf_1`. Both keep the command's address, resolved at replay. **GX list**: G_DL with any other parameter, which emu64 hands to `GXCallDisplayList` with its length;
+    - **call**: G_DL with G_DL_PUSH, which ends the program. The called list can load and move emu64's vertex entries, change G_TEXTURE_GEN and load matrices, so the command after the call starts a program of its own, found by (its address, G_TEXTURE_GEN when the call returns), in which every entry is the caller's again. **Jump**: G_DL with G_DL_NOPUSH, and G_BRANCH_Z, which emu64 always takes, to the address in `rdpHalf_1`. Both keep the command's address, resolved at replay. **GX list**: G_DL with any other parameter, which emu64 hands to `GXCallDisplayList` with its length;
     - **end**: G_ENDDL;
     - **abort**: a command byte outside emu64's table, at which emu64 stops the task;
     - **nothing**, as emu64 only counts or logs them: G_LINE3D, G_MODIFYVTX, G_LOAD_UCODE (whose microcode type nothing reads), G_SETCIMG, G_SETZIMG, G_RDPFULLSYNC, G_RDPLOADSYNC, G_RDPPIPESYNC, G_RDPTILESYNC, G_SPNOOP, and each byte the table gives dl_G_NOOP (G_NOOP's 0x00 among them), or no handler.
   - **Static:** a list is static by emu64's texture-cache rule: its first command lies in a static range. The port adds the executable's read-only and initialized data and each range `emu64_texture_cache_data_entry_set` registers (step 6). A list that is not static compiles each time it runs, into a transient program: every G_VTX in it is a vertex hole, and it has no models. A static program records the ranges it read, its commands and its loads' vertices, and their hash (`sl_hash64`). A range marked written drops each program that read it, which compiles again at its next use; hashing again compiles again a program whose hash changed, and counts it.
   - **Vertices:** the compiler follows emu64's 128 vertex entries through the program:
-    - an entry is the caller's until the program loads it, a load's, or a vertex hole's;
+    - an entry is the caller's until the program loads it, a load's, or a vertex hole's; a program starts with every entry the caller's, at a list's first command or at a call's return;
     - a load fills entries from v0 = (vn >> 1) − n, as dl_G_VTX computes it; entries at or past 128 are not loaded, and counted, where emu64 writes past its array;
     - a loaded vertex keeps its position (s16 to float), its normal (s8 to float, normalized under G_TEXTURE_GEN), its four color bytes as they lie, its coordinates (s16 to float) and its flag, forced shared under G_TEXTURE_GEN;
     - G_TEXTURE_GEN at each point is known from its value at entry and the program's G_GEOMETRYMODE commands, merged as dl_G_GEOMETRYMODE merges them.
   - **Captures:** a capture is a pair of matrices replay takes from emu64's state. A **current** capture is `position_mtx_stack[top]` and `model_view_mtx`; a **nonshared** capture is the position and normal matrices the last G_MTX loaded into GX's NONSHARED, which G_POPMTX leaves in place. A program has one capture of each kind for each span its matrix and pop operations bound, taken where the span's first operation that uses it runs.
-  - **Draws:** a draw's group is shared or nonshared by its first vertex's flag, as setup_1tri_2tri_1quad picks it (the first triangle's for G_TRI2's run). A draw is compiled when every vertex it names is a load's vertex that no draw has moved, and its group is one of:
+  - **Draws:** a draw's group is shared or nonshared by its first vertex's flag, as setup_1tri_2tri_1quad picks it: the first triangle's for G_TRI2's run, and for G_TRIN, G_TRIN_INDEPEND and G_QUADN the vertex their header's 5-bit `f0v0` names, which emu64 passes even for 7-bit faces. A draw is compiled when that vertex and every vertex it names are a load's vertices that no draw has moved, and its group is one of:
     - shared: each shared vertex drawn by the current capture of its load's span, as dl_G_VTX transformed it; each nonshared vertex by the current capture of the draw's span, as set_position transforms it in place, which moves it, so a nonshared vertex used twice in the draw makes it a CPU draw;
     - nonshared, outside G_TEXTURE_GEN: every vertex nonshared, each drawn by the draw's nonshared capture.
-    - Any other draw is a **CPU draw**, counted, which step 4b works out as set_position does. Under G_TEXTURE_GEN a nonshared group's normals are transformed in place, which moves its vertices.
+    - Any other draw is a **CPU draw**, counted, which step 4b works out as set_position does. Under G_TEXTURE_GEN a nonshared group's normals are transformed in place, which moves its vertices. A CPU draw moves the vertices set_position moves; when its group vertex is not a load's, its group is known only at replay, so every nonshared load vertex it names counts as moved.
   - **Sections:** a model's first draw starts a section, and so does a compiled draw that runs dirty_check (all but G_QUAD) when a state operation has run since the model's last draw that ran it; any other compiled draw joins the section before it. A G_QUAD draws with the material of the last dirty_check, as emu64 runs none for it.
   - **Models:** one per run of compiled draws. A model ends before a CPU draw, cull, rect, call, jump, GX list, end and abort, before a projection matrix, G_MOVEMEM's G_MV_VIEWPORT and G_SETSCISSOR, which change the view, and before a draw that would give it a 257th joint.
     - **Joints:** the captures its vertices are drawn by, in order of first use.
@@ -454,10 +454,12 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - each command byte of the dispatch table, and one outside it, lands in its operation, advancing as its handler does, G_TRI2's runs included;
   - a model's mesh holds each vertex's values and joint, and its sections' ranges break at a state operation and not at a G_QUAD;
   - loads by shared and nonshared vertices, under G_TEXTURE_GEN and not; a vertex drawn by two nonshared captures across G_MTX is two vertices; G_POPMTX keeps the nonshared capture and changes the current one;
-  - each CPU draw case counted: a moved vertex, a caller's entry, a vertex hole's, a shared vertex in a nonshared group, a nonshared vertex twice in a draw;
+  - each CPU draw case counted: a moved vertex, a caller's entry, a vertex hole's, a shared vertex in a nonshared group, a nonshared vertex twice in a draw, a group vertex not a load's and the moves that follow from it;
+  - G_TRIN's and G_QUADN's group taken from the header's 5-bit `f0v0` with 7-bit faces;
+  - a call ends its program, and the program at its return starts with every entry the caller's, keyed by G_TEXTURE_GEN;
   - each model boundary, and the 257th joint;
   - a transient program has no models; a load past entry 127 counted;
-  - a list past its range, and one past 1<<20 commands, ends with its jump;
+  - a list past its range, and one past 1<<20 commands, ends with its jump; an operation and a G_TRI2 run crossing the range's end are read whole and hashed;
   - the cache: one program per (list, G_TEXTURE_GEN); a written range compiles again; a changed hash compiles again and counts;
   - `gfx_c.c` compiles `gfx.h` as C.
 - **Docs:** rendering.md (Retained models, the emu64 paragraph).
@@ -479,7 +481,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **CPU draw:** the vertices as set_position gives them, moving the entries it moves, with its material as a section's.
     - **cull** as dl_G_CULLDL, its flags kept on the entries; a culled list returns as G_ENDDL does.
     - **rect:** `sl_emu64_material` for the rectangle, then the visitor.
-    - **call** pushes a return and runs the program of the list it resolves to, under the geometry mode's G_TEXTURE_GEN; past 18 levels it counts and jumps without the push, as emu64 does. **Jump** runs the program in place of the current one. **End** returns, or ends the task at the bottom. **Abort** ends the task, counted.
+    - **call** pushes the address of the command after it and runs the program of the list it resolves to; past 18 levels it counts and jumps without the push, as emu64 does. **Jump** runs the program in place of the current one. **End** pops an address and runs the program there, or ends the task at the bottom. Each program is found by its address and the geometry mode's G_TEXTURE_GEN when it starts. **Abort** ends the task, counted.
     - **GX list:** the visitor, counted.
   - **Views:** the visitor gets a view change after each projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR.
   - **Bound:** a task that runs 1<<22 operations ends, counted, where emu64 would loop.
@@ -489,7 +491,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - G_POPMTX's stale NONSHARED matrices and stale `model_view_mtx`, and a vertex drawn under two matrices;
   - each section's material equals the materials object's for the same commands run one by one, a G_QUAD after a state command included;
   - each CPU draw case equals set_position's, a vertex used again after it moved included;
-  - calls, jumps, G_BRANCH_Z through G_RDPHALF_1, and lists and vertices through segments;
+  - calls and their returns, a return under a G_TEXTURE_GEN the called list changed, jumps, G_BRANCH_Z through G_RDPHALF_1, and lists and vertices through segments;
   - G_CULLDL culled and not, at the bottom and nested;
   - the list stack's overflow, the pop below 0, an abort and the bound, each counted;
   - a transient list's draws as CPU draws; a GX list reaching the visitor;

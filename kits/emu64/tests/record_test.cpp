@@ -1,0 +1,665 @@
+// emu64's recorder (step 5) on the null sink: ids kept over two ticks, lighting, joints reused by their key, ids
+// outside owners, the counted cases, views and rectangles. Each expected value is worked by hand from emu64.c in the
+// Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init,
+// C_MTXOrtho, draw_rectangle and fill_rectangle) and the step's rules; the frame hash is the one value taken from a
+// run. The matrices hold small integers and halves, so each product is exact.
+#include <sonar/emu64/gfx.h>
+#include <sonar/emu64/material.h>
+#include <sonar/emu64/texture.h>
+#include <sonar/sonar.h>
+
+#include "compile.hpp"
+#include "record.hpp"
+#include "replay.hpp"
+
+#include "sl_test.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+namespace emu64 = sonar::emu64;
+using Gfx = sl_emu64_gfx;
+
+class Library {
+  public:
+    Library() {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "kit-emu64-record-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.flags = SL_RENDER_HASH_FRAMES;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+// gbi.h's Vtx as the port lays it out: ob[3], flag, tc[2], then cn[4], whose first three bytes are the normal n[3].
+struct Vtx {
+    int16_t ob[3];
+    uint16_t flag;
+    int16_t tc[2];
+    uint8_t cn[4];
+};
+static_assert(sizeof(Vtx) == 16, "a Vtx is 16 bytes");
+
+// The N64's Mtx as N64Mtx_to_DOLMtx reads it: s16 integer parts, then u16 fractions, element (r, c) of the DOL
+// matrix at 4c + r.
+struct N64Mtx {
+    int16_t fixed[16];
+    uint16_t frac[16];
+};
+static_assert(sizeof(N64Mtx) == 64, "an Mtx is 64 bytes");
+
+// Vp: vscale[4], then vtrans[4].
+struct Vp {
+    int16_t vscale[4];
+    int16_t vtrans[4];
+};
+
+N64Mtx n64(const float (&m)[4][4]) {
+    N64Mtx out{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            const float whole = std::floor(m[r][c]);
+            out.fixed[4 * c + r] = static_cast<int16_t>(whole);
+            out.frac[4 * c + r] = static_cast<uint16_t>((m[r][c] - whole) * 65536.0f);
+        }
+    }
+    return out;
+}
+
+constexpr uint32_t cmd(uint32_t byte) { return byte << 24; }
+Gfx gfx(uint32_t w0, uintptr_t w1 = 0) { return Gfx{w0, w1}; }
+uintptr_t addr(const void* p) { return reinterpret_cast<uintptr_t>(p); }
+
+// gsSPVertex: n in bits 12-19 and vn = (v0 + n) << 1 in bits 0-7.
+Gfx vtx(uint32_t v0, uint32_t n, const Vtx* at) { return gfx(cmd(0x01) | n << 12 | (v0 + n) << 1, addr(at)); }
+Gfx tri1(uint32_t a, uint32_t b, uint32_t c) { return gfx(cmd(0x05) | a * 2 << 16 | b * 2 << 8 | c * 2); }
+// G_MTX's type byte: G_MTX_NOPUSH 1, G_MTX_LOAD 2, G_MTX_PROJECTION 4.
+Gfx mtx(uint32_t type, const N64Mtx& m) { return gfx(cmd(0xDA) | type, addr(&m)); }
+constexpr uint32_t mv_load = 0x03, proj_load = 0x06, proj_mul = 0x04;
+Gfx call(const std::vector<Gfx>& to) { return gfx(cmd(0xDE), addr(to.data())); }
+// An owner marker: a G_NOOP of tag SL_EMU64_TAG_OWNER, the owner in w1, 0 closing.
+Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
+// G_MOVEWORD's G_MW_NUMLIGHT: the count times 24.
+Gfx numlight(uint32_t n) { return gfx(cmd(0xDB) | 0x02 << 16, n * 24); }
+// G_MOVEMEM's G_MV_LIGHT (10) for light n: offset (n + 1) * 3, so at = offset * 8 = (n + 1) * 24, idx = n and the
+// slot (idx - 1) & 7 = n - 1.
+Gfx light(uint32_t n, const uint8_t* at) { return gfx(cmd(0xDC) | (n + 1) * 3 << 8 | 10, addr(at)); }
+Gfx prim(uint32_t color) { return gfx(cmd(0xFA), color); } // G_SETPRIMCOLOR
+// G_RDPSETOTHERMODE: othermode high w0 & 0xFFFFFF, othermode low w1.
+Gfx othermode(uint32_t high) { return gfx(cmd(0xEF) | high); }
+// G_SETSCISSOR (x0, y0) to (x1, y1), the integer parts in bits 14-23 and 2-11.
+Gfx scissor(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    return gfx(cmd(0xED) | x0 << 14 | y0 << 2, x1 << 14 | y1 << 2);
+}
+// gsDPFillRectangle(ulx, uly, lrx, lry): the lower right in w0, the upper left in w1, as Gfillrect2 has them.
+Gfx fill(uint32_t ulx, uint32_t uly, uint32_t lrx, uint32_t lry) {
+    return gfx(cmd(0xF6) | lrx << 14 | lry << 2, ulx << 14 | uly << 2);
+}
+
+constexpr uint32_t G_CYC_COPY = 2u << 20, G_TF_BILERP = 0x2000;
+const Gfx end_dl = gfx(cmd(0xDF));
+
+Vtx vertex(int16_t x, int16_t y, int16_t z, int8_t nx, int8_t ny, int8_t nz) {
+    return Vtx{{x, y, z},
+               0,
+               {static_cast<int16_t>(x * 4), static_cast<int16_t>(-y)},
+               {static_cast<uint8_t>(nx), static_cast<uint8_t>(ny), static_cast<uint8_t>(nz), 0xC8}};
+}
+
+const Vtx S[3] = {vertex(1, 2, 3, 8, 0, 0), vertex(4, 5, 6, 0, 8, 0), vertex(7, 8, 9, 0, 0, 8)};
+
+// Perspective: fixed[15] is 0. m22 = -3 and m23 = -4: near = -4 * ((-2 / -4) - 1) / 2 = 1,
+// far = 1 * ((-4 / -2) + 1) = 3, so emu64 keeps m22 = 1 / (1 - 3) = -1/2 and m23 = 3 / (1 - 3) = -3/2.
+const float pp_rows[4][4] = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, -3, -4}, {0, 0, -1, 0}};
+// The view converted: row 2 plus row 3 gives m22 = -1/2 - 1 = -3/2, m23 = -3/2 + 0, m32 -1.
+const float pp_view[4][4] = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, -1.5f, -1.5f}, {0, 0, -1, 0}};
+// A menu's orthographic projection: fixed[15] is 1. near = (0 + 1) / -1 = -1, far = (0 - 1) / -1 = 1, so
+// m22 = 1 / (-1 - 1) = -1/2 and m23 = 1 / (-1 - 1) = -1/2; converted, m23 = -1/2 + 1 = 1/2.
+const float po_rows[4][4] = {{0.5f, 0, 0, -1}, {0, -0.5f, 0, 1}, {0, 0, -1, 0}, {0, 0, 0, 1}};
+const float po_view[4][4] = {{0.5f, 0, 0, -1}, {0, -0.5f, 0, 1}, {0, 0, -0.5f, 0.5f}, {0, 0, 0, 1}};
+// ortho_mtx, C_MTXOrtho(1, -1, -1, 1, -1, 1): m00 = 2 / 2, m03 = -(0) / 2, m11 = 1, m13 = -0, m22 = -1 / 2,
+// m23 = -1 / 2, m33 = 1; converted, m23 = -1/2 + 1 = 1/2.
+const float ndc_view[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, -0.5f, 0.5f}, {0, 0, 0, 1}};
+
+// V, the camera a G_MTX_MUL projection copies into position_mtx: 2x a rotation about z with (10, 20, 30). Its
+// inverse is {{0, 1/2, 0, -10}, {-1/2, 0, 0, 5}, {0, 0, 1/2, -15}}, and V3's {{0, 1/2, 0}, {-1/2, 0, 0}, {0, 0, 1/2}}.
+const float v_rows[4][4] = {{0, -2, 0, 10}, {2, 0, 0, 20}, {0, 0, 2, 30}, {0, 0, 0, 1}};
+// A joint's model-view, W: 3x a rotation about y with (1, 2, 3). Its rows have length 3, so model_view_mtx is
+// normrows(W3) = {{0, 0, 1}, {0, 1, 0}, {-1, 0, 0}}.
+const float a_rows[4][4] = {{0, 0, 3, 1}, {0, 3, 0, 2}, {-3, 0, 0, 3}, {0, 0, 0, 1}};
+// W moved at the second tick: (1, 2, 4).
+const float a2_rows[4][4] = {{0, 0, 3, 1}, {0, 3, 0, 2}, {-3, 0, 0, 4}, {0, 0, 0, 1}};
+// Another joint's: a translation by (5, 6, 7).
+const float b_rows[4][4] = {{1, 0, 0, 5}, {0, 1, 0, 6}, {0, 0, 1, 7}, {0, 0, 0, 1}};
+
+// A directional light: color (0x40, 0x80, 0xC0), byte 3 (kc) 0, its direction (0, 64, -32) as int8 at byte 8, so
+// L = dir * 10000 = (0, 640000, -320000).
+const uint8_t dir_light[16] = {0x40, 0x80, 0xC0, 0, 0x40, 0x80, 0xC0, 0, 0, 64, 0xE0, 0, 0, 0, 0, 0};
+// A point light: color (10, 20, 30), kc byte 8, kl byte 64, kq byte (14) 128, its position (100, 200, -300) as
+// int16 at byte 8, laid out in the host's order as the port reads it.
+struct PointLight {
+    uint8_t bytes[16];
+    PointLight() : bytes{10, 20, 30, 8, 10, 20, 30, 64} {
+        const int16_t pos[3] = {100, 200, -300};
+        std::memcpy(bytes + 8, pos, sizeof pos);
+        bytes[14] = 128;
+    }
+};
+
+// The materials, textures, static ranges, program cache and replay, and a frame recorded from a list.
+class Fixture {
+  public:
+    Fixture()
+        : textures(sl_emu64_textures_create()), materials(sl_emu64_materials_create(textures)), cache(ranges),
+          replay(materials, textures, cache) {
+        REQUIRE(textures != nullptr);
+        REQUIRE(materials != nullptr);
+    }
+    ~Fixture() {
+        sl_emu64_materials_destroy(materials);
+        sl_emu64_textures_destroy(textures);
+    }
+    Fixture(const Fixture&) = delete;
+    Fixture& operator=(const Fixture&) = delete;
+
+    template <class T>
+    void add_static(const T* first, size_t count) {
+        const auto begin = addr(first);
+        REQUIRE(begin >= 0x10000000u); // seg2k0 takes host pointers as they are
+        REQUIRE(ranges.add(begin, begin + count * sizeof(T)));
+    }
+    template <class T>
+    void add_static(const std::vector<T>& v) {
+        add_static(v.data(), v.size());
+    }
+
+    // emu64_init, a task recorded into a frame, submitted and presented into r: at alpha 1, the frame as recorded.
+    emu64::RecordCounts record(const Gfx* list, sl_resolved_frame& r, float alpha = 1.0f) {
+        sl_emu64_materials_reset(materials);
+        sl_emu64_textures_reset(textures);
+        replay.reset();
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        emu64::Recorder recorder(frame, textures);
+        REQUIRE(replay.run(list, recorder));
+        recorder.finish();
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+        return recorder.counts();
+    }
+
+    Library library;
+    sl_emu64_textures* textures;
+    sl_emu64_materials* materials;
+    emu64::StaticRanges ranges;
+    emu64::ProgramCache cache;
+    emu64::Replay replay;
+};
+
+uint64_t problems() {
+    sl_render_stats s{};
+    sl_render_get_stats(&s);
+    return s.problems + s.frames_invalid + s.overflows;
+}
+
+void check_counts(const emu64::RecordCounts& c, uint32_t stray_closes = 0, uint32_t open_owners = 0,
+                  uint32_t empty_tiles = 0) {
+    CHECK_EQ(c.views_over, 0u);
+    CHECK_EQ(c.stray_closes, stray_closes);
+    CHECK_EQ(c.open_owners, open_owners);
+    CHECK_EQ(c.singular_views, 0u);
+    CHECK_EQ(c.empty_tiles, empty_tiles);
+    CHECK_EQ(c.refused, 0u);
+}
+
+// a · b, with b's column 3 a point's.
+sl_mat34 concat(const sl_mat34& a, const sl_mat34& b) {
+    sl_mat34 r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            r.m[i][j] =
+                a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + (j == 3 ? a.m[i][3] : 0);
+    return r;
+}
+
+void check_mat34(const sl_mat34& m, const float (&e)[3][4]) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK_EQ(m.m[r][c], e[r][c]);
+}
+void check_mat34(const sl_mat34& m, const float (&e)[4][4]) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK_EQ(m.m[r][c], e[r][c]);
+}
+void check_mat44(const sl_mat44& m, const float (&e)[4][4]) {
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK_EQ(m.m[r][c], e[r][c]);
+}
+
+// draw_rectangle's and fill_rectangle's NDC.
+float ndc_x(float v) { return v * (1.0f / 320.0f) - 1.0f; }
+float ndc_y(float v) { return v * -(1.0f / 240.0f) - -1.0f; }
+
+// A scene: the projection and V, two lights, then two owners: the first with a joint's instance, a lit CPU draw
+// from a transient list and a fill rectangle, the second with another joint's instance. marked holds the owner
+// markers; unmarked is the same list with each marker a G_NOOP of another tag.
+class Scene {
+  public:
+    explicit Scene(Fixture& f)
+        : pp(n64(pp_rows)), v(n64(v_rows)), a(n64(a_rows)), b(n64(b_rows)), model{vtx(0, 3, S), tri1(0, 1, 2), end_dl},
+          transient{vtx(0, 3, S), tri1(0, 1, 2), end_dl} {
+        for (const bool marked_list : {true, false}) {
+            const auto mark = [&](uintptr_t id) { return marked_list ? owner(id) : gfx(cmd(0x00) | 0x52 << 16, id); };
+            std::vector<Gfx>& l = marked_list ? marked : unmarked;
+            l = {
+                mtx(proj_load, pp), // the projection; position_mtx = the identity
+                mtx(proj_mul, v),   // position_mtx = V
+                numlight(2),
+                light(1, dir_light),   // slot 0
+                light(2, point.bytes), // slot 1
+                prim(0x10203040),      // 5
+                mark(1),               //
+                mtx(mv_load, a),       // position_mtx_stack[0] = V . W, model_view_mtx = normrows(W3)
+                call(model),           // instance SL_ID(1, 0), joint SL_ID(1, 0), lights SL_ID(1, 1) and (1, 2)
+                call(transient),       // a CPU draw: frame mesh SL_ID(1, 0)
+                fill(20, 10, 100, 60), // frame mesh SL_ID(1, 1)
+                mark(0),               //
+                mark(2),               //
+                mtx(mv_load, b),       //
+                call(model),           // instance SL_ID(2, 0), joint SL_ID(2, 0), lights SL_ID(2, 1) and (2, 2)
+                mark(0),               //
+                end_dl,
+            };
+            f.add_static(l);
+        }
+        f.add_static(model);
+        f.add_static(S, 3);
+    }
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
+
+    // The second tick: W moved, and another primitive color, which blends an instance's matched draws.
+    void tick2() {
+        a = n64(a2_rows);
+        marked[5] = unmarked[5] = prim(0x11213141);
+    }
+
+    N64Mtx pp, v, a, b;
+    PointLight point;
+    std::vector<Gfx> model, transient, marked, unmarked;
+};
+
+} // namespace
+
+TEST_CASE("kit emu64 record: a scene inside owner markers keeps every id over two ticks and snaps nothing") {
+    Fixture f;
+    Scene scene(f);
+    sl_resolved_frame r;
+    check_counts(f.record(scene.marked.data(), r));
+    REQUIRE_EQ(r.xform_count, 6u);
+
+    scene.tick2();
+    check_counts(f.record(scene.marked.data(), r));
+    // Transforms in recording order: joint (1, 0), the lights' (1, 1) and (1, 2), joint (2, 0), the lights' (2, 1)
+    // and (2, 2), as each owner records the lights anew. At alpha 1, V^-1 . V . W at the second tick: W2 itself.
+    REQUIRE_EQ(r.xform_count, 6u);
+    REQUIRE_EQ(r.light_count, 4u);
+    check_mat34(r.xforms[0], a2_rows);
+    check_mat34(r.xforms[3], b_rows);
+
+    // Halfway: each transform matched, the moved joint and the lights included.
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.previous_serial, 1u);
+    REQUIRE_EQ(r.xform_count, 6u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 6u);
+    for (uint32_t cause = SL_SNAP_UNMATCHED; cause < SL_SNAP_CAUSE_COUNT; ++cause)
+        CHECK_EQ(r.snap_counts[cause], 0u);
+    // Frame meshes (1, 0) and (1, 1): both matched, so each blends from the first tick's.
+    REQUIRE_EQ(r.frame_mesh_count, 2u);
+    for (uint32_t i = 0; i < 2; ++i) {
+        CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_NONE});
+        CHECK_EQ(r.previous_frame_meshes[i].vertex_count, r.frame_meshes[i].vertex_count);
+    }
+    // Draws: instance (1, 0), the CPU draw, the rectangle, instance (2, 0). An instance's draw blends its new
+    // primitive color only when its id matched; a frame mesh's draw has no transform to match by.
+    REQUIRE_EQ(r.draw_count, 4u);
+    REQUIRE(r.draw_blends != nullptr);
+    const uint8_t blends[4] = {1, 0, 0, 1};
+    for (uint32_t d = 0; d < 4; ++d)
+        CHECK_EQ(r.draw_blends[d], blends[d]);
+    CHECK_EQ(r.draws[0].desc.xforms[0].id, 1u);
+    CHECK_EQ(r.draws[3].desc.xforms[0].id, 4u);
+    REQUIRE_EQ(r.draws[3].desc.light_count, 2u);
+    CHECK_EQ(r.draws[3].desc.lights[0].id, 3u);
+    CHECK_EQ(r.draws[3].desc.lights[1].id, 4u);
+    CHECK_EQ(r.draws[1].desc.xform_count, 0u);
+    CHECK_EQ(r.draws[2].desc.xform_count, 0u);
+    // A frame mesh's draw: no transform, class unknown, no flags, color (1, 1, 1, 1); lit for the CPU draw only.
+    for (uint32_t d = 1; d < 3; ++d) {
+        CHECK_EQ(static_cast<int>(r.draws[d].desc.cls), static_cast<int>(SL_DRAW_CLASS_UNKNOWN));
+        CHECK_EQ(r.draws[d].desc.flags, 0u);
+        CHECK_EQ(r.draws[d].desc.color.x, 1.0f);
+        CHECK_EQ(r.draws[d].desc.color.w, 1.0f);
+    }
+    CHECK_EQ(r.draws[1].desc.light_count, 2u);
+    CHECK_EQ(r.draws[2].desc.light_count, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: normals and lights reach core's view space as GX's") {
+    Fixture f;
+    Scene scene(f);
+    sl_resolved_frame r;
+    check_counts(f.record(scene.marked.data(), r));
+    REQUIRE_EQ(r.draw_count, 4u);
+    REQUIRE(r.normal_xforms != nullptr);
+    const sl_view_desc& view = r.views[r.draws[0].view.id - 1];
+    check_mat34(view.camera.view, v_rows);
+    check_mat44(view.camera.projection, pp_view);
+    sl_mat34 v3 = view.camera.view;
+    for (auto& row : v3.m)
+        row[3] = 0.0f;
+
+    // The joint's normal matrix is V3^-1 . normrows(W3) = {{0, 1/2, 0}, {0, 0, -1/2}, {-1/2, 0, 0}}, and V3 times it
+    // times n = (1, 2, 3) is (0, 1/2, 0) . n = 1, then -3/2 and -1/2, by V3: (3, 2, -1) = normrows(W3) . n.
+    const float normal[3][4] = {{0, 0.5f, 0, 0}, {0, 0, -0.5f, 0}, {-0.5f, 0, 0, 0}};
+    check_mat34(r.normal_xforms[r.draws[0].desc.xforms[0].id - 1], normal);
+    const sl_mat34 eye = concat(v3, r.normal_xforms[r.draws[0].desc.xforms[0].id - 1]);
+    const float n[3] = {1, 2, 3}, gx[3] = {3, 2, -1};
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(eye.m[i][0] * n[0] + eye.m[i][1] * n[1] + eye.m[i][2] * n[2], gx[i]);
+
+    // The section's lights, slots 0 and 1; the second owner's are its own, 3 and 4.
+    REQUIRE_EQ(r.light_count, 4u);
+    REQUIRE_EQ(r.draws[0].desc.light_count, 2u);
+    CHECK_EQ(r.draws[0].desc.lights[0].id, 1u);
+    CHECK_EQ(r.draws[0].desc.lights[1].id, 2u);
+    const sl_light_desc& d = r.lights[0];
+    const sl_light_desc& p = r.lights[1];
+    const uint8_t dir_color[4] = {0x40, 0x80, 0xC0, 0}, point_color[4] = {10, 20, 30, 0};
+    CHECK_EQ(std::memcmp(d.color, dir_color, 4), 0);
+    CHECK_EQ(std::memcmp(p.color, point_color, 4), 0);
+    // dirty_check's coefficients: without kc, angle (1, 2, 3) and distance (4, 5, 6); with it, angle 0 and
+    // distance kc = 8 / 256 * 16 + 0.5 = 1, k1 = 64 / 256 * 0.5 = 1/8, kq = 128 / 256 * 0.000488.
+    const float dir_angle[3] = {1, 2, 3}, dir_distance[3] = {4, 5, 6};
+    const float point_distance[3] = {1.0f, 0.125f, 128.0f / 256.0f * 0.000488f};
+    for (int i = 0; i < 3; ++i) {
+        CHECK_EQ(d.angle_attenuation[i], dir_angle[i]);
+        CHECK_EQ(d.distance_attenuation[i], dir_distance[i]);
+        CHECK_EQ(p.angle_attenuation[i], 0.0f);
+        CHECK_EQ(p.distance_attenuation[i], point_distance[i]);
+    }
+    // The directional light's transform: translation V^-1 . (0, 640000, -320000) = (319990, 5, -160015), column 2
+    // V3^-1 . 0. The point light's: V^-1 . (100, 200, -300) = (90, -45, -165), column 2 V3^-1 . (1, 0, 0) =
+    // (0, -1/2, 0).
+    const float dir_xform[3][4] = {{0, 0, 0, 319990}, {0, 0, 0, 5}, {0, 0, 0, -160015}};
+    const float point_xform[3][4] = {{0, 0, 0, 90}, {0, 0, -0.5f, -45}, {0, 0, 0, -165}};
+    check_mat34(r.xforms[d.xform.id - 1], dir_xform);
+    check_mat34(r.xforms[p.xform.id - 1], point_xform);
+    // V times them gives L in column 3 and D in column 2: (0, 0, 0) and (1, 0, 0).
+    const float dir_eye[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 640000}, {0, 0, 0, -320000}};
+    const float point_eye[3][4] = {{0, 0, 1, 100}, {0, 0, 0, 200}, {0, 0, 0, -300}};
+    check_mat34(concat(view.camera.view, r.xforms[d.xform.id - 1]), dir_eye);
+    check_mat34(concat(view.camera.view, r.xforms[p.xform.id - 1]), point_eye);
+
+    // The CPU draw's vertex 0: GX's (V . W) . (1, 2, 3) = (-6, 40, 30) by V^-1 is (10, 8, 0); its normal
+    // normrows(W3) . (8, 0, 0) = (0, 0, -8) by V3^-1 is (0, 0, -4), which V3 gives back.
+    REQUIRE_EQ(r.frame_mesh_count, 2u);
+    const sl_mesh_desc& cpu = r.frame_meshes[0];
+    REQUIRE_EQ(cpu.vertex_count, 3u);
+    REQUIRE_EQ(cpu.vertex_stride, sizeof(emu64::CpuVertex));
+    CHECK_EQ(cpu.attribute_count, 4u);
+    const auto* cv = static_cast<const emu64::CpuVertex*>(cpu.vertices);
+    const float position[3] = {10, 8, 0}, cpu_normal[3] = {0, 0, -4};
+    for (int i = 0; i < 3; ++i) {
+        CHECK_EQ(cv[0].position[i], position[i]);
+        CHECK_EQ(cv[0].normal[i], cpu_normal[i]);
+    }
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a joint's key is recorded once; ids outside owners are 0; strays and open owners") {
+    Fixture f;
+    Scene scene(f);
+    const std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        owner(7),
+        mtx(mv_load, scene.a),
+        call(scene.model), // joint (7, 0)
+        call(scene.model), // the same key: the same transform
+        owner(0),
+        owner(0), // a stray close, ignored
+        owner(9),
+        call(scene.model), // a new owner: joint (9, 0) for the same key
+        end_dl,            // owner 9 left open
+    };
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r), 1, 1);
+    REQUIRE_EQ(r.draw_count, 3u);
+    CHECK_EQ(r.xform_count, 2u);
+    CHECK_EQ(r.draws[0].desc.xforms[0].id, 1u);
+    CHECK_EQ(r.draws[1].desc.xforms[0].id, 1u);
+    CHECK_EQ(r.draws[2].desc.xforms[0].id, 2u);
+    CHECK_EQ(problems(), 0u); // the owners core saw were balanced
+
+    // Without markers every id is 0: at the second tick nothing matches, and no instance's draw blends.
+    check_counts(f.record(scene.unmarked.data(), r));
+    scene.tick2();
+    check_counts(f.record(scene.unmarked.data(), r, 0.5f));
+    REQUIRE_EQ(r.xform_count, 4u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 4u);
+    REQUIRE_EQ(r.frame_mesh_count, 2u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK(r.draw_blends == nullptr);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a menu's orthographic projection is its own view, a rectangle's the NDC view") {
+    Fixture f;
+    const N64Mtx pp = n64(pp_rows), po = n64(po_rows), v = n64(v_rows), a = n64(a_rows);
+    // G_MV_VIEWPORT: width vscale[0] / 2 = -300, left (vtrans[0] - vscale[0]) / 2 = (640 + 600) / 2 = 620, height
+    // 400 / 2 = 200, top (480 - 400) / 2 = 40, near (1023 - 1023) * 2 / 1023 = 0, far 1023 * 2 / 1023 = 2.
+    const Vp flipped = {{-600, 400, 1023, 0}, {640, 480, 1023, 0}};
+    const std::vector<Gfx> model = {vtx(0, 3, S), tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> list = {
+        mtx(proj_load, pp),
+        mtx(proj_mul, v),
+        scissor(0, 0, 640, 480),
+        scissor(0, 0, 640, 480), // changes nothing draws under make no view
+        mtx(mv_load, a),
+        call(model),        // view 1: the perspective, camera V
+        mtx(proj_load, po), // position_mtx = the identity
+        call(model),        // view 2: the menu's, camera the identity
+        fill(0, 0, 10, 10), // view 3: NDC
+        fill(0, 0, 10, 10), // view 3 still
+        call(model),        // view 4: the menu's again, after an NDC view
+        scissor(10, 20, 300, 200),
+        fill(0, 0, 10, 10),                 // view 5: NDC, GXSetScissor(10, 20, 300, 200)
+        gfx(cmd(0xDC) | 8, addr(&flipped)), // G_MOVEMEM G_MV_VIEWPORT
+        fill(0, 0, 10, 10),                 // view 6: turned upright
+        end_dl,
+    };
+    f.add_static(list);
+    f.add_static(model);
+    f.add_static(S, 3);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    REQUIRE_EQ(r.view_count, 6u);
+    REQUIRE_EQ(r.draw_count, 7u);
+    const uint32_t views[7] = {1, 2, 3, 3, 4, 5, 6};
+    for (uint32_t d = 0; d < 7; ++d)
+        CHECK_EQ(r.draws[d].view.id, views[d]);
+
+    check_mat34(r.views[0].camera.view, v_rows);
+    check_mat44(r.views[0].camera.projection, pp_view);
+    const float identity[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    for (uint32_t i = 1; i < 6; ++i)
+        check_mat34(r.views[i].camera.view, identity);
+    check_mat44(r.views[1].camera.projection, po_view);
+    check_mat44(r.views[2].camera.projection, ndc_view);
+    check_mat44(r.views[3].camera.projection, po_view);
+    check_mat44(r.views[4].camera.projection, ndc_view);
+    // emu64_init2's viewport, (0, 0, 640, 480) with depths 0 to 1, and its scissor until G_SETSCISSOR.
+    for (uint32_t i = 0; i < 5; ++i) {
+        const sl_view_desc& vd = r.views[i];
+        CHECK_EQ(vd.target, uint32_t{SL_TARGET_MAIN});
+        CHECK_EQ(vd.id, 0u);
+        CHECK_EQ(vd.viewport.x, 0.0f);
+        CHECK_EQ(vd.viewport.width, 640.0f);
+        CHECK_EQ(vd.viewport.height, 480.0f);
+        CHECK_EQ(vd.viewport.min_depth, 0.0f);
+        CHECK_EQ(vd.viewport.max_depth, 1.0f);
+    }
+    CHECK_EQ(r.views[3].scissor.width, 640u);
+    CHECK_EQ(r.views[4].scissor.x, 10);
+    CHECK_EQ(r.views[4].scissor.y, 20);
+    CHECK_EQ(r.views[4].scissor.width, 300u);
+    CHECK_EQ(r.views[4].scissor.height, 200u);
+    // Width -300 at 620: x 620 - 300 = 320, width 300, and ortho_mtx's row 0 negated.
+    const sl_view_desc& up = r.views[5];
+    CHECK_EQ(up.viewport.x, 320.0f);
+    CHECK_EQ(up.viewport.y, 40.0f);
+    CHECK_EQ(up.viewport.width, 300.0f);
+    CHECK_EQ(up.viewport.height, 200.0f);
+    CHECK_EQ(up.viewport.max_depth, 2.0f);
+    const float negated[4][4] = {{-1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, -0.5f, 0.5f}, {0, 0, 0, 1}};
+    check_mat44(up.camera.projection, negated);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: texture and fill rectangles' corners and coordinates, in copy mode and not") {
+    Fixture f;
+    uint8_t texels[256] = {}; // I8, 32 x 8
+    // G_SETTIMG of a Dolphin image: fmt 4 (I), siz 1 (8b), bit 18, ht 1 and wd 31, so G_SETTILE_DOLPHIN gives tile
+    // 0 width wd + 1 = 32 and height (ht + 1) * 4 = 8.
+    const Gfx settimg = gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 1 << 10 | 31, addr(texels));
+    // G_SETTILESIZE, N64's form: sl 8 and tl 4 in 10.2, so settilesize_dolphin_cmds' sl = 32 and tl = 16, a corner
+    // of (2, 1) texels.
+    const Gfx settilesize = gfx(cmd(0xF2) | 8 << 12 | 4, 0u << 24 | 132 << 12 | 32);
+    // gsSPTextureRectangle: xh 40 (160 in 10.2), yh 32 (128), xl 72 (288), yl 40 (160); s 2 (64 in s10.5), t 0;
+    // dsdx and dtdy 1 (1024 in s5.10).
+    const auto texrect = [](uint32_t tile) {
+        return std::vector<Gfx>{gfx(cmd(0xE4) | 288 << 12 | 160, tile << 24 | 160 << 12 | 128),
+                                gfx(cmd(0xE1), 64u << 16 | 0), gfx(cmd(0xF1), 1024u << 16 | 1024)};
+    };
+    const std::vector<Gfx> t0 = texrect(0), t3 = texrect(3);
+    std::vector<Gfx> list = {settimg, gfx(cmd(0xD2)), settilesize, othermode(G_TF_BILERP)};
+    list.insert(list.end(), t0.begin(), t0.end());
+    list.push_back(fill(20, 10, 100, 60));
+    list.push_back(othermode(G_CYC_COPY | G_TF_BILERP));
+    list.insert(list.end(), t0.begin(), t0.end());
+    list.push_back(fill(20, 10, 100, 60));
+    list.push_back(othermode(G_TF_BILERP));
+    list.push_back(gfx(cmd(0xD5) | 2 << 16 | 1)); // G_SPECIAL_1's TA mode: G_TA_DOLPHIN
+    list.insert(list.end(), t0.begin(), t0.end());
+    list.insert(list.end(), t3.begin(), t3.end()); // tile 3 has no size: counted, not drawn
+    list.push_back(end_dl);
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r), 0, 0, 1);
+    REQUIRE_EQ(r.frame_mesh_count, 5u);
+    REQUIRE_EQ(r.draw_count, 5u);
+    REQUIRE_EQ(r.view_count, 1u);
+    check_mat44(r.views[0].camera.projection, ndc_view);
+
+    struct Corner {
+        float x, y, s, t;
+    };
+    // GX's quad (v0, v1, v2, v3) as (v0, v1, v2) and (v0, v2, v3).
+    const auto check_texrect = [&](uint32_t mesh, const Corner(&c)[4]) {
+        const sl_mesh_desc& m = r.frame_meshes[mesh];
+        REQUIRE_EQ(m.vertex_count, 6u);
+        REQUIRE_EQ(m.vertex_stride, 20u);
+        CHECK_EQ(m.attribute_count, 2u);
+        CHECK_EQ(static_cast<int>(m.primitive), static_cast<int>(SL_PRIMITIVE_TRIANGLES));
+        const auto* v = static_cast<const float*>(m.vertices);
+        const int order[6] = {0, 1, 2, 0, 2, 3};
+        for (int i = 0; i < 6; ++i) {
+            const Corner& e = c[order[i]];
+            CHECK_EQ(v[i * 5 + 0], e.x);
+            CHECK_EQ(v[i * 5 + 1], e.y);
+            CHECK_EQ(v[i * 5 + 2], 0.0f);
+            CHECK_EQ(v[i * 5 + 3], e.s);
+            CHECK_EQ(v[i * 5 + 4], e.t);
+        }
+    };
+    const auto check_fill = [&](uint32_t mesh, float x0, float y0, float x1, float y1) {
+        const sl_mesh_desc& m = r.frame_meshes[mesh];
+        REQUIRE_EQ(m.vertex_count, 6u);
+        REQUIRE_EQ(m.vertex_stride, 12u);
+        CHECK_EQ(m.attribute_count, 1u);
+        const auto* v = static_cast<const float*>(m.vertices);
+        const float c[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+        const int order[6] = {0, 1, 2, 0, 2, 3};
+        for (int i = 0; i < 6; ++i) {
+            CHECK_EQ(v[i * 3 + 0], c[order[i]][0]);
+            CHECK_EQ(v[i * 3 + 1], c[order[i]][1]);
+            CHECK_EQ(v[i * 3 + 2], 0.0f);
+        }
+    };
+
+    // Not copy, bilerp, G_TA_N64: center 1/2. s_end = 2 + 1 * (72 - 40) = 34, t_end = 0 + 1 * (40 - 32) = 8;
+    // s0 = (1/2 + 2 - 2) / 32, t0 = (1/2 + 0 - 1) / 8, s1 = (1/2 + 34 - 2) / 32, t1 = (1/2 + 8 - 1) / 8.
+    {
+        const float x0 = ndc_x(40), y0 = ndc_y(32), x1 = ndc_x(72), y1 = ndc_y(40);
+        const float s0 = 0.5f / 32, t0c = -0.5f / 8, s1 = 32.5f / 32, t1 = 7.5f / 8;
+        const Corner c[4] = {{x0, y0, s0, t0c}, {x1, y0, s1, t0c}, {x1, y1, s1, t1}, {x0, y1, s0, t1}};
+        check_texrect(0, c);
+    }
+    // fill_rectangle(20, 10, 100, 60), not copy.
+    check_fill(1, ndc_x(20), ndc_y(10), ndc_x(100), ndc_y(60));
+    // Copy: xl 73 and yl 41, center 0. s_end = 2 + 33 = 35, t_end = 0 + 9 = 9; s0 = 0 / 32, t0 = -1 / 8,
+    // s1 = 33 / 32, t1 = 8 / 8.
+    {
+        const float x0 = ndc_x(40), y0 = ndc_y(32), x1 = ndc_x(73), y1 = ndc_y(41);
+        const float s0 = 0.0f, t0c = -0.125f, s1 = 33.0f / 32, t1 = 1.0f;
+        const Corner c[4] = {{x0, y0, s0, t0c}, {x1, y0, s1, t0c}, {x1, y1, s1, t1}, {x0, y1, s0, t1}};
+        check_texrect(2, c);
+    }
+    // Copy: the lower right corner one more, (101, 61).
+    check_fill(3, ndc_x(20), ndc_y(10), ndc_x(101), ndc_y(61));
+    // Not copy, bilerp, G_TA_DOLPHIN: center 0. s0 = 0, t0 = -1 / 8, s1 = 32 / 32, t1 = 7 / 8.
+    {
+        const float x0 = ndc_x(40), y0 = ndc_y(32), x1 = ndc_x(72), y1 = ndc_y(40);
+        const float s0 = 0.0f, t0c = -0.125f, s1 = 1.0f, t1 = 7.0f / 8;
+        const Corner c[4] = {{x0, y0, s0, t0c}, {x1, y0, s1, t0c}, {x1, y1, s1, t1}, {x0, y1, s0, t1}};
+        check_texrect(4, c);
+    }
+    for (uint32_t d = 0; d < 5; ++d) {
+        CHECK_EQ(r.draws[d].view.id, 1u);
+        CHECK_EQ(r.draws[d].desc.xform_count, 0u);
+        CHECK_EQ(r.draws[d].desc.light_count, 0u);
+    }
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: the frame hash with integer owners is the same over two recordings, and pinned") {
+    // The one value taken from a run. A change to the scene, the recorder or the null render sink's encoding
+    // (rendering.md, Null render sink) changes it on purpose: update it in the same commit.
+    constexpr uint64_t final_frame = 0x85475d8ebc8a46b6ull;
+    Fixture f;
+    Scene scene(f);
+    sl_resolved_frame r;
+    check_counts(f.record(scene.marked.data(), r));
+    const uint64_t first = sl_render_frame_hash();
+    check_counts(f.record(scene.marked.data(), r));
+    CHECK_EQ(sl_render_frame_hash(), first);
+    CHECK_EQ(first, final_frame);
+    CHECK_EQ(problems(), 0u);
+}

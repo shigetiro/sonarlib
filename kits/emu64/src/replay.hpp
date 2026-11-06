@@ -1,7 +1,8 @@
 // emu64's replay (rendering.md, Retained models): a task's display list runs through the programs step 4a compiles,
 // keeping the state emu64's handlers keep beside the materials and textures objects, and gives a visitor each
 // model's instance with its joints' matrices and its sections' materials, each draw worked out on the CPU, each
-// rectangle, each GX list and each view change. Game thread.
+// rectangle, each GX list, each view change and each owner marker, which step 5's recorder (record.hpp) records
+// into a frame. Game thread.
 #pragma once
 
 #include "compile.hpp"
@@ -39,9 +40,13 @@ struct Scissor {
     uint32_t left, top, width, height;
 };
 
-// A joint's matrices: its capture's position matrix, and its normal matrix, whose column 3 is 0.
+// A joint's matrices: its capture's position matrix, and its normal matrix, whose column 3 is 0. address is the
+// G_MTX's, after seg2k0: for a current capture, the model-view G_MTX that last set the stack's level, kept per level
+// so a pop gives back the level below's; for a nonshared capture, the G_MTX that last loaded GX's NONSHARED; 0 where
+// none has since reset.
 struct JointMatrices {
     sl_mat34 position, normal;
+    uintptr_t address;
 };
 
 // A model's instance: its joints' matrices, in Model::joints order, and its sections' materials.
@@ -94,8 +99,8 @@ struct ReplayCounts {
 
 class Replay;
 
-// What a run gives. Each event's pointers are valid during the call; the visitor must not change the program cache
-// while a run calls it.
+// What a run gives, in the order the list runs. Each event's pointers are valid during the call; the visitor must
+// not change the program cache while a run calls it. The recorder (record.hpp) is the one that records a frame.
 class Visitor {
   public:
     virtual ~Visitor() = default;
@@ -104,6 +109,7 @@ class Visitor {
     virtual void rect(const Replay& replay, const Rect& rect);
     virtual void gx_list(const Replay& replay, const GxList& list);
     virtual void view(const Replay& replay); // after a projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR
+    virtual void owner(const Replay& replay, uint64_t owner); // an owner marker: its w1, 0 closing
 };
 
 class Replay {
@@ -125,6 +131,7 @@ class Replay {
     const Light* lights() const { return lights_; } // light_slots of them
     uint8_t light_count() const { return light_count_; }
     const ReplayCounts& counts() const { return counts_; }
+    const sl_emu64_materials& materials() const { return *materials_; }
 
   private:
     struct Entry {
@@ -174,6 +181,8 @@ class Replay {
 
     sl_mat34 model_view_[matrix_stack], position_stack_[matrix_stack];
     int top_ = 0;
+    uintptr_t address_stack_[matrix_stack]; // each level's model-view G_MTX (JointMatrices::address)
+    uintptr_t nonshared_address_ = 0;       // the G_MTX that last loaded NONSHARED
     sl_mat34 position_mtx_, model_view_mtx_;
     float projection_mtx_[4][4];
     float near_ = 0.0f, far_ = 0.0f;

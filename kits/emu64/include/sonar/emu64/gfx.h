@@ -17,6 +17,11 @@ typedef struct sl_emu64_gfx {
     uintptr_t w1;
 } sl_emu64_gfx;
 
+/* An owner marker: a G_NOOP whose tag (w0 bits 16 to 23, as Gnoop reads it) is this opens the owner in its w1, and
+   one with w1 0 closes the innermost (render.h, sl_owner_begin). emu64's dl_G_NOOP only logs an unknown tag, so a
+   marker changes nothing it draws. */
+#define SL_EMU64_TAG_OWNER 0x53u
+
 SL_EXTERN_C_END
 
 #endif

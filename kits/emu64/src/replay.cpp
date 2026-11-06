@@ -107,6 +107,7 @@ void Visitor::cpu_draw(const Replay&, const CpuDraw&) {}
 void Visitor::rect(const Replay&, const Rect&) {}
 void Visitor::gx_list(const Replay&, const GxList&) {}
 void Visitor::view(const Replay&) {}
+void Visitor::owner(const Replay&, uint64_t) {}
 
 Replay::Replay(sl_emu64_materials* materials, sl_emu64_textures* textures, ProgramCache& cache)
     : materials_(materials), textures_(textures), cache_(cache) {
@@ -123,6 +124,8 @@ void Replay::reset() {
     model_view_[0] = sl_mat34_identity();
     position_stack_[0] = sl_mat34_identity();
     top_ = 0;
+    std::memset(address_stack_, 0, sizeof address_stack_);
+    nonshared_address_ = 0;
     position_mtx_ = sl_mat34_identity();
     std::memset(&model_view_mtx_, 0, sizeof model_view_mtx_);
     std::memset(projection_mtx_, 0, sizeof projection_mtx_);
@@ -226,9 +229,10 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
         ++operations_;
         for (; capture < order_.size() && p.captures[order_[capture]].op == i; ++capture) {
             const Capture& c = p.captures[order_[capture]];
-            snapshots_[order_[capture]] = c.kind == CaptureKind::current
-                                              ? JointMatrices{position_stack_[top_], model_view_mtx_}
-                                              : JointMatrices{nonshared_position_, nonshared_normal_};
+            snapshots_[order_[capture]] =
+                c.kind == CaptureKind::current
+                    ? JointMatrices{position_stack_[top_], model_view_mtx_, address_stack_[top_]}
+                    : JointMatrices{nonshared_position_, nonshared_normal_, nonshared_address_};
         }
         if (open >= 0 && p.models[static_cast<size_t>(open)].end_op == i) {
             const Model& m = p.models[static_cast<size_t>(open)];
@@ -295,6 +299,7 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
             break;
         case Op::end: return pop_or_end(at);
         case Op::abort: ++counts_.aborts; return Next::done;
+        case Op::owner: visitor_->owner(*this, gfx.w1); break;
         case Op::nothing: break;
         }
     }
@@ -453,7 +458,8 @@ void Replay::movemem(const sl_emu64_gfx& gfx) {
 
 void Replay::matrix(const sl_emu64_gfx& gfx) {
     const uint32_t type = gfx.w0 & 0xFF;
-    const auto* src = reinterpret_cast<const unsigned char*>(seg2k0(gfx.w1));
+    const uintptr_t address = seg2k0(gfx.w1);
+    const auto* src = reinterpret_cast<const unsigned char*>(address);
     int16_t fixed[16];
     uint16_t frac[16];
     std::memcpy(fixed, src, sizeof fixed);
@@ -492,6 +498,7 @@ void Replay::matrix(const sl_emu64_gfx& gfx) {
         if ((type & G_MTX_PUSH) == 0 && top_ < static_cast<int>(matrix_stack) - 1)
             ++top_;
         model_view_[top_] = (type & G_MTX_LOAD) != 0 ? m34 : concat(concat_src, m34);
+        address_stack_[top_] = address;
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j)
                 model_view_mtx_.m[i][j] = model_view_[top_].m[i][j];
@@ -507,6 +514,7 @@ void Replay::matrix(const sl_emu64_gfx& gfx) {
     }
     position_stack_[top_] = concat(position_mtx_, model_view_[top_]);
     nonshared_position_ = position_stack_[top_];
+    nonshared_address_ = address; // every G_MTX loads NONSHARED
     if ((type & G_MTX_PROJECTION) != 0)
         visitor_->view(*this);
 }

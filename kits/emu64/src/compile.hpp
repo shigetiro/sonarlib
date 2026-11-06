@@ -53,6 +53,7 @@ enum class Op : uint8_t {
     end,     // G_ENDDL
     abort,   // a command byte outside emu64's table
     nothing, // a command emu64 only counts or logs
+    owner,   // a G_NOOP of tag SL_EMU64_TAG_OWNER: opens the owner in its w1, or closes the innermost for 0
 };
 
 // One operation. The replay reads its command's words from gfx.

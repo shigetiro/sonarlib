@@ -1,9 +1,9 @@
 // emu64's compiler (step 4a): each command of emu64's dispatch table and the operation it becomes, the commands each
 // handler advances over, loads and vertex holes, captures, compiled draws and CPU draws, models with their meshes,
-// joints and sections, calls, a list's end past its range or past 1<<20 commands, and the program cache. Each
-// expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_func_tbl, dl_G_VTX,
-// set_position, setup_1tri_2tri_1quad and each command's handler) and the port's command views (gbi_views.h,
-// gbi_extensions_views.h), never taken from a run.
+// joints and sections, calls, owner markers and step 5's model ends, a list's end past its range or past 1<<20
+// commands, and the program cache. Each expected value is worked by hand from emu64.c in the Animal Crossing
+// decompilation (dl_func_tbl, dl_G_VTX, set_position, setup_1tri_2tri_1quad and each command's handler) and the port's
+// command views (gbi_views.h, gbi_extensions_views.h), never taken from a run.
 #include <sonar/emu64/gfx.h>
 #include <sonar/sonar.h>
 
@@ -261,6 +261,28 @@ TEST_CASE("kit emu64 compile: each command byte lands in its operation and advan
             REQUIRE(p.operations.size() >= 2);
             CHECK_EQ(p.operations[1].gfx, &list[a.commands]);
         }
+    }
+
+    // A G_NOOP (0x00) of tag SL_EMU64_TAG_OWNER, w0 bits 16 to 23, is an owner marker; another tag, or the tag on
+    // one of the table's other dl_G_NOOP bytes, is nothing.
+    struct Marker {
+        Gfx first;
+        Op kind;
+    };
+    const Marker markers[] = {
+        {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, 0x1234), Op::owner},
+        {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16), Op::owner}, // a close
+        {gfx(cmd(0x00) | 0x52 << 16, 0x1234), Op::nothing},
+        {gfx(cmd(0xD1) | SL_EMU64_TAG_OWNER << 16, 0x1234), Op::nothing},
+    };
+    for (const Marker& m : markers) {
+        const std::vector<Gfx> list = {m.first, end_dl};
+        emu64::Program p;
+        build(p, none, list);
+        REQUIRE_EQ(p.operations.size(), 2u);
+        CHECK_EQ(static_cast<int>(p.operations[0].kind), static_cast<int>(m.kind));
+        CHECK_EQ(p.operations[0].commands, 1u);
+        CHECK_EQ(p.operations[0].gfx, &list[0]);
     }
 
     // dl_G_TRI2 draws the run of G_TRI2 and G_TRI1 commands from its own; a G_TRI1 first draws itself alone.
@@ -782,6 +804,11 @@ TEST_CASE("kit emu64 compile: each model boundary, and the 257th joint") {
         {"projection", {projection}, true},
         {"viewport", {gfx(cmd(0xDC) | 8)}, true},
         {"scissor", {gfx(cmd(0xED))}, true},
+        {"light movemem", {gfx(cmd(0xDC) | 10)}, true},            // G_MOVEMEM G_MV_LIGHT
+        {"numlight", {gfx(cmd(0xDB) | 0x02 << 16)}, true},         // G_MOVEWORD G_MW_NUMLIGHT
+        {"lightcol", {gfx(cmd(0xDB) | 0x0A << 16), gfx(0)}, true}, // G_MOVEWORD G_MW_LIGHTCOL, two commands
+        {"owner", {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, 7)}, true},
+        {"clip moveword", {gfx(cmd(0xDB) | 0x04 << 16), gfx(0), gfx(0), gfx(0)}, false}, // G_MW_CLIP, four
         {"modelview", {modelview}, false},
         {"pop", {pop_mtx}, false},
         {"matrix movemem", {gfx(cmd(0xDC) | 14), gfx(0)}, false},

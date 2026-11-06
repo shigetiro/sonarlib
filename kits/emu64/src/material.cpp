@@ -401,6 +401,7 @@ void draw_combiner(const sl_emu64_materials& m, sl_combiner_desc& c, sl_emu64_dr
             g.source = SL_TEXGEN_FROM_NORMAL;
             g.projected = 1;
             g.abc1 = 1;
+            out.normal_matrices = static_cast<uint8_t>(out.normal_matrices | 1u << n);
         }
         out.texture_matrices = static_cast<uint8_t>(out.texture_matrices | 1u << n);
         out.texture_mtx[n] = m.generator_mtx[n];

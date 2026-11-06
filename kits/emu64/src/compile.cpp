@@ -18,10 +18,11 @@ using namespace sonar::emu64;
 // gbi.h's command bytes that the compiler tells apart, and emu64's first command (G_FIRST_CMD) and table size.
 constexpr uint8_t G_TRI1 = 0x05, G_TRI2 = 0x06, G_QUAD = 0x07, G_QUADN = 0x0D;
 constexpr uint8_t G_GEOMETRYMODE = 0xD9, G_MOVEWORD = 0xDB, G_MOVEMEM = 0xDC, G_TEXRECT = 0xE4, G_SETSCISSOR = 0xED;
-constexpr uint8_t G_FIRST_CMD = 0xCE;
+constexpr uint8_t G_NOOP = 0x00, G_FIRST_CMD = 0xCE;
 constexpr uint32_t NUM_COMMANDS = 64;
 constexpr uint32_t G_DL_PUSH = 0, G_DL_NOPUSH = 1;
-constexpr uint32_t G_MW_CLIP = 0x04, G_MW_LIGHTCOL = 0x0a, G_MV_VIEWPORT = 8, G_MV_MATRIX = 14;
+constexpr uint32_t G_MW_NUMLIGHT = 0x02, G_MW_CLIP = 0x04, G_MW_LIGHTCOL = 0x0a;
+constexpr uint32_t G_MV_VIEWPORT = 8, G_MV_LIGHT = 10, G_MV_MATRIX = 14;
 constexpr uint32_t G_MTX_PROJECTION = 0x04;
 constexpr uint8_t MTX_NONSHARED = 1;
 constexpr uint32_t POLY_7b = 1;
@@ -541,8 +542,11 @@ bool Compiler::run(const sl_emu64_gfx* list, bool texgen) {
                 const uint32_t clear = w0 & 0xFFFFFF, set = static_cast<uint32_t>(gfx->w1) & 0xFFFFFF;
                 texture_gen_ = ((set | ((texture_gen_ ? texture_gen : 0u) & clear)) & texture_gen) != 0;
             }
-            // The view changes at G_MV_VIEWPORT and G_SETSCISSOR.
-            if (byte == G_SETSCISSOR || (byte == G_MOVEMEM && (w0 & 0xFF) == G_MV_VIEWPORT))
+            // The view changes at G_MV_VIEWPORT and G_SETSCISSOR, the lights at G_MV_LIGHT, G_MW_NUMLIGHT and
+            // G_MW_LIGHTCOL.
+            if (byte == G_SETSCISSOR ||
+                (byte == G_MOVEMEM && ((w0 & 0xFF) == G_MV_VIEWPORT || (w0 & 0xFF) == G_MV_LIGHT)) ||
+                (byte == G_MOVEWORD && (((w0 >> 16) & 0xFF) == G_MW_NUMLIGHT || ((w0 >> 16) & 0xFF) == G_MW_LIGHTCOL)))
                 ok = end_model(op);
             ok = ok && add(Op::state, gfx, commands);
             state_since_dirty_check_ = true;
@@ -578,9 +582,17 @@ bool Compiler::run(const sl_emu64_gfx* list, bool texgen) {
             stop = kind != Op::cull;
             ok = end_model(op) && add(kind, gfx, 1);
             break;
+        case Op::nothing:
+            // A G_NOOP's tag is w0 bits 16 to 23, as Gnoop reads it; an owner marker ends the model.
+            if (byte == G_NOOP && ((w0 >> 16) & 0xFF) == SL_EMU64_TAG_OWNER) {
+                ok = end_model(op) && add(Op::owner, gfx, 1);
+                break;
+            }
+            ok = add(Op::nothing, gfx, 1);
+            break;
         case Op::hole:
         case Op::gx_list:
-        case Op::nothing: ok = add(Op::nothing, gfx, 1); break;
+        case Op::owner: ok = add(Op::nothing, gfx, 1); break;
         }
         if (!ok)
             return false;

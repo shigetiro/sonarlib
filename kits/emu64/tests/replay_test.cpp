@@ -1,9 +1,10 @@
 // emu64's replay (step 4b): compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX,
 // section materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX
-// lists and view changes. Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation
-// (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX, set_position, setup_1tri_2tri_1quad, dl_G_CULLDL,
-// guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL, dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, seg2k0 and
-// emu64_taskstart_r), never taken from a run. The matrices hold small integers, so each product is exact.
+// lists and view changes, and step 5's owner markers and joints' G_MTX addresses. Each expected value is worked by
+// hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX,
+// set_position, setup_1tri_2tri_1quad, dl_G_CULLDL, guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL,
+// dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP, seg2k0 and emu64_taskstart_r), never taken from a run.
+// The matrices hold small integers, so each product is exact.
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -97,6 +99,8 @@ Gfx gx_list(uintptr_t at, uint32_t len) { return gfx(cmd(0xDE) | 2u << 16 | len,
 // G_MOVEWORD's G_MW_SEGMENT: offset = segment * 4.
 Gfx segment(uint32_t seg, uintptr_t base) { return gfx(cmd(0xDB) | 6u << 16 | seg * 4, base); }
 Gfx cull_dl(uint32_t first, uint32_t last) { return gfx(cmd(0x03) | first * 2, last * 2); }
+// An owner marker: a G_NOOP of tag SL_EMU64_TAG_OWNER, the owner in w1, 0 closing.
+Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
 
 const Gfx end_dl = gfx(cmd(0xDF));
 const Gfx fill_rect = gfx(cmd(0xF6));
@@ -181,12 +185,17 @@ class Recorder : public emu64::Visitor {
         views.push_back(View{replay.projection(), replay.position_mtx(), replay.viewport(), replay.scissor()});
         events.push_back('v');
     }
+    void owner(const emu64::Replay&, uint64_t id) override {
+        owners.push_back(id);
+        events.push_back('o');
+    }
 
     std::vector<Instance> instances;
     std::vector<CpuDraw> draws;
     std::vector<Rect> rects;
     std::vector<emu64::GxList> lists;
     std::vector<View> views;
+    std::vector<uint64_t> owners;
     std::vector<char> events;
 };
 
@@ -265,6 +274,14 @@ void check_cpu(const emu64::CpuVertex& v, const Out& e, const Vtx& from) {
     CHECK_EQ(v.texcoord[1], static_cast<float>(from.tc[1]));
 }
 
+// The joint model vertex index of an instance reads.
+const emu64::JointMatrices& joint(const Instance& in, uint32_t index) {
+    REQUIRE(index < in.indices.size());
+    const emu64::MeshVertex& v = in.vertices[in.indices[index]];
+    REQUIRE(v.joints[0] < in.joints.size());
+    return in.joints[v.joints[0]];
+}
+
 void check_mat34(const sl_mat34& m, const float (&e)[3][4]) {
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 4; ++c)
@@ -274,7 +291,7 @@ void check_mat34(const sl_mat34& m, const float (&e)[3][4]) {
 bool same(const sl_emu64_draw_material& a, const sl_emu64_draw_material& b) {
     return a.material.id == b.material.id && std::memcmp(&a.params, &b.params, sizeof a.params) == 0 &&
            a.textures == b.textures && a.cull_all == b.cull_all && a.combine_path == b.combine_path &&
-           a.texture_matrices == b.texture_matrices &&
+           a.texture_matrices == b.texture_matrices && a.normal_matrices == b.normal_matrices &&
            std::memcmp(a.texture_mtx, b.texture_mtx, sizeof a.texture_mtx) == 0;
 }
 
@@ -358,6 +375,12 @@ TEST_CASE("kit emu64 replay: G_POPMTX leaves NONSHARED and model_view_mtx stale,
     check_model(in, 7, Out{{0, 28, 42}, {0, -8, 0}}, S[1]);
     check_model(in, 8, Out{{10, 22, 30}, {-8, 0, 0}}, T[0]); // the same entry under M1
     CHECK_EQ(f.replay.counts().pops_below, 0u);
+
+    // A current capture's address is the G_MTX that set its level: op 0's after the pop; NONSHARED's is the last
+    // G_MTX's, op 1's.
+    CHECK_EQ(joint(in, 0).address, addr(&m1));
+    CHECK_EQ(joint(in, 3).address, addr(&m3));
+    CHECK_EQ(joint(in, 8).address, addr(&m1));
 }
 
 TEST_CASE("kit emu64 replay: section materials are the materials object's for the same commands one by one") {
@@ -729,4 +752,32 @@ TEST_CASE("kit emu64 replay: the view changes at a projection G_MTX, G_MV_VIEWPO
     CHECK_EQ(s.width, 300u);
     CHECK_EQ(s.height, 200u);
     CHECK_EQ(r.views[3].viewport.left, 20.0f);
+}
+
+TEST_CASE("kit emu64 replay: owner markers reach the visitor in order and end models; addresses after a reset") {
+    Fixture f;
+    const N64Mtx m1 = n64(m1_rows);
+    const std::vector<Gfx> list = {
+        vtx(0, 3, S),  // 0: no G_MTX since the reset: address 0
+        tri1(0, 1, 2), // 1
+        owner(0x1234), // 2: ends the model
+        mtx(mv_load, m1),
+        vtx(0, 3, S),                      // 4: the load's capture: op 3's G_MTX
+        tri1(0, 1, 2),                     // 5
+        owner(0),                          // 6: a close, which ends the model too
+        tri1(0, 1, 2),                     // 7
+        gfx(cmd(0x00) | 0x52 << 16, 0x99), // 8: another tag: nothing
+        end_dl,
+    };
+    f.add_static(list);
+    f.add_static(S, 3);
+    const Recorder r = f.run(list.data());
+    CHECK_EQ(std::string(r.events.begin(), r.events.end()), std::string("ioioi"));
+    REQUIRE_EQ(r.owners.size(), size_t{2});
+    CHECK_EQ(r.owners[0], uint64_t{0x1234});
+    CHECK_EQ(r.owners[1], uint64_t{0});
+    REQUIRE_EQ(r.instances.size(), size_t{3});
+    CHECK_EQ(joint(r.instances[0], 0).address, uintptr_t{0});
+    CHECK_EQ(joint(r.instances[1], 0).address, addr(&m1));
+    CHECK_EQ(joint(r.instances[2], 0).address, addr(&m1));
 }

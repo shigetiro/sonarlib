@@ -482,6 +482,8 @@ TEST_CASE("kit emu64 materials: texture_matrix's matrices from the tile and G_TE
         textured(t, 0);
         const sl_emu64_draw_material out = t.draw();
         CHECK_EQ(out.texture_matrices, 1);
+        // texture_matrix's generator reads coordinates, not the normal.
+        CHECK_EQ(out.normal_matrices, 0);
         CHECK(equal(out.texture_mtx[0], {{{1.0f / 512, 0, 0, 0.03125f}, {0, 1.0f / 128, 0, 0.125f}, {0, 0, 1, 0}}}));
         CHECK(equal(out.texture_mtx[1], identity));
         CHECK_EQ(t.combiner.texgens[0].source, SL_TEXGEN_FROM_TEXCOORD0);
@@ -534,6 +536,8 @@ TEST_CASE("kit emu64 materials: texture_gen's normal generators through the look
     // The look-at's rows over 128, mapped from -1..1 to 0..1, at 2^21 / 32 / 64 = 1024, from the corner 2 texels in
     // and over the tile's 16 x 4.
     CHECK_EQ(out.texture_matrices, 1);
+    // texture_gen's generator 0 reads the normal.
+    CHECK_EQ(out.normal_matrices, 1);
     CHECK(equal(out.texture_mtx[0], {{{16, 0, 0, 31.875f}, {0, -64, 32, 128}, {0, 0, 0, 1}}}));
     CHECK_EQ(t.combiner.texgens[0].type, SL_TEXGEN_MATRIX);
     CHECK_EQ(t.combiner.texgens[0].source, SL_TEXGEN_FROM_NORMAL);
@@ -553,6 +557,8 @@ TEST_CASE("kit emu64 materials: texture_gen's normal generators through the look
     CHECK_EQ(t.textures->commands.dirty, 0xFF);
     out = t.draw();
     CHECK_EQ(t.combiner.texgens[0].source, SL_TEXGEN_FROM_TEXCOORD0);
+    CHECK_EQ(out.texture_matrices, 1);
+    CHECK_EQ(out.normal_matrices, 0);
     CHECK_EQ(out.texture_mtx[0].m[2][2], 1.0f);
 }
 

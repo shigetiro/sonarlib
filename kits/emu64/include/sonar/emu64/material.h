@@ -30,7 +30,8 @@
      mesh never has, and gives 0 as GX does. Generators 0 and 1 keep what emu64 last set them to: coordinates 0
      through no matrix, as emu64_init and a texture rectangle leave them; through the 2x4 matrix texture_matrix
      makes from the tile's corner, size and shifts and G_TEXTURE's scales; or, under G_TEXTURE_GEN, the normal
-     through the 3x4 one texture_gen makes with the look-at. The normal's model-view matrix is the draw path's.
+     through the 3x4 one texture_gen makes with the look-at. The normal reaches it in world space, by its joint's
+     normal matrix, so the recorder multiplies the 3x4 matrix by the camera's rotation (normal_matrices).
    - A triangle's decal under othermode low's ZMODE_DEC, with G_ZBUFFER and without G_DECAL_EQUAL, moves its depth
      by -0.0001 under G_DECAL_LEQUAL and +0.0001 under G_DECAL_GEQUAL (sl_material_desc.depth_offset), as
      set_position moves its vertices.
@@ -88,6 +89,7 @@ typedef struct sl_emu64_draw_material {
     uint8_t cull_all;          /* 1: GX_CULL_ALL, under which triangles draw nothing, and lines still draw */
     uint8_t combine_path;      /* sl_emu64_combine_path of the last combine mode emu64 mapped */
     uint8_t texture_matrices;  /* bit n: coordinate generator n reads through texture_mtx[n] */
+    uint8_t normal_matrices;   /* bit n: generator n reads the normal (texture_gen), a subset of texture_matrices */
     sl_mat34 texture_mtx[2];   /* generator 0's and 1's matrix: a 2x4's rows with row 2 (0, 0, 1, 0), a normal
                                   generator's 3x4, or, with its bit clear, the identity */
 } sl_emu64_draw_material;

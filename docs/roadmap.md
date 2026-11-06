@@ -1126,14 +1126,14 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - **`kits/vi`:**
     - `sl_vi_init` registers one runtime retrace callback. For retrace index i, it runs the following with count = (uint32_t)(i + 1), which equals `sl_vi_retrace_count()` there:
       1. the pre-retrace callback, if set, with count;
-      2. a pending flush takes effect: the next frame buffer becomes the current one, and the black set last becomes the black in effect;
+      2. a pending flush takes effect: the frame buffer and black as they were at the flush become the current ones;
       3. the post-retrace callback, if set, with count.
     - `sl_vi_wait_for_retrace` is `sl_retrace_wait(NULL)`, with its errors, including `SL_ERROR_UNSUPPORTED` from a callback or interrupt context. With os, a game thread other than the tick thread returns after the retrace's callbacks have run.
-    - `sl_vi_retrace_count` is the low 32 bits of `sl_retrace_count`.
+    - `sl_vi_retrace_count` is the low 32 bits of `sl_retrace_count`. It is 1 or more once the kit can start, since `sl_runtime_start` fires retrace 0 (`runtime.cpp:58`). Unlike `VIInit` (`vi.c:395`), init does not reset it: there is one retrace clock.
     - The setters return the previous callback. NULL means none.
-    - `sl_vi_set_next_frame_buffer` and `sl_vi_set_black` take effect at the first retrace after the next `sl_vi_flush`. `sl_vi_next_frame_buffer` returns the last frame buffer set, at once.
+    - `sl_vi_set_next_frame_buffer` and `sl_vi_set_black` take effect at the first retrace after the next `sl_vi_flush`. The flush snapshots them, as `VIFlush` copies its registers to the shadow set (`vi.c:841-857`): a set made after a flush, before its retrace, waits for the next flush. `sl_vi_next_frame_buffer` returns the last frame buffer set, at once.
     - After `sl_vi_init`, black is in effect (1) and both frame buffers are NULL, as `VIInit` leaves them (`vi.c:451`).
-    - `sl_vi_tv_format` is the desc's format.
+    - `sl_vi_tv_format` is the desc's format, with DEBUG read as NTSC and DEBUG_PAL as PAL, as `VIGetTvFormat` folds them (`vi.c:944-966`).
     - `sl_vi_dtv_status` is 1 while `sl_os_settings`' `component_cable` is on, and 0 otherwise.
     - Every function but init and shutdown is lock-free and safe on any thread and in the callbacks.
   - **`kits/pad`:**
@@ -1147,7 +1147,9 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - **The motor:**
       - `sl_pad_control_motor` sends the command to `sl_input_rumble(channel, …)`. STOP, RUMBLE and STOP_HARD map to `SL_INPUT_RUMBLE_STOP`, `_START` and `_HARD_STOP`.
       - STOP_HARD becomes STOP while the spec is below 2 (`Pad.c:461`).
-      - `sl_pad_control_all_motors` checks all four commands before sending any.
+      - `sl_pad_control_motor` checks its arguments first: a channel below 0 or past 3, or a command past 2, gives `SL_ERROR_INVALID_ARGUMENT`. Then `SL_ERROR_NOT_INITIALIZED` before `sl_pad_init`. Otherwise it returns `sl_input_rumble`'s result.
+      - `sl_pad_control_all_motors` gives `SL_ERROR_INVALID_ARGUMENT` for NULL commands. It checks all four commands before sending any, then sends all four and returns the first error, or `SL_OK`.
+      - `sl_pad_init` always returns `SL_OK`. `sl_pad_read(NULL)` reads nothing and returns 0.
     - The kit keeps its state in atomics. `sl_pad_read` is a game-side call of `input`'s, and the motor calls are safe on any thread.
 - **Leaves out:**
   - VI: `VIGetNextField`, `VIGetCurrentLine`, `VISetTrapFilter`, `VISetGamma` and `VIEnableDimming`, which Melee, Twilight Princess and Phantasy Star Online call, until a port needs them. Also anything a render mode configures.
@@ -1158,17 +1160,18 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - Init:
       - `sl_vi_init` before the runtime runs gives `SL_ERROR_NOT_INITIALIZED`, and twice gives `SL_ERROR_ALREADY_INITIALIZED`.
       - After `sl_vi_shutdown` no callback runs, and init works again.
-    - Without os, n calls of `sl_vi_wait_for_retrace` give `sl_vi_retrace_count()` n, equal to the runtime's count.
+    - Without os, each of n calls of `sl_vi_wait_for_retrace` raises `sl_vi_retrace_count()` by one from its value at init (1), and it equals the runtime's count after each call.
     - The callbacks:
       - pre and then post run once per retrace, with the runtime's index + 1, and `sl_vi_retrace_count()` gives the same inside them;
       - each setter returns the previous callback, and NULL stops it.
     - Latching:
       - a next frame buffer and black, set without a flush, change nothing at the next retrace;
       - after a flush, the pre-retrace callback still sees the old ones, and the post-retrace callback sees the new;
-      - `sl_vi_next_frame_buffer` gives the new one at once.
+      - `sl_vi_next_frame_buffer` gives the new one at once;
+      - a set made after a flush, before its retrace, is not taken at that retrace.
     - The state after init is black 1 with NULL frame buffers.
     - With os: the callbacks run in interrupt context (`sl_os_irq_active`). A game thread other than the tick thread, waiting in `sl_vi_wait_for_retrace`, returns after both callbacks of its retrace ran. The wait from a callback gives `SL_ERROR_UNSUPPORTED`.
-    - `sl_vi_tv_format` is the desc's. `sl_vi_dtv_status` follows `component_cable` through `sl_os_settings_set`.
+    - `sl_vi_tv_format` is the desc's, with DEBUG giving NTSC and DEBUG_PAL giving PAL. `sl_vi_dtv_status` follows `component_cable` through `sl_os_settings_set`.
     - `vi_c.c` compiles `vi.h` as C.
   - **`kit_pad`** (unit). `input` is started with a backend that records rumble. A gamepad is added and its events are reported through `sl_input_device_add` and `sl_input_device_event`, and partitions are begun with `sl_input_begin_retrace` and `sl_input_begin_tick`.
     - Before `sl_pad_init`, every channel reads `SL_PAD_ERR_NO_CONTROLLER` with zero fields, and the result is 0.
@@ -1184,7 +1187,8 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
       - STOP reaches it with intensity 0;
       - STOP_HARD reaches it with `hard_stop` 1, and after `sl_pad_set_spec(1)` with 0;
       - `sl_pad_control_all_motors` reaches each port;
-      - a bad channel or command gives `SL_ERROR_INVALID_ARGUMENT` and sends nothing.
+      - a bad channel (negative or past 3), a bad command or NULL commands give `SL_ERROR_INVALID_ARGUMENT` and send nothing, before init too;
+      - with input stopped, `sl_pad_control_motor` returns input's error.
     - `pad_c.c` compiles `pad.h` as C, with the layout assertions.
   - **Gates:** dev `check-tests`, ci-clang without warnings, clang-format clean.
 - **Docs:**

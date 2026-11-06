@@ -168,13 +168,14 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 6i (done) | Frame captures: a submitted frame flattened into triangles with their evaluated vertices, materials and textures by content, and two captures compared | Synthetic tests: a skinned, lit, generated draw agrees with the same triangles baked, a difference is named by triangle, vertex and field, and the GX front end agrees with the same scene recorded natively |
 | 6j (done) | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
 | 6k | A window: retraces on time in normal mode while the tick thread waits in `os`, the game's main on a game thread of its own, and `ac_port --window` | `runtime_os` in normal mode; `ac_port_play` unchanged; `ac_port_window` on a headless window |
-| 6l | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
+| 6l | The game's sound: its own engine (jaudio_NES) on the host, its sequences, banks and waves read as the console read them, under `--window` | `--window` plays the boot's and the title's music without a fault; the AI/DSP glue's tests unchanged |
+| 6m | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
 | 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6k are specified in [Step specs](#step-specs) below. Steps 6l and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6k are specified in [Step specs](#step-specs) below. Steps 6l, 6m and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -612,7 +613,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - `emu64_c.c` compiles `emu64.h` as C.
 - **Docs:** rendering.md (Retained models, the emu64 paragraph: the entry points and stats).
 
-#### Steps 6b to 6l: from packages to the first goldens
+#### Steps 6b to 6m: from packages to the first goldens
 
 Step 6 was one row, "port glue and a runnable program", until 6a took the kit's entry points. The rest is ten steps, in this order, each specified in a document change of its own before it starts. The port's `port` branch at 8404023e links no executable yet and has no DVD, VI, PAD or GX symbols; its `port-old` branch had them through adapters on the disc image and the GX front end, and is a record of what the port needs, never a source. Disc data reaches the game through the importer's packages from the first frame on, with no converters at load as an interim. The SDK's own GX units serve only the files `seam-policy.toml` lists and the differential test; emu64 in the program is the kit. VI and PAD are kits of their own, for any GameCube port ([decisions.md](decisions.md) D44).
 
@@ -638,7 +639,9 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 
 **6k: a window,** specified in full in [Step 6k](#step-6k-a-window) below. Goldens need the presenter on the main thread and the game off it, and a player needs to see the game, so the window comes first.
 
-**6l: the first port goldens.** ([validation.md](validation.md), Port goldens)
+**6l: the game's sound.** Step 6k's first window run with sound crashed in the game's own sound engine within seconds of boot: jaudio_NES's sequence player read a command no sequence holds (`MK_load` with table type 209, then `__Link_BankNum` on no table, `track.c` and `system.c`). No run had reached that engine before: headless runs never start sound, and the AI/DSP glue's tests (`ac_ai_dsp_port`, `ac_audio_port`) drive the glue, not the game's sequences. So 6k ships without sound, and this step brings it up: the game's sequences, banks and waves read on the host as the console read them, until `--window` plays the boot's and the title's music.
+
+**6m: the first port goldens.** ([validation.md](validation.md), Port goldens)
 
 - **Does:** frames from boot, keyed by game events, compared with Dolphin's at 1x with enhancements off.
 - **Decided (2026-11-06):** Dolphin is `dolphin-emu-nogui` built from upstream's tag 2609, outside both repositories, run with `-p headless` and PNG frame dumps. The first goldens are no-input boot frames up to play's first frame, with a fixed clock and memory card on both sides and no movie; input replays are a later step. Frames are keyed by game events, not ticks: Dolphin's DVD reads take time and the port's do not, so the same frame falls at different ticks (the port shows the Nintendo logo for 335 frames, Dolphin for about 465). The keys are game variables, read in Dolphin through upstream's MemoryWatcher at addresses from the decomp's symbols, the REL's through the OS module list, and natively in the port; `tools/capture` proves its mapping from dumped PNG to key. The scenes: the boot logo's fade-in frames, a held frame, the first fade-out frames, and play's first frame. The goldens are made by the test: the port's `ctest` runs `tools/capture` with Dolphin and the player's disc and caches the PNGs in the build tree, keyed by Dolphin's version, the disc's SHA-1 and the capture settings, and the test is skipped without Dolphin or the disc. Nothing derived from the game is committed ([porting-model.md](porting-model.md), Bring your own game).
@@ -813,7 +816,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - `tex_boy.bin`, `pallet_boy.bin` and `face_boy.bin` (`m_player_lib.c`).
   - The trace could not rule out the first frame reading villagers' names and messages: `npc_name_str_table.bin`, `message_data_table.bin` and `message_data.bin`, in `forest_2nd.arc`. They are imported too.
   - `foresta.rel.szs` is not read once `LoadLink` is replaced (`boot.c:178`), and `/static.map` is only named.
-- **Settled here**, from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens):
+- **Settled here**, from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens):
   - **Archives stay whole.** Each `.arc` is one entry: the archive, with its directory converted to the host's layout and byte order, which the game's own JKR code reads as written. No Portability edit is needed.
     - The files cannot be entries of their own. The game mounts archives by name and reads their files through ARAM addresses, adding offsets to them (`JW_GetAramAddress`, `jsyswrap.cpp:433`), and `JKRCompArchive` depends on the directory's order.
     - `SDIFileEntry`'s `mData` (`JKRArchive.h:114`) makes an entry 0x18 bytes on a 64-bit host, against the console's 0x14. So the importer lays the directory out again at the host's sizes, through the game's own structure types, and the file data keeps every offset.
@@ -1025,7 +1028,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - `kits/vi` puts the Dolphin SDK's video library on the runtime's retrace clock: retrace waits, the retrace count, and the pre- and post-retrace callbacks at each virtual retrace.
   - `kits/pad` puts the pad library on `input`: reads in the SDK's `PADStatus` layout, sampled at their partition's deadline, and the motor through rumble.
   - A port's glue defines the SDK's functions on them, as it does on `kits/dolphin_os` and `kits/card`. Animal Crossing's glue is step 6f's. This step changes sonarlib only.
-- **Settled here,** from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens):
   - **VI's functions:**
     - The kit takes `VIWaitForRetrace`, `VIGetRetraceCount`, the two callback setters, `VISetNextFrameBuffer`, `VISetBlack`, `VIFlush`, the frame buffer getters, `VIGetTvFormat` and `VIGetDTVStatus`.
     - The retrace interrupt is the SDK's (`vi.c:165-216`): the count goes up, the pre-retrace callback runs, flushed settings take effect, then the post-retrace callback runs and waiting threads wake. The runtime's retrace callback does this, in interrupt context when os runs.
@@ -1270,7 +1273,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6f: the port's program, to play's first frame
 
 - **Does:** Animal Crossing builds as one executable, `ac_port`, and runs on sonarlib headless, in deterministic mode, from boot to play's first frame, reading the disc's data from step 6c's package. emu64's entry points do nothing yet (step 6g), and the SDK's GX units write into a sink that counts and discards (step 6h hands it to the GX front end). The game runs silent. This step changes the port, sonarlib's docs, and base's system allocator, which must not reach a game's `operator new`.
-- **Settled here,** from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens). Linking the game today leaves 144 symbols undefined: DVD, VI and PAD's, 97 of GX's, and `cKF_Animation_R_getDataTable`, `getFixedTable`, `getFlagTable` and `getKeyTable`, `guScaleF`, `guTranslateF`, `_f_rodata`, `_e_data` and `sl_card_graphics_layout`, with `__dso_handle` and `_GLOBAL_OFFSET_TABLE_` from the partial link. Each is settled below.
+- **Settled here,** from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens). Linking the game today leaves 144 symbols undefined: DVD, VI and PAD's, 97 of GX's, and `cKF_Animation_R_getDataTable`, `getFixedTable`, `getFlagTable` and `getKeyTable`, `guScaleF`, `guTranslateF`, `_f_rodata`, `_e_data` and `sl_card_graphics_layout`, with `__dso_handle` and `_GLOBAL_OFFSET_TABLE_` from the partial link. Each is settled below.
   - **What is linked:**
     - the SDK's GX units, except `GXFifo.c` (see The GX units);
     - not emu64's `emu64.c`: the glue defines what the game calls from it (see emu64's entry points). `emu64_utility.c` and `emu64_print.cpp` stay;
@@ -1371,7 +1374,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6g: emu64 on the kit
 
 - **Does:** the port's emu64 glue records each of emu64's tasks into a frame on `kits/emu64`, so the program of step 6f records play's first frame on the null sink, with a frame hash fixed across runs. sonarlib gains the executable's static data ranges, for a kit's static lists, and `kits/emu64` the copy clear; the port gains the owner markers at `Actor_draw`, the edits on the kit's path, and the render module's start.
-- **Settled here,** from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens):
   - **The executable's static data.** emu64's texture cache, and so the kit, takes a list as static when it lies in the executable's read-only or initialized data (`_f_rodata` to `_e_data`, `emu64.c:344-353`) or in a range `emu64_texture_cache_data_entry_set` registers. On the host the game is linked into the executable, so its static data, foresta's included, lies in the executable's image: `boot.c`'s registration of foresta's loaded module (`LoadLink`, `src/static/boot.c:213-224`) never runs once `LoadLink` calls `ac_foresta_main` (`:178-183`), and needs none. The image's data ranges are a host question any port of a kit with static lists asks, so `mem` answers it:
 
     ```c
@@ -1420,11 +1423,11 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - `sl_emu64_static_range` for each range `sl_mem_image_data` gives;
     - no `sl_render_present`: the null sink checks and hashes each frame at submit, and nothing is shown. A window, the presenter and the GPU sink are later steps'.
 
-    The configuration [validation.md](validation.md) (Port goldens) sets for goldens, a virtual display on the GPU sink, is step 6l's; this step's run is headless, on the null sink, with no audio and no input, deterministic as step 6f's.
+    The configuration [validation.md](validation.md) (Port goldens) sets for goldens, a virtual display on the GPU sink, is step 6m's; this step's run is headless, on the null sink, with no audio and no input, deterministic as step 6f's.
 - **Files:**
   - sonarlib: `include/sonar/mem.h`; `src/core/dump/image.hpp`, `image.cpp`; `src/core/mem/arena.cpp` or a new `src/core/mem/image.cpp` for `sl_mem_image_data`; new `tests/unit/core/mem_image_test.cpp`; `tests/unit/core/c_headers.c` if it lists mem.h's declarations; `kits/emu64/include/sonar/emu64/emu64.h`, `src/emu64.cpp`, `src/record.hpp`, `src/record.cpp`, `src/replay.cpp`, `tests/emu64_test.cpp`, `tests/record_test.cpp`, `tests/replay_test.cpp`; the CMake files that list them.
   - The port (a branch from step 6f's): `port/adapter/emu64_glue.c`, `main.c`, new `include/port/emu64_glue.h`; `port/CMakeLists.txt` (`sonar::kit_emu64`); `include/PR/gbi.h`; `src/system/sys_matrix.c`; `src/game/m_actor.c`; `src/game/m_address_ovl.c`; `src/static/JSystem/JFramework/JFWDisplay.cpp`; `port/tests/play_test.cmake`; `port/README.md`.
-- **Leaves out:** presenting, a window and the GPU sink; the GX seam, so `JFWDisplay`'s, J2D's and `m_play`'s own GX draws, the EFB copies included, still go to step 6f's discarding sink (step 6h); the differential test (steps 6i and 6j); goldens (step 6l); owners other than actors (players and the camera's targets are actors; effects, the field and the sky draw unowned until step 9's snap counts show they need owners); `sl_emu64_destroy` at exit, as the program ends with `_Exit`.
+- **Leaves out:** presenting, a window and the GPU sink; the GX seam, so `JFWDisplay`'s, J2D's and `m_play`'s own GX draws, the EFB copies included, still go to step 6f's discarding sink (step 6h); the differential test (steps 6i and 6j); goldens (step 6m); owners other than actors (players and the camera's targets are actors; effects, the field and the sky draw unowned until step 9's snap counts show they need owners); `sl_emu64_destroy` at exit, as the program ends with `_Exit`.
 - **Proof:**
   - **`mem_image`** (sonarlib): an initialized static array and a `const` one lie in a range `sl_mem_image_data` gives, and a zero-initialized static array, a function and a heap block in none; the ranges are in address order and do not overlap; a `max` below the count writes `max` and returns the count; on a host that is not ELF it returns 0 and the test checks only that.
   - **`kit_emu64`:** a task after `sl_emu64_set_clear(0xFF000080, 0xFFFFFF)` with two views presents its first view clearing colour (1, 0, 0, 128/255) and depth 1, and its second not clearing (`sl_resolved_frame`'s `views`); before any `sl_emu64_set_clear` no view clears; a `z` above 0xFFFFFF clears to 1; a NULL emu does nothing.
@@ -1441,7 +1444,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6h: the GX seam
 
 - **Does:** the SDK's GX units, compiled on the host since step 6f, now feed the GX front end. Their command bytes go to `sl_gxf_commands`, and the front end records its draws into the same frame as the kit's. One frame runs from `JW_BeginFrame` to `JW_EndFrame`: JFWDisplay's clear and fader, J2D, `JUTResFont` and the rest of the seam files draw around emu64's task, as they did on the console. `tools/seam-audit` gets its first form. The port's `seam-policy.toml` lists every file the build compiles that uses GX, and the audit runs as a port test.
-- **Settled here,** from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens):
   - **One frame for both recorders.**
     - On the console, the GX draws of a frame fall on both sides of emu64's task (`jsyswrap.cpp`, `JW_BeginFrame` and `JW_EndFrame`):
       - `JW_BeginFrame` runs JFWDisplay's `endFrame` and `beginRender`. These copy the previous frame out with its clear (`exchangeXfb_double`, `JFWDisplay.cpp:127-154`), or draw `clearEfb`'s quad, then `preGX`.
@@ -1611,7 +1614,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6i: frame captures
 
 - **Does:** core can flatten a submitted frame into a capture: every draw's triangles in clip space, with the colors and texture coordinates its combiner reads, after lighting and the coordinate generators, and each draw's material, values and textures by description and content. Two captures compare triangle by triangle, and the first difference is named by triangle, vertex and field. A capture depends only on what was recorded, not on the sink, so two recorders that draw the same thing in different ways, such as a kit with GPU skinning, lighting and generators and the GX front end with everything done on the CPU, give equal captures. Step 6j's differential test is built on it. Nothing here is Animal Crossing's.
-- **Settled here,** from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens):
   - **The flag.** `SL_RENDER_CAPTURE_FRAMES 0x4u` (render.h, `sl_render_desc.flags`). With it:
     - The renderer keeps a copy of each mesh's vertices and indices from `sl_mesh_create`, freed when the mesh is destroyed; NULL data is kept as zeros, as the GPU sink has it. Frame meshes are read from the frame.
     - Each texture's content hash is taken at `sl_texture_create` (below); its texels are not kept.
@@ -1791,7 +1794,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6j: the emu64 differential test
 
 - **Does:** with `--diff`, `ac_port` draws every emu64 task twice from the same game state: through the kit, as every run does, and through the original emu64 (`src/static/libforest/emu64/emu64.c`), built into the program beside it, drawing through the SDK's GX units into a second GX front end. Each of the two goes into a frame of its own, captured as step 6i has it, and the two captures are compared. A difference is named by its tick, triangle, vertex and field, and by the kit's display list and command that drew it. Without the flag, nothing of the reference runs and the run's line is step 6h's but for the hash, which the fixes the test led to move (What the first run found, below). This answers the roadmap's question 4 for the path from boot to play's first frame ([decisions.md](decisions.md) R21).
-- **Settled here,** from the list in [Steps 6b to 6l](#steps-6b-to-6l-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6m](#steps-6b-to-6m-from-packages-to-the-first-goldens):
   - **The reference in the program.**
     - `emu64.c` is a unit of `ac_game` again: `port/CMakeLists.txt` drops it from `replaced_sources`, and it builds as the console's build has it, as C++ (`configure.py`, `-lang=c++`), with the files it includes (`emu64_utility.c`, `emu64_print.cpp`).
     - **Its C entry points** keep the console's code and take other names, through the source's compile definitions as `boot.c`'s `main` does (`port/CMakeLists.txt`): `emu64_init`, `emu64_cleanup`, `emu64_taskstart`, `emu64_set_ucode_info`, `emu64_set_first_ucode`, `emu64_refresh`, `emu64_texture_cache_data_entry_set`, `emu64_set_aflags`, `emu64_get_aflags` and `FrameCansel` each become `emu64_ref_` followed by the rest of the name after `emu64_` (`emu64_ref_init`, …), and `FrameCansel` `emu64_ref_FrameCansel`. The macros rename the class's members of the same names within the unit too, which is harmless: nothing else includes `emu64.hpp`. The glue keeps the game's names (`emu64_glue.c`), so nothing collides. The game reads `FrameCansel` (`jsyswrap.cpp:327`) and nothing writes it, so the glue's stays the game's and the reference's stays 0.
@@ -1868,7 +1871,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
       - **The kit's test:** a plain combine whose test passes draws plain at its first replay and by `combine_tev` at its second, a second program over the same list included; one whose test fails draws plain both times; a range marked written draws plain again; a list that is not static draws plain each time.
       - **The default run's hash, as built, did not move.** Play's task draws 39 combines as their rewrites, one of them with fewer stages, and its instances' materials are the same with and without the rule; the builder did not find why the one's draws leave the hashed frame as it was. Without the rule, the `--diff` run differs again at triangle 1033.
     - **`compiles 923`** under `--diff`, against 920 without, is not the heaps' move. The reference rewrites the display lists it runs, as the console's emu64 does: `dl_G_SETCOMBINE` turns the command into `G_SETCOMBINE_TEV` or `G_SETCOMBINE_NOTEV` in place (`replace_combine_to_tev`, `emu64.c:1094-1235`, `:3923-3925`). After the next `emu64_refresh`, the kit's three programs over those lists fail their hash and compile again. Kept as it is: it is the console's own emu64 behaviour, a later task on the console reads the rewritten commands too, and the kit reads them as it reads every command. So under `--diff` the kit also replays the rewritten forms, which a default run never shows it. The count is not compared.
-    - **The frame hash depends on where the heaps lie.** Carving the reference's buffers from the arena without `--diff` gives the same compiles and a different hash (`b0908703fcfa577c`). Left for step 6l, whose goldens must say what a hash may depend on.
+    - **The frame hash depends on where the heaps lie.** Carving the reference's buffers from the arena without `--diff` gives the same compiles and a different hash (`b0908703fcfa577c`). Left for step 6m, whose goldens must say what a hash may depend on.
   - **The report.** A kit draw's label (`sl_frame_label`, below) is the host address of the command that made it. The glue names it:
     - in one of the task's eleven lists (`emu64_glue.c`'s `list_fields`, of `game_class_p->graph`, between the list's `buf_p` and `head_p`): the list's field name less `_thaga` and the command's index, `polygon_opaque 412`;
     - in main memory or an image data range: `static` and its GX address, found as `ac_gx_address` finds it but not counted;
@@ -1889,8 +1892,8 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - `port/adapter/emu64_glue.c`, `dolphin_gx.c`, `dolphin_os.c` (the buffers), `main.c`, `include/port/gx_sink.h`, `include/port/emu64_glue.h`;
     - `port/CMakeLists.txt`, new `port/tests/diff_test.cmake`, `port/seam-policy.toml` (one transitional entry, `src/static/libforest/emu64/`: `emu64.c` calls GX, and `emu64_utility.c` and `emu64_print.cpp`, which it includes, name GX's types), `port/README.md`.
 - **Leaves out:**
-  - Goldens and Dolphin (step 6l).
-  - Ticks past play's first frame: the run ends there, as every run does until input replays (step 6l).
+  - Goldens and Dolphin (step 6m).
+  - Ticks past play's first frame: the run ends there, as every run does until input replays (step 6m).
   - GX lists inside emu64's display lists: the kit's replay does not run them (step 10), and the reference does (`emu64.c:3363`). None is on the path (step 6h).
   - Moving the reference out of `ac_port`, which M6's done list needs once the port's build links no GX front end (Seam complete, step 10; [M6](#m6-first-port-animal-crossing)).
 - **Proof:**
@@ -1911,7 +1914,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 
 #### Step 6k: a window
 
-- **Does:** `ac_port --window` opens a window and shows Animal Crossing in real time, from boot on, with its sound on the default audio device and its pads on the keyboard and gamepads, until the window is closed. Input and audio need no new work: the port's PAD glue reads `kits/pad`, and its AI and DSP glue play `kits/jaudio`'s frames through `audio`; headless runs just never start them. Every other run stays step 6j's: headless, deterministic, silent, on the null sink, with the same play line. Two things make it possible:
+- **Does:** `ac_port --window` opens a window and shows Animal Crossing in real time, from boot on, with its pads on the keyboard and gamepads, until the window is closed. Input needs no new work: the port's PAD glue reads `kits/pad`; headless runs just never start it. Sound is step 6l's (`--window` below, Sound). Every other run stays step 6j's: headless, deterministic, silent, on the null sink, with the same play line. Two things make it possible:
   - **sonarlib:** in normal mode, the runtime's idle driver fires each retrace on time while the tick thread waits in os. Step 6e left this out.
   - **The port:** boot's main moves off the process's main thread onto a game thread of its own, which starts the runtime. The main thread stays outside the CPU model and presents, as [architecture.md](architecture.md) and [time-and-interpolation.md](time-and-interpolation.md) (Game-thread mode) have it.
 - **Why:** run in normal mode today, the program hangs at boot. The tick thread, boot's main thread, spends its life waiting on queues in os (`msleep(2500)`, `boot.c:262`; `mainproc`'s loop on `irqMgrMsgQueue`). Every other thread waits on the retrace interrupt or on what it wakes. In normal mode a retrace fires only inside a wait that drives (`runtime.h`, Retraces), so none fires. A window needs normal mode, since its pacing runs on the host's clock (`sl_loop_desc.window`, `runtime.h`). The presenter is for the main thread (`render.h`, `window.h`), and the main thread is boot's today.
@@ -1934,7 +1937,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - The render module starts on the GPU sink at 640x480, with `SL_RENDER_HASH_FRAMES` (and `SL_RENDER_CAPTURE_FRAMES` under `--diff`).
     - One window: title `Animal Crossing`, 1280x960, windowed, VSync.
     - Input: `sl_input_init(NULL)` after the window system, with the GameCube profile's default bindings. Keyboards and mice join port 0 and gamepads the first free port, as the window's pump reports them, so channel 0 is the keyboard until a gamepad arrives. The keys are input's defaults: WASD the stick, IJKL the C-stick, Space A, Left Shift B, E X, Q Y, R Z, Return Start, the arrows the pad's cross, 1 and 3 the triggers. Rebinding waits for the settings menus.
-    - Audio: `ac_audio_init` with the device sink, before the game's `AIInit`, so the game is heard; it keeps the glue's alarm pacing. A machine with no audio device runs silent: the glue reports it, as today.
+    - Sound: not started (found building this step). The first run with `ac_audio_init` on the device sink crashed within seconds of boot in the game's own sound engine, as step 6l (above) says; the same run without it reaches play and runs on. So `--window`, like the headless runs, never calls `ac_audio_init`, and step 6l starts it.
     - Each pass of the main loop runs `sl_window_pump` and `sl_input_update`, then ends the run if `sl_window_quit_requested` or the window's `close_requested` is set. Otherwise it calls `sl_window_frame_begin`, `sl_render_present(1.0f, NULL)` and `sl_window_present(window, 1.0f)`. Alpha 1 means interpolation is off and the latest submitted frame is shown; interpolation is step 9's.
     - The play line prints at play's first frame, and the run goes on: `ac_frame_end`'s `_Exit(0)` there (`emu64_glue.c`) applies to headless runs only.
     - The tick limit applies only when `--ticks` is given. Then the main loop ends the run once `sl_tick_count()` reaches it.
@@ -1969,8 +1972,9 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - Normal mode without os, and normal mode with os while the tick thread drives or runs outside os, are unchanged.
   - The port's headless runs: `ac_port_play`'s line and `ac_port_diff`'s lines are step 6j's.
 - **Leaves out:**
-  - Input and sound in headless runs: tests stay silent and read no devices.
-  - Saves (the memory card stays the glue's), rebinding, interpolation and resolution (step 9), and goldens (step 6l).
+  - Input in headless runs: tests read no devices.
+  - Sound, in every run: step 6l.
+  - Saves (the memory card stays the glue's), rebinding, interpolation and resolution (step 9), and goldens (step 6m).
   - The window's letterboxing and resizing beyond what the GPU sink's presenter already does.
   - A retrace that falls while the tick thread runs outside os in normal mode still waits for its next wait.
 - **Proof:**

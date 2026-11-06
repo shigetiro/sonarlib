@@ -1491,11 +1491,12 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
       - A range that would end past `0x20000000` is not mapped. It is logged at start-up with its size, and its pointers count as unmapped.
       - `OSInit` builds the table once main memory exists, before any thread but the main one runs, and it is read-only after.
     - **The functions.**
-      - `ac_gx_address(pointer)` is the pointer's GX address when it lies in main memory or a mapped range. Otherwise it is 0, counted in `unmapped`, as in step 6f.
+      - `ac_gx_address(pointer)` is the pointer's GX address when it lies in main memory or a mapped range. Otherwise it is 0, counted in `unmapped`, as in step 6f. A null pointer is no address: it gives 0 and is not counted.
       - `ac_gx_pointer(address)` turns an address back, or gives NULL.
       - The memory callback gives the host pointer for `address` when `[address, address + size)` lies within one region, and NULL otherwise. The front end counts a NULL as out of reach.
     - **The TLUT.** The front end masks a TLUT load's address to 25 bits (`gx_frontend.cpp:694`, as Dolphin does). So `GXInitTlutObj`'s site (`GXTexture.c:607`) writes `ac_gx_tlut_address(pointer)`: `ac_gx_address`, with an address at or past `0x02000000` counted as unmapped too. Main memory comes first so that a palette the game loads into its heaps, which fill from main memory's start, lies in reach; a palette past 32 MiB is counted, not truncated.
     - **Zero-initialized statics** lie in no range: `m_play`'s `gxbuf` and `prbuf` (`src/game/m_play.c:48-49`), for one. Their pointers count as unmapped.
+    - **`__GXInitGX`'s placeholder bases.** At boot, `__GXInitGX` sets every array's base to `gx` (`GXInit.c:271-273`), its own state (`&gxData`, a zero-initialized static, `GXInit.c:11-12`), and nothing reads an array before the game sets it. A Portability edit in that loop passes NULL, so the placeholders count as no address and `unmapped` stays a count of pointers the game draws from.
   - **`m_play`'s EFB copy.**
     - `copy_efb_to_texture` (`m_play.c:652-662`) builds its copy into a GX display list and calls that list from emu64's display list (`gGXCallDisplayList`, `gbi_extensions.h:926`). So on the port it reaches the kit, whose replay does not run GX lists (`replay.cpp:108`); that is step 10's, with J2D and EFB copies.
     - Its GX calls write into the list's buffer through the sink, as step 6f has them.
@@ -1525,6 +1526,11 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
       - The longest `path` that holds a file decides its entry.
     - **The scan:**
       - Each translation unit's own text is scanned, with comments and string and character literals blanked. Nothing is preprocessed, so both branches of a Portability edit count. Headers are not scanned.
+      - **Included sources.** A decomp often builds one unit out of several source files: `jsyswrapper.cpp` includes `jsyswrapper_main.cpp` (`src/static/libjsys/jsyswrapper.cpp:20`), and AC's actors include `.c` and `.c_inc` files. So a quoted `#include` of a file that is not a header (its extension is not `.h`, `.hh`, `.hpp`, `.hxx` or `.inl`) is followed:
+        - The path resolves as the compiler resolves a quoted include: the including file's directory, then the command's `-iquote` and `-I` directories in order (`-I dir` and `-Idir`; from `arguments`, or from `command` split at blanks with double quotes kept together), relative to `directory`. The first file that exists is the one.
+        - The included file is scanned as a file of its own: its uses, lines and entry are its own path's, not the unit's. It is scanned once however many units include it, and its own includes are followed the same way.
+        - One that resolves nowhere, or outside `--root`, is not scanned; it counts in `skipped`.
+        - The audit's unit test covers it: a listed included file is neither unlisted nor stale, and an unlisted one is reported at its own path and line.
       - A **name** of a category is an identifier made of one of its prefixes followed by an upper-case letter or a digit: `GXBegin` and `GXColor`, but not `GX_TF_CI4`. The game's display-list data carries those constants for emu64 in some 1,600 files, and they are no call into GX.
       - A **call** is a name followed, after blanks, by `(`.
       - An **include** is an `#include` whose path matches one of the category's headers.
@@ -1554,7 +1560,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - The port (a branch from step 6g's):
     - `port/adapter/dolphin_gx.c`, `dolphin_os.c` (`OSInit`'s table), `emu64_glue.c`, `main.c`, `include/port/gx_sink.h`, `include/port/emu64_glue.h`;
     - `src/static/jsyswrap.cpp`, `src/static/JSystem/JFramework/JFWDisplay.cpp` (step 6g's edit removed);
-    - `src/static/dolphin/gx/GXTexture.c`, `GXFrameBuf.c`;
+    - `src/static/dolphin/gx/GXTexture.c`, `GXFrameBuf.c`, `GXInit.c` (the placeholder bases);
     - `port/CMakeLists.txt`, new `port/seam-policy.toml`, `port/tests/play_test.cmake`, `port/README.md`.
 - **Leaves out:**
   - XFB copies and presenting (step 9).

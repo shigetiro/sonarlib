@@ -173,7 +173,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6i are specified in [Step specs](#step-specs) below. Steps 6j, 6k and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6j are specified in [Step specs](#step-specs) below. Steps 6k and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -633,19 +633,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 
 **6i: frame captures,** specified in full in [Step 6i](#step-6i-frame-captures) below. The differential test was one step; its comparison, which is core's and any port's, comes first.
 
-**6j: the emu64 differential test.** ([validation.md](validation.md), Differential tests)
-
-- **Does:** at each tick the test runs, the frame recorded through the kit and through the original emu64 drawing into the GX front end, from the same game state, compared through step 6i's captures.
-- **Must settle:** how the original emu64 is built beside the kit in the same program, through the SDK's GX units:
-  - its C entry points and `FrameCansel`, which collide with the glue's (`emu64_glue.c`);
-  - the 64-bit edits: `N64Mtx_to_DOLMtx`'s half reads (`emu64_utility.c:182-195`) as step 6g's word reads, `seg2k0`'s `(u32)` cast (`emu64.c:4131`), `tmem_swap` through `sl_int_divwu`, `_f_rodata` and `_e_data` (`emu64.c:353`) through `sl_mem_image_data`, and texel byte order in `texconv`'s RGBA16 and `tlutconv_rgba5551`;
-  - `texture_buffer_data` and `texture_buffer_bss` (`emu64.c:35-36`), zero-initialized and so outside GX's address space;
-  - the reference's GX bytes kept apart from the seam's: a second front end, the sink's buffer handed over at the switch, and GX's `gxData` saved and restored;
-  - the ucode calls the glue drops today, forwarded;
-  - the two frames from one game state: the kit's, then the reference's, each submitted and captured;
-  - the ticks, the comparison's tolerance and what it ignores; how a difference names its display list and command (`sl_frame_label` on the kit's draws);
-  - a flag on `ac_port`, with the default run's line unchanged.
-- **Docs:** validation.md (the emu64 differential test as built).
+**6j: the emu64 differential test,** specified in full in [Step 6j](#step-6j-the-emu64-differential-test) below.
 
 **6k: the first port goldens.** ([validation.md](validation.md), Port goldens)
 
@@ -1794,6 +1782,87 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - rendering.md: a "Captures" section after "Copies, render targets and readbacks": the flag, what a capture holds and how captures compare, labels.
   - validation.md: Differential tests names captures as the comparison.
   - render.h's flag comment, and render.hpp's allocation rule.
+
+#### Step 6j: the emu64 differential test
+
+- **Does:** with `--diff`, `ac_port` draws every emu64 task twice from the same game state: through the kit, as every run does, and through the original emu64 (`src/static/libforest/emu64/emu64.c`), built into the program beside it, drawing through the SDK's GX units into a second GX front end. Each of the two goes into a frame of its own, captured as step 6i has it, and the two captures are compared. A difference is named by its tick, triangle, vertex and field, and by the kit's display list and command that drew it. Without the flag, nothing of the reference runs and the run's line is step 6h's. This answers the roadmap's question 4 for the path from boot to play's first frame ([decisions.md](decisions.md) R21).
+- **Settled here,** from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens):
+  - **The reference in the program.**
+    - `emu64.c` is a unit of `ac_game` again: `port/CMakeLists.txt` drops it from `replaced_sources`, and it builds as the console's build has it, as C++ (`configure.py`, `-lang=c++`), with the files it includes (`emu64_utility.c`, `emu64_print.cpp`).
+    - **Its C entry points** keep the console's code and take other names, through the source's compile definitions as `boot.c`'s `main` does (`port/CMakeLists.txt`): `emu64_init`, `emu64_cleanup`, `emu64_taskstart`, `emu64_set_ucode_info`, `emu64_set_first_ucode`, `emu64_refresh`, `emu64_texture_cache_data_entry_set`, `emu64_set_aflags`, `emu64_get_aflags` and `FrameCansel` each become `emu64_ref_` followed by the rest of the name after `emu64_` (`emu64_ref_init`, …), and `FrameCansel` `emu64_ref_FrameCansel`. The macros rename the class's members of the same names within the unit too, which is harmless: nothing else includes `emu64.hpp`. The glue keeps the game's names (`emu64_glue.c`), so nothing collides. The game reads `FrameCansel` (`jsyswrap.cpp:327`) and nothing writes it, so the glue's stays the game's and the reference's stays 0.
+    - **The 64-bit edits,** each a Portability edit under `SONAR_PORT`:
+      - **The texture address** (`emu64.c:4131`): `now_setimg.setimg2.imgaddr = (u32)this->seg2k0(…)` casts through `(uaddr)`. The port's `Gsetimg2` keeps the address whole (`port/adapter/include/port/gbi_extensions_views.h`); the cast cut it to 32 bits.
+      - **N64 matrices** (`emu64_utility.c:182-195`, `N64Mtx_to_DOLMtx`, called at `emu64.c:4318` and `:4321`): read as the kit reads them (step 6g; `kits/emu64/src/replay.cpp`), by host-order 32-bit words, element `k`'s integer half `(s16)(w[k / 2] >> (k & 1 ? 0 : 16))` and its fraction `(u16)(w[8 + k / 2] >> (k & 1 ? 0 : 16))`, in place of the halfword pointers, which take the halves in the wrong order on a little-endian host.
+      - **The fill color** (`emu64.c:4173-4176`, `dl_G_SETFILLCOLOR`): the console's `*(u16*)&color`, the word's high half, is `(u16)(this->gfx.setcolor.color >> 16)`.
+      - **`tmem_swap`** (`include/libforest/emu64/emu64.hpp:638`): `ofs / blk_siz` is `sl_int_divwu(ofs, blk_siz)` (`sonar/legacy_math.h`), as the kit's `texconv.cpp` has it: the console's `divwu` gives 0 where the host traps.
+      - **RGBA16 texels** (`emu64.c:824-832`, `texconv_tile`): the source, console-order bytes (step 6c leaves texels as they are), is read with `sl_load_be16` and the converted texel written with `sl_store_be16` (`sonar/base/endian.h`). The other formats there copy bytes or words in order and are left as they are.
+      - **N64 palettes** (`emu64.c:897-901`, `tlutconv_rgba5551`): the source is a host-order `u16` and is read as it is; the converted entry is written with `sl_store_be16`, the order GX reads. `tlutconv_ia16` (`:903-910`) is left: `tlutconv_new` refuses IA16 before it.
+      - **Dolphin palettes** (`emu64.c:3651-3735`, `dl_G_LOADTLUT`, both the `type == 2` path and the `isDolphin` image path): the console hands GX the game's palette as it lies, and the game's palettes are host-order `u16`s (step 6c converts them in place; the rest are the program's literals). So the edit copies the `count` entries with `sl_store_be16` into the reference's palette buffer (below), from the bottom up, and hands GX the copy, as the kit's `sl_emu64_load_palette` does. The buffer starts over at each task, where the `.bss` cache does (`emu64.c:679-680`). A copy that does not fit is not made, its load is skipped, and the reference counts it (`emu64_ref_palette_overflows()`, the count since start).
+      - **The static ranges** (`emu64.c:353`, `texture_cache_select`): `_f_rodata` to `_e_data` are not in the host's link. The test is against the executable's data ranges (`sl_mem_image_data`), as `main.c` gives them to the kit.
+      - **Kept as they are:** the debug-only `(s32)` pointer differences (`emu64.c:2122-2123`, inside `EMU64_WARNF`, empty with `DEBUG` 0); `primdepth`'s halves (`:4193`, never read); the 32-bit narrowing in prints and `convert_partial_address`.
+      - **The build:** `emu64.hpp`'s four `fastcast_float` keep the console's `register`, which C++17 refuses; the unit takes `-Wno-register` in `port/CMakeLists.txt`, as the game's C++ units take `-Wno-narrowing`. The `%08x` prints of a `uaddr` in `emu64_print.cpp` (`:61-116`) pass `(u32)` of it, as `:56` and `:98` already narrow. Any other warning the unit gives is a gap.
+    - **Its texture buffers.** `texture_buffer_data` and `texture_buffer_bss` (`emu64.c:35-36`, 0xC000 and 0x400 bytes) are zero-initialized statics, outside GX's address space (step 6h, Zero-initialized statics), and emu64 hands GX the textures and palettes it converts into them. A palette must lie below 0x02000000 (`ac_gx_tlut_address`), and main memory, 96 MiB, comes first in the space. So under `--diff` `OSInit` takes the two buffers and the palette buffer (0x8000 bytes, GX's largest palette) from the bottom of the arena, after `sl_dolphin_os_memory_create` and before anything else allocates, each 32-byte aligned, and gives them to the reference through `emu64_ref_set_buffers(data, bss, palettes, palettes_size)`, a function the edit adds to `emu64.c` that points the two caches' start, current and end at the first two (`texture_cache_data` and `texture_cache_bss`, `emu64.c:63-82`) and keeps the third. Under `SONAR_PORT` the two arrays go. So a `--diff` run's heaps start 0x14400 bytes later than a default run's; both runs are deterministic, and the kit and the reference see the same state within one.
+  - **The calls the glue drops today, forwarded.** Under `--diff` (`ac_diff_enabled()`, set by `main.c` before boot):
+    - `emu64_refresh`, `emu64_texture_cache_data_entry_set` and `emu64_set_aflags` are forwarded at once, after the glue's own work. The builder checks that none of the three writes GX; one that does is a gap. `emu64_get_aflags` stays the glue's.
+    - `emu64_init`, `emu64_set_ucode_info` and `emu64_set_first_ucode` are kept: init as a flag, the other two with their arguments. Every caller runs `emu64_init`, the task and `emu64_cleanup` back to back (`graph.c:126-130`, `dvderr.c:802-804`, `initial_menu.c:236-238`), and emu64's own calls write GX. So the reference runs them inside the switch (below), in the console's order: `emu64_ref_init` when init was called since the last task, `emu64_ref_set_ucode_info` and `emu64_ref_set_first_ucode` when they were, each with its last arguments, then `emu64_ref_taskstart`, then `emu64_ref_cleanup`. The glue's `emu64_cleanup` forwards nothing.
+  - **The reference's GX bytes, kept apart** (`port/adapter/dolphin_gx.c`, `include/port/gx_sink.h`):
+    - **A second front end,** `ref_gxf`, created as the first is (`hand_over`), at the first switch.
+    - **`ac_gx_reference_begin()`:** hands the sink's bytes to the main front end, as `ac_gx_flush` does; copies the main front end's state into `ref_gxf` (`sl_gxf_get_state`, below, then `sl_gxf_set_state`), so the reference starts from the registers GX has; saves the SDK's GX state (`*gx`, `GXInit.c:11-12`, a `struct __GXData_struct`); and sends every later hand-over to `ref_gxf`.
+    - **`ac_gx_reference_end(frame)`:** hands the sink's bytes to `ref_gxf`, records them into `frame` with `sl_gxf_record` (its first view clears, which captures do not compare), restores `*gx`, and sends hand-overs to the main front end again. So the game's next GX calls write what they would have without the reference, and the main front end never sees the reference's bytes. A refused record counts as in step 6h.
+    - `ref_gxf`'s texture memory is its own: the reference's TLUT loads (`emu64.c:3686-3687`, `:3720-3721`) and nothing of the main front end's. The builder checks the reference preloads no texture (no `GXPreLoadEntireTexture`); one that does is a gap.
+  - **The front end's state** (`gx-frontend`):
+
+    ```c
+    /* Gives the GX state: the registers, the vertex state and XF memory (SL_GXF_XF_MEMORY_WORDS words), each where
+       its pointer is not NULL. With sl_gxf_set_state, it copies one front end's state into another. Texture memory
+       and the draws gathered are not part of it. A NULL gxf leaves the outputs as they are. */
+    SL_API void sl_gxf_get_state(const sl_gxf* gxf, sl_gx_register_state* registers, sl_gx_vertex_state* vertex,
+                                 uint32_t* xf_memory);
+    ```
+  - **The two frames from one game state.** Under `--diff`, `emu64_taskstart`:
+    1. records the front end's draws so far into the game's frame (`ac_frame_task`, as now), then submits that frame early (`ac_frame_split`, below). A task outside a frame is counted in `outside` and skipped, as now, by both.
+    2. **The kit's frame:** `sl_frame_begin`, `sl_emu64_task`, `sl_frame_submit`, `sl_capture_take`.
+    3. **The reference's frame:** `sl_frame_begin`, `ac_gx_reference_begin`, the reference's calls in the order above, `ac_gx_reference_end(frame)`, `sl_frame_submit`, `sl_capture_take`.
+    4. Compares the two captures, reports, and frees them.
+    5. Begins the game's frame again (`ac_frame_split`'s second half): the front end's draws after the task, the fader and the 2D, go into it, and `ac_frame_end` records and submits it as now. Its first record is an `sl_gxf_record`, which clears.
+    - So a `--diff` tick submits four frames, and the frame hash at play's first frame is the last's. A frame `sl_frame_begin` refuses, a capture `sl_capture_take` does not give, or a task in which `emu64_ref_palette_overflows()` grew counts in the line's `refused`, and that task is not compared. The kit runs first, as in every run, so the game state the reference reads is the one the kit read: neither writes the game's memory but for the reference's own buffers. The builder confirms it; a write is a gap.
+    - `ac_frame_split(begin)` in `dolphin_gx.c`: with `begin` 0, submits the open frame and leaves the glue's frame open with no frame; with 1, takes a new one from `sl_frame_begin`, counting a refusal in `refused_frames`, and its next record is its first.
+    - The render module starts with `SL_RENDER_CAPTURE_FRAMES` under `--diff` only.
+  - **The ticks:** every task in a frame from boot to play's first frame, where the run ends. The program's end is step 6f's: at the submit of the frame that holds play's first task, now the fourth of that tick.
+  - **The comparison:** `sl_capture_compare(kit, reference, NULL, &difference)`: the default tolerance, nothing ignored. A difference is a finding, not a failure to work around: the builder stops on the first and reports it, with the line below, and the settle decides whether the kit is fixed in this step or the test ignores it, with its reason.
+  - **The report.** A kit draw's label (`sl_frame_label`, below) is the host address of the command that made it. The glue names it:
+    - in one of the task's eleven lists (`emu64_glue.c`'s `list_fields`, of `game_class_p->graph`, between the list's `buf_p` and `head_p`): the list's field name less `_thaga` and the command's index, `polygon_opaque 412`;
+    - in main memory or an image data range: `static` and its GX address, found as `ac_gx_address` finds it but not counted;
+    - else `unknown`.
+    - For each task that differs, one line: `ac_port: diff tick <tick> triangle <t> vertex <v> field <field> index <i> kit <draw> <name> reference <draw>`, `<field>` in lower case (`position`, `texcoord`, …), at most 16 such lines a run.
+    - At the end, before the play line: `ac_port: diff tasks <n> equal <n> different <n> refused <n> triangles <n> skipped <n> <n>`, the triangles summed over both captures of the equal tasks, the skipped counts the kit's and the reference's.
+  - **Labels in the kit** (`kits/emu64/src/record.cpp`, `replay.hpp`): the recorder calls `sl_frame_label` before each record of an instance (the address of its model's first operation's command, `Program::operations[Model::first_op].gfx`), a CPU draw (its operation's command: `CpuDraw` gains `const sl_emu64_gfx* gfx`) and a rectangle (`Rect::commands`). Labels change neither the frame nor its hash, so every run's line stays as it was.
+  - **The flag:** `ac_port --package <file> [--ticks <n>] [--validate] [--diff]`. Without it, no reference code runs, the render module has no captures, and the line is step 6h's, unchanged.
+- **Files:**
+  - sonarlib:
+    - `gx-frontend/include/sonar/gx_frontend.h`, `src/gx_frontend.cpp`, `tests/gx_frontend_test.cpp`, `tests/gx_frontend_c.c`;
+    - `kits/emu64/src/record.cpp`, `replay.hpp`, `replay.cpp`; the kit's test (labels).
+  - The port (a branch from step 6h's):
+    - `src/static/libforest/emu64/emu64.c`, `emu64_utility.c` (the 64-bit edits and `emu64_ref_set_buffers`);
+    - `port/adapter/emu64_glue.c`, `dolphin_gx.c`, `dolphin_os.c` (the buffers), `main.c`, `include/port/gx_sink.h`, `include/port/emu64_glue.h`;
+    - `port/CMakeLists.txt`, new `port/tests/diff_test.cmake`, `port/seam-policy.toml` (`emu64.c` as transitional: it calls GX), `port/README.md`.
+- **Leaves out:**
+  - Goldens and Dolphin (step 6k).
+  - Ticks past play's first frame: the run ends there, as every run does until input replays (step 6k).
+  - GX lists inside emu64's display lists: the kit's replay does not run them (step 10), and the reference does (`emu64.c:3363`). None is on the path (step 6h).
+  - Moving the reference out of `ac_port`, which M6's done list needs once the port's build links no GX front end (Seam complete, step 10; [M6](#m6-first-port-animal-crossing)).
+- **Proof:**
+  - **`gx_frontend`** (sonarlib): a front end given another's state with `sl_gxf_get_state` and `sl_gxf_set_state`, after commands that set registers, a vertex format and XF memory, decodes the same draw from the same bytes as the first: equal `sl_gxf_recorded_vertices` and resolved draws; NULL outputs are skipped; a NULL front end changes nothing. The C header test compiles the declaration.
+  - **The kit's test** (sonarlib): a task with an instance, a CPU draw and a rectangle, on the null sink with `SL_RENDER_CAPTURE_FRAMES`, gives draws labeled with those commands' addresses, and the same frame hash as without labels.
+  - **`ac_port_diff`** (port, `diff_test.cmake`, skipped without a disc as `ac_port_play` is): `ac_port --diff` exits 0 at play's first frame with `tasks` above 0 and `different 0` and `refused 0`. The builder reports the line, and the play line of the same run.
+  - **`ac_port_play`** unchanged: the three runs print step 6h's line exactly (`hash 6e0a566910e35caa …`).
+  - **`ac_seam_audit`**: `stale 0`, `unlisted 0`, with `emu64.c` listed.
+  - **Gates:** sonarlib's dev check-tests, ci-clang with no warnings, and clang-format, with no asan-gpu (no GPU sink change); the port's build with no new warnings and its `ctest` on `orig/GAFE01_00`; the matching build unchanged.
+- **Docs:**
+  - validation.md, Differential tests: the emu64 test as built: the flag, the ticks, the two frames, the comparison, the report.
+  - rendering.md, emu64's paragraph: the kit's labels.
+  - `gx_frontend.h`: `sl_gxf_get_state`.
+  - `port/README.md`: `--diff` and the test.
 
 ## M7: JSystem and Twilight Princess
 

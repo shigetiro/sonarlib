@@ -18,9 +18,11 @@
 #include "os/host_thread.hpp"
 #include "os/time_source.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 
 namespace sonar::os {
 
@@ -88,6 +90,7 @@ struct Thread {
 
     std::condition_variable cv; // signalled when this thread receives the token or is cancelled
     HostThread host;
+    std::thread::id host_id; // the host thread, once it has run game code or attached
     char name[32] = {};
 };
 
@@ -133,7 +136,8 @@ struct Irq {
 
 struct Cpu {
     std::mutex m;
-    std::condition_variable idle_cv;    // the CPU became idle, a thread exited, a host thread parked
+    std::condition_variable idle_cv;    // the CPU became idle, a thread exited, a host thread parked, the
+                                        // tick thread changed, os began stopping
     std::condition_variable service_cv; // work for the service thread
 
     ThreadList ready;
@@ -164,6 +168,8 @@ struct Cpu {
 
     HostThread service;
     bool service_running = false;
+
+    std::thread::id tick_thread; // the runtime's tick thread (set_tick_thread); none when no runtime runs
 
     // Debug builds' check of a thread that holds the token across a retrace (check_token_hold).
     uint64_t handoffs = 0;               // handoff points reached and tokens granted
@@ -238,6 +244,19 @@ uint64_t ticks_to_ns(uint64_t ticks, uint32_t hz);
 // stopped.
 uint64_t system_now();
 sl_result alarm_set_system(sl_os_alarm alarm, uint64_t due);
+
+// Deterministic mode's idle driver (runtime_api.cpp), which moves time while every game thread waits. It may step
+// when the CPU is idle, the tick thread is a game thread that waits in os or is suspended, and no game thread is
+// ready, running, in interrupt context or in a blocking host call.
+//
+// The runtime's tick thread, which the runtime sets wherever it assigns its own, under its mutex (lock order: the
+// runtime's mutex, then Cpu::m), and clears when it stops. Nothing when os is stopped.
+void set_tick_thread(std::thread::id id);
+// Blocks until stop is set, os is stopping, or the driver may step; true in the last case. It waits on idle_cv,
+// which every change it reads notifies. Any thread outside the model.
+bool wait_quiescent(const std::atomic<bool>& stop);
+// The same check, with the CPU held by the caller (sl_os_hold_begin).
+bool quiescent();
 
 // Copies a name into a fixed buffer.
 void copy_name(char (&out)[32], const char* name);

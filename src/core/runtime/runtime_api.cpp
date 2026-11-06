@@ -1,7 +1,8 @@
 // The C API over the library's one runtime: host or virtual time, the tick boundary's work, the game's retrace
 // callbacks, and the CPU token for game threads (os.h). With os started, retraces raise an interrupt that runs the
 // callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic
-// mode the thread driving ticks delivers it at a fixed point with the CPU held.
+// mode the thread driving ticks delivers it at a fixed point with the CPU held. While the tick thread waits in os
+// and no game thread can run, the idle driver moves time instead, one retrace at a time.
 #include "dump/dump.hpp"
 #include "fs/file_system.hpp"
 #include "input/input.hpp"
@@ -93,6 +94,10 @@ struct State {
     // Callback mode: a loop runs, and sl_runtime_quit asked it to return.
     std::atomic<bool> looping{false};
     std::atomic<bool> quit{false};
+    // Deterministic mode with os: the idle driver, and the flag that stops it. Written only by start and stop.
+    os::HostThread driver{};
+    std::atomic<bool> driver_stop{false};
+    bool driver_running = false;
 };
 
 State& state() {
@@ -162,6 +167,47 @@ void run_tick_boundary(void* user, const Runtime::Tick& tick) {
     render_tick_boundary(tick.sim_ns, static_cast<State*>(user)->deterministic);
     settings_apply(SL_SETTING_APPLY_TICK);
     (void)sl_fs_dispatch();
+}
+
+// The idle step's check, inside its hold: still nothing in the game can run.
+bool idle_quiescent(void*) { return os::quiescent(); }
+
+// Deterministic mode: moves time one retrace at a time while every game thread waits, as the tick thread's own
+// retrace wait would, so an alarm, a retrace or a timeout it waits for still comes.
+void idle_driver(void* user) {
+    State& s = *static_cast<State*>(user);
+    os::host_thread_set_name("sl-idle-driver");
+    while (os::wait_quiescent(s.driver_stop)) {
+        const sl_result result = s.runtime.idle_retrace();
+        if (result == SL_ERROR_NOT_INITIALIZED)
+            break;
+        // A thread drives ticks, or the clock is paused: nothing to step until that ends.
+        if ((result == SL_ERROR_BUSY || result == SL_ERROR_UNSUPPORTED) && !s.runtime.wait_steppable(s.driver_stop))
+            break;
+    }
+}
+
+bool start_driver(State& s) {
+    s.driver_stop.store(false, std::memory_order_release);
+    s.driver_running = os::host_thread_start(s.driver, idle_driver, &s, os::host_thread_default_stack());
+    return s.driver_running;
+}
+
+// Joins the driver, giving a game thread's CPU token up meanwhile, as the driver's step may wait for it.
+void stop_driver(State& s) {
+    if (!s.driver_running)
+        return;
+    s.driver_stop.store(true, std::memory_order_release);
+    if (os::Cpu* c = os::cpu()) {
+        os::Lock lock(c->m);
+        c->idle_cv.notify_all();
+    }
+    s.runtime.wake_steppable();
+    const bool released = release_token(nullptr);
+    os::host_thread_join(s.driver);
+    if (released)
+        acquire_token(nullptr);
+    s.driver_running = false;
 }
 
 sl_tick_info to_info(const Runtime::Tick& tick) {
@@ -305,6 +351,7 @@ sl_result run_loop(State& s, const sl_loop_desc& desc) {
 }
 
 void stop(State& s) {
+    stop_driver(s);
     s.runtime.stop();
     if (s.deterministic)
         fs::global_file_system().set_time({}, false);
@@ -360,6 +407,7 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
     rd.hooks.hold_begin = hold_cpu;
     rd.hooks.hold_end = release_cpu;
     rd.hooks.fixed_point = deliver_interrupts;
+    rd.hooks.quiescent = idle_quiescent;
     rd.hooks.user = &s;
 
     s.deterministic = deterministic;
@@ -371,7 +419,9 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
     s.os.store(os, std::memory_order_release);
-    const sl_result result = s.runtime.start(rd);
+    sl_result result = s.runtime.start(rd);
+    if (result == SL_OK && os && deterministic && !start_driver(s))
+        result = SL_ERROR_OUT_OF_MEMORY;
     if (result != SL_OK)
         stop(s);
     return result;

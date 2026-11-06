@@ -27,7 +27,11 @@
 
    Deterministic mode (decisions.md D29). Time comes from sl_os_desc.time_fn, interrupts and alarms are delivered
    only at the fixed points where the runtime calls sl_os_irq_dispatch, and the calendar starts at a recorded date,
-   so the same inputs give the same interleaving of game threads and interrupts. */
+   so the same inputs give the same interleaving of game threads and interrupts. While the runtime's tick thread
+   waits here and no game thread can run, the runtime moves time on retrace by retrace, so a sleep, an alarm or a
+   retrace still comes, as the console's interrupts kept coming while its CPU idled. A thread in a blocking host
+   call holds time until it returns. A yield never moves time, so a loop that spins until another thread or
+   interrupt context sets a flag calls sl_os_thread_sleep(1) instead, which waits for the next fixed point. */
 #ifndef SONAR_OS_H
 #define SONAR_OS_H
 

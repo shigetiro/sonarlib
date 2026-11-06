@@ -16,19 +16,27 @@
 
    The tick thread. The thread that last called sl_tick_wait, or sl_runtime_start, owns the ticks. When it waits
    for a retrace past the last one of its tick, the wait begins the next tick as sl_tick_wait would, so a loop
-   that waits only for retraces, such as a load screen's, keeps time moving.
+   that waits only for retraces, such as a load screen's, keeps time moving. With os in deterministic mode, a tick
+   thread that is a game thread may also wait in os, on a queue, a mutex, a condition, a sleep or a join, or be
+   suspended: while it does and no other game thread can run, the runtime's own thread moves time retrace by
+   retrace as the tick thread's retrace wait would, beginning ticks as they fall due, until a game thread can run.
 
    Deterministic mode (decisions.md D29). Time is virtual and starts at 0: a wait moves it to its deadline at
-   once, so ticks and retraces depend only on the waits the game makes, never on the host.
+   once, so ticks and retraces depend only on the waits the game makes, never on the host. With os, time also
+   keeps moving while every game thread waits, as the console's video interrupt kept coming while its CPU idled,
+   so a game whose threads all wait on each other runs on with nothing woken instead of hanging. A thread in a
+   blocking host call (sl_os_token_release) holds time until it returns, and so does a tick thread outside os.
 
    Game threads (os.h). Start os before the runtime and stop it after. A game thread blocked in a wait gives up the
    CPU token, so the game's other threads run, and takes it back before returning. Each retrace raises an
    interrupt, as the console's video interrupt did: it runs the retrace callbacks in interrupt context, then wakes
    the game threads other than the tick thread that wait in sl_retrace_wait. The tick thread delivers what its
    retraces raised before its wait returns. In deterministic mode, os's time base and alarms run on the runtime's
-   virtual time, which moves only at fixed points, one per retrace: the tick thread holds the CPU until every other
-   game thread has blocked, moves time to the retrace, then delivers the alarms due and the retrace's interrupt.
-   So a game thread that spins without blocking stops time.
+   virtual time, which moves only at fixed points, one per retrace: the tick thread, or the runtime's own thread
+   while the tick thread waits in os, holds the CPU until every other game thread has blocked, moves time to the
+   retrace, then delivers the alarms due and the retrace's interrupt.
+   So a game thread that spins without blocking stops time; a yield never moves it, and a spin loop sleeps
+   instead (sl_os_thread_sleep(1)).
 
    Callback mode. sl_runtime_run owns the loop instead: it calls tick for every tick it begins and present at the
    presentation rate, with the alpha of the presented time, for programs that build each image from their previous

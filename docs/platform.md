@@ -219,7 +219,7 @@ Rules:
 - **Stacks.** sonarlib sizes every game thread's stack and ignores the memory the game passes to `OSCreateThread`. Native code needs more stack than the PowerPC original, especially under sanitizers, and some games give a thread 4 KB.
 - **Blocking host calls.** A game thread that blocks in the host, for example on a file read, gives up the token first, so other game threads keep running.
 - **Handoff points.** The token changes hands only at handoff points: the switch points above, and every other `os` call. sonarlib never suspends a thread that holds the token, because it may hold a host lock. Interrupt context waits for the next handoff point, and in deterministic mode the fixed points in the table below are handoff points. Audio is mixed off the token, so a late audio callback delays the game's sound changes, not the output already queued.
-- **Spin loops.** A loop that spins on a hardware register, or on a flag that interrupt context sets, never reaches a handoff point. It becomes a Portability edit that calls `sl_os_thread_yield`. Debug builds report, once per hold, a game thread that holds the token across a whole retrace without reaching a handoff point.
+- **Spin loops.** A loop that spins on a hardware register, or on a flag that interrupt context sets, never reaches a handoff point. It becomes a Portability edit that calls `sl_os_thread_sleep(1)`, which waits for the next fixed point in deterministic mode and one console tick in normal mode. A yield (`sl_os_thread_yield`) is not enough: it lets threads of equal and higher priority run but never moves time, so a loop waiting for another thread or for interrupt context must block. Debug builds report, once per hold, a game thread that holds the token across a whole retrace without reaching a handoff point.
 
 ### Deterministic mode
 
@@ -235,6 +235,8 @@ In normal play, interrupt context follows real time: the audio device's clock, t
 | Depth and occlusion query results | After the port's fixed delay in ticks ([rendering.md](rendering.md)) |
 
 Presentation, audio output and input sampling stay on real time. Only what the game can observe moves. Presentation still decides nothing the game sees: the frames a release waits for change only at tick boundaries, so which handle a create returns after a release follows the ticks ([rendering.md](rendering.md)).
+
+Time keeps moving while every game thread waits, as the console's video interrupt kept coming while its CPU idled. When the tick thread waits in `os`, on a queue, a mutex, a condition, a sleep or a join, or is suspended, and no game thread is ready, running, in interrupt context or in a blocking host call, the runtime moves time to the next retrace exactly as the tick thread's own retrace wait would: due alarms fire, a tick begins if one falls due, the retrace's interrupt runs, and the threads it woke run. It repeats retrace by retrace until a game thread can run, so a boot that sleeps on its main thread, or a loader that waits there for an alarm, wakes at the first retrace fixed point at or after its time. A deadlock the game made, every game thread waiting on another, no longer hangs: time runs on with nothing woken. A thread in a blocking host call holds time until it returns, because when it returns depends on the host, and so does a tick thread outside `os`, which only it knows about.
 
 **Switch.** Switch games are written for several cores, with real synchronization. They use real threads and fibers directly; Xenoblade 2's job system uses fibers. The token model does not apply to them.
 

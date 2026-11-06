@@ -1,5 +1,7 @@
 #include "runtime/runtime.hpp"
 
+#include "os/cpu.hpp"
+
 #include <sonar/base/config.h>
 
 #include <algorithm>
@@ -61,12 +63,14 @@ sl_result Runtime::start(const Desc& desc) {
     retraces_.store(0, std::memory_order_release);
     fired_ = false;
     tick_thread_ = std::this_thread::get_id();
+    os::set_tick_thread(tick_thread_);
     running_.store(true, std::memory_order_release);
 
     ++inside_;
     driving_ = true;
     (void)begin_tick(lock, now);
     driving_ = false;
+    changed_.notify_all();
     const bool still_running = running();
     if (--inside_ == 0)
         idle_.notify_all();
@@ -80,9 +84,26 @@ void Runtime::stop() {
     Lock lock(mutex_);
     if (running()) {
         running_.store(false, std::memory_order_release);
+        os::set_tick_thread({});
         notify();
     }
     wait_idle(lock);
+}
+
+void Runtime::wait_idle_step(Lock& lock) {
+    while (idle_step_ && running()) {
+        // The step holds the CPU until the game's threads block, so this thread gives its token up meanwhile.
+        const Hooks hooks = hooks_;
+        lock.unlock();
+        const bool released = hooks.block_begin && hooks.block_begin(hooks.user);
+        lock.lock();
+        changed_.wait(lock, [&] { return !idle_step_ || !running(); });
+        if (released) {
+            lock.unlock();
+            hooks.block_end(hooks.user);
+            lock.lock();
+        }
+    }
 }
 
 void Runtime::wait_idle(Lock& lock) {
@@ -234,6 +255,7 @@ sl_result Runtime::wait_tick(Tick* out) {
     if (t_inside != Inside::nothing)
         return SL_ERROR_UNSUPPORTED;
     Lock lock(mutex_);
+    wait_idle_step(lock);
     if (!running())
         return SL_ERROR_NOT_INITIALIZED;
     if (driving_)
@@ -241,11 +263,13 @@ sl_result Runtime::wait_tick(Tick* out) {
     driving_ = true;
     ++inside_;
     tick_thread_ = std::this_thread::get_id();
+    os::set_tick_thread(tick_thread_);
     const uint64_t target = tick_clock_.tick_count() + 1;
     const sl_result result = wait(lock, true, UINT64_MAX, [&](uint64_t) { return tick_clock_.tick_count() >= target; });
     if (result == SL_OK && out)
         *out = tick_clock_.current();
     driving_ = false;
+    changed_.notify_all();
     if (--inside_ == 0)
         idle_.notify_all();
     return result;
@@ -256,6 +280,7 @@ sl_result Runtime::wait_event(uint64_t until, Pump pump, Tick* out, bool* began)
     if (t_inside != Inside::nothing)
         return SL_ERROR_UNSUPPORTED;
     Lock lock(mutex_);
+    wait_idle_step(lock);
     if (!running())
         return SL_ERROR_NOT_INITIALIZED;
     if (driving_)
@@ -263,6 +288,7 @@ sl_result Runtime::wait_event(uint64_t until, Pump pump, Tick* out, bool* began)
     driving_ = true;
     ++inside_;
     tick_thread_ = std::this_thread::get_id();
+    os::set_tick_thread(tick_thread_);
     pump_ = pump;
     const uint64_t start = tick_clock_.tick_count();
     const sl_result result = wait(lock, true, until, [&](uint64_t now) {
@@ -274,6 +300,7 @@ sl_result Runtime::wait_event(uint64_t until, Pump pump, Tick* out, bool* began)
     }
     pump_ = {};
     driving_ = false;
+    changed_.notify_all();
     if (--inside_ == 0)
         idle_.notify_all();
     return result;
@@ -283,6 +310,7 @@ sl_result Runtime::wait_retrace(uint64_t* count) {
     if (t_inside != Inside::nothing)
         return SL_ERROR_UNSUPPORTED;
     Lock lock(mutex_);
+    wait_idle_step(lock);
     if (!running())
         return SL_ERROR_NOT_INITIALIZED;
     const bool drive = !driving_ && tick_thread_ == std::this_thread::get_id();
@@ -293,11 +321,74 @@ sl_result Runtime::wait_retrace(uint64_t* count) {
     const sl_result result = wait(lock, drive, UINT64_MAX, [&](uint64_t) { return retrace_clock_.count() >= target; });
     if (result == SL_OK && count)
         *count = retrace_clock_.count();
-    if (drive)
+    if (drive) {
         driving_ = false;
+        changed_.notify_all();
+    }
     if (--inside_ == 0)
         idle_.notify_all();
     return result;
+}
+
+sl_result Runtime::idle_retrace() {
+    Lock lock(mutex_);
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!clock_.is_virtual || tick_clock_.paused())
+        return SL_ERROR_UNSUPPORTED;
+    if (driving_ || idle_step_)
+        return SL_ERROR_BUSY;
+    // Set before the hold, so a wait that would drive waits for the step instead; driving_ only once the check
+    // passes, so a game thread waiting here with its token never keeps the hold from being taken.
+    idle_step_ = true;
+    ++inside_;
+    begin_fixed_point(lock);
+    sl_result result = SL_ERROR_BUSY;
+    if (!running())
+        result = SL_ERROR_NOT_INITIALIZED;
+    else if (tick_clock_.paused())
+        result = SL_ERROR_UNSUPPORTED;
+    else if (!driving_ && (!hooks_.quiescent || hooks_.quiescent(hooks_.user))) {
+        driving_ = true;
+        const uint64_t target = retrace_clock_.count() + 1;
+        result = wait(lock, true, UINT64_MAX, [&](uint64_t) { return retrace_clock_.count() >= target; });
+        driving_ = false;
+    }
+    if (fixed_ != Fixed::none) {
+        // No step: the hold ends with nothing moved or delivered.
+        const Hooks hooks = hooks_;
+        const bool held = held_;
+        fixed_ = Fixed::none;
+        held_ = false;
+        if (held) {
+            lock.unlock();
+            hooks.hold_end(hooks.user);
+            lock.lock();
+        }
+    }
+    idle_step_ = false;
+    changed_.notify_all();
+    if (--inside_ == 0)
+        idle_.notify_all();
+    return result;
+}
+
+bool Runtime::wait_steppable(const std::atomic<bool>& stop) {
+    Lock lock(mutex_);
+    changed_.wait(lock, [&] {
+        return stop.load(std::memory_order_acquire) || !running() || (!tick_clock_.paused() && !driving_);
+    });
+    return !stop.load(std::memory_order_acquire) && running();
+}
+
+void Runtime::wake_steppable() {
+    std::lock_guard lock(mutex_);
+    changed_.notify_all();
+}
+
+std::thread::id Runtime::tick_thread_id() const {
+    std::lock_guard lock(mutex_);
+    return tick_thread_;
 }
 
 bool Runtime::set_rate(sl_rate rate) {

@@ -14,7 +14,9 @@
 //
 // Virtual time (deterministic mode, decisions.md D29). With a virtual clock a wait moves time forward to its
 // deadline at once, so ticks and retraces depend only on the waits made, never on the host. Only the thread
-// driving ticks moves time; other threads wait for it.
+// driving ticks moves time; other threads wait for it. While the tick thread waits outside the runtime, the
+// library's idle driver moves time one retrace at a time with idle_retrace(), as the tick thread's own retrace
+// wait would, whenever its hooks say nothing else can run.
 //
 // Thread-safe: a mutex guards the clocks. Retrace callbacks run under it, like interrupts; the tick boundary's
 // work and the blocking hooks run outside it. Never allocates.
@@ -76,6 +78,9 @@ class Runtime {
         bool (*hold_begin)(void* user) = nullptr;
         void (*hold_end)(void* user) = nullptr;
         void (*fixed_point)(void* user) = nullptr;
+        // An idle step's check, under the lock, inside the hold hold_begin took: true when nothing but the step
+        // can move the game on. Null: always true.
+        bool (*quiescent)(void* user) = nullptr;
         void* user = nullptr;
     };
 
@@ -119,6 +124,20 @@ class Runtime {
     // Waits for the next retrace and returns the retrace count after it. Any thread; SL_ERROR_UNSUPPORTED from a
     // retrace callback.
     sl_result wait_retrace(uint64_t* count = nullptr);
+
+    // One step of the idle driver, with a virtual clock: what the tick thread's wait_retrace does when it drives,
+    // from a thread that never becomes the tick thread. Holds the CPU first and moves time only when the quiescent
+    // hook still holds inside the hold. SL_OK when it moved time; SL_ERROR_BUSY when a thread drives ticks or the
+    // hook no longer holds, changing nothing; SL_ERROR_NOT_INITIALIZED when stopped; SL_ERROR_UNSUPPORTED with a
+    // host clock or while paused. The tick thread's waits meanwhile wait for the step to end, then drive as before.
+    sl_result idle_retrace();
+    // Blocks until the runtime is not paused and no thread drives ticks (true), or stop is set or the runtime
+    // stops (false), so a driver given SL_ERROR_BUSY or SL_ERROR_UNSUPPORTED never spins.
+    bool wait_steppable(const std::atomic<bool>& stop);
+    // Wakes wait_steppable once its stop flag is set.
+    void wake_steppable();
+    // The thread that owns the ticks. Any thread.
+    std::thread::id tick_thread_id() const;
 
     // From the next tick on. False for an invalid rate, when stopped, or from a retrace callback. Any thread.
     bool set_rate(sl_rate rate);
@@ -166,6 +185,8 @@ class Runtime {
     void block(Lock& lock, uint64_t deadline);
     // Waits until no thread is inside a wait or the tick hook, giving the CPU token up meanwhile.
     void wait_idle(Lock& lock);
+    // Waits until no idle step runs, giving the CPU token up meanwhile, before a wait decides whether to drive.
+    void wait_idle_step(Lock& lock);
     // Opens a fixed point on the driving thread: holds the CPU before virtual time moves.
     void begin_fixed_point(Lock& lock);
     // Ends the open fixed point, if any: delivers what fired, runs the tick hook for tick when one is given, then
@@ -178,7 +199,8 @@ class Runtime {
     static void count_retrace(void* self, uint64_t retrace);
 
     mutable std::mutex mutex_;
-    std::condition_variable changed_; // epoch_ moved: a tick began, a retrace fired, resume, or stop
+    std::condition_variable changed_; // epoch_ moved (a tick began, a retrace fired, resume, or stop), or a thread
+                                      // stopped driving
     std::condition_variable idle_;    // a wait ended, for stop()
     TickClock tick_clock_;
     RetraceClock retrace_clock_;
@@ -186,8 +208,9 @@ class Runtime {
     Hooks hooks_;
     std::thread::id tick_thread_;
     uint64_t epoch_ = 0;
-    uint32_t inside_ = 0;  // threads inside a wait or the tick hook
-    bool driving_ = false; // a thread is beginning ticks: inside wait_tick, or a tick thread's wait_retrace
+    uint32_t inside_ = 0;    // threads inside a wait or the tick hook
+    bool driving_ = false;   // a thread is beginning ticks: inside wait_tick, a tick thread's wait_retrace, or a step
+    bool idle_step_ = false; // inside idle_retrace
     // The driving thread's fixed point: none, opened (the CPU held, the deadline not yet reached), or reached
     // (time jumped, what fell due not yet delivered).
     enum class Fixed : uint8_t { none, opened, reached };

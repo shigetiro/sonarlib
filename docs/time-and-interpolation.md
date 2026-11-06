@@ -49,7 +49,7 @@ The console raised a retrace interrupt at the video rate, and games run code on 
 - Retraces fall at the console video rate. A tick spans a whole number of them: one in Animal Crossing, two in a 30 Hz game.
 - Only the frame wait maps to `sl_tick_wait`. Other `VIWaitForRetrace` sites call `sl_retrace_wait`, and retrace callbacks run on retraces.
 - `kits/vi` gives a port the SDK's retrace interrupt ([decisions.md](decisions.md) D44). The glue defines `VIWaitForRetrace` on `sl_vi_wait_for_retrace`, which is `sl_retrace_wait`. The kit's runtime retrace callback does what the console's interrupt did (`vi.c:165-216`): the count goes up, the game's pre-retrace callback runs, the frame buffer and black flushed since the last retrace take effect, then the post-retrace callback runs and waiting threads wake. With os the callback runs in interrupt context, so the game's VI callbacks may call only non-blocking functions. `VIGetRetraceCount` is the runtime's retrace count, which `sl_runtime_start` begins at 1 and `sl_vi_init`, unlike `VIInit`, does not reset: there is one retrace clock.
-- In deterministic mode, retraces are virtual: exactly as many per tick as the rate says, independent of wall time.
+- In deterministic mode, retraces are virtual: exactly as many per tick as the rate says, independent of wall time. With `os`, retraces and ticks go on, one retrace at a time, while the tick thread waits in `os` and no game thread can run ([platform.md](platform.md), Deterministic mode), as the console's did while its CPU idled.
 
 ## Input timing
 

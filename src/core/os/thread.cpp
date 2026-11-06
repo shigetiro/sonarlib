@@ -36,6 +36,7 @@ void host_main(void* arg) {
         return;
     }
     thread->entered = true;
+    thread->host_id = std::this_thread::get_id();
     handoff(lock, c, thread);
     const sl_os_thread_fn entry = thread->entry;
     void* const entry_arg = thread->arg;
@@ -127,6 +128,7 @@ sl_result sl_os_thread_attach(const sl_os_thread_desc* desc, sl_os_thread* out) 
     thread->id = id;
     thread->base_priority = thread->priority = desc->priority;
     thread->attached = thread->started = thread->entered = true;
+    thread->host_id = std::this_thread::get_id();
     thread->sleep.sleeper = thread;
     thread->sleep.serial = ++c->serial;
     copy_name(thread->name, desc->name);

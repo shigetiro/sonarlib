@@ -73,6 +73,22 @@ uint64_t occurrence(const AlarmNode& node) {
     return node.start + node.index * node.period;
 }
 
+// The idle driver's conditions apart from the CPU being idle: the tick thread is a game thread that waits in os or
+// is suspended, and no game thread can run or is in a blocking host call.
+bool settled(const Cpu& c) {
+    if (c.running || c.irq_active || !c.ready.empty() || c.tick_thread == std::thread::id())
+        return false;
+    bool tick = false;
+    bool host = false;
+    c.threads.for_each([&](uint32_t, const Thread& t) {
+        if (t.state == ThreadState::Host)
+            host = true;
+        else if (t.state != ThreadState::Exited && t.host_id == c.tick_thread)
+            tick = t.state == ThreadState::Waiting || t.suspend_count != 0;
+    });
+    return tick && !host;
+}
+
 void service_main(void* arg) {
     Cpu& c = *static_cast<Cpu*>(arg);
     host_thread_set_name("sl-os-service");
@@ -323,7 +339,7 @@ void check_token_hold() {
     if (report)
         SL_WARN("os",
                 "game thread \"%s\" has held the CPU token for a retrace without reaching a handoff point; a loop "
-                "that spins on hardware or an interrupt's flag needs sl_os_thread_yield",
+                "that spins on hardware or an interrupt's flag needs sl_os_thread_sleep(1)",
                 name[0] ? name : "unnamed");
 #endif
 }
@@ -428,6 +444,39 @@ void disarm(Cpu& c, AlarmNode* node) {
         unlink_alarm(c, node);
 }
 
+// ---- Idle time --------------------------------------------------------------------------------------------
+
+void set_tick_thread(std::thread::id id) {
+    Cpu* c = cpu();
+    if (!c)
+        return;
+    Lock lock(c->m);
+    c->tick_thread = id;
+    c->idle_cv.notify_all();
+}
+
+bool wait_quiescent(const std::atomic<bool>& stop) {
+    Cpu* c = cpu();
+    if (!c)
+        return false;
+    Lock lock(c->m);
+    for (;;) {
+        if (stop.load(std::memory_order_acquire) || c->stopping)
+            return false;
+        if (!c->held && settled(*c))
+            return true;
+        c->idle_cv.wait(lock);
+    }
+}
+
+bool quiescent() {
+    Cpu* c = cpu();
+    if (!c)
+        return false;
+    Lock lock(c->m);
+    return !c->stopping && settled(*c);
+}
+
 } // namespace sonar::os
 
 using namespace sonar;
@@ -492,6 +541,7 @@ void sl_os_stop(void) {
         }
         // From here no thread takes the token, and the holder gives it up at its next handoff point.
         c->stopping = true;
+        c->idle_cv.notify_all();
         while (!idle(*c))
             c->idle_cv.wait(lock);
         c->held = true;

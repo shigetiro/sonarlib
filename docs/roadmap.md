@@ -172,7 +172,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6e are specified in [Step specs](#step-specs) below. Steps 6f to 6j and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6f are specified in [Step specs](#step-specs) below. Steps 6g to 6j and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -624,11 +624,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 
 **6e: time while every game thread waits,** specified in full in [Step 6e](#step-6e-time-while-every-game-thread-waits) below.
 
-**6f: the port's program, to play's first frame.**
-
-- **Does:** Animal Crossing builds as one executable and runs on sonarlib headless, in deterministic mode, from boot to play's first frame, with emu64's entry points doing nothing yet.
-- **Must settle:** the 64-bit Portability edits on that path (`JKRExpHeap`'s block header, jsyswrap's `SystemHeapSize` less 0xD0, `operator new` and `delete`, static `const Gfx` lists the game rewrites, jaudio's spin loops, libc64's names); the glue for DVD on the package, VI and PAD on step 6d's kits, and the OS calls `kits/dolphin_os` does not yet bind; the SDK's GX units compiled on the host, writing into a sink that discards; the loop in game-thread mode ([decisions.md](decisions.md) D12), `JFWDisplay::waitForTick` on `sl_tick_wait` and `SetGameFrame` on `sl_clock_set_retraces_per_tick`; the game silent, since step 6c imports no audio data; the system font, linked into the executable and read big-endian by `JUTResFont`, converted by the build; the program's command line and how a run proves it reached play.
-- **Docs:** the port's notes; porting-model.md (Platform glue) where the glue's shape is generic.
+**6f: the port's program, to play's first frame,** specified in full in [Step 6f](#step-6f-the-ports-program-to-plays-first-frame) below.
 
 **6g: emu64 on the kit.**
 
@@ -1274,6 +1270,102 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - platform.md (Console CPU model): the Spin loops rule's sleep in place of a yield; in Deterministic mode, that time keeps moving while every game thread waits, retrace by retrace.
   - time-and-interpolation.md (The retrace clock): the deterministic-mode bullet, that retraces and ticks go on, one retrace at a time, while the tick thread waits in os and no game thread can run.
   - `include/sonar/runtime.h`'s comment ("The tick thread" and "Deterministic mode").
+
+#### Step 6f: the port's program, to play's first frame
+
+- **Does:** Animal Crossing builds as one executable, `ac_port`, and runs on sonarlib headless, in deterministic mode, from boot to play's first frame, reading the disc's data from step 6c's package. emu64's entry points do nothing yet (step 6g), and the SDK's GX units write into a sink that counts and discards (step 6h hands it to the GX front end). The game runs silent. This step changes the port, and sonarlib's docs only.
+- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens). Linking the game today leaves 144 symbols undefined: DVD, VI and PAD's, 97 of GX's, and `cKF_Animation_R_getDataTable`, `getFixedTable`, `getFlagTable` and `getKeyTable`, `guScaleF`, `guTranslateF`, `_f_rodata`, `_e_data` and `sl_card_graphics_layout`, with `__dso_handle` and `_GLOBAL_OFFSET_TABLE_` from the partial link. Each is settled below.
+  - **What is linked:**
+    - the SDK's GX units, except `GXFifo.c` (see The GX units);
+    - not emu64's `emu64.c`: the glue defines what the game calls from it (see emu64's entry points). `emu64_utility.c` and `emu64_print.cpp` stay;
+    - `sonar::kit_vi`, `sonar::kit_pad` and `sonar::fmt_card`, the last for `sl_card_graphics_layout`, which `dolphin_card.c` calls;
+    - out-of-line copies of the C99 inlines the game calls without a definition (`cKF_Animation_R_get*Table`, `guScaleF`, `guTranslateF`), in a glue file that includes their headers and declares each `extern inline`, as `msl_inlines.c` does for MSL's math.
+  - **Portability edits on the path** (porting-model.md's form, `#ifdef SONAR_PORT /* sonarlib port: <reason> */ … #else <original> #endif`; an edit that compiles the same in both builds needs no guard):
+    - `JKRExpHeap.cpp`: each `0x10` that is the size of a block's header (`CMemBlock`), not an alignment, becomes `sizeof(CMemBlock)`. The builder lists each site and why it is the header, such as `:93`'s `p2 - 0x10`.
+    - `jsyswrap.cpp:476`: `SystemHeapSize`'s `0xD0` becomes an expression of host sizes that equals 0xD0 at the console's sizes. The builder shows the derivation, from what the system heap's creation takes from the arena before its first block.
+    - `JKRHeap.cpp:301-327`, `operator new` and `delete`: as [porting-model.md](porting-model.md) (Statically linked modules) says, an allocation from a thread that is not a game thread (`sl_os_thread_current()` is NULL), or before `JKRHeap::sCurrentHeap` exists, goes to the host allocator (`malloc`, aligned as asked), and `delete` frees through JKR when the address lies in main memory (`sl_dolphin_os_memory_base` and its size) and through the host otherwise. The host compiler's sized (`std::size_t`) and aligned (`std::align_val_t`) forms of each are defined the same way, so no form bypasses the rule.
+    - Static display lists the game writes into at run time lose `const`, since the host maps const data read-only: `ac_animal_logo.c:434`, `:466`, `:493`, `:610` and `m_player_tools.c_inc:15`.
+    - jaudio's spin loops become `sl_os_thread_sleep(1)` in the loop's body ([platform.md](platform.md), Spin loops; step 6e): `dvdthread.c:259`, `:285`, `:332`, `:349`, and `os.c:45` (`Z_osRecvMesg`'s blocking wait).
+    - `JFWDisplay.cpp:323-333`, `waitForTick`'s retrace branch, becomes one `sl_tick_wait(NULL)`: a frame is the runtime's tick ([decisions.md](decisions.md) D12). Its time branch (`mTickRate` nonzero) is unchanged and unused, since `setFrameRate` sets `mTickRate` 0 and nothing else sets it.
+    - `JFWDisplay.h:162`, `setFrameRate`, also calls `sl_clock_set_retraces_per_tick(framerate == 0 ? 1 : framerate)`, so `SetGameFrame` (`game.c:115`) sets the tick's length, as the console's frame wait counted retraces.
+    - The renames in `names.h`, forced into every game unit: libc64's `malloc`, `free` and `sprintf` (`src/static/libc64/`) become `ac_malloc`, `ac_free` and `ac_sprintf`, as its other names are, so the host's C library keeps its own.
+  - **The DVD glue** (`dolphin_dvd.c`), on the package `ac_port` mounts as `game:`:
+    - `DVDInit` lists `game:` with `sl_fs_list`, recursively, into a table of every file and directory, sorted by path in byte order. An entry number is the index in that table.
+    - A path the game names is relative to the disc's root: one leading `/` is dropped, and the rest is looked up without regard to ASCII case, as `SL_MOUNT_CASE_INSENSITIVE` does.
+    - `DVDConvertPathToEntrynum` gives the entry number, or -1. `DVDFastOpen` fills the `DVDFileInfo`: `startAddr` holds the entry number, `length` the file's size, the command block's state 0. It is FALSE for a directory or a number out of range. `DVDOpen` is both. `DVDClose` is TRUE.
+    - `DVDReadPrio` reads with `sl_fs_read` and returns the bytes read, or -1 on a failure. `DVDReadAsyncPrio` reads the same way, then calls its callback with that result before it returns TRUE; the callers on the path wait for the callback through a queue (`JKRDvdFile.cpp:94`) or poll the status (`JUTDirectFile.cpp:18`). `DVDGetCommandBlockStatus` is 0.
+    - `DVDGetCurrentDiskID` returns `GAFE`, `01`, disc 0 and `AC_VERSION`'s revision. `DVDCheckDisk` is 1 and `DVDGetDriveStatus` 0.
+    - `DVDOpenDir` and `DVDReadDir` are FALSE and `DVDCloseDir` TRUE: `JKRFileFinder` then finds nothing, and no path to play's first frame lists the disc. The stream functions fail (`DVDPrepareStreamAsync` FALSE, `DVDCancelStream` -1).
+  - **The VI and PAD glue** (`dolphin_vi.c`, `dolphin_pad.c`) on step 6d's kits, as its spec settled: `VIInit` is `sl_vi_init(NULL)`, `VIConfigure` and `VIConfigurePan` do nothing, `PADReset` and `PADRecalibrate` return TRUE, `PADSetAnalogMode` does nothing. `Padclamp.c` is compiled again: the port's `replaced_sources` keeps `src/static/dolphin/pad/Padclamp.c`, as it keeps `OSTime.c`. No input module runs, so every channel reads no controller.
+  - **The OS glue:** `OSInit` binds the calling thread, boot's main thread, as a game thread at the SDK's main priority, 16 (`sl_dolphin_os_thread_bind_current`), after it creates main memory. The OS calls on the path are otherwise bound already.
+  - **The GX units** run on the host with their command bytes going to a sink the glue keeps (`port/adapter/include/port/gx_sink.h`, `dolphin_gx.c`):
+
+    ```c
+    void ac_gx_write_u8(u8 value);   /* each appends its value's bytes, big-endian, as the write gather pipe did */
+    void ac_gx_write_u16(u16 value);
+    void ac_gx_write_u32(u32 value);
+    void ac_gx_write_f32(f32 value);
+    u32 ac_gx_address(const void* pointer); /* below */
+    void* ac_gx_pointer(u32 address);
+    u64 ac_gx_bytes(void);                  /* bytes written outside display lists since start-up */
+    ```
+
+    - **Writes.** Under `SONAR_PORT`, `GX_WRITE_U8`, `U16`, `U32` and `F32` (`__gx.h`, and `GXPriv.h:28-29`) call these writers. `GXVert.h` declares its writers out of line, as its `TARGET_PC` branch does, and `GXVert.c` defines them on the writers. `GXWGFifo` is not defined, so any write left to it fails to compile. A game unit that writes `GXWGFifo` itself goes through the writers too; the builder lists any. `TARGET_PC` is not defined: the headers' other `TARGET_PC` branches stay as the console's.
+    - **The sink.** Outside a display list, bytes are counted into `ac_gx_bytes` and discarded at each `GXFlush`. Between `GXBeginDisplayList` and `GXEndDisplayList` they go into the list's buffer, from its base to its end. A write past the end sets the list's overflow and is dropped, and `GXEndDisplayList` reads that overflow from the glue in place of `__piReg[5]`'s bit 26, so it returns 0 as the console's did.
+    - **Addresses.** Where a unit writes a pointer as a 32-bit value (`GXCallDisplayList`'s list, the copy destinations at `GXFrameBuf.c:485` and `:546`, the texture images at `GXTexture.c:215` and `:322`, the TLUT at `:590`), it writes `ac_gx_address(pointer)`: the pointer's offset from main memory's base when it lies in main memory, as `OSCachedToPhysical` gives, and otherwise 0, counted as unmapped. `ac_gx_pointer` turns an offset back. Step 6h settles the addresses the front end reads.
+    - **`GXFifo.c`** is not compiled. The glue defines what the game and the units call of it: `GXInitFifoBase`, `GXInitFifoPtrs`, `GXInitFifoLimits`, `GXSetCPUFifo`, `GXSetGPFifo`, `GXSaveCPUFifo`, `__GXSaveCPUFifoAux`, `GXGetCPUFifo`, `GXGetGPFifo`, `GXGetGPStatus`, `GXSetCurrentGXThread`, `GXGetCurrentGXThread` and `__GXFifoInit`, plus any other the builder finds. A FIFO object keeps its base, end, pointers and count in the SDK's `__GXFifoObj` fields. The CPU FIFO set to a display list's object makes it the sink's list; `__GXSaveCPUFifoAux` stores the bytes written as its count. `GXGetGPStatus` reports the GPU idle: not over or under its marks, read and command idle, no breakpoint.
+    - **`GXInit.c`:** the four register pointers (`:88-91`) point at host arrays of the console's register blocks' sizes, zeroed. The write gather pipe's set-up (`IsWriteGatherBufferEmpty`, `EnableWriteGatherPipe` and its call at `:97`) and any interrupt handler's registration are guarded out.
+    - **`GXMisc.c`:** `GXFlush` discards the sink's bytes. `GXSetDrawDone`, `GXWaitDrawDone` and `GXDrawDone` complete at once: `GXSetDrawDone` calls the draw-done callback directly, as the finish interrupt would have. `GXSetDrawSync` records its token and calls the token callback directly; `GXReadDrawSync` returns the last token. `GXAbortFrame` does nothing. The peeks and pokes of the frame buffer (`GXPeekARGB`, `GXPokeARGB`, `GXPeekZ`, `GXPokeZ`) read 0 and write nothing. The write gather pipe's reset (`GXResetWriteGatherPipe`, `PPCMfwpar` at `:62`) and the PE interrupt set-up (`__GXPEInit`'s handlers) are guarded out.
+    - **Compiling on the host:**
+      - an `unsigned long` that stands for the console's 32-bit word becomes `u32` where the host needs it: a definition whose header declares `u32` (`GXEndDisplayList`), or a value that holds a register. It compiles the same on the console, so it needs no guard;
+      - a function a unit calls with no declaration in scope (`GXGetVtxDescv` and `GXGetVtxAttrFmtv` in `GXDraw.c:15-16`, and any other the builder finds) is declared in the decompilation's GX header of its kind, with the console's signature;
+      - alignment assertions that cast a pointer to `u32` (`((u32)list & 0x1F)`), if they are compiled at all, cast through `uintptr_t`;
+      - `__cntlzw` and `__sync` go into `intrinsics.h`: count leading zeros, 32 for 0, and a sequentially consistent fence;
+      - `GXTransform.c`'s paired-single assembly (`WriteMTXPS4x3` and its kin) becomes C that writes the same floats in the same order through `ac_gx_write_f32`;
+      - the verifier units (`GXVerify.c`, `GXVerifRAS.c`, `GXVerifXF.c`) are under `#if DEBUG` and compile to nothing, as on the console.
+  - **emu64's entry points** (`port/adapter/emu64_glue.c`): `emu64_init`, `emu64_set_ucode_info`, `emu64_set_first_ucode`, `emu64_cleanup`, `emu64_refresh` and `emu64_texture_cache_data_entry_set` do nothing. `emu64_get_aflags` and `emu64_set_aflags` keep the flags in an array of emu64's size. `FrameCansel` is defined here, false (`jsyswrap.cpp` reads it). `emu64_taskstart` does nothing but the proof's check below.
+  - **Audio:** the program starts no audio, so `AIInit` reports that the game will not be heard, and jaudio's threads run with no frames. `audiorom.img` is not in the package, so jaudio's load of it fails through its own error path (`dvdthread.c:166-174`) and calls `ImageLoaded`, which lets `neosproc` go on (`neosthread.c:56-70`). If jaudio cannot finish its boot this way, so that `Na_CheckNeosBoot` never returns TRUE and `sound_initial2` (`src/static/boot.c:270`) never ends, that is a gap, and the step stops with where jaudio waits.
+  - **The system font,** linked into the executable (`JUTResFONT_Ascfont_fix12`), is converted by the build, as the importer converts data: `JUTResFont` reads its integers in place (`JUTFont.h:163-227`). `ac-font <in.bfn> <out.inc>` writes the converted bytes as the include `jsystem_font.c` reads, and replaces `port/CMakeLists.txt`'s `file(READ … HEX)`. Its conversion, `ac::convert_font` (`port/importer/font.hpp`, `font.cpp`), in the host's byte order:
+    - the header: `mFileSize` and `mNumBlocks` (0x08, 0x0C); the 8-byte magic and the padding are kept;
+    - each block from 0x20, walked by the console's sizes: `mMagic` and `mSize`, so `'INF1'`-style comparisons on the host see the same constants;
+    - `INF1`: the six `u16` at 0x08 to 0x12;
+    - `WID1`: the two `u16` at 0x08 and 0x0A; the widths are bytes, kept;
+    - `GLY1`: the `u16` at 0x08 to 0x0E and 0x14 to 0x1E, the `u32` at 0x10; the texels from 0x20 are kept, in the console's order;
+    - `MAP1`: every `u16` from 0x08 to the block's end.
+
+    It refuses with `SL_ERROR_IO`: a magic that is not `FONTbfn1`, a block that runs past the file, a block count that does not match, a block it does not know, a `MAP1` of odd length.
+  - **The program** (`port/adapter/main.c`): `ac_port --package <file> [--ticks <n>]`, `n` 3600 by default.
+    - `sl_init` (app name `ac_port`, no log file), `sl_fs_init`, then the package mounted as `game:` with `SL_MOUNT_PACKAGE | SL_MOUNT_CASE_INSENSITIVE`, importer `ac`, version 1 (`ac::importer_version`).
+    - `sl_os_start`, deterministic, with a fixed start calendar, 2001-12-14 12:00:00.000 (a Friday), the other fields as os.h counts them.
+    - `sl_runtime_start`, deterministic, fixed ticks at the video rate, NTSC. The main thread is the tick thread until the graph thread's first `sl_tick_wait`.
+    - A retrace callback ends the run at the tick limit.
+    - Then `ac_boot_main`, as the console's start-up called `main`, which never returns.
+    - Wrong arguments print the usage and exit 2. A failure before `ac_boot_main` prints the call and `sl_result_string`, and exits 1.
+- **Files** (ac-decomp-sonar, a branch from `port`):
+  - `port/CMakeLists.txt`: the units and libraries above, the `ac_port` executable, `ac-font` and the font's build step, the tests;
+  - new `port/adapter/main.c`, `dolphin_dvd.c`, `dolphin_vi.c`, `dolphin_pad.c`, `dolphin_gx.c`, `emu64_glue.c`, `game_inlines.c`, `include/port/gx_sink.h`;
+  - `port/adapter/dolphin_os.c` (`OSInit`), `intrinsics.h`, `names.h`, `jsystem_font.c`'s comment;
+  - new `port/importer/font.hpp`, `font.cpp`, `font_main.cpp`;
+  - new `port/tests/font_test.cpp`, `port/tests/play_test.cmake`;
+  - the game's sources the edits above name, and the SDK's GX units and headers (`__gx.h`, `GXPriv.h`, `GXVert.h`, `GXVert.c`, `GXInit.c`, `GXMisc.c`, `GXDisplayList.c`, `GXTransform.c`, and the units the host compile needs);
+  - `port/README.md`.
+
+  sonarlib's docs are in Docs below.
+- **Leaves out:**
+  - emu64's entry points on the kit (step 6g), the GX front end (step 6h), audio's import and the sound, input, a window, saves (the cards stay in memory), and normal mode.
+  - The paths past play's first frame: other scenes, the three retrace spin loops (`boot.c:418`, `JUTConsole.cpp:399`, `JUTException.cpp:557`), the Famicom emulator, the files the importer leaves unconverted.
+  - sonarlib's own C++ allocations on game threads go to JKR's heaps under the `operator new` rule. If the proof run fails because a heap runs out, that is a gap.
+- **Proof:**
+  - **`ac_font`** (port, no disc): a font built byte by byte, worked out by hand, with one block of each kind, two `MAP1` entries and texels, converts to the host's values field by field, keeps its texels and widths, and each refusal above returns its result.
+  - **`ac_port_play`** (port). It runs when `AC_DISC` names a disc, and is skipped (77) otherwise. `play_test.cmake` runs `ac-import` from the disc into the build directory, then `ac_port --package <it>` twice.
+    - Each run reaches play's first frame: the glue's `emu64_taskstart`, called when `game_class_p->exec == play_main` for the first time, prints one line, `ac_port: play tick <t> retrace <r> gx <bytes> dvd <reads> <bytes>`, to stdout (the tick and retrace counts, `ac_gx_bytes`, and the DVD glue's reads and bytes), flushes it, and ends the process with `_Exit(0)`.
+    - The tick limit prints `ac_port: limit tick <t> retrace <r> gx <bytes> dvd <reads> <bytes>` and ends with `_Exit(1)`.
+    - Both runs exit 0 and print the same `ac_port:` line.
+  - **Gates:** the port's build with no new warnings and its `ctest`, with `ac_port_play` run on `orig/GAFE01_00`; the port's new files clang-format clean, with the decompilation's `.clang-format`; the matching build unchanged (`ninja` in the decompilation, every unit still matching); sonarlib's docs only, so no sonarlib gate.
+- **Docs:**
+  - porting-model.md (Platform glue): the glue's generic shape for a GameCube port: DVD on a mounted package, the main thread bound in `OSInit`, VI and PAD on their kits, and the SDK's GX units on a sink until their seam files are converted.
+  - porting-model.md (Statically linked modules): the `operator new` rule's sized and aligned forms.
+  - `port/README.md`, the port's notes: how to build and run `ac_port`, the edits on the path, and what runs silent or does nothing.
 
 ## M7: JSystem and Twilight Princess
 

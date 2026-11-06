@@ -1240,11 +1240,21 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - the docs below.
 - **Internal interfaces** (C++, not public):
   - `os::Thread` records its host thread's `std::thread::id` when the host thread first runs game code or attaches.
-  - `bool os::wait_quiescent(std::thread::id tick_thread, const std::atomic<bool>& stop)` blocks until stop is set, os is stopping, or the CPU is idle and the conditions above hold for the game thread on `tick_thread`; it returns true in the last case. It waits on `Cpu::idle_cv`, which every state change it reads already notifies or is made to notify, so it never polls.
-  - `bool os::quiescent(std::thread::id tick_thread)` checks the same conditions with the CPU held, under os's lock.
-  - `sl_result Runtime::idle_retrace()` does one step's runtime part as above, with the virtual clock: `SL_OK` when it moved time, `SL_ERROR_BUSY` when a thread drives ticks, `SL_ERROR_NOT_INITIALIZED` when stopped, `SL_ERROR_UNSUPPORTED` with a host clock or while paused. It sets `driving_` while it runs, leaves `tick_thread_` alone, and runs the hooks as a driving `wait_retrace` does, `hold_begin` first. The driver checks `os::quiescent` from inside that hold, through a hook or a flag the driver passes, and does nothing when it no longer holds.
+  - **os keeps the tick thread's id.** `void os::set_tick_thread(std::thread::id)` stores it under os's lock and notifies `Cpu::idle_cv`. The runtime calls it wherever it assigns `tick_thread_` (`sl_runtime_start`, `wait_tick`, `wait_event`), under its own mutex, which keeps the lock order (the runtime's mutex, then os's lock), and with a default id when it stops. So a driver blocked in os always checks the current tick thread: the graph thread's first `sl_tick_wait` takes the ticks from the boot thread while the driver waits.
+  - `bool os::wait_quiescent(const std::atomic<bool>& stop)` blocks until stop is set, os is stopping, or the CPU is idle and the conditions above hold for the tick thread os keeps; it returns true in the last case. It waits on `Cpu::idle_cv`, which every state change it reads already notifies or is made to notify, `sl_os_stop`'s `stopping` included, so it never polls.
+  - `bool os::quiescent()` checks the same conditions with the CPU held, under os's lock.
+  - `sl_result Runtime::idle_retrace()` does one step's runtime part as above, with the virtual clock:
+    - `SL_OK` when it moved time;
+    - `SL_ERROR_BUSY` when a thread drives ticks, or when `os::quiescent` no longer holds inside the hold, changing nothing;
+    - `SL_ERROR_NOT_INITIALIZED` when stopped;
+    - `SL_ERROR_UNSUPPORTED` with a host clock or while paused.
+
+    It runs the hooks as a driving `wait_retrace` does, `hold_begin` first, and checks `os::quiescent` from inside that hold through a hook. It leaves `tick_thread_` alone.
+  - **The step and the runtime's waits.** `idle_retrace` sets a private flag, `idle_step_`, under the runtime's mutex before `hold_begin`, and sets `driving_` only once the hold is taken and the check has passed, so a game thread that waits with its token cannot keep `hold_begin` from returning. `wait_tick`, `wait_event` and `wait_retrace` wait while `idle_step_` is set before they decide whether to drive, with their token released as their other waits release it (`block_begin`, `block_end`). Clearing `idle_step_` and `driving_` notifies the runtime's condition. So `sl_tick_wait` never fails with `SL_ERROR_BUSY` because of the driver, and the tick thread's `sl_retrace_wait` right after a step drives as it would have.
+  - **Waiting out a pause or a driver.** `bool Runtime::wait_steppable(const std::atomic<bool>& stop)` blocks on the runtime's condition until the runtime is not paused and no thread drives (true), or stop is set or the runtime stops (false). `resume` already notifies it. After `SL_ERROR_BUSY` or `SL_ERROR_UNSUPPORTED` the driver calls it before `wait_quiescent` again, so neither a paused runtime nor a suspended tick thread inside `sl_tick_wait` makes the driver spin.
   - `std::thread::id Runtime::tick_thread_id() const`.
-  - `sl_runtime_stop` sets the driver's stop flag, notifies `idle_cv` and joins the driver before stopping the runtime, so no step runs during or after the stop.
+  - **The driver** is an `os::HostThread` named `sl-idle-driver`, not a `std::thread`.
+  - **Stopping.** `sl_runtime_stop` sets the driver's stop flag, notifies `Cpu::idle_cv` and the runtime's condition, and joins the driver before stopping the runtime, so no step runs during or after the stop. Called from a game thread that holds the token, it releases the token around the join, as `Runtime::wait_idle` does, so a driver inside `hold_begin` can finish.
 - **Behavior kept:**
   - Normal mode is unchanged.
   - Deterministic runs that never block the tick thread in os give the same order as before: `runtime_os`'s existing scene keeps its log.
@@ -1257,12 +1267,12 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - **An alarm through a queue.** The tick thread waits on a queue that an alarm, due 4 retraces later, fills from interrupt context: the wait returns at retrace 4's fixed point.
   - **A host call holds time.** While the tick thread waits on a queue, a lower-priority game thread gives up the token (`sl_os_token_release`) and sleeps 50 ms of real time in the host. `sl_retrace_count` is unchanged when it acquires the token again. Its then sending to the queue wakes the tick thread before any retrace fires.
   - **A tick thread outside os.** The test's host thread starts the runtime without attaching and a game thread sleeps: no retrace fires within 50 ms of real time, as today. The host thread's `sl_tick_wait` then drives as before.
-  - **Stop.** `sl_runtime_stop`, from a host thread while the attached tick thread sleeps a whole minute of console time, returns, and the driver thread has been joined (no step logged after it).
+  - **Stop.** A created game thread becomes the tick thread through one `sl_tick_wait`, then sleeps a whole minute of console time. `sl_runtime_stop`, from the test's host thread, returns with the driver joined: `sl_retrace_count` and `sl_tick_count` then stay unchanged across 50 ms of real time. `sl_os_stop` then abandons the sleeping thread, as it abandons any blocked thread.
   - **A deadlock.** Two game threads, one the tick thread, each wait on a queue only the other fills. The test's host thread sees `sl_retrace_count` pass 1000, within 10 seconds of real time, and `sl_runtime_stop` still returns.
   - **Gates:** dev `check-tests`, ci-clang without warnings, clang-format clean; asan-gpu is not needed, as no GPU code changes. The existing `runtime_os`, `os_*`, `kit_vi` and `kit_dolphin_os` tests pass unchanged.
 - **Docs:**
   - platform.md (Console CPU model): the Spin loops rule's sleep in place of a yield; in Deterministic mode, that time keeps moving while every game thread waits, retrace by retrace.
-  - time-and-interpolation.md: the tick thread's paragraph, the same.
+  - time-and-interpolation.md (The retrace clock): the deterministic-mode bullet, that retraces and ticks go on, one retrace at a time, while the tick thread waits in os and no game thread can run.
   - `include/sonar/runtime.h`'s comment ("The tick thread" and "Deterministic mode").
 
 ## M7: JSystem and Twilight Princess

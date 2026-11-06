@@ -802,7 +802,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - first_game, second_game and trademark read nothing more from the disc.
   - play's first frame with `SCENE_TITLE_DEMO` reads these files from `forest_1st.arc` through ARAM:
     - `fgdata.bin` (`mFM_SetBlockInfo`, `m_field_make.c:511`);
-    - `string_data_table.bin` and `string_data.bin` (`mString_Load_StringFromRom`, `m_string.c:19`);
+    - `string_data_table.bin` and `string_data.bin` (`mString_Load_StringFromRom`, `m_string.c:22`, through `mMsg_Get_BodyParam`, `:19`);
     - `tex_boy.bin`, `pallet_boy.bin` and `face_boy.bin` (`m_player_lib.c`).
   - The trace could not rule out the first frame reading villagers' names and messages: `npc_name_str_table.bin`, `message_data_table.bin` and `message_data.bin`, in `forest_2nd.arc`. They are imported too.
   - `foresta.rel.szs` is not read once `LoadLink` is replaced (`boot.c:178`), and `/static.map` is only named.
@@ -828,7 +828,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - **ac-decomp-sonar, branch `port`:**
     - `port/CMakeLists.txt`;
     - new `port/importer/main.cpp`, `import.hpp`, `import.cpp`, `archive.hpp`, `archive.cpp`, `ac.schema`;
-    - new `port/tests/import_archive_test.cpp`, `import_disc_test.cpp`;
+    - new `port/tests/import_archive_test.cpp`, `import_disc_test.cpp`, and `import_checks.hpp`, the checks both tests run, defined inline in the header;
     - new `port/README.md`.
 - **`sonar_add_schema`'s `LANGUAGE`:**
   - The form is `sonar_add_schema(<target> <schema> PREFIX <p> [LANGUAGE C|CXX] [INCLUDES <headers>...])`. `C` is the default.
@@ -902,8 +902,9 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   namespace ac {
   inline constexpr const char* importer_id = "ac";
   inline constexpr uint32_t importer_version = 1;
-  // Adds the package's entries, the table below, to an import.
-  sl_result add_entries(sl_import* imp);
+  // Adds the package's entries, the table below, to an import. On a failure, *failed is the path of the entry
+  // whose sl_import_add failed.
+  sl_result add_entries(sl_import* imp, const char** failed);
   } // namespace ac
   ```
 
@@ -958,12 +959,13 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - begins an import with `importer_id` and `importer_version`;
     - adds the entries through `add_entries`, and finishes;
     - on success, prints `sl_import_stats` as one line, `entries <n> converted <n> reused <n> size <bytes>`, and exits 0;
-    - on a failure, prints the failing entry's path (or the step that failed) and `sl_result_string`, aborts, and exits 1;
+    - on a failure, prints the failing entry's path from `add_entries`, or `begin` or `finish` for those steps, and `sl_result_string`, aborts, and exits 1;
     - on wrong arguments, prints its usage and exits 2.
   - **The port's CMake:**
     - `SONAR_BUILD_TOOLS` is set on before sonarlib's `add_subdirectory`.
     - A new INTERFACE library, `ac_headers`, holds `ac_game`'s include directories, `SONAR_PORT=1` and the adapter's forced includes, and `ac_game` links it in place of its own.
     - A static library, `ac_import_lib`, holds `archive.cpp`, `import.cpp` and the converters, through `sonar_add_schema(ac_import_lib importer/ac.schema PREFIX ac LANGUAGE CXX INCLUDES JSystem/JKernel/JKRArchive.h m_field_make.h)`. It links `ac_headers`, `sonar::import` and `sonar::base`.
+    - `ac_import_lib` defines `F3DEX_GBI_2` and `_LANGUAGE_C` itself, publicly, as the port's tests and `famicom_core.cpp` do. `m_field_make.h` needs them, and the game's units take them from configure.py's flags (`cflags_common`), which `ac_headers` does not carry.
     - `ac-import` and both tests link `ac_import_lib`.
 - **Leaves out:**
   - **Audio:** `audiorom.img`, whose bank tables jaudio turns into pointers in place (`Nas_BankOfsToAddr_Inner`, `system.c:814`), and the boot jingle's sequence, bank and wave set, linked into the executable. Step 6e runs the game silent. Audio's import is specified with kits/jaudio's glue.
@@ -999,8 +1001,9 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - The disc's ID and revision are `AC_VERSION`'s.
     - `ac-import` run twice, the second time into a new output with the same cache, gives the same package bytes, with `converted` 0. A third run with a new cache gives them again.
     - The package mounts through `fs` with `SL_MOUNT_PACKAGE`, importer `ac`, version 1, and each entry reads whole.
-    - Each archive entry, checked against the disc's file read through formats/disc rather than the importer's code, passes the synthetic test's checks for every node, entry, string and data byte.
+    - Each archive entry, checked against the disc's file rather than the importer's code, passes `import_checks.hpp`'s checks for every node, entry, string and data byte.
     - The `copy` entries equal the disc's bytes.
+    - The test reads the disc's files itself: from an image through formats/disc; from an extracted directory as host files, `sys/boot.bin` for the ID and revision and `files/<name>` for each file.
   - **Gates:**
     - the port: its build and `ctest`;
     - sonarlib: dev `check-tests`, ci-clang without warnings, clang-format clean;

@@ -94,6 +94,16 @@ SL_API int sl_mem_heap_describe_failure(sl_mem_heap heap, size_t request, char* 
    pointers. Saturates at SIZE_MAX. den 0 means 1. Any thread. */
 SL_API size_t sl_mem_scale_size(size_t size, uint32_t num, uint32_t den);
 
+typedef struct sl_mem_range {
+    const void* begin;
+    const void* end;
+} sl_mem_range;
+/* The read-only and initialized data of the image holding sonarlib: the executable, which a statically linked
+   game shares, or the shared library sonarlib is linked into. Neither its code nor its zero-initialized data.
+   Writes the first max ranges, in address order, to out (out may be NULL when max is 0) and returns how many
+   the image has; 0 where the host gives no way to read them (only ELF hosts do so far). Any thread. */
+SL_API uint32_t sl_mem_image_data(sl_mem_range* out, uint32_t max);
+
 /* Where state dumps (decisions.md D31) find the game's arenas: a tool looks this symbol up in the build's symbol
    table and reads the table it points to. Changed only under the arenas' lock. */
 #define SL_MEM_DIRECTORY_MAGIC 0x534c4152u /* "SLAR" */

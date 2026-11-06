@@ -49,6 +49,8 @@ class Recorder final : public Visitor {
     void view(const Replay& replay) override;
     void owner(const Replay& replay, uint64_t owner) override;
 
+    // The copy clear (sl_emu64_set_clear): the first view this task adds clears colour and depth to these.
+    void set_clear(const sl_vec4& color, float depth);
     // Closes the owners left open, each counted in open_owners.
     void finish();
     const RecordCounts& counts() const { return counts_; }
@@ -100,6 +102,10 @@ class Recorder final : public Visitor {
     bool dirty_ = true;
     ViewKey key_{};
     sl_view view_{};
+    // The copy clear, until a view takes it.
+    bool clear_pending_ = false;
+    sl_vec4 clear_color_{};
+    float clear_depth_ = 1.0f;
 
     // The lights last recorded, and what they were recorded from: the stretch between owner markers (serial_), so
     // an owner's lights take ids of its own.

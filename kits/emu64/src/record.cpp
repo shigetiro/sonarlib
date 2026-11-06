@@ -41,6 +41,15 @@ sl_mat34 linear(const sl_mat34& m) {
     return r;
 }
 
+// Whether every element of m is finite.
+bool finite(const sl_mat34& m) {
+    for (const auto& row : m.m)
+        for (const float v : row)
+            if (!std::isfinite(v))
+                return false;
+    return true;
+}
+
 // m · (v, w): a point for w 1, a direction for w 0.
 void apply(const sl_mat34& m, const float v[3], float w, float out[3]) {
     for (int i = 0; i < 3; ++i)
@@ -137,6 +146,12 @@ Recorder::Recorder(sl_frame* frame, sl_emu64_textures* textures) : frame_(frame)
     (void)scopes_.emplace_back(); // the frame's; without it, every event is dropped
 }
 
+void Recorder::set_clear(const sl_vec4& color, float depth) {
+    clear_pending_ = true;
+    clear_color_ = color;
+    clear_depth_ = depth;
+}
+
 // SL_ID(owner, k) with k the scope's count, or 0 outside every owner.
 uint64_t Recorder::next_id(uint32_t& count) {
     const uint32_t k = count++;
@@ -184,11 +199,18 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
     // No area takes no draws, as core would read a width of 0 as the whole target.
     if (!(d.viewport.width > 0.0f) || !(d.viewport.height > 0.0f) || scissor.width == 0 || scissor.height == 0)
         return false;
+    // The task's first view clears to the copy clear; a view that fails leaves it to the next.
+    if (clear_pending_) {
+        d.flags |= SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        d.clear_color = clear_color_;
+        d.clear_depth = clear_depth_;
+    }
     view_ = sl_frame_view(frame_, &d);
     if (view_.id == 0) {
         ++counts_.views_over;
         return false;
     }
+    clear_pending_ = false;
     return true;
 }
 
@@ -376,9 +398,11 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
             const sl_mat34 world = concat(space_.inverse, c.position);
             const sl_mat34 normal = concat(space_.inverse3, c.normal);
             const sl_xform x = sl_xform_set(frame_, next_id(s.transforms), &world, 0);
+            // A singular joint (scaled to 0, say) normalizes to a normal matrix that is not finite: none is set, so
+            // the transform's own matrix stands in, and it is no refusal.
             if (x.id == 0)
                 ++counts_.refused;
-            else if (sl_xform_set_normal(frame_, x, &normal) != SL_OK)
+            else if (finite(normal) && sl_xform_set_normal(frame_, x, &normal) != SL_OK)
                 ++counts_.refused;
             (void)s.joints.try_emplace(key, x);
             joints_[j] = x;

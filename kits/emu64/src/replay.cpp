@@ -459,11 +459,19 @@ void Replay::movemem(const sl_emu64_gfx& gfx) {
 void Replay::matrix(const sl_emu64_gfx& gfx) {
     const uint32_t type = gfx.w0 & 0xFF;
     const uintptr_t address = seg2k0(gfx.w1);
-    const auto* src = reinterpret_cast<const unsigned char*>(address);
+    // An Mtx is 16 words, and the game writes most matrices as words (guMtxF2L, gdSPDefMtx, static data): 8 of
+    // integer parts, then 8 of fractions, each word two elements, the first in its high 16 bits. Read as 16-bit
+    // halves, as N64Mtx_to_DOLMtx reads it, a little-endian host would swap each pair, so the words are read in the
+    // host's order and split: element k's integer part from word k / 2, its fraction from word 8 + k / 2.
+    uint32_t words[16];
+    std::memcpy(words, reinterpret_cast<const void*>(address), sizeof words);
     int16_t fixed[16];
     uint16_t frac[16];
-    std::memcpy(fixed, src, sizeof fixed);
-    std::memcpy(frac, src + 32, sizeof frac);
+    for (int k = 0; k < 16; ++k) {
+        const int shift = k % 2 == 0 ? 16 : 0;
+        fixed[k] = static_cast<int16_t>(static_cast<uint16_t>(words[k / 2] >> shift));
+        frac[k] = static_cast<uint16_t>(words[8 + k / 2] >> shift);
+    }
     sl_mat34 m34;
     n64_rows(fixed, frac, m34.m);
     pair_ = 0;
@@ -472,7 +480,8 @@ void Replay::matrix(const sl_emu64_gfx& gfx) {
         if ((type & G_MTX_LOAD) != 0) {
             float m44[4][4] = {}; // row 3, which N64Mtx_to_DOLMtx leaves unset, as 0
             n64_rows(fixed, frac, m44);
-            // The perspective test reads the long at (*mtx)[1][3] as a u16: on the console, fixed[15].
+            // The perspective test reads the long at (*mtx)[1][3] as a u16: on the console, element 15's integer
+            // part, the low half of word 7.
             if (static_cast<uint16_t>(fixed[15]) == 0) {
                 near_ = m44[2][3] * ((m44[2][2] + 1.0f) / (m44[2][2] - 1.0f) - 1.0f) / 2.0f;
                 far_ = near_ * ((m44[2][2] - 1.0f) / (m44[2][2] + 1.0f) + 1.0f);

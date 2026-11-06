@@ -163,7 +163,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 6d (done) | `kits/vi` and `kits/pad`: the SDK's video and pad libraries on the runtime's retrace clock and `input`, for any GameCube port | `kit_vi` and `kit_pad` in deterministic mode: retrace waits, counts and callbacks at each virtual retrace, reads sampled at their deadlines, the motor reaching rumble |
 | 6e (done) | Time while every game thread waits: in deterministic mode, retraces and ticks go on while the tick thread is blocked in `os` and no other game thread can run | `runtime_os`: a tick thread asleep across retraces sees them fire, ticks begin and its sleep end at its time, in one order run after run |
 | 6f (done) | The port's program to play's first frame: its 64-bit edits on that path, the glue, the SDK's GX units on a discarded sink, and the loop, with emu64's entry points doing nothing | Headless and deterministic, the program reaches play's first frame and prints the same counts run after run |
-| 6g | emu64 on the kit: the glue behind emu64's entry points, owners and markers | Town's first frame, headless, with a frame hash fixed across runs |
+| 6g (done) | emu64 on the kit: the glue behind emu64's entry points, owners and markers | Town's first frame, headless, with a frame hash fixed across runs |
 | 6h | The GX seam: the SDK's GX units feeding the GX front end for the files `seam-policy.toml` lists; `tools/seam-audit` | Their draws recorded beside the kit's, the frame hash fixed; the seam audit's first counts |
 | 6i | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
 | 6j | The first port goldens | Goldens against Dolphin at 1x with enhancements off |

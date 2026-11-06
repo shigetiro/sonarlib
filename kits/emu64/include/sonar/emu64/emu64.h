@@ -40,6 +40,9 @@ SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
 SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
 /* The owner is gone: sl_xform_forget(owner) before the next task. */
 SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);
+/* GXSetCopyClear's colour (R in bits 24 to 31, then G, B, A) and depth (24 bits, 0xFFFFFF far): the first view
+   each later task adds clears to them, colour and depth. Until it is called, no view clears. */
+SL_API void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z);
 /* emu64_refresh: every program hashes its ranges again at its next use. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);
 SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);

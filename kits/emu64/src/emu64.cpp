@@ -53,6 +53,9 @@ struct sl_emu64 {
     Replay replay;
     sonar::Vector<uint64_t> forgets; // the owners the next task forgets, in the order queued
     sl_emu64_stats stats{};          // the counts the kit adds up; get_stats takes the cache's from the cache
+    bool clears = false;             // set_clear was called: each task's first view clears to these
+    sl_vec4 clear_color{};
+    float clear_depth = 1.0f;
 };
 
 sl_emu64* sl_emu64_create(uint32_t flags) {
@@ -104,6 +107,8 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
 
     // emu64_taskstart.
     Recorder recorder(frame, emu->textures.textures);
+    if (emu->clears)
+        recorder.set_clear(emu->clear_color, emu->clear_depth);
     if (!emu->replay.run(gfx, recorder))
         ++s.refused;
     recorder.finish();
@@ -123,6 +128,15 @@ void sl_emu64_forget(sl_emu64* emu, uint64_t owner) {
     // An owner the queue cannot hold is forgotten at once.
     if (!emu->forgets.push_back(owner) && sl_xform_forget(owner) != SL_OK)
         ++emu->stats.refused;
+}
+
+void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z) {
+    if (!emu)
+        return;
+    const auto byte = [rgba](int shift) { return static_cast<float>((rgba >> shift) & 0xFFu) / 255.0f; };
+    emu->clears = true;
+    emu->clear_color = sl_vec4{byte(24), byte(16), byte(8), byte(0)};
+    emu->clear_depth = static_cast<float>(z > 0xFFFFFFu ? 0xFFFFFFu : z) / static_cast<float>(0xFFFFFFu);
 }
 
 void sl_emu64_refresh(sl_emu64* emu) {

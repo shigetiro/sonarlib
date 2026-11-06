@@ -1,4 +1,5 @@
-// Where the executable image sonarlib is linked into keeps its writable data, for state dumps (decisions.md D31).
+// Where the executable image sonarlib is linked into keeps its writable data, for state dumps (decisions.md D31), and
+// its read-only and initialized data, for a kit's static lists (mem.h, sl_mem_image_data).
 #pragma once
 
 #include "dump/format.hpp"
@@ -19,6 +20,10 @@ struct ImageLayout {
     uint64_t end = 0;
     AddressRange writable[max_writable_ranges] = {};
     uint32_t writable_count = 0;
+    // The loadable segments without execute permission, each for its file size, so without a zero-filled tail:
+    // the image's read-only and initialized data (sl_mem_image_data). A segment past the last slot is not counted.
+    AddressRange data[max_writable_ranges] = {};
+    uint32_t data_count = 0;
     uint32_t build_id_size = 0;
     uint8_t build_id[max_build_id] = {};
 };

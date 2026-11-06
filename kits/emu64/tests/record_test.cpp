@@ -51,11 +51,10 @@ struct Vtx {
 };
 static_assert(sizeof(Vtx) == 16, "a Vtx is 16 bytes");
 
-// The N64's Mtx as N64Mtx_to_DOLMtx reads it: s16 integer parts, then u16 fractions, element (r, c) of the DOL
-// matrix at 4c + r.
+// The N64's Mtx as the game writes it: 16 words of s15.16, 8 of integer parts, then 8 of fractions, each word two
+// elements, the first in its high 16 bits; element (r, c) of the DOL matrix is element 4c + r.
 struct N64Mtx {
-    int16_t fixed[16];
-    uint16_t frac[16];
+    uint32_t words[16];
 };
 static_assert(sizeof(N64Mtx) == 64, "an Mtx is 64 bytes");
 
@@ -70,8 +69,10 @@ N64Mtx n64(const float (&m)[4][4]) {
     for (int r = 0; r < 4; ++r) {
         for (int c = 0; c < 4; ++c) {
             const float whole = std::floor(m[r][c]);
-            out.fixed[4 * c + r] = static_cast<int16_t>(whole);
-            out.frac[4 * c + r] = static_cast<uint16_t>((m[r][c] - whole) * 65536.0f);
+            const int k = 4 * c + r;
+            const int shift = k % 2 == 0 ? 16 : 0;
+            out.words[k / 2] |= uint32_t{static_cast<uint16_t>(static_cast<int16_t>(whole))} << shift;
+            out.words[8 + k / 2] |= uint32_t{static_cast<uint16_t>((m[r][c] - whole) * 65536.0f)} << shift;
         }
     }
     return out;
@@ -119,13 +120,13 @@ Vtx vertex(int16_t x, int16_t y, int16_t z, int8_t nx, int8_t ny, int8_t nz) {
 
 const Vtx S[3] = {vertex(1, 2, 3, 8, 0, 0), vertex(4, 5, 6, 0, 8, 0), vertex(7, 8, 9, 0, 0, 8)};
 
-// Perspective: fixed[15] is 0. m22 = -3 and m23 = -4: near = -4 * ((-2 / -4) - 1) / 2 = 1,
+// Perspective: element 15's integer part is 0. m22 = -3 and m23 = -4: near = -4 * ((-2 / -4) - 1) / 2 = 1,
 // far = 1 * ((-4 / -2) + 1) = 3, so emu64 keeps m22 = 1 / (1 - 3) = -1/2 and m23 = 3 / (1 - 3) = -3/2.
 const float pp_rows[4][4] = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, -3, -4}, {0, 0, -1, 0}};
 // The view converted: row 2 plus row 3 gives m22 = -1/2 - 1 = -3/2, m23 = -3/2 + 0, m32 -1.
 const float pp_view[4][4] = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, -1.5f, -1.5f}, {0, 0, -1, 0}};
-// A menu's orthographic projection: fixed[15] is 1. near = (0 + 1) / -1 = -1, far = (0 - 1) / -1 = 1, so
-// m22 = 1 / (-1 - 1) = -1/2 and m23 = 1 / (-1 - 1) = -1/2; converted, m23 = -1/2 + 1 = 1/2.
+// A menu's orthographic projection: element 15's integer part is 1. near = (0 + 1) / -1 = -1, far = (0 - 1) / -1 = 1,
+// so m22 = 1 / (-1 - 1) = -1/2 and m23 = 1 / (-1 - 1) = -1/2; converted, m23 = -1/2 + 1 = 1/2.
 const float po_rows[4][4] = {{0.5f, 0, 0, -1}, {0, -0.5f, 0, 1}, {0, 0, -1, 0}, {0, 0, 0, 1}};
 const float po_view[4][4] = {{0.5f, 0, 0, -1}, {0, -0.5f, 0, 1}, {0, 0, -0.5f, 0.5f}, {0, 0, 0, 1}};
 // ortho_mtx, C_MTXOrtho(1, -1, -1, 1, -1, 1): m00 = 2 / 2, m03 = -(0) / 2, m11 = 1, m13 = -0, m22 = -1 / 2,
@@ -467,6 +468,32 @@ TEST_CASE("kit emu64 record: a joint's key is recorded once; ids outside owners 
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
     CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_UNMATCHED});
     CHECK(r.draw_blends == nullptr);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a joint scaled to 0 records its transform without a normal matrix, refusing nothing") {
+    Fixture f;
+    Scene scene(f);
+    // Scaled to 0 along z: guMtxNormalize divides row 2 by its length, 0, so model_view_mtx is not finite.
+    const float zero_rows[4][4] = {{1, 0, 0, 1}, {0, 1, 0, 2}, {0, 0, 0, 3}, {0, 0, 0, 1}};
+    const N64Mtx zero = n64(zero_rows);
+    const std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        owner(7),
+        mtx(mv_load, zero),
+        call(scene.model), // joint (7, 0): its transform, and no normal matrix
+        owner(0),
+        end_dl,
+    };
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    REQUIRE_EQ(r.xform_count, 1u);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].desc.xforms[0].id, 1u);
+    check_mat34(r.xforms[0], zero_rows);
+    CHECK(r.normal_xforms == nullptr);
     CHECK_EQ(problems(), 0u);
 }
 

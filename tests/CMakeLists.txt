@@ -97,6 +97,7 @@ sl_add_test(core_runtime TIER unit SOURCES unit/core/runtime_test.cpp LIBRARIES 
 sl_add_test(core_runtime_os TIER unit SOURCES unit/core/runtime_os_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_runtime_loop TIER unit SOURCES unit/core/runtime_loop_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_mem_arena TIER unit SOURCES unit/core/mem_arena_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_mem_image TIER unit SOURCES unit/core/mem_image_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_pacer TIER unit SOURCES unit/core/pacer_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_letterbox TIER unit SOURCES unit/core/letterbox_test.cpp LIBRARIES sonar_core_internal)
 if(SONAR_WITH_UI)

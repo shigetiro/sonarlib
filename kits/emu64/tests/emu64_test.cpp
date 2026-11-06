@@ -58,10 +58,10 @@ struct Vtx {
 };
 static_assert(sizeof(Vtx) == 16, "a Vtx is 16 bytes");
 
-// The N64's Mtx as N64Mtx_to_DOLMtx reads it: s16 integer parts, then u16 fractions, element (r, c) at 4c + r.
+// The N64's Mtx as the game writes it: 16 words of s15.16, 8 of integer parts, then 8 of fractions, each word two
+// elements, the first in its high 16 bits; element (r, c) of the DOL matrix is element 4c + r.
 struct N64Mtx {
-    int16_t fixed[16];
-    uint16_t frac[16];
+    uint32_t words[16];
 };
 
 N64Mtx n64(const float (&m)[4][4]) {
@@ -69,8 +69,10 @@ N64Mtx n64(const float (&m)[4][4]) {
     for (int r = 0; r < 4; ++r) {
         for (int c = 0; c < 4; ++c) {
             const float whole = std::floor(m[r][c]);
-            out.fixed[4 * c + r] = static_cast<int16_t>(whole);
-            out.frac[4 * c + r] = static_cast<uint16_t>((m[r][c] - whole) * 65536.0f);
+            const int k = 4 * c + r;
+            const int shift = k % 2 == 0 ? 16 : 0;
+            out.words[k / 2] |= uint32_t{static_cast<uint16_t>(static_cast<int16_t>(whole))} << shift;
+            out.words[8 + k / 2] |= uint32_t{static_cast<uint16_t>((m[r][c] - whole) * 65536.0f)} << shift;
         }
     }
     return out;
@@ -385,6 +387,69 @@ TEST_CASE("kit emu64: a vertex hole, a CPU draw, an abort and a view past max_vi
     CHECK_EQ(s.view_overflows, 2u);
 }
 
+// The view's clear flags, colour and depth.
+bool clears(const sl_view_desc& v) {
+    return (v.flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH)) == (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+}
+bool clears_nothing(const sl_view_desc& v) { return (v.flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH)) == 0; }
+
+TEST_CASE("kit emu64: the copy clear clears each later task's first view, colour and depth") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    // Two views: V's for the instance, then the NDC view for the rectangle.
+    const std::vector<Gfx> two = {
+        mtx(proj_load, scene.pp), mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),    call(model),
+        fill(20, 10, 100, 60),    end_dl,
+    };
+    add_static(e.emu, two);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+
+    // Before any sl_emu64_set_clear, no view clears.
+    task(e.emu, two.data(), r);
+    REQUIRE_EQ(r.view_count, 2u);
+    CHECK(clears_nothing(r.views[0]));
+    CHECK(clears_nothing(r.views[1]));
+
+    // R 0xFF, G 0, B 0, A 0x80, and far depth: the first view clears to them, the second not.
+    sl_emu64_set_clear(e.emu, 0xFF000080u, 0xFFFFFFu);
+    for (int round = 0; round < 2; ++round) { // and again in the task after, with no new call
+        task(e.emu, two.data(), r);
+        REQUIRE_EQ(r.view_count, 2u);
+        CHECK(clears(r.views[0]));
+        CHECK_EQ(r.views[0].clear_color.x, 1.0f);
+        CHECK_EQ(r.views[0].clear_color.y, 0.0f);
+        CHECK_EQ(r.views[0].clear_color.z, 0.0f);
+        CHECK_EQ(r.views[0].clear_color.w, 128.0f / 255.0f);
+        CHECK_EQ(r.views[0].clear_depth, 1.0f);
+        CHECK(clears_nothing(r.views[1]));
+    }
+
+    // A z above 0xFFFFFF clears to 1, as 0xFFFFFF does; a z of 0 to the near plane.
+    sl_emu64_set_clear(e.emu, 0x00FF00FFu, 0x1000000u);
+    task(e.emu, two.data(), r);
+    REQUIRE_EQ(r.view_count, 2u);
+    CHECK(clears(r.views[0]));
+    CHECK_EQ(r.views[0].clear_color.x, 0.0f);
+    CHECK_EQ(r.views[0].clear_color.y, 1.0f);
+    CHECK_EQ(r.views[0].clear_color.w, 1.0f);
+    CHECK_EQ(r.views[0].clear_depth, 1.0f);
+    sl_emu64_set_clear(e.emu, 0, 0);
+    task(e.emu, two.data(), r);
+    REQUIRE_EQ(r.view_count, 2u);
+    CHECK(clears(r.views[0]));
+    CHECK_EQ(r.views[0].clear_depth, 0.0f);
+
+    // A NULL emu is ignored.
+    sl_emu64_set_clear(nullptr, 0xFFFFFFFFu, 0);
+    CHECK_EQ(stats(e.emu).refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
     Library library;
     Scene scene;
@@ -401,6 +466,7 @@ TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
     sl_emu64_task(nullptr, frame, list.data());
     sl_emu64_forget(nullptr, 1);
     sl_emu64_refresh(nullptr);
+    sl_emu64_set_clear(nullptr, 0xFF000080u, 0xFFFFFFu);
     sl_emu64_get_stats(nullptr, nullptr);
 
     Emu e;

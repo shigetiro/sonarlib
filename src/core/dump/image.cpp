@@ -74,6 +74,8 @@ int visit_object(dl_phdr_info* info, size_t, void* user) {
         first = false;
         if ((ph.p_flags & PF_W) && ph.p_memsz && out.writable_count < max_writable_ranges)
             out.writable[out.writable_count++] = {ph.p_vaddr, ph.p_memsz};
+        if (!(ph.p_flags & PF_X) && ph.p_filesz && out.data_count < max_writable_ranges)
+            out.data[out.data_count++] = {ph.p_vaddr, ph.p_filesz};
     }
     search.found = true;
     return 1;

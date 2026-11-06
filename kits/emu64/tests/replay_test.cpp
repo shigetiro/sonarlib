@@ -51,11 +51,10 @@ struct Vtx {
 };
 static_assert(sizeof(Vtx) == 16, "a Vtx is 16 bytes");
 
-// The N64's Mtx as N64Mtx_to_DOLMtx reads it: s16 integer parts, then u16 fractions, element (r, c) of the DOL
-// matrix at 4c + r.
+// The N64's Mtx as the game writes it: 16 words of s15.16, 8 of integer parts, then 8 of fractions, each word two
+// elements, the first in its high 16 bits; element (r, c) of the DOL matrix is element 4c + r.
 struct N64Mtx {
-    int16_t fixed[16];
-    uint16_t frac[16];
+    uint32_t words[16];
 };
 static_assert(sizeof(N64Mtx) == 64, "an Mtx is 64 bytes");
 
@@ -70,8 +69,10 @@ N64Mtx n64(const float (&m)[4][4]) {
     for (int r = 0; r < 4; ++r) {
         for (int c = 0; c < 4; ++c) {
             const float whole = std::floor(m[r][c]);
-            out.fixed[4 * c + r] = static_cast<int16_t>(whole);
-            out.frac[4 * c + r] = static_cast<uint16_t>((m[r][c] - whole) * 65536.0f);
+            const int k = 4 * c + r;
+            const int shift = k % 2 == 0 ? 16 : 0;
+            out.words[k / 2] |= uint32_t{static_cast<uint16_t>(static_cast<int16_t>(whole))} << shift;
+            out.words[8 + k / 2] |= uint32_t{static_cast<uint16_t>((m[r][c] - whole) * 65536.0f)} << shift;
         }
     }
     return out;
@@ -577,8 +578,8 @@ TEST_CASE("kit emu64 replay: calls, returns under the callee's G_TEXTURE_GEN, ju
 
 TEST_CASE("kit emu64 replay: G_CULLDL culls and does not, at the bottom and nested, with flags kept on entries") {
     Fixture f;
-    // Orthographic: (*mtx)[1][3]'s u16, fixed[15], is 1. near = (0 + 1) / 1 = 1, far = (0 - 1) / 1 = -1, so
-    // m22 = 1 / 2 and m23 = -1 / 2: x' = x + m03, y' = y, z' = z / 2 - 1 / 2.
+    // Orthographic: (*mtx)[1][3]'s u16, element 15's integer part, is 1. near = (0 + 1) / 1 = 1, far = (0 - 1) / 1 =
+    // -1, so m22 = 1 / 2 and m23 = -1 / 2: x' = x + m03, y' = y, z' = z / 2 - 1 / 2.
     const float p0_rows[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
     const float p1_rows[4][4] = {{1, 0, 0, -5}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
     const N64Mtx p0 = n64(p0_rows), p1 = n64(p1_rows);
@@ -699,7 +700,7 @@ TEST_CASE("kit emu64 replay: GX lists reach the visitor, through segments and be
 
 TEST_CASE("kit emu64 replay: the view changes at a projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR") {
     Fixture f;
-    // Perspective: fixed[15] is 0. m22 = -3 and m23 = -4: near = -4 * ((-2 / -4) - 1) / 2 = 1,
+    // Perspective: element 15's integer part is 0. m22 = -3 and m23 = -4: near = -4 * ((-2 / -4) - 1) / 2 = 1,
     // far = 1 * ((-4 / -2) + 1) = 3, so m22 = 1 / (1 - 3) = -1/2 and m23 = 3 / (1 - 3) = -3/2.
     const float pp_rows[4][4] = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, -3, -4}, {0, 0, -1, 0}};
     const float pm_rows[4][4] = {{1, 0, 0, 5}, {0, 1, 0, 6}, {0, 0, 1, 7}, {0, 0, 0, 1}};

@@ -1438,6 +1438,170 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - porting-model.md (Platform glue): a kit's static data from the executable's image.
   - `port/README.md`: the run's frame line and `--validate`.
 
+#### Step 6h: the GX seam
+
+- **Does:** the SDK's GX units, compiled on the host since step 6f, now feed the GX front end. Their command bytes go to `sl_gxf_commands`, and the front end records its draws into the same frame as the kit's. One frame runs from `JW_BeginFrame` to `JW_EndFrame`: JFWDisplay's clear and fader, J2D, `JUTResFont` and the rest of the seam files draw around emu64's task, as they did on the console. `tools/seam-audit` gets its first form. The port's `seam-policy.toml` lists every file the build compiles that uses GX, and the audit runs as a port test.
+- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
+  - **One frame for both recorders.**
+    - On the console, the GX draws of a frame fall on both sides of emu64's task (`jsyswrap.cpp`, `JW_BeginFrame` and `JW_EndFrame`):
+      - `JW_BeginFrame` runs JFWDisplay's `endFrame` and `beginRender`. These copy the previous frame out with its clear (`exchangeXfb_double`, `JFWDisplay.cpp:127-154`), or draw `clearEfb`'s quad, then `preGX`.
+      - Then `graph_task_set00` runs emu64's task (`graph.c:125-131`).
+      - `JW_EndFrame` runs `endGX`: the fader, `JUTDbPrint`, the console and the process bar, then `GXFlush` (`JFWDisplay.cpp:202-226`).
+    - Step 6g's `emu64_taskstart` began and submitted a frame of its own. Here the frame moves out to the two functions, as Portability edits:
+      - `JW_BeginFrame` calls `ac_frame_begin()` after `FrameDrawing = true`.
+      - `JW_EndFrame` calls `ac_frame_end()` after `endRender`.
+    - The glue's frame (`port/adapter/dolphin_gx.c`, declared in `include/port/gx_sink.h`):
+      - **`ac_frame_begin`** is `sl_frame_begin`. A NULL frame is counted in `refused_frames`, and the frame's records are skipped while its GX commands are still decoded. A begin while a frame is open is counted in `nested` and ignored.
+      - **`ac_frame_end`** hands the sink's bytes to the front end, records them, and calls `sl_frame_submit`. An end with no frame open is counted in `nested` and does nothing.
+      - **`emu64_taskstart`** hands the sink's bytes to the front end and records them, then calls `sl_emu64_task` into the open frame. With no frame open, the task is counted in `outside` and skipped. Its callers, `graph_task_set00`, `dvderr_exec_dl` and `initial_menu`'s `exec_dl`, each run inside a `JW_BeginFrame` and `JW_EndFrame` pair (`initial_menu.c:390-394`, `dvderr.c:923-935`).
+      - Step 6g's count of tasks whose `sl_frame_begin` gave no frame, on stderr, goes: the begin is `ac_frame_begin`'s now, counted in `refused_frames`.
+      - **A record** is the frame's first record, `sl_gxf_record`, or a later one, `sl_gxf_record_more` (below). So in an ordinary frame the front end's views come first: the clear, and on the first frames `clearEfb`'s quad. The kit's views follow, and then the front end's again (the fader and the 2D).
+      - Frames with no task, such as boot's (`src/main.c:41-42` and `:55-56`), hold only the front end's draws.
+      - GX commands decoded while no frame is open go to the next frame's first record.
+  - **The frame's clear.**
+    - GX clears the EFB as it copies a frame out. The front end leaves copies to the XFB to record, and `sl_gxf_record`'s first view clears to the copy clear registers (`gx_frontend.h`). The registers were written through the sink by `prepareCopyDisp`'s `GXSetCopyClear` (`JFWDisplay.cpp:100`), so those are the copy's values.
+    - Step 6g's edit there (`ac_emu64_set_clear`) and its glue function are removed. The kit draws over the front end's clear and clears nothing.
+    - `sl_emu64_set_clear` stays in the kit for ports with no GX seam.
+  - **The front end's records** (`gx-frontend`):
+
+    ```c
+    /* Records the draws gathered since the last record into frame, after what has been recorded into it so far, as
+       sl_gxf_record does, except that no view clears and the meshes of this frame's earlier records are kept: all
+       are released at the next sl_gxf_record. For a front end that shares a frame with other recorders, such as a
+       port's kit; call it only after an sl_gxf_record into the same frame. Adds nothing when nothing was gathered.
+       SL_ERROR_NOT_FOUND as for sl_gxf_record. */
+    SL_API sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame);
+    ```
+
+    - `sl_gxf_record` changes in two ways:
+      - With nothing gathered, it still adds its first view, clearing, with the current projection, viewport and scissor, so a frame whose draws are all another recorder's is cleared.
+      - Textures and copy targets age by `sl_gxf_record`s, one a frame, not by records (`texture_records_kept`).
+    - `sl_gxf_recorded_vertices` gives the last record's vertices, of either kind.
+    - A NULL front end or frame returns `SL_ERROR_INVALID_ARGUMENT` from both.
+  - **The sink** (step 6f's `ac_gx_write_*`):
+    - Bytes outside a display list are counted in `ac_gx_bytes` as before, and appended to a buffer that grows.
+    - At each `GXFlush`, and before each record, the buffer goes to `sl_gxf_commands` and is emptied.
+    - Errors count in the glue's `gx_errors`, and the first is logged with its offset (`sl_log`). An error is any of: a result other than `SL_GX_DL_OK`, bytes dropped because the buffer could not grow, or a hand-over on a thread that is not a game thread (`sl_os_thread_current()` gives id 0; those bytes are dropped).
+    - The front end is created at the first hand-over. Its memory callback is below, and `max_vertices` is 0.
+    - **Threads.** AC begins frames on several game threads: the main thread (`mainproc`, `src/main.c:41-42` and `:55-56`), `initial_menu`'s (`initial_menu.c:390`), the graph thread (`graph.c:125`) and whichever runs `dvderr`. The console had one CPU and one FIFO, and core os's CPU model runs one game thread at a time, so they share the sink, the front end and the frame as recording does: from the game threads, one at a time ([rendering.md](rendering.md), Threads). `gx_frontend.h`'s rule that a front end belongs to the thread that created it becomes that rule: one thread at a time, the render module's game thread role.
+    - Display lists keep their buffers. `GXCallDisplayList` writes the list's address, and the front end reads the list through memory.
+  - **GX's addresses** (`ac_gx_address`, `ac_gx_pointer`, the front end's memory callback):
+    - **The space.** A GX address is 32 bits, but GX's fields hold 21 bits of 32-byte blocks: 64 MiB. Main memory lies at 0 to its size (`sl_dolphin_os_memory_size`). After it come the ranges `sl_mem_image_data` gives (step 6g), in address order: the static data the seam files draw from (`clear_z_TX`, `JFWDisplay.cpp:359`; the system font, `jsystem_font.c`). The layout rules:
+      - Range `i` starts at the end of the one before it, rounded up to 32, plus its begin's offset within 32 bytes. So a host pointer and its GX address agree in their low five bits, and 32-byte-aligned data stays aligned.
+      - A range that would end past `0x04000000` is not mapped. It is logged at start-up with its size, and its pointers count as unmapped.
+      - `OSInit` builds the table once main memory exists, before any thread but the main one runs, and it is read-only after.
+    - **The functions.**
+      - `ac_gx_address(pointer)` is the pointer's GX address when it lies in main memory or a mapped range. Otherwise it is 0, counted in `unmapped`, as in step 6f.
+      - `ac_gx_pointer(address)` turns an address back, or gives NULL.
+      - The memory callback gives the host pointer for `address` when `[address, address + size)` lies within one region, and NULL otherwise. The front end counts a NULL as out of reach.
+    - **The TLUT.** The front end masks a TLUT load's address to 25 bits (`gx_frontend.cpp:694`, as Dolphin does). So `GXInitTlutObj`'s site (`GXTexture.c:607`) writes `ac_gx_tlut_address(pointer)`: `ac_gx_address`, with an address at or past `0x02000000` counted as unmapped too.
+    - **Zero-initialized statics** lie in no range: `m_play`'s `gxbuf` and `prbuf` (`src/game/m_play.c:48-49`), for one. Their pointers count as unmapped.
+  - **`m_play`'s EFB copy.**
+    - `copy_efb_to_texture` (`m_play.c:652-662`) builds its copy into a GX display list and calls that list from emu64's display list (`gGXCallDisplayList`, `gbi_extensions.h:926`). So on the port it reaches the kit, whose replay does not run GX lists (`replay.cpp:108`); that is step 10's, with J2D and EFB copies.
+    - Its GX calls write into the list's buffer through the sink, as step 6f has them.
+    - It runs only when the prerender submenu or the frame-buffer wipe starts (`m_play.c:749-753`), not on the path.
+  - **`famicom.cpp`'s GX calls** compile and go to the sink like the rest. They are unreachable: `famicom_init` returns -1 under `SONAR_PORT` (`famicom.cpp:1648-1650`). The policy lists the file as transitional with that note. `ks_nes_draw.cpp` is not built (`port/CMakeLists.txt:37`).
+  - **The seam audit, first form** (sonarlib `tools/seam-audit/audit.hpp`, `audit.cpp`, `main.cpp`: `sl-seam-audit`, built with `SONAR_BUILD_TOOLS`).
+    - **Invocation:** `sl-seam-audit --policy <seam-policy.toml> --commands <compile_commands.json> --root <dir>`.
+    - **The translation units:**
+      - Each entry of `compile_commands.json` names one: its `file`, absolute or relative to its `directory`.
+      - The tool reads the JSON with a reader of its own for what that file holds. That covers objects, arrays and strings with their escapes. Numbers, `true`, `false` and `null` are skipped.
+      - A file named twice counts once. A file outside `--root` is skipped and counted.
+    - **The policy** is in core's TOML subset (`src/core/runtime/toml.hpp`): no arrays, so lists are blank-separated strings. Paths cannot be keys, so each entry is a table with a name of its own:
+
+      ```toml
+      [category.GX]
+      names = "GX"                            # identifier prefixes
+      headers = "dolphin/gx.h dolphin/gx/"    # include paths: the same, or under a prefix ending in '/'
+
+      [file.jfw_display]
+      path = "src/static/JSystem/JFramework/JFWDisplay.cpp"  # from --root; a directory ends in '/'
+      category = "GX"
+      kind = "transitional"   # transitional: a seam file still on the SDK; sdk: the SDK's own units; glue: the port's
+      note = "the frame's clear and copy; the 2D's port and fader"
+      ```
+
+      - A key the tool does not know is an error, and so is a `kind` other than those three.
+      - The longest `path` that holds a file decides its entry.
+    - **The scan:**
+      - Each translation unit's own text is scanned, with comments and string and character literals blanked. Nothing is preprocessed, so both branches of a Portability edit count. Headers are not scanned.
+      - A **name** of a category is an identifier made of one of its prefixes followed by an upper-case letter or a digit: `GXBegin` and `GXColor`, but not `GX_TF_CI4`. The game's display-list data carries those constants for emu64 in some 1,600 files, and they are no call into GX.
+      - A **call** is a name followed, after blanks, by `(`.
+      - An **include** is an `#include` whose path matches one of the category's headers.
+      - A file **uses** a category when it holds a name of it or an include of it.
+    - **The report**, to stdout:
+      - `unlisted <path>:<line> <name or header>`: one line per file that uses a category with no entry for it, giving the first use.
+      - `stale <entry> <path>`: one line per transitional entry whose files no longer use its category.
+      - Then one line per category: `seam <category> transitional <files> calls <sites> sdk <files> glue <files> unlisted <files> stale <entries> skipped <files>`. `calls` counts the call sites in transitional files.
+      - It exits 0 when nothing is unlisted or stale, 1 otherwise, and 2 on wrong arguments or an input it cannot read or parse, naming the file and line.
+      - So a new use fails until the policy lists it, and a converted file fails until its entry goes. *Seam complete* is `transitional 0`.
+    - **Left for later steps:** porting-model.md's other reports (portability patterns, declared edits by kind) and categories other than GX. The format serves those categories, but Animal Crossing's policy lists GX alone in this step.
+  - **The port's policy** (`port/seam-policy.toml`):
+    - category `GX`;
+    - `src/static/dolphin/` as `sdk`;
+    - `port/adapter/` as `glue`;
+    - every other file the build compiles that uses GX as `transitional`, each with a note saying what it does with GX:
+      - the files that call it: `JFWDisplay.cpp`, `J2DGrafContext.cpp`, `J2DOrthoGraph.cpp`, `JUTResFont.cpp`, `JUTVideo.cpp`, `JUTGraphFifo.cpp`, `m_play.c`, `shutdown.c`, `famicom.cpp`;
+      - the files that name its types or include its header: `JFWSystem.cpp`, `JUTException.cpp`, `JUTXfb.cpp`, `jsyswrap.cpp`, `jsyswrapper_main.cpp`, `famicom_emu.c`, `dvderr.c`;
+      - and any other the audit finds.
+
+    The port's CMake sets `CMAKE_EXPORT_COMPILE_COMMANDS`, and its test `ac_seam_audit` runs `sl-seam-audit` over its build, with no disc.
+- **Files:**
+  - sonarlib:
+    - `gx-frontend/include/sonar/gx_frontend.h`, `src/gx_frontend.cpp`, `tests/gx_frontend_test.cpp`, `tests/gx_frontend_c.c`;
+    - new `tools/seam-audit/audit.hpp`, `audit.cpp`, `main.cpp`; `tools/CMakeLists.txt`;
+    - new `tests/unit/tools/seam_audit_test.cpp`; `tests/CMakeLists.txt`.
+  - The port (a branch from step 6g's):
+    - `port/adapter/dolphin_gx.c`, `dolphin_os.c` (`OSInit`'s table), `emu64_glue.c`, `main.c`, `include/port/gx_sink.h`, `include/port/emu64_glue.h`;
+    - `src/static/jsyswrap.cpp`, `src/static/JSystem/JFramework/JFWDisplay.cpp` (step 6g's edit removed);
+    - `src/static/dolphin/gx/GXTexture.c`;
+    - `port/CMakeLists.txt`, new `port/seam-policy.toml`, `port/tests/play_test.cmake`, `port/README.md`.
+- **Leaves out:**
+  - XFB copies and presenting (step 9).
+  - GX lists inside emu64's display lists, so `m_play`'s EFB copy (step 10).
+  - Owners for the front end's draws. Its transforms take the place ids of a frame with no owner open, which interpolation blends as it does any unowned draw.
+  - Uses of GX inside headers' inline functions, which the audit does not scan.
+  - Other audit categories and reports.
+  - The front end's own stats.
+- **Proof:**
+  - **`gx_frontend`** (sonarlib):
+    - an `sl_gxf_record` and an `sl_gxf_record_more` of two draws each, into one frame on the null sink, give the frame's views in that order (`sl_resolved_frame`'s `views`), with only the first clearing. The frame is valid at submit with both records' meshes, and the next frame's `sl_gxf_record` releases them;
+    - an `sl_gxf_record` with nothing gathered adds one view, clearing to the clear registers with the current viewport;
+    - an `sl_gxf_record_more` with nothing gathered adds none;
+    - a texture used in one frame and not after stays cached for `texture_records_kept` frames however many `sl_gxf_record_more` calls each makes;
+    - NULL arguments return `SL_ERROR_INVALID_ARGUMENT`.
+  - **`tools_seam_audit`** (sonarlib), on files the test writes to a temporary directory with a `compile_commands.json` of absolute and relative entries:
+    - a call and a type name count, and a constant (`GX_TRUE`) does not;
+    - names in comments and strings do not count;
+    - an include counts;
+    - a directory entry covers its files, and the longest path wins;
+    - an unlisted file is reported at its first use's line and exits 1;
+    - a transitional entry with no use is stale and exits 1;
+    - a file named twice counts once;
+    - a file outside the root is skipped;
+    - the summary line's counts are worked out by hand;
+    - an unknown key, an unknown kind and malformed JSON each exit 2.
+  - **`ac_seam_audit`** (port): the port's policy passes, `stale 0`, `unlisted 0`. The builder reports the summary line.
+  - **`ac_port_play`** (port) prints at play's first frame, after the submit of the frame that holds play's first task, step 6g's line with five counts added: `… unowned <n> gx-errors <n> unmapped <n> outside <n> nested <n> refused-frames <n>`. The test runs `ac_port` twice and once with `--validate`:
+    - all three exit 0 and print the same line;
+    - `gx-errors`, `unmapped`, `outside`, `nested`, `refused-frames`, `invalid`, `views` and `overflows` are 0;
+    - `instances` is above 0;
+    - the builder lists `refused` and `problems` with their causes, as in step 6g. One in the front end, the kit or core is a gap.
+
+    The builder also reports the address table: main memory's size, each range's size and GX address, and any range left unmapped.
+  - **Gates:**
+    - sonarlib's dev check-tests, ci-clang with no warnings, and clang-format. There is no GPU sink change, so no asan-gpu.
+    - The port's build with no new warnings, and its `ctest` with `ac_port_play` run on `orig/GAFE01_00`.
+    - The matching build unchanged.
+- **Docs:**
+  - porting-model.md:
+    - The transitional GX front end: the sink handed over at each flush; one frame from the game's frame begin to its end, shared with the kit through `sl_gxf_record_more`; the frame's clear as the front end's; GX's address space of main memory and the image's data ranges.
+    - Seam audit: its first form as built, and the policy's format.
+  - validation.md: the seam audit as a port test, as built.
+  - rendering.md: where it says the front end records once a frame.
+  - `gx_frontend.h`'s header comment: the thread rule above, and `sl_gxf_record_more`.
+  - `port/README.md`: the frame, the policy and the audit test.
+
 ## M7: JSystem and Twilight Princess
 
 Twilight Princess is the second test platform. It completes `kits/jsys`, the kit most likely to be reused, because JSystem underlies many other GameCube and Wii games. It is also the one target with a mature aurora-based port, Dusklight, so the two approaches can be measured on the same game.

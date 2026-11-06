@@ -169,7 +169,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6b are specified in [Step specs](#step-specs) below. Steps 6c to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6c are specified in [Step specs](#step-specs) below. Steps 6d to 6g and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -613,11 +613,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 
 **6b: packages,** specified in full in [Step 6b](#step-6b-packages) below.
 
-**6c: Animal Crossing's importer, for Town's first frame.**
-
-- **Does:** the port's importer converts the data the game loads up to Town's first frame, and nothing past it.
-- **Must settle:** the list, from a trace of what the game opens before that frame; the survey found `forest_1st.arc` and `forest_2nd.arc` (RARC, loaded into ARAM by `JKRAramArchive`), `fgdata.bin` (resource 0, which `port-old` never converted), JSystem's archive header and info tables, the Nas banks, the sequence map, the boot jingle's WSYS and IBNK, and the `.bfn` font (embedded raw on `port`). For archives, whether the package keeps the archive's directory converted to host layout for JKR to read, through Portability edits, or gives its entries as package entries in its place (`fs` does not own RARC). Which data keeps the console's byte order because the kit reads it so, such as emu64's texels and palettes (texture.h). Where each structure's description comes from.
-- **Docs:** the port's notes; porting-model.md where the importer's rules grow.
+**6c: Animal Crossing's importer, for Town's first frame,** specified in full in [Step 6c](#step-6c-animal-crossings-importer-for-towns-first-frame) below.
 
 **6d: `kits/vi` and `kits/pad`.** ([decisions.md](decisions.md) D44)
 
@@ -628,7 +624,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
 **6e: the port's program.**
 
 - **Does:** Animal Crossing builds as one executable and runs on sonarlib headless to Town's first frame.
-- **Must settle:** the 64-bit Portability edits `port-old` needed and `port` lacks: `JKRExpHeap`'s block header (0x10 bytes on the console, 24 on LP64), jsyswrap's `SystemHeapSize` less 0xD0, `operator new` and `delete`, `Mtx_t`'s `long` (`gbi.h:1135`, which moves `guMtxF2L`'s words and breaks the perspective test at `emu64.c:4323`), `seg2k0`'s `(u32)` cast (`emu64.c:4131`) as `uaddr`, `tmem_swap` through `sl_int_divwu`, static `const Gfx` lists the game rewrites made writable (`ac_animal_logo.c`, `m_player_tools.c_inc`), the spin loops in jaudio's `dvdthread.c` and `os.c` yielding, and `_f_rodata` and `_e_data` (`emu64.c:353`). The glue: DVD and ARAM transfers on the packages; the SDK's OS calls on `kits/dolphin_os`, VI and PAD on step 6d's kits; the loop in game-thread mode ([decisions.md](decisions.md) D12), `JFWDisplay::waitForTick` on `sl_tick_wait` and `SetGameFrame` on `sl_clock_set_retraces_per_tick`; audio through `kits/jaudio` or silent until its glue is specified. emu64's entry points on the kit: `emu64_init` and `emu64_cleanup` with no work of their own, `emu64_taskstart` as `sl_emu64_task`, `emu64_refresh`, `emu64_texture_cache_data_entry_set` as `sl_emu64_static_range`, foresta's static range registered by the glue, since `boot.c`'s registration never runs once `LoadLink` is replaced, and the debug flags kept by the glue; owners as arena offsets; the owner markers at `Actor_draw` (`m_actor.c:259`); `lat_atena_v` marked written (`m_address_ovl.c`, `mAD_address_draw_init`); `max_views` raised to 256; clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`). The SDK's GX units compiled for the files `seam-policy.toml` lists (JFWDisplay, J2D's graphics contexts, `JUTResFont`, `JUTVideo`, `JUTGraphFifo`, `m_play`'s EFB copies, `shutdown.c`), their FIFO writes going to a host buffer that the glue hands to `sl_gxf_commands`, and the front end's draws recorded beside the kit's; `tools/seam-audit`'s first form. The headless run's configuration as [validation.md](validation.md) (Port goldens) sets it.
+- **Must settle:** the 64-bit Portability edits `port-old` needed and `port` lacks: `JKRExpHeap`'s block header (0x10 bytes on the console, 24 on LP64), jsyswrap's `SystemHeapSize` less 0xD0, `operator new` and `delete`, `Mtx_t`'s `long` (`gbi.h:1135`, which moves `guMtxF2L`'s words and breaks the perspective test at `emu64.c:4323`), `seg2k0`'s `(u32)` cast (`emu64.c:4131`) as `uaddr`, `tmem_swap` through `sl_int_divwu`, static `const Gfx` lists the game rewrites made writable (`ac_animal_logo.c`, `m_player_tools.c_inc`), the spin loops in jaudio's `dvdthread.c` and `os.c` yielding, and `_f_rodata` and `_e_data` (`emu64.c:353`). The glue: DVD and ARAM transfers on the packages; the SDK's OS calls on `kits/dolphin_os`, VI and PAD on step 6d's kits; the loop in game-thread mode ([decisions.md](decisions.md) D12), `JFWDisplay::waitForTick` on `sl_tick_wait` and `SetGameFrame` on `sl_clock_set_retraces_per_tick`; the game silent, since step 6c imports no audio data, until `kits/jaudio`'s glue and audio's import are specified. The system font, which `JUTResFont` reads big-endian and which is linked into the executable rather than on the disc: converters at load are ruled out, so it reaches the game converted, through the importer reading the disc's executable or through the build's extraction step. emu64's entry points on the kit: `emu64_init` and `emu64_cleanup` with no work of their own, `emu64_taskstart` as `sl_emu64_task`, `emu64_refresh`, `emu64_texture_cache_data_entry_set` as `sl_emu64_static_range`, foresta's static range registered by the glue, since `boot.c`'s registration never runs once `LoadLink` is replaced, and the debug flags kept by the glue; owners as arena offsets; the owner markers at `Actor_draw` (`m_actor.c:259`); `lat_atena_v` marked written (`m_address_ovl.c`, `mAD_address_draw_init`); `max_views` raised to 256; clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`). The SDK's GX units compiled for the files `seam-policy.toml` lists (JFWDisplay, J2D's graphics contexts, `JUTResFont`, `JUTVideo`, `JUTGraphFifo`, `m_play`'s EFB copies, `shutdown.c`), their FIFO writes going to a host buffer that the glue hands to `sl_gxf_commands`, and the front end's draws recorded beside the kit's; `tools/seam-audit`'s first form. The headless run's configuration as [validation.md](validation.md) (Port goldens) sets it.
 - **Docs:** the port's notes; porting-model.md (Platform glue) where the glue's shape is generic.
 
 **6f: the emu64 differential test.** ([validation.md](validation.md), Differential tests)
@@ -797,6 +793,221 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
     - writes are refused;
     - `sl-package verify` passes the good package and fails each damaged one.
 - **Docs:** porting-model.md (Import: the framework as built; Data: the schema's form), platform.md (Files: `game:` and packages), architecture.md (tools; `fs` packages), `fs.h`'s mount comment.
+
+#### Step 6c: Animal Crossing's importer, for Town's first frame
+
+- **Does:** the port's importer, `ac-import`, a host program in ac-decomp-sonar's `port/importer` built with sonarlib's tools, writes the package the game reads from boot to Town's first frame. Each file the game opens on that path is one entry, at the game's own name for it, and the structures the game reads in place are converted to the host's layout and byte order. The path, traced from the source on `port` at 8404023e:
+  - `boot.c`'s `main` reads `/COPYDATE` (`:661`) and `/static.str` (`:666`), and mounts `forest_1st.arc` through `JW_Init2` (`jsyswrap.cpp:504`).
+  - `main.c`'s `mainproc` mounts `forest_2nd.arc` (`JW_Init3`, `:61`) and `famicom.arc` (`famicom_mount_archive`, `:64`, a `JKRCompArchive`).
+  - first_game, second_game and trademark read nothing more from the disc.
+  - play's first frame with `SCENE_TITLE_DEMO` reads these files from `forest_1st.arc` through ARAM:
+    - `fgdata.bin` (`mFM_SetBlockInfo`, `m_field_make.c:511`);
+    - `string_data_table.bin` and `string_data.bin` (`mString_Load_StringFromRom`, `m_string.c:19`);
+    - `tex_boy.bin`, `pallet_boy.bin` and `face_boy.bin` (`m_player_lib.c`).
+  - The trace could not rule out the first frame reading villagers' names and messages: `npc_name_str_table.bin`, `message_data_table.bin` and `message_data.bin`, in `forest_2nd.arc`. They are imported too.
+  - `foresta.rel.szs` is not read once `LoadLink` is replaced (`boot.c:178`), and `/static.map` is only named.
+- **Settled here**, from the list in [Steps 6b to 6g](#steps-6b-to-6g-from-packages-to-the-first-goldens):
+  - **Archives stay whole.** Each `.arc` is one entry: the archive, with its directory converted to the host's layout and byte order, which the game's own JKR code reads as written. No Portability edit is needed.
+    - The files cannot be entries of their own. The game mounts archives by name and reads their files through ARAM addresses, adding offsets to them (`JW_GetAramAddress`, `jsyswrap.cpp:433`), and `JKRCompArchive` depends on the directory's order.
+    - `SDIFileEntry`'s `mData` (`JKRArchive.h:114`) makes an entry 0x18 bytes on a 64-bit host, against the console's 0x14. So the importer lays the directory out again at the host's sizes, through the game's own structure types, and the file data keeps every offset.
+  - **Converted files keep their offsets and sizes.** A file is converted in place in the archive's data: integers change to the host's byte order at the same width.
+  - **Byte order:**
+    - Texels stay in the console's order, as kits/emu64 reads them.
+    - Palettes are in the host's order, since kits/emu64 copies a palette "its entries in the host's byte order" ([texture.h](../kits/emu64/include/sonar/emu64/texture.h)). So the palettes in `pallet_boy.bin` and `face_boy.bin` are swapped.
+    - Text and byte strings stay as they are.
+  - **Descriptions:**
+    - The archive's four structures and `mFM_fg_data_c` are described in `port/importer/ac.schema`, written by hand from the decompilation's headers (`JKRArchive.h:64-155`, `m_field_make.h:281-285`) into the game's own types.
+    - Tables of `u32` and runs of `u16` are swapped with base's `endian.h`.
+  - **Left to later steps:** audio data and the system font. See Leaves out.
+- **Files:**
+  - **sonarlib:**
+    - `cmake/SonarTools.cmake` (`sonar_add_schema`'s `LANGUAGE`);
+    - new `tests/unit/tools/schema_nested.schema`, `schema_nested.hpp`, `schema_nested_test.cpp`;
+    - `tests/CMakeLists.txt`;
+    - the docs below.
+  - **ac-decomp-sonar, branch `port`:**
+    - `port/CMakeLists.txt`;
+    - new `port/importer/main.cpp`, `import.hpp`, `import.cpp`, `archive.hpp`, `archive.cpp`, `ac.schema`;
+    - new `port/tests/import_archive_test.cpp`, `import_disc_test.cpp`;
+    - new `port/README.md`.
+- **`sonar_add_schema`'s `LANGUAGE`:**
+  - The form is `sonar_add_schema(<target> <schema> PREFIX <p> [LANGUAGE C|CXX] [INCLUDES <headers>...])`. `C` is the default.
+  - `CXX` compiles the output as C++, for structure types only a C++ compiler reads, such as a class's nested structure (`"JKRArchive::SDIFileEntry"`).
+  - `sl-schema` is unchanged. Its output already builds both ways, its includes come before its `extern "C"` block, and functions with C linkage can take C++ types.
+- **The schema** (`ac.schema`): prefix `ac`, `LANGUAGE CXX`, includes `JSystem/JKernel/JKRArchive.h` and `m_field_make.h`.
+
+  ```
+  struct ArcHeader size 0x20 type "JKRArchive::SArcHeader"
+      u32  signature           0x00
+      u32  file_length         0x04
+      u32  header_length       0x08
+      u32  file_data_offset    0x0C
+      u32  file_data_length    0x10
+      u32  _14                 0x14    # JKRCompArchive: the part kept in main RAM
+      u32  _18                 0x18    # JKRCompArchive: the part kept in ARAM
+      u32  _1C                 0x1C
+  end
+  struct ArcDataInfo size 0x20 type "JKRArchive::SArcDataInfo"
+      u32  num_nodes           0x00
+      u32  node_offset         0x04
+      u32  num_file_entries    0x08
+      u32  file_entry_offset   0x0C
+      u32  string_table_length 0x10
+      u32  string_table_offset 0x14
+      u16  nextFreeFileID      0x18
+      u8   isSyncIDs           0x1A    # a bool on the host
+      u8   _1B[5]              0x1B bytes
+  end
+  struct DirEntry size 0x10 type "JKRArchive::SDIDirEntry"
+      u32  mType               0x00
+      u32  mOffset             0x04
+      u16  _08                 0x08
+      u16  mNum                0x0A
+      u32  mFirstIdx           0x0C
+  end
+  struct FileEntry size 0x14 type "JKRArchive::SDIFileEntry"
+      u16  mFileID             0x00
+      u16  mHash               0x02
+      u32  mFlag               0x04    # attributes in the top 8 bits, the name's offset below
+      u32  mDataOffset         0x08
+      u32  mSize               0x0C
+      ptr  mData               0x10 null
+  end
+  struct FgData size 0x206 type "mFM_fg_data_c"
+      u16  fg_id               0x000
+      u16  items[16][16]       0x002
+      u8   haniwa_step[4]      0x202 bytes
+  end
+  ```
+
+  `archive.cpp` asserts two sizes statically:
+  - `sizeof(JKRArchive::SArcHeader)` is 0x20, because JKR reads the info block at 0x20 (`JKRAramArchive.cpp:150`, `JKRCompArchive.cpp:97`);
+  - `sizeof(mFM_fg_data_c)` is `AC_FGDATA_CONSOLE_SIZE`, because the game counts elements by it (`m_field_make.c:509`).
+- **Declarations** (`port/importer`, C++):
+
+  ```cpp
+  // archive.hpp
+  namespace ac {
+  enum class Content : uint8_t { fg_data, u32_table, palettes, face }; // a file's conversion, below
+  struct ContentRule {
+      const char* name; // a file in the archive's first node of type 'DATA'
+      Content content;
+  };
+  // A console archive as the host's: the layout below, each rule's file converted in place.
+  sl_result convert_archive(const uint8_t* console, size_t size, const ContentRule* rules, size_t rule_count,
+                            std::vector<uint8_t>& out);
+  } // namespace ac
+
+  // import.hpp
+  namespace ac {
+  inline constexpr const char* importer_id = "ac";
+  inline constexpr uint32_t importer_version = 1;
+  // Adds the package's entries, the table below, to an import.
+  sl_result add_entries(sl_import* imp);
+  } // namespace ac
+  ```
+
+  `main.cpp` runs as `ac-import <source> <package> <cache>`.
+- **The package** (importer `ac`, version 1):
+
+  | Entry | Disc file | Recipe | Conversion |
+  |---|---|---|---|
+  | `COPYDATE` | `COPYDATE` | `copy` 1 | none: text |
+  | `static.str` | `static.str` | `copy` 1 | none: strings |
+  | `forest_1st.arc` | `forest_1st.arc` | `archive` 1 | the directory; `fgdata.bin` `fg_data`; `string_data_table.bin` `u32_table`; `pallet_boy.bin` `palettes`; `face_boy.bin` `face` |
+  | `forest_2nd.arc` | `forest_2nd.arc` | `archive` 1 | the directory; `message_data_table.bin` `u32_table` |
+  | `famicom.arc` | `famicom.arc` | `archive` 1 | the directory only |
+
+  Each entry reads its whole disc file. `archive`'s convert takes the entry's rules as `user`. Its version goes up whenever any archive's rules change, or the code changes what it writes. `copy` writes its input as it is.
+- **Behavior:**
+  - **The console's archive** is read as JKR reads it (`JKRAramArchive::open`, `JKRAramArchive.cpp:122-175`; `JKRCompArchive::open`, `JKRCompArchive.cpp:54-180`), big-endian:
+    - `SArcHeader` at 0;
+    - the info block at `header_length`, `file_data_offset` bytes long, with its nodes, file entries and string table at their offsets from the block's start;
+    - the file data at `header_length + file_data_offset`, `file_data_length` bytes long.
+  - **A rule's file** is the entry the game's own lookup finds: in the first node whose `mType` is `'DATA'`, the first of its `mNum` entries from `mFirstIdx` whose name matches, compared as `findTypeResource` compares names (`JKRArchivePri.cpp:73`).
+  - **Refusals:**
+    - `SL_ERROR_UNSUPPORTED`: the first four bytes are `Yaz0` or `Yay0`, a whole compressed archive. None is expected; a supported disc with one stops the step as a gap.
+    - `SL_ERROR_IO`:
+      - the signature is not `RARC`;
+      - `header_length` is not 0x20;
+      - the info block, a table or the file data runs past the file;
+      - a node's entries run past the entry table, or an entry's name runs past the string table;
+      - a rule's file is missing, is a directory, has the compressed attribute (0x04), or its data runs past the file data;
+      - a conversion below finds its file malformed.
+  - **The host's archive** (`out`), with every integer in the host's order:
+    - **At 0:** `SArcHeader` from `ac_ArcHeader_from_console`. `file_data_offset` becomes the host info block's size, D, and `file_length` becomes the host file's size. The other fields are kept.
+    - **At 0x20:** the info block.
+      - `SArcDataInfo` sits at 0.
+      - The nodes sit at A, `sizeof(SArcDataInfo)` rounded up to 32: `num_nodes` of `SDIDirEntry`.
+      - The entries sit at B, the end of the nodes rounded up to 32: `num_file_entries` of `SDIFileEntry`, `mData` 0.
+      - The string table sits at C, the end of the entries rounded up to 32, copied byte for byte.
+      - D is C plus `string_table_length`, rounded up to 32.
+      - Gaps are zero. `node_offset`, `file_entry_offset` and `string_table_offset` become A, B and C. The other fields are kept.
+    - **At 0x20 + D:** the console's file data, `file_data_length` bytes long, with each rule's file converted in place. Zero bytes follow, to the next multiple of 32, so a read the game rounds up to 32 stays inside the file. The file ends there.
+
+    Every offset a node or entry holds (names, `mDataOffset`, `mFirstIdx`) is kept, so names, data and order are the console's. So are `_14` and `_18`: `JKRCompArchive`'s main-RAM part then still follows its info block, and its ARAM part still follows that.
+  - **Conversions** run on a file's `mSize` bytes, in place:
+    - `fg_data`: each whole 0x206-byte element goes through `ac_FgData_from_console`, and its host bytes are written back. A remainder is kept.
+    - `u32_table`: each whole 4-byte word is swapped. A remainder is kept.
+    - `palettes`: each whole 2-byte entry is swapped. An odd size is malformed.
+    - `face` follows `mPlib_Get_UseFaceTexRom_p_common` and `mPlib_Get_UseFacePalletRom_p` (`m_player_lib.c:981-1010`):
+      - The file is records of 0xE20 bytes, each 0xE00 bytes of texels followed by a 0x20-byte palette. The last record's palette is followed by the sunburn palettes, to the file's end.
+      - Record k's texels are bytes k × 0xE20 to k × 0xE20 + 0xE00, for each k whose range ends at or before the file's end. They are kept.
+      - Every other byte belongs to a palette, and each run of them is swapped as 2-byte entries. A run of odd length is malformed, and so is a file shorter than 0xE00.
+  - **`ac-import`:**
+    - begins an import with `importer_id` and `importer_version`;
+    - adds the entries through `add_entries`, and finishes;
+    - on success, prints `sl_import_stats` as one line, `entries <n> converted <n> reused <n> size <bytes>`, and exits 0;
+    - on a failure, prints the failing entry's path (or the step that failed) and `sl_result_string`, aborts, and exits 1;
+    - on wrong arguments, prints its usage and exits 2.
+  - **The port's CMake:**
+    - `SONAR_BUILD_TOOLS` is set on before sonarlib's `add_subdirectory`.
+    - A new INTERFACE library, `ac_headers`, holds `ac_game`'s include directories, `SONAR_PORT=1` and the adapter's forced includes, and `ac_game` links it in place of its own.
+    - A static library, `ac_import_lib`, holds `archive.cpp`, `import.cpp` and the converters, through `sonar_add_schema(ac_import_lib importer/ac.schema PREFIX ac LANGUAGE CXX INCLUDES JSystem/JKernel/JKRArchive.h m_field_make.h)`. It links `ac_headers`, `sonar::import` and `sonar::base`.
+    - `ac-import` and both tests link `ac_import_lib`.
+- **Leaves out:**
+  - **Audio:** `audiorom.img`, whose bank tables jaudio turns into pointers in place (`Nas_BankOfsToAddr_Inner`, `system.c:814`), and the boot jingle's sequence, bank and wave set, linked into the executable. Step 6e runs the game silent. Audio's import is specified with kits/jaudio's glue.
+  - **The system font** `JUTResFONT_Ascfont_fix12`, linked into the executable rather than read from the disc (step 6e).
+  - **Every other file in the archives**, kept as the console's bytes and listed in the port's notes as not yet converted:
+    - in `forest_1st.arc`: the mail, `ps`, `psz`, `select`, `super` and `superz` tables;
+    - in `forest_2nd.arc`: `fgnpcdata.bin`, `my_original.bin`, `needlework.bin`, the room floor and wall, the stock and island schedules, and the `.bti` images;
+    - all of `famicom.arc`'s contents.
+  - **Other inputs:** compressed archives, and compressed files under a rule; `foresta.rel.szs`, `/static.map` and the stream files.
+  - **Build steps:** verifying, importing and mounting in the build (step 6e).
+- **Proof:**
+  - **`tools_schema_nested`** (sonarlib):
+    - `schema_nested.schema` describes `Outer::Inner`, a nested structure with a member function, and is added with `LANGUAGE CXX`.
+    - Console bytes worked out by hand convert field by field, and back to the same bytes.
+  - **`ac_import_archive`** (port, no disc). The test builds a console archive byte by byte, worked out by hand. It holds:
+    - a root node and a `DATA` node, with their `.` and `..` entries and a directory entry;
+    - `fgdata.bin`: two elements and a 3-byte remainder;
+    - `string_data_table.bin`: five words and 2 extra bytes;
+    - `pallet_boy.bin`: two palettes;
+    - `face_boy.bin`: two records and three sunburn palettes;
+    - a file no rule names;
+    - `_14` and `_18` nonzero.
+
+    Converted, it gives:
+    - the header and info block in the layout above;
+    - each node and entry field equal to the console's big-endian value, with `mData` 0, and `JKRArchive::SDIFileEntry`'s `getNameOffset`, `getFlags` and `isDirectory` returning the console's values;
+    - the string table, every texel and every unconverted byte of the data equal to the console's;
+    - each converted value equal to the console's, read big-endian;
+    - with no rules, the directory alone converted.
+
+    Each refusal above returns its result.
+  - **`ac_import_disc`** (port). It runs when the CMake cache variable `AC_DISC` names a disc image or an extracted directory, and is skipped (77) otherwise.
+    - The disc's ID and revision are `AC_VERSION`'s.
+    - `ac-import` run twice, the second time into a new output with the same cache, gives the same package bytes, with `converted` 0. A third run with a new cache gives them again.
+    - The package mounts through `fs` with `SL_MOUNT_PACKAGE`, importer `ac`, version 1, and each entry reads whole.
+    - Each archive entry, checked against the disc's file read through formats/disc rather than the importer's code, passes the synthetic test's checks for every node, entry, string and data byte.
+    - The `copy` entries equal the disc's bytes.
+  - **Gates:**
+    - the port: its build and `ctest`;
+    - sonarlib: dev `check-tests`, ci-clang without warnings, clang-format clean;
+    - the port's new files: clang-format clean, with the decompilation's `.clang-format`.
+- **Docs:**
+  - porting-model.md (Import): archives kept whole, with their directories laid out again for the host; what stays in the console's byte order and what is swapped; `sonar_add_schema`'s `LANGUAGE`.
+  - `port/README.md`, the port's notes: the package's entries, and each archive's converted files and the ones not yet converted.
 
 ## M7: JSystem and Twilight Princess
 

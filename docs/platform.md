@@ -46,6 +46,8 @@ Competitive and timing-sensitive play depends on how stick values reach the game
 
 Kits map profiles to the SDK's pad reads (`kits/pad`, [decisions.md](decisions.md) D44), which `JUTGamePad`, HSD's pad code and Animal Crossing's `padmgr` all reach. On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
 
+`kits/pad` reads each channel n as port n in the GameCube profile, through `sl_input_gc_read`, and gives it in the SDK's `PADStatus` layout: the profile's buttons, sticks and triggers, as the SDK's analog mode 3 gives them, with analog A and B 0. A read takes one of the two views: the retrace view by default, for games that read from a retrace callback or a retrace loop, or the tick view (`sl_pad_desc.tick_view`), for games that read once per frame. A button pressed and released within the read's partition reads as held in that read and released in the next, so a tap shorter than a retrace is never lost. The motor goes to `sl_input_rumble`.
+
 ## Files
 
 ### Virtual file system

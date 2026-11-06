@@ -1,7 +1,8 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
    the memory card kit, not started, for a slot's result, asks the emu64 kit for a culled draw's material and a
-   tile's native texture, renders a frame of the JAudio DSP kit, not started, and shuts down. */
+   tile's native texture, renders a frame of the JAudio DSP kit, not started, asks the video kit for the retrace
+   count and the pad kit for a read of nothing, neither started, and shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
@@ -10,7 +11,9 @@
 #include <sonar/emu64/texture.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
+#include <sonar/pad/pad.h>
 #include <sonar/sonar.h>
+#include <sonar/vi/vi.h>
 
 #include <stdio.h>
 
@@ -61,6 +64,8 @@ int main(void) {
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;
+    failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
+    failed = failed || sl_pad_read(NULL) != 0;
 #if PACKAGE_TEST_UI
     failed = failed || package_test_ui_page() != 0;
 #endif

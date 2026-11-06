@@ -157,13 +157,14 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 4a (done) | emu64's compiler: a display list into a program of operations and models | `kit_emu64` on hand-built lists, against emu64's handlers worked by hand |
 | 4b (done) | emu64's replay: a task run through programs, giving instances, CPU draws, rectangles and views | `kit_emu64` on hand-built lists, against emu64's load-time math worked by hand |
 | 5 (done) | emu64's recorder: each frame's lists as instances, transforms, normal matrices, lights, views and frame meshes | `kit_emu64` on the null sink: a scene at two ticks keeps every identity and snaps nothing, its lighting equals emu64's, and its frame hash is fixed |
-| 6 | Port glue and a runnable program | Town's first frame, headless; the emu64 differential test at its ticks; the first port goldens against Dolphin at 1x with enhancements off |
+| 6a | emu64's entry points on the kit: a task recorded into a frame, static ranges, writes, refreshes, forgotten owners and stats | `kit_emu64` on the null sink |
+| 6b | Port glue and a runnable program | Town's first frame, headless; the emu64 differential test at its ticks; the first port goldens against Dolphin at 1x with enhancements off |
 | 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6 are specified in [Step specs](#step-specs) below. Steps 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6a are specified in [Step specs](#step-specs) below. Steps 6b to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -432,7 +433,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **end**: G_ENDDL;
     - **abort**: a command byte outside emu64's table, at which emu64 stops the task;
     - **nothing**, as emu64 only counts or logs them: G_LINE3D, G_MODIFYVTX, G_LOAD_UCODE (whose microcode type nothing reads), G_SETCIMG, G_SETZIMG, G_RDPFULLSYNC, G_RDPLOADSYNC, G_RDPPIPESYNC, G_RDPTILESYNC, G_SPNOOP, and each byte the table gives dl_G_NOOP (G_NOOP's 0x00 among them), or no handler.
-  - **Static:** a list is static by emu64's texture-cache rule: its first command lies in a static range. The port adds the executable's read-only and initialized data and each range `emu64_texture_cache_data_entry_set` registers (step 6). A list that is not static compiles each time it runs, into a transient program: every G_VTX in it is a vertex hole, and it has no models. A static program records the ranges it read, its commands and its loads' vertices, and their hash (`sl_hash64`). A range marked written drops each program that read it, which compiles again at its next use; hashing again compiles again a program whose hash changed, and counts it.
+  - **Static:** a list is static by emu64's texture-cache rule: its first command lies in a static range. The port adds the executable's read-only and initialized data and each range `emu64_texture_cache_data_entry_set` registers (step 6b). A list that is not static compiles each time it runs, into a transient program: every G_VTX in it is a vertex hole, and it has no models. A static program records the ranges it read, its commands and its loads' vertices, and their hash (`sl_hash64`). A range marked written drops each program that read it, which compiles again at its next use; hashing again compiles again a program whose hash changed, and counts it.
   - **Vertices:** the compiler follows emu64's 128 vertex entries through the program:
     - an entry is the caller's until the program loads it, a load's, or a vertex hole's; a program starts with every entry the caller's, at a list's first command or at a call's return;
     - a load fills entries from v0 = (vn >> 1) − n, as dl_G_VTX computes it; entries at or past 128 are not loaded, and counted, where emu64 writes past its array;
@@ -485,7 +486,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **GX list:** the visitor, counted.
   - **Views:** the visitor gets a view change after each projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR.
   - **Bound:** a task that runs 1<<22 operations ends, counted, where emu64 would loop; a model it leaves open gives no instance.
-- **Leaves out:** recording the events into a frame, and identity (step 5); the port's entry points (step 6).
+- **Leaves out:** recording the events into a frame, and identity (step 5); the port's entry points (steps 6a and 6b).
 - **Proof** (`kit_emu64`, on hand-built lists, the expected values worked by hand from emu64's handlers):
   - every compiled vertex, through its joint's matrices, equals dl_G_VTX's and set_position's results, for shared loads, nonshared groups and nonshared vertices in shared groups;
   - G_POPMTX's stale NONSHARED matrices and stale `model_view_mtx`, and a vertex drawn under two matrices;
@@ -503,14 +504,14 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
 - **Does:** step 4b's visitor: each task's events become instances, transforms, normal matrices, lights, views and frame meshes.
 - **Files:** in `kits/emu64`: `include/sonar/emu64/gfx.h`, `include/sonar/emu64/material.h`; `src/material.cpp`, `src/compile.hpp`, `src/compile.cpp`, `src/replay.hpp`, `src/replay.cpp`; new `src/record.hpp`, `src/record.cpp`; `CMakeLists.txt`; `tests/material_test.cpp`, `tests/compile_test.cpp`, `tests/replay_test.cpp`, new `tests/record_test.cpp`.
 - **Declarations:**
-  - `gfx.h` gains `#define SL_EMU64_TAG_OWNER 0x53u`: a G_NOOP whose tag (w0 bits 16 to 23, as `Gnoop` reads it) is 0x53 opens the owner in its w1, and one with w1 0 closes the innermost. emu64's `dl_G_NOOP` only logs an unknown tag, so a marker changes nothing it draws. Markers are written only into the frame's own lists (step 6).
+  - `gfx.h` gains `#define SL_EMU64_TAG_OWNER 0x53u`: a G_NOOP whose tag (w0 bits 16 to 23, as `Gnoop` reads it) is 0x53 opens the owner in its w1, and one with w1 0 closes the innermost. emu64's `dl_G_NOOP` only logs an unknown tag, so a marker changes nothing it draws. Markers are written only into the frame's own lists (step 6b).
   - `sl_emu64_draw_material` gains `uint8_t normal_matrices;`: bit n, generator n reads the normal (texture_gen), a subset of `texture_matrices`.
   - `compile.hpp`: `Op::owner`, a G_NOOP of that tag; every other G_NOOP stays `Op::nothing`. A model ends before an owner operation, and before G_MOVEMEM's G_MV_LIGHT and G_MOVEWORD's G_MW_NUMLIGHT and G_MW_LIGHTCOL, which change the lights, besides 4a's model ends.
   - `replay.hpp`: `JointMatrices` gains `uintptr_t address`: for a current capture, the address (after seg2k0) of the model-view G_MTX that last set the stack's top, kept per level so a pop gives back the level below's; for a nonshared capture, that of the G_MTX that last loaded GX's NONSHARED; 0 where none has since reset. `Visitor` gains `virtual void owner(const Replay& replay, uint64_t owner);`, called where the owner operation runs, 0 closing.
   - `record.hpp`, internal: `struct RecordCounts { uint32_t views_over, stray_closes, open_owners, singular_views, empty_tiles, refused; };` and `class Recorder final : public Visitor`, made on a frame being recorded and the textures, with `finish()`, which closes the owners left open, each counted in `open_owners`, and `counts()`.
 - **Behavior:**
   - **Spaces:** V is emu64's position matrix, which holds the camera (Animal Crossing multiplies its look-at into the projection with `G_MTX_MUL`, which emu64 copies into `position_mtx`). Everything is recorded in world space under a view whose camera is V, so that core's view-space values are GX's: a joint's world matrix is V⁻¹ times its position matrix; its normal matrix (`sl_xform_set_normal`) is V3⁻¹ times its capture's normal matrix, the stale one after a pop as the capture keeps it, so the view's rotation times it gives GX's `normrows(W3)`; a light sits at V⁻¹ · L. V3 is V's 3x3 with column 3 zero. A V that cannot be inverted is counted (`singular_views`) and replaced by the identity everywhere, the view's camera included.
-  - **Views:** a view's camera is V and emu64's projection with GX's depth moved to core's (row 2 plus row 3, as `sl_gxf_projection` does); its viewport is emu64's `GXSetViewport` arguments, near and far as given, and its scissor `GXSetScissor`'s, in the game's logical pixels, on `SL_TARGET_MAIN`, with id 0, no clears and anchor 0. A viewport of negative width or height is turned upright with the projection's row 0 or 1 negated. A view is appended before the first draw after a projection, viewport or scissor change or after an NDC view, so a change nothing draws under makes none; a change appends a view even when its values equal the last one's. Rectangles draw in an NDC view: the identity camera view, `ortho_mtx`'s projection (`C_MTXOrtho(1, -1, -1, 1, -1, 1)`) converted the same way, and the current viewport and scissor, appended before the first rectangle after a change or a 3D draw; it is keyed by the viewport and scissor alone. A view whose viewport or scissor has no area takes no draws, as core would read a width of 0 as the whole target. Past `max_views`, the zero handle is counted (`views_over`) and its draws are dropped; the port raises `max_views` to 256 (step 6).
+  - **Views:** a view's camera is V and emu64's projection with GX's depth moved to core's (row 2 plus row 3, as `sl_gxf_projection` does); its viewport is emu64's `GXSetViewport` arguments, near and far as given, and its scissor `GXSetScissor`'s, in the game's logical pixels, on `SL_TARGET_MAIN`, with id 0, no clears and anchor 0. A viewport of negative width or height is turned upright with the projection's row 0 or 1 negated. A view is appended before the first draw after a projection, viewport or scissor change or after an NDC view, so a change nothing draws under makes none; a change appends a view even when its values equal the last one's. Rectangles draw in an NDC view: the identity camera view, `ortho_mtx`'s projection (`C_MTXOrtho(1, -1, -1, 1, -1, 1)`) converted the same way, and the current viewport and scissor, appended before the first rectangle after a change or a 3D draw; it is keyed by the viewport and scissor alone. A view whose viewport or scissor has no area takes no draws, as core would read a width of 0 as the whole target. Past `max_views`, the zero handle is counted (`views_over`) and its draws are dropped; the port raises `max_views` to 256 (step 6b).
   - **Instances:** an instance's model is its program model's; its joints are transforms, a section is skipped (`SL_SECTION_SKIP`) when its material is the zero handle or `cull_all`, and otherwise takes its material, `params`, a binding of tile n (`sl_emu64_bind_tile`) for each bit n of `textures` (the zero binding, not counted, where the tile cannot be bound), its texture matrices and the current lights.
   - **Transforms:** a joint's transform is recorded the first time its key, its address with its two matrices and V, appears under the owner (or in the frame, outside owners), and reused for the key after that, so one transform never carries a repeated id. Joints blend decomposed (flags 0). A texture matrix is `texture_mtx[n]` for each bit n of `texture_matrices`, times V3 where bit n of `normal_matrices` is set, as the section's normals reach the generator in world space; it is recorded with `SL_XF_LERP` and is entry n of `texture_xforms`.
   - **Lights:** each instance section and CPU draw takes `light_count` lights, the current ones; the recorder records them anew when the count, a slot in use, V or the stretch between owner markers differs from the set it last recorded, so each owner's lights take its own ids. When one is refused, the sections and CPU draws that take them are dropped until the lights are recorded anew. A light's transform, recorded with `SL_XF_LERP`, has translation V⁻¹ · L, column 2 V3⁻¹ · D and columns 0 and 1 zero, where L is the slot's position and D, angle and distance coefficients are dirty_check's: for a slot with `kc`, D (1, 0, 0), angle (0, 0, 0) and distance (kc, k1, kq); otherwise D 0, angle (1, 2, 3) and distance (4, 5, 6). Its color is the slot's.
@@ -525,7 +526,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - **Owners:** an owner operation calls `sl_owner_begin` with w1, or `sl_owner_end` for w1 0; a close with none open is counted (`stray_closes`) and ignored. An open whose scope the recorder cannot hold is dropped with its close.
   - **GX lists:** the replay counts them; they draw nothing until step 10 moves their source off GX.
   - **Refusals:** a zero handle or a refusal from core is counted (`refused`) and what needed it is dropped.
-- **Leaves out:** the port's glue and program (step 6); merging; view ids, clears and anchors past these defaults (step 9); marker sites besides `Actor_draw`, which step 9 adds where its snap count shows them.
+- **Leaves out:** the port's glue and program (step 6b); merging; view ids, clears and anchors past these defaults (step 9); marker sites besides `Actor_draw`, which step 9 adds where its snap count shows them.
 - **Proof** (`kit_emu64`, on the null sink, values worked by hand from emu64.c):
   - a scene inside owner markers recorded at two ticks with moved joints keeps every instance, transform, light and frame mesh id, and the second tick's resolved frame counts no snaps;
   - its lighting equals emu64's: for a joint, the view's rotation times its normal matrix times a normal equals `normrows(W3)` times it, and V times a light's transform gives L and D;
@@ -536,11 +537,11 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - the compiler's owner operation and its model ends, the replay's owner event and joint addresses after a push, a pop and a NONSHARED load, and `normal_matrices`.
 - **Docs:** rendering.md (Retained models, the recorder paragraph); time-and-interpolation.md (owner markers and derived ids).
 
-#### Step 6: port glue and a runnable program
+#### Step 6a: emu64's entry points on the kit
 
-- **Does:** the kit replaces emu64's entry points, and Animal Crossing runs on it headless.
-- **Files:** in `kits/emu64`: new `include/sonar/emu64/emu64.h`, new `src/emu64.cpp`, `CMakeLists.txt`, new `tests/emu64_test.cpp`. In ac-decomp-sonar (branch `port`): emu64's entry points on the kit, the owner markers at `Actor_draw`, `lat_atena_v` marked written, clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`), main and loop, disc, pads through `kits/ultra`, and the differential test.
-- **Declarations** (`emu64.h`):
+- **Does:** one object holds the kit's materials, textures, static ranges, program cache and replay, and records a task into a frame, for the port's glue to call from emu64's entry points (step 6b).
+- **Files:** in `kits/emu64`: new `include/sonar/emu64/emu64.h`, new `src/emu64.cpp`; `src/compile.hpp`, `src/compile.cpp`; `src/replay.hpp`, `src/replay.cpp`; `src/record.hpp`, `src/record.cpp`; `CMakeLists.txt`; new `tests/emu64_test.cpp`, new `tests/emu64_c.c`.
+- **Declarations** (`emu64.h`, which includes `gfx.h` and `sonar/render.h`):
 
   ```c
   typedef struct sl_emu64 sl_emu64;
@@ -572,9 +573,39 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
   ```
 
-- **Behavior:** emu64's entry points call the kit and nothing else; game code calls only those entry points and reads back nothing but its debug flags. Owners are arena offsets, so ids are the same from run to run.
-- **Leaves out:** merging (step 7), import-time compiling (step 8), presentation features (step 9), J2D and EFB copies (step 10).
-- **Proof:** `kit_emu64` on the null sink: a static list compiles once across tasks, `sl_emu64_written` and a changed hash under `SL_EMU64_VALIDATE` compile it again, `sl_emu64_refresh` hashes again, `sl_emu64_forget` stops the owner matching, and each stat counts; town's first frame, headless; the emu64 differential test at its ticks, comparing clip-space triangles, eye normals, colors and coordinates after their matrices with the original emu64 through the GX front end; the first port goldens against Dolphin at 1x with enhancements off.
+  Internal: `ProgramCache` gains `void set_validate(bool on)`, under which `find` hashes a kept program's ranges at every find, not once per generation, and `uint32_t recompiled() const` and `uint32_t transients() const`, the counts below. `ReplayCounts` gains `holes` and `cpu_draws`; `RecordCounts` gains `instances`.
+- **Behavior:**
+  - **Create** makes the textures (`sl_emu64_textures_create`), the materials on them, the static ranges, the program cache and the replay, and sets the cache's validation under `SL_EMU64_VALIDATE`; other flag bits are ignored. NULL when any part fails, with what it made released. The render module must be running, as the materials' and textures' own creates need it. **Destroy** releases them in the reverse order, before the render module stops; NULL is ignored.
+  - **Static ranges and writes:** `sl_emu64_static_range` adds [begin, end) to the static ranges, and `sl_emu64_written` marks it written in the cache (`mark_written`); an empty or NULL range is ignored, and a range the ranges cannot hold, out of memory, is counted in `refused`. A range added after a list compiled transiently makes it static at its next compile, as a transient program compiles at each find.
+  - **Task:** for a NULL emu, frame or gfx nothing happens. Otherwise, in order: the queued owners are forgotten (below); `sl_emu64_materials_frame` and `sl_emu64_textures_frame` start a frame, a task being one of emu64's frames; `sl_emu64_materials_reset`, `sl_emu64_textures_reset` and the replay's reset, emu64_init; a recorder on frame and the textures; the replay runs gfx through it, emu64_taskstart, a run that fails out of memory counted in `refused`; the recorder's `finish`; then the stats take the run's counts. The task neither begins nor submits the frame.
+  - **Forget** queues an owner, 0 ignored; the next task calls `sl_xform_forget` for each queued owner in the order queued, before it records, a call core refuses counted in `refused`. An owner the queue cannot hold, out of memory, is forgotten at once.
+  - **Refresh** is the cache's `rehash`.
+  - **Stats,** from create on, except the last two:
+    - `compiles`: the cache's compiles, transient programs included;
+    - `recompiles`: compiles of a (list, G_TEXTURE_GEN at entry) the cache held and dropped, by a write or a changed hash; the cache counts it in `recompiled()`, keeping the dropped keys until they compile again;
+    - `vertex_holes`: vertex hole operations the replay ran (`ReplayCounts::holes`); `list_holes`: transient programs compiled (`transients()`);
+    - `cpu_draws`: CPU draws the replay ran (`ReplayCounts::cpu_draws`), not those a compile counted;
+    - `refused`: the replay's `aborts`, `bounds`, `list_overflows` and `past_entries`, the recorder's `refused`, and the kit's own above;
+    - `view_overflows`: the recorder's `views_over`;
+    - `programs`: the programs the cache keeps, transient ones not;
+    - `instances`: the instances core took in the last task (`RecordCounts::instances`).
+    `sl_emu64_get_stats` ignores a NULL out and zeroes out for a NULL emu.
+- **Leaves out:** the port's glue and program, `max_views` and owner markers at `Actor_draw` (step 6b); merging (step 7); import-time compiling (step 8); presentation features (step 9); J2D and EFB copies (step 10).
+- **Proof** (`kit_emu64`, on the null sink, each frame begun and submitted by the test):
+  - a static list run in two tasks compiles once: `compiles` 1, `programs` 1;
+  - `sl_emu64_written` over its commands compiles it again at the next task (`compiles` 2, `recompiles` 1), and a write elsewhere does not;
+  - a changed vertex in its static range is drawn stale until `sl_emu64_refresh`, after which it compiles again and `recompiles` counts; under `SL_EMU64_VALIDATE` it compiles again at the next task without a refresh;
+  - a list in a range added by `sl_emu64_static_range` compiles with models, and the same list outside every range transiently, counted in `list_holes`;
+  - `sl_emu64_forget`: of two owners drawn in three frames, the forgotten one's instance does not match in the frame after the forget (`SL_SNAP_FORGET`) and the other's does;
+  - a vertex hole, a CPU draw, an abort and a view past `max_views` each count once; `instances` gives the last task's alone;
+  - NULL arguments do nothing;
+  - `emu64_c.c` compiles `emu64.h` as C.
+- **Docs:** rendering.md (Retained models, the emu64 paragraph: the entry points and stats).
+
+#### Step 6b: port glue and a runnable program
+
+- **Does:** the kit replaces emu64's entry points, and Animal Crossing runs on it headless.
+- **Spec pending.** It is settled in a document change of its own before it starts. What it must settle, as found in the port's `port` branch at 8404023e: the port links no executable yet and has no DVD, VI, pad or GX symbols, which the `port-old` branch had through adapters on the image and the GX front end; it needs the disc read through the importer's packages or a stated interim, `kits/ultra` for retrace events and pads (not yet built), and the remaining direct GX calls (J2D, `m_play`) on the GX front end until step 10. Its parts already named: emu64's entry points on the kit (`emu64_init` and `emu64_cleanup` with no work of their own, `emu64_taskstart` as `sl_emu64_task`, `emu64_refresh`, `emu64_texture_cache_data_entry_set` as `sl_emu64_static_range`, the debug flags kept by the glue); owners as arena offsets, so ids are the same from run to run; the owner markers at `Actor_draw`; `lat_atena_v` marked written; `max_views` raised to 256; clears from `GXSetCopyClear` (`JFWDisplay.cpp:97`); the port's 64-bit `long` in the original emu64's perspective test, for the differential test; main and loop, disc, pads through `kits/ultra`, and the differential test, comparing clip-space triangles, eye normals, colors and coordinates after their matrices with the original emu64 through the GX front end; the first port goldens against Dolphin at 1x with enhancements off.
 - **Docs:** the port's notes; validation.md (the emu64 differential test as built).
 
 ## M7: JSystem and Twilight Princess

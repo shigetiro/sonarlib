@@ -291,6 +291,8 @@ The game's global `operator new` and `delete` are wrapped. Allocations from thre
 
 The rule asks core os which thread is running, which takes os's lock, so sonarlib never reaches the game's `operator new`. Its base system allocator takes memory from the C allocator (`posix_memalign` and `free`, or `_aligned_malloc` and `_aligned_free` on Windows), never the replaceable global `operator new`, so what sonarlib allocates through `sl_mem_alloc` never meets the rule, and growing a pool under os's lock cannot re-enter it. The `base_alloc_new` test checks this by replacing every form. What the host's C++ library allocates for sonarlib, such as `std::thread`'s state, does meet the rule, but on the main thread at start-up, outside any of core's locks.
 
+The game's `operator new` serves every C++ library in the process, not only the game: a GPU driver's shader compiler, such as lavapipe's LLVM, allocates through it while sonarlib's GPU sink compiles a pipeline on a game thread. So sonarlib opens a host scope (`sl_mem_host_scope_begin` and `_end`, `sonar/base/alloc.h`) around every call into the render module, the one module a game thread calls that reaches platform C++ code. The rule asks `sl_mem_host_scope` first, a thread-local read, and sends what a thread inside a scope asks for to the host allocator. A port's glue can open a scope around platform code it calls itself.
+
 ## Seam audit
 
 `tools/seam-audit` reads the port's `compile_commands.json` and `seam-policy.toml`, then reports:

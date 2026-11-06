@@ -45,6 +45,7 @@ std::atomic<uint64_t> frees{0};
 std::atomic<uint64_t> bytes_live{0};
 std::atomic<uint64_t> bytes_peak{0};
 thread_local uint64_t thread_allocations = 0;
+thread_local uint32_t host_scopes = 0; // the calling thread's open host scopes
 
 size_t effective_align(size_t align) { return align < alignof(std::max_align_t) ? alignof(std::max_align_t) : align; }
 
@@ -92,5 +93,14 @@ sl_alloc_stats sl_mem_stats(void) {
 uint64_t sl_mem_thread_allocations(void) { return thread_allocations; }
 
 void sl_mem_thread_reset(void) { thread_allocations = 0; }
+
+void sl_mem_host_scope_begin(void) { ++host_scopes; }
+
+void sl_mem_host_scope_end(void) {
+    if (host_scopes != 0)
+        --host_scopes;
+}
+
+int sl_mem_host_scope(void) { return host_scopes != 0; }
 
 } // extern "C"

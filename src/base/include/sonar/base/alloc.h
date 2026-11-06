@@ -41,6 +41,17 @@ SL_API sl_alloc_stats sl_mem_stats(void);
 SL_API uint64_t sl_mem_thread_allocations(void);
 SL_API void sl_mem_thread_reset(void);
 
+/* Host scopes (porting-model.md, Statically linked modules). A port may replace the global operator new with its
+   game's, which then serves every C++ library in the process too, such as a GPU driver's shader compiler. sonarlib
+   opens a scope on the calling thread around calls that may reach such platform code, every call into the render
+   module among them, and a port's operator new sends what a thread asks for inside one to the host's allocator. A
+   port's glue may open one around platform code it calls itself. Scopes nest; an end without a begin does nothing.
+   Thread-local; any thread. */
+SL_API void sl_mem_host_scope_begin(void);
+SL_API void sl_mem_host_scope_end(void);
+/* Nonzero while the calling thread is inside a host scope. Any thread. */
+SL_API int sl_mem_host_scope(void);
+
 SL_EXTERN_C_END
 
 #endif

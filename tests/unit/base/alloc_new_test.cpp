@@ -1,7 +1,7 @@
 // base's system allocator never reaches the replaceable global operator new or delete. A port may replace those
 // with its game's (porting-model.md, Statically linked modules), so this program replaces every form, counting the
-// calls, and checks that sl_mem_alloc and sl_mem_free make none. It is its own executable because the replacement
-// is process-wide.
+// calls, and checks that sl_mem_alloc and sl_mem_free make none, and that host scopes, which a port's replacement
+// asks, nest per thread. It is its own executable because the replacement is process-wide.
 #include <sonar/base/alloc.h>
 
 #include "sl_test.hpp"
@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <thread>
 
 namespace {
 
@@ -160,4 +161,21 @@ TEST_CASE("the system allocator called directly never calls operator new or dele
         CHECK_EQ(reinterpret_cast<std::uintptr_t>(blocks[i]) % kAligns[i], std::uintptr_t{0});
         CHECK(filled[i]);
     }
+}
+
+TEST_CASE("host scopes nest on the calling thread only") {
+    CHECK_EQ(sl_mem_host_scope(), 0);
+    sl_mem_host_scope_end(); // without a begin: nothing
+    CHECK_EQ(sl_mem_host_scope(), 0);
+    sl_mem_host_scope_begin();
+    CHECK(sl_mem_host_scope() != 0);
+    int other = -1;
+    std::thread([&other] { other = sl_mem_host_scope(); }).join();
+    CHECK_EQ(other, 0);
+    sl_mem_host_scope_begin();
+    CHECK(sl_mem_host_scope() != 0);
+    sl_mem_host_scope_end();
+    CHECK(sl_mem_host_scope() != 0);
+    sl_mem_host_scope_end();
+    CHECK_EQ(sl_mem_host_scope(), 0);
 }

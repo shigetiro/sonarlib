@@ -6,6 +6,7 @@
 #include "render/capture.hpp"
 #include "render/render.hpp"
 
+#include <sonar/base/alloc.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/render_capture.h>
 
@@ -29,7 +30,16 @@ State& state() {
     return instance;
 }
 
-// The instance for one call, or null before init and after shutdown.
+// A host scope (alloc.h) for one call: a sink may reach platform code, such as the GPU driver's shader compiler,
+// whose C++ allocations never belong to a game's heap.
+struct HostScope {
+    HostScope() { sl_mem_host_scope_begin(); }
+    ~HostScope() { sl_mem_host_scope_end(); }
+    HostScope(const HostScope&) = delete;
+    HostScope& operator=(const HostScope&) = delete;
+};
+
+// The instance for one call, or null before init and after shutdown, inside a host scope.
 class Use {
   public:
     Use() {
@@ -44,12 +54,14 @@ class Use {
     Renderer* operator->() const { return renderer_; }
 
   private:
+    HostScope scope_;
     Renderer* renderer_ = nullptr;
 };
 
 } // namespace
 
 void render_shutdown() {
+    const HostScope scope;
     State& s = state();
     std::lock_guard lock(s.lifetime);
     Renderer* renderer = s.instance.exchange(nullptr);
@@ -75,6 +87,7 @@ sl_result sl_render_init(const sl_render_desc* desc) {
     if (!sl_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
     const sl_render_desc defaults{};
+    const HostScope scope;
     State& s = state();
     std::lock_guard lock(s.lifetime);
     if (s.instance.load())

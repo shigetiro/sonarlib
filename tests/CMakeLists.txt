@@ -67,6 +67,16 @@ if(TARGET sl-schema)
         target_link_libraries(tools_schema_nested PRIVATE sonar::base)
     endif()
 endif()
+# sl-seam-audit's scan, policy and report, on files written below the build directory.
+if(TARGET sl-seam-audit)
+    sl_add_test(tools_seam_audit TIER unit SOURCES unit/tools/seam_audit_test.cpp
+                "${PROJECT_SOURCE_DIR}/tools/seam-audit/audit.cpp" LIBRARIES sonar_core_internal)
+    if(TARGET tools_seam_audit)
+        target_include_directories(tools_seam_audit PRIVATE "${PROJECT_SOURCE_DIR}/tools/seam-audit" unit/core)
+        target_compile_definitions(tools_seam_audit PRIVATE
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_seam_audit")
+    endif()
+endif()
 if(TARGET sonar_import)
     sl_add_test(tools_import TIER unit SOURCES unit/tools/import_test.cpp unit/tools/import_c.c
                 LIBRARIES sonar::import sonar_core_internal)

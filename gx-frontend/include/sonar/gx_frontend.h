@@ -21,15 +21,20 @@
    without a channel. Each texture map a stage reads is bound as a native texture in the slot of its number, sampled
    at the stage's texture coordinates, generated on the CPU (sl_gxf_texcoord); a map whose texture is not found leaves
    its slot empty, which reads white. Textures are made once per content: their texels and palette are hashed, and a
-   texture no draw binds for 30 records is released. The stages' indirect lookups go to the combiner, their maps
-   bound with the rest, and each coordinate spans the texels its SU scale gives (BP 0x30 to 0x3F).
-   An EFB copy to a texture (BP 0x52) is a copy of its view's target (sl_frame_copy) after the draws before it, and
-   the draws after it start a view. Its texture is one per address and size; a map at that address, of that size
-   and in the format its copy is read as, binds it rather than memory's texels there, which nothing tells the front
-   end were rewritten. It is released as textures are. Copies to the XFB are left to record.
+   texture no draw binds for 30 frames (sl_gxf_records) is released. The stages' indirect lookups go to the combiner,
+   their maps bound with the rest, and each coordinate spans the texels its SU scale gives (BP 0x30 to 0x3F). An EFB
+   copy to a texture (BP 0x52) is a copy of its view's target (sl_frame_copy) after the draws before it, and the draws
+   after it start a view. Its texture is one per address and size; a map at that address, of that size and in the format
+   its copy is read as, binds it rather than memory's texels there, which nothing tells the front end were rewritten. It
+   is released as textures are. Copies to the XFB are left to record.
 
-   Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). Each front
-   end belongs to the thread that created it; it calls the render module, so that is the game thread. */
+   A front end records each frame's draws with one sl_gxf_record, or shares the frame with other recorders, such as
+   a port's kit: its first record is sl_gxf_record, which clears, and each later one sl_gxf_record_more, which adds
+   the draws gathered since after what the others recorded in between.
+
+   Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). A front end is
+   used from one thread at a time; it calls the render module, so it takes the render module's game thread role
+   (rendering.md, Threads). */
 #ifndef SONAR_GX_FRONTEND_H
 #define SONAR_GX_FRONTEND_H
 
@@ -96,10 +101,19 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
                                         sl_gx_dff_memory* memory, size_t* error_offset);
 
 /* Records the gathered draws into frame and starts gathering the next frame. The first view clears color and
-   depth to the EFB copy's clear values. The meshes of the frame recorded before are released, so record into
-   each frame once. SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw:
-   what it took is recorded. */
+   depth to the EFB copy's clear values; with nothing gathered, it is still added, with the current projection,
+   viewport and scissor, so a frame whose draws are all another recorder's is cleared. The meshes of the frame
+   recorded before are released, so make it each frame's first record. Each call is a frame by which textures age.
+   SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw: what it took is
+   recorded. SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
+
+/* Records the draws gathered since the last record into frame, after what has been recorded into it so far, as
+   sl_gxf_record does, except that no view clears and the meshes of this frame's earlier records are kept: all
+   are released at the next sl_gxf_record. For a front end that shares a frame with other recorders, such as a
+   port's kit; call it only after an sl_gxf_record into the same frame. Adds nothing when nothing was gathered.
+   SL_ERROR_NOT_FOUND as for sl_gxf_record; SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */
+SL_API sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame);
 
 /* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles only,
    with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the depth test and
@@ -133,7 +147,8 @@ typedef struct sl_gxf_vertex {
    between levels as its MIP filter picks, and its LOD range and bias. Zeroed for a NULL texmap. */
 SL_API void sl_gxf_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out);
 
-/* The vertices of the frame recorded last, for tests and tools; valid until the next record or destroy. */
+/* The vertices of the last record, by sl_gxf_record or sl_gxf_record_more, for tests and tools; valid until the
+   next record or destroy. A record_more that added nothing leaves them as they were. */
 SL_API uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices);
 
 /* The native projection for the XF projection registers (XF 0x1020 to 0x1026): GX's depth, from -w at the near

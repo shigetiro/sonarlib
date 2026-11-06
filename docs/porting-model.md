@@ -97,7 +97,7 @@ A GameCube port's glue takes the same shape in every game, because the SDK calls
 - **The main thread bound in `OSInit`.** `OSInit` binds the thread that calls it, the program's main thread, as a game thread at the SDK's main priority, after it creates main memory. The game's other threads are created through the OS glue and are game threads from the start.
 - **A kit's static data from the executable's image.** A kit that treats data in the game's executable as static, as `kits/emu64` compiles the display lists there once, takes the ranges from `sl_mem_image_data` (`sonar/mem.h`): the read-only and initialized data of the image holding sonarlib, in address order, without its code or zero-initialized data. The game is linked into the executable, so its modules' data lies there too, and their registration on the console is not needed. Only ELF hosts give the ranges so far; elsewhere it gives none, and the kit treats the data as it treats data outside every range.
 - **VI and PAD on their kits.** The VI calls go to `kit_vi`, so retraces, the retrace count and the post-retrace callback come from the runtime's ticks, and the game's own frame waits pace on them. The PAD calls go to `kit_pad`, which reads sonarlib's virtual controllers; with no input module, every channel reads no controller.
-- **The SDK's GX units on a sink until their seam files are converted.** The SDK's own GX units are compiled for the host, with their FIFO writes going to a sink the glue keeps, in the console's byte order. Display lists the game builds go into their buffers as on the console. Addresses the units write as 32-bit values are offsets into main memory. The FIFO unit itself is not compiled, since the glue keeps the FIFO, and the GPU's status, draw-done and draw-sync complete at once. The sink counts and discards the bytes until the [GX front end](#the-transitional-gx-front-end) reads them, and it goes away as the seam files that call GX are converted.
+- **The SDK's GX units on a sink until their seam files are converted.** The SDK's own GX units are compiled for the host, with their FIFO writes going to a sink the glue keeps, in the console's byte order. Display lists the game builds go into their buffers as on the console. Addresses the units write as 32-bit values are addresses in the port's [GX address space](#gx-addresses). The FIFO unit itself is not compiled, since the glue keeps the FIFO, and the GPU's status, draw-done and draw-sync complete at once. The sink hands the bytes to the [GX front end](#the-transitional-gx-front-end) at each `GXFlush`, and it goes away as the seam files that call GX are converted.
 
 ## The transitional GX front end
 
@@ -113,6 +113,24 @@ A port may link the front end to compile seam files unchanged while they are bei
 - Interpolation still works for front-end draws through owner tagging (see [time-and-interpolation.md](time-and-interpolation.md)), but it is less precise than explicit identities.
 
 [decisions.md](decisions.md) D20 records this rule.
+
+### The front end in a port
+
+Animal Crossing's port is the first to run it ([roadmap.md](roadmap.md), M6 step 6h). Its glue (`port/adapter/dolphin_gx.c`) works this way:
+
+- **The hand-over.** The sink appends the bytes written outside a display list to a buffer that grows. At each `GXFlush`, and before each record, the buffer goes to `sl_gxf_commands` and is emptied. Display lists keep their buffers: `GXCallDisplayList` writes the list's address, and the front end reads the list through its memory callback. Errors are counted, and the first is logged with its offset. The front end is created at the first hand-over.
+- **Threads.** A game may begin frames on several of its threads. The console had one CPU and one FIFO, and core os's CPU model runs one game thread at a time, so the sink, the front end and the frame are shared from the game threads, one at a time, as recording is ([rendering.md](rendering.md), Threads). Bytes handed over on a thread that is not a game thread are dropped and counted as an error.
+- **One frame for both recorders.** On the console a frame's GX draws fall on both sides of the middleware's work: the copy out with its clear and the 2D before, the fader and the debug text after. So the frame runs from the game's own frame begin to its end, not around the kit's task: the glue begins it at the game's begin and submits it at the end, and the kit records its task into the frame that is open. The front end's draws go in as records: the frame's first is `sl_gxf_record`, and each later one, before the kit's task and at the end, is `sl_gxf_record_more`, which adds its views after what the frame holds and keeps the earlier records' meshes until the next frame. A task with no frame open, a begin inside a frame and an end with none are counted, not recorded.
+- **The frame's clear.** GX clears the EFB as it copies a frame out. The front end does not record copies to the XFB yet, and the first view of its first record clears to the copy clear registers the game set, even when nothing was gathered. The kit draws over that clear and clears nothing; `sl_emu64_set_clear` stays for ports with no GX seam.
+
+#### GX addresses
+
+The SDK's units write memory addresses into registers. The port gives them a GX address space of 32 bits. Main memory lies at 0, to its size. After it come the ranges `sl_mem_image_data` gives, in address order, so that static data the seam files draw from, such as a texture or a font in the executable, is in reach. Each range starts at the end of the one before it, rounded up to 32 bytes, plus its own begin's offset within 32 bytes, so a pointer and its GX address agree in their low five bits. A range that would end past `0x20000000` is logged and not mapped. `OSInit` builds the table once main memory exists, and it is read-only after.
+
+- The registers that take an address as 32-byte blocks hold 24 bits of them, 512 MiB. The SDK's units write only 21, since the console's memory is smaller, so the sites that write or read the texture image, the preload source and the copy destination take all 24, as Portability edits.
+- A pointer in no region, such as a zero-initialized static, gives address 0 and is counted as unmapped. A null pointer is no address: it gives 0 and is not counted.
+- A TLUT load's address is masked to 25 bits by the front end, as by Dolphin, so a palette at or past 32 MiB is counted as unmapped, not truncated. Main memory comes first so that the game's heaps lie below that.
+- The front end's memory callback gives the host pointer for a range that lies within one region, and NULL otherwise, which the front end counts as out of reach.
 
 ## 64-bit and endianness
 
@@ -284,6 +302,34 @@ The rule asks core os which thread is running, which takes os's lock, so sonarli
 - every declared edit, by kind.
 
 It runs in CI and fails when a count rises without a policy change. Its output is the burn-down metric for each port.
+
+### The first form
+
+The tool built so far (`sl-seam-audit`, built with `SONAR_BUILD_TOOLS`; [roadmap.md](roadmap.md), M6 step 6h) covers the categories and their files. The portability patterns and the declared edits by kind are left for later.
+
+```
+sl-seam-audit --policy <seam-policy.toml> --commands <compile_commands.json> --root <dir>
+```
+
+- **The files.** Each entry of `compile_commands.json` names a translation unit, its `file` absolute or relative to its `directory`. A file named twice counts once, and one outside `--root` is skipped and counted. A decomp often builds one unit from several sources, so a quoted `#include` of a file that is not a header (its extension is not `.h`, `.hh`, `.hpp`, `.hxx` or `.inl`) is followed as the compiler resolves it: the including file's directory, then the command's `-iquote` directories, then its `-I` directories, each relative to `directory`. The included file is scanned as a file of its own, under its own path and entry, once however many units include it, and its own includes are followed the same way. One that resolves nowhere, or outside the root, is skipped and counted.
+- **The scan.** Each file's own text is scanned with comments and string and character literals blanked. Nothing is preprocessed, so both branches of a Portability edit count, and headers are not scanned. A category's *name* is an identifier made of one of its prefixes followed by an upper-case letter or a digit: `GXBegin` and `GXColor`, not `GX_TF_CI4`, since the game's data carries the constants. A *call* is a name followed by `(`. An *include* is an `#include` whose path is one of the category's headers or lies under one ending in `/`. A file *uses* a category when it holds a name or an include of it.
+- **The report**, to stdout: `unlisted <path>:<line> <name or header>` for each file that uses a category with no entry for it, at its first use; `stale <entry> <path>` for each transitional entry no file uses any more; then for each category `seam <category> transitional <files> calls <sites> sdk <files> glue <files> unlisted <files> stale <entries> skipped <files>`, where `calls` counts the call sites in transitional files. It exits 0 when nothing is unlisted or stale, 1 otherwise, and 2 on wrong arguments or an input it cannot read or parse, naming the file and line. A new use fails until the policy lists it, and a converted file fails until its entry goes. *Seam complete* is `transitional 0`.
+
+The policy is in core's TOML subset. It has no arrays, so a list is a blank-separated string, and paths cannot be keys, so each entry is a table with a name of its own:
+
+```toml
+[category.GX]
+names = "GX"                            # identifier prefixes
+headers = "dolphin/gx.h dolphin/gx/"    # include paths: the same, or under a prefix ending in '/'
+
+[file.jfw_display]
+path = "src/static/JSystem/JFramework/JFWDisplay.cpp"  # from --root; a directory ends in '/'
+category = "GX"
+kind = "transitional"   # transitional: a seam file still on the SDK; sdk: the SDK's own units; glue: the port's
+note = "the frame's clear and copy; the 2D's port and fader"
+```
+
+A key the tool does not know is an error, and so is a `kind` other than those three. The longest `path` that holds a file decides its entry.
 
 ## Planning a port with zkit
 

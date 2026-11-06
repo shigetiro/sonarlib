@@ -188,6 +188,8 @@ Paced runs follow, in order and order-independent. The game thread ticks at 60 H
 
 [porting-model.md](porting-model.md) defines the seam audit. It runs as a test in each port, so a rise in seam counts fails the port's CI exactly like a failing frame. It reads only source and build files, so it can run in public CI.
 
+Animal Crossing's port is the first to run it, as its test `ac_seam_audit` ([roadmap.md](roadmap.md), M6 step 6h). The port's CMake exports `compile_commands.json`, and the test runs `sl-seam-audit` over it with the port's `seam-policy.toml` and the decomp's root, with no disc. It passes when nothing is unlisted or stale, and its last line gives the counts: `seam GX transitional <files> calls <sites> sdk <files> glue <files> unlisted 0 stale 0 skipped <files>`. A file that starts using GX fails it until the policy lists it, and a converted file fails it until its entry goes. sonarlib's own test, `tools_seam_audit`, checks the scan, the policy and the report on files it writes.
+
 ## Captures
 
 `tools/capture` is planned, not yet written. It will drive Dolphin for the corpus and port references:

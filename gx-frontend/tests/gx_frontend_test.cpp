@@ -211,13 +211,116 @@ TEST_CASE("gx front end: a stream's draws record as views, meshes and transforme
     CHECK_EQ(stats().problems, 0u);
     CHECK_EQ(stats().materials, 2u);
 
-    // The next frame starts empty.
+    // The next frame starts empty: its one view only clears.
     const sl_resolved_frame empty = record(gxf);
-    CHECK_EQ(empty.view_count, 0u);
+    CHECK_EQ(empty.view_count, 1u);
     CHECK_EQ(empty.draw_count, 0u);
     CHECK_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 0u);
     sl_gxf_destroy(gxf);
     CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("gx front end: a frame shared with another recorder takes later records after the first") {
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    // Two draws in two views: the second an orthographic projection's.
+    const auto two_draws = [](float z) {
+        List list;
+        list.xf(0x1026, {std::bit_cast<float>(0u)});
+        list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, z).vertex(1, 0, z).vertex(0, 1, z);
+        list.xf(0x1026, {std::bit_cast<float>(1u)});
+        list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, z).vertex(1, 0, z).vertex(0, 1, z);
+        return list;
+    };
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    REQUIRE_EQ(run(gxf, two_draws(0)), SL_GX_DL_OK);
+    CHECK_EQ(sl_gxf_record(gxf, frame), SL_OK);
+    // Another recorder's view, between the records.
+    sl_view_desc other{};
+    other.target = SL_TARGET_MAIN;
+    other.camera.view = sl_mat34_identity();
+    other.camera.projection = sl_mat44_identity();
+    other.viewport = {0.0f, 0.0f, 320.0f, 240.0f, 0.0f, 1.0f};
+    other.scissor = {0, 0, 320, 240};
+    REQUIRE(sl_frame_view(frame, &other).id != 0);
+    REQUIRE_EQ(run(gxf, two_draws(1)), SL_GX_DL_OK);
+    CHECK_EQ(sl_gxf_record_more(gxf, frame), SL_OK);
+    const sl_gxf_vertex* vertices = nullptr;
+    REQUIRE_EQ(sl_gxf_recorded_vertices(gxf, &vertices), 6u); // the last record's
+    CHECK_EQ(vertices[0].position[2], 1.0f);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    sl_resolved_frame f{};
+    REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
+
+    REQUIRE_EQ(f.view_count, 5u);
+    CHECK_EQ(f.views[0].flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    for (uint32_t i = 1; i < 5; ++i)
+        CHECK_EQ(f.views[i].flags, 0u);
+    CHECK_EQ(f.views[2].viewport.width, 320.0f); // the other recorder's, in the order recorded
+    CHECK_EQ(f.views[3].viewport.width, 640.0f);
+    sl_gx_register_state r = standard_registers();
+    CHECK(same(f.views[3].camera.projection, sl_gxf_projection(&r)));
+    r.xf[0x26] = 1;
+    CHECK(same(f.views[4].camera.projection, sl_gxf_projection(&r)));
+    REQUIRE_EQ(f.draw_count, 4u);
+    CHECK_EQ(f.draws[0].view.id, 1u);
+    CHECK_EQ(f.draws[1].view.id, 2u);
+    CHECK_EQ(f.draws[2].view.id, 4u);
+    CHECK_EQ(f.draws[3].view.id, 5u);
+    CHECK_EQ(f.draws[0].desc.mesh.id, f.draws[1].desc.mesh.id);
+    CHECK(f.draws[2].desc.mesh.id != f.draws[0].desc.mesh.id); // each record's own mesh, both kept to submit
+    CHECK_EQ(f.draws[2].desc.mesh.id, f.draws[3].desc.mesh.id);
+    CHECK_EQ(stats().meshes, 2u);
+    CHECK_EQ(stats().frames_invalid, 0u);
+    CHECK_EQ(stats().problems, 0u);
+
+    // The next frame's sl_gxf_record releases both; the render module destroys them once no frame draws them.
+    record(gxf);
+    CHECK_EQ(stats().pending_releases, 2u);
+    for (uint32_t i = 0; i < 3; ++i)
+        record(gxf);
+    CHECK_EQ(stats().meshes, 0u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: a frame's first record clears with nothing gathered, and a later one adds nothing") {
+    Library library;
+    sl_gxf* gxf = standard_frontend();
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    CHECK_EQ(sl_gxf_record(gxf, frame), SL_OK);
+    CHECK_EQ(sl_gxf_record_more(gxf, frame), SL_OK);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    sl_resolved_frame f{};
+    REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
+    REQUIRE_EQ(f.view_count, 1u);
+    CHECK_EQ(f.draw_count, 0u);
+    CHECK_EQ(f.views[0].flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    CHECK_EQ(f.views[0].clear_color.x, 16.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.y, 32.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.z, 48.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.w, 1.0f);
+    CHECK_EQ(f.views[0].clear_depth, 1.0f);
+    const sl_gx_register_state r = standard_registers();
+    CHECK(same(f.views[0].camera.projection, sl_gxf_projection(&r)));
+    CHECK_EQ(f.views[0].viewport.x, 0.0f);
+    CHECK_EQ(f.views[0].viewport.width, 640.0f);
+    CHECK_EQ(f.views[0].viewport.height, 480.0f);
+    CHECK_EQ(f.views[0].scissor.width, 640u);
+    CHECK_EQ(f.views[0].scissor.height, 480u);
+
+    // NULL arguments.
+    frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    CHECK_EQ(sl_gxf_record(nullptr, frame), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_gxf_record_more(nullptr, frame), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_gxf_record(gxf, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_gxf_record_more(gxf, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
 }
 
 TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, by primitive kind") {
@@ -367,7 +470,7 @@ TEST_CASE("gx front end: draws that change nothing on screen are dropped") {
     list.draw(SL_GX_TRIANGLES, 2).vertex(0, 0, 0).vertex(1, 0, 0); // no whole triangle
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
     const sl_resolved_frame f = record(gxf);
-    CHECK_EQ(f.view_count, 0u);
+    CHECK_EQ(f.view_count, 1u); // the frame's clear alone
     CHECK_EQ(f.draw_count, 0u);
     CHECK_EQ(stats().meshes, 0u);
     sl_gxf_destroy(gxf);
@@ -1419,12 +1522,28 @@ TEST_CASE("gx front end: a stage that reads a texture binds it, made once for ea
     CHECK_EQ(vertices[1].uv[1][0], 0.0f); // coordinates no stage reads
     CHECK_EQ(vertices[10].uv[0][0], 0.0f);
 
-    // A texture no draw binds for 30 records is released.
+    // A texture no draw binds for 30 frames is released, however many later records each frame makes: each is an
+    // sl_gxf_record and three sl_gxf_record_mores of an untextured triangle.
+    const auto frame_of_records = [&] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        CHECK_EQ(sl_gxf_record(gxf, frame), SL_OK);
+        for (uint32_t i = 0; i < 3; ++i) {
+            List more;
+            triangle(more);
+            REQUIRE_EQ(run(gxf, more), SL_GX_DL_OK);
+            CHECK_EQ(sl_gxf_record_more(gxf, frame), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        sl_resolved_frame resolved{};
+        REQUIRE_EQ(sl_render_present(1.0f, &resolved), SL_OK);
+        CHECK_EQ(resolved.draw_count, 3u);
+    };
     for (uint32_t i = 1; i < 30; ++i)
-        record(gxf);
+        frame_of_records();
     CHECK_EQ(stats().textures, 2u);
     for (uint32_t i = 0; i < 4; ++i)
-        record(gxf);
+        frame_of_records();
     CHECK_EQ(stats().textures, 0u);
     CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);

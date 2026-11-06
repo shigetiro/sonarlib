@@ -13,6 +13,10 @@ sl_target_defaults(sl-disc)
 # sl-schema: a schema into C converters (cmake/SonarTools.cmake, sonar_add_schema).
 add_executable(sl-schema schema/main.cpp schema/schema.cpp)
 sl_target_defaults(sl-schema)
+# sl-seam-audit: a port's translation units against its policy of seam files (porting-model.md, Seam audit).
+add_executable(sl-seam-audit seam-audit/main.cpp seam-audit/audit.cpp)
+target_link_libraries(sl-seam-audit PRIVATE sonar_core_internal)
+sl_target_defaults(sl-seam-audit)
 # sl-package: lists, verifies and extracts the packages sonar::import writes.
 add_executable(sl-package package/main.cpp)
 target_link_libraries(sl-package PRIVATE sonar_core_internal)

@@ -25,7 +25,7 @@ constexpr uint32_t default_max_vertices = 65535; // the most one GX draw holds
 constexpr float depth_scale = 16777215.0f;       // the EFB's 24-bit depth
 constexpr uint32_t texmap_count = 8;
 constexpr uint32_t max_levels = 11;                    // of a 1024 x 1024 texture, the largest GX takes
-constexpr uint64_t texture_records_kept = 30;          // records a texture no draw binds stays cached for
+constexpr uint64_t texture_records_kept = 30;          // frames (sl_gxf_records) an unbound texture stays cached
 constexpr int32_t efb_width = 640, efb_height = 528;   // the EFB's pixels, which a copy's source stays inside
 constexpr uint64_t texture_seed = 0x736c676674657832;  // "slgftex2"
 constexpr uint64_t material_seed = 0x736c67666d617431; // "slgfmat1"
@@ -640,9 +640,9 @@ struct sl_gxf {
     Vector<PendingCopy> copies;
     bool view_break = false; // the next draw starts a view: a copy ran after the last one's draws
 
-    // What the frame recorded last left behind.
+    // What the last record left behind, and the meshes of every record into the frame recorded last.
     Vector<sl_gxf_vertex> recorded;
-    sl_mesh meshes[mesh_kind_count]{};
+    Vector<sl_mesh> meshes;
 
     Vector<CachedMaterial> materials;
 
@@ -652,7 +652,7 @@ struct sl_gxf {
     Vector<CachedTexture> textures;
     FoundTexture found[texmap_count];
     uint64_t texture_serial = 1;
-    uint64_t records = 0;
+    uint64_t records = 0;    // sl_gxf_records, one a frame, by which textures age
     Vector<uint8_t> decoded; // a texture's levels, decoded for sl_texture_create
     Vector<CopyTarget> copy_targets;
 
@@ -1278,15 +1278,24 @@ struct sl_gxf {
     }
 
     void release_meshes() {
-        for (sl_mesh& mesh : meshes) {
+        for (const sl_mesh& mesh : meshes)
             sl_mesh_release(mesh);
-            mesh = {};
-        }
+        meshes.clear();
     }
 
-    sl_result record(sl_frame* frame) {
-        release_meshes();
+    // A frame's first record (sl_gxf_record) or a later one (sl_gxf_record_more).
+    sl_result record(sl_frame* frame, bool first) {
+        if (first) {
+            release_meshes();
+            // A frame whose draws are all another recorder's is still cleared.
+            if (views.empty() && !views.push_back({sl_gxf_projection(&registers), sl_gxf_viewport(&registers),
+                                                   sl_gxf_scissor(&registers)}))
+                return SL_ERROR_OUT_OF_MEMORY;
+        } else if (views.empty()) {
+            return SL_OK; // nothing gathered
+        }
         bool refused = false;
+        sl_mesh created[mesh_kind_count]{};
         for (uint32_t kind = 0; kind < mesh_kind_count; ++kind) {
             if (indices[kind].empty())
                 continue;
@@ -1301,8 +1310,12 @@ struct sl_gxf {
             d.vertices = vertices.data();
             d.indices = indices[kind].data();
             d.debug_name = "gx frame";
-            meshes[kind] = sl_mesh_create(&d);
-            refused = refused || !meshes[kind].id;
+            created[kind] = sl_mesh_create(&d);
+            if (created[kind].id && !meshes.push_back(created[kind])) {
+                sl_mesh_release(created[kind]);
+                created[kind] = {};
+            }
+            refused = refused || !created[kind].id;
         }
 
         Vector<sl_view> handles;
@@ -1315,7 +1328,7 @@ struct sl_gxf {
             d.camera.projection = views[i].projection;
             d.viewport = views[i].viewport;
             d.scissor = views[i].scissor;
-            if (i == 0) {
+            if (first && i == 0) {
                 d.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
                 d.clear_color = clear_color();
                 d.clear_depth = clear_depth();
@@ -1325,12 +1338,12 @@ struct sl_gxf {
         }
 
         for (const Draw& draw : draws) {
-            if (!draw.material.id || !meshes[draw.kind].id || !handles[draw.view].id) {
+            if (!draw.material.id || !created[draw.kind].id || !handles[draw.view].id) {
                 refused = true;
                 continue;
             }
             sl_draw_desc d{};
-            d.mesh = meshes[draw.kind];
+            d.mesh = created[draw.kind];
             d.range = {draw.first, draw.count};
             d.material = draw.material;
             sl_xform xform{};
@@ -1369,9 +1382,11 @@ struct sl_gxf {
         draws.clear();
         copies.clear();
         view_break = false;
+        if (!first)
+            return refused ? SL_ERROR_NOT_FOUND : SL_OK;
 
         // Textures no draw bound lately are released; the render module keeps each until the frames that drew it
-        // are done with it.
+        // are done with it. They age by frames, so a frame's later records do not age them.
         ++records;
         size_t kept = 0;
         for (size_t i = 0; i < textures.size(); ++i) {
@@ -1500,7 +1515,13 @@ sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_
 sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame) {
     if (!gxf || !frame)
         return SL_ERROR_INVALID_ARGUMENT;
-    return gxf->record(frame);
+    return gxf->record(frame, true);
+}
+
+sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame) {
+    if (!gxf || !frame)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return gxf->record(frame, false);
 }
 
 int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,

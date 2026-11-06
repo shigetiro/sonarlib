@@ -1941,8 +1941,14 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - The run ends with `ac_port: window ticks <t> frames <n>` on stdout, the ticks begun and the images presented. Then `_Exit` with 0 if play's first frame was reached and 1 if not. Closing the window counts as reached, since the player chose to end it.
     - `--window` combines with `--validate` and `--diff` as they are.
   - **The build type.** A port build configured without `CMAKE_BUILD_TYPE` fails to link: GX's C99 `inline` `__GXReadCPCounterU32` (`include/dolphin/gx/GXRegs.h:18`) has no external definition at `-O0`. `port/CMakeLists.txt` defaults the build type to `RelWithDebInfo` when it is unset in a single-config generator, as the README's commands leave it.
+  - **Platform libraries' allocations** (found building this step). The game's global `operator new` serves every C++ library in the process, not just the game, and the port's rule ([porting-model.md](porting-model.md), Statically linked modules) sends a game thread's allocations to the game's heap. On the GPU sink, the game thread's `sl_frame_submit` compiles pipelines through the GPU driver (`GpuSink::make_claimed`). A driver written in C++, such as lavapipe's LLVM, then allocates from JKR's heap until the heap runs out: `LLVM ERROR: out of memory` a few seconds after play's first frame. sonarlib now marks the calls that may reach platform code:
+    - `sl_mem_host_scope_begin` and `sl_mem_host_scope_end` (`sonar/base/alloc.h`) open and close a scope on the calling thread, and the scopes nest. `sl_mem_host_scope` is nonzero inside one. A port's `operator new` sends what a thread asks for inside a scope to the host's allocator, as it does for a thread the game does not own.
+    - Every call into the render module runs inside one, opened by the guard each call already takes (`Use`, `render_api.cpp`). The render module never calls back into the game. The other modules a game thread calls reach only C libraries, which allocate with `malloc`. A port's own glue can open a scope around platform code it calls.
+    - The port's `game_new` (`JKRHeap.cpp`) asks `sl_mem_host_scope` before `sl_os_thread_current`.
 - **Files:**
   - sonarlib:
+    - `src/base/include/sonar/base/alloc.h`, `src/base/alloc.cpp`: the host scope; `src/core/render/render_api.cpp`: `Use` opens one;
+    - `tests/unit/base/alloc_new_test.cpp`;
     - `src/core/os/cpu.hpp`, `src/core/os/cpu.cpp`, `src/core/os/thread.cpp`: `os::wait_tick_waiting` and `os::tick_thread_waiting`, and the notifies they need (below);
     - `src/core/runtime/runtime.hpp`, `src/core/runtime/runtime.cpp`: `Runtime::realtime_retrace`;
     - `src/core/runtime/runtime_api.cpp`: the driver in both modes;
@@ -1950,7 +1956,8 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - `tests/unit/core/runtime_os_test.cpp`;
     - the docs below.
   - The port (a branch from step 6j's):
-    - `port/adapter/main.c`, `port/adapter/emu64_glue.c`, `port/adapter/ac_port.h`;
+    - `port/adapter/main.c`, `port/adapter/emu64_glue.c`, `port/adapter/ac_port.h`, `port/adapter/include/port/emu64_glue.h`;
+    - `src/static/JSystem/JKernel/JKRHeap.cpp`: `game_new` asks for the host scope;
     - `port/CMakeLists.txt` (the build type, the window test), new `port/tests/window_test.cmake`;
     - `port/README.md` (`--window`, the keys), `port/NOTES.md` (The program: the threads and the window).
 - **Internal interfaces** (C++, not public):
@@ -1967,6 +1974,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - The window's letterboxing and resizing beyond what the GPU sink's presenter already does.
   - A retrace that falls while the tick thread runs outside os in normal mode still waits for its next wait.
 - **Proof:**
+  - A new case in **`base_alloc_new`** (unit), whose replaced `operator new` sees every allocation: `sl_mem_host_scope` is 0 outside a scope, nonzero inside one and inside a nested one, and 0 again after both end. Another thread sees 0 while the first is inside. An `sl_mem_host_scope_end` without a begin leaves it at 0.
   - New cases in **`runtime_os`** (unit), with os and the runtime in normal mode at 20 Hz ticks over NTSC retraces (3 per tick):
     - **The tick thread waits on a queue.** An attached main thread starts the runtime and waits on a queue. A created pad thread calls `sl_retrace_wait` 30 times and then sends to the queue. The receive returns within 2 s of real time. The pad thread's counts rise by at least 1 at each wait. A retrace callback logs each retrace's `sl_runtime_time_ns`, and each is at or after that retrace's deadline from the runtime's start. `sl_tick_count` rises by at least 9.
     - **The tick thread takes the ticks back.** After that receive, five `sl_tick_wait` calls from the main thread return `SL_OK` with tick indices one apart.
@@ -1974,13 +1982,14 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - **A tick thread outside os.** The test's host thread starts the runtime without attaching, and a game thread waits in `sl_retrace_wait`. No retrace fires within 50 ms of real time, as today.
     - **Stop.** The attached tick thread waits on a queue nothing fills, while retraces fire. `sl_runtime_stop`, from the test's host thread, returns with the driver joined: `sl_retrace_count` then stays unchanged across 50 ms of real time.
   - **`ac_port_play`** and **`ac_port_diff`** (port): their lines are step 6j's, the three play runs one line, with hash `4b6269a823855fb9`.
-  - **`ac_port_window`** (port, `window_test.cmake`): skipped without a disc, and without lavapipe's ICD, which SDL's `offscreen` driver needs for a Vulkan surface. With `SDL_VIDEO_DRIVER=offscreen`, `SDL_AUDIO_DRIVER=dummy` and `VK_DRIVER_FILES` set to lavapipe, so nothing opens on the desktop and nothing plays, it runs `ac_port --window --ticks 1800`. It requires exit 0, one play line, and a window line with `ticks 1800` and `frames` above 0. The builder reports both lines.
+  - **`ac_port_window`** (port, `window_test.cmake`): skipped without a disc, and without lavapipe's ICD, which SDL's `offscreen` driver needs for a Vulkan surface. With `SDL_VIDEO_DRIVER=offscreen`, `SDL_AUDIO_DRIVER=dummy` and `VK_DRIVER_FILES` set to lavapipe, so nothing opens on the desktop and nothing plays, it runs `ac_port --window --ticks 1800`. It requires exit 0, one play line, and a window line with `ticks` at least 1800 and `frames` above 0. The main loop checks the limit once a presented frame, so the run can begin a tick past it before the loop sees it. The builder reports both lines.
   - **Gates:** sonarlib's dev `check-tests`, ci-clang without warnings, clang-format clean. There is no asan-gpu run, as the GPU sink is unchanged. The existing `runtime_os`, `os_*`, `kit_vi` and `kit_dolphin_os` tests pass unchanged. On the port side: its build with no new warnings, its `ctest` on `orig/GAFE01_00`, and the matching build unchanged.
 - **Docs:**
   - time-and-interpolation.md (The retrace clock): a normal-mode bullet beside step 6e's deterministic one.
   - platform.md (Deterministic mode), where step 6e's idle time is described: a sentence on normal mode, where the retrace keeps its wall time while the tick thread waits in `os`.
   - `include/sonar/runtime.h`: "The tick thread", "Retraces" and `sl_runtime_start`.
-  - `port/README.md`, `port/NOTES.md`.
+  - porting-model.md (Statically linked modules): the host scope in the `operator new` rule.
+  - `port/README.md`, `port/NOTES.md` (also the `JKRHeap.cpp` edit).
 
 ## M7: JSystem and Twilight Princess
 

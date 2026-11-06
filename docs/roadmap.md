@@ -1037,7 +1037,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - new `kits/pad/CMakeLists.txt`, `kits/pad/include/sonar/pad/pad.h`, `kits/pad/src/pad.cpp`, `kits/pad/tests/pad_test.cpp`, `kits/pad/tests/pad_c.c`;
   - the docs below.
 
-  The targets are `sonar::kit_vi` and `sonar::kit_pad`, laid out as `kits/card` is. Each links only `sonar::core`, and neither depends on the other (architecture.md, rule 4). Their tests are `kit_vi` and `kit_pad`, unit tier.
+  The targets are `sonar::kit_vi` and `sonar::kit_pad`, laid out as `kits/card` is. Each links only `sonar::core`, and neither depends on the other (architecture.md, rule 4). Both are installed as `kits/dolphin_os` is: `cmake/SonarInstall.cmake` exports them and their include directories, and the package test (`tests/package/CMakeLists.txt`, `main.c`) links both and calls `sl_vi_retrace_count()` and `sl_pad_read(NULL)`. Their tests are `kit_vi` and `kit_pad`, unit tier.
 - **Declarations** (C, `SL_EXTERN_C_BEGIN`):
 
   ```c

@@ -1,0 +1,208 @@
+// emu64's replay (rendering.md, Retained models): a task's display list runs through the programs step 4a compiles,
+// keeping the state emu64's handlers keep beside the materials and textures objects, and gives a visitor each
+// model's instance with its joints' matrices and its sections' materials, each draw worked out on the CPU, each
+// rectangle, each GX list and each view change. Game thread.
+#pragma once
+
+#include "compile.hpp"
+
+#include <sonar/base/math.h>
+#include <sonar/base/vector.hpp>
+#include <sonar/emu64/gfx.h>
+#include <sonar/emu64/material.h>
+#include <sonar/emu64/texture.h>
+
+#include <cstdint>
+
+namespace sonar::emu64 {
+
+inline constexpr uint32_t matrix_stack = 10;          // MTX_STACK_SIZE
+inline constexpr uint32_t list_stack = 18;            // DL_MAX_STACK_LEVEL
+inline constexpr uint32_t light_slots = 8;            // NUM_LIGHTS
+inline constexpr uint32_t segment_count = 16;         // EMU64_NUM_SEGMENTS
+inline constexpr uint32_t operation_bound = 1u << 22; // the operations a task runs before it ends
+
+// One of emu64's lights, as G_MW_LIGHTCOL and G_MOVEMEM leave it; its alpha stays 0.
+struct Light {
+    uint8_t color[4];
+    float position[3];
+    float kc, k1, kq;
+};
+
+// GXSetViewport's arguments, as G_MV_VIEWPORT computes them.
+struct Viewport {
+    float left, top, width, height, nearz, farz;
+};
+
+// GXSetScissor's arguments, which G_SETSCISSOR gives as x0, y0, x1 and y1.
+struct Scissor {
+    uint32_t left, top, width, height;
+};
+
+// A joint's matrices: its capture's position matrix, and its normal matrix, whose column 3 is 0.
+struct JointMatrices {
+    sl_mat34 position, normal;
+};
+
+// A model's instance: its joints' matrices, in Model::joints order, and its sections' materials.
+struct Instance {
+    const Program* program;
+    uint32_t model;
+    const JointMatrices* joints;
+    uint32_t joint_count;
+    const sl_emu64_draw_material* sections;
+    uint32_t section_count;
+};
+
+// A CPU draw's vertex, after GX's matrix: the identity for a shared group, the NONSHARED pair for a nonshared one.
+struct CpuVertex {
+    float position[3];
+    float normal[3];
+    uint8_t color[4]; // as they lie
+    float texcoord[2];
+};
+
+// A CPU draw: its triangles' vertices, three each, a quad as (v0, v1, v2) and (v0, v2, v3).
+struct CpuDraw {
+    const CpuVertex* vertices;
+    uint32_t count;
+    const sl_emu64_draw_material* material;
+};
+
+// A rectangle: G_TEXRECT's three commands or G_FILLRECT's one.
+struct Rect {
+    const sl_emu64_gfx* commands;
+    uint32_t count;
+    const sl_emu64_draw_material* material;
+};
+
+// A G_DL emu64 hands to GXCallDisplayList.
+struct GxList {
+    const void* address;
+    uint32_t length;
+};
+
+struct ReplayCounts {
+    uint32_t low_addresses = 0;  // seg2k0 below 0x03000000
+    uint32_t list_overflows = 0; // a call past 18 levels
+    uint32_t pops_below = 0;     // a G_POPMTX below 0
+    uint32_t aborts = 0;
+    uint32_t bounds = 0; // a task that reached operation_bound
+    uint32_t gx_lists = 0;
+    uint32_t past_entries = 0; // a load's, hole's or cull's entry at or past 128
+};
+
+class Replay;
+
+// What a run gives. Each event's pointers are valid during the call; the visitor must not change the program cache
+// while a run calls it.
+class Visitor {
+  public:
+    virtual ~Visitor() = default;
+    virtual void instance(const Replay& replay, const Instance& instance);
+    virtual void cpu_draw(const Replay& replay, const CpuDraw& draw);
+    virtual void rect(const Replay& replay, const Rect& rect);
+    virtual void gx_list(const Replay& replay, const GxList& list);
+    virtual void view(const Replay& replay); // after a projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR
+};
+
+class Replay {
+  public:
+    // On materials, its textures and a cache, which outlive it; reset.
+    Replay(sl_emu64_materials* materials, sl_emu64_textures* textures, ProgramCache& cache);
+    Replay(const Replay&) = delete;
+    Replay& operator=(const Replay&) = delete;
+
+    // emu64_init's part for the replay's state. The NONSHARED matrices keep their values.
+    void reset();
+    // Runs a task from list, as emu64_taskstart_r. False when out of memory, which ends the task.
+    [[nodiscard]] bool run(const sl_emu64_gfx* list, Visitor& visitor);
+
+    sl_emu64_projection projection() const;
+    const sl_mat34& position_mtx() const { return position_mtx_; }
+    const Viewport& viewport() const { return viewport_; }
+    const Scissor& scissor() const { return scissor_; }
+    const Light* lights() const { return lights_; } // light_slots of them
+    uint8_t light_count() const { return light_count_; }
+    const ReplayCounts& counts() const { return counts_; }
+
+  private:
+    struct Entry {
+        Vertex v;       // as worked out to its first pending step
+        uint16_t flag;  // MTX_NONSHARED and G_CULLDL's flags
+        uint32_t first; // its pending steps, oldest first: index + 1, or 0
+        uint32_t last;
+    };
+    struct Pair {
+        sl_mat34 position, normal;
+    };
+    struct Step {
+        uint32_t pair;
+        uint32_t next; // index + 1, or 0
+        bool normal_only;
+    };
+    enum class Next : uint8_t { next, done, failed };
+
+    uintptr_t seg2k0(uintptr_t address);
+    Next run_program(const Program& program, const sl_emu64_gfx*& at);
+    Next pop_or_end(const sl_emu64_gfx*& at);
+    void state(const sl_emu64_gfx& gfx);
+    void moveword(const sl_emu64_gfx& gfx);
+    void movemem(const sl_emu64_gfx& gfx);
+    void matrix(const sl_emu64_gfx& gfx);
+    void pop(const sl_emu64_gfx& gfx);
+    bool load(const Program& program, const Operation& op);
+    bool hole(const Operation& op);
+    bool draw(const Program& program, uint32_t index);
+    bool cpu_draw(const Program& program, const Operation& op);
+    bool cull(const Operation& op, bool& culled);
+    void rect(const Operation& op);
+    void set_lights();
+    const sl_emu64_draw_material& material(uint32_t draw, uint32_t tile);
+
+    bool fill(uint32_t entry, const Vertex& v);
+    bool move(Entry& e, bool using_nonshared);
+    bool push_step(Entry& e, bool normal_only);
+    void work_out(Entry& e);
+    void flush();
+    bool texgen() const;
+
+    sl_emu64_materials* materials_;
+    sl_emu64_textures* textures_;
+    ProgramCache& cache_;
+    Visitor* visitor_ = nullptr;
+
+    sl_mat34 model_view_[matrix_stack], position_stack_[matrix_stack];
+    int top_ = 0;
+    sl_mat34 position_mtx_, model_view_mtx_;
+    float projection_mtx_[4][4];
+    float near_ = 0.0f, far_ = 0.0f;
+    uint8_t projection_type_ = 0;
+    sl_mat34 nonshared_position_, nonshared_normal_;
+    Entry entries_[vertex_entries];
+    uintptr_t segments_[segment_count];
+    uintptr_t rdp_half_1_ = 0;
+    uint32_t geometry_mode_ = 0, othermode_high_ = 0, othermode_low_ = 0;
+    Light lights_[light_slots];
+    uint8_t light_count_ = 0;
+    Viewport viewport_{};
+    Scissor scissor_{};
+    const sl_emu64_gfx* lists_[list_stack];
+    int level_ = 0;
+    sl_emu64_draw_material last_{};
+    ReplayCounts counts_;
+    uint32_t operations_ = 0;
+
+    Vector<Pair> pairs_;
+    Vector<Step> steps_;
+    uint32_t pair_ = 0; // the current pair's index + 1, or 0 after a matrix or pop
+
+    // A program run's scratch.
+    Vector<JointMatrices> snapshots_;
+    Vector<uint32_t> order_;
+    Vector<JointMatrices> joints_;
+    Vector<sl_emu64_draw_material> sections_;
+    Vector<CpuVertex> cpu_;
+};
+
+} // namespace sonar::emu64

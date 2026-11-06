@@ -219,29 +219,7 @@ bool Compiler::read_vtx(const sl_emu64_gfx* gfx) {
             continue;
         }
         const auto* src = reinterpret_cast<const unsigned char*>(addr) + i * vtx_size;
-        int16_t ob[3], tc[2];
-        uint16_t flag;
-        int8_t nrm[3];
-        std::memcpy(ob, src, sizeof ob);
-        std::memcpy(&flag, src + 6, sizeof flag);
-        std::memcpy(tc, src + 8, sizeof tc);
-        std::memcpy(nrm, src + 12, sizeof nrm);
-        Vertex v{};
-        for (int k = 0; k < 3; ++k) {
-            v.position[k] = static_cast<float>(ob[k]);
-            v.normal[k] = static_cast<float>(nrm[k]);
-        }
-        if (texture_gen_) { // PSVECNormalize
-            const float scale =
-                1.0f / std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
-            for (float& c : v.normal)
-                c *= scale;
-        }
-        std::memcpy(v.color, src + 12, sizeof v.color);
-        v.texcoord[0] = static_cast<float>(tc[0]);
-        v.texcoord[1] = static_cast<float>(tc[1]);
-        v.flag = texture_gen_ ? 0 : static_cast<uint8_t>(flag & MTX_NONSHARED);
-        if (!p_.vertices.push_back(v))
+        if (!p_.vertices.push_back(read_vertex(src, texture_gen_)))
             return false;
         entries_[e] = Entry{Source::load, false, index, static_cast<uint32_t>(p_.vertices.size() - 1)};
         Load& l = p_.loads[index];
@@ -618,6 +596,33 @@ bool Compiler::run(const sl_emu64_gfx* list, bool texgen) {
 } // namespace
 
 namespace sonar::emu64 {
+
+Vertex read_vertex(const void* at, bool texgen) {
+    const auto* src = static_cast<const unsigned char*>(at);
+    int16_t ob[3], tc[2];
+    uint16_t flag;
+    int8_t nrm[3];
+    std::memcpy(ob, src, sizeof ob);
+    std::memcpy(&flag, src + 6, sizeof flag);
+    std::memcpy(tc, src + 8, sizeof tc);
+    std::memcpy(nrm, src + 12, sizeof nrm);
+    Vertex v{};
+    for (int k = 0; k < 3; ++k) {
+        v.position[k] = static_cast<float>(ob[k]);
+        v.normal[k] = static_cast<float>(nrm[k]);
+    }
+    if (texgen) { // PSVECNormalize
+        const float scale =
+            1.0f / std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+        for (float& c : v.normal)
+            c *= scale;
+    }
+    std::memcpy(v.color, src + 12, sizeof v.color);
+    v.texcoord[0] = static_cast<float>(tc[0]);
+    v.texcoord[1] = static_cast<float>(tc[1]);
+    v.flag = texgen ? 0 : static_cast<uint8_t>(flag & MTX_NONSHARED);
+    return v;
+}
 
 bool StaticRanges::add(uintptr_t begin, uintptr_t end) { return begin < end && ranges_.push_back(Range{begin, end}); }
 

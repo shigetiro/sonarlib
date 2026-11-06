@@ -155,7 +155,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 2d (done) | Normal matrices | `gpu_render`: a draw lit through a normal matrix unlike its transform's equals the CPU's lighting through that matrix |
 | 3 (done) | emu64's draw state: tiles from the tile commands, N64 texels, texture matrices and generators, decal offsets | `kit_emu64`, against emu64's handlers worked by hand |
 | 4a (done) | emu64's compiler: a display list into a program of operations and models | `kit_emu64` on hand-built lists, against emu64's handlers worked by hand |
-| 4b | emu64's replay: a task run through programs, giving instances, CPU draws, rectangles and views | `kit_emu64` on hand-built lists, against emu64's load-time math worked by hand |
+| 4b (done) | emu64's replay: a task run through programs, giving instances, CPU draws, rectangles and views | `kit_emu64` on hand-built lists, against emu64's load-time math worked by hand |
 | 5 | emu64's recorder: each frame's lists as instances, transforms, normal matrices, lights, views and frame meshes | `kit_emu64` on the null sink: a scene at two ticks keeps every identity and snaps nothing, its lighting equals emu64's, and its frame hash is fixed |
 | 6 | Port glue and a runnable program | Town's first frame, headless; the emu64 differential test at its ticks; the first port goldens against Dolphin at 1x with enhancements off |
 | 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
@@ -475,7 +475,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - **State:** as emu64's handlers keep it: the model-view and position stacks (10), `position_mtx`, `model_view_mtx`, the projection, the NONSHARED position and normal matrices, the 128 vertex entries, the 16 segments, `rdpHalf_1`, the geometry mode, the lights and their count, the viewport, the scissor and the list stack (18). Reset leaves them as emu64_init does; the NONSHARED matrices are the identity when the replay is made and keep their values across resets, as GX keeps them.
   - **Operations,** each as its emu64 handler:
     - **state** sets the materials and textures objects through their setters, as the handler sets emu64's state, and the replay's own part of it. An address resolves through seg2k0 (segments, `0x03000000` up to `0x10000000`; below that, counted and used as it is); the memory it names is read then.
-    - **matrix** and **pop** as dl_G_MTX and dl_G_POPMTX. A projection G_MTX gives `sl_emu64_set_projection`. A pop below 0 stops at 0, and counts, where emu64 reads before its stack.
+    - **matrix** and **pop** as dl_G_MTX and dl_G_POPMTX. A projection G_MTX gives `sl_emu64_set_projection`; its row 3, which N64Mtx_to_DOLMtx leaves unset, is 0, and its perspective test reads element (3, 3)'s integer part, the u16 the console's `(*mtx)[1][3]` gives. A pop below 0 stops at 0, and counts, where emu64 reads before its stack.
     - **load** fills the entries from the program, and a **vertex hole** reads the vertices as dl_G_VTX does. The replay keeps each entry's source and the matrices applied to it since, and works out its values only when a CPU draw, a cull or another program reads them.
     - **draw:** the first draw of a section that runs dirty_check gives the section's material, `sl_emu64_material` for triangles; any other uses the last material given, as emu64 keeps GX's state. At a model's end the visitor gets its instance: each joint's capture, taken where 4a says, and each section's material.
     - **CPU draw:** the vertices as set_position gives them, moving the entries it moves, with its material as a section's.
@@ -484,7 +484,7 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
     - **call** pushes the address of the command after it and runs the program of the list it resolves to; past 18 levels it counts and jumps without the push, as emu64 does. **Jump** runs the program in place of the current one. **End** pops an address and runs the program there, or ends the task at the bottom. Each program is found by its address and the geometry mode's G_TEXTURE_GEN when it starts. **Abort** ends the task, counted.
     - **GX list:** the visitor, counted.
   - **Views:** the visitor gets a view change after each projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR.
-  - **Bound:** a task that runs 1<<22 operations ends, counted, where emu64 would loop.
+  - **Bound:** a task that runs 1<<22 operations ends, counted, where emu64 would loop; a model it leaves open gives no instance.
 - **Leaves out:** recording the events into a frame, and identity (step 5); the port's entry points (step 6).
 - **Proof** (`kit_emu64`, on hand-built lists, the expected values worked by hand from emu64's handlers):
   - every compiled vertex, through its joint's matrices, equals dl_G_VTX's and set_position's results, for shared loads, nonshared groups and nonshared vertices in shared groups;

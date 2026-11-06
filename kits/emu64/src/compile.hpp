@@ -82,6 +82,10 @@ struct Vertex {
     uint8_t flag; // 0 shared, 1 nonshared
 };
 
+// A Vtx at src as dl_G_VTX decodes it under G_TEXTURE_GEN or not, before it transforms a shared one: the compiler's
+// loads and the replay's vertex holes both read it so.
+Vertex read_vertex(const void* src, bool texture_gen);
+
 // A load: the entries [entry, entry + count) it fills from vertices [first, first + count). The entries it leaves
 // out, before entry 0 where v0 wraps, are counted (Counts::past_entries) and not kept.
 struct Load {

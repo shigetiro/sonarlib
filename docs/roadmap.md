@@ -157,8 +157,8 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 4a (done) | emu64's compiler: a display list into a program of operations and models | `kit_emu64` on hand-built lists, against emu64's handlers worked by hand |
 | 4b (done) | emu64's replay: a task run through programs, giving instances, CPU draws, rectangles and views | `kit_emu64` on hand-built lists, against emu64's load-time math worked by hand |
 | 5 (done) | emu64's recorder: each frame's lists as instances, transforms, normal matrices, lights, views and frame meshes | `kit_emu64` on the null sink: a scene at two ticks keeps every identity and snaps nothing, its lighting equals emu64's, and its frame hash is fixed |
-| 6a | emu64's entry points on the kit: a task recorded into a frame, static ranges, writes, refreshes, forgotten owners and stats | `kit_emu64` on the null sink |
-| 6b | Packages: `tools/schema`'s converters, `tools/import`'s framework, and packages mounted through `fs` | Synthetic tests: a schema's structures converted and widened field by field, an import repeated to the same package bytes, a package mounted, read and refused at another importer version |
+| 6a (done) | emu64's entry points on the kit: a task recorded into a frame, static ranges, writes, refreshes, forgotten owners and stats | `kit_emu64` on the null sink |
+| 6b (done) | Packages: `tools/schema`'s converters, `tools/import`'s framework, and packages mounted through `fs` | Synthetic tests: a schema's structures converted and widened field by field, an import repeated to the same package bytes, a package mounted, read and refused at another importer version |
 | 6c | Animal Crossing's importer, for the data Town's first frame loads | An import from a verified disc twice gives the same packages, and each converted structure equals the disc's read in the console's byte order, field by field |
 | 6d | `kits/vi` and `kits/pad`: the SDK's video and pad libraries on the runtime's retrace clock and `input`, for any GameCube port | `kit_vi` and `kit_pad` in deterministic mode: retrace waits, counts and callbacks at each virtual retrace, reads sampled at their deadlines, the motor reaching rumble |
 | 6e | The port's program: its 64-bit edits, the glue, the kit behind emu64's entry points, the SDK's GX units feeding the GX front end for the files `seam-policy.toml` lists, and the loop | Town's first frame, headless, with a frame hash fixed across runs; the seam audit's first counts |
@@ -657,9 +657,9 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
       ptr  owner          0x0C null               # set by the game at run time
       u8   name[16]       0x10 bytes              # copied as they are
   end
-  struct Node size 8 type "SNode"
+  struct Node size 0x24 type "SNode"
       ArcHeader header    0x00                    # a structure declared earlier, by its console name
-      bits u32 0x04 { kind:4 count:12 index:16 }  # from the most significant bit
+      bits u32 0x20 { kind:4 count:12 index:16 }  # from the most significant bit
   end
   ```
 
@@ -670,7 +670,7 @@ Step 6 was one row, "port glue and a runnable program", until 6a took the kit's 
   - `bits <type> <offset> { <member>:<width> ... }` reads one unsigned field of an integer type and gives its bits to the members in order from the most significant bit, as the console's compiler allocates bitfields. Each member takes its bits unsigned. Bits past the last member are padding.
   - Errors, each with its line and nothing written: a field past `size`; two fields over one byte; a type or structure not declared before; a policy on the wrong type; bits past their field's width; a member named twice; a structure named twice; a malformed line.
 - **Generated C** (`sl-schema <in.schema> -o <out.c> -H <out.h> --prefix <p> [--include <header>]...`):
-  - for each structure, `void <p>_<Name>_from_console(<type>* dst, const void* src)`: zeroes `*dst`, so padding and members the schema does not name are 0, then assigns each field. Every assignment converts to the member's type explicitly, so enum members build as C++ and narrowing passes `-Wconversion`: through `static_cast<std::remove_reference_t<decltype(member)>>` in C++, `(__typeof__(member))` in C under GCC and Clang, and no cast in other C compilers;
+  - for each structure, `void <p>_<Name>_from_console(<type>* dst, const void* src)`: zeroes `*dst`, so padding and members the schema does not name are 0, then assigns each field. Every assignment converts to the member's type explicitly, so enum members build as C++ and narrowing passes `-Wconversion`: through `static_cast<std::remove_reference_t<decltype(member)>>` in C++ (`reinterpret_cast` for a `ptr` member, since an integer becomes a pointer), `(__typeof__(member))` in C under GCC and Clang, and no cast in other C compilers;
   - and `int <p>_<Name>_to_console(void* dst, const <type>* src)`: writes the structure's `size` bytes, padding and `null` pointers as 0, `offset` pointers as their members' values. It returns 0, with dst's contents unspecified, when an `offset` member's value does not fit in 32 bits, and 1 otherwise;
   - `#define <P>_<NAME>_CONSOLE_SIZE`, with `<P>` and `<NAME>` upper-cased;
   - static assertions that each array member has the schema's count, each `bytes` member its size, and each `ptr` member is pointer-wide;

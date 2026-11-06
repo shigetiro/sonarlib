@@ -339,7 +339,7 @@ static sl_result start_dump(const tick30_options* options) {
     sl_result result = sl_fs_init(&fs);
     if (result != SL_OK)
         return result;
-    const sl_mount_desc mount = {"dumps", options->dump_dir, SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
+    const sl_mount_desc mount = {"dumps", options->dump_dir, SL_MOUNT_WRITABLE | SL_MOUNT_CREATE, NULL, 0};
     sl_mount id;
     if ((result = sl_fs_mount(&mount, &id)) != SL_OK)
         return result;

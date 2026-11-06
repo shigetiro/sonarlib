@@ -48,10 +48,11 @@ kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os bi
                     keeps its tiles and palettes as native textures (sonar::kit_emu64);
                     jaudio renders the JAudio DSP microcode (sonar::kit_jaudio)
 shaders/            HLSL sources, compiled offline for every backend
-tools/              shader bake, import framework, Dolphin capture, seam audit, schema converter, symbol manifest
-                    (sl-symbols), state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), save
-                    converter, draw-class rule analysis, Maxwell shader translation (later). Host tools may use
-                    base's and core's internals.
+tools/              shader bake, import framework (sonar::import), Dolphin capture, seam audit, schema converter
+                    (sl-schema), package list, verify and extract (sl-package), symbol manifest (sl-symbols),
+                    state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), save converter,
+                    draw-class rule analysis, Maxwell shader translation (later). Host tools may use base's and
+                    core's internals.
 tests/              unit, integration, golden and sweep tests
 examples/           small programs that exercise the API
 docs/
@@ -77,7 +78,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing; render sinks, the null and GPU ones in `src/core/render`, and the GPU sink's renderer for the overlay | Console formats |
 | `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
 | `input` | Devices, bindings, virtual controller profiles, per-tick and per-retrace input partitioning, rumble, recording and replay | Game-specific button meanings |
-| `fs` | Virtual file system mounts, async reads, packages, user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |
+| `fs` | Virtual file system mounts, async reads, packages (the importer's output, mounted read only and checked by hash), user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |
 | `os` | Threads, the console CPU model, message queues, alarms, fibers, the time base, the virtual retrace clock, the console calendar and system settings, reset, the arenas that hold the game's heaps and ARAM | The game's own heap managers, which run inside the arenas |
 | `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
 | `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |

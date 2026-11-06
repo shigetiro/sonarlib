@@ -17,6 +17,8 @@ add_library(sonar_core STATIC
     fs/fs_api.cpp
     fs/host_io.cpp
     fs/host_mount.cpp
+    fs/package_format.cpp
+    fs/package_mount.cpp
     fs/path.cpp
     fs/save_format.cpp
     fs/save_store.cpp

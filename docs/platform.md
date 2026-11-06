@@ -52,11 +52,17 @@ Kits map profiles to the SDK's pad reads (`kits/pad`, [decisions.md](decisions.m
 
 | Mount | Contents |
 |---|---|
-| `game:` | Imported native packages for the running port, written by the build's import step |
+| `game:` | The imported native package for the running port, written by the build's import step ([Packages](#packages)) |
 | `disc:` | The user's disc image or extracted disc files, read by the importer and by ports that load some data directly |
 | `user:` | Saves, caches, logs. Lives in the platform's per-user data directory. |
 | `config:` | The settings file. The platform's per-user config directory (`$XDG_CONFIG_HOME` on Linux); elsewhere the same directory as `user:`. |
 | `mods:` | Files from enabled mods, layered over `game:` in load order ([Mods](#mods)) |
+
+### Packages
+
+A package is the single file a port's importer writes from the player's disc ([porting-model.md](porting-model.md), Import). The program mounts it as `game:` with `SL_MOUNT_PACKAGE` and the importer id and version it expects. Its entries are files, the prefixes of their paths are directories, and reads go into the package file in place, from any thread. A mount with `SL_MOUNT_CASE_INSENSITIVE` finds entries under ASCII case folding, as on a host directory, and a host directory or another package mounted later layers over it.
+
+The mount checks the header's hash, the tables' hash and the layout before it succeeds, and each entry's data hash at the entry's first open. A damaged package, or entry, is `SL_ERROR_IO`. A package from a newer format, from another importer id or version, or for another ABI than the running build's (pointer and `long` sizes, byte order) is `SL_ERROR_VERSION_MISMATCH`, and the build imports again. A package is read only: writes, removals, new directories and atomic writes are `SL_ERROR_UNSUPPORTED`. `sl-package` (`tools/package`) lists a package's entries and provenance, verifies everything the mount checks but the importer's id and version, and extracts the entries as files.
 
 ### Reads
 

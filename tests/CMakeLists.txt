@@ -37,6 +37,43 @@ foreach(test core_fs core_save core_settings core_log core_pipeline_list)
         target_compile_definitions(${test} PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/${test}")
     endif()
 endforeach()
+
+# sonarlib's host tools (tools/): sl-schema's converters, sonar::import, and packages mounted and checked by sl-package.
+# Each writes only below the build directory.
+if(TARGET sl-schema)
+    sl_add_test(tools_schema TIER unit SOURCES unit/tools/schema_test.cpp unit/tools/schema_c.c
+                "${PROJECT_SOURCE_DIR}/tools/schema/schema.cpp")
+    if(TARGET tools_schema)
+        sonar_add_schema(tools_schema unit/tools/schema_test.schema PREFIX test INCLUDES schema_test.h)
+        target_include_directories(tools_schema PRIVATE "${PROJECT_SOURCE_DIR}/tools/schema" unit/tools unit/core)
+        target_link_libraries(tools_schema PRIVATE sonar::base)
+        target_compile_definitions(tools_schema PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_schema"
+            SL_TEST_SCHEMA_TOOL="$<TARGET_FILE:sl-schema>"
+            SL_TEST_SCHEMA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/unit/tools/schema_test.schema")
+        # The same converters as C++, in an object library nothing links: built with the tests, never run.
+        add_library(tools_schema_cxx OBJECT unit/tools/schema_cxx.cpp)
+        target_include_directories(tools_schema_cxx PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tools_schema_schema" unit/tools)
+        target_link_libraries(tools_schema_cxx PRIVATE sonar::base)
+        sl_target_defaults(tools_schema_cxx)
+        add_dependencies(tools_schema_cxx tools_schema)
+    endif()
+endif()
+if(TARGET sonar_import)
+    sl_add_test(tools_import TIER unit SOURCES unit/tools/import_test.cpp unit/tools/import_c.c
+                LIBRARIES sonar::import sonar_core_internal)
+    sl_add_test(core_fs_package TIER unit SOURCES unit/core/fs_package_test.cpp
+                LIBRARIES sonar::import sonar_core_internal)
+    foreach(test tools_import core_fs_package)
+        if(TARGET ${test})
+            target_include_directories(${test} PRIVATE "${PROJECT_SOURCE_DIR}/formats/disc/tests" unit/core)
+            target_compile_definitions(${test} PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/${test}")
+        endif()
+    endforeach()
+    if(TARGET core_fs_package)
+        target_compile_definitions(core_fs_package PRIVATE SL_TEST_PACKAGE_TOOL="$<TARGET_FILE:sl-package>")
+        add_dependencies(core_fs_package sl-package)
+    endif()
+endif()
 sl_add_test(core_input_profile TIER unit SOURCES unit/core/input_profile_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_input TIER unit SOURCES unit/core/input_test.cpp unit/core/input_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_audio TIER unit SOURCES unit/core/audio_test.cpp unit/core/audio_c.c LIBRARIES sonar_core_internal)

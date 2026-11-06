@@ -1,5 +1,5 @@
-// What a mount is made of. A backend answers paths inside one mount: a host directory today; packages and disc
-// images (formats/disc) are further backends behind the same interface. The file system calls a backend from any
+// What a mount is made of. A backend answers paths inside one mount: a host directory or a package; disc images
+// (formats/disc) are a further backend behind the same interface. The file system calls a backend from any
 // thread, so backends are thread-safe. Paths reaching a backend are normalized (parse_virtual_path): no leading
 // or trailing '/', no "." or "..", "" for the root.
 #pragma once
@@ -41,5 +41,10 @@ class MountBackend {
 // A host directory. Case-insensitive lookup matches each component under ASCII folding and caches the result.
 // SL_ERROR_NOT_FOUND when the directory is missing and `create` is false.
 sl_result create_host_backend(const char* root, bool case_insensitive, bool create, MountBackend** out);
+// A package file (package_format.hpp), read only. SL_ERROR_NOT_FOUND when the file is missing or a directory,
+// SL_ERROR_IO when it is damaged, SL_ERROR_VERSION_MISMATCH when it is from a newer format, another ABI, or another
+// importer id or version than the ones given.
+sl_result create_package_backend(const char* path, bool case_insensitive, const char* importer,
+                                 uint32_t importer_version, MountBackend** out);
 
 } // namespace sonar::fs

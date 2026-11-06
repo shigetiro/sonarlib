@@ -1,6 +1,7 @@
 #include "fs/file_system.hpp"
 
 #include "fs/host_io.hpp"
+#include "fs/package_format.hpp"
 
 #include <sonar/base/log.h>
 
@@ -120,12 +121,14 @@ sl_result FileSystem::start(const sl_fs_desc* desc) {
         result = host_create_directories(user_dirs_.saves.c_str());
         sl_mount user{};
         if (result == SL_OK) {
-            const sl_mount_desc mount_desc{"user", user_dirs_.data.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
+            const sl_mount_desc mount_desc{"user", user_dirs_.data.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
+                                           nullptr, 0};
             result = mount(&mount_desc, &user);
         }
         sl_mount config{};
         if (result == SL_OK) {
-            const sl_mount_desc mount_desc{"config", user_dirs_.config.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
+            const sl_mount_desc mount_desc{"config", user_dirs_.config.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
+                                           nullptr, 0};
             result = mount(&mount_desc, &config);
         }
         if (result != SL_OK) {
@@ -210,14 +213,22 @@ sl_result FileSystem::mount(const sl_mount_desc* desc, sl_mount* out) {
     if (!running())
         return SL_ERROR_NOT_INITIALIZED;
     if (!desc || !out || !valid_mount_name(desc->name) || !desc->host_path ||
-        (desc->flags & ~(SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE | SL_MOUNT_CREATE)))
+        (desc->flags & ~(SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE | SL_MOUNT_CREATE | SL_MOUNT_PACKAGE)))
         return SL_ERROR_INVALID_ARGUMENT;
+    const bool case_insensitive = (desc->flags & SL_MOUNT_CASE_INSENSITIVE) != 0;
     MountBackend* backend = nullptr;
-    const sl_result result = create_host_backend(desc->host_path, (desc->flags & SL_MOUNT_CASE_INSENSITIVE) != 0,
-                                                 (desc->flags & SL_MOUNT_CREATE) != 0, &backend);
+    sl_result result = SL_OK;
+    if (desc->flags & SL_MOUNT_PACKAGE) {
+        if ((desc->flags & (SL_MOUNT_WRITABLE | SL_MOUNT_CREATE)) || !package::valid_importer_id(desc->importer))
+            return SL_ERROR_INVALID_ARGUMENT;
+        result =
+            create_package_backend(desc->host_path, case_insensitive, desc->importer, desc->importer_version, &backend);
+    } else {
+        result = create_host_backend(desc->host_path, case_insensitive, (desc->flags & SL_MOUNT_CREATE) != 0, &backend);
+    }
     if (result != SL_OK)
         return result;
-    return mount_backend(desc->name, backend, desc->flags, out);
+    return mount_backend(desc->name, backend, desc->flags & ~SL_MOUNT_PACKAGE, out);
 }
 
 sl_result FileSystem::mount_backend(const char* name, MountBackend* backend, uint32_t flags, sl_mount* out) {

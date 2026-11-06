@@ -1,0 +1,131 @@
+// sonarlib's package: the native data a port's importer writes (sonar/import.h) and fs mounts (SL_MOUNT_PACKAGE).
+// Every integer is little-endian. All offsets are from the start of the file.
+//
+// Header, 128 bytes at offset 0:
+//     0  u8[8]    magic "SLPACK\x1A\n" (53 4C 50 41 43 4B 1A 0A)
+//     8  u16      format version, 1
+//    10  u16      header size, 128
+//    12  u32      flags, 0
+//    16  u8       pointer size (16 to 18: the ABI of the importer's build, which laid out the converted structures)
+//    17  u8       long size
+//    18  u8       byte order, 1 (little-endian)
+//    19  u8       0
+//    20  u32      importer version
+//    24  u32      entry count
+//    28  u32      entry size, 48
+//    32  u64      file size: the file is exactly this long
+//    40  u64      names offset
+//    48  u64      names size
+//    56  u64      provenance offset
+//    64  u64      provenance size
+//    72  u64      tables hash: XXH3-64, seed 0, of the entry table, names and provenance
+//    80  char[32] importer id, 1 to 31 characters of a-z, 0-9, '_', '-' and '.', NUL-padded
+//   112  u64      reserved, 0
+//   120  u64      header hash: XXH3-64, seed 0, of bytes 0 to 119
+// Bytes 0 to 11 and 120 to 127 keep their meaning in every format version, so a reader checks the header hash and
+// then refuses a newer format version (SL_ERROR_VERSION_MISMATCH) instead of calling the file damaged.
+//
+// Entry table at offset 128: one 48-byte entry per file, in byte-wise order of the paths.
+//     0  u64  name offset
+//     8  u32  name length, without the NUL
+//    12  u32  flags, 0
+//    16  u64  data offset
+//    24  u64  data size
+//    32  u64  data hash: XXH3-64, seed 0, of the entry's bytes
+//    40  u64  reserved, 0
+//
+// Names follow the table: each path NUL-terminated, in table order. A path is normalized as fs normalizes a path
+// inside a mount (fs.h, Virtual paths), and no two paths are equal under ASCII case folding, nor is one equal so to
+// a directory of another. The provenance follows the names: UTF-8 lines of tab-separated fields, each ending in a
+// newline. The first is "source", the disc's ID, its disc number (0 for the first disc) and its revision; then for
+// each entry in table order "entry", its path, its recipe and the recipe's version, followed by one "input" line per
+// input: the disc path as found, the offset, the size and the SHA-1 of the bytes in hex. Numbers are decimal.
+//
+// Data follows the provenance, in table order. Each entry's data starts at the first multiple of 32 at or after the
+// end of the one before it (the first after the provenance's end); the gaps are zero bytes, and the file ends where
+// the last entry's data ends, or where the provenance ends when there are no entries.
+#pragma once
+
+#include "fs/host_io.hpp"
+
+#include <sonar/base/vector.hpp>
+
+namespace sonar::fs::package {
+
+inline constexpr uint8_t magic[8] = {0x53, 0x4C, 0x50, 0x41, 0x43, 0x4B, 0x1A, 0x0A};
+inline constexpr uint16_t format_version = 1;
+inline constexpr size_t header_size = 128;
+inline constexpr size_t entry_size = 48;
+inline constexpr size_t importer_field_size = 32;
+inline constexpr uint64_t data_alignment = 32;
+
+// The ABI of this build: the one it writes and the one it mounts.
+inline constexpr uint8_t abi_pointer_size = sizeof(void*);
+inline constexpr uint8_t abi_long_size = sizeof(long);
+inline constexpr uint8_t abi_byte_order = 1;
+
+constexpr uint64_t align_data(uint64_t value) { return (value + data_alignment - 1) & ~(data_alignment - 1); }
+
+// 1 to 31 characters of a-z, 0-9, '_', '-' and '.'.
+bool valid_importer_id(const char* id);
+// A path inside a mount as parse_virtual_path leaves it, the root excepted: nonempty, at most SL_FS_MAX_PATH - 1
+// bytes, components separated by single '/', none of them "." or "..", and no '\', ':' or control characters.
+bool normalized_path(const char* path, size_t size);
+// Byte-wise order, with ASCII case folded when `fold` is set.
+int compare_paths(const char* a, size_t a_size, const char* b, size_t b_size, bool fold);
+
+struct Header {
+    uint8_t pointer_size;
+    uint8_t long_size;
+    uint8_t byte_order;
+    uint32_t importer_version;
+    uint32_t entry_count;
+    uint64_t file_size;
+    uint64_t names_offset;
+    uint64_t names_size;
+    uint64_t provenance_offset;
+    uint64_t provenance_size;
+    uint64_t tables_hash;
+    char importer[importer_field_size]; // NUL-terminated
+};
+
+struct Entry {
+    uint64_t name_offset;
+    uint32_t name_size;
+    uint64_t data_offset;
+    uint64_t data_size;
+    uint64_t data_hash;
+};
+
+// Writes a header, its hash included. The importer id must be valid.
+void store_header(const Header& header, uint8_t out[header_size]);
+void store_entry(const Entry& entry, uint8_t out[entry_size]);
+
+// A checked package's index.
+struct Index {
+    Header header{};
+    // The entry table, the names and the provenance, as the file holds them.
+    ByteBuffer tables;
+    struct File {
+        const char* path; // into tables
+        size_t path_size;
+        uint64_t data_offset;
+        uint64_t data_size;
+        uint64_t data_hash;
+    };
+    Vector<File> files;
+    // Indices into files, in the folded order of their paths.
+    Vector<uint32_t> folded;
+    const char* provenance = nullptr; // into tables, provenance_size bytes, not NUL-terminated
+};
+
+// Reads and checks everything of a package but its data hashes: SL_ERROR_IO when it is damaged, and
+// SL_ERROR_VERSION_MISMATCH when it has a newer format version, another ABI than this build's, or another importer id
+// or version than `importer` and `importer_version`. A NULL importer compares neither. On a failure, `*failure`
+// names it, when failure is not NULL.
+sl_result read_index(const HostFile& file, const char* importer, uint32_t importer_version, Index& out,
+                     const char** failure = nullptr);
+// Checks a file's data against its hash: SL_ERROR_IO when it differs or cannot be read.
+sl_result check_data(const HostFile& file, const Index::File& entry);
+
+} // namespace sonar::fs::package

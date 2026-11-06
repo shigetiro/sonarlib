@@ -28,3 +28,36 @@ function(sonar_add_symbol_manifest target)
         VERBATIM)
     add_dependencies(${target} sl-symbols)
 endfunction()
+
+# sonar_add_schema(<target> <schema> PREFIX <prefix> [INCLUDES <headers...>])
+#
+# Runs sl-schema on <schema> whenever it changes and adds the converters it writes to <target>, compiled as C:
+# "<prefix>_<Name>_from_console" and "<prefix>_<Name>_to_console" for each structure (porting-model.md, Data). The
+# header is named after the schema's file ("anim.schema.h" for "anim.schema"), so it never shadows a port header of
+# the schema's own name; it includes each of INCLUDES for the port's structures, and the target finds it on its
+# include path. Needs the tools in this build (SONAR_BUILD_TOOLS).
+function(sonar_add_schema target schema)
+    cmake_parse_arguments(PARSE_ARGV 2 arg "" "PREFIX" "INCLUDES")
+    if(NOT TARGET sl-schema)
+        message(FATAL_ERROR "sonar_add_schema(${target}): sonarlib's tools are not built (SONAR_BUILD_TOOLS)")
+    endif()
+    if(NOT arg_PREFIX)
+        message(FATAL_ERROR "sonar_add_schema(${target}): give PREFIX")
+    endif()
+    get_filename_component(schema "${schema}" ABSOLUTE)
+    get_filename_component(name "${schema}" NAME)
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/${target}_schema")
+    set(includes "")
+    foreach(header IN LISTS arg_INCLUDES)
+        list(APPEND includes --include "${header}")
+    endforeach()
+    add_custom_command(OUTPUT "${dir}/${name}.c" "${dir}/${name}.h"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+        COMMAND sl-schema "${schema}" -o "${dir}/${name}.c" -H "${dir}/${name}.h" --prefix "${arg_PREFIX}" ${includes}
+        DEPENDS "${schema}" sl-schema
+        COMMENT "Writing the converters of ${name}"
+        VERBATIM)
+    target_sources(${target} PRIVATE "${dir}/${name}.c" "${dir}/${name}.h")
+    set_source_files_properties("${dir}/${name}.c" TARGET_DIRECTORY ${target} PROPERTIES LANGUAGE C)
+    target_include_directories(${target} PRIVATE "${dir}")
+endfunction()

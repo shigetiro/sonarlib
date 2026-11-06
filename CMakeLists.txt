@@ -21,7 +21,8 @@ option(SONAR_BUILD_TESTS "Build sonarlib's tests" ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_INSTALL "Install sonarlib as the CMake package sonarlib, for find_package (cmake/SonarInstall.cmake)"
        ${PROJECT_IS_TOP_LEVEL})
-option(SONAR_BUILD_TOOLS "Build sonarlib's host tools: sl-symbols, sl-dump-compare" ON)
+option(SONAR_BUILD_TOOLS
+       "Build sonarlib's host tools: sl-symbols, sl-dump-compare, sl-disc, sl-schema, sl-package and sonar::import" ON)
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers to run (unit, synthetic, gpu, corpus, port); check-tests fails if any of their tests did not run")
 option(SONAR_PERF_BUDGETS "Fail the budget tests when a performance budget is exceeded (the reference machine profile)"

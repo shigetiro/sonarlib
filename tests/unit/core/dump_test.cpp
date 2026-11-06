@@ -60,7 +60,7 @@ class Session {
         fs.flags = SL_FS_INIT_NO_USER_MOUNT;
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
         const std::string host = tmp_.str();
-        const sl_mount_desc mount{"dumps", host.c_str(), SL_MOUNT_WRITABLE};
+        const sl_mount_desc mount{"dumps", host.c_str(), SL_MOUNT_WRITABLE, nullptr, 0};
         sl_mount id{};
         REQUIRE_EQ(sl_fs_mount(&mount, &id), SL_OK);
     }

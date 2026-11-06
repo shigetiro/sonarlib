@@ -127,8 +127,8 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 
 | Problem | Approach |
 |---|---|
-| Big-endian assets read in place | The importer converts assets to native layout once, at import time. A schema describes each structure; it comes from DWARF data where the decompilation has it, or from headers. `tools/schema` generates swap-and-widen converters from it. |
-| Offsets relocated to pointers in place (`JSUConvertOffsetToPtr`, HSD `.dat` relocation) | Native-layout packages store 64-bit pointers or offsets widened at import. The relocation code becomes a no-op or reads the widened table. |
+| Big-endian assets read in place | The importer converts assets to native layout once, at import time. A schema describes each structure's console layout (below), and `sl-schema` (`tools/schema`) generates swap-and-widen converters from it. |
+| Offsets relocated to pointers in place (`JSUConvertOffsetToPtr`, HSD `.dat` relocation) | Native-layout packages store offsets widened at import into pointer-wide members. The relocation code adds its base to the widened value as before, or becomes a no-op. |
 | Big-endian data that arrives at run time: save files, link-cable data, e-Reader cards | Converted where the game copies it in or out. `tools/schema` generates converters in both directions for whole structures, and `sonar/legacy_endian.h` has big-endian load and store helpers for single fields. Saves are covered in [platform.md](platform.md). |
 | Bitfields and byte views of integers. Bitfield order follows byte order, and a union that views a `u32` as four bytes sees them reversed. | Harmless in memory the game both writes and reads. A problem only where such a structure crosses a data boundary, so the converters handle bitfields, and the seam audit flags byte views in units that read raw data. |
 | `u32` fields that hold pointers | Widen the field in the port. A decompilation can spell such fields with address typedefs that are `u32` and `int` in the matching build and `uintptr_t` and `intptr_t` in the port (Animal Crossing's `uaddr` and `saddr`), so widening one leaves the matching build unchanged. Where a field is part of an on-disc layout, the importer widens the layout. Arena guards and sanitizer replays find the fields that were missed. |
@@ -136,6 +136,23 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 | Segment bases built by masking a pointer: emu64 sets each one to `0x80000000 + (addr & 0x0FFFFFFF)` | Segment tables hold host pointers. The five sites that mask become Portability edits that keep the pointer whole and resolve a segmented address as base plus offset. |
 | Integer division by zero, and `INT32_MIN / -1`. PowerPC's divides give a result where x86's trap: emu64 divides by a zero tile line on purpose. | Portability edits through `sl_int_divw` and `sl_int_divwu` and their remainders in `sonar/legacy_math.h`, which give Gekko's results. |
 | Undefined behavior the original compiler did not exploit: signed overflow, type punning through pointers, null checks after a dereference | Game code builds in the `exact-sim` profile with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks` on GCC and Clang. MSVC does no type-based alias analysis and has no documented switch for wrapping signed arithmetic, so the replay hash matrix compares its build with the others, and sanitizer replays list signed overflow sites ([decisions.md](decisions.md) R18). |
+
+A schema is a `.schema` text file, written by hand from the decompilation's headers. Each structure gives its console name, its console size and the port's C type, then one line per field: its type, the port member it goes to, by name, and its offset from the structure's start.
+
+```
+struct ArcHeader size 0x20 type "SArcHeader"
+    u32  signature      0x00
+    ptr  nodes          0x08                    # an offset, widened for the game's relocation to add its base
+    ptr  owner          0x0C null               # set by the game at run time
+    u8   name[16]       0x10 bytes              # copied as they are
+end
+struct Node size 0x24 type "SNode"
+    ArcHeader header    0x00                    # a structure declared earlier
+    bits u32 0x20 { kind:4 count:12 index:16 }  # from the most significant bit
+end
+```
+
+The types are the integer widths, signed and unsigned, `f32`, `f64`, a structure declared earlier, and `ptr`, 4 bytes. `[n]` makes an array, outermost first. `bytes` copies a `u8` or `s8` array as it is; a `ptr` keeps its value, widened, in a pointer-wide member, or with `null` leaves it 0. `bits` gives an unsigned field's bits to members from the most significant bit, as the console's compiler allocated bitfields. For each structure `sl-schema` writes `<prefix>_<Name>_from_console`, which zeroes the port structure and assigns each field converted to its member's type, and `<prefix>_<Name>_to_console`, which writes the console bytes back and fails on an offset past 32 bits. The port's compiler lays out the host side, so a member the schema names wrongly fails the build, and static assertions check each array's count and each pointer's width. The output builds as C and as C++. `sonar_add_schema` (`cmake/SonarTools.cmake`) runs `sl-schema` in the importer's build. Unions, variable-length data and signed bitfield members are left to the port's convert code, and schemas made from DWARF wait for a game with DWARF to read.
 
 The seam audit lists the remaining patterns per unit: casts between pointers and 32-bit integers, `long` in edited code, size assertions, and byte views of integers. The zkit source-port variant (D24) would report the same per function in `zkit port-plan`, which marks only readiness and the call tree. The 64-bit work is then visible before the port boots.
 
@@ -220,15 +237,16 @@ Each port has an importer that reads the user's own disc image or extracted file
 - audio converted or kept as ADPCM;
 - structures converted to native layout.
 
-The import framework (`tools/import`) provides:
+The importer is a host program of the port's, built with sonarlib's tools (`SONAR_BUILD_TOOLS`), that links the import framework, `sonar::import` (`tools/import`, `sonar/import.h`), and its schema converters. It begins an import with the disc (an image, or a directory in `sl-disc`'s extracted layout), the package to write, a cache directory, and its own id and version. Then it adds one entry per file in the package: the entry's path, the disc files and byte ranges it reads, a named and versioned recipe, and a convert function that writes the entry's bytes. The framework provides:
 
-- staging;
-- content hashing;
-- provenance records (which source file and offset produced each output);
-- incremental rebuilds;
-- package writing.
+- input reads: disc paths found without regard to case, as the console's DVD library found them;
+- incremental rebuilds: each convert's output is cached under a hash of the importer's id and version, its build's ABI, the recipe and its version, and the input bytes, so a second run converts only the entries whose inputs or recipe changed;
+- provenance records: the disc's ID and revision, each entry's recipe, and each input's disc path, offset, size and SHA-1;
+- package writing: one file, written atomically, with the same bytes for the same disc and entries in any order.
 
-The format modules do the decoding. Imported packages carry a version, and the runtime refuses packages from an incompatible importer. When the importer's version changes, the build imports again from the verified disc, so players never handle packages by hand.
+A failed add fails the whole import, and the package from the last run stays as it was. `sl-package` lists a package with its provenance, verifies it and extracts its entries.
+
+The format modules do the decoding. A package records its format version, its importer's id and version, and its build's ABI (pointer and `long` sizes, byte order), and hashes its tables and each entry's data. The program mounts it as `game:` ([platform.md](platform.md), Files) with the id and version it expects, and `fs` refuses one from another importer, version or ABI. When the importer's version changes, the build imports again from the verified disc, so players never handle packages by hand.
 
 Some data cannot be imported ahead of time. The game may generate it at runtime: display lists built with GD calls, textures written by the CPU, render-to-texture copies. That data goes through the same format modules at runtime, cached by content hash.
 

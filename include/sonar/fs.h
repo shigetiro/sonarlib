@@ -99,18 +99,31 @@ SL_API sl_result sl_fs_user_dir(sl_user_dir which, char* buffer, size_t capacity
 #define SL_MOUNT_WRITABLE 0x1u         /* files may be created, written and removed */
 #define SL_MOUNT_CASE_INSENSITIVE 0x2u /* look names up without regard to ASCII case (see above) */
 #define SL_MOUNT_CREATE 0x4u           /* create the host directory if it is missing */
+#define SL_MOUNT_PACKAGE 0x8u          /* host_path names a package file (see sl_fs_mount) */
 
 typedef struct sl_mount_desc {
     /* The mount's name, without the colon: "game", "disc", "user", "mods". */
     const char* name;
-    /* The host directory the mount shows. */
+    /* The host directory the mount shows, or with SL_MOUNT_PACKAGE the package file. */
     const char* host_path;
     /* SL_MOUNT_* */
     uint32_t flags;
+    /* Read only with SL_MOUNT_PACKAGE: the id and version of the importer the package must come from. */
+    const char* importer;
+    uint32_t importer_version;
 } sl_mount_desc;
 
-/* Mounts a host directory over `name`, layered above earlier mounts of the same name. Packages and disc images
-   are later backends behind the same call. Any thread. */
+/* Mounts a host directory over `name`, layered above earlier mounts of the same name. Any thread.
+
+   With SL_MOUNT_PACKAGE it mounts a package instead: the native data a port's importer writes from the player's
+   disc (sonar/import.h; porting-model.md, Import), read in place. Its entries are files, and the prefixes of their
+   paths directories. SL_MOUNT_WRITABLE or SL_MOUNT_CREATE with it, or an importer that is NULL or not 1 to 31
+   characters of a-z, 0-9, '_', '-' and '.', is SL_ERROR_INVALID_ARGUMENT; a missing package, or a directory at
+   host_path, is SL_ERROR_NOT_FOUND. A damaged package is SL_ERROR_IO. One from a newer format, from another importer
+   id or version than the desc's, or for another ABI than the running build's (pointer and long sizes, byte order)
+   is SL_ERROR_VERSION_MISMATCH. Each entry's data is checked against its hash at its first open, and a damaged
+   entry is SL_ERROR_IO from that open on. Writes, removals, new directories and atomic writes are
+   SL_ERROR_UNSUPPORTED. Disc images are a later backend behind the same call. */
 SL_API sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out);
 /* Removes a mount. SL_ERROR_BUSY while a file opened through it is open. Any thread. */
 SL_API sl_result sl_fs_unmount(sl_mount mount);

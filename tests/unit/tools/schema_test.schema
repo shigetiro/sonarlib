@@ -1,0 +1,50 @@
+# The console layouts tools_schema converts (schema_test.cpp) into schema_test.h's structures: every type, arrays,
+# structures inside structures, bytes, bits and pointers, with padding between fields.
+struct Scalars size 0x38 type "test_scalars"
+    u8   a_u8       0x00
+    s8   a_s8       0x01
+    u16  a_u16      0x02
+    s16  a_s16      0x04
+    u32  a_u32      0x08    # 0x06 to 0x07 are padding
+    s32  a_s32      0x0C
+    u64  a_u64      0x10
+    s64  a_s64      0x18
+    f32  a_f32      0x20
+    f64  a_f64      0x28    # 0x24 to 0x27 are padding
+    u16  kind       0x30    # into an enum member
+    u8   widened    0x32    # into a wider member
+end
+
+struct Point size 4 type "test_point"
+    s16  x          0x00
+    s16  y          0x02
+end
+
+struct Arrays size 0x34 type "test_arrays"
+    u16    values[3]    0x00
+    s8     grid[2][3]   0x06
+    Point  points[2]    0x0C
+    Point  lines[2][2]  0x14
+    u8     name[8]      0x24 bytes
+    s8     tag[4]       0x2C bytes
+end
+
+struct Bits size 0x10 type "test_bits"
+    bits u32 0x00 { kind:4 count:12 index:16 }
+    bits u8  0x04 { high:3 low:2 }              # the three bits after low are padding
+    bits u64 0x08 { top:1 rest:63 }
+end
+
+struct Pointers size 0x10 type "test_pointers"
+    ptr  data       0x00            # offset, into a pointer
+    ptr  table      0x04 offset     # offset, into a uintptr_t
+    ptr  owner      0x08 null
+    u32  count      0x0C
+end
+
+struct Node size 0x30 type "test_node"
+    Point     origin    0x00
+    Pointers  links     0x08        # 0x04 to 0x07 are padding
+    Bits      flags     0x18
+    u16       id        0x28        # 0x2A to 0x2F are padding
+end

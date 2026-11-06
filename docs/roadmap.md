@@ -165,14 +165,15 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 6f (done) | The port's program to play's first frame: its 64-bit edits on that path, the glue, the SDK's GX units on a discarded sink, and the loop, with emu64's entry points doing nothing | Headless and deterministic, the program reaches play's first frame and prints the same counts run after run |
 | 6g (done) | emu64 on the kit: the glue behind emu64's entry points, owners and markers | Town's first frame, headless, with a frame hash fixed across runs |
 | 6h (done) | The GX seam: the SDK's GX units feeding the GX front end for the files `seam-policy.toml` lists; `tools/seam-audit` | Their draws recorded beside the kit's, the frame hash fixed; the seam audit's first counts |
-| 6i | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
-| 6j | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
+| 6i | Frame captures: a submitted frame flattened into triangles with their evaluated vertices, materials and textures by content, and two captures compared | Synthetic tests: a skinned, lit, generated draw agrees with the same triangles baked, a difference is named by triangle, vertex and field, and the GX front end agrees with the same scene recorded natively |
+| 6j | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
+| 6k | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
 | 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6g are specified in [Step specs](#step-specs) below. Steps 6h to 6j and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6i are specified in [Step specs](#step-specs) below. Steps 6j, 6k and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -610,9 +611,9 @@ Each spec below is the whole of its step ([How a step is built](#how-a-step-is-b
   - `emu64_c.c` compiles `emu64.h` as C.
 - **Docs:** rendering.md (Retained models, the emu64 paragraph: the entry points and stats).
 
-#### Steps 6b to 6j: from packages to the first goldens
+#### Steps 6b to 6k: from packages to the first goldens
 
-Step 6 was one row, "port glue and a runnable program", until 6a took the kit's entry points. The rest is nine steps, in this order, each specified in a document change of its own before it starts. The port's `port` branch at 8404023e links no executable yet and has no DVD, VI, PAD or GX symbols; its `port-old` branch had them through adapters on the disc image and the GX front end, and is a record of what the port needs, never a source. Disc data reaches the game through the importer's packages from the first frame on, with no converters at load as an interim. The SDK's own GX units serve only the files `seam-policy.toml` lists and the differential test; emu64 in the program is the kit. VI and PAD are kits of their own, for any GameCube port ([decisions.md](decisions.md) D44).
+Step 6 was one row, "port glue and a runnable program", until 6a took the kit's entry points. The rest is ten steps, in this order, each specified in a document change of its own before it starts. The port's `port` branch at 8404023e links no executable yet and has no DVD, VI, PAD or GX symbols; its `port-old` branch had them through adapters on the disc image and the GX front end, and is a record of what the port needs, never a source. Disc data reaches the game through the importer's packages from the first frame on, with no converters at load as an interim. The SDK's own GX units serve only the files `seam-policy.toml` lists and the differential test; emu64 in the program is the kit. VI and PAD are kits of their own, for any GameCube port ([decisions.md](decisions.md) D44).
 
 The program's step, once one row, is four. Linking the game showed 144 undefined symbols (DVD 17, VI 12, PAD 10, GX 97, and 8 others) and 13 of the SDK's 21 GX units not compiling on the host. Booting showed that deterministic time stops while the tick thread sleeps, which boot does for 2.5 seconds (`boot.c:262`). So time comes first, then the program running to play's first frame with emu64's entry points doing nothing, then the kit behind them, then the seam.
 
@@ -628,19 +629,25 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 
 **6g: emu64 on the kit,** specified in full in [Step 6g](#step-6g-emu64-on-the-kit) below.
 
-**6h: the GX seam.**
+**6h: the GX seam,** specified in full in [Step 6h](#step-6h-the-gx-seam) below.
 
-- **Does:** the SDK's GX units feed the GX front end for the files `seam-policy.toml` lists (JFWDisplay, J2D's graphics contexts, `JUTResFont`, `JUTVideo`, `JUTGraphFifo`, `m_play`'s EFB copies, `shutdown.c`), and their draws are recorded beside the kit's. `tools/seam-audit`'s first counts.
-- **Must settle:** step 6f's write sink handed to `sl_gxf_commands` at each flush; host memory the front end reads through GX's addresses; `tools/seam-audit`'s first form over `compile_commands.json` and `seam-policy.toml`; `famicom.cpp`'s GX calls.
-- **Docs:** porting-model.md (Seam), validation.md where the seam audit is described.
+**6i: frame captures,** specified in full in [Step 6i](#step-6i-frame-captures) below. The differential test was one step; its comparison, which is core's and any port's, comes first.
 
-**6i: the emu64 differential test.** ([validation.md](validation.md), Differential tests)
+**6j: the emu64 differential test.** ([validation.md](validation.md), Differential tests)
 
-- **Does:** at each tick the test runs, the frame recorded through the kit and through the original emu64 drawing into the GX front end, from the same game state, compared triangle by triangle.
-- **Must settle:** how the original emu64 is built beside the kit in the same program, through the SDK's GX units, with the port's 64-bit `long` in its perspective test, `seg2k0`'s `(u32)` cast (`emu64.c:4131`), `tmem_swap` through `sl_int_divwu`, and `_f_rodata` and `_e_data` (`emu64.c:353`); the ticks; each comparison's tolerance (clip-space positions, eye-space normals, colors and texture coordinates after their matrices, materials by description, textures by content); how a difference names its display list and command.
+- **Does:** at each tick the test runs, the frame recorded through the kit and through the original emu64 drawing into the GX front end, from the same game state, compared through step 6i's captures.
+- **Must settle:** how the original emu64 is built beside the kit in the same program, through the SDK's GX units:
+  - its C entry points and `FrameCansel`, which collide with the glue's (`emu64_glue.c`);
+  - the 64-bit edits: `N64Mtx_to_DOLMtx`'s half reads (`emu64_utility.c:182-195`) as step 6g's word reads, `seg2k0`'s `(u32)` cast (`emu64.c:4131`), `tmem_swap` through `sl_int_divwu`, `_f_rodata` and `_e_data` (`emu64.c:353`) through `sl_mem_image_data`, and texel byte order in `texconv`'s RGBA16 and `tlutconv_rgba5551`;
+  - `texture_buffer_data` and `texture_buffer_bss` (`emu64.c:35-36`), zero-initialized and so outside GX's address space;
+  - the reference's GX bytes kept apart from the seam's: a second front end, the sink's buffer handed over at the switch, and GX's `gxData` saved and restored;
+  - the ucode calls the glue drops today, forwarded;
+  - the two frames from one game state: the kit's, then the reference's, each submitted and captured;
+  - the ticks, the comparison's tolerance and what it ignores; how a difference names its display list and command (`sl_frame_label` on the kit's draws);
+  - a flag on `ac_port`, with the default run's line unchanged.
 - **Docs:** validation.md (the emu64 differential test as built).
 
-**6j: the first port goldens.** ([validation.md](validation.md), Port goldens)
+**6k: the first port goldens.** ([validation.md](validation.md), Port goldens)
 
 - **Does:** frames at chosen ticks of an input replay from boot, compared with Dolphin's for the same input movie, at 1x with enhancements off.
 - **Must settle:** Dolphin capture (`tools/capture`): the build, the movie and the frame dump; the scenes and ticks; the tolerance; where goldens live, since nothing derived from the game's data is committed ([porting-model.md](porting-model.md), Bring your own game).
@@ -813,7 +820,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - `tex_boy.bin`, `pallet_boy.bin` and `face_boy.bin` (`m_player_lib.c`).
   - The trace could not rule out the first frame reading villagers' names and messages: `npc_name_str_table.bin`, `message_data_table.bin` and `message_data.bin`, in `forest_2nd.arc`. They are imported too.
   - `foresta.rel.szs` is not read once `LoadLink` is replaced (`boot.c:178`), and `/static.map` is only named.
-- **Settled here**, from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
+- **Settled here**, from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens):
   - **Archives stay whole.** Each `.arc` is one entry: the archive, with its directory converted to the host's layout and byte order, which the game's own JKR code reads as written. No Portability edit is needed.
     - The files cannot be entries of their own. The game mounts archives by name and reads their files through ARAM addresses, adding offsets to them (`JW_GetAramAddress`, `jsyswrap.cpp:433`), and `JKRCompArchive` depends on the directory's order.
     - `SDIFileEntry`'s `mData` (`JKRArchive.h:114`) makes an entry 0x18 bytes on a 64-bit host, against the console's 0x14. So the importer lays the directory out again at the host's sizes, through the game's own structure types, and the file data keeps every offset.
@@ -1025,7 +1032,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - `kits/vi` puts the Dolphin SDK's video library on the runtime's retrace clock: retrace waits, the retrace count, and the pre- and post-retrace callbacks at each virtual retrace.
   - `kits/pad` puts the pad library on `input`: reads in the SDK's `PADStatus` layout, sampled at their partition's deadline, and the motor through rumble.
   - A port's glue defines the SDK's functions on them, as it does on `kits/dolphin_os` and `kits/card`. Animal Crossing's glue is step 6f's. This step changes sonarlib only.
-- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens):
   - **VI's functions:**
     - The kit takes `VIWaitForRetrace`, `VIGetRetraceCount`, the two callback setters, `VISetNextFrameBuffer`, `VISetBlack`, `VIFlush`, the frame buffer getters, `VIGetTvFormat` and `VIGetDTVStatus`.
     - The retrace interrupt is the SDK's (`vi.c:165-216`): the count goes up, the pre-retrace callback runs, flushed settings take effect, then the post-retrace callback runs and waiting threads wake. The runtime's retrace callback does this, in interrupt context when os runs.
@@ -1270,7 +1277,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6f: the port's program, to play's first frame
 
 - **Does:** Animal Crossing builds as one executable, `ac_port`, and runs on sonarlib headless, in deterministic mode, from boot to play's first frame, reading the disc's data from step 6c's package. emu64's entry points do nothing yet (step 6g), and the SDK's GX units write into a sink that counts and discards (step 6h hands it to the GX front end). The game runs silent. This step changes the port, sonarlib's docs, and base's system allocator, which must not reach a game's `operator new`.
-- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens). Linking the game today leaves 144 symbols undefined: DVD, VI and PAD's, 97 of GX's, and `cKF_Animation_R_getDataTable`, `getFixedTable`, `getFlagTable` and `getKeyTable`, `guScaleF`, `guTranslateF`, `_f_rodata`, `_e_data` and `sl_card_graphics_layout`, with `__dso_handle` and `_GLOBAL_OFFSET_TABLE_` from the partial link. Each is settled below.
+- **Settled here,** from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens). Linking the game today leaves 144 symbols undefined: DVD, VI and PAD's, 97 of GX's, and `cKF_Animation_R_getDataTable`, `getFixedTable`, `getFlagTable` and `getKeyTable`, `guScaleF`, `guTranslateF`, `_f_rodata`, `_e_data` and `sl_card_graphics_layout`, with `__dso_handle` and `_GLOBAL_OFFSET_TABLE_` from the partial link. Each is settled below.
   - **What is linked:**
     - the SDK's GX units, except `GXFifo.c` (see The GX units);
     - not emu64's `emu64.c`: the glue defines what the game calls from it (see emu64's entry points). `emu64_utility.c` and `emu64_print.cpp` stay;
@@ -1371,7 +1378,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6g: emu64 on the kit
 
 - **Does:** the port's emu64 glue records each of emu64's tasks into a frame on `kits/emu64`, so the program of step 6f records play's first frame on the null sink, with a frame hash fixed across runs. sonarlib gains the executable's static data ranges, for a kit's static lists, and `kits/emu64` the copy clear; the port gains the owner markers at `Actor_draw`, the edits on the kit's path, and the render module's start.
-- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens):
   - **The executable's static data.** emu64's texture cache, and so the kit, takes a list as static when it lies in the executable's read-only or initialized data (`_f_rodata` to `_e_data`, `emu64.c:344-353`) or in a range `emu64_texture_cache_data_entry_set` registers. On the host the game is linked into the executable, so its static data, foresta's included, lies in the executable's image: `boot.c`'s registration of foresta's loaded module (`LoadLink`, `src/static/boot.c:213-224`) never runs once `LoadLink` calls `ac_foresta_main` (`:178-183`), and needs none. The image's data ranges are a host question any port of a kit with static lists asks, so `mem` answers it:
 
     ```c
@@ -1420,11 +1427,11 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - `sl_emu64_static_range` for each range `sl_mem_image_data` gives;
     - no `sl_render_present`: the null sink checks and hashes each frame at submit, and nothing is shown. A window, the presenter and the GPU sink are later steps'.
 
-    The configuration [validation.md](validation.md) (Port goldens) sets for goldens, a virtual display on the GPU sink, is step 6j's; this step's run is headless, on the null sink, with no audio and no input, deterministic as step 6f's.
+    The configuration [validation.md](validation.md) (Port goldens) sets for goldens, a virtual display on the GPU sink, is step 6k's; this step's run is headless, on the null sink, with no audio and no input, deterministic as step 6f's.
 - **Files:**
   - sonarlib: `include/sonar/mem.h`; `src/core/dump/image.hpp`, `image.cpp`; `src/core/mem/arena.cpp` or a new `src/core/mem/image.cpp` for `sl_mem_image_data`; new `tests/unit/core/mem_image_test.cpp`; `tests/unit/core/c_headers.c` if it lists mem.h's declarations; `kits/emu64/include/sonar/emu64/emu64.h`, `src/emu64.cpp`, `src/record.hpp`, `src/record.cpp`, `src/replay.cpp`, `tests/emu64_test.cpp`, `tests/record_test.cpp`, `tests/replay_test.cpp`; the CMake files that list them.
   - The port (a branch from step 6f's): `port/adapter/emu64_glue.c`, `main.c`, new `include/port/emu64_glue.h`; `port/CMakeLists.txt` (`sonar::kit_emu64`); `include/PR/gbi.h`; `src/system/sys_matrix.c`; `src/game/m_actor.c`; `src/game/m_address_ovl.c`; `src/static/JSystem/JFramework/JFWDisplay.cpp`; `port/tests/play_test.cmake`; `port/README.md`.
-- **Leaves out:** presenting, a window and the GPU sink; the GX seam, so `JFWDisplay`'s, J2D's and `m_play`'s own GX draws, the EFB copies included, still go to step 6f's discarding sink (step 6h); the differential test (step 6i); goldens (step 6j); owners other than actors (players and the camera's targets are actors; effects, the field and the sky draw unowned until step 9's snap counts show they need owners); `sl_emu64_destroy` at exit, as the program ends with `_Exit`.
+- **Leaves out:** presenting, a window and the GPU sink; the GX seam, so `JFWDisplay`'s, J2D's and `m_play`'s own GX draws, the EFB copies included, still go to step 6f's discarding sink (step 6h); the differential test (steps 6i and 6j); goldens (step 6k); owners other than actors (players and the camera's targets are actors; effects, the field and the sky draw unowned until step 9's snap counts show they need owners); `sl_emu64_destroy` at exit, as the program ends with `_Exit`.
 - **Proof:**
   - **`mem_image`** (sonarlib): an initialized static array and a `const` one lie in a range `sl_mem_image_data` gives, and a zero-initialized static array, a function and a heap block in none; the ranges are in address order and do not overlap; a `max` below the count writes `max` and returns the count; on a host that is not ELF it returns 0 and the test checks only that.
   - **`kit_emu64`:** a task after `sl_emu64_set_clear(0xFF000080, 0xFFFFFF)` with two views presents its first view clearing colour (1, 0, 0, 128/255) and depth 1, and its second not clearing (`sl_resolved_frame`'s `views`); before any `sl_emu64_set_clear` no view clears; a `z` above 0xFFFFFF clears to 1; a NULL emu does nothing.
@@ -1441,7 +1448,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 #### Step 6h: the GX seam
 
 - **Does:** the SDK's GX units, compiled on the host since step 6f, now feed the GX front end. Their command bytes go to `sl_gxf_commands`, and the front end records its draws into the same frame as the kit's. One frame runs from `JW_BeginFrame` to `JW_EndFrame`: JFWDisplay's clear and fader, J2D, `JUTResFont` and the rest of the seam files draw around emu64's task, as they did on the console. `tools/seam-audit` gets its first form. The port's `seam-policy.toml` lists every file the build compiles that uses GX, and the audit runs as a port test.
-- **Settled here,** from the list in [Steps 6b to 6j](#steps-6b-to-6j-from-packages-to-the-first-goldens):
+- **Settled here,** from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens):
   - **One frame for both recorders.**
     - On the console, the GX draws of a frame fall on both sides of emu64's task (`jsyswrap.cpp`, `JW_BeginFrame` and `JW_EndFrame`):
       - `JW_BeginFrame` runs JFWDisplay's `endFrame` and `beginRender`. These copy the previous frame out with its clear (`exchangeXfb_double`, `JFWDisplay.cpp:127-154`), or draw `clearEfb`'s quad, then `preGX`.
@@ -1607,6 +1614,184 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - rendering.md: where it says the front end records once a frame.
   - `gx_frontend.h`'s header comment: the thread rule above, and `sl_gxf_record_more`.
   - `port/README.md`: the frame, the policy and the audit test.
+
+#### Step 6i: frame captures
+
+- **Does:** core can flatten a submitted frame into a capture: every draw's triangles in clip space, with the colors and texture coordinates its combiner reads, after lighting and the coordinate generators, and each draw's material, values and textures by description and content. Two captures compare triangle by triangle, and the first difference is named by triangle, vertex and field. A capture depends only on what was recorded, not on the sink, so two recorders that draw the same thing in different ways, such as a kit with GPU skinning, lighting and generators and the GX front end with everything done on the CPU, give equal captures. Step 6j's differential test is built on it. Nothing here is Animal Crossing's.
+- **Settled here,** from the list in [Steps 6b to 6k](#steps-6b-to-6k-from-packages-to-the-first-goldens):
+  - **The flag.** `SL_RENDER_CAPTURE_FRAMES 0x4u` (render.h, `sl_render_desc.flags`). With it:
+    - The renderer keeps a copy of each mesh's vertices and indices from `sl_mesh_create`, freed when the mesh is destroyed; NULL data is kept as zeros, as the GPU sink has it. Frame meshes are read from the frame.
+    - Each texture's content hash is taken at `sl_texture_create` (below); its texels are not kept.
+    - `sl_frame_submit` builds the frame's capture on the game thread, after the sink's checks. Building a capture allocates: the module's "nothing allocates after init" (render.hpp) gains this exception, with the flag only.
+    - Without the flag, nothing is copied, hashed or built, and every capture function behaves as below.
+    - The frame hash is the same with the flag and without it, and the sinks never see captures.
+  - **Labels** (`include/sonar/render_capture.h`):
+
+    ```c
+    /* Labels the draws recorded after it in frame, until the next label: a recorder's own value, such as the address
+       of the command that made them, for captures to report. Each frame starts at 0. Instances' draws take the label
+       current at sl_frame_instance. Sinks and the frame hash ignore labels. A NULL frame or one not being recorded is
+       ignored. Game thread. */
+    SL_API void sl_frame_label(sl_frame* frame, uint64_t label);
+    ```
+
+  - **A capture** (`include/sonar/render_capture.h`):
+
+    ```c
+    /* A vertex as the combiner reads it. */
+    typedef struct sl_capture_vertex {
+        float clip[4];        /* position in clip space */
+        float normal[3];      /* in view space, unit length; 0 where the draw has no normals */
+        uint8_t color[2][4];  /* rasterized colors 0 and 1, RGBA8 */
+        float texcoord[8][2]; /* texture coordinates 0 to 7, divided by q */
+    } sl_capture_vertex;
+
+    /* A texture by content. */
+    typedef struct sl_capture_texture {
+        uint64_t hash; /* its content (below); 0: a copy target, or no texture */
+        uint32_t width, height, levels;
+        uint32_t flags; /* SL_TEXTURE_* */
+    } sl_capture_texture;
+
+    /* A draw by description. material.combiner points to combiner, or is NULL for the fixed function, and
+       material.debug_name is NULL. */
+    typedef struct sl_capture_draw {
+        uint32_t draw;     /* the frame's draw, counted in record order with instances' draws among them */
+        uint32_t view;     /* index into sl_capture.views */
+        uint64_t label;    /* sl_frame_label's */
+        sl_primitive primitive;
+        uint32_t normals;  /* 1: the mesh has normals */
+        sl_material_desc material;
+        sl_combiner_desc combiner;
+        sl_combiner_params params;
+        sl_vec4 color;
+        uint32_t texture_count;
+        sl_capture_texture textures[SL_DRAW_MAX_TEXTURES];
+        sl_sampler_desc samplers[SL_DRAW_MAX_TEXTURES];
+    } sl_capture_draw;
+
+    /* One triangle, line or point of a draw, in the order the draw's range gives them. */
+    typedef struct sl_capture_triangle {
+        uint32_t draw;         /* index into sl_capture.draws */
+        uint32_t vertex_count; /* 3; 2 for a line; 1 for a point */
+        sl_capture_vertex v[3];
+    } sl_capture_triangle;
+
+    typedef struct sl_capture {
+        uint64_t serial; /* the frame's */
+        const sl_view_desc* views;
+        uint32_t view_count;
+        const sl_capture_draw* draws;
+        uint32_t draw_count;
+        const sl_capture_triangle* triangles;
+        uint32_t triangle_count;
+        uint32_t skipped; /* draws left out: particle sets, and draws the sink's checks refused */
+        uint32_t copies;  /* the frame's copies, which are not captured */
+    } sl_capture;
+
+    /* The capture of the last frame submitted, or NULL: without SL_RENDER_CAPTURE_FRAMES, before the first submit,
+       when it was taken already, or when out of memory. The caller owns it. A capture not taken is freed at the
+       next submit. Game thread. */
+    SL_API sl_capture* sl_capture_take(void);
+    /* Frees a capture. NULL is ignored. Any thread. */
+    SL_API void sl_capture_free(sl_capture* capture);
+    ```
+
+  - **What a capture holds.**
+    - Draws in record order, one `sl_capture_draw` each, but for particle sets and draws whose `draw_ok` the sink left 0, counted in `skipped`. The views are the frame's, as recorded.
+    - **Positions:** the view's projection times its camera's view times the vertex's transform (the draw's first, or its joint's for a mesh with joints) times the position, read as the GPU sink reads it. The current frame's matrices, as a present at alpha 1 shows them; the material's depth offset, anchors and the display's aspect are not applied.
+    - **Normals:** in view space, as `sl_combiner_lighting` has them, through the transform's normal matrix where `sl_xform_set_normal` gave one. 0, with `normals` 0, where the mesh has none.
+    - **Colors:** what the combiner's stages read as rasterized colors. With lighting channels (`channel_count` 1 or 2), the channels evaluated per vertex as `sl_combiner_lighting` documents, with the draw's ambient and material registers and lights: color 0 from COLOR0 and ALPHA0, color 1 from COLOR1 and ALPHA1, or zero with one channel. With `channel_count` 0, the mesh's color 0 and color 1, saturated and rounded to 0 to 255, and 0 where the mesh has none, as the GPU sink's combiner reads them. For the fixed function, color 0 is the mesh's color, white without one, and color 1 is zero.
+    - **Texture coordinates:** with generators, each generator's coordinates as `sl_combiner_texgen` documents, through the draw's texture matrices and post matrices and, for emboss, its lights; without, the mesh's sets 0 to 7, 0 where missing. Each set's s and t are divided by q where it is projected and q is not 0. The division is per vertex, not per fragment.
+    - **The draw's description,** normalized so that what is evaluated into the vertices is not compared twice:
+      - The material as the module keeps it (render/sink.hpp's `Material`): blend, cull, flags, alpha cutoff, blend equation, depth compare and depth offset.
+      - The combiner with its stages and indirects past their counts zeroed, and `texgen_count`, `texgens`, `channel_count` and `lighting` zeroed.
+      - The parameters with `ambient` and `material` zeroed, and each set's `texcoord_size` of 0 replaced by the size of the texture the first stage reading that set samples, as the GPU sink resolves it. All zero for the fixed function.
+      - The draw color, zeroed for a combiner material, which ignores it.
+      - Each bound texture by content, and its sampler. Texture xforms and lights are not kept: they are in the vertices.
+    - **A texture's content hash:** `sl_hash` over its width, height and level count, then every level as RGBA8 as the GPU sink samples it: R8 as r, r, r, r, RG8 as r, r, r, g, RGB565 and BC1 through `texture_convert.hpp`'s decoders. So equal texels in different formats hash equal. A copy target's hash is 0: copy targets compare by size alone.
+  - **Comparing** (`include/sonar/render_capture.h`):
+
+    ```c
+    #define SL_CAPTURE_IGNORE_VIEWS 0x1u     /* the target, viewport and scissor of a triangle's view */
+    #define SL_CAPTURE_IGNORE_MATERIAL 0x2u  /* the material and combiner */
+    #define SL_CAPTURE_IGNORE_PARAMS 0x4u    /* the combiner parameters */
+    #define SL_CAPTURE_IGNORE_TEXTURES 0x8u  /* the textures and samplers */
+    #define SL_CAPTURE_IGNORE_COLORS 0x10u   /* the vertex colors and the draw color */
+    #define SL_CAPTURE_IGNORE_TEXCOORDS 0x20u
+    #define SL_CAPTURE_IGNORE_NORMALS 0x40u
+
+    typedef struct sl_capture_tolerance {
+        float clip;      /* per component, times the larger of 1 and |w| of a's vertex */
+        float normal;    /* per component */
+        uint32_t color;  /* per channel */
+        float texcoord;  /* per component */
+        uint32_t ignore; /* SL_CAPTURE_IGNORE_* */
+    } sl_capture_tolerance;
+
+    typedef enum sl_capture_field {
+        SL_CAPTURE_SAME = 0,
+        SL_CAPTURE_COUNT = 1,     /* one capture ends: triangle is the shorter's count */
+        SL_CAPTURE_PRIMITIVE = 2, /* the primitive or vertex count */
+        SL_CAPTURE_VIEW = 3,
+        SL_CAPTURE_MATERIAL = 4,
+        SL_CAPTURE_PARAMS = 5,
+        SL_CAPTURE_DRAW_COLOR = 6,
+        SL_CAPTURE_TEXTURE = 7, /* index: the slot */
+        SL_CAPTURE_SAMPLER = 8, /* index: the slot */
+        SL_CAPTURE_POSITION = 9,
+        SL_CAPTURE_NORMAL = 10,
+        SL_CAPTURE_COLOR = 11,   /* index: color 0 or 1 */
+        SL_CAPTURE_TEXCOORD = 12 /* index: the set */
+    } sl_capture_field;
+
+    typedef struct sl_capture_difference {
+        sl_capture_field field;
+        uint32_t triangle; /* the same index in both */
+        uint32_t vertex;   /* 0 to 2, in a's order; 0 for the fields before POSITION */
+        uint32_t index;    /* as the field says; 0 otherwise */
+        uint32_t draw[2];  /* a's and b's sl_capture.draws index, UINT32_MAX past the end */
+    } sl_capture_difference;
+
+    /* Compares two captures' triangles in order: 1 when every triangle agrees within tolerance, else 0 with the first
+       difference in difference, when it is not NULL (zeroed on 1). NULL tolerance: the defaults. Two NULL captures
+       agree; one NULL and one not differ at COUNT. Any thread. */
+    SL_API int sl_capture_compare(const sl_capture* a, const sl_capture* b, const sl_capture_tolerance* tolerance,
+                                  sl_capture_difference* difference);
+    ```
+
+    - **Triangles, not draws.** The GX front end merges consecutive equal draws and a kit may split them, so the comparison walks both triangle lists together and compares each triangle's draw by value, not draw counts or indices.
+    - **The order of the fields** within a triangle: primitive and vertex count; the view (target, viewport and scissor, exactly; clears and cameras are not compared, the cameras being in the positions); the material and combiner, the parameters, the draw color, the textures slot by slot (hash, size, levels and the copy-target flag, every slot to SL_DRAW_MAX_TEXTURES, an empty slot all zero) and the samplers of the bound slots, each exactly; then the vertices.
+    - **Vertices.** A triangle agrees in any rotation of its vertices that keeps the winding: the first rotation, from 0, whose three positions all agree is used for the rest of the vertex fields; with none, the difference is POSITION at the first vertex of rotation 0 that disagrees. Lines and points are compared in their order. Then per vertex, in order: the normal, only where both draws have normals; colors 0 then 1, by channel; and the texture coordinates of the sets a's combiner reads (a stage below its count that binds a texture, or an indirect below its count), or set 0 for a fixed-function draw that binds slot 0.
+    - **The defaults:** `clip` 1/1024, `normal` 1/256, `color` 1, `texcoord` 1/4096, `ignore` 0. A value that is not a number agrees only with another that is not.
+- **Files:**
+  - `include/sonar/render.h` (the flag); new `include/sonar/render_capture.h`.
+  - `src/core/render/render.hpp`, `renderer.cpp`, `render_api.cpp`, `frame.hpp` (labels), `sink.hpp` (the kept mesh data and texture hash); new `src/core/render/capture.hpp`, `capture.cpp`; `src/core/CMakeLists.txt`.
+  - new `tests/unit/core/render_capture_test.cpp`; `tests/unit/core/render_c.c` (includes `render_capture.h` as C); `tests/CMakeLists.txt`.
+  - new `gx-frontend/tests/gx_frontend_capture_test.cpp`; `gx-frontend/CMakeLists.txt`.
+- **Leaves out:**
+  - Port code: the differential test is step 6j's.
+  - Copies, counted only; clears; per-fragment work (the combiner's stages, fog, the alpha test and the blend), compared by description; perspective-correct division.
+  - What presenting adds: interpolation between frames, anchors and the display's aspect, the render scale.
+  - A file format for captures, and tools that read them.
+  - The GPU sink, which is unchanged.
+- **Proof:**
+  - **`core_render_capture`** (new, unit tier, null sink):
+    - **Evaluation against a baked frame.** Frame A draws an instance of a model whose mesh has two joints, normals and a lit channel (SPOT attenuation, CLAMP diffuse, one light, the ambient from the register and the material from the vertex), and one projected matrix generator from the position through a texture matrix and a post matrix. Frame B draws the same triangles as a frame mesh already in world space, one identity transform, the same camera, the channels' results as its colors with `channel_count` 0, and the coordinates divided by q as set 0 with no generators. The two captures agree with the defaults; normals are not compared, as B has none. The light, matrices and colors are chosen so each expected value is worked out by hand, in comments, and frame B's mesh carries those values; the test also checks two of A's vertices against them field by field.
+    - **Differences are named.** A copy of a capture with one vertex's color 1 green changed by 2 differs at COLOR, index 1, at that triangle and vertex; by 1, it agrees. The same for a position past and within the clip tolerance, a texture coordinate, a normal, and a sampler; a capture with one triangle more differs at COUNT.
+    - **Rotations.** A triangle recorded as (1, 2, 0) agrees with (0, 1, 2); (0, 2, 1) differs at POSITION.
+    - **Textures by content.** One image as RGBA8 and as RGB565 (texels exact in both) agree, an R8 image and its RGBA8 r, r, r, r agree, and one texel changed differs at TEXTURE with its slot. Two copy targets of one size agree.
+    - **Merged draws.** Two consecutive draws of two triangles each agree with one draw of the four.
+    - **Skipped and kept.** A particle set and a draw the sink refuses are counted in `skipped`; a line and a point draw give vertex counts 2 and 1.
+    - **Labels.** Draws after `sl_frame_label` carry it, an instance's draws the label current at its call, and the next frame starts at 0.
+    - **The flag.** Without it, `sl_capture_take` gives NULL. With it, a second take gives NULL, and after two submits a take gives the second frame's serial. One frame recorded with the flag and without it hashes the same.
+  - **`gx_frontend`'s capture test** (new source in the `gx_frontend` test): a GX stream drawing a lit, textured triangle pair, with a position matrix, a perspective projection, one light on channel 0, a matrix generator through a texture matrix and an RGB565 texture, goes through the front end; the same scene is recorded natively with `sl_combiner_lighting`, a generator and the texture created from the same decoded texels. The two captures agree with the defaults, ignoring the material and the parameters, whose combiners are not what this test compares.
+  - `render_c.c` compiles `render_capture.h` as C.
+  - **Gates:** dev check-tests, ci-clang with no warnings, clang-format. The GPU sink is unchanged, so no asan-gpu.
+- **Docs:**
+  - rendering.md: a "Captures" section after "Copies, render targets and readbacks": the flag, what a capture holds and how captures compare, labels.
+  - validation.md: Differential tests names captures as the comparison.
+  - render.h's flag comment, and render.hpp's allocation rule.
 
 ## M7: JSystem and Twilight Princess
 

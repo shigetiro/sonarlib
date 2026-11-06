@@ -1,0 +1,198 @@
+// emu64's compiler (rendering.md, Retained models): a display list becomes a program, the operations emu64's handlers
+// run for its commands, in order, with its static geometry compiled into core models whose vertices keep their
+// model-space values and name the capture each is drawn under. Step 4b's replay runs programs; the cache keeps them
+// by (list, G_TEXTURE_GEN at entry). Game thread.
+#pragma once
+
+#include <sonar/emu64/gfx.h>
+#include <sonar/render.h>
+
+#include <sonar/base/hash_map.hpp>
+#include <sonar/base/vector.hpp>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sonar::emu64 {
+
+inline constexpr uint32_t vertex_entries = 128;      // emu64's vertices[]
+inline constexpr uint32_t command_limit = 1u << 20;  // the commands a list reads before it ends with a jump
+inline constexpr uint32_t joint_limit = 256;         // a model's joints, as JOINTS UINT8X4 names them
+inline constexpr uint32_t texture_gen = 0x00040000u; // G_TEXTURE_GEN
+
+// A span of memory, [begin, end).
+struct Range {
+    uintptr_t begin, end;
+};
+
+// The static ranges: memory that holds lists and vertices the game does not change, but for ranges it marks written.
+class StaticRanges {
+  public:
+    // Adds [begin, end); false when it is empty or out of memory.
+    [[nodiscard]] bool add(uintptr_t begin, uintptr_t end);
+    // The range that [begin, end) lies inside, or nullptr: the span is not static.
+    const Range* find(uintptr_t begin, uintptr_t end) const;
+
+  private:
+    Vector<Range> ranges_;
+};
+
+// What an operation runs, as emu64's handler for its command (Behavior, Operations).
+enum class Op : uint8_t {
+    state,   // the command's words, run by the materials and textures objects
+    matrix,  // G_MTX
+    pop,     // G_POPMTX
+    load,    // a G_VTX whose vertices are compiled
+    hole,    // any other G_VTX, read at replay
+    draw,    // G_TRI1, G_TRI2's run, G_TRIN, G_TRIN_INDEPEND, G_QUADN, G_QUAD
+    cull,    // G_CULLDL
+    rect,    // G_TEXRECT and G_FILLRECT
+    call,    // G_DL with G_DL_PUSH; ends the program
+    jump,    // G_DL with G_DL_NOPUSH, G_BRANCH_Z, or the compiler's own at a range's end or the command limit
+    gx_list, // G_DL with any other parameter
+    end,     // G_ENDDL
+    abort,   // a command byte outside emu64's table
+    nothing, // a command emu64 only counts or logs
+};
+
+// One operation. The replay reads its command's words from gfx.
+struct Operation {
+    Op kind;
+    uint8_t group;           // a draw's group entry: the vertex setup_1tri_2tri_1quad reads
+    uint32_t commands;       // the commands it reads; 0 for the compiler's own jump
+    const sl_emu64_gfx* gfx; // its first command; for the compiler's own jump, the command it goes to
+    uint32_t span;           // the span its matrix and pop operations bound
+    int32_t model;           // a draw's model, or -1: a CPU draw
+    uint32_t section;        // a compiled draw's section in its model
+    uint32_t first, count;   // a load's index; a draw's faces in Program::faces
+};
+
+// A draw's triangle or quad, as the entries it names.
+struct Face {
+    uint8_t count; // 3 or 4
+    uint8_t v[4];
+};
+
+// A loaded vertex, as dl_G_VTX keeps it before transforming it: model space.
+struct Vertex {
+    float position[3];
+    float normal[3];
+    uint8_t color[4]; // as they lie
+    float texcoord[2];
+    uint8_t flag; // 0 shared, 1 nonshared
+};
+
+// A load: the entries [entry, entry + count) it fills from vertices [first, first + count). The entries it leaves
+// out, before entry 0 where v0 wraps, are counted (Counts::past_entries) and not kept.
+struct Load {
+    uint32_t op;
+    uint32_t entry, count, first;
+};
+
+enum class CaptureKind : uint8_t {
+    current,   // position_mtx_stack[top] and model_view_mtx
+    nonshared, // the position and normal matrices the last G_MTX loaded into GX's NONSHARED
+};
+
+// A pair of matrices replay takes from emu64's state where operation op runs: the first that uses it in its span.
+// A current capture's span is bounded by the matrix and pop operations; a nonshared capture's by the matrix
+// operations alone, as G_POPMTX leaves GX's NONSHARED matrices in place.
+struct Capture {
+    CaptureKind kind;
+    uint32_t span;
+    uint32_t op;
+};
+
+// A model's vertex: POSITION FLOAT3, NORMAL FLOAT3, COLOR UNORM8X4, TEXCOORD FLOAT2, JOINTS UINT8X4.
+struct MeshVertex {
+    float position[3];
+    float normal[3];
+    uint8_t color[4];
+    float texcoord[2];
+    uint8_t joints[4]; // x the joint
+};
+
+// An index range of a model's mesh, whose material replay gives at its first draw, operation op.
+struct Section {
+    uint32_t first, count;
+    uint32_t op;
+};
+
+// One run of compiled draws, over operations [first_op, end_op).
+struct Model {
+    uint32_t first_op = 0, end_op = 0;
+    Vector<uint32_t> joints; // captures, in order of first use
+    Vector<MeshVertex> vertices;
+    Vector<uint32_t> indices;
+    Vector<Section> sections;
+    sl_mesh mesh{};
+    sl_model model{};
+};
+
+struct Counts {
+    uint32_t cpu_draws = 0;
+    uint32_t past_entries = 0; // loaded entries at or past 128, not loaded
+    uint32_t past_range = 0;   // a static list that ran past its range
+    uint32_t past_limit = 0;   // a list that passed command_limit commands
+};
+
+// A compiled list. Its models' handles are released with it.
+struct Program {
+    Program() = default;
+    ~Program();
+    Program(const Program&) = delete;
+    Program& operator=(const Program&) = delete;
+
+    const sl_emu64_gfx* list = nullptr;
+    bool texture_gen = false; // G_TEXTURE_GEN at entry
+    bool transient = false;   // its list is not static
+    Vector<Operation> operations;
+    Vector<Face> faces;
+    Vector<Vertex> vertices; // the loads'
+    Vector<Load> loads;
+    Vector<Capture> captures;
+    Vector<Model> models;
+    Vector<Range> ranges; // what a static program read: its commands, then each load's vertices
+    uint64_t hash = 0;    // of ranges
+    uint64_t generation = 0;
+    Counts counts;
+};
+
+// Compiles list, at its first command, under G_TEXTURE_GEN at entry, into an empty program. False when out of
+// memory.
+[[nodiscard]] bool compile(Program& program, const StaticRanges& ranges, const sl_emu64_gfx* list, bool texture_gen);
+
+// The hash of a program's ranges, as compile computes it.
+uint64_t hash_ranges(const Program& program);
+
+// The programs, kept by (list, G_TEXTURE_GEN at entry). A transient program is compiled at each find and kept until
+// the next. A program found stays valid until the next find, mark_written or the cache's end.
+class ProgramCache {
+  public:
+    explicit ProgramCache(const StaticRanges& ranges) : ranges_(ranges) {}
+    ~ProgramCache();
+    ProgramCache(const ProgramCache&) = delete;
+    ProgramCache& operator=(const ProgramCache&) = delete;
+
+    // The program for list under texture_gen, compiled when there is none; nullptr when out of memory.
+    Program* find(const sl_emu64_gfx* list, bool texture_gen);
+    // Drops each program that read memory in [begin, end).
+    void mark_written(uintptr_t begin, uintptr_t end);
+    // Hashes every program's ranges again at its next find, which compiles again one whose hash changed.
+    void rehash() { ++generation_; }
+
+    size_t size() const { return programs_.size(); } // kept programs
+    uint32_t compiled() const { return compiled_; }  // programs compiled
+    uint32_t changed() const { return changed_; }    // programs whose hash changed
+
+  private:
+    void drop_all();
+
+    const StaticRanges& ranges_;
+    HashMap<uint64_t, Program*> programs_;
+    Program* transient_ = nullptr;
+    uint64_t generation_ = 0;
+    uint32_t compiled_ = 0, changed_ = 0;
+};
+
+} // namespace sonar::emu64

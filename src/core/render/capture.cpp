@@ -447,6 +447,9 @@ bool prepare_draw(const Frame& f, const Resources& resources, uint32_t i, DrawEv
     const sl_view_desc& view = f.views[rd.view.id - 1];
     e.view = Mat34(view.camera.view);
     e.clip_from_world = Mat44(view.camera.projection) * e.view;
+    // The material's depth offset, folded in as the GPU sink folds it (offset_depth): clip z gains it times w.
+    for (int c = 0; c < 4; ++c)
+        e.clip_from_world.m[2][c] += material->depth_offset * e.clip_from_world.m[3][c];
     if (!e.skinned) {
         const uint32_t id = d.xform_count ? d.xforms[0].id : 0u;
         const Mat34 world = xform_world(f, id), normal = xform_normal(f, id);
@@ -537,7 +540,9 @@ uint32_t element_vertex(const Source& s, uint64_t e) {
     return v;
 }
 
-// The draw by description, normalized so that what is evaluated into the vertices is not compared twice.
+// The draw by description, normalized so that what is evaluated into the vertices is not compared twice, and what no
+// sink reads is not compared at all: SL_MATERIAL_UNLIT, the alpha reference of a comparison always or never true, the
+// fog's parameters with fog off and the depth bias without a depth texture. The depth offset is in the positions.
 void describe(const Frame& f, const Resources& resources, uint32_t i, const DrawEval& e, uint32_t primitive,
               sl_capture_draw& out) {
     const sl_draw_desc& d = *e.d;
@@ -549,13 +554,13 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
     out.normals = e.normal.present ? 1u : 0u;
     out.material.blend = m.blend;
     out.material.cull = m.cull;
-    out.material.flags = m.flags;
+    out.material.flags = m.flags & ~uint32_t{SL_MATERIAL_UNLIT};
     out.material.alpha_cutoff = m.alpha_cutoff;
     out.material.debug_name = nullptr;
     out.material.combiner = m.has_combiner ? &out.combiner : nullptr;
     out.material.blend_equation = m.blend_equation;
     out.material.depth_compare = m.depth_compare;
-    out.material.depth_offset = m.depth_offset;
+    out.material.depth_offset = 0.0f; // in the positions
     if (m.has_combiner) {
         out.combiner = m.combiner;
         for (uint32_t j = out.combiner.indirect_count; j < SL_COMBINER_MAX_INDIRECTS; ++j)
@@ -564,10 +569,24 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
         std::memset(out.combiner.texgens, 0, sizeof out.combiner.texgens);
         out.combiner.channel_count = 0;
         std::memset(out.combiner.lighting, 0, sizeof out.combiner.lighting);
+        for (uint32_t j = 0; j < 2; ++j)
+            if (out.combiner.alpha_comp[j] == SL_COMPARE_ALWAYS || out.combiner.alpha_comp[j] == SL_COMPARE_NEVER)
+                out.combiner.alpha_ref[j] = 0;
 
         out.params = d.combiner_params ? *d.combiner_params : sl_combiner_params{};
         std::memset(out.params.ambient, 0, sizeof out.params.ambient);
         std::memset(out.params.material, 0, sizeof out.params.material);
+        if (out.combiner.fog == SL_FOG_NONE) {
+            out.params.fog_a = 0.0f;
+            out.params.fog_c = 0.0f;
+            out.params.fog_b_magnitude = 0;
+            std::memset(out.params.fog_range_k, 0, sizeof out.params.fog_range_k);
+            out.params.fog_range_center = 0;
+            std::memset(out.params.fog_color, 0, sizeof out.params.fog_color);
+            out.params.fog_b_shift = 0;
+        }
+        if (out.combiner.depth_texture == SL_COMBINER_DEPTH_TEXTURE_OFF)
+            out.params.depth_bias = 0;
         // A size of 0 takes the size of the texture the set's first reader samples: 1 for an empty slot.
         const sl_combiner_desc& c = m.combiner;
         for (uint32_t set = 0; set < 8; ++set) {

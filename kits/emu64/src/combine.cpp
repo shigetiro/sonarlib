@@ -400,9 +400,53 @@ bool combine_auto(sl_combiner_desc& desc, const Mode& m, bool two_cycle) {
     return true;
 }
 
+// One cycle of replace_combine_to_tev: GX's (a, b, c, d) for N64's (a - b) * c + d, whose b must be zero or d, as
+// one color input then one alpha input each; false where it is neither.
+bool tev_cycle(uint8_t (&color)[4], uint8_t (&alpha)[4], uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint8_t Aa,
+               uint8_t Ab, uint8_t Ac, uint8_t Ad) {
+    const uint8_t color_a = tblc[a][0], color_b = tblc[b][1], color_c = tblc[c][2], color_d = tblc[d][3];
+    const uint8_t alpha_a = tbla[Aa][0], alpha_b = tbla[Ab][0], alpha_c = tbla[Ac][1], alpha_d = tbla[Ad][0];
+    if (color_b == CC_ZERO) {
+        color[0] = CC_ZERO, color[1] = color_a, color[2] = color_c, color[3] = color_d;
+    } else if (color_b == color_d) {
+        color[0] = color_b, color[1] = color_a, color[2] = color_c, color[3] = CC_ZERO;
+    } else {
+        return false;
+    }
+    if (alpha_b == CA_ZERO) {
+        alpha[0] = CA_ZERO, alpha[1] = alpha_a, alpha[2] = alpha_c, alpha[3] = alpha_d;
+    } else if (alpha_b == alpha_d) {
+        alpha[0] = alpha_b, alpha[1] = alpha_a, alpha[2] = alpha_c, alpha[3] = CA_ZERO;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 namespace sonar::emu64 {
+
+bool combine_to_tev(uint32_t w0, uint32_t w1, uint32_t& tev_w0, uint32_t& tev_w1) {
+    const Mode m = fields(w0, w1);
+    if (m.a0 == texel1 || m.b0 == texel1 || m.c0 == texel1 || m.d0 == texel1 || m.c0 == C_TEXEL1_ALPHA ||
+        m.Aa0 == texel1 || m.Ab0 == texel1 || m.Ac0 == texel1 || m.Ad0 == texel1 || m.a1 == texel1 || m.b1 == texel1 ||
+        m.c1 == texel1 || m.d1 == texel1 || m.c1 == C_TEXEL1_ALPHA || m.Aa1 == texel1 || m.Ab1 == texel1 ||
+        m.Ac1 == texel1 || m.Ad1 == texel1)
+        return false;
+    uint8_t color0[4], alpha0[4], color1[4], alpha1[4];
+    if (!tev_cycle(color0, alpha0, m.a0, m.b0, m.c0, m.d0, m.Aa0, m.Ab0, m.Ac0, m.Ad0) ||
+        !tev_cycle(color1, alpha1, m.a1, m.b1, m.c1, m.d1, m.Aa1, m.Ab1, m.Ac1, m.Ad1))
+        return false;
+    // Gsetcombine_tev: the command byte, alpha 0's a to d and alpha 1's in w0; color 0's a to d and color 1's in w1.
+    tev_w0 = SL_EMU64_G_SETCOMBINE_TEV << 24;
+    tev_w1 = 0;
+    for (int i = 0; i < 4; ++i) {
+        tev_w0 |= uint32_t{alpha0[i]} << (21 - 3 * i) | uint32_t{alpha1[i]} << (9 - 3 * i);
+        tev_w1 |= uint32_t{color0[i]} << (28 - 4 * i) | uint32_t{color1[i]} << (12 - 4 * i);
+    }
+    return true;
+}
 
 void combiner_init(sl_combiner_desc* desc) {
     if (!desc)

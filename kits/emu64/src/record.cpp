@@ -5,6 +5,8 @@
 #include "material.hpp"
 #include "texture.hpp"
 
+#include <sonar/render_capture.h>
+
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +21,9 @@ constexpr uint8_t G_TEXRECT = 0xE4;
 constexpr uint32_t G_CYC_COPY = 2u << 20, G_TF_BILERP = 0x2000;
 constexpr uint8_t G_TA_DOLPHIN = 1, GX_PERSPECTIVE = 0;
 constexpr uint32_t max_lights = 7; // the count, as the materials clamp it
+
+// A draw's label: the host address of the command that drew it (sl_frame_label).
+uint64_t label(const sl_emu64_gfx* gfx) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(gfx)); }
 
 // a · b, as PSMTXConcat.
 sl_mat34 concat(const sl_mat34& a, const sl_mat34& b) {
@@ -320,21 +325,10 @@ bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t id, uint
     return true;
 }
 
-// Binding n of tile n for each bit n of textures, and the zero binding for the slots between.
-void Recorder::bindings(const sl_emu64_draw_material& m, sl_texture_binding* out, uint32_t& count) {
-    count = 0;
-    for (uint32_t n = 0; n < 8; ++n) {
-        out[n] = sl_texture_binding{};
-        if ((m.textures >> n & 1) == 0)
-            continue;
-        sl_emu64_bind_tile(textures_, n, &out[n]);
-        count = n + 1;
-    }
-}
-
 // A frame mesh drawn with no transform in the current view, with the material's bindings and texture matrices, and
-// the current lights when lit.
-bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, const sl_emu64_draw_material& m, bool lit) {
+// the current lights when lit, labeled with the address of the command that drew it.
+bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, const sl_emu64_draw_material& m, bool lit,
+                          const sl_emu64_gfx* gfx) {
     sl_xform xforms[2];
     uint32_t xform_count = 0;
     if (!texture_xforms(m, id, 0, xforms, xform_count))
@@ -344,21 +338,21 @@ bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, const sl_emu64_
         ++counts_.refused;
         return false;
     }
-    sl_texture_binding textures[8];
-    uint32_t texture_count = 0;
-    bindings(m, textures, texture_count);
+    TileBindings textures;
+    bind_tiles(textures_, m, textures);
     sl_draw_desc d{};
     d.mesh = mesh;
     d.material = m.material;
     d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
     d.cls = SL_DRAW_CLASS_UNKNOWN;
-    d.textures = texture_count != 0 ? textures : nullptr;
-    d.texture_count = texture_count;
+    d.textures = textures.count != 0 ? textures.bindings : nullptr;
+    d.texture_count = textures.count;
     d.combiner_params = &m.params;
     d.texture_xforms = xform_count != 0 ? xforms : nullptr;
     d.texture_xform_count = xform_count;
     d.light_count = lit ? light_count_ : 0;
     d.lights = d.light_count != 0 ? lights_ : nullptr;
+    sl_frame_label(frame_, label(gfx));
     if (sl_frame_draw(frame_, view_, &d) != SL_OK) {
         ++counts_.refused;
         return false;
@@ -379,7 +373,7 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
         return;
     }
     if (!joints_.resize(in.joint_count) || !sections_.resize(in.section_count) ||
-        !bindings_.resize(size_t{in.section_count} * 8) || !texture_xforms_.resize(size_t{in.section_count} * 2))
+        !texture_xforms_.resize(size_t{in.section_count} * 2))
         return;
 
     // Each joint's transform, recorded at its key's first appearance in the scope and reused after.
@@ -426,13 +420,11 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
             out.flags = SL_SECTION_SKIP;
             continue;
         }
-        sl_texture_binding* textures = bindings_.data() + size_t{i} * 8;
-        uint32_t texture_count = 0;
-        bindings(m, textures, texture_count);
+        const TileBindings& textures = in.textures[i];
         out.material = m.material;
         out.combiner_params = &m.params;
-        out.textures = texture_count != 0 ? textures : nullptr;
-        out.texture_count = texture_count;
+        out.textures = textures.count != 0 ? textures.bindings : nullptr;
+        out.texture_count = textures.count;
         out.texture_xforms = xform_count != 0 ? xforms : nullptr;
         out.texture_xform_count = xform_count;
         out.light_count = replay.light_count() != 0 ? light_count_ : 0;
@@ -445,6 +437,7 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
     d.joint_count = in.joint_count;
     d.sections = sections_.data();
     d.id = id;
+    sl_frame_label(frame_, label(in.program->operations[in.program->models[in.model].first_op].gfx));
     if (sl_frame_instance(frame_, view_, &d) != SL_OK)
         ++counts_.refused;
     else
@@ -488,7 +481,7 @@ void Recorder::cpu_draw(const Replay& replay, const CpuDraw& draw) {
     desc.primitive = SL_PRIMITIVE_TRIANGLES;
     desc.vertices = out;
     desc.debug_name = "emu64 CPU draw";
-    frame_draw(desc, id, m, replay.light_count() != 0);
+    frame_draw(desc, id, m, replay.light_count() != 0, draw.gfx);
 }
 
 void Recorder::rect(const Replay& replay, const Rect& rect) {
@@ -586,7 +579,7 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
         desc.vertices = positions;
     }
     desc.debug_name = textured ? "emu64 texture rectangle" : "emu64 fill rectangle";
-    frame_draw(desc, id, m, false);
+    frame_draw(desc, id, m, false, rect.commands);
 }
 
 void Recorder::view(const Replay&) { dirty_ = true; }

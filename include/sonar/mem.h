@@ -103,6 +103,10 @@ typedef struct sl_mem_range {
    Writes the first max ranges, in address order, to out (out may be NULL when max is 0) and returns how many
    the image has; 0 where the host gives no way to read them (only ELF hosts do so far). Any thread. */
 SL_API uint32_t sl_mem_image_data(sl_mem_range* out, uint32_t max);
+/* The zero-initialized data of the image holding sonarlib, as sl_mem_image_data gives its initialized data:
+   in address order, the first max ranges written to out and the count returned; 0 where the host gives no
+   way to read them. On ELF, each non-executable loaded segment's part past its file size. Any thread. */
+SL_API uint32_t sl_mem_image_zero_data(sl_mem_range* out, uint32_t max);
 
 /* Where state dumps (decisions.md D31) find the game's arenas: a tool looks this symbol up in the build's symbol
    table and reads the table it points to. Changed only under the arenas' lock. */

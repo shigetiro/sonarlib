@@ -117,7 +117,8 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     const RecordCounts& recorded = recorder.counts();
     s.vertex_holes += run.holes;
     s.cpu_draws += run.cpu_draws;
-    s.refused += uint64_t{run.aborts} + run.bounds + run.list_overflows + run.past_entries + recorded.refused;
+    s.refused +=
+        uint64_t{run.aborts} + run.bounds + run.list_overflows + run.past_entries + run.unremembered + recorded.refused;
     s.view_overflows += recorded.views_over;
     s.instances = recorded.instances;
 }

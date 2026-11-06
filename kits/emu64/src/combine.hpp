@@ -35,4 +35,10 @@ void combiner_init(sl_combiner_desc* desc);
 // set keep what desc had. With a null desc, only the result is given.
 CombineResult combine(sl_combiner_desc* desc, uint32_t w0, uint32_t w1, uint32_t cycle_type);
 
+// emu64's replace_combine_to_tev, which dl_G_SETCOMBINE runs on a G_SETCOMBINE command after taking its mode: true
+// with the G_SETCOMBINE_TEV words it writes over the command, or false where it writes G_SETCOMBINE_NOTEV's command
+// byte instead, for a mode that reads TEXEL1 in either cycle or a cycle whose color or alpha b input is neither zero
+// nor its d input. Both cycles are tested whatever the cycle type. w0's command byte is not read.
+bool combine_to_tev(uint32_t w0, uint32_t w1, uint32_t& tev_w0, uint32_t& tev_w1);
+
 } // namespace sonar::emu64

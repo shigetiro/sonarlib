@@ -71,6 +71,11 @@ SL_API void sl_gxf_destroy(sl_gxf* gxf);
    for zeros). Draws gathered so far stay. */
 SL_API void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const sl_gx_vertex_state* vertex,
                              const uint32_t* xf_memory);
+/* Gives the GX state: the registers, the vertex state and XF memory (SL_GXF_XF_MEMORY_WORDS words), each where its
+   pointer is not NULL. With sl_gxf_set_state, it copies one front end's state into another. Texture memory and the
+   draws gathered are not part of it. A NULL gxf leaves the outputs as they are. */
+SL_API void sl_gxf_get_state(const sl_gxf* gxf, sl_gx_register_state* registers, sl_gx_vertex_state* vertex,
+                             uint32_t* xf_memory);
 /* The state a FIFO log's recording started from, as Dolphin's FIFO player loads it, texture memory included. */
 SL_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
 

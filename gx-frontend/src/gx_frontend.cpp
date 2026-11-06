@@ -90,14 +90,14 @@ static_assert(sizeof(ViewKey) == sizeof(sl_mat44) + sizeof(sl_viewport) + sizeof
 // The part of a material desc that tells materials apart: its state and its combiner, the stages past the count
 // zeroed.
 struct MaterialKey {
-    uint32_t blend, cull, flags;
+    uint32_t blend, cull, flags, depth_compare;
     sl_combiner_desc combiner; // which takes the alpha test in place of a cutoff
     sl_blend_equation equation;
     uint8_t unused[3]; // 0
 
     bool operator==(const MaterialKey& other) const { return std::memcmp(this, &other, sizeof *this) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 12 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 3,
+static_assert(sizeof(MaterialKey) == 16 + sizeof(sl_combiner_desc) + sizeof(sl_blend_equation) + 3,
               "MaterialKey has padding");
 
 struct CachedMaterial {
@@ -215,7 +215,9 @@ bool keeps_every_alpha(const sl_gx_material& m) {
 }
 
 // The combiner of a GX material's stages, alpha test and fog: core numbers every field as GX does (render.h), so
-// each copies across. A texture map is the slot of the draw's texture bindings the stage reads. An alpha test that
+// each copies across. A texture map is the slot of the draw's texture bindings the stage reads. A stage that reads no
+// TEXC or TEXA has no texture, as nothing is bound for it, and keeps its texture coordinate, which an indirect stage's
+// offset reads; the indirect stages' own textures are unchanged. An alpha test that
 // keeps every fragment is off, so that materials that differ only in such tests are the same. Fog functions 1 and 3,
 // which GXSetFog never writes, are linear, as Dolphin draws them. Indirect counts past 4 take 4, as stages name only
 // four lookups. A logic op writes what Dolphin's shader writes for it without logic ops (logic_approximation). A z
@@ -228,7 +230,7 @@ void combiner_of(const sl_gx_material& m, sl_combiner_desc& c) {
         sl_combiner_stage& out = c.stages[i];
         std::memcpy(&out.color, &s.color, sizeof out.color);
         std::memcpy(&out.alpha, &s.alpha, sizeof out.alpha);
-        out.texture = s.texmap < texmap_count ? s.texmap : uint8_t{SL_COMBINER_NO_TEXTURE};
+        out.texture = reads_texture(s) ? s.texmap : uint8_t{SL_COMBINER_NO_TEXTURE};
         out.texcoord = s.texcoord;
         out.channel = s.channel;
         out.konst_color = s.konst_color;
@@ -396,6 +398,18 @@ constexpr LogicApproximation logic_approximation[16] = {
     {false, false, SL_GX_BL_ONE, SL_GX_BL_ZERO},         // SET (the combiner writes 255)
 };
 
+// Core's depth compare for a GX one other than NEVER and ALWAYS, which native_state handles itself.
+sl_depth_compare depth_compare(uint8_t func) {
+    switch (func) {
+    case SL_GX_LESS: return SL_DEPTH_LESS;
+    case SL_GX_EQUAL: return SL_DEPTH_EQUAL;
+    case SL_GX_GREATER: return SL_DEPTH_GREATER;
+    case SL_GX_NEQUAL: return SL_DEPTH_NEQUAL;
+    case SL_GX_GEQUAL: return SL_DEPTH_GEQUAL;
+    default: return SL_DEPTH_LEQUAL;
+    }
+}
+
 // The native state for a GX material, or false when its draws change nothing on screen. Blending is Dolphin's
 // (BlendingState::Generate): subtraction over the factors, alpha written to an RGBA6 target alone, by ONE and ZERO
 // under destination alpha, and a logic op approximated by blending; NOOP writes destination alpha alone.
@@ -458,6 +472,8 @@ bool native_state(const sl_gx_material& m, bool triangles, sl_material_desc& d) 
         d.flags |= SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
     else if (m.depth_func == SL_GX_ALWAYS)
         d.flags |= SL_MATERIAL_NO_DEPTH_TEST;
+    else
+        d.depth_compare = depth_compare(m.depth_func); // NEVER returned above
     if (!m.depth_write)
         d.flags |= SL_MATERIAL_NO_DEPTH_WRITE;
     return true;
@@ -677,6 +693,7 @@ struct sl_gxf {
         d.blend = static_cast<sl_blend>(key.blend);
         d.cull = static_cast<sl_cull>(key.cull);
         d.flags = key.flags;
+        d.depth_compare = static_cast<sl_depth_compare>(key.depth_compare);
         d.blend_equation = key.equation;
         d.debug_name = "gx material";
         d.combiner = &key.combiner;
@@ -892,6 +909,7 @@ struct sl_gxf {
         key.blend = static_cast<uint32_t>(state.blend);
         key.cull = static_cast<uint32_t>(state.cull);
         key.flags = state.flags;
+        key.depth_compare = static_cast<uint32_t>(state.depth_compare);
         key.equation = state.blend_equation;
         combiner_of(m, key.combiner);
         sl_gx_material_params params;
@@ -1454,6 +1472,18 @@ void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const 
     else
         std::memset(gxf->xf_memory, 0, sizeof gxf->xf_memory);
     gxf->textures_changed();
+}
+
+void sl_gxf_get_state(const sl_gxf* gxf, sl_gx_register_state* registers, sl_gx_vertex_state* vertex,
+                      uint32_t* xf_memory) {
+    if (!gxf)
+        return;
+    if (registers)
+        *registers = gxf->registers;
+    if (vertex)
+        *vertex = gxf->vertex;
+    if (xf_memory)
+        std::memcpy(xf_memory, gxf->xf_memory, sizeof gxf->xf_memory);
 }
 
 void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff) {

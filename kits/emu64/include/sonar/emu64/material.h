@@ -25,13 +25,14 @@
      blender takes the fog color, the geometry mode has G_FOG and the multiplier is not 0, with the values GXSetFog's
      registers decode to (formats/gx), computed as the console computes them.
    - A stage's texture n is emu64's texture map n, the tile of that number (texture.h's sl_emu64_bind_tile), and its
-     coordinates n are coordinate generator n's. A generator reads the mesh's coordinates 0 through the draw's
-     texture matrix for it (sl_draw_desc.texture_xforms); one past GX's count reads coordinates 7, which an emu64
-     mesh never has, and gives 0 as GX does. Generators 0 and 1 keep what emu64 last set them to: coordinates 0
-     through no matrix, as emu64_init and a texture rectangle leave them; through the 2x4 matrix texture_matrix
-     makes from the tile's corner, size and shifts and G_TEXTURE's scales; or, under G_TEXTURE_GEN, the normal
-     through the 3x4 one texture_gen makes with the look-at. The normal reaches it in world space, by its joint's
-     normal matrix, so the recorder multiplies the 3x4 matrix by the camera's rotation (normal_matrices).
+     coordinates n are coordinate generator n's. A stage whose units read no TEXC or TEXA has no texture
+     (SL_COMBINER_NO_TEXTURE), as the GX front end binds none for it, and nothing is bound for it. A generator reads the
+   mesh's coordinates 0 through the draw's texture matrix for it (sl_draw_desc.texture_xforms); one past GX's count
+   reads coordinates 7, which an emu64 mesh never has, and gives 0 as GX does. Generators 0 and 1 keep what emu64 last
+   set them to: coordinates 0 through no matrix, as emu64_init and a texture rectangle leave them; through the 2x4
+   matrix texture_matrix makes from the tile's corner, size and shifts and G_TEXTURE's scales; or, under G_TEXTURE_GEN,
+   the normal through the 3x4 one texture_gen makes with the look-at. The normal reaches it in world space, by its
+   joint's normal matrix, so the recorder multiplies the 3x4 matrix by the camera's rotation (normal_matrices).
    - A triangle's decal under othermode low's ZMODE_DEC, with G_ZBUFFER and without G_DECAL_EQUAL, moves its depth
      by -0.0001 under G_DECAL_LEQUAL and +0.0001 under G_DECAL_GEQUAL (sl_material_desc.depth_offset), as
      set_position moves its vertices.

@@ -30,7 +30,8 @@ constexpr uint32_t G_AC_THRESHOLD = 1, Z_CMP = 0x10, Z_UPD = 0x20, BL_FOG = 3u <
 constexpr uint32_t G_CYC_2CYCLE = 1u << 20, G_CYC_COPY = 2u << 20;
 constexpr uint32_t G_CULL_FRONT = 0x200, G_CULL_BACK = 0x400, G_FOG = 0x10000, G_LIGHTING = 0x20000,
                    G_LIGHTING_POSITIONAL = 0x400000;
-constexpr uint32_t TEXEL0 = 1, SHADE = 4, C_0 = 31, A_TEXEL0 = 1, A_SHADE = 4, A_0 = 7;
+constexpr uint32_t COMBINED = 0, TEXEL0 = 1, SHADE = 4, C_0 = 31, A_COMBINED = 0, A_TEXEL0 = 1, A_TEXEL1 = 2,
+                   A_SHADE = 4, A_0 = 7;
 
 constexpr uint32_t depth_flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
 
@@ -75,10 +76,12 @@ Words setcombine(uint32_t a0, uint32_t b0, uint32_t c0, uint32_t d0, uint32_t Aa
 // G_CC_SHADE and G_CC_MODULATEIDECALA's texel times shade, in both cycles.
 const Words shade =
     setcombine(C_0, C_0, C_0, SHADE, A_0, A_0, A_0, A_SHADE, C_0, C_0, C_0, SHADE, A_0, A_0, A_0, A_SHADE);
-// A G_SETCOMBINE_TEV mode whose stages read coordinates 0 and 1.
-constexpr Words tev = {0xD0F2FE17u, 0xF8AFF04Fu};
 const Words modulate =
     setcombine(TEXEL0, C_0, SHADE, C_0, A_0, A_0, A_0, A_TEXEL0, TEXEL0, C_0, SHADE, C_0, A_0, A_0, A_0, A_TEXEL0);
+// One of emu64's hand-mapped modes, TEXEL0's color and TEXEL1's alpha: two stages that sample textures 0 and 1 through
+// coordinates 0 and 1.
+const Words two_textures =
+    setcombine(C_0, C_0, C_0, TEXEL0, A_0, A_0, A_0, A_TEXEL1, C_0, C_0, C_0, COMBINED, A_0, A_0, A_0, A_COMBINED);
 
 // A unit's inputs, a to d from the high byte, and a stage's texture, coordinates and channel.
 uint32_t inputs(const sl_combiner_unit& u) {
@@ -118,6 +121,19 @@ sl_combiner_desc combined(Words w, uint32_t cycle_type = 0) {
     sl_combiner_desc c{};
     emu64::combiner_init(&c);
     emu64::combine(&c, w.w0, w.w1, cycle_type);
+    return c;
+}
+
+// A draw's stages from GX's: a stage that reads no TEXC or TEXA has no texture.
+sl_combiner_desc bound(sl_combiner_desc c) {
+    const auto reads = [](const sl_combiner_unit& u, uint8_t input) {
+        return u.a == input || u.b == input || u.c == input || u.d == input;
+    };
+    for (uint8_t i = 0; i < c.stage_count; ++i) {
+        sl_combiner_stage& s = c.stages[i];
+        if (!reads(s.color, SL_CC_TEXC) && !reads(s.color, SL_CC_TEXA) && !reads(s.alpha, SL_CA_TEXA))
+            s.texture = SL_COMBINER_NO_TEXTURE;
+    }
     return c;
 }
 
@@ -204,7 +220,7 @@ TEST_CASE("kit emu64 materials: the state emu64_init leaves") {
     CHECK_EQ(t.desc.depth_offset, 0.0f);
     CHECK_EQ(out.cull_all, 0);
     // dirty_check maps the zeroed combine mode, othermode and geometry mode.
-    const sl_combiner_desc gx = combined({0, 0});
+    const sl_combiner_desc gx = bound(combined({0, 0}));
     CHECK(same_stages(t.combiner, gx));
     CHECK_EQ(out.combine_path, emu64::combine(nullptr, 0, 0, 0).path);
     CHECK_EQ(t.desc.blend, SL_BLEND_OPAQUE);
@@ -226,11 +242,14 @@ TEST_CASE("kit emu64 materials: the state emu64_init leaves") {
     }
     CHECK(out.params.fog_a == 0.0f && out.params.fog_c == 0.0f);
 
-    // G_CC_SHADE reads the vertex's color through one unlit channel. A stage's texture map is sampled, as GX fetches
-    // it, whether or not the stage reads it; a texture's coordinates come from generator 0, TEX0 through its matrix.
+    // G_CC_SHADE reads the vertex's color through one unlit channel. Its stages read no texel, so though GX's order
+    // names a texture map, none is sampled or bound, as the GX front end binds none; a texture's coordinates come
+    // from generator 0, TEX0 through its matrix.
     sl_emu64_set_combine(t.m, shade.w0, shade.w1);
     sl_emu64_draw_material lit = t.draw();
-    CHECK_EQ(lit.textures, sampled(combined(shade)));
+    CHECK(sampled(combined(shade)) != 0);
+    CHECK_EQ(lit.textures, 0);
+    CHECK_EQ(t.combiner.texgen_count, 0);
     CHECK_EQ(t.combiner.channel_count, 1);
     CHECK(unlit(t.combiner.lighting[0], SL_CHANNEL_FROM_VERTEX));
     CHECK(unlit(t.combiner.lighting[2], SL_CHANNEL_FROM_VERTEX));
@@ -425,8 +444,8 @@ TEST_CASE("kit emu64 materials: rectangles set what later draws keep") {
     CHECK_EQ(out.textures, sampled(t.combiner));
     CHECK_EQ(t.desc.cull, SL_CULL_NONE);
     CHECK_EQ(t.desc.flags & depth_flags, 0u);
-    // With two stages the second samples it: a G_SETCOMBINE_TEV mode's two cycles.
-    sl_emu64_set_combine(t.m, tev.w0, tev.w1);
+    // With two stages the second samples it.
+    sl_emu64_set_combine(t.m, two_textures.w0, two_textures.w1);
     sl_emu64_set_othermode_high(t.m, G_CYC_2CYCLE);
     t.draw();
     REQUIRE(t.combiner.stage_count >= 2);
@@ -587,9 +606,9 @@ TEST_CASE("kit emu64 materials: a texture rectangle's generators read TEX0 throu
         CHECK_EQ(out.texture_matrices, 0);
         CHECK(equal(out.texture_mtx[0], identity));
     }
-    // Copy mode's keeps generator 1's: a G_SETCOMBINE_TEV mode's two cycles read coordinates 0 and 1.
+    // Copy mode's keeps generator 1's: two stages read coordinates 0 and 1.
     Materials t;
-    sl_emu64_set_combine(t.m, tev.w0, tev.w1);
+    sl_emu64_set_combine(t.m, two_textures.w0, two_textures.w1);
     sl_emu64_set_othermode_high(t.m, G_CYC_2CYCLE | G_TF_BILERP);
     sl_emu64_set_texture(t.m, texture(0), 0);
     load_tile(t.textures, 0, 0, 0, 15, 3);

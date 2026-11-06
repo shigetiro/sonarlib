@@ -697,6 +697,8 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         if (hash_ranges(*program) == program->hash)
             return program;
         ++changed_;
+        for (const Range& r : program->ranges)
+            forget(r.begin, r.end);
         mem_delete(program);
         programs_.erase(key);
         (void)dropped_.try_emplace(key, uint8_t{0}); // out of memory, its compile is not counted as a recompile
@@ -726,6 +728,7 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
 }
 
 void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
+    forget(begin, end);
     Vector<uint64_t> dropped;
     for (auto entry : programs_) {
         for (const Range& r : entry.value->ranges) {
@@ -745,6 +748,28 @@ void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
         programs_.erase(key);
         (void)dropped_.try_emplace(key, uint8_t{0});
     }
+}
+
+bool ProgramCache::remembered(const sl_emu64_gfx* command) const {
+    return remembered_.contains(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(command)));
+}
+
+bool ProgramCache::remember(const sl_emu64_gfx* command) {
+    return remembered_.try_emplace(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(command)), uint8_t{0}).value !=
+           nullptr;
+}
+
+// Forgets the commands remembered in [begin, end); all of them when out of memory.
+void ProgramCache::forget(uintptr_t begin, uintptr_t end) {
+    Vector<uint64_t> forgotten;
+    for (auto entry : remembered_) {
+        if (entry.key >= begin && entry.key < end && !forgotten.push_back(entry.key)) {
+            remembered_.clear();
+            return;
+        }
+    }
+    for (const uint64_t key : forgotten)
+        remembered_.erase(key);
 }
 
 } // namespace sonar::emu64

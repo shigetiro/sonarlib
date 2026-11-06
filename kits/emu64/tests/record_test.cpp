@@ -1,11 +1,13 @@
 // emu64's recorder (step 5) on the null sink: ids kept over two ticks, lighting, joints reused by their key, ids
-// outside owners, the counted cases, views and rectangles. Each expected value is worked by hand from emu64.c in the
-// Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init,
-// C_MTXOrtho, draw_rectangle and fill_rectangle) and the step's rules; the frame hash is the one value taken from a
-// run. The matrices hold small integers and halves, so each product is exact.
+// outside owners, the counted cases, views, rectangles, an instance's textures section by section and the draws'
+// labels. Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX,
+// N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init, C_MTXOrtho, draw_rectangle and
+// fill_rectangle) and the step's rules; the frame hash is the one value taken from a run. The matrices hold small
+// integers and halves, so each product is exact.
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
+#include <sonar/render_capture.h>
 #include <sonar/sonar.h>
 
 #include "compile.hpp"
@@ -26,7 +28,7 @@ using Gfx = sl_emu64_gfx;
 
 class Library {
   public:
-    Library() {
+    explicit Library(uint32_t render_flags = 0) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "kit-emu64-record-test";
@@ -34,7 +36,7 @@ class Library {
         init.flags = SL_INIT_NO_LOG_FILE;
         REQUIRE_EQ(sl_init(&init), SL_OK);
         sl_render_desc desc{};
-        desc.flags = SL_RENDER_HASH_FRAMES;
+        desc.flags = SL_RENDER_HASH_FRAMES | render_flags;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -161,9 +163,9 @@ struct PointLight {
 // The materials, textures, static ranges, program cache and replay, and a frame recorded from a list.
 class Fixture {
   public:
-    Fixture()
-        : textures(sl_emu64_textures_create()), materials(sl_emu64_materials_create(textures)), cache(ranges),
-          replay(materials, textures, cache) {
+    explicit Fixture(uint32_t render_flags = 0)
+        : library(render_flags), textures(sl_emu64_textures_create()), materials(sl_emu64_materials_create(textures)),
+          cache(ranges), replay(materials, textures, cache) {
         REQUIRE(textures != nullptr);
         REQUIRE(materials != nullptr);
     }
@@ -302,6 +304,11 @@ class Scene {
     PointLight point;
     std::vector<Gfx> model, transient, marked, unmarked;
 };
+
+// The frame hash of the scene's marked list: the one value taken from a run. A change to the scene, the recorder or
+// the null render sink's encoding (rendering.md, Null render sink) changes it on purpose: update it in the same
+// commit.
+constexpr uint64_t final_frame = 0xfc0b8edc2c5d7a23ull;
 
 } // namespace
 
@@ -676,10 +683,56 @@ TEST_CASE("kit emu64 record: texture and fill rectangles' corners and coordinate
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit emu64 record: each section of an instance draws with the textures loaded for it") {
+    Fixture f(SL_RENDER_CAPTURE_FRAMES);
+    // Two Dolphin images: I8, 32 x 8 (ht 1, wd 31) and 16 x 4 (ht 0, wd 15), as in the rectangles' case above.
+    static const uint8_t wide[256] = {}, narrow[64] = {1};
+    const Gfx settilesize = gfx(cmd(0xF2) | 8 << 12 | 4, 0u << 24 | 132 << 12 | 32);
+    // gsDPSetCombineLERP(TEXEL0, 0, SHADE, 0, 0, 0, 0, TEXEL0) in both cycles: each stage reads tile 0's texel.
+    const Gfx modulate =
+        gfx(cmd(0xFC) | 1 << 20 | 4 << 15 | 7 << 12 | 7 << 9 | 1 << 5 | 4,
+            15u << 28 | 15u << 24 | 7u << 21 | 7u << 18 | 7u << 15 | 7u << 12 | 1u << 9 | 7u << 6 | 7u << 3 | 1u);
+    // A model whose second triangle follows another image's load: two sections.
+    const std::vector<Gfx> model = {
+        modulate,
+        gfx(cmd(0xD7) | 1), // G_TEXTURE on, tile 0
+        gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 1 << 10 | 31, addr(wide)),
+        gfx(cmd(0xD2)),
+        settilesize,
+        vtx(0, 3, S),
+        tri1(0, 1, 2),
+        gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 0 << 10 | 15, addr(narrow)),
+        gfx(cmd(0xD2)),
+        settilesize,
+        tri1(0, 1, 2),
+        end_dl,
+    };
+    const N64Mtx pp = n64(pp_rows), b = n64(b_rows);
+    const std::vector<Gfx> list = {mtx(proj_load, pp), mtx(mv_load, b), call(model), end_dl};
+    f.add_static(model);
+    f.add_static(S, 3);
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    // One instance, no frame mesh: its two sections are two draws.
+    CHECK_EQ(r.frame_mesh_count, 0u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 2u);
+    const uint32_t widths[2] = {32, 16}, heights[2] = {8, 4};
+    for (uint32_t d = 0; d < 2; ++d) {
+        const sl_capture_draw& draw = capture->draws[d];
+        REQUIRE(draw.texture_count >= 1u);
+        CHECK_EQ(draw.textures[0].width, widths[d]);
+        CHECK_EQ(draw.textures[0].height, heights[d]);
+    }
+    CHECK(capture->draws[0].textures[0].hash != capture->draws[1].textures[0].hash);
+    sl_capture_free(capture);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit emu64 record: the frame hash with integer owners is the same over two recordings, and pinned") {
-    // The one value taken from a run. A change to the scene, the recorder or the null render sink's encoding
-    // (rendering.md, Null render sink) changes it on purpose: update it in the same commit.
-    constexpr uint64_t final_frame = 0x85475d8ebc8a46b6ull;
     Fixture f;
     Scene scene(f);
     sl_resolved_frame r;
@@ -688,5 +741,26 @@ TEST_CASE("kit emu64 record: the frame hash with integer owners is the same over
     check_counts(f.record(scene.marked.data(), r));
     CHECK_EQ(sl_render_frame_hash(), first);
     CHECK_EQ(first, final_frame);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: each draw is labeled with its command's address, and labels leave the frame hash") {
+    Fixture f(SL_RENDER_CAPTURE_FRAMES);
+    Scene scene(f);
+    sl_resolved_frame r;
+    check_counts(f.record(scene.marked.data(), r));
+    // The hash pinned above, which the same scene gives without captures.
+    CHECK_EQ(sl_render_frame_hash(), final_frame);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    CHECK_EQ(capture->skipped, 0u);
+    // An instance's model starts at its first draw, the model's G_TRI1; the CPU draw's operation is the transient
+    // list's G_TRI1; the rectangle's command is the G_FILLRECT.
+    const uint64_t expected[4] = {addr(&scene.model[1]), addr(&scene.transient[1]), addr(&scene.marked[10]),
+                                  addr(&scene.model[1])};
+    REQUIRE_EQ(capture->draw_count, 4u);
+    for (uint32_t d = 0; d < 4; ++d)
+        CHECK_EQ(capture->draws[d].label, expected[d]);
+    sl_capture_free(capture);
     CHECK_EQ(problems(), 0u);
 }

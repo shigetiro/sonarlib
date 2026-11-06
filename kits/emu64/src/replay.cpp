@@ -2,6 +2,8 @@
 // with seg2k0 and the matrix helpers from emu64_utility.c.
 #include "replay.hpp"
 
+#include "combine.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -101,6 +103,17 @@ uint32_t merge_othermode(uint32_t old, uint32_t w0, uint32_t data) {
 } // namespace
 
 namespace sonar::emu64 {
+
+void bind_tiles(sl_emu64_textures* textures, const sl_emu64_draw_material& m, TileBindings& out) {
+    out.count = 0;
+    for (uint32_t n = 0; n < 8; ++n) {
+        out.bindings[n] = sl_texture_binding{};
+        if ((m.textures >> n & 1) == 0)
+            continue;
+        sl_emu64_bind_tile(textures, n, &out.bindings[n]);
+        out.count = n + 1;
+    }
+}
 
 void Visitor::instance(const Replay&, const Instance&) {}
 void Visitor::cpu_draw(const Replay&, const CpuDraw&) {}
@@ -242,12 +255,14 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
                 joints_[j] = snapshots_[m.joints[j]];
             visitor_->instance(*this, Instance{&p, static_cast<uint32_t>(open), joints_.data(),
                                                static_cast<uint32_t>(joints_.size()), sections_.data(),
-                                               static_cast<uint32_t>(sections_.size())});
+                                               section_textures_.data(), static_cast<uint32_t>(sections_.size())});
             open = -1;
         }
         if (next_model < p.models.size() && p.models[next_model].first_op == i) {
             sections_.clear();
-            if (!sections_.resize(p.models[next_model].sections.size()))
+            section_textures_.clear();
+            if (!sections_.resize(p.models[next_model].sections.size()) ||
+                !section_textures_.resize(p.models[next_model].sections.size()))
                 return Next::failed;
             open = static_cast<int64_t>(next_model++);
         }
@@ -255,7 +270,7 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
         const Operation& op = p.operations[i];
         const sl_emu64_gfx& gfx = *op.gfx;
         switch (op.kind) {
-        case Op::state: state(gfx); break;
+        case Op::state: state(gfx, !p.transient); break;
         case Op::matrix: matrix(gfx); break;
         case Op::pop: pop(gfx); break;
         case Op::load:
@@ -321,13 +336,31 @@ void Replay::set_lights() {
     sl_emu64_set_lights(materials_, light_count_, ambient);
 }
 
-void Replay::state(const sl_emu64_gfx& gfx) {
+// dl_G_SETCOMBINE takes a G_SETCOMBINE's mode, then writes replace_combine_to_tev's rewrite over the command, which
+// each later run reads: G_SETCOMBINE_TEV's words, or G_SETCOMBINE_NOTEV's command byte and the same mode. A static
+// list's command runs as its rewrite once the cache remembers it has run; a transient list's is written again before
+// it runs again, and runs as it is.
+void Replay::set_combine(const sl_emu64_gfx& gfx, bool in_static) {
+    uint32_t w0 = gfx.w0, w1 = static_cast<uint32_t>(gfx.w1);
+    if (in_static && command_byte(gfx) == G_SETCOMBINE) {
+        if (cache_.remembered(&gfx)) {
+            uint32_t tev_w0 = 0, tev_w1 = 0;
+            if (combine_to_tev(w0, w1, tev_w0, tev_w1))
+                w0 = tev_w0, w1 = tev_w1;
+        } else if (!cache_.remember(&gfx)) {
+            ++counts_.unremembered;
+        }
+    }
+    sl_emu64_set_combine(materials_, w0, w1);
+}
+
+void Replay::state(const sl_emu64_gfx& gfx, bool in_static) {
     const uint32_t w0 = gfx.w0, w1 = static_cast<uint32_t>(gfx.w1);
     switch (command_byte(gfx)) {
     case G_SETTEXEDGEALPHA: sl_emu64_set_tex_edge_alpha(materials_, static_cast<uint8_t>(w1 & 0xFF)); break;
     case G_SETCOMBINE_NOTEV:
     case G_SETCOMBINE_TEV:
-    case G_SETCOMBINE: sl_emu64_set_combine(materials_, w0, w1); break;
+    case G_SETCOMBINE: set_combine(gfx, in_static); break;
     case G_SETTIMG: sl_emu64_tile_command(textures_, w0, gfx.w1, reinterpret_cast<const void*>(seg2k0(gfx.w1))); break;
     case G_LOADTLUT: { // a Dolphin G_LOADTLUT (type 2) resolves its palette
         const void* image = ((w0 >> 22) & 3) == 2 ? reinterpret_cast<const void*>(seg2k0(gfx.w1)) : nullptr;
@@ -617,8 +650,10 @@ bool Replay::draw(const Program& p, uint32_t index) {
     if (op.model < 0)
         return cpu_draw(p, op);
     const Model& m = p.models[static_cast<size_t>(op.model)];
-    if (m.sections[op.section].op == index)
+    if (m.sections[op.section].op == index) {
         sections_[op.section] = command_byte(*op.gfx) != G_QUAD ? material(SL_EMU64_DRAW_TRIANGLES, 0) : last_;
+        bind_tiles(textures_, sections_[op.section], section_textures_[op.section]);
+    }
     const bool using_nonshared = (entries_[op.group].flag & MTX_NONSHARED) != 0;
     for (uint32_t f = 0; f < op.count; ++f) {
         const Face& face = p.faces[op.first + f];
@@ -657,7 +692,7 @@ bool Replay::cpu_draw(const Program& p, const Operation& op) {
             if (!cpu_.push_back(out[corners[i]]))
                 return false;
     }
-    visitor_->cpu_draw(*this, CpuDraw{cpu_.data(), static_cast<uint32_t>(cpu_.size()), &mat});
+    visitor_->cpu_draw(*this, CpuDraw{cpu_.data(), static_cast<uint32_t>(cpu_.size()), &mat, op.gfx});
     return true;
 }
 

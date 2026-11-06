@@ -1,7 +1,7 @@
 // emu64's combiner: the TEV state emu64_init leaves, the G_SETCOMBINE_TEV form in one and two cycles, a hand-mapped
 // mode, the general mapping's one-stage cycles and split subtractions, the stages a later mode leaves alone, modes
-// that read TEXEL1, G_SETCOMBINE_NOTEV and a null description. Every expected value is worked out here from emu64's
-// GX calls (emu64.c in the Animal Crossing decompilation) and gbi.h's command layout.
+// that read TEXEL1, G_SETCOMBINE_NOTEV, a null description and replace_combine_to_tev's rewrite. Every expected value
+// is worked out here from emu64's GX calls (emu64.c in the Animal Crossing decompilation) and gbi.h's command layout.
 #include "combine.hpp"
 
 #include "sl_test.hpp"
@@ -383,6 +383,48 @@ TEST_CASE("kit emu64: a null description gives only the result") {
     CHECK(r.path == SL_EMU64_COMBINE_AUTO && r.texgen_count == 2);
     r = emu64::combine(nullptr, 0xFC2FFFFFu, 0xFFFFFFFFu, 0); // TEXEL1 as the first cycle's a
     CHECK(r.path == SL_EMU64_COMBINE_UNSUPPORTED && r.texgen_count == 2);
+}
+
+TEST_CASE("kit emu64: replace_combine_to_tev's rewrite, and the modes it leaves as G_SETCOMBINE_NOTEV") {
+    const auto rewrite = [](Words w, Words& out) { return emu64::combine_to_tev(w.w0, w.w1, out.w0, out.w1); };
+    Words out{};
+
+    // (TEXEL0 - 0) * SHADE + 0, alpha the same: b is zero, so GX's (0, a, c, d), as tev_pass holds them; the second
+    // cycle's (0 - 0) * 0 + COMBINED is (ZERO, ZERO, ZERO, CPREV) and (ZERO, ZERO, ZERO, APREV).
+    const Words modulate = setcombine(TEXEL0, C_0, SHADE, C_0, A_TEXEL0, A_0, A_SHADE, A_0, C_0, C_0, C_0, COMBINED,
+                                      A_0, A_0, A_0, A_COMBINED);
+    REQUIRE(rewrite(modulate, out));
+    CHECK_EQ(out.w0, tev_pass.w0);
+    CHECK_EQ(out.w1, tev_pass.w1);
+    // The command byte is not read: the same mode as G_SETCOMBINE_NOTEV is rewritten the same.
+    REQUIRE(rewrite(notev(modulate), out));
+    CHECK_EQ(out.w0, tev_pass.w0);
+
+    // lerp: b == d, so GX's (b, a, c, 0). Color (RASC, TEXC, A2, ZERO), w1 A 8 7 F; alpha (RASA, TEXA, A1, ZERO), w0
+    // 5 4 2 7.
+    REQUIRE(rewrite(lerp, out));
+    CHECK_EQ(out.w0, 0xD0B17FF8u);
+    CHECK_EQ(out.w1, 0xA87FFFF0u);
+    // one_stage: color (ZERO, C1, TEXC, C2), w1 F 4 8 6; alpha (ZERO, ZERO, ZERO, TEXA), w0 7 7 7 4.
+    REQUIRE(rewrite(one_stage, out));
+    CHECK_EQ(out.w0, 0xD0FFCFF8u);
+    CHECK_EQ(out.w1, 0xF486FFF0u);
+
+    // A b that is neither zero nor d, in either cycle's color or alpha, and TEXEL1 anywhere, in either cycle, leave
+    // the command as G_SETCOMBINE_NOTEV, which writes nothing.
+    const Words split_alpha = setcombine(PRIMITIVE, C_0, TEXEL0, ENVIRONMENT, A_TEXEL0, A_PRIMITIVE, A_SHADE,
+                                         A_ENVIRONMENT, C_0, C_0, C_0, COMBINED, A_0, A_0, A_0, A_COMBINED);
+    const Words split_second = setcombine(PRIMITIVE, C_0, TEXEL0, ENVIRONMENT, A_0, A_0, A_0, A_TEXEL0, COMBINED,
+                                          PRIMITIVE, SHADE, ENVIRONMENT, A_0, A_0, A_0, A_COMBINED);
+    const Words second_color = setcombine(PRIMITIVE, C_0, TEXEL0, ENVIRONMENT, A_0, A_0, A_0, A_TEXEL0, TEXEL1, C_0,
+                                          C_0, COMBINED, A_0, A_0, A_0, A_COMBINED);
+    const Words texel1_alpha = setcombine(SHADE, C_0, TEXEL1_ALPHA, C_0, A_0, A_0, A_0, A_SHADE, C_0, C_0, C_0,
+                                          COMBINED, A_0, A_0, A_0, A_COMBINED);
+    for (const Words w : {split, split_alpha, split_second, split_both, second_color, texel1_alpha, manual}) {
+        out = Words{1, 2};
+        CHECK(!rewrite(w, out));
+        CHECK(out.w0 == 1 && out.w1 == 2);
+    }
 }
 
 } // namespace

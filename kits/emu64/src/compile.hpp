@@ -173,6 +173,10 @@ uint64_t hash_ranges(const Program& program);
 // The programs, kept by (list, G_TEXTURE_GEN at entry). A transient program is compiled at each find and kept until
 // the next. A program found stays valid until the next find, mark_written or the cache's end. The key of a program
 // dropped by a write or a changed hash is kept until it compiles again, which recompiled() counts.
+//
+// The cache also remembers the static lists' G_SETCOMBINE commands that have run, by address, whatever program ran
+// them: emu64 writes its rewrite over such a command where it runs (replace_combine_to_tev), and a later run reads
+// the rewrite. A write over a remembered command, or a changed hash of a program that read it, forgets it.
 class ProgramCache {
   public:
     explicit ProgramCache(const StaticRanges& ranges) : ranges_(ranges) {}
@@ -182,8 +186,12 @@ class ProgramCache {
 
     // The program for list under texture_gen, compiled when there is none; nullptr when out of memory.
     Program* find(const sl_emu64_gfx* list, bool texture_gen);
-    // Drops each program that read memory in [begin, end).
+    // Drops each program that read memory in [begin, end), and forgets the commands remembered in it.
     void mark_written(uintptr_t begin, uintptr_t end);
+    // Whether the G_SETCOMBINE at command has run.
+    bool remembered(const sl_emu64_gfx* command) const;
+    // Remembers that the G_SETCOMBINE at command has run, if it is not already; false when out of memory.
+    [[nodiscard]] bool remember(const sl_emu64_gfx* command);
     // Hashes every program's ranges again at its next find, which compiles again one whose hash changed.
     void rehash() { ++generation_; }
     // Under validation, find hashes a kept program's ranges at every find, not once per generation.
@@ -194,13 +202,16 @@ class ProgramCache {
     uint32_t changed() const { return changed_; }       // programs whose hash changed
     uint32_t recompiled() const { return recompiled_; } // compiles of a key dropped by a write or a changed hash
     uint32_t transients() const { return transients_; } // transient programs compiled
+    size_t remembered_count() const { return remembered_.size(); }
 
   private:
     void drop_all();
+    void forget(uintptr_t begin, uintptr_t end);
 
     const StaticRanges& ranges_;
     HashMap<uint64_t, Program*> programs_;
-    HashMap<uint64_t, uint8_t> dropped_; // the keys dropped and not compiled since
+    HashMap<uint64_t, uint8_t> dropped_;    // the keys dropped and not compiled since
+    HashMap<uint64_t, uint8_t> remembered_; // the G_SETCOMBINE commands run, by address
     Program* transient_ = nullptr;
     uint64_t generation_ = 0;
     bool validate_ = false;

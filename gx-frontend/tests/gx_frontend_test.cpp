@@ -3,6 +3,7 @@
 // those dropped, the materials, combiners and textures, and the projection, viewport, scissor and texture
 // coordinates as Dolphin computes them.
 #include <sonar/gx_frontend.h>
+#include <sonar/render_capture.h>
 
 #include "dff_log.hpp"
 #include "sl_test.hpp"
@@ -29,6 +30,7 @@ struct List {
     List& u32(uint32_t v) { return u16(v >> 16).u16(v); }
     List& f32(float v) { return u32(std::bit_cast<uint32_t>(v)); }
     List& bp(uint32_t value) { return u8(0x61).u32(value); }
+    List& cp(uint32_t reg, uint32_t value) { return u8(0x08).u8(reg).u32(value); }
     List& xf(uint32_t address, std::initializer_list<float> values) {
         u8(0x10).u32(static_cast<uint32_t>(values.size() - 1) << 16 | address);
         for (float v : values)
@@ -43,14 +45,16 @@ struct List {
 // sl_init and the null sink's render module for one test case; sl_shutdown at its end.
 class Library {
   public:
-    Library() {
+    explicit Library(uint32_t render_flags = 0) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gx-frontend-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
         REQUIRE_EQ(sl_init(&init), SL_OK);
-        REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+        sl_render_desc desc{};
+        desc.flags = render_flags;
+        REQUIRE_EQ(sl_render_init(render_flags != 0 ? &desc : nullptr), SL_OK);
     }
     ~Library() { sl_shutdown(); }
     Library(const Library&) = delete;
@@ -220,6 +224,30 @@ TEST_CASE("gx front end: a stream's draws record as views, meshes and transforme
     CHECK_EQ(stats().problems, 0u);
 }
 
+TEST_CASE("gx front end: a recorded draw's material takes its depth test's compare") {
+    Library library(SL_RENDER_CAPTURE_FRAMES);
+    sl_gxf* gxf = standard_frontend();
+    List list;
+    // GXInit's LEQUAL, then LESS: two materials that differ only in their compare.
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    list.bp(0x40000000u | 1u | 1u << 1 | 1u << 4);
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 1).vertex(1, 0, 1).vertex(0, 1, 1);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    const sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.draw_count, 2u);
+    CHECK(f.draws[0].desc.material.id != f.draws[1].desc.material.id);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 2u);
+    CHECK_EQ(int{capture->draws[0].material.depth_compare}, int{SL_DEPTH_LEQUAL});
+    CHECK_EQ(int{capture->draws[1].material.depth_compare}, int{SL_DEPTH_LESS});
+    CHECK_EQ(capture->draws[1].material.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE), 0u);
+    sl_capture_free(capture);
+    sl_gxf_destroy(gxf);
+    CHECK_EQ(stats().problems, 0u);
+}
+
 TEST_CASE("gx front end: a frame shared with another recorder takes later records after the first") {
     Library library;
     sl_gxf* gxf = standard_frontend();
@@ -346,6 +374,103 @@ TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, 
     CHECK_EQ(v[4].position[0], 1.0f); // the shared draw keeps model space
     CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: one front end's state, given to another, decodes the same draws from the same bytes") {
+    Library library(SL_RENDER_CAPTURE_FRAMES);
+    sl_gxf* first = standard_frontend();
+    // Commands that set a register (alpha blending), a vertex format (a matrix index first) and XF memory
+    // (matrix 2 moves x by 7).
+    List setup;
+    setup.bp(0x41000000u | 1u | 1u << 3 | 5u << 5 | 4u << 8);
+    setup.cp(0x50, standard_vertex(true).vcd_lo);
+    setup.xf(0x0018, {1, 0, 0, 7, 0, 1, 0, 0, 0, 0, 1, -5});
+    REQUIRE_EQ(run(first, setup), SL_GX_DL_OK);
+
+    sl_gx_register_state r{};
+    sl_gx_vertex_state v{};
+    std::vector<uint32_t> xf(SL_GXF_XF_MEMORY_WORDS);
+    sl_gxf_get_state(first, &r, &v, xf.data());
+    CHECK_EQ(v.vcd_lo, standard_vertex(true).vcd_lo);
+    CHECK_EQ(xf[0x18 + 3], std::bit_cast<uint32_t>(7.0f));
+    sl_gxf* second = sl_gxf_create(nullptr);
+    REQUIRE(second != nullptr);
+    sl_gxf_set_state(second, &r, &v, xf.data());
+
+    // One draw transformed on the CPU by matrices 2 and 0, one sharing matrix 0.
+    List list;
+    list.draw(SL_GX_TRIANGLES, 3).u8(6).vertex(0, 0, 0).u8(0).vertex(1, 0, 0).u8(6).vertex(0, 1, 0);
+    list.draw(SL_GX_TRIANGLES, 3).u8(0).vertex(0, 0, 1).u8(0).vertex(1, 0, 1).u8(0).vertex(0, 1, 1);
+    REQUIRE_EQ(run(first, list), SL_GX_DL_OK);
+    REQUIRE_EQ(run(second, list), SL_GX_DL_OK);
+
+    // Each front end makes its own materials, so the draws compare by their captures, which describe them.
+    struct Draw {
+        uint32_t view, first, count, xform_count, cls, flags;
+        sl_mat34 world;
+    };
+    const auto draws = [](const sl_resolved_frame& f) {
+        std::vector<Draw> out;
+        for (uint32_t i = 0; i < f.draw_count; ++i) {
+            const sl_draw_desc& d = f.draws[i].desc;
+            Draw draw{f.draws[i].view.id,           d.range.first, d.range.count,      d.xform_count,
+                      static_cast<uint32_t>(d.cls), d.flags,       sl_mat34_identity()};
+            if (d.xform_count == 1)
+                draw.world = f.xforms[d.xforms[0].id - 1];
+            out.push_back(draw);
+        }
+        return out;
+    };
+    const std::vector<Draw> a = draws(record(first));
+    sl_capture* ca = sl_capture_take();
+    const sl_gxf_vertex* vertices = nullptr;
+    const uint32_t count = sl_gxf_recorded_vertices(first, &vertices);
+    const std::vector<sl_gxf_vertex> va(vertices, vertices + count);
+    const std::vector<Draw> b = draws(record(second));
+    sl_capture* cb = sl_capture_take();
+    REQUIRE(ca != nullptr);
+    REQUIRE(cb != nullptr);
+    CHECK_EQ(ca->triangle_count, 2u);
+    sl_capture_difference difference{};
+    CHECK_EQ(sl_capture_compare(ca, cb, nullptr, &difference), 1);
+    sl_capture_free(ca);
+    sl_capture_free(cb);
+    REQUIRE_EQ(sl_gxf_recorded_vertices(second, &vertices), 6u);
+    REQUIRE_EQ(count, 6u);
+    CHECK_EQ(std::memcmp(va.data(), vertices, sizeof(sl_gxf_vertex) * count), 0);
+    CHECK_EQ(va[0].position[0], 7.0f); // matrix 2's
+    REQUIRE_EQ(a.size(), 2u);
+    REQUIRE_EQ(b.size(), a.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        CHECK_EQ(a[i].view, b[i].view);
+        CHECK_EQ(a[i].first, b[i].first);
+        CHECK_EQ(a[i].count, b[i].count);
+        CHECK_EQ(a[i].xform_count, b[i].xform_count);
+        CHECK_EQ(a[i].cls, b[i].cls);
+        CHECK_EQ(a[i].flags, b[i].flags);
+        CHECK(std::memcmp(&a[i].world, &b[i].world, sizeof(sl_mat34)) == 0);
+    }
+    CHECK_EQ(a[0].xform_count, 0u);
+    CHECK_EQ(a[1].xform_count, 1u);
+
+    // NULL outputs are skipped, and a NULL front end leaves the outputs as they are.
+    sl_gx_vertex_state only{};
+    sl_gxf_get_state(first, nullptr, &only, nullptr);
+    CHECK_EQ(only.vcd_lo, v.vcd_lo);
+    sl_gx_register_state untouched{};
+    untouched.bp[0x41] = 0x12345678u;
+    sl_gx_vertex_state untouched_vertex{};
+    untouched_vertex.vcd_lo = 0x1234u;
+    std::vector<uint32_t> untouched_xf(SL_GXF_XF_MEMORY_WORDS, 0xABCDu);
+    sl_gxf_get_state(nullptr, &untouched, &untouched_vertex, untouched_xf.data());
+    CHECK_EQ(untouched.bp[0x41], 0x12345678u);
+    CHECK_EQ(untouched.bp[0x40], 0u);
+    CHECK_EQ(untouched_vertex.vcd_lo, 0x1234u);
+    CHECK_EQ(untouched_xf[0], 0xABCDu);
+    CHECK_EQ(untouched_xf[SL_GXF_XF_MEMORY_WORDS - 1], 0xABCDu);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(second);
+    sl_gxf_destroy(first);
 }
 
 TEST_CASE("gx front end: lines and points draw as quads of their width and size, as Dolphin expands them") {
@@ -806,6 +931,20 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_QUADS, &d, nullptr), 1);
     CHECK_EQ(d.flags,
              SL_MATERIAL_UNLIT | SL_MATERIAL_NO_ALPHA_WRITE | SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
+    // Each depth test between NEVER and ALWAYS is core's compare of the same name.
+    const struct {
+        uint8_t func;
+        sl_depth_compare compare;
+    } compares[] = {{SL_GX_LESS, SL_DEPTH_LESS},     {SL_GX_EQUAL, SL_DEPTH_EQUAL},
+                    {SL_GX_LEQUAL, SL_DEPTH_LEQUAL}, {SL_GX_GREATER, SL_DEPTH_GREATER},
+                    {SL_GX_NEQUAL, SL_DEPTH_NEQUAL}, {SL_GX_GEQUAL, SL_DEPTH_GEQUAL}};
+    for (const auto& c : compares) {
+        m = drawing_material();
+        m.depth_func = c.func;
+        REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, nullptr), 1);
+        CHECK_EQ(int{d.depth_compare}, int{c.compare});
+        CHECK_EQ(d.flags, SL_MATERIAL_UNLIT | SL_MATERIAL_NO_ALPHA_WRITE);
+    }
 
     // Without a combiner, an alpha test one comparison decides becomes a cutoff; one both decide is not drawn.
     m = drawing_material();
@@ -1669,6 +1808,49 @@ TEST_CASE("gx front end: EFB copies run after the draws before them, and bind at
     CHECK_EQ(stats().textures, 0u);
     CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: a stage with a texture map that reads no texel has no texture in its combiner") {
+    // Stage 0 names map 2 at coordinates 1 but reads only the rasterized color and a constant, and uses lookup 0,
+    // which reads map 5; stage 1 reads map 4's color, stage 2 map 6's alpha in its color, stage 3 map 7's alpha.
+    sl_gx_material m = drawing_material();
+    m.stage_count = 4;
+    m.stages[0].color = {SL_GX_CC_ZERO, SL_GX_CC_RASC, SL_GX_CC_KONST, SL_GX_CC_ZERO, 0, 0, 0, 1, 0};
+    m.stages[0].alpha = {SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_RASA, 0, 0, 0, 1, 0};
+    m.stages[0].texmap = 2;
+    m.stages[0].texcoord = 1;
+    m.stages[0].indirect.ind_stage = 0;
+    m.stages[1].color = {SL_GX_CC_ZERO, SL_GX_CC_ZERO, SL_GX_CC_ZERO, SL_GX_CC_TEXC, 0, 0, 0, 1, 0};
+    m.stages[1].alpha = {SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_APREV, 0, 0, 0, 1, 0};
+    m.stages[1].texmap = 4;
+    m.stages[1].texcoord = 0;
+    m.stages[2].color = {SL_GX_CC_ZERO, SL_GX_CC_ZERO, SL_GX_CC_ZERO, SL_GX_CC_TEXA, 0, 0, 0, 1, 0};
+    m.stages[2].alpha = {SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_APREV, 0, 0, 0, 1, 0};
+    m.stages[2].texmap = 6;
+    m.stages[3].color = {SL_GX_CC_ZERO, SL_GX_CC_ZERO, SL_GX_CC_ZERO, SL_GX_CC_CPREV, 0, 0, 0, 1, 0};
+    m.stages[3].alpha = {SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_ZERO, SL_GX_CA_TEXA, 0, 0, 0, 1, 0};
+    m.stages[3].texmap = 7;
+    m.indirect_count = 1;
+    m.ind_stages[0] = {5, 1, 0, 0};
+    sl_material_desc d;
+    sl_combiner_desc c;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    REQUIRE_EQ(c.stage_count, 4u);
+    CHECK_EQ(c.stages[0].texture, SL_COMBINER_NO_TEXTURE);
+    CHECK_EQ(c.stages[0].texcoord, 1u); // kept: an indirect stage's offset reads it
+    CHECK_EQ(c.stages[1].texture, 4u);
+    CHECK_EQ(c.stages[1].texcoord, 0u);
+    CHECK_EQ(c.stages[2].texture, 6u);
+    CHECK_EQ(c.stages[3].texture, 7u);
+    REQUIRE_EQ(c.indirect_count, 1u);
+    CHECK_EQ(c.indirects[0].texture, 5u); // the lookup's own texture, unchanged
+    CHECK_EQ(c.indirects[0].texcoord, 1u);
+
+    // The same stage reading map 2's color takes it.
+    m.stages[0].color.b = SL_GX_CC_TEXC;
+    REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
+    CHECK_EQ(c.stages[0].texture, 2u);
+    CHECK_EQ(c.stages[0].texcoord, 1u);
 }
 
 TEST_CASE("gx front end: indirect texturing goes to the combiner, its lookups' textures bound") {

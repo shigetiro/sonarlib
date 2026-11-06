@@ -84,8 +84,8 @@ class Recorder final : public Visitor {
                      const Scissor& scissor);
     bool record_lights(const Replay& replay);
     bool texture_xforms(const sl_emu64_draw_material& m, uint64_t id, uint32_t base, sl_xform* out, uint32_t& count);
-    void bindings(const sl_emu64_draw_material& m, sl_texture_binding* out, uint32_t& count);
-    bool frame_draw(const sl_mesh_desc& mesh, uint64_t id, const sl_emu64_draw_material& m, bool lit);
+    bool frame_draw(const sl_mesh_desc& mesh, uint64_t id, const sl_emu64_draw_material& m, bool lit,
+                    const sl_emu64_gfx* gfx);
 
     sl_frame* frame_;
     sl_emu64_textures* textures_;
@@ -119,7 +119,6 @@ class Recorder final : public Visitor {
     // A draw's scratch.
     Vector<sl_xform> joints_;
     Vector<sl_instance_section> sections_;
-    Vector<sl_texture_binding> bindings_;
     Vector<sl_xform> texture_xforms_;
     Vector<unsigned char> vertices_;
 };

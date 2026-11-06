@@ -1,9 +1,11 @@
 // emu64's replay (step 4b): compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX,
 // section materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX
-// lists and view changes, and step 5's owner markers and joints' G_MTX addresses. Each expected value is worked by
+// lists and view changes, step 5's owner markers and joints' G_MTX addresses, and step 6j's G_SETCOMBINE as emu64's
+// rewrite of it. Each expected value is worked by
 // hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX,
 // set_position, setup_1tri_2tri_1quad, dl_G_CULLDL, guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL,
-// dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP, seg2k0 and emu64_taskstart_r), never taken from a run.
+// dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP, dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and
+// emu64_taskstart_r), never taken from a run.
 // The matrices hold small integers, so each product is exact.
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>
@@ -781,4 +783,133 @@ TEST_CASE("kit emu64 replay: owner markers reach the visitor in order and end mo
     CHECK_EQ(joint(r.instances[0], 0).address, uintptr_t{0});
     CHECK_EQ(joint(r.instances[1], 0).address, addr(&m1));
     CHECK_EQ(joint(r.instances[2], 0).address, addr(&m1));
+}
+
+// G_SETCOMBINE's words for two modes, as gbi.h's gsDPSetCombineLERP lays them out. modulate: (TEXEL0 - 0) * SHADE + 0,
+// alpha the same, then COMBINED; replace_combine_to_tev rewrites it into modulate_tev, color (ZERO, TEXC, RASC, ZERO)
+// and alpha (ZERO, TEXA, RASA, ZERO), its second cycle passing PREV on. split: (TEXEL0 - PRIMITIVE) * SHADE +
+// ENVIRONMENT, alpha SHADE, whose b is neither zero nor d, so it is left as G_SETCOMBINE_NOTEV.
+namespace {
+
+const Gfx modulate = gfx(0xFC1219FFu, 0xFFFFFE38u);
+const Gfx modulate_tev = gfx(0xD0F2FFF8u, 0xF8AFFFF0u);
+const Gfx split = gfx(0xFC127FFFu, 0x3FFEF838u);
+
+// The material of a triangle after emu64_init and one combine mode.
+sl_emu64_draw_material combined(sl_emu64_materials* m, sl_emu64_textures* t, const Gfx& mode) {
+    sl_emu64_materials_reset(m);
+    sl_emu64_textures_reset(t);
+    sl_emu64_set_combine(m, mode.w0, static_cast<uint32_t>(mode.w1));
+    return material(m, SL_EMU64_DRAW_TRIANGLES);
+}
+
+} // namespace
+
+TEST_CASE("kit emu64 replay: a static G_SETCOMBINE runs as emu64's rewrite of it once it has run, by its address") {
+    Fixture f;
+    const Vtx loads[3] = {S[0], S[1], S[2]};
+    const std::vector<Gfx> list = {
+        vtx(0, 3, loads),
+        modulate,      // 1
+        tri1(0, 1, 2), // section 0
+        split,         // 3
+        tri1(0, 1, 2), // section 1
+        end_dl,
+    };
+    f.add_static(list);
+    f.add_static(loads, 3);
+    const sl_emu64_draw_material plain = combined(f.materials, f.textures, modulate);
+    const sl_emu64_draw_material tev = combined(f.materials, f.textures, modulate_tev);
+    const sl_emu64_draw_material other = combined(f.materials, f.textures, split);
+    CHECK(plain.combine_path != SL_EMU64_COMBINE_TEV);
+    CHECK_EQ(tev.combine_path, SL_EMU64_COMBINE_TEV);
+    CHECK(other.combine_path != SL_EMU64_COMBINE_TEV);
+    const auto sections = [](const Recorder& r) {
+        REQUIRE_EQ(r.instances.size(), size_t{1});
+        REQUIRE_EQ(r.instances[0].sections.size(), size_t{2});
+        return r.instances[0].sections;
+    };
+    const auto one = [](const Recorder& r) {
+        REQUIRE_EQ(r.instances.size(), size_t{1});
+        REQUIRE_EQ(r.instances[0].sections.size(), size_t{1});
+        return r.instances[0].sections[0];
+    };
+
+    // The first task runs both as they are and remembers them; emu64_init's resets before the second keep that, and
+    // the second runs modulate as its rewrite and split, which replace_combine_to_tev leaves, as it is.
+    std::vector<sl_emu64_draw_material> s = sections(f.run(list.data()));
+    CHECK(same(s[0], plain));
+    CHECK(same(s[1], other));
+    CHECK_EQ(f.cache.remembered_count(), size_t{2});
+    for (int task = 0; task < 2; ++task) {
+        s = sections(f.run(list.data()));
+        CHECK(same(s[0], tev));
+        CHECK(same(s[1], other));
+    }
+    CHECK_EQ(f.cache.compiled(), 1u);
+    CHECK(list[1].w0 == modulate.w0 && list[1].w1 == modulate.w1); // the list is not written
+
+    // A write over memory its program read but that holds neither command forgets neither; one over modulate forgets
+    // it alone, and it runs as it is once more.
+    f.cache.mark_written(addr(&list[2]), addr(&list[3]));
+    CHECK_EQ(f.cache.remembered_count(), size_t{2});
+    f.cache.mark_written(addr(&list[1]), addr(&list[2]));
+    CHECK_EQ(f.cache.remembered_count(), size_t{1});
+    s = sections(f.run(list.data()));
+    CHECK(same(s[0], plain));
+    CHECK_EQ(f.cache.recompiled(), 1u); // its program, dropped by the first write
+    s = sections(f.run(list.data()));
+    CHECK(same(s[0], tev));
+
+    // A changed hash forgets the commands in what its program read.
+    Vtx moved[3] = {S[0], S[1], S[2]};
+    const std::vector<Gfx> moving = {vtx(0, 3, moved), modulate, tri1(0, 1, 2), end_dl};
+    f.add_static(moving);
+    f.add_static(moved, 3);
+    CHECK(same(one(f.run(moving.data())), plain));
+    CHECK(same(one(f.run(moving.data())), tev));
+    moved[0].ob[0] = 100;
+    f.cache.rehash();
+    CHECK(same(one(f.run(moving.data())), plain));
+    CHECK_EQ(f.cache.changed(), 1u);
+    CHECK(same(one(f.run(moving.data())), tev));
+}
+
+TEST_CASE("kit emu64 replay: a command run by one program runs as its rewrite in another over the same list") {
+    Fixture f;
+    const Vtx loads[3] = {S[0], S[1], S[2]};
+    const std::vector<Gfx> list = {vtx(0, 3, loads), modulate, tri1(0, 1, 2), end_dl};
+    // The same list called under G_TEXTURE_GEN: the cache's second program for it.
+    const std::vector<Gfx> texgen_call = {texgen_on, call(addr(list.data())), end_dl};
+    f.add_static(list);
+    f.add_static(texgen_call);
+    f.add_static(loads, 3);
+
+    const Recorder first = f.run(texgen_call.data());
+    REQUIRE_EQ(first.instances.size(), size_t{1});
+    REQUIRE_EQ(first.instances[0].sections.size(), size_t{1});
+    CHECK(first.instances[0].program->texture_gen);
+    CHECK(first.instances[0].sections[0].combine_path != SL_EMU64_COMBINE_TEV);
+
+    const Recorder second = f.run(list.data());
+    REQUIRE_EQ(second.instances.size(), size_t{1});
+    CHECK(!second.instances[0].program->texture_gen);
+    REQUIRE_EQ(second.instances[0].sections.size(), size_t{1});
+    CHECK(same(second.instances[0].sections[0], combined(f.materials, f.textures, modulate_tev)));
+    // texgen_call's two, before and after the call, and the list's under G_TEXTURE_GEN and not.
+    CHECK_EQ(f.cache.size(), size_t{4});
+    CHECK_EQ(f.cache.remembered_count(), size_t{1});
+}
+
+TEST_CASE("kit emu64 replay: a transient list's G_SETCOMBINE runs as it is each time") {
+    Fixture f;
+    // Not static: emu64 writes its rewrite over it, but the game writes the list again before it runs again.
+    const std::vector<Gfx> list = {vtx(0, 3, S), modulate, tri1(0, 1, 2), end_dl};
+    const sl_emu64_draw_material plain = combined(f.materials, f.textures, modulate);
+    for (int task = 0; task < 2; ++task) {
+        const Recorder r = f.run(list.data());
+        REQUIRE_EQ(r.draws.size(), size_t{1});
+        CHECK(same(r.draws[0].material, plain));
+    }
+    CHECK_EQ(f.cache.remembered_count(), size_t{0});
 }

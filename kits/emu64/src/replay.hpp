@@ -49,13 +49,25 @@ struct JointMatrices {
     uintptr_t address;
 };
 
-// A model's instance: its joints' matrices, in Model::joints order, and its sections' materials.
+// A draw's textures: binding n of emu64's tile n for each bit n of its material's textures, the zero binding for the
+// slots between, and count one past the last bound.
+struct TileBindings {
+    sl_texture_binding bindings[8];
+    uint32_t count;
+};
+
+// The tiles of textures as they stand, bound for material m.
+void bind_tiles(sl_emu64_textures* textures, const sl_emu64_draw_material& m, TileBindings& out);
+
+// A model's instance: its joints' matrices, in Model::joints order, and its sections' materials and textures, each
+// taken at the section's first draw.
 struct Instance {
     const Program* program;
     uint32_t model;
     const JointMatrices* joints;
     uint32_t joint_count;
     const sl_emu64_draw_material* sections;
+    const TileBindings* textures; // one for each section
     uint32_t section_count;
 };
 
@@ -67,11 +79,13 @@ struct CpuVertex {
     float texcoord[2];
 };
 
-// A CPU draw: its triangles' vertices, three each, a quad as (v0, v1, v2) and (v0, v2, v3).
+// A CPU draw: its triangles' vertices, three each, a quad as (v0, v1, v2) and (v0, v2, v3), and its operation's
+// command.
 struct CpuDraw {
     const CpuVertex* vertices;
     uint32_t count;
     const sl_emu64_draw_material* material;
+    const sl_emu64_gfx* gfx;
 };
 
 // A rectangle: G_TEXRECT's three commands or G_FILLRECT's one.
@@ -97,6 +111,7 @@ struct ReplayCounts {
     uint32_t past_entries = 0; // a load's, hole's or cull's entry at or past 128
     uint32_t holes = 0;        // vertex hole operations run
     uint32_t cpu_draws = 0;    // draws worked out on the CPU
+    uint32_t unremembered = 0; // a static G_SETCOMBINE the cache could not remember, out of memory
 };
 
 class Replay;
@@ -155,7 +170,8 @@ class Replay {
     uintptr_t seg2k0(uintptr_t address);
     Next run_program(const Program& program, const sl_emu64_gfx*& at);
     Next pop_or_end(const sl_emu64_gfx*& at);
-    void state(const sl_emu64_gfx& gfx);
+    void state(const sl_emu64_gfx& gfx, bool in_static);
+    void set_combine(const sl_emu64_gfx& gfx, bool in_static);
     void moveword(const sl_emu64_gfx& gfx);
     void movemem(const sl_emu64_gfx& gfx);
     void matrix(const sl_emu64_gfx& gfx);
@@ -213,6 +229,7 @@ class Replay {
     Vector<uint32_t> order_;
     Vector<JointMatrices> joints_;
     Vector<sl_emu64_draw_material> sections_;
+    Vector<TileBindings> section_textures_;
     Vector<CpuVertex> cpu_;
 };
 

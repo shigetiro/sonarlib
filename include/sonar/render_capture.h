@@ -21,7 +21,7 @@ SL_API void sl_frame_label(sl_frame* frame, uint64_t label);
 
 /* A vertex as the combiner reads it. */
 typedef struct sl_capture_vertex {
-    float clip[4];        /* position in clip space */
+    float clip[4];        /* position in clip space, its z moved by the material's depth offset times w */
     float normal[3];      /* in view space, unit length; 0 where the draw has no normals */
     uint8_t color[2][4];  /* rasterized colors 0 and 1, RGBA8 */
     float texcoord[8][2]; /* texture coordinates 0 to 7, divided by q */
@@ -35,7 +35,11 @@ typedef struct sl_capture_texture {
 } sl_capture_texture;
 
 /* A draw by description. material.combiner points to combiner, or is NULL for the fixed function, and
-   material.debug_name is NULL. */
+   material.debug_name is NULL. What no sink reads is left out: material.flags without SL_MATERIAL_UNLIT, the
+   combiner's alpha_ref[i] zeroed where alpha_comp[i] is SL_COMPARE_ALWAYS or SL_COMPARE_NEVER, and in params every
+   fog_ value zeroed when the combiner's fog is SL_FOG_NONE and depth_bias zeroed without a depth texture. The
+   material's depth_offset is folded into the positions and zeroed here
+   (rendering.md, Captures). */
 typedef struct sl_capture_draw {
     uint32_t draw;  /* the frame's draw, counted in record order with instances' draws among them */
     uint32_t view;  /* index into sl_capture.views */

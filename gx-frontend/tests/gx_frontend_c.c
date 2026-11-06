@@ -1,6 +1,6 @@
 /* Compiled as C11: gx_frontend.h must be valid C, because C ports record GX streams through it. Creates a front
-   end, records nothing into no frame, and reads the native registers of an empty state, a texture coordinate of
-   nothing and the sampler of no texture map. */
+   end, gives and sets its state, records nothing into no frame, and reads the native registers of an empty state, a
+   texture coordinate of nothing and the sampler of no texture map. */
 #include <sonar/gx_frontend.h>
 
 int sl_test_gx_frontend_c(void);
@@ -10,6 +10,7 @@ int sl_test_gx_frontend_c(void) {
     sl_gxf* gxf = sl_gxf_create(&desc);
     if (!gxf)
         return 1;
+    sl_gxf_get_state(gxf, NULL, NULL, NULL);
     sl_gxf_set_state(gxf, NULL, NULL, NULL);
     if (sl_gxf_commands(gxf, NULL, 0, NULL) != SL_GX_DL_OK || sl_gxf_record(gxf, NULL) != SL_ERROR_INVALID_ARGUMENT ||
         sl_gxf_record_more(gxf, NULL) != SL_ERROR_INVALID_ARGUMENT)

@@ -566,6 +566,136 @@ TEST_CASE("a triangle agrees in any rotation that keeps its winding") {
     CHECK_EQ(diff.vertex, 1u);
 }
 
+TEST_CASE("what no sink reads is left out: SL_MATERIAL_UNLIT, the alpha reference of a comparison always or never "
+          "true, the fog's values with fog off and the depth bias without a depth texture") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = position_mesh(triangle, 3);
+    // One triangle drawn with a one-stage combiner that samples nothing, with the material's flags and the draw's
+    // values given.
+    const auto capture_of = [&](const sl_combiner_desc& c, uint32_t flags, const sl_combiner_params& params) {
+        sl_material_desc md{};
+        md.combiner = &c;
+        md.flags = flags;
+        const sl_material material = sl_material_create(&md);
+        REQUIRE(material.id != 0);
+        return capture_frame([&](sl_frame* f, sl_view view, sl_xform xf) {
+            sl_draw_desc d = draw_desc(mesh, material, &xf);
+            d.combiner_params = &params;
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        });
+    };
+    sl_combiner_desc c = one_stage_combiner();
+    c.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    const sl_combiner_params plain{};
+    const Capture a(capture_of(c, 0, plain));
+    REQUIRE(a.get());
+    REQUIRE_EQ(a->draw_count, 1u);
+
+    const Capture unlit(capture_of(c, SL_MATERIAL_UNLIT, plain));
+    REQUIRE(unlit.get());
+    CHECK_EQ(unlit->draws[0].material.flags, 0u);
+    compare(a.get(), unlit.get(), 1);
+
+    // Every fog value with the fog off, and the depth bias with no depth texture.
+    sl_combiner_params unread{};
+    unread.fog_a = 2.5f;
+    unread.fog_c = 0.25f;
+    unread.fog_b_magnitude = 0x40000F;
+    unread.fog_range_k[3] = 0x123;
+    unread.fog_range_center = 320;
+    unread.fog_color[1] = 200;
+    unread.fog_b_shift = 1;
+    unread.depth_bias = 0x10000;
+    const Capture fog_off(capture_of(c, 0, unread));
+    REQUIRE(fog_off.get());
+    compare(a.get(), fog_off.get(), 1);
+
+    // With the fog on, its values are compared.
+    sl_combiner_desc fogged = c;
+    fogged.fog = SL_FOG_LINEAR;
+    sl_combiner_params fog{};
+    fog.fog_a = 1.0f;
+    const Capture fog_a(capture_of(fogged, 0, fog));
+    fog.fog_b_magnitude = 0x40000F;
+    const Capture fog_b(capture_of(fogged, 0, fog));
+    REQUIRE(fog_a.get());
+    REQUIRE(fog_b.get());
+    const sl_capture_difference diff = compare(fog_a.get(), fog_b.get(), 0);
+    CHECK_EQ(diff.field, SL_CAPTURE_PARAMS);
+    CHECK_EQ(diff.triangle, 0u);
+
+    // The alpha reference of a comparison always or never true, while the other comparison's is compared.
+    sl_combiner_desc tested = c;
+    tested.alpha_test = 1;
+    tested.alpha_comp[0] = SL_COMPARE_ALWAYS;
+    tested.alpha_comp[1] = SL_COMPARE_GEQUAL;
+    tested.alpha_ref[1] = 16;
+    const Capture ref_zero(capture_of(tested, 0, plain));
+    tested.alpha_ref[0] = 8;
+    const Capture ref_always(capture_of(tested, 0, plain));
+    REQUIRE(ref_zero.get());
+    REQUIRE(ref_always.get());
+    CHECK_EQ(ref_always->draws[0].combiner.alpha_ref[0], 0u);
+    CHECK_EQ(ref_always->draws[0].combiner.alpha_ref[1], 16u);
+    compare(ref_zero.get(), ref_always.get(), 1);
+    tested.alpha_comp[0] = SL_COMPARE_NEVER;
+    const Capture ref_never(capture_of(tested, 0, plain));
+    REQUIRE(ref_never.get());
+    CHECK_EQ(ref_never->draws[0].combiner.alpha_ref[0], 0u);
+    tested.alpha_comp[0] = SL_COMPARE_ALWAYS;
+    tested.alpha_ref[1] = 17;
+    const Capture ref_other(capture_of(tested, 0, plain));
+    REQUIRE(ref_other.get());
+    const sl_capture_difference other = compare(ref_zero.get(), ref_other.get(), 0);
+    CHECK_EQ(other.field, SL_CAPTURE_MATERIAL);
+}
+
+TEST_CASE("a material's depth offset is in the positions, so it agrees with vertices moved by it") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // A view whose projection doubles w: clip z gains the offset times 2.
+    sl_view_desc vd = plain_view();
+    Mat44 projection;
+    projection.m[3][3] = 2.0f;
+    vd.camera.projection = projection;
+    const auto capture_of = [&](const float* positions, float offset) {
+        const sl_mesh mesh = position_mesh(positions, 3);
+        REQUIRE(mesh.id != 0);
+        sl_material_desc md{};
+        md.depth_offset = offset;
+        const sl_material material = sl_material_create(&md);
+        REQUIRE(material.id != 0);
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 identity;
+        const sl_xform xf = sl_xform_set(f, 0, &identity, 0);
+        const sl_draw_desc d = draw_desc(mesh, material, &xf);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_capture_take();
+    };
+    const float at_half[9] = {0, 0, 0.5f, 1, 0, 0.5f, 0, 1, 0.5f};
+    const float at_zero[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const Capture offset(capture_of(at_half, -0.25f));
+    const Capture moved(capture_of(at_zero, 0.0f));
+    REQUIRE(offset.get());
+    REQUIRE(moved.get());
+    REQUIRE_EQ(offset->triangle_count, 1u);
+    CHECK_EQ(offset->draws[0].material.depth_offset, 0.0f);
+    CHECK_EQ(offset->triangles[0].v[1].clip[2], 0.0f); // 0.5 - 0.25 * 2
+    CHECK_EQ(offset->triangles[0].v[1].clip[3], 2.0f);
+    compare(offset.get(), moved.get(), 1);
+
+    // Offsets that differ by more than the tolerance put the triangle at other depths.
+    const Capture other(capture_of(at_half, -0.25f + 0.01f));
+    REQUIRE(other.get());
+    const sl_capture_difference diff = compare(offset.get(), other.get(), 0);
+    CHECK_EQ(diff.field, SL_CAPTURE_POSITION);
+    CHECK_EQ(diff.triangle, 0u);
+}
+
 TEST_CASE("textures compare by content, whatever their format, and copy targets by size") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

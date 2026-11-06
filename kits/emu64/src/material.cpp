@@ -373,14 +373,27 @@ void rectangle(sl_emu64_materials& m, uint32_t draw, uint8_t tile) {
     m.dirty |= LIGHTING | GEOMETRY;
 }
 
-// The draw's combiner: GX's state with the generators its stages read and the lighting channel, if they read one.
-// Sets out's textures, and its texture matrices for generators 0 and 1 that the stages read below GX's count.
+bool reads(const sl_combiner_unit& u, uint8_t input) {
+    return u.a == input || u.b == input || u.c == input || u.d == input;
+}
+
+// Whether a stage reads its texture's sample, as the GX front end has it: an alpha unit's comparisons of color read the
+// color unit's inputs, which the color unit's reads cover.
+bool reads_texture(const sl_combiner_stage& s) {
+    return reads(s.color, SL_CC_TEXC) || reads(s.color, SL_CC_TEXA) || reads(s.alpha, SL_CA_TEXA);
+}
+
+// The draw's combiner: GX's state with the generators its stages read and the lighting channel, if they read one. A
+// stage that reads no sample has no texture. Sets out's textures, and its texture matrices for generators 0 and 1
+// that the stages read below GX's count.
 void draw_combiner(const sl_emu64_materials& m, sl_combiner_desc& c, sl_emu64_draw_material& out) {
     c = m.combiner;
     uint8_t textures = 0, texcoords = 0;
     bool rasterized = false;
     for (uint8_t i = 0; i < c.stage_count && i < SL_COMBINER_MAX_STAGES; ++i) {
-        const sl_combiner_stage& s = c.stages[i];
+        sl_combiner_stage& s = c.stages[i];
+        if (!reads_texture(s))
+            s.texture = SL_COMBINER_NO_TEXTURE;
         if (s.texture != SL_COMBINER_NO_TEXTURE) {
             textures = static_cast<uint8_t>(textures | 1u << (s.texture & 7));
             if (s.texcoord + 1 > texcoords)

@@ -98,6 +98,7 @@ sl_add_test(core_input TIER unit SOURCES unit/core/input_test.cpp unit/core/inpu
 sl_add_test(core_audio TIER unit SOURCES unit/core/audio_test.cpp unit/core/audio_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_audio_os TIER unit SOURCES unit/core/audio_os_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/render_c.c LIBRARIES sonar_core_internal)
+sl_add_test(core_render_capture TIER unit SOURCES unit/core/render_capture_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_material_cache TIER unit SOURCES unit/core/material_cache_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_os_thread TIER unit SOURCES unit/core/os_thread_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_os_queue TIER unit SOURCES unit/core/os_queue_test.cpp LIBRARIES sonar_core_internal)

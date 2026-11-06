@@ -24,7 +24,8 @@
 // as transforms do.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules.
-// Nothing allocates after init(), except creating resources.
+// Nothing allocates after init(), except creating resources and, with SL_RENDER_CAPTURE_FRAMES, building each
+// frame's capture at submit.
 #pragma once
 
 #include "render/frame.hpp"
@@ -34,6 +35,7 @@
 #include <sonar/base/jobs.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
+#include <sonar/render_capture.h>
 
 #include <atomic>
 #include <cstdint>
@@ -93,6 +95,8 @@ class Renderer {
     void snap_all(Frame* frame);
     sl_result forget(uint64_t owner);
     sl_result submit(Frame* frame);
+    void label(Frame* frame, uint64_t label);
+    sl_capture* capture_take();
 
     // ---- Main thread ----
     sl_result present(float alpha, sl_resolved_frame* out);
@@ -174,6 +178,8 @@ class Renderer {
     uint32_t forget_count_ = 0;
     Vector<Pending> pending_;
     uint32_t pending_count_ = 0;
+    bool capture_frames_ = false;   // SL_RENDER_CAPTURE_FRAMES
+    sl_capture* capture_ = nullptr; // the last frame's, until taken or the next submit
 
     // Slot roles, under mutex_. latest_[1] is the newest submitted frame, held_ the presenter's pair. latched_ is
     // the older serial of the pair the last latch took, UINT64_MAX before one; presents only move past it. A

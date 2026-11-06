@@ -101,6 +101,11 @@ typedef enum sl_gpu_backend {
 /* The GPU sink draws motion vectors beside the main target (sl_render_read_motion); without a GPU that can, it draws
    without them, logged. The null sink ignores it. */
 #define SL_RENDER_MOTION_VECTORS 0x2u
+/* Each submitted frame is flattened into a capture (render_capture.h, sl_capture_take): the module keeps a copy of
+   every mesh's vertices and indices and hashes every texture's texels at creation, and builds the capture at
+   sl_frame_submit on the game thread, which allocates. The frame hash and the sinks are the same with it and
+   without it. */
+#define SL_RENDER_CAPTURE_FRAMES 0x4u
 
 /* What antialiases the GPU sink's main target before it is scaled, at its own resolution (rendering.md,
    Post-processing and upscaling). */

@@ -3,9 +3,11 @@
 // Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a
 // shutdown clears the pointer before it waits for `users` to reach zero, so a call on another thread either sees
 // no instance or finishes with it before it is freed.
+#include "render/capture.hpp"
 #include "render/render.hpp"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/render_capture.h>
 
 #include <atomic>
 #include <mutex>
@@ -231,6 +233,11 @@ sl_result sl_frame_submit(sl_frame* frame) {
     return r ? r->submit(frame) : SL_ERROR_NOT_INITIALIZED;
 }
 
+void sl_frame_label(sl_frame* frame, uint64_t label) {
+    if (Use r; r)
+        r->label(frame, label);
+}
+
 sl_result sl_render_present(float alpha, sl_resolved_frame* out) {
     Use r;
     return r ? r->present(alpha, out) : SL_ERROR_NOT_INITIALIZED;
@@ -284,6 +291,18 @@ void sl_render_get_stats(sl_render_stats* out) {
         r->stats(*out);
     else
         *out = {};
+}
+
+sl_capture* sl_capture_take(void) {
+    Use r;
+    return r ? r->capture_take() : nullptr;
+}
+
+void sl_capture_free(sl_capture* capture) { render::free_capture(capture); }
+
+int sl_capture_compare(const sl_capture* a, const sl_capture* b, const sl_capture_tolerance* tolerance,
+                       sl_capture_difference* difference) {
+    return render::compare_captures(a, b, tolerance, difference);
 }
 
 } // extern "C"

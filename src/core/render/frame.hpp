@@ -126,6 +126,9 @@ struct sl_frame {
     // desc.lights into light_refs, and desc.combiner_params into combiner_params at the draw's own index.
     sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
+    // Per draw: the label current when it was recorded (sl_frame_label), for captures alone.
+    sonar::Vector<uint64_t> labels;
+    uint64_t label = 0;                                        // the current label; 0 at begin
     sonar::Vector<sonar::render::DrawInstance> draw_instances; // per draw
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;

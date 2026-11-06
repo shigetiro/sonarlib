@@ -1,3 +1,4 @@
+#include "render/capture.hpp"
 #include "render/gpu_sink.hpp"
 #include "render/null_sink.hpp"
 #include "render/render.hpp"
@@ -29,7 +30,8 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes) &&
            mesh_particles.resize(caps.frame_meshes) &&
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
-           light_refs.resize(caps.light_refs) && normals.resize(caps.xforms) && has_normal.resize(caps.xforms);
+           light_refs.resize(caps.light_refs) && normals.resize(caps.xforms) && has_normal.resize(caps.xforms) &&
+           labels.resize(caps.draws);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -39,6 +41,7 @@ void sl_frame::begin(uint64_t frame_serial) {
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
+    label = 0;
     hash = 0;
     problems = 0;
 }
@@ -409,6 +412,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !out_normals_.resize(caps_.xforms))
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
+    capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {
         const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
         if (result != SL_OK)
@@ -433,6 +437,9 @@ void Renderer::shutdown() {
     if (!initialized_)
         return;
     jobs_.stop(); // every frame prepared
+    free_capture(capture_);
+    capture_ = nullptr;
+    capture_frames_ = false;
     resources_.meshes.for_each([this](uint32_t id, Mesh&) { sink_->mesh_destroyed(id); });
     resources_.materials.for_each([this](uint32_t id, Material&) { sink_->material_destroyed(id); });
     resources_.textures.for_each([this](uint32_t id, Texture&) { sink_->texture_destroyed(id); });
@@ -454,10 +461,25 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     if (!valid_mesh(desc))
         return {0};
     collect();
+    // For captures, the vertices then the indices, zero where they are NULL, as the GPU sink has them.
+    Vector<uint8_t> data;
+    if (capture_frames_) {
+        const size_t vertex_bytes = size_t{desc.vertex_count} * desc.vertex_stride;
+        const uint32_t index_format = raw(desc.index_format);
+        const size_t index_bytes =
+            index_format == SL_INDEX_NONE ? 0 : size_t{desc.index_count} * (index_format == SL_INDEX_U32 ? 4u : 2u);
+        if (!data.resize(vertex_bytes + index_bytes))
+            return {0};
+        if (desc.vertices && vertex_bytes)
+            std::memcpy(data.data(), desc.vertices, vertex_bytes);
+        if (desc.indices && index_bytes)
+            std::memcpy(data.data() + vertex_bytes, desc.indices, index_bytes);
+    }
     const uint32_t id = resources_.meshes.create();
     if (!id)
         return {0};
     Mesh& m = *resources_.meshes.get(id);
+    m.data = std::move(data);
     m.vertex_count = desc.vertex_count;
     m.vertex_stride = desc.vertex_stride;
     m.index_count = desc.index_count;
@@ -569,6 +591,8 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     t.mip_count = desc.mip_count ? desc.mip_count : 1;
     t.flags = desc.flags;
     copy_name(t.name, desc.debug_name);
+    if (capture_frames_)
+        t.hash = texture_hash(t, desc.data);
     sink_->texture_created(id, t, desc.data);
     textures_.fetch_add(1, std::memory_order_relaxed);
     return {id};
@@ -722,6 +746,11 @@ bool Renderer::recording(const Frame* frame) {
         return true;
     count_problem();
     return false;
+}
+
+void Renderer::label(Frame* frame, uint64_t label) {
+    if (recording(frame))
+        frame->label = label;
 }
 
 Frame* Renderer::frame_begin() {
@@ -894,6 +923,7 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
         *params = *desc.combiner_params;
     }
     frame->draw_instances[frame->draw_count] = from;
+    frame->labels[frame->draw_count] = frame->label;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
     d.view = view;
     d.desc = desc;
@@ -1243,6 +1273,9 @@ sl_result Renderer::submit(Frame* frame) {
     std::sort(frame->snaps.data(), frame->snaps.data() + frame->snap_count);
     std::sort(frame->forgets.data(), frame->forgets.data() + frame->forget_count);
     sink_->submitted(*frame, resources_);
+    // The capture, after the sink's checks and before a worker derives the rest; the last one not taken is freed.
+    free_capture(capture_);
+    capture_ = capture_frames_ ? build_capture(*frame, resources_) : nullptr;
     if (frame->problems) {
         invalid_.fetch_add(1, std::memory_order_relaxed);
         problems_.fetch_add(frame->problems, std::memory_order_relaxed);
@@ -1260,6 +1293,12 @@ sl_result Renderer::submit(Frame* frame) {
     submitted_.fetch_add(1, std::memory_order_relaxed);
     collect();
     return SL_OK;
+}
+
+sl_capture* Renderer::capture_take() {
+    sl_capture* capture = capture_;
+    capture_ = nullptr;
+    return capture;
 }
 
 void Renderer::stats(sl_render_stats& out) const {

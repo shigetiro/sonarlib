@@ -9,6 +9,7 @@
 #include "render/frame.hpp"
 
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/base/vector.hpp>
 #include <sonar/render.h>
 
 #include <cstdint>
@@ -43,6 +44,9 @@ struct Mesh {
     char name[debug_name_max] = {};
     // The highest joint its vertices name (SL_VERTEX_JOINTS' x): 0 without joints or with NULL vertices.
     uint32_t highest_joint = 0;
+    // With SL_RENDER_CAPTURE_FRAMES, its vertices, then its indices, as sl_mesh_create read them, zero where they
+    // were NULL; empty otherwise. For captures alone: sinks have the data at mesh_created.
+    Vector<uint8_t> data;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
     bool released = false;
     uint64_t last_serial = 0;
@@ -96,6 +100,8 @@ struct Texture {
     char name[debug_name_max] = {};
     bool released = false;
     uint64_t last_serial = 0;
+    // With SL_RENDER_CAPTURE_FRAMES, its content hash for captures (render/capture.hpp, texture_hash); 0 otherwise.
+    uint64_t hash = 0;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {

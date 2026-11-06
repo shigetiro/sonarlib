@@ -25,6 +25,7 @@ struct RecordCounts {
     uint32_t singular_views = 0; // a V that cannot be inverted, replaced by the identity
     uint32_t empty_tiles = 0;    // a G_TEXRECT whose tile has a width or height of 0
     uint32_t refused = 0;        // a zero handle or a refusal from core
+    uint32_t instances = 0;      // instances core took
 };
 
 // A joint's key: its capture's address and matrices, and V, by their bits, which sonar::Hash hashes as bytes.

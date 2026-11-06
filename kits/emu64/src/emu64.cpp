@@ -1,0 +1,145 @@
+// emu64's entry points (emu64.h): the kit's parts for one emu64, and each task as emu64_init and emu64_taskstart run
+// it, through the replay (replay.hpp) into the recorder (record.hpp).
+#include <sonar/emu64/emu64.h>
+
+#include "compile.hpp"
+#include "record.hpp"
+#include "replay.hpp"
+
+#include <sonar/base/memory.hpp>
+#include <sonar/base/vector.hpp>
+#include <sonar/emu64/material.h>
+#include <sonar/emu64/texture.h>
+
+#include <cstdint>
+
+namespace {
+
+using namespace sonar::emu64;
+
+// The textures, released by their destructor.
+struct Textures {
+    Textures() : textures(sl_emu64_textures_create()) {}
+    ~Textures() { sl_emu64_textures_destroy(textures); }
+    Textures(const Textures&) = delete;
+    Textures& operator=(const Textures&) = delete;
+
+    sl_emu64_textures* textures;
+};
+
+// The materials on the textures, released by their destructor.
+struct Materials {
+    explicit Materials(sl_emu64_textures* textures) : materials(sl_emu64_materials_create(textures)) {}
+    ~Materials() { sl_emu64_materials_destroy(materials); }
+    Materials(const Materials&) = delete;
+    Materials& operator=(const Materials&) = delete;
+
+    sl_emu64_materials* materials;
+};
+
+} // namespace
+
+// The parts in the order create makes them, which their destructors release in reverse.
+struct sl_emu64 {
+    explicit sl_emu64(uint32_t flags)
+        : materials(textures.textures), cache(ranges), replay(materials.materials, textures.textures, cache) {
+        cache.set_validate((flags & SL_EMU64_VALIDATE) != 0);
+    }
+
+    Textures textures;
+    Materials materials;
+    StaticRanges ranges;
+    ProgramCache cache;
+    Replay replay;
+    sonar::Vector<uint64_t> forgets; // the owners the next task forgets, in the order queued
+    sl_emu64_stats stats{};          // the counts the kit adds up; get_stats takes the cache's from the cache
+};
+
+sl_emu64* sl_emu64_create(uint32_t flags) {
+    sl_emu64* emu = sonar::mem_new<sl_emu64>(flags);
+    if (!emu)
+        return nullptr;
+    if (!emu->textures.textures || !emu->materials.materials) {
+        sonar::mem_delete(emu);
+        return nullptr;
+    }
+    return emu;
+}
+
+void sl_emu64_destroy(sl_emu64* emu) {
+    if (emu)
+        sonar::mem_delete(emu);
+}
+
+void sl_emu64_static_range(sl_emu64* emu, const void* begin, const void* end) {
+    const auto b = reinterpret_cast<uintptr_t>(begin), e = reinterpret_cast<uintptr_t>(end);
+    if (!emu || !begin || !end || b >= e)
+        return;
+    if (!emu->ranges.add(b, e))
+        ++emu->stats.refused;
+}
+
+void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end) {
+    const auto b = reinterpret_cast<uintptr_t>(begin), e = reinterpret_cast<uintptr_t>(end);
+    if (!emu || !begin || !end || b >= e)
+        return;
+    emu->cache.mark_written(b, e);
+}
+
+void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
+    if (!emu || !frame || !gfx)
+        return;
+    sl_emu64_stats& s = emu->stats;
+    for (const uint64_t owner : emu->forgets)
+        if (sl_xform_forget(owner) != SL_OK)
+            ++s.refused;
+    emu->forgets.clear();
+
+    // A task is one of emu64's frames, and starts with emu64_init.
+    sl_emu64_materials_frame(emu->materials.materials);
+    sl_emu64_textures_frame(emu->textures.textures);
+    sl_emu64_materials_reset(emu->materials.materials);
+    sl_emu64_textures_reset(emu->textures.textures);
+    emu->replay.reset();
+
+    // emu64_taskstart.
+    Recorder recorder(frame, emu->textures.textures);
+    if (!emu->replay.run(gfx, recorder))
+        ++s.refused;
+    recorder.finish();
+
+    const ReplayCounts& run = emu->replay.counts();
+    const RecordCounts& recorded = recorder.counts();
+    s.vertex_holes += run.holes;
+    s.cpu_draws += run.cpu_draws;
+    s.refused += uint64_t{run.aborts} + run.bounds + run.list_overflows + run.past_entries + recorded.refused;
+    s.view_overflows += recorded.views_over;
+    s.instances = recorded.instances;
+}
+
+void sl_emu64_forget(sl_emu64* emu, uint64_t owner) {
+    if (!emu || owner == 0)
+        return;
+    // An owner the queue cannot hold is forgotten at once.
+    if (!emu->forgets.push_back(owner) && sl_xform_forget(owner) != SL_OK)
+        ++emu->stats.refused;
+}
+
+void sl_emu64_refresh(sl_emu64* emu) {
+    if (emu)
+        emu->cache.rehash();
+}
+
+void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out) {
+    if (!out)
+        return;
+    if (!emu) {
+        *out = sl_emu64_stats{};
+        return;
+    }
+    *out = emu->stats;
+    out->compiles = emu->cache.compiled();
+    out->recompiles = emu->cache.recompiled();
+    out->list_holes = emu->cache.transients();
+    out->programs = static_cast<uint32_t>(emu->cache.size());
+}

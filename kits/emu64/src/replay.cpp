@@ -547,6 +547,7 @@ bool Replay::load(const Program& p, const Operation& op) {
 }
 
 bool Replay::hole(const Operation& op) {
+    ++counts_.holes;
     const uint32_t vn = op.gfx->w0 & 0xFF, n = (op.gfx->w0 >> 12) & 0xFF;
     const uint32_t v0 = (vn >> 1) - n;
     const auto* src = reinterpret_cast<const unsigned char*>(seg2k0(op.gfx->w1));
@@ -620,6 +621,7 @@ bool Replay::draw(const Program& p, uint32_t index) {
 }
 
 bool Replay::cpu_draw(const Program& p, const Operation& op) {
+    ++counts_.cpu_draws;
     const sl_emu64_draw_material mat = command_byte(*op.gfx) != G_QUAD ? material(SL_EMU64_DRAW_TRIANGLES, 0) : last_;
     const bool using_nonshared = (entries_[op.group].flag & MTX_NONSHARED) != 0;
     cpu_.clear();

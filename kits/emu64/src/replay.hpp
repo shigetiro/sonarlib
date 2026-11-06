@@ -95,6 +95,8 @@ struct ReplayCounts {
     uint32_t bounds = 0; // a task that reached operation_bound
     uint32_t gx_lists = 0;
     uint32_t past_entries = 0; // a load's, hole's or cull's entry at or past 128
+    uint32_t holes = 0;        // vertex hole operations run
+    uint32_t cpu_draws = 0;    // draws worked out on the CPU
 };
 
 class Replay;

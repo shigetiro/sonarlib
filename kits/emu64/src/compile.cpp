@@ -691,7 +691,7 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
     const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(list)) << 1 | (texgen ? 1u : 0u);
     if (Program** found = programs_.find(key)) {
         Program* program = *found;
-        if (program->generation == generation_)
+        if (program->generation == generation_ && !validate_)
             return program;
         program->generation = generation_;
         if (hash_ranges(*program) == program->hash)
@@ -699,6 +699,7 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         ++changed_;
         mem_delete(program);
         programs_.erase(key);
+        (void)dropped_.try_emplace(key, uint8_t{0}); // out of memory, its compile is not counted as a recompile
     }
     Program* program = mem_new<Program>();
     if (!program)
@@ -708,8 +709,11 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         return nullptr;
     }
     ++compiled_;
+    if (dropped_.erase(key))
+        ++recompiled_;
     program->generation = generation_;
     if (program->transient) {
+        ++transients_;
         mem_delete(transient_);
         transient_ = program;
         return program;
@@ -727,6 +731,8 @@ void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
         for (const Range& r : entry.value->ranges) {
             if (r.begin < end && begin < r.end) {
                 if (!dropped.push_back(entry.key)) {
+                    for (auto kept : programs_)
+                        (void)dropped_.try_emplace(kept.key, uint8_t{0});
                     drop_all();
                     return;
                 }
@@ -737,6 +743,7 @@ void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
     for (const uint64_t key : dropped) {
         mem_delete(*programs_.find(key));
         programs_.erase(key);
+        (void)dropped_.try_emplace(key, uint8_t{0});
     }
 }
 

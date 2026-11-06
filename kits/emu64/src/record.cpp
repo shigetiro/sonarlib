@@ -423,6 +423,8 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
     d.id = id;
     if (sl_frame_instance(frame_, view_, &d) != SL_OK)
         ++counts_.refused;
+    else
+        ++counts_.instances;
 }
 
 void Recorder::cpu_draw(const Replay& replay, const CpuDraw& draw) {

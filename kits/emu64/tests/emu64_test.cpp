@@ -1,0 +1,428 @@
+// emu64's entry points on the kit (step 6a) on the null sink, each frame begun and submitted by the test: compiles
+// kept over tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the
+// counted cases and NULL arguments. Each expected value is worked by hand from emu64.c in the Animal Crossing
+// decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
+// run.
+#include <sonar/emu64/emu64.h>
+#include <sonar/sonar.h>
+
+#include "sl_test.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+extern "C" int sl_test_emu64_c(void);
+
+namespace {
+
+using Gfx = sl_emu64_gfx;
+
+// sl_init and the null sink's render module for one test case, with max_views views a frame; sl_shutdown at its end.
+class Library {
+  public:
+    explicit Library(uint32_t max_views = 0) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "kit-emu64-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.max_views = max_views;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+// An emu64, destroyed before the library stops.
+class Emu {
+  public:
+    explicit Emu(uint32_t flags = 0) : emu(sl_emu64_create(flags)) { REQUIRE(emu != nullptr); }
+    ~Emu() { sl_emu64_destroy(emu); }
+    Emu(const Emu&) = delete;
+    Emu& operator=(const Emu&) = delete;
+
+    sl_emu64* emu;
+};
+
+// gbi.h's Vtx as the port lays it out: ob[3], flag, tc[2], then cn[4].
+struct Vtx {
+    int16_t ob[3];
+    uint16_t flag;
+    int16_t tc[2];
+    uint8_t cn[4];
+};
+static_assert(sizeof(Vtx) == 16, "a Vtx is 16 bytes");
+
+// The N64's Mtx as N64Mtx_to_DOLMtx reads it: s16 integer parts, then u16 fractions, element (r, c) at 4c + r.
+struct N64Mtx {
+    int16_t fixed[16];
+    uint16_t frac[16];
+};
+
+N64Mtx n64(const float (&m)[4][4]) {
+    N64Mtx out{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            const float whole = std::floor(m[r][c]);
+            out.fixed[4 * c + r] = static_cast<int16_t>(whole);
+            out.frac[4 * c + r] = static_cast<uint16_t>((m[r][c] - whole) * 65536.0f);
+        }
+    }
+    return out;
+}
+
+constexpr uint32_t cmd(uint32_t byte) { return byte << 24; }
+Gfx gfx(uint32_t w0, uintptr_t w1 = 0) { return Gfx{w0, w1}; }
+uintptr_t addr(const void* p) { return reinterpret_cast<uintptr_t>(p); }
+
+// gsSPVertex: n in bits 12-19 and vn = (v0 + n) << 1 in bits 0-7.
+Gfx vtx(uint32_t v0, uint32_t n, const Vtx* at) { return gfx(cmd(0x01) | n << 12 | (v0 + n) << 1, addr(at)); }
+Gfx tri1(uint32_t a, uint32_t b, uint32_t c) { return gfx(cmd(0x05) | a * 2 << 16 | b * 2 << 8 | c * 2); }
+// G_MTX's type byte: G_MTX_NOPUSH 1, G_MTX_LOAD 2, G_MTX_PROJECTION 4.
+Gfx mtx(uint32_t type, const N64Mtx& m) { return gfx(cmd(0xDA) | type, addr(&m)); }
+constexpr uint32_t mv_load = 0x03, proj_load = 0x06, proj_mul = 0x04;
+Gfx call(const std::vector<Gfx>& to) { return gfx(cmd(0xDE), addr(to.data())); }
+// An owner marker: a G_NOOP of tag SL_EMU64_TAG_OWNER, the owner in w1, 0 closing.
+Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
+Gfx prim(uint32_t color) { return gfx(cmd(0xFA), color); } // G_SETPRIMCOLOR
+// gsDPFillRectangle(ulx, uly, lrx, lry): the lower right in w0, the upper left in w1.
+Gfx fill(uint32_t ulx, uint32_t uly, uint32_t lrx, uint32_t lry) {
+    return gfx(cmd(0xF6) | lrx << 14 | lry << 2, ulx << 14 | uly << 2);
+}
+const Gfx end_dl = gfx(cmd(0xDF));
+const Gfx abort_cmd = gfx(cmd(0x20)); // a command byte outside emu64's table
+
+Vtx vertex(int16_t x, int16_t y, int16_t z) { return Vtx{{x, y, z}, 0, {0, 0}, {0, 0, 127, 0xFF}}; }
+
+// A perspective projection, and V: 2x a rotation about z with (10, 20, 30), as record_test.cpp has them.
+const float pp_rows[4][4] = {{2, 0, 0, 0}, {0, 2, 0, 0}, {0, 0, -3, -4}, {0, 0, -1, 0}};
+const float v_rows[4][4] = {{0, -2, 0, 10}, {2, 0, 0, 20}, {0, 0, 2, 30}, {0, 0, 0, 1}};
+// Two joints' model-views: a translation by (1, 2, 3) and one by (5, 6, 7).
+const float a_rows[4][4] = {{1, 0, 0, 1}, {0, 1, 0, 2}, {0, 0, 1, 3}, {0, 0, 0, 1}};
+const float b_rows[4][4] = {{1, 0, 0, 5}, {0, 1, 0, 6}, {0, 0, 1, 7}, {0, 0, 0, 1}};
+
+// The matrices the lists below load, and a triangle's vertices.
+struct Scene {
+    N64Mtx pp = n64(pp_rows), v = n64(v_rows), a = n64(a_rows), b = n64(b_rows);
+    std::vector<Vtx> verts = {vertex(1, 2, 3), vertex(4, 5, 6), vertex(7, 8, 9)};
+
+    // One program: the projection, V and a joint, then the triangle, a compiled draw when the list and the vertices
+    // are static.
+    std::vector<Gfx> triangle() const {
+        return {mtx(proj_load, pp), mtx(proj_mul, v), mtx(mv_load, a), vtx(0, 3, verts.data()), tri1(0, 1, 2), end_dl};
+    }
+};
+
+template <class T>
+void add_static(sl_emu64* emu, const std::vector<T>& v) {
+    REQUIRE(addr(v.data()) >= 0x10000000u); // seg2k0 takes host pointers as they are
+    sl_emu64_static_range(emu, v.data(), v.data() + v.size());
+}
+
+// A task recorded into a frame begun and submitted here, then presented into r at alpha.
+void task(sl_emu64* emu, const Gfx* list, sl_resolved_frame& r, float alpha = 1.0f) {
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    sl_emu64_task(emu, frame, list);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+}
+
+sl_emu64_stats stats(const sl_emu64* emu) {
+    sl_emu64_stats s;
+    std::memset(&s, 0xFF, sizeof s);
+    sl_emu64_get_stats(emu, &s);
+    return s;
+}
+
+uint64_t problems() {
+    sl_render_stats s{};
+    sl_render_get_stats(&s);
+    return s.problems + s.frames_invalid + s.overflows;
+}
+
+} // namespace
+
+TEST_CASE("kit emu64: the entry points' header compiles as C") {
+    Library library;
+    CHECK_EQ(sl_test_emu64_c(), 0);
+}
+
+TEST_CASE("kit emu64: a static list compiles once over two tasks, and again after a write over its commands") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> list = scene.triangle();
+    const std::vector<Gfx> elsewhere = {end_dl, end_dl};
+    add_static(e.emu, list);
+    add_static(e.emu, scene.verts);
+    add_static(e.emu, elsewhere);
+    sl_resolved_frame r;
+
+    // One list, one program, its triangle one model: an instance in each task.
+    task(e.emu, list.data(), r);
+    task(e.emu, list.data(), r);
+    sl_emu64_stats s = stats(e.emu);
+    CHECK_EQ(s.compiles, 1u);
+    CHECK_EQ(s.recompiles, 0u);
+    CHECK_EQ(s.programs, 1u);
+    CHECK_EQ(s.list_holes, 0u);
+    CHECK_EQ(s.vertex_holes, 0u);
+    CHECK_EQ(s.cpu_draws, 0u);
+    CHECK_EQ(s.instances, 1u);
+    CHECK_EQ(s.refused, 0u);
+    CHECK_EQ(r.draw_count, 1u);
+
+    // A write over memory no program read drops nothing.
+    sl_emu64_written(e.emu, elsewhere.data(), elsewhere.data() + elsewhere.size());
+    task(e.emu, list.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.compiles, 1u);
+    CHECK_EQ(s.recompiles, 0u);
+    CHECK_EQ(s.programs, 1u);
+
+    // A write over its second command drops its program, which the next task compiles again.
+    sl_emu64_written(e.emu, &list[1], &list[2]);
+    CHECK_EQ(stats(e.emu).programs, 0u);
+    task(e.emu, list.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.compiles, 2u);
+    CHECK_EQ(s.recompiles, 1u);
+    CHECK_EQ(s.programs, 1u);
+    CHECK_EQ(s.instances, 1u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: a changed static vertex draws stale until a refresh, and compiles again under validation") {
+    for (const uint32_t flags : {0u, SL_EMU64_VALIDATE}) {
+        Library library;
+        Emu e(flags);
+        Scene scene;
+        const std::vector<Gfx> list = scene.triangle();
+        add_static(e.emu, list);
+        add_static(e.emu, scene.verts);
+        sl_resolved_frame r;
+        task(e.emu, list.data(), r);
+        REQUIRE_EQ(r.draw_count, 1u);
+        const uint32_t first = r.draws[0].desc.mesh.id;
+        CHECK(first != 0u);
+
+        // An unchanged list compiles once, under validation too, whose hash is the same.
+        task(e.emu, list.data(), r);
+        CHECK_EQ(stats(e.emu).compiles, 1u);
+
+        scene.verts[1].ob[0] = 40;
+        task(e.emu, list.data(), r);
+        REQUIRE_EQ(r.draw_count, 1u);
+        sl_emu64_stats s = stats(e.emu);
+        if (flags == 0) {
+            // Drawn stale: the model compiled before the change.
+            CHECK_EQ(s.compiles, 1u);
+            CHECK_EQ(s.recompiles, 0u);
+            CHECK_EQ(r.draws[0].desc.mesh.id, first);
+            sl_emu64_refresh(e.emu);
+            task(e.emu, list.data(), r);
+            REQUIRE_EQ(r.draw_count, 1u);
+            s = stats(e.emu);
+        }
+        // Its hash changed: dropped and compiled again, with a new model.
+        CHECK_EQ(s.compiles, 2u);
+        CHECK_EQ(s.recompiles, 1u);
+        CHECK_EQ(s.programs, 1u);
+        CHECK(r.draws[0].desc.mesh.id != first);
+        CHECK_EQ(problems(), 0u);
+    }
+}
+
+TEST_CASE("kit emu64: a list outside every range compiles transiently, and with models once a range holds it") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> list = scene.triangle();
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+
+    // Transient at each task: its G_VTX a vertex hole and its triangle a CPU draw, a frame mesh, and no program kept.
+    task(e.emu, list.data(), r);
+    task(e.emu, list.data(), r);
+    sl_emu64_stats s = stats(e.emu);
+    CHECK_EQ(s.compiles, 2u);
+    CHECK_EQ(s.list_holes, 2u);
+    CHECK_EQ(s.programs, 0u);
+    CHECK_EQ(s.vertex_holes, 2u);
+    CHECK_EQ(s.cpu_draws, 2u);
+    CHECK_EQ(s.instances, 0u);
+    CHECK_EQ(r.frame_mesh_count, 1u);
+
+    // Its range added: static at its next compile, kept after it.
+    add_static(e.emu, list);
+    task(e.emu, list.data(), r);
+    task(e.emu, list.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.compiles, 3u);
+    CHECK_EQ(s.recompiles, 0u);
+    CHECK_EQ(s.list_holes, 2u);
+    CHECK_EQ(s.programs, 1u);
+    CHECK_EQ(s.vertex_holes, 2u);
+    CHECK_EQ(s.cpu_draws, 2u);
+    CHECK_EQ(s.instances, 1u);
+    CHECK_EQ(r.frame_mesh_count, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: a forgotten owner's instance does not match in the frame after, and the other's does") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        prim(0x10203040), // 2
+        owner(1),
+        mtx(mv_load, scene.a),
+        call(model), // instance SL_ID(1, 0), transform 1
+        owner(0),
+        owner(2),
+        mtx(mv_load, scene.b),
+        call(model), // instance SL_ID(2, 0), transform 2
+        owner(0),
+        end_dl,
+    };
+    add_static(e.emu, list);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+
+    // The second frame: both instances match the first's, and nothing changed blends.
+    task(e.emu, list.data(), r);
+    task(e.emu, list.data(), r, 0.5f);
+    REQUIRE_EQ(r.xform_count, 2u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 2u);
+    CHECK(r.draw_blends == nullptr);
+
+    // The third, after owner 1 is forgotten, with another primitive color, which blends a matched instance's draw.
+    list[2] = prim(0x11213141);
+    sl_emu64_written(e.emu, &list[2], &list[3]);
+    sl_emu64_forget(e.emu, 1);
+    task(e.emu, list.data(), r, 0.5f);
+    REQUIRE_EQ(r.xform_count, 2u);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_FORGET});
+    CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
+    REQUIRE_EQ(r.draw_count, 2u);
+    REQUIRE(r.draw_blends != nullptr);
+    CHECK_EQ(r.draw_blends[0], 0u);
+    CHECK_EQ(r.draw_blends[1], 1u);
+    const sl_emu64_stats s = stats(e.emu);
+    CHECK_EQ(s.instances, 2u);
+    CHECK_EQ(s.refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: a vertex hole, a CPU draw, an abort and a view past max_views each count once") {
+    Library library(1);
+    Emu e;
+    Scene scene;
+    const std::vector<Vtx> moving = scene.verts; // not static: read at replay
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> counted = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),
+        call(model),              // an instance, in view 1
+        vtx(0, 3, moving.data()), // a vertex hole
+        tri1(0, 1, 2),            // a CPU draw, in view 1
+        fill(20, 10, 100, 60),    // the NDC view, past max_views 1
+        abort_cmd,                // ends the task
+        end_dl,
+    };
+    const std::vector<Gfx> two = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),
+        call(model),
+        mtx(mv_load, scene.b),
+        call(model),
+        end_dl,
+    };
+    add_static(e.emu, counted);
+    add_static(e.emu, two);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+
+    task(e.emu, counted.data(), r);
+    CHECK_EQ(r.draw_count, 2u);
+    sl_emu64_stats s = stats(e.emu);
+    CHECK_EQ(s.vertex_holes, 1u);
+    CHECK_EQ(s.cpu_draws, 1u);
+    CHECK_EQ(s.refused, 1u);
+    CHECK_EQ(s.view_overflows, 1u);
+    CHECK_EQ(s.list_holes, 0u);
+    CHECK_EQ(s.instances, 1u);
+
+    // Two instances and nothing counted; the counts stay, and instances is this task's.
+    task(e.emu, two.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.instances, 2u);
+    CHECK_EQ(s.vertex_holes, 1u);
+    CHECK_EQ(s.cpu_draws, 1u);
+    CHECK_EQ(s.refused, 1u);
+    CHECK_EQ(s.view_overflows, 1u);
+
+    // Again: each counted twice from create on, and the last task's one instance alone.
+    task(e.emu, counted.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.instances, 1u);
+    CHECK_EQ(s.vertex_holes, 2u);
+    CHECK_EQ(s.cpu_draws, 2u);
+    CHECK_EQ(s.refused, 2u);
+    CHECK_EQ(s.view_overflows, 2u);
+}
+
+TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
+    Library library;
+    Scene scene;
+    const std::vector<Gfx> list = scene.triangle();
+    sl_emu64_stats s = stats(nullptr); // zeroed
+    const sl_emu64_stats zero{};
+    CHECK_EQ(std::memcmp(&s, &zero, sizeof s), 0);
+
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    sl_emu64_destroy(nullptr);
+    sl_emu64_static_range(nullptr, list.data(), list.data() + list.size());
+    sl_emu64_written(nullptr, list.data(), list.data() + list.size());
+    sl_emu64_task(nullptr, frame, list.data());
+    sl_emu64_forget(nullptr, 1);
+    sl_emu64_refresh(nullptr);
+    sl_emu64_get_stats(nullptr, nullptr);
+
+    Emu e;
+    sl_emu64_get_stats(e.emu, nullptr);
+    sl_emu64_task(e.emu, nullptr, list.data());
+    sl_emu64_task(e.emu, frame, nullptr);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    s = stats(e.emu);
+    CHECK_EQ(std::memcmp(&s, &zero, sizeof s), 0);
+
+    // None of these ranges is added: the list compiles transiently.
+    sl_emu64_static_range(e.emu, nullptr, list.data() + list.size());
+    sl_emu64_static_range(e.emu, list.data(), nullptr);
+    sl_emu64_static_range(e.emu, list.data(), list.data());
+    sl_emu64_static_range(e.emu, list.data() + list.size(), list.data());
+    sl_emu64_written(e.emu, nullptr, list.data());
+    sl_emu64_forget(e.emu, 0);
+    sl_resolved_frame r;
+    task(e.emu, list.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.compiles, 1u);
+    CHECK_EQ(s.list_holes, 1u);
+    CHECK_EQ(s.refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}

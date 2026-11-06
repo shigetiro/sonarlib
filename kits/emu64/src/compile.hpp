@@ -171,7 +171,8 @@ struct Program {
 uint64_t hash_ranges(const Program& program);
 
 // The programs, kept by (list, G_TEXTURE_GEN at entry). A transient program is compiled at each find and kept until
-// the next. A program found stays valid until the next find, mark_written or the cache's end.
+// the next. A program found stays valid until the next find, mark_written or the cache's end. The key of a program
+// dropped by a write or a changed hash is kept until it compiles again, which recompiled() counts.
 class ProgramCache {
   public:
     explicit ProgramCache(const StaticRanges& ranges) : ranges_(ranges) {}
@@ -185,19 +186,25 @@ class ProgramCache {
     void mark_written(uintptr_t begin, uintptr_t end);
     // Hashes every program's ranges again at its next find, which compiles again one whose hash changed.
     void rehash() { ++generation_; }
+    // Under validation, find hashes a kept program's ranges at every find, not once per generation.
+    void set_validate(bool on) { validate_ = on; }
 
-    size_t size() const { return programs_.size(); } // kept programs
-    uint32_t compiled() const { return compiled_; }  // programs compiled
-    uint32_t changed() const { return changed_; }    // programs whose hash changed
+    size_t size() const { return programs_.size(); }    // kept programs
+    uint32_t compiled() const { return compiled_; }     // programs compiled, transient ones included
+    uint32_t changed() const { return changed_; }       // programs whose hash changed
+    uint32_t recompiled() const { return recompiled_; } // compiles of a key dropped by a write or a changed hash
+    uint32_t transients() const { return transients_; } // transient programs compiled
 
   private:
     void drop_all();
 
     const StaticRanges& ranges_;
     HashMap<uint64_t, Program*> programs_;
+    HashMap<uint64_t, uint8_t> dropped_; // the keys dropped and not compiled since
     Program* transient_ = nullptr;
     uint64_t generation_ = 0;
-    uint32_t compiled_ = 0, changed_ = 0;
+    bool validate_ = false;
+    uint32_t compiled_ = 0, changed_ = 0, recompiled_ = 0, transients_ = 0;
 };
 
 } // namespace sonar::emu64

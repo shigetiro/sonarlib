@@ -180,7 +180,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 7a are specified in [Step specs](#step-specs) below. Steps 7b to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7b are specified in [Step specs](#step-specs) below. Steps 7c to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2221,7 +2221,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 
 **7a: draw counts in `sl_render_stats`,** specified in full in [Step 7a](#step-7a-draw-counts-in-sl_render_stats) below.
 
-**7b: the port's measured run.** The roadmap's town replay needs input replays, which no step has made; until one does, the run is the title demo's town, which needs no input. The GX front end drawing the original emu64 runs today only as `--diff`'s second capture; this step gives it a run of its own that draws every frame, in the same build as the kit's.
+**7b: the port's measured run.** The roadmap's town replay needs input replays, which no step has made; until one does, the run is the title demo's town, which needs no input. The GX front end drawing the original emu64 runs today only as `--diff`'s second capture; this step gives it a run of its own that draws every frame, in the same build as the kit's. Specified in full in [Step 7b](#step-7b-the-ports-measured-run) below.
 
 **7c: shared mesh buffers. 7d: per-draw values in storage buffers. 7e: indirect draws.** Each is measured against the step before it and against 7b's reference run.
 
@@ -2293,6 +2293,177 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
   - rendering.md, Frames, Cost: the counts, what they leave out, and the budget's numbers.
   - validation.md: Performance budgets, the counts `gpu_render_budget` prints and checks; Port goldens, Retained models, a merging step reports what it saved as `sl_render_stats`' draw calls, bindings and pushes.
   - roadmap.md: row 7a done.
+
+#### Step 7b: the port's measured run
+
+- **Does:** `sonar/measure.h`, a core module that times a run frame by frame: the game thread hands it each frame after its submit and waits while the main thread presents that frame once, on the GPU sink with no window. Animal Crossing's port gains `--measure`, which measures the title demo from play's first frame to the tick limit, and `--reference`, which draws every emu64 task with the console's emu64 through the SDK's GX units and the GX front end, into the game's own frame, in place of the kit.
+- **Why:** the row asks for the port's CPU time per tick and per present, with the counts, beside the GX front end drawing the original emu64 in the same build, as the baseline that 7c to 7e are measured against, and the M6 exit publishes the same pair for the town replay. Nothing presents a headless run's frames today, so the counts (7a) stay 0, and nothing times the port. The reference runs only as `--diff`'s second capture, which ends at play's first frame and restores the GX state after each task. Timing a run is the same for any port whose game threads run under `os`: one at a time, under its one CPU token. So it is in core, as the goldens' hand-off is (`sonar/goldens.h`), for every port.
+- **Found by a prototype** (a port-side hand-off, `--measure` and `--reference` in the port; never committed):
+  - **The reference is correct.** Through the main front end, every frame, it passes all 16 of `ac_port_goldens`' scenes against the same Dolphin references: the logo's within 0.35% of their pixels and play's within 0.44%, as the kit's do.
+  - **The game runs the same with either renderer.** To play's first frame the reference's line has the same tick, retrace, DVD, audio and sound fields as the play line, and at tick 1200 so do the kit's and the reference's measured lines, which also measure the same 643 frames. The reference's frame hash is the same run after run.
+  - **The run.** The title demo's town is play from tick 557 to 4193, then the title, then a second demo from tick 4371, so the town is ticks 557 to about 4190. One game frame comes each tick.
+  - **The counts are the same run after run.** All but the times were the same, once the run's lines were printed at the limit on the game thread. A first try printed them on the main thread while the game ran on, and there the kit's `compiles` and the reference's GX bytes differed between runs.
+  - **Neither renderer overflows past play's first frame.** No invalid frame, view past 256, refused frame or reference palette overflow up to tick 5000.
+  - **The cost of a test run.** On lavapipe a 1200-tick measured run takes about 7 seconds.
+  - **The town on the default device** (an RTX 3090 on NVIDIA's driver, an Intel Core Ultra 7 265K, the port's RelWithDebInfo build), ticks 557 to 4100, 3539 frames, medians a frame:
+
+    | | game | prepare | present | draws | buffer binds | uniform pushes | storage binds |
+    |---|---|---|---|---|---|---|---|
+    | the kit | 0.41 ms | 0.07 ms | 0.18 ms | 161 | 164 | 488 | 5.9 |
+    | the reference | 2.00 ms | 0.06 ms | 0.18 ms | 150 | 7.7 | 239 | 0 |
+
+    The counts are averages a present. Both have 17 pipeline and 108 texture bindings a present, and one draw call a draw.
+
+    The kit had compiled 151081 programs by tick 1200 (its `compiles`). On lavapipe, whose rendering shares the CPU, the game's medians were 0.37 ms and 1.75 ms, and single presents took up to 690 ms, so tests hold counts, never times.
+- **Settled here:**
+  - **`sonar/measure.h`:**
+    ```c
+    /* Measured runs (validation.md, Performance budgets, Measured runs): a run timed frame by frame on the GPU sink,
+       each frame presented once at alpha 1, so that what the render module counts at its presents (sl_render_stats)
+       is the same run after run.
+
+       Frames. The game thread calls sl_measure_frame after each sl_frame_submit it measures, and waits there while the
+       main thread, in sl_measure_serve, presents the frame (sl_render_present: the main target, with no window). No
+       later frame can be submitted meanwhile.
+
+       Times, on the host's monotonic clock, in nanoseconds:
+       - game: from one sl_measure_frame's return to the next call: what the game did for the next frame, its recording
+         and submit included. Under os (os.h) the game threads run one at a time, under its one CPU token.
+       - prepare: sl_render_stats' prepare_ns from the end of the previous present to the end of the frame's: the render
+         worker's preparation of the frame.
+       - present: sl_render_present's own work, its time less the present_wait_ns it adds.
+       The first frame has no game or prepare time: its game time has no start, and its prepare holds the frames
+       submitted before it. Each time's median is of the first max_frames frames timed, its count, total and maximum of
+       every one. */
+
+    typedef struct sl_measure_time {
+        uint64_t count;     /* frames timed */
+        uint64_t total_ns;
+        uint64_t median_ns; /* the lower of the middle two for an even count; 0 for none */
+        uint64_t max_ns;
+    } sl_measure_time;
+
+    typedef struct sl_measure_stats {
+        uint64_t frames; /* frames presented */
+        sl_measure_time game;
+        sl_measure_time prepare;
+        sl_measure_time present;
+    } sl_measure_stats;
+
+    /* Starts measuring, keeping up to max_frames of each time for the medians, allocated now: nothing allocates after.
+       SL_ERROR_NOT_INITIALIZED while render is stopped, SL_ERROR_ALREADY_INITIALIZED while open,
+       SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a max_frames of 0,
+       SL_ERROR_OUT_OF_MEMORY. Main thread, after sl_render_init. */
+    SL_API sl_result sl_measure_open(uint32_t max_frames);
+
+    /* The frame submitted last: waits until sl_measure_serve has presented it. After a stop it returns SL_OK at once,
+       timing nothing; after a failed present, that present's error at once. SL_ERROR_NOT_INITIALIZED while not open.
+       Game thread, after each sl_frame_submit measured and before the next; one thread at a time. */
+    SL_API sl_result sl_measure_frame(void);
+
+    /* Presents each frame sl_measure_frame hands over, once, until sl_measure_stop: SL_OK then; a present begun is
+       finished and timed first. A failed present's error, after which it measures nothing. SL_ERROR_NOT_INITIALIZED
+       while not open. Main thread. */
+    SL_API sl_result sl_measure_serve(void);
+
+    /* Stops measuring: sl_measure_serve returns, and a frame waiting for a present not begun returns, untimed. Ignored
+       while not open. Any thread. */
+    SL_API void sl_measure_stop(void);
+
+    /* The times so far. SL_ERROR_NOT_INITIALIZED while not open, SL_ERROR_INVALID_ARGUMENT for a NULL out. Any
+       thread. */
+    SL_API sl_result sl_measure_get_stats(sl_measure_stats* out);
+
+    /* Stops measuring, waits for sl_measure_frame calls to return and frees what open allocated. sl_shutdown does this
+       too, before the renderer. Main thread, not while sl_measure_serve runs. */
+    SL_API void sl_measure_close(void);
+    ```
+  - **The module as built** (`src/core/measure.cpp`), like the goldens' hand-off: one mutex and one condition variable; the game thread posts its frame and waits, and the main thread takes it, presents, times and marks it done. A frame taken is always finished. Each time is kept in an array of `max_frames` values, allocated at open with a scratch array the size of one. `sl_measure_get_stats` copies each into the scratch array under the mutex and takes its median with `std::nth_element`, so it allocates nothing. The game time is read with `sl_time_now_ns` at the call's entry, before the lock, and its start when the call returns. That is the host clock, which only the time source, the presenter and performance counters read (`sonar/base/time.h`). These are performance counters, and the game never sees them.
+  - **`ac_port --measure`:**
+    - It runs headless and deterministic, as a plain run does, but on the GPU sink with no window. Play's first frame does not end it.
+    - After `sl_render_init` the main thread opens the module with the tick limit as `max_frames`, at most `UINT32_MAX`, and serves until the run ends.
+    - The GX glue's `ac_frame_end` calls `ac_measure_frame` after its submit and `ac_emu64_frame_submitted`. From the frame that holds play's first task on, that calls `sl_measure_frame` and keeps `sl_tick_count()` at the first call and at the latest.
+    - **At the limit,** `stop_at_limit`, on the game thread:
+      - when play's first frame has not come, it prints the `limit` line and exits 1, as today;
+      - otherwise it calls `sl_measure_stop` and prints, from `sl_measure_get_stats` and `sl_render_get_stats`:
+        ```
+        ac_port: measure <kit|reference> frames <n> ticks <n> game <median> <max> <total> prepare <median> <max> <total>
+            present <median> <max> <total> draws <n> calls <n> pipelines <n> buffers <n> textures <n> storage <n> pushes <n>
+        ```
+        on one line. Times are in nanoseconds. `ticks` runs from the first measured frame's tick to the last's, the span the game's total covers, so the CPU time a tick is the total over the ticks. The counts are `sl_render_stats`' totals, all the run's presents being the measured ones.
+      - Then the report line, named `measured`, with the play line's fields, and exit 0.
+
+      Printing on the game thread at the limit, which is a retrace, makes both lines the same run after run. No present runs then, since the game thread waits in `sl_measure_frame` for each.
+    - `sl_measure_serve` failing prints its error and exits 1, and so does `sl_measure_frame` failing.
+    - With `--window`, `--goldens` or `--diff` it is refused, exit 2.
+  - **`ac_port --reference`:**
+    - **The kit is gone.** The kit is not created, and every call the glue makes on it is skipped: `emu64_refresh`'s, `emu64_texture_cache_data_entry_set`'s, `ac_emu64_written`'s and `ac_emu64_forget_actor`'s. The owner markers are not written, so the game's lists are the console's, and `unowned` stays 0. The report line's kit fields read 0.
+    - **The console's emu64 instead.** The emu64 entry points the game calls go to the console's emu64, the reference, in the console's order, as `--diff`'s reference task calls them: `emu64_init`, `emu64_set_ucode_info` and `emu64_set_first_ucode` latched and called before the task, then `emu64_taskstart` and `emu64_cleanup`; `emu64_refresh`, `emu64_texture_cache_data_entry_set` and `emu64_set_aflags` at once.
+    - **Into the game's own frame.** `emu64_taskstart` takes the open frame with `ac_frame_task`, as the kit's task does, and runs the reference's task only when the frame was given. The reference's GX goes to the main front end, recorded into the game's frame after the draws before it and before those after it. The GX state it leaves stays, as on the console, where `--diff` restores it.
+    - **The reference's buffers.** `OSInit` carves them from the arena under `--reference` as under `--diff`, so the heaps start 0x14400 bytes later and the frame hash is the reference's own.
+    - **Its line.** It is named `reference` where the kit's is named `play`, and ends with ` palette-overflows <n>`, emu64's palettes refused past its buffer (`emu64_ref_palette_overflows`). The `measured` line ends with it too under `--reference`.
+    - **The flags it takes.** With `--measure`, the measure line reads `reference`. With `--goldens`, the reference's frames are captured. With `--window`, `--diff` or `--validate`, it is refused, exit 2.
+  - **The baseline** in the port's notes:
+    - **The runs:** `--measure` and `--measure --reference` with `--ticks 4100`, the town to just before its end, on the default device, three runs of each.
+    - **Each figure:** the median of the three runs'.
+    - **What it gives:**
+      - the frames and ticks;
+      - the medians and maxima of the three times;
+      - the CPU time a tick, the game's total over the ticks;
+      - each count, a present.
+    - **Where it ran:** the host, its GPU and driver, and the build type.
+- **Files:** sonarlib's `include/sonar/measure.h`, `src/core/measure.cpp`, `src/core/CMakeLists.txt`, `src/core/runtime/init.cpp` (`sl_shutdown`), `tests/gpu/measure_test.cpp`, `tests/CMakeLists.txt`, `tests/unit/core/c_headers.c`, and the docs below. The port's `port/adapter/main.c`, `emu64_glue.c`, `dolphin_gx.c`, `dolphin_os.c`, `ac_port.h` and `include/port/emu64_glue.h`; `port/tests/measure_test.cmake` and `goldens_test.cmake`; `port/CMakeLists.txt`; `port/README.md` and `port/NOTES.md`.
+- **Behavior kept:**
+  - In sonarlib, every frame hash, pixel, readback, golden and counter; no other module changes.
+  - In the port, the play line, `ac_port_play`, `ac_port_diff`, `ac_port_window`, the kit's goldens and `ac_seam_audit`'s counts are unchanged. Without the two flags nothing new runs.
+- **Leaves out:**
+  - Presenting between frames at a display's rate. The measured run presents each frame once, and the 144 Hz and 360 Hz presents are step 9's and the M6 exit's.
+  - The town replay and input replays: the title demo's town stands in.
+  - Holding the port's times to a budget: no reference machine profile runs them (validation.md, Performance budgets). Tests hold counts and never times.
+  - Times frame by frame in a file, and the overlay showing them.
+  - A test of a failed present, which the GPU sink cannot be made to fail on demand.
+  - `--reference` in a window, and moving the reference out of `ac_port` (step 10).
+- **Proof:**
+  - **`gpu_measure`,** a new gpu-tier test on the 64 x 64 target, a game thread (`std::thread`) submitting frames of 3 draws of one mesh while the main thread serves:
+    - "gpu measure: each frame presented once, timed and counted": 10 frames, the game thread sleeping 2 ms before each submit after the first, then stopping; serve returns `SL_OK`. Checks:
+      - `frames` 10;
+      - `game.count` and `prepare.count` 9, `present.count` 10;
+      - the game's median at least 2 ms, and every median at most its maximum, and that at most its total;
+      - `sl_render_stats` with `frames_submitted` and `frames_presented` 10 and `draws` 30.
+    - "gpu measure: medians of the first max_frames, the rest in counts, totals and maxima": opened with 4, 10 frames, the first five 1 ms apart and the rest 50 ms. The game's count is 9, its median under 50 ms and its maximum at least 50 ms.
+    - "gpu measure: a frame waiting at the stop returns untimed, later ones at once, and close forgets": a frame posted with no one serving returns `SL_OK` at a stop from the main thread, with `frames` 0. The next returns at once. After close, `sl_measure_frame` and `sl_measure_get_stats` give `SL_ERROR_NOT_INITIALIZED`, and open works again.
+    - "gpu measure: open, frame, serve and stats refuse what they cannot do":
+      - open before `sl_render_init` gives `SL_ERROR_NOT_INITIALIZED`;
+      - open on the null sink gives `SL_ERROR_UNSUPPORTED`;
+      - a `max_frames` of 0 gives `SL_ERROR_INVALID_ARGUMENT`;
+      - a second open gives `SL_ERROR_ALREADY_INITIALIZED`;
+      - frame, serve and stats while not open give `SL_ERROR_NOT_INITIALIZED`;
+      - a NULL out gives `SL_ERROR_INVALID_ARGUMENT`.
+  - **`core_c_headers`** includes `sonar/measure.h`.
+  - **`ac_port_measure`,** a new port test (`port/tests/measure_test.cmake`). It runs through SDL's offscreen driver and lavapipe, and is skipped without the disc or lavapipe. It imports the disc and runs:
+    - **five runs:**
+      - `ac_port` once and `--reference` once;
+      - `--measure --ticks 1200` twice;
+      - `--measure --reference --ticks 1200` twice.
+    - **The plain `--reference` run:**
+      - exits 0 with a `reference` line;
+      - its tick, retrace, DVD, audio, loud, dsp and sound fields are the play line's;
+      - its `palette-overflows` is 0.
+    - **Each measured run:**
+      - exits 0 with one measure line and one `measured` line;
+      - its two runs' lines are the same once the nine times are taken out;
+      - `frames`, `ticks`, `draws` and `calls` are above 0;
+      - `invalid`, `problems`, `overflows` and the GX glue's five counts are 0, and so are the kit's `refused` and `views`, and the reference's `palette-overflows`.
+    - **The kit's and the reference's measured runs** have the same `frames` and `ticks`, and the same tick, retrace, DVD, audio, loud, dsp and sound fields.
+    - It prints every line.
+  - **`ac_port_goldens`** runs the port's capture a second time with `--reference`, into `goldens/port-reference`, and compares it with the same Dolphin references. All 16 scenes pass, as the kit's do.
+  - **The baseline:** the port's notes give the numbers above (Settled here), from runs of the step as built.
+  - **Gates:** dev `check-tests`; `gpu`; ci-clang with 0 warnings; clang-format. The port's `ctest` against the new library, with the disc, Dolphin and lavapipe, and none skipped.
+- **Docs:**
+  - validation.md, Performance budgets: measured runs (`sonar/measure.h`), what each time holds, that tests hold their counts and not their times, and that a port's numbers are its baseline in its notes, not yet held to a budget. Port goldens: the reference's goldens.
+  - architecture.md, Threads: the exception that a port's goldens and measured runs make, where the game thread waits in `sl_goldens_frame` or `sl_measure_frame` for the main thread's present.
+  - porting-model.md: "A port's measured run", after "A port's goldens": the flag, the GPU sink with no window, `sl_measure_frame` after each submit from where the measured part begins, `sl_measure_serve` on the main thread, the stop and the lines printed on the game thread at the end, and a reference run where the port keeps the original renderer.
+  - roadmap.md: the 7b paragraph points here; "Steps 2a to 7b are specified", "Steps 7c to 10"; row 7b done.
 
 ## M7: JSystem and Twilight Princess
 

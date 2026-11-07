@@ -1,6 +1,7 @@
 /* Compiled as C11: every public header must be valid C, because C game code calls the API directly (D8). */
 #include <sonar/base/endian.h>
 #include <sonar/dump.h>
+#include <sonar/goldens.h>
 #include <sonar/log.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
@@ -28,10 +29,12 @@ int sl_test_c_headers(void) {
     size_t length = 0;
     const int no_file = sl_log_file_path(NULL, 0, &length) == SL_ERROR_NOT_FOUND;
     sl_window_desc window = {.title = "c-test", .pacing = SL_PACING_LIMITER, .frame_limit = {60, 1}};
+    sl_golden_key key = {.name = "frame", .value = 1};
+    sl_golden_rect shown = {.x = 0, .y = 0, .width = 640, .height = 480};
     int ok = missing.id == 0 && no_file && !sl_runtime_is_running() && sl_tick_count() == 0 && bytes[0] == 1 &&
              sl_load_be32(bytes) == 0x01020304u && sl_is_initialized() && !sl_window_is_initialized() &&
              sl_window_create(&window).id == 0 && sl_dump_pending() == 0 && !sl_render_is_initialized() &&
-             SL_ID(1, 0) != 0;
+             SL_ID(1, 0) != 0 && sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED;
 #ifdef SONAR_WITH_UI
     ok = ok && !sl_ui_is_initialized() && sl_ui_handle_event(NULL) == 0;
 #endif

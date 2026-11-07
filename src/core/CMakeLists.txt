@@ -23,6 +23,7 @@ add_library(sonar_core STATIC
     fs/save_format.cpp
     fs/save_store.cpp
     fs/user_dirs.cpp
+    goldens.cpp
     input/bindings.cpp
     input/input.cpp
     input/input_api.cpp

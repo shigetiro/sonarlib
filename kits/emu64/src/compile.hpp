@@ -160,6 +160,7 @@ struct Program {
     Vector<Range> ranges; // what a static program read: its commands, then each load's vertices
     uint64_t hash = 0;    // of ranges
     uint64_t generation = 0;
+    uint64_t serial = 0; // the cache's compiles counted from 1 when it was compiled, so programs sort by compile order
     Counts counts;
 };
 
@@ -186,7 +187,9 @@ class ProgramCache {
 
     // The program for list under texture_gen, compiled when there is none; nullptr when out of memory.
     Program* find(const sl_emu64_gfx* list, bool texture_gen);
-    // Drops each program that read memory in [begin, end), and forgets the commands remembered in it.
+    // Drops each program that read memory in [begin, end), in the order they were compiled, and forgets the commands
+    // remembered in it. The order releases their models' handles, which later compiles take again first in, first
+    // out, so it keeps those handles, and frame hashes, from depending on where the host places the lists.
     void mark_written(uintptr_t begin, uintptr_t end);
     // Whether the G_SETCOMBINE at command has run.
     bool remembered(const sl_emu64_gfx* command) const;
@@ -205,6 +208,7 @@ class ProgramCache {
     size_t remembered_count() const { return remembered_.size(); }
 
   private:
+    // Drops every program in the map's order: for the cache's end and for running out of memory.
     void drop_all();
     void forget(uintptr_t begin, uintptr_t end);
 
@@ -214,6 +218,7 @@ class ProgramCache {
     HashMap<uint64_t, uint8_t> remembered_; // the G_SETCOMBINE commands run, by address
     Program* transient_ = nullptr;
     uint64_t generation_ = 0;
+    uint64_t serial_ = 0; // the last program's Program::serial
     bool validate_ = false;
     uint32_t compiled_ = 0, changed_ = 0, recompiled_ = 0, transients_ = 0;
 };

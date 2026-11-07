@@ -13,5 +13,8 @@ int sl_test_vi_c(void) {
         return 2;
     if (sl_vi_set_post_retrace_callback(NULL) != on_retrace)
         return 3;
+    sl_vi_pan pan = {0, 0, 0, 0};
+    if (sl_vi_get_pan(&pan) != SL_ERROR_NOT_FOUND)
+        return 5;
     return sl_vi_wait_for_retrace() == SL_ERROR_NOT_INITIALIZED ? 0 : 4;
 }

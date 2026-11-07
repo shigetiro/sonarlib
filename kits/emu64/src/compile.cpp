@@ -5,6 +5,7 @@
 #include <sonar/base/hash.h>
 #include <sonar/base/memory.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -714,6 +715,7 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
     if (dropped_.erase(key))
         ++recompiled_;
     program->generation = generation_;
+    program->serial = ++serial_;
     if (program->transient) {
         ++transients_;
         mem_delete(transient_);
@@ -729,11 +731,15 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
 
 void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
     forget(begin, end);
-    Vector<uint64_t> dropped;
+    struct Dropped {
+        uint64_t serial;
+        uint64_t key;
+    };
+    Vector<Dropped> dropped;
     for (auto entry : programs_) {
         for (const Range& r : entry.value->ranges) {
             if (r.begin < end && begin < r.end) {
-                if (!dropped.push_back(entry.key)) {
+                if (!dropped.push_back({entry.value->serial, entry.key})) {
                     for (auto kept : programs_)
                         (void)dropped_.try_emplace(kept.key, uint8_t{0});
                     drop_all();
@@ -743,10 +749,12 @@ void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
             }
         }
     }
-    for (const uint64_t key : dropped) {
-        mem_delete(*programs_.find(key));
-        programs_.erase(key);
-        (void)dropped_.try_emplace(key, uint8_t{0});
+    // The map's order follows the keys' host addresses; compile order does not.
+    std::sort(dropped.begin(), dropped.end(), [](const Dropped& a, const Dropped& b) { return a.serial < b.serial; });
+    for (const Dropped& d : dropped) {
+        mem_delete(*programs_.find(d.key));
+        programs_.erase(d.key);
+        (void)dropped_.try_emplace(d.key, uint8_t{0});
     }
 }
 

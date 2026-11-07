@@ -1,6 +1,6 @@
 // The video kit on the runtime's retrace clock in deterministic mode: the kit's lifetime, the retrace count, the
-// pre- and post-retrace callbacks around the flush, the latched frame buffer and black, and with os the callbacks
-// in interrupt context and the threads waiting on them.
+// pre- and post-retrace callbacks around the flush, the latched frame buffer and black, the pan, and with os the
+// callbacks in interrupt context and the threads waiting on them.
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/vi/vi.h>
@@ -243,6 +243,43 @@ TEST_CASE("the TV format is the desc's, folded as VIGetTvFormat folds it; DTV fo
     REQUIRE_EQ(sl_os_settings_set(&settings), SL_OK);
     CHECK_EQ(sl_vi_dtv_status(), 1u);
     REQUIRE_EQ(sl_os_settings_set(&saved), SL_OK);
+}
+
+TEST_CASE("the pan is VIConfigurePan's rectangle at once, none before the first, forgotten by init and shutdown") {
+    Runtime rt;
+    REQUIRE(rt.running);
+    REQUIRE_EQ(sl_vi_init(nullptr), SL_OK);
+    sl_vi_pan pan{1, 2, 3, 4};
+    CHECK_EQ(sl_vi_get_pan(&pan), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(pan.x, 1u); // untouched
+    CHECK_EQ(sl_vi_get_pan(nullptr), SL_ERROR_INVALID_ARGUMENT);
+
+    // VIConfigure's whole frame buffer, then jsyswrap.cpp's VIConfigurePan(20, 6, 598, 464), each with no flush.
+    sl_vi_configure_pan(0, 0, 640, 480);
+    REQUIRE_EQ(sl_vi_get_pan(&pan), SL_OK);
+    CHECK_EQ(pan.x, 0u);
+    CHECK_EQ(pan.y, 0u);
+    CHECK_EQ(pan.width, 640u);
+    CHECK_EQ(pan.height, 480u);
+    sl_vi_configure_pan(20, 6, 598, 464);
+    REQUIRE_EQ(sl_vi_get_pan(&pan), SL_OK);
+    CHECK_EQ(pan.x, 20u);
+    CHECK_EQ(pan.y, 6u);
+    CHECK_EQ(pan.width, 598u);
+    CHECK_EQ(pan.height, 464u);
+    // Every field to its full width, none spilling into the next.
+    sl_vi_configure_pan(0xFFFF, 1, 0xFFFF, 2);
+    REQUIRE_EQ(sl_vi_get_pan(&pan), SL_OK);
+    CHECK_EQ(pan.x, 0xFFFFu);
+    CHECK_EQ(pan.y, 1u);
+    CHECK_EQ(pan.width, 0xFFFFu);
+    CHECK_EQ(pan.height, 2u);
+
+    sl_vi_shutdown();
+    CHECK_EQ(sl_vi_get_pan(&pan), SL_ERROR_NOT_FOUND);
+    sl_vi_configure_pan(1, 2, 3, 4);
+    REQUIRE_EQ(sl_vi_init(nullptr), SL_OK);
+    CHECK_EQ(sl_vi_get_pan(&pan), SL_ERROR_NOT_FOUND);
 }
 
 namespace {

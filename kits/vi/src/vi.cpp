@@ -23,6 +23,9 @@ struct State {
     std::atomic<bool> flush_pending{false};
     std::atomic<void*> current{nullptr};
     std::atomic<int> black_in_effect{0};
+    // VIConfigurePan's rectangle, x in bits 0-15, y, width and height above it, once pan_set is.
+    std::atomic<uint64_t> pan{0};
+    std::atomic<bool> pan_set{false};
 };
 
 State& state() {
@@ -41,6 +44,8 @@ void reset(State& s, uint32_t tv_format, int black) {
     s.flushed_black.store(black, std::memory_order_relaxed);
     s.flush_pending.store(false, std::memory_order_relaxed);
     s.current.store(nullptr, std::memory_order_relaxed);
+    s.pan_set.store(false, std::memory_order_relaxed);
+    s.pan.store(0, std::memory_order_relaxed);
     s.black_in_effect.store(black, std::memory_order_release);
 }
 
@@ -121,6 +126,27 @@ uint32_t sl_vi_tv_format(void) {
     if (format == SL_VI_TV_DEBUG_PAL)
         return SL_VI_TV_PAL;
     return format;
+}
+
+void sl_vi_configure_pan(uint16_t x, uint16_t y, uint16_t width, uint16_t height) {
+    State& s = state();
+    s.pan.store(uint64_t{x} | uint64_t{y} << 16 | uint64_t{width} << 32 | uint64_t{height} << 48,
+                std::memory_order_relaxed);
+    s.pan_set.store(true, std::memory_order_release);
+}
+
+sl_result sl_vi_get_pan(sl_vi_pan* out) {
+    if (!out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    State& s = state();
+    if (!s.pan_set.load(std::memory_order_acquire))
+        return SL_ERROR_NOT_FOUND;
+    const uint64_t pan = s.pan.load(std::memory_order_relaxed);
+    out->x = static_cast<uint16_t>(pan);
+    out->y = static_cast<uint16_t>(pan >> 16);
+    out->width = static_cast<uint16_t>(pan >> 32);
+    out->height = static_cast<uint16_t>(pan >> 48);
+    return SL_OK;
 }
 
 uint32_t sl_vi_dtv_status(void) {

@@ -142,6 +142,11 @@ if(SONAR_WITH_SDL3)
     if(TARGET gpu_render)
         target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")
     endif()
+    # Port goldens (goldens.h): captures served on the main thread for a game thread's frames, with no window.
+    sl_add_test(gpu_goldens TIER gpu SOURCES gpu/goldens_test.cpp LIBRARIES sonar::core)
+    if(TARGET gpu_goldens)
+        target_compile_definitions(gpu_goldens PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_goldens")
+    endif()
     # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
     # The GX scenes come through the front end, which sonarlib's tests may link (architecture.md rule 5).
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
@@ -180,8 +185,8 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_device gpu_gx_textures gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window
-             oracle)
+    foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui
+             gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -193,6 +198,11 @@ if(SONAR_WITH_SDL3)
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
         if(SONAR_LAVAPIPE_ICD)
             set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
+            # The goldens render there too, with no window.
+            if(TEST gpu_goldens)
+                set_property(TEST gpu_goldens APPEND PROPERTY ENVIRONMENT
+                    "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SDL_VIDEO_DRIVER=offscreen")
+            endif()
             # The virtual window test needs no display server there either.
             if(TEST gpu_window)
                 set_property(TEST gpu_window APPEND PROPERTY ENVIRONMENT

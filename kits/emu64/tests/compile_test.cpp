@@ -3,7 +3,10 @@
 // joints and sections, calls, owner markers and step 5's model ends, a list's end past its range or past 1<<20
 // commands, and the program cache. Each expected value is worked by hand from emu64.c in the Animal Crossing
 // decompilation (dl_func_tbl, dl_G_VTX, set_position, setup_1tri_2tri_1quad and each command's handler) and the port's
-// command views (gbi_views.h, gbi_extensions_views.h), never taken from a run.
+// command views (gbi_views.h, gbi_extensions_views.h), never taken from a run. The cache drops what a write drops in
+// compile order, so their handles go to later compiles in that order whatever the lists' addresses.
+#include <sonar/base/handle_pool.hpp>
+#include <sonar/base/hash_map.hpp>
 #include <sonar/emu64/gfx.h>
 #include <sonar/sonar.h>
 
@@ -1047,4 +1050,72 @@ TEST_CASE("kit emu64 compile: the cache keeps a program per list and G_TEXTURE_G
     REQUIRE(cache.find(transient.data(), false) != nullptr);
     CHECK_EQ(cache.compiled(), 6u);
     CHECK_EQ(cache.size(), 1u);
+}
+
+TEST_CASE("kit emu64 compile: a write drops programs in compile order, whose handles go to the next compiles in it") {
+    Library library;
+    std::vector<Vtx> verts = {shared(1), shared(2), shared(3)};
+    // Four lists back to back, each drawing the vertices, each under G_TEXTURE_GEN and not: eight keys.
+    std::vector<Gfx> lists;
+    for (int i = 0; i < 4; ++i) {
+        lists.push_back(vtx(0, 3, verts.data()));
+        lists.push_back(tri1(0, 1, 2));
+        lists.push_back(end_dl);
+    }
+    const std::vector<Gfx> other = {vtx(0, 3, verts.data()), tri1(2, 1, 0), end_dl};
+    emu64::StaticRanges ranges;
+    add_static(ranges, verts);
+    add_static(ranges, lists);
+    add_static(ranges, other);
+    auto key = [&](int k) {
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&lists[size_t(k / 2) * 3])) << 1 | uint64_t(k % 2);
+    };
+
+    // Two keys whose map, inserted first then second as the cache inserts them, iterates the second first: the
+    // order in which the cache dropped them before.
+    int first = -1, second = -1;
+    for (int a = 0; a < 8 && first < 0; ++a) {
+        for (int b = 0; b < 8 && first < 0; ++b) {
+            if (a == b)
+                continue;
+            sonar::HashMap<uint64_t, int> map;
+            REQUIRE(map.try_emplace(key(a), a).inserted);
+            REQUIRE(map.try_emplace(key(b), b).inserted);
+            if ((*map.begin()).value == b) {
+                first = a;
+                second = b;
+            }
+        }
+    }
+    REQUIRE(first >= 0);
+    const auto list = [&](int k) { return &lists[size_t(k / 2) * 3]; };
+
+    emu64::ProgramCache cache(ranges);
+    emu64::Program* a = cache.find(list(first), first % 2 != 0);
+    REQUIRE(a != nullptr);
+    emu64::Program* b = cache.find(list(second), second % 2 != 0);
+    REQUIRE(b != nullptr);
+    REQUIRE_EQ(a->models.size(), 1u);
+    REQUIRE_EQ(b->models.size(), 1u);
+    const uint32_t a_mesh = sonar::handle_index(a->models[0].mesh.id);
+    const uint32_t a_model = sonar::handle_index(a->models[0].model.id);
+    const uint32_t b_mesh = sonar::handle_index(b->models[0].mesh.id);
+    const uint32_t b_model = sonar::handle_index(b->models[0].model.id);
+    CHECK(a_mesh != b_mesh);
+    CHECK(a_model != b_model);
+
+    // A write over the vertices drops both. Released with no frame in flight, their handles' slots are freed at
+    // once, in drop order, and taken again first in, first out: the next compile takes the first compiled's.
+    cache.mark_written(reinterpret_cast<uintptr_t>(&verts[0]), reinterpret_cast<uintptr_t>(&verts[1]));
+    CHECK_EQ(cache.size(), 0u);
+    emu64::Program* c = cache.find(other.data(), false);
+    REQUIRE(c != nullptr);
+    emu64::Program* d = cache.find(other.data(), true);
+    REQUIRE(d != nullptr);
+    REQUIRE_EQ(c->models.size(), 1u);
+    REQUIRE_EQ(d->models.size(), 1u);
+    CHECK_EQ(sonar::handle_index(c->models[0].mesh.id), a_mesh);
+    CHECK_EQ(sonar::handle_index(c->models[0].model.id), a_model);
+    CHECK_EQ(sonar::handle_index(d->models[0].mesh.id), b_mesh);
+    CHECK_EQ(sonar::handle_index(d->models[0].model.id), b_model);
 }

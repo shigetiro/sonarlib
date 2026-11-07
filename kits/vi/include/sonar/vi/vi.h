@@ -10,7 +10,7 @@
 
    The frame buffer and black are latched as the console latched them: a set waits for VIFlush, and the flush
    takes effect at the next retrace. They present nothing, since frames go through render; the kit reports them,
-   so a port's presenter can follow them.
+   so a port's presenter can follow them. So does the pan, the rectangle of the frame buffer the VI shows.
 
    Every function but init and shutdown is lock-free and safe on any thread and in the callbacks. */
 #ifndef SONAR_VI_VI_H
@@ -28,6 +28,13 @@ SL_EXTERN_C_BEGIN
 #define SL_VI_TV_EURGB60 5
 
 typedef void (*sl_vi_retrace_callback)(uint32_t count); /* VIRetraceCallback */
+
+/* The rectangle of the frame buffer the VI shows, in its pixels from the top-left: VIConfigurePan's xOrg, yOrg,
+   width and height. */
+typedef struct sl_vi_pan {
+    uint16_t x, y;
+    uint16_t width, height;
+} sl_vi_pan;
 
 typedef struct sl_vi_desc {
     uint32_t tv_format; /* SL_VI_TV_*: the disc's region, as the port knows it */
@@ -66,6 +73,12 @@ SL_API int sl_vi_black(void);
 /* VIGetTvFormat: the desc's format, with DEBUG read as NTSC and DEBUG_PAL as PAL, as VIGetTvFormat folds them. Any
    thread. */
 SL_API uint32_t sl_vi_tv_format(void);
+/* VIConfigurePan: the rectangle of the frame buffer the VI shows, at once. A port's VIConfigure sets it to the whole
+   frame buffer, as the SDK's does. Init and shutdown forget it. Any thread. */
+SL_API void sl_vi_configure_pan(uint16_t x, uint16_t y, uint16_t width, uint16_t height);
+/* The pan last configured, in out. SL_ERROR_NOT_FOUND before the first sl_vi_configure_pan since init or shutdown,
+   SL_ERROR_INVALID_ARGUMENT for a NULL out. Any thread. */
+SL_API sl_result sl_vi_get_pan(sl_vi_pan* out);
 /* VIGetDTVStatus: 1 while sl_os_settings' component_cable is on, 0 otherwise. Any thread. */
 SL_API uint32_t sl_vi_dtv_status(void);
 

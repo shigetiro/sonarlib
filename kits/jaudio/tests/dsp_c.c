@@ -1,6 +1,7 @@
-/* Compiled as C11: jaudio/dsp.h and jaudio/nas_rom.h must be valid C. sl_test_jaudio_dsp_c runs with the kit started
-   and not yet set up. */
+/* Compiled as C11: jaudio/dsp.h, jaudio/nas_rom.h and jaudio/jaudio1.h must be valid C. sl_test_jaudio_dsp_c runs with
+   the kit started and not yet set up. */
 #include <sonar/jaudio/dsp.h>
+#include <sonar/jaudio/jaudio1.h>
 #include <sonar/jaudio/nas_rom.h>
 
 int sl_test_jaudio_dsp_c(void);
@@ -25,4 +26,18 @@ int sl_test_jaudio_nas_rom_c(void) {
     if (sizeof(sl_jaudio_nas_entry) != 0x10 || sizeof(sl_jaudio_nas_loop) != 0x30)
         return 1;
     return sl_jaudio_nas_rom_layout(&desc, &size) == SL_ERROR_INVALID_ARGUMENT ? 0 : 2;
+}
+
+int sl_test_jaudio_jaudio1_c(void);
+
+int sl_test_jaudio_jaudio1_c(void) {
+    sl_jaudio_file_desc desc = {.data = NULL};
+    size_t size = 0;
+    if (sizeof(sl_jaudio_ibnk_vmap) != 0x10 ||
+        sizeof(sl_jaudio_ibnk_bank) != sizeof(uintptr_t) * (1 + SL_JAUDIO_IBNK_SLOTS))
+        return 1;
+    return sl_jaudio_ibnk_layout(&desc, &size) == SL_ERROR_INVALID_ARGUMENT &&
+                   sl_jaudio_wsys_layout(&desc, &size) == SL_ERROR_INVALID_ARGUMENT
+               ? 0
+               : 2;
 }

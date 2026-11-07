@@ -33,6 +33,7 @@ add_library(sonar_core STATIC
     log/crash.cpp
     log/log_api.cpp
     log/log_file.cpp
+    measure.cpp
     mem/arena.cpp
     mem/image.cpp
     os/cpu.cpp

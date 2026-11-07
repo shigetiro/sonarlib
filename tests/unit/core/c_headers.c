@@ -3,6 +3,7 @@
 #include <sonar/dump.h>
 #include <sonar/goldens.h>
 #include <sonar/log.h>
+#include <sonar/measure.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -34,7 +35,8 @@ int sl_test_c_headers(void) {
     int ok = missing.id == 0 && no_file && !sl_runtime_is_running() && sl_tick_count() == 0 && bytes[0] == 1 &&
              sl_load_be32(bytes) == 0x01020304u && sl_is_initialized() && !sl_window_is_initialized() &&
              sl_window_create(&window).id == 0 && sl_dump_pending() == 0 && !sl_render_is_initialized() &&
-             SL_ID(1, 0) != 0 && sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED;
+             SL_ID(1, 0) != 0 && sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED &&
+             sl_measure_frame() == SL_ERROR_NOT_INITIALIZED;
 #ifdef SONAR_WITH_UI
     ok = ok && !sl_ui_is_initialized() && sl_ui_handle_event(NULL) == 0;
 #endif

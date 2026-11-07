@@ -172,7 +172,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 6m (done) | The boot jingle: JAudio1's banks and wave sets (IBNK, WSYS), which other GameCube games share, converted by sonarlib | The jingle's converted structures equal the console's field by field; `--window` plays it at boot |
 | 6n (done) | The first port goldens: `sl-capture` runs Dolphin on the player's disc and compares, `sonar/goldens.h` writes a port's frames for scenes keyed by the game's state, and the fade's byte order is the console's | `ac_port_goldens`: the logo's fade-in, hold and fade-out and the title demo to play's 80th frame against Dolphin at 1x with enhancements off, every scene within 0.44%; `tools_capture`, `gpu_goldens` |
 | 7a (done) | Draw counts in `sl_render_stats`: the draws, draw calls, bindings and uniform pushes the GPU sink encodes at each present | `gpu_render` against counts worked by hand: in order and batched, past a push's instances, indexed, textured, skinned in two views, two passes, a present repeated and the 2D layer without a window; `core_render` on the null sink; `gpu_window` for the 2D layer in a window; `gpu_render_budget` prints and checks them; every frame hash, pixel and golden unchanged |
-| 7b | The port's measured run: CPU time per tick and per present with the counts, and a run whose every frame the console's emu64 draws through the GX front end, in the same build | Both deterministic, their counts the same run after run; the reference run passes the goldens; the first numbers, the baseline for 7c to 7e, in the port's notes |
+| 7b (done) | The port's measured run: CPU time per tick and per present with the counts, and a run whose every frame the console's emu64 draws through the GX front end, in the same build | Both deterministic, their counts the same run after run; the reference run passes the goldens; the first numbers, the baseline for 7c to 7e, in the port's notes |
 | 7c | Shared mesh buffers: retained meshes of one stride and index size in shared device buffers, drawn from their base vertex | The frame hash, the goldens and a GPU readback unchanged; `buffer_binds` fall. `gpu_render_budget` and 7b's runs measured against the step before and against the GX front end drawing the original emu64, in the same build |
 | 7d | Per-draw values in storage buffers: transforms, colors, combiner values and texture matrices, read by instance | As 7c; `uniform_pushes` fall |
 | 7e | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
@@ -2301,7 +2301,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 - **Found by a prototype** (a port-side hand-off, `--measure` and `--reference` in the port; never committed):
   - **The reference is correct.** Through the main front end, every frame, it passes all 16 of `ac_port_goldens`' scenes against the same Dolphin references: the logo's within 0.35% of their pixels and play's within 0.44%, as the kit's do.
   - **The game runs the same with either renderer.** To play's first frame the reference's line has the same tick, retrace, DVD, audio and sound fields as the play line, and at tick 1200 so do the kit's and the reference's measured lines, which also measure the same 643 frames. The reference's frame hash is the same run after run.
-  - **The run.** The title demo's town is play from tick 557 to 4193, then the title, then a second demo from tick 4371, so the town is ticks 557 to about 4190. One game frame comes each tick.
+  - **The run.** The title demo's town is play from tick 557 to 4193, then the title, then a second demo from tick 4371, so the town is ticks 557 to about 4190. One game frame comes nearly every tick: to tick 4100, 3539 frames over 3542 ticks.
   - **The counts are the same run after run.** All but the times were the same, once the run's lines were printed at the limit on the game thread. A first try printed them on the main thread while the game ran on, and there the kit's `compiles` and the reference's GX bytes differed between runs.
   - **Neither renderer overflows past play's first frame.** No invalid frame, view past 256, refused frame or reference palette overflow up to tick 5000.
   - **The cost of a test run.** On lavapipe a 1200-tick measured run takes about 7 seconds.
@@ -2314,7 +2314,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 
     The counts are averages a present. Both have 17 pipeline and 108 texture bindings a present, and one draw call a draw.
 
-    The kit had compiled 151081 programs by tick 1200 (its `compiles`). On lavapipe, whose rendering shares the CPU, the game's medians were 0.37 ms and 1.75 ms, and single presents took up to 690 ms, so tests hold counts, never times.
+    The kit had compiled 151007 programs by tick 1200 (its `compiles`, as built). As built, the counts are the prototype's and the times within the spread of its runs (the port's notes, Measured runs). On lavapipe, whose rendering shares the CPU, the game's medians were 0.37 ms and 1.75 ms, and single presents took up to 690 ms, so tests hold counts, never times.
 - **Settled here:**
   - **`sonar/measure.h`:**
     ```c

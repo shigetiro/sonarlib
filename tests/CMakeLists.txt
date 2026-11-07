@@ -162,6 +162,8 @@ if(SONAR_WITH_SDL3)
     if(TARGET gpu_goldens)
         target_compile_definitions(gpu_goldens PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_goldens")
     endif()
+    # Measured runs (measure.h): each frame of a game thread presented once and timed on the main thread, no window.
+    sl_add_test(gpu_measure TIER gpu SOURCES gpu/measure_test.cpp LIBRARIES sonar::core)
     # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
     # The GX scenes come through the front end, which sonarlib's tests may link (architecture.md rule 5).
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
@@ -200,8 +202,8 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui
-             gpu_window oracle)
+    foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_measure gpu_present gpu_render gpu_render_budget gpu_scenes
+             gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -216,6 +218,10 @@ if(SONAR_WITH_SDL3)
             # The goldens render there too, with no window.
             if(TEST gpu_goldens)
                 set_property(TEST gpu_goldens APPEND PROPERTY ENVIRONMENT
+                    "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SDL_VIDEO_DRIVER=offscreen")
+            endif()
+            if(TEST gpu_measure)
+                set_property(TEST gpu_measure APPEND PROPERTY ENVIRONMENT
                     "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SDL_VIDEO_DRIVER=offscreen")
             endif()
             # The virtual window test needs no display server there either.

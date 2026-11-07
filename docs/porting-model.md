@@ -344,6 +344,17 @@ A port proves its pictures against Dolphin running the player's own disc ([valid
 
 Where the game seeds random numbers from the clock, the port takes the reference's seed from `sl-capture`'s trace. A scene that fails is a finding to settle, in the game's edits, a kit or the front end, never by loosening the tolerance.
 
+## A port's measured run
+
+A port times its own frames with `sonar/measure.h` ([validation.md](validation.md), Performance budgets, Measured runs), as the merging steps that follow M6 need. Its run is a flag of its own (Animal Crossing's `--measure`):
+
+- **The run.** It is headless and deterministic, as the port's plain run is, but on the GPU sink with no window. The main thread opens the module after `sl_render_init`, with the tick limit as the most frames to keep for the medians, and calls `sl_measure_serve`, which presents each frame handed over, once.
+- **The frames.** The port's glue calls `sl_measure_frame` after each `sl_frame_submit`, from the frame where the measured part begins (in Animal Crossing, the one that holds play's first task). The game thread waits there until the frame is presented, so no later frame is submitted meanwhile, and each frame's counts are its own.
+- **The end.** At the tick limit, on the game thread, the port calls `sl_measure_stop` and prints its line from `sl_measure_get_stats` and `sl_render_get_stats`: the frames and ticks measured, each time's median, maximum and total, and what the presents drew. Printed there, at a retrace, everything but the times is the same run after run, and a test holds those.
+- **The reference.** Where a kit compiles a middleware's models, the port keeps the original middleware too, drawing every frame through the GX front end in place of the kit, in the same build (Animal Crossing's `--reference`, the console's emu64). It is measured the same way, so each step that merges draws is measured against the step before it and against the original. It is checked as the kit is, by the port's goldens and by a run whose game is the plain run's.
+
+The port's notes keep the numbers of a stated host, its GPU, driver and build type, as its baseline.
+
 ## Planning a port with zkit
 
 zkit already reads a decompilation's symbols, splits, units and objdiff report. It gives port planning three things:

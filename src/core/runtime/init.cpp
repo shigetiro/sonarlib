@@ -12,6 +12,7 @@
 
 #include <sonar/fs.h>
 #include <sonar/goldens.h>
+#include <sonar/measure.h>
 #include <sonar/os.h>
 #include <sonar/sonar.h>
 
@@ -63,6 +64,7 @@ void sl_shutdown(void) {
     sonar::audio_shutdown();
     sonar::input_shutdown();
     sl_goldens_close(); // before the renderer it reads back
+    sl_measure_close(); // and the renderer it presents
     sonar::render_shutdown();
     sonar::window_shutdown();
     sonar::runtime_shutdown();

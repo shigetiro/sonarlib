@@ -1146,6 +1146,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
+        out.draws = draws_.load(std::memory_order_relaxed);
+        out.draw_calls = draw_calls_.load(std::memory_order_relaxed);
+        out.pipeline_binds = pipeline_binds_.load(std::memory_order_relaxed);
+        out.buffer_binds = buffer_binds_.load(std::memory_order_relaxed);
+        out.texture_binds = texture_binds_.load(std::memory_order_relaxed);
+        out.storage_binds = storage_binds_.load(std::memory_order_relaxed);
+        out.uniform_pushes = uniform_pushes_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -1388,7 +1395,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
                    uint32_t v, const Mapping& map, uint8_t target, const PreparedDraws& prepared, uint32_t first);
-    void push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
+    bool push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
                        const MeshMirror& mesh, const MaterialMirror* material, GenerateUniforms& last,
                        uint32_t& last_size, uint32_t& last_slot, bool& blend_pushed) const;
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
@@ -1520,6 +1527,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool list_stale_ = false;  // the list lacks a pipeline made, or names one that failed or is invalid
     std::atomic<uint32_t> made_{0};
     std::atomic<uint32_t> warmed_{0};
+    // What draw_view() encoded for the frames' draws (sl_render_stats), each view's added at its end.
+    std::atomic<uint64_t> draws_{0};
+    std::atomic<uint64_t> draw_calls_{0};
+    std::atomic<uint64_t> pipeline_binds_{0};
+    std::atomic<uint64_t> buffer_binds_{0};
+    std::atomic<uint64_t> texture_binds_{0};
+    std::atomic<uint64_t> storage_binds_{0};
+    std::atomic<uint64_t> uniform_pushes_{0};
     bool table_full_logged_ = false;     // game thread
     bool samplers_full_logged_ = false;  // game thread
     bool present_failed_logged_ = false; // main thread
@@ -3212,8 +3227,9 @@ bool GpuSink::drawable(const sl_view_desc& view) {
 }
 
 // Pushes a combiner draw's generators and the blended matrices it gives them (GenerateUniforms) after its transforms
-// and any blend, unless they repeat what was last pushed there; none for a material without generators.
-void GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
+// and any blend, unless they repeat what was last pushed there: a material without generators pushes a block of none.
+// True when it pushed.
+bool GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
                             const MeshMirror& mesh, const MaterialMirror* material, GenerateUniforms& last,
                             uint32_t& last_size, uint32_t& last_slot, bool& blend_pushed) const {
     GenerateUniforms g{};
@@ -3242,13 +3258,14 @@ void GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     const uint32_t size = static_cast<uint32_t>(offsetof(GenerateUniforms, rows) + count * sizeof g.rows[0]);
     const uint32_t slot = mesh.layout.vertex_blend ? 2 : 1;
     if (slot == last_slot && size == last_size && std::memcmp(&g, &last, size) == 0)
-        return;
+        return false;
     device_->push_uniforms(cmd, gpu::ShaderStage::vertex, slot, &g, size);
     std::memcpy(&last, &g, size);
     last_size = size;
     last_slot = slot;
     if (slot == 1)
         blend_pushed = false; // pushed over
+    return true;
 }
 
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
@@ -3331,6 +3348,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // Skinned draws read the frame's transforms and their handles from storage buffers, bound for the first.
     const SkinRefs& refs = skin_refs_[current.slot];
     bool skin_bound = false;
+    // What this view encodes for its draws, added to the sink's counts at its end (sl_render_stats).
+    uint64_t draws = 0, draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0, storage_binds = 0,
+             uniform_pushes = 0;
     const uint32_t* order = current.order.data();
     for (uint32_t k = current.view_first[v], end = current.view_first[v + 1], next = first_batch; k < end; ++next) {
         // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
@@ -3362,6 +3382,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                     plain.color[3] = blended->color.w;
                 }
                 device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
+                ++uniform_pushes;
                 return;
             }
             CombinerUniforms fs = prepared.combiner[entry.uniforms];
@@ -3373,20 +3394,26 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 fs.fog_range_scale = 2.0f / vp.width;
             }
             device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
+            ++uniform_pushes;
         };
         if (pipelines[0] != bound) {
             device_->bind_pipeline(pass, pipelines[0]);
             bound = pipelines[0];
+            ++pipeline_binds;
         }
         push_fragment(false, nullptr);
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
         if (&mesh != bound_mesh && !particles) {
             const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset}, previous_vertices(mesh)};
             device_->bind_vertex_buffers(pass, 0, bindings, mesh.layout.vertex_blend ? 2 : 1);
-            if (mesh.indices)
+            ++buffer_binds;
+            if (mesh.indices) {
                 device_->bind_index_buffer(pass, {mesh.indices, mesh.index_offset}, mesh.index_size);
+                ++buffer_binds;
+            }
             if (mesh.layout.vertex_blend && !blend_pushed) {
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &blend_, sizeof blend_);
+                ++uniform_pushes;
                 blend_pushed = true;
                 if (generate_slot == 1)
                     generate_slot = 0;
@@ -3396,11 +3423,13 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         if (skinned && !skin_bound) {
             gpu::Buffer* const buffers[3] = {skin_transforms_.data, refs.data, skin_transforms_.previous};
             device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, motion ? 3 : 2);
+            ++storage_binds;
             skin_bound = true;
         }
-        if (entry.combiner && !particles)
+        if (entry.combiner && !particles &&
             push_generate(cmd, frame, frame.draws[batch[0]].desc, mesh, entry.generates, generate, generate_size,
-                          generate_slot, blend_pushed);
+                          generate_slot, blend_pushed))
+            ++uniform_pushes;
         // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.
         if (entry.has_samplers && entry.samplers != bound_set) {
             const SamplerSet& set = prepared.sampler_sets[entry.samplers];
@@ -3409,6 +3438,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 bindings[t] = {set.textures[t] ? device_texture(*set.textures[t]) : white_, set.samplers[t]};
             if (std::memcmp(bindings, bound_samplers, set.count * sizeof bindings[0]) != 0) {
                 device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, set.count);
+                ++texture_binds;
                 std::memcpy(bound_samplers, bindings, set.count * sizeof bindings[0]);
             }
             bound_set = entry.samplers;
@@ -3514,6 +3544,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             else
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs,
                                        static_cast<uint32_t>(n * sizeof vs.clip[0]));
+            ++uniform_pushes;
             if (lighting) {
                 // The registers are the blended draw's, which may differ from its batch's.
                 const sl_combiner_params* params = (blended ? *blended : frame.draws[batch[0]].desc).combiner_params;
@@ -3524,6 +3555,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 const uint32_t slot = mesh.layout.vertex_blend ? 3 : 2;
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, slot, &lu,
                                        static_cast<uint32_t>(offsetof(LightUniforms, eye) + n * sizeof lu.eye[0]));
+                ++uniform_pushes;
                 if (slot == generate_slot)
                     generate_slot = 0; // pushed over
             }
@@ -3534,19 +3566,23 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                     device_->draw_indexed(pass, elements, n, first, 0, 0);
                 else
                     device_->draw(pass, elements, n, first, 0);
+                ++draw_calls;
             };
             if (bound != pipelines[0]) {
                 device_->bind_pipeline(pass, pipelines[0]);
                 bound = pipelines[0];
+                ++pipeline_binds;
             }
             push_fragment(false, blended);
             draw_range();
             if (entry.pass_count == 2) {
                 device_->bind_pipeline(pass, pipelines[1]);
                 bound = pipelines[1];
+                ++pipeline_binds;
                 push_fragment(true, blended);
                 draw_range();
             }
+            draws += n;
         };
         const uint8_t* blends = frame.draw_blends;
         if (particles) {
@@ -3557,6 +3593,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset + skip},
                                                     {previous.buffer, previous.offset + skip}};
             device_->bind_vertex_buffers(pass, 0, bindings, 2);
+            ++buffer_binds;
             bound_mesh = nullptr;
             blend_pushed = false; // pushed over
             if (generate_slot == 1)
@@ -3578,6 +3615,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                     }
                 }
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &particle, sizeof particle);
+                ++uniform_pushes;
                 store_instance(j, 0);
                 draw_instances(1, blends && blends[j] ? &instance : nullptr);
             }
@@ -3603,6 +3641,13 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             }
         }
     }
+    draws_.fetch_add(draws, std::memory_order_relaxed);
+    draw_calls_.fetch_add(draw_calls, std::memory_order_relaxed);
+    pipeline_binds_.fetch_add(pipeline_binds, std::memory_order_relaxed);
+    buffer_binds_.fetch_add(buffer_binds, std::memory_order_relaxed);
+    texture_binds_.fetch_add(texture_binds, std::memory_order_relaxed);
+    storage_binds_.fetch_add(storage_binds, std::memory_order_relaxed);
+    uniform_pushes_.fetch_add(uniform_pushes, std::memory_order_relaxed);
 }
 
 void GpuSink::draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {

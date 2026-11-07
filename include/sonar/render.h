@@ -1426,6 +1426,16 @@ typedef struct sl_render_stats {
     uint64_t begin_waits;     /* sl_frame_begin calls that waited for one */
     uint64_t begin_wait_ns;
     uint32_t models; /* alive, counting those pending release */
+    /* What the GPU sink encoded for the frames' draws, at every present: the main target's views at each
+       sl_render_present, the 2D layer's at each window present that draws it. Not clears, copies, the post chain or
+       the overlay. 0 on the null sink. */
+    uint64_t draws;      /* draws drawn, each once however many passes or calls draw it */
+    uint64_t draw_calls; /* draw commands, each pass of each */
+    uint64_t pipeline_binds;
+    uint64_t buffer_binds;  /* vertex and index buffer bindings, each call once */
+    uint64_t texture_binds; /* texture and sampler bindings, each call once */
+    uint64_t storage_binds; /* storage buffer bindings, each call once */
+    uint64_t uniform_pushes;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

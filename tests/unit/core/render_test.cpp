@@ -342,6 +342,15 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(r.draws[1].view.id, 2u);
     CHECK_EQ(r.draws[2].desc.xform_count, 1u);
     CHECK_EQ(r.draws[2].desc.xforms[0].id, 3u);
+    // The null sink encodes nothing, so counts no draws, calls, bindings or pushes.
+    const sl_render_stats drawn = stats();
+    CHECK_EQ(drawn.draws, 0u);
+    CHECK_EQ(drawn.draw_calls, 0u);
+    CHECK_EQ(drawn.pipeline_binds, 0u);
+    CHECK_EQ(drawn.buffer_binds, 0u);
+    CHECK_EQ(drawn.texture_binds, 0u);
+    CHECK_EQ(drawn.storage_binds, 0u);
+    CHECK_EQ(drawn.uniform_pushes, 0u);
 }
 
 TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unbalanced owners") {

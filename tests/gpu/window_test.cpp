@@ -17,6 +17,8 @@
 
 #include "sl_test.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
@@ -170,6 +172,23 @@ void present(sl_window window) {
     REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
 }
 
+// sl_render_stats' counts of what the GPU sink encoded for the frames' draws: draws, draw calls, then pipeline,
+// buffer, texture and storage buffer bindings, and uniform pushes.
+using DrawCounts = std::array<uint64_t, 7>;
+DrawCounts draw_counts() {
+    sl_render_stats s;
+    sl_render_get_stats(&s);
+    return {s.draws,         s.draw_calls,    s.pipeline_binds, s.buffer_binds,
+            s.texture_binds, s.storage_binds, s.uniform_pushes};
+}
+// What they gained since `before`.
+DrawCounts added_since(const DrawCounts& before) {
+    DrawCounts now = draw_counts();
+    for (size_t i = 0; i < now.size(); ++i)
+        now[i] -= before[i];
+    return now;
+}
+
 // The main target's logical columns 0 to 5 light and the rest dark, white and black unless given: one vertical edge,
 // off its middle. Or the mesh given, light on dark.
 class Edge {
@@ -282,6 +301,15 @@ TEST_CASE("gpu window: the 2D layer draws over the main target at the window's r
     REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
     const uint8_t* middle = target + (size_t{8} * size + 8) * 4;
     CHECK(near({middle[0], middle[1], middle[2], middle[3]}, {255, 0, 0, 255}));
+
+    // Presenting the target again draws nothing, its view having no draws; a window present draws the layer's one
+    // draw, with a vertex and a fragment push.
+    DrawCounts before = draw_counts();
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK(added_since(before) == (DrawCounts{0, 0, 0, 0, 0, 0, 0}));
+    before = draw_counts();
+    present(window);
+    CHECK(added_since(before) == (DrawCounts{1, 1, 1, 1, 0, 0, 2}));
 }
 
 TEST_CASE("gpu window: the 2D layer is placed by its anchors on a wider display") {

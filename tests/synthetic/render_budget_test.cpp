@@ -7,7 +7,8 @@
 // this thread presents faster, shows how often each side waits when the two overlap as in a game. Built twice: on the
 // null sink, and as gpu_render_budget on the GPU sink, headless, where presenting also encodes and submits the
 // frame. Every build measures and prints the medians; only a build configured with SONAR_PERF_BUDGETS, the
-// reference machine profile, fails when one is exceeded.
+// reference machine profile, fails when one is exceeded. gpu_render_budget also prints what the sink encodes a present,
+// the draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks the draws and draw calls.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -35,6 +36,9 @@ constexpr uint32_t draws = 5000;
 constexpr uint32_t views = 4;
 constexpr uint32_t meshes = 64;
 constexpr uint32_t materials = 32;
+// Draw i is in view i % 4 with mesh i % 64 and material (i / 7) % 32: the pair repeats every 448 draws and is
+// different for each within them, each pair in one view, so order-independent draws make 448 batches of at most 12.
+constexpr uint32_t batches = 448;
 constexpr uint32_t warm_up = 16;
 constexpr uint32_t samples = 101;
 constexpr uint32_t paced_ticks = 60;
@@ -184,6 +188,9 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         // wait apart from the present's own work.
         double record_ms[samples], prepare_ms[samples], total_ms[samples], own_ms[samples], wait_ms[samples];
         uint32_t waited = 0;
+        // What the GPU sink encoded for the presents' draws: draws, draw calls, then pipeline, buffer, texture and
+        // storage buffer bindings, and uniform pushes.
+        uint64_t encoded[7] = {};
         for (uint32_t n = 0; n < samples; ++n, ++tick) {
             place(tick, world);
             const sl_render_stats before = render_stats();
@@ -202,6 +209,20 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             own_ms[n] = present_ms - wait_ms[n];
             total_ms[n] = record_ms[n] + prepare_ms[n];
             waited += static_cast<uint32_t>(after.present_waits - before.present_waits);
+            const uint64_t counts[7] = {after.draws - before.draws,
+                                        after.draw_calls - before.draw_calls,
+                                        after.pipeline_binds - before.pipeline_binds,
+                                        after.buffer_binds - before.buffer_binds,
+                                        after.texture_binds - before.texture_binds,
+                                        after.storage_binds - before.storage_binds,
+                                        after.uniform_pushes - before.uniform_pushes};
+            for (uint32_t c = 0; c < 7; ++c)
+                encoded[c] += counts[c];
+            // Each draw drawn once, in a call of its own in order and one call a batch order-independent.
+            if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
+                CHECK_EQ(counts[0], uint64_t{draws});
+                CHECK_EQ(counts[1], uint64_t{flags ? batches : draws});
+            }
         }
         const double recorded = median(record_ms, samples);
         const double total = median(total_ms, samples);
@@ -213,6 +234,16 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         std::printf("    present, its own work: %.3f ms median (budget %.1f ms)\n", own, present_budget_ms);
         std::printf("    present, waiting for the worker: %u of %u presents, %.3f ms median\n", waited, samples,
                     median(wait_ms, samples));
+        if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
+            const auto per_present = [&](uint32_t c) {
+                return static_cast<double>(encoded[c]) / static_cast<double>(samples);
+            };
+            std::printf(
+                "    present, encoded: %.1f draws in %.1f draw calls; bindings: %.1f pipeline, %.1f buffer, %.1f "
+                "texture, %.1f storage; %.1f uniform pushes\n",
+                per_present(0), per_present(1), per_present(2), per_present(3), per_present(4), per_present(5),
+                per_present(6));
+        }
         if (SL_TEST_ENFORCE_BUDGETS) {
             CHECK(total < record_budget_ms);
             CHECK(own < present_budget_ms);

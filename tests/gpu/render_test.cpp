@@ -7,7 +7,8 @@
 // read back as their vertices drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances,
 // lit, through a generator and by their anchors. Lighting and emboss take normals through a transform's normal
 // matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides the depth test
-// between equal depths. Needs a GPU.
+// between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
+// sl_render_stats against counts worked by hand. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -18,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -2619,4 +2621,202 @@ TEST_CASE("gpu render: on a multisampled target an alpha cutoff smooths the edge
     const Rgba one = row(0), four = row(4);
     CHECK(near(one, Rgba{255, 255, 255, 129}));
     CHECK(near(four, Rgba{191, 191, 191, 161}));
+}
+
+namespace {
+
+// sl_render_stats' counts of what the GPU sink encoded for the frames' draws: draws, draw calls, then pipeline,
+// buffer, texture and storage buffer bindings, and uniform pushes.
+using DrawCounts = std::array<uint64_t, 7>;
+DrawCounts draw_counts() {
+    sl_render_stats s;
+    sl_render_get_stats(&s);
+    return {s.draws,         s.draw_calls,    s.pipeline_binds, s.buffer_binds,
+            s.texture_binds, s.storage_binds, s.uniform_pushes};
+}
+
+// Whether one sl_render_present of the frame submitted last adds `want` to them, printing what it adds when not.
+bool present_adds(const DrawCounts& want) {
+    const DrawCounts before = draw_counts();
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    DrawCounts added = draw_counts();
+    for (size_t i = 0; i < added.size(); ++i)
+        added[i] -= before[i];
+    if (added == want)
+        return true;
+    std::printf("  a present added");
+    for (const uint64_t n : added)
+        std::printf(" %llu", static_cast<unsigned long long>(n));
+    std::printf("\n");
+    return false;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: draw counts in sl_render_stats") {
+    // Counts worked by hand from GpuSink::draw_view (roadmap.md, Step 7a): one view unless given, draws in recorded
+    // order unless given, pooled quads of positions only, an opaque material and no transforms.
+    Library lib;
+    const sl_material opaque = material();
+    // One frame drawing `m` `count` times in one view, with `flags`, submitted.
+    const auto submit = [](sl_mesh m, sl_material mat, uint32_t count, uint32_t flags) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        for (uint32_t i = 0; i < count; ++i) {
+            sl_draw_desc d{};
+            d.mesh = m;
+            d.material = mat;
+            d.color = {1, 1, 1, 1};
+            d.flags = flags;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    };
+
+    // (a) Four vertex pushes and one fragment push, its key repeating after.
+    const sl_mesh whole_target = fullscreen();
+    submit(whole_target, opaque, 4, 0);
+    CHECK(present_adds({4, 4, 1, 1, 0, 0, 5}));
+    // (h) The same frame presented again.
+    CHECK(present_adds({4, 4, 1, 1, 0, 0, 5}));
+    // (b) Order-independent: one batch, one push of each.
+    submit(whole_target, opaque, 4, SL_DRAW_ORDER_INDEPENDENT);
+    CHECK(present_adds({4, 1, 1, 1, 0, 0, 2}));
+    // (c) 65 order-independent: 64 instances a push.
+    submit(whole_target, opaque, 65, SL_DRAW_ORDER_INDEPENDENT);
+    CHECK(present_adds({65, 2, 1, 1, 0, 0, 3}));
+
+    // (d) Indexed meshes A, B, A: a vertex and an index binding at each change of mesh.
+    const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc indexed_desc{};
+    indexed_desc.vertex_count = 4;
+    indexed_desc.vertex_stride = 12;
+    indexed_desc.attributes = position3;
+    indexed_desc.attribute_count = 1;
+    indexed_desc.index_count = 6;
+    indexed_desc.index_format = SL_INDEX_U16;
+    indexed_desc.vertices = corners;
+    indexed_desc.indices = indices;
+    const sl_mesh indexed_a = sl_mesh_create(&indexed_desc), indexed_b = sl_mesh_create(&indexed_desc);
+    REQUIRE((indexed_a.id != 0 && indexed_b.id != 0));
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        for (const sl_mesh m : {indexed_a, indexed_b, indexed_a})
+            draw(frame, v, {m, opaque});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({3, 3, 1, 6, 0, 0, 4}));
+
+    // (e) Textures T1, T1, T2: a sampler set at each change of texture.
+    const float textured_vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                                       -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    const sl_vertex_attribute textured_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                       {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    sl_mesh_desc textured_desc{};
+    textured_desc.vertex_count = 6;
+    textured_desc.vertex_stride = 20;
+    textured_desc.attributes = textured_attributes;
+    textured_desc.attribute_count = 2;
+    textured_desc.vertices = textured_vertices;
+    const sl_mesh textured = sl_mesh_create(&textured_desc);
+    REQUIRE(textured.id != 0);
+    const uint8_t white[4] = {255, 255, 255, 255};
+    sl_texture_desc texture_desc{};
+    texture_desc.width = texture_desc.height = 1;
+    texture_desc.format = SL_TEXTURE_RGBA8;
+    texture_desc.data = white;
+    const sl_texture t1 = sl_texture_create(&texture_desc), t2 = sl_texture_create(&texture_desc);
+    REQUIRE((t1.id != 0 && t2.id != 0));
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        for (const sl_texture t : {t1, t1, t2}) {
+            sl_texture_binding binding{};
+            binding.texture = t;
+            sl_draw_desc d{};
+            d.mesh = textured;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.textures = &binding;
+            d.texture_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({3, 3, 1, 1, 2, 0, 4}));
+
+    // (f) A mesh by one joint, two draws in one view and one in a second: the pipeline, mesh and storage buffers
+    // again in the second, and one fragment push in each.
+    std::vector<SkinVertex> skin_vertices;
+    skin_quad(skin_vertices, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f, {0, 0, 0, 0});
+    const sl_mesh by_joint = skin_mesh(skin_vertices);
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view first = sl_frame_view(frame, &full), second = sl_frame_view(frame, &full);
+        const Mat34 identity;
+        const sl_xform joint = sl_xform_set(frame, 7, &identity, 0);
+        for (const sl_view v : {first, first, second}) {
+            sl_draw_desc d{};
+            d.mesh = by_joint;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.xforms = &joint;
+            d.xform_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({3, 3, 2, 2, 0, 2, 5}));
+
+    // (g) A combiner writing a constant alpha under alpha blending, in two passes: the generate block, pushed though
+    // the material has no generators, the vertex block, and a fragment push in each pass.
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR_ZERO;
+    combiner.constant_alpha = 1;
+    combiner.constant_alpha_value = 128;
+    sl_material_desc md{};
+    md.blend = SL_BLEND_ALPHA;
+    md.combiner = &combiner;
+    const sl_material constant = sl_material_create(&md);
+    REQUIRE(constant.id != 0);
+    submit(whole_target, constant, 1, 0);
+    CHECK(present_adds({1, 2, 2, 1, 1, 0, 4}));
+
+    // (i) A 2D layer view with a draw: with no window, nothing draws it.
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc layer = view();
+        layer.target = SL_TARGET_LAYER;
+        const sl_view v = sl_frame_view(frame, &layer);
+        REQUIRE(v.id != 0);
+        draw(frame, v, {whole_target, opaque});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({0, 0, 0, 0, 0, 0, 0}));
+
+    // (c) again, the renderer started again with motion vectors: 31 instances a push.
+    sl_render_shutdown();
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.width = desc.height = size;
+    desc.flags = SL_RENDER_HASH_FRAMES | SL_RENDER_MOTION_VECTORS;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    submit(fullscreen(), material(), 65, SL_DRAW_ORDER_INDEPENDENT);
+    CHECK(present_adds({65, 3, 1, 1, 0, 0, 4}));
 }

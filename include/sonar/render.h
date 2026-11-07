@@ -1432,7 +1432,7 @@ typedef struct sl_render_stats {
        sl_render_present, the 2D layer's at each window present that draws it. Not clears, copies, the post chain or
        the overlay. 0 on the null sink. */
     uint64_t draws;      /* draws drawn, each once however many passes or calls draw it */
-    uint64_t draw_calls; /* draw commands, each pass of each */
+    uint64_t draw_calls; /* draw commands, each pass of each; an indirect one once, however many it draws */
     uint64_t pipeline_binds;
     uint64_t buffer_binds;  /* vertex and index buffer bindings, each call once */
     uint64_t texture_binds; /* texture and sampler bindings, each call once */

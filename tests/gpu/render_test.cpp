@@ -8,7 +8,8 @@
 // lit, through a generator and by their anchors. Lighting and emboss take normals through a transform's normal
 // matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides the depth test
 // between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
-// sl_render_stats against counts worked by hand, and retained meshes drawn from the buffers they share. Needs a GPU.
+// sl_render_stats against counts worked by hand, retained meshes drawn from the buffers they share, and runs of draws
+// drawn by indirect calls. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -2655,9 +2656,10 @@ bool present_adds(const DrawCounts& want) {
 } // namespace
 
 TEST_CASE("gpu render: draw counts in sl_render_stats") {
-    // Counts worked by hand from GpuSink::write_view and draw_view (roadmap.md, Steps 7a and 7d): one view unless
+    // Counts worked by hand from GpuSink::write_view and draw_view (roadmap.md, Steps 7a, 7d and 7g): one view unless
     // given, draws in recorded order unless given, pooled quads of positions only, an opaque material and no
-    // transforms. Each view binds its records to both stages at its first call, and nothing is pushed.
+    // transforms. Each view binds its records to both stages at its first call, and nothing is pushed. Neighbors that
+    // bind nothing new are one indirect call.
     Library lib;
     const sl_material opaque = material();
     // One frame drawing `m` `count` times in one view, with `flags`, submitted.
@@ -2677,12 +2679,12 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     };
 
-    // (a) Four calls, the mesh's buffer and the table bound once.
+    // (a) Four draws in one indirect call, the mesh's buffer and the table bound once.
     const sl_mesh whole_target = fullscreen();
     submit(whole_target, opaque, 4, 0);
-    CHECK(present_adds({4, 4, 1, 1, 0, 2, 0}));
+    CHECK(present_adds({4, 1, 1, 1, 0, 2, 0}));
     // (h) The same frame presented again.
-    CHECK(present_adds({4, 4, 1, 1, 0, 2, 0}));
+    CHECK(present_adds({4, 1, 1, 1, 0, 2, 0}));
     // (b) Order-independent: one batch, one call.
     submit(whole_target, opaque, 4, SL_DRAW_ORDER_INDEPENDENT);
     CHECK(present_adds({4, 1, 1, 1, 0, 2, 0}));
@@ -2690,7 +2692,8 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     submit(whole_target, opaque, 65, SL_DRAW_ORDER_INDEPENDENT);
     CHECK(present_adds({65, 1, 1, 1, 0, 2, 0}));
 
-    // (d) Indexed meshes A, B, A: one vertex and one index binding, the meshes sharing their buffers (Step 7c).
+    // (d) Indexed meshes A, B, A: one vertex and one index binding, the meshes sharing their buffers (Step 7c), so
+    // one call.
     const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
     const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
     sl_mesh_desc indexed_desc{};
@@ -2713,9 +2716,9 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
             draw(frame, v, {m, opaque});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 1, 2, 0, 2, 0}));
+    CHECK(present_adds({3, 1, 1, 2, 0, 2, 0}));
 
-    // (e) Textures T1, T1, T2: a sampler set at each change of texture.
+    // (e) Textures T1, T1, T2: a sampler set at each change of texture, T1's two draws in one call.
     const float textured_vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
                                        -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
     const sl_vertex_attribute textured_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
@@ -2753,10 +2756,10 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 1, 1, 2, 2, 0}));
+    CHECK(present_adds({3, 2, 1, 1, 2, 2, 0}));
 
-    // (f) A mesh by one joint, two draws in one view and one in a second: the pipeline, mesh and storage buffers
-    // again in the second.
+    // (f) A mesh by one joint, two draws in one view, in one call, and one in a second: the pipeline, mesh and storage
+    // buffers again in the second.
     std::vector<SkinVertex> skin_vertices;
     skin_quad(skin_vertices, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f, {0, 0, 0, 0});
     const sl_mesh by_joint = skin_mesh(skin_vertices);
@@ -2778,7 +2781,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 2, 2, 0, 4, 0}));
+    CHECK(present_adds({3, 2, 2, 2, 0, 4, 0}));
 
     // (g) A combiner writing a constant alpha under alpha blending, in two passes: a call in each, the pipeline
     // bound for each.
@@ -3135,15 +3138,15 @@ void submit_ranges(sl_material opaque, std::initializer_list<Ranged> draws) {
 
 TEST_CASE("gpu render: shared mesh buffers") {
     // Retained meshes of one stride and index size share buffers, each drawn from its first vertex and index
-    // (roadmap.md, Step 7c). Counts worked by hand from GpuSink::draw_view, as in the draw counts case.
+    // (roadmap.md, Step 7c). Counts worked by hand from GpuSink::write_view and draw_view, as in the draw counts case.
     Library lib;
     const sl_material opaque = material();
     const Rgba white{255, 255, 255, 255};
 
-    // (a) A, B and C, one square each: one vertex and one index binding for the three.
+    // (a) A, B and C, one square each: one vertex and one index binding for the three, and one call (Step 7g).
     const sl_mesh a = squares({left}), b = squares({middle}), c = squares({right});
     submit_ranges(opaque, {{a}, {b}, {c}});
-    CHECK(present_adds({3, 3, 1, 2, 0, 2, 0}));
+    CHECK(present_adds({3, 1, 1, 2, 0, 2, 0}));
     {
         Pixels px;
         for (const uint32_t x : {left_x, middle_x, right_x})
@@ -3162,10 +3165,10 @@ TEST_CASE("gpu render: shared mesh buffers") {
         CHECK(near(px.at(left_x, square_y), black));
     }
 
-    // (c) Unindexed E and F: one vertex binding.
+    // (c) Unindexed E and F: one vertex binding and one call.
     const sl_mesh e = squares({left}, 12, SL_INDEX_NONE), f = squares({right}, 12, SL_INDEX_NONE);
     submit_ranges(opaque, {{e}, {f}});
-    CHECK(present_adds({2, 2, 1, 1, 0, 2, 0}));
+    CHECK(present_adds({2, 1, 1, 1, 0, 2, 0}));
     {
         Pixels px;
         CHECK(near(px.at(left_x, square_y), white));
@@ -3217,6 +3220,190 @@ TEST_CASE("gpu render: shared mesh buffers") {
         for (uint32_t x = 0; x < 3; ++x)
             CHECK(near(px.at(xs[x], square_y), x == n % 3 ? white : black));
         sl_mesh_release(l);
+    }
+}
+
+TEST_CASE("gpu render: indirect draws") {
+    // Runs of calls that bind nothing new, each drawn by one indirect call, its draws in their order (roadmap.md,
+    // Step 7g). Counts worked by hand from GpuSink::write_view and draw_view, as in the draw counts case. Squares as
+    // in the shared mesh buffers case, at equal depth, so each draws over those before it.
+    Library lib;
+    const sl_material opaque = material();
+    const Rgba white{255, 255, 255, 255}, red{255, 0, 0, 255}, green{0, 255, 0, 255}, blue{0, 0, 255, 255},
+        yellow{255, 255, 0, 255};
+    const sl_vec4 red4 = {1, 0, 0, 1}, green4 = {0, 1, 0, 1}, blue4 = {0, 0, 1, 1};
+    // One frame of one full view drawing each in order, submitted.
+    const auto submit = [](std::initializer_list<Draw> draws) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        for (const Draw& d : draws)
+            draw(frame, v, d);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    };
+
+    // (a) P, Q and R: one call of three commands, each drawing its own record.
+    const sl_mesh p = squares({left, middle, right}), q = squares({middle, right}), r = squares({right});
+    submit({{p, opaque, red4}, {q, opaque, green4}, {r, opaque, blue4}});
+    CHECK(present_adds({3, 1, 1, 2, 0, 2, 0}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), red));
+        CHECK(near(px.at(middle_x, square_y), green));
+        CHECK(near(px.at(right_x, square_y), blue));
+        for (const uint32_t x : gap_xs)
+            CHECK(near(px.at(x, square_y), black));
+    }
+
+    // (b) P, P, Q blended additively, R, R: the blended draw's pipeline ends the run before it, and its blend is in
+    // order between the runs.
+    const sl_material add = material(SL_BLEND_ADD);
+    submit({{p, opaque, red4}, {p, opaque, red4}, {q, add, green4}, {r, opaque, blue4}, {r, opaque, blue4}});
+    CHECK(present_adds({5, 3, 3, 2, 0, 2, 0}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), red));
+        CHECK(near(px.at(middle_x, square_y), yellow));
+        CHECK(near(px.at(right_x, square_y), blue));
+    }
+
+    // (c) Indexed A, unindexed E, indexed B: indexed and unindexed calls never share one.
+    const sl_mesh a = squares({left}), e = squares({middle}, 12, SL_INDEX_NONE), b = squares({right});
+    submit({{a, opaque}, {e, opaque}, {b, opaque}});
+    CHECK(present_adds({3, 3, 1, 2, 0, 2, 0}));
+    {
+        Pixels px;
+        for (const uint32_t x : {left_x, middle_x, right_x})
+            CHECK(near(px.at(x, square_y), white));
+    }
+
+    // (d) A particle set of one particle drawn twice: particle draws push their rows and are never in a run.
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        sl_particle particle{};
+        particle.id = 1;
+        particle.position = {0.0f, 0.0f, 0.5f};
+        particle.size = {0.25f, 0.25f};
+        particle.color = {1, 1, 1, 1};
+        const sl_mesh set = sl_frame_particles(frame, 9, &particle, 1);
+        REQUIRE(set.id != 0);
+        draw(frame, v, {set, opaque});
+        draw(frame, v, {set, opaque});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({2, 2, 1, 1, 0, 2, 2}));
+    {
+        Pixels px;
+        CHECK(near(px.at(middle_x, square_y), white));
+        CHECK(near(px.at(left_x, square_y), black));
+    }
+
+    // (e) Unindexed frame meshes F, F, G: F's two draws in one run, G, which binds its own previous vertices, in its
+    // own.
+    const auto frame_square = [](sl_frame* frame, uint64_t id, std::pair<float, float> place) {
+        const auto [x0, x1] = place;
+        const float vertices[] = {x0, -0.5f, 0.5f, x1, -0.5f, 0.5f, x1, 0.5f, 0.5f,
+                                  x0, -0.5f, 0.5f, x1, 0.5f,  0.5f, x0, 0.5f, 0.5f};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 6;
+        desc.vertex_stride = 12;
+        desc.attributes = position3;
+        desc.attribute_count = 1;
+        desc.vertices = vertices;
+        const sl_mesh m = sl_frame_mesh(frame, id, &desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        const sl_mesh f = frame_square(frame, 1, left), g = frame_square(frame, 2, right);
+        for (const sl_mesh m : {f, f, g})
+            draw(frame, v, {m, opaque});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({3, 2, 1, 2, 0, 2, 0}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), white));
+        CHECK(near(px.at(right_x, square_y), white));
+        CHECK(near(px.at(middle_x, square_y), black));
+    }
+
+    // (f) Order-independent and unindexed: a square at the left three times, by transforms to the left, middle and
+    // right, and one at the top left twice, to the left and right. The two batches, of 3 and 2 instances, are one call
+    // of two commands.
+    const sl_mesh low = squares({left}, 12, SL_INDEX_NONE), top = quad(-0.9f, 0.6f, -0.5f, 0.9f, 0.5f);
+    constexpr uint32_t top_y = 8;
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        uint64_t id = 1;
+        const auto moved = [&](sl_mesh m, float x) {
+            const Mat34 world = Mat34::from_translation(Vec3{x, 0.0f, 0.0f});
+            const sl_xform xform = sl_xform_set(frame, id++, &world, 0);
+            REQUIRE(xform.id != 0);
+            sl_draw_desc d{};
+            d.mesh = m;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.flags = SL_DRAW_ORDER_INDEPENDENT;
+            d.xforms = &xform;
+            d.xform_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        };
+        for (const float x : {0.0f, 0.7f, 1.4f})
+            moved(low, x);
+        for (const float x : {0.0f, 1.4f})
+            moved(top, x);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({5, 1, 1, 1, 0, 2, 0}));
+    {
+        Pixels px;
+        for (const uint32_t x : {left_x, middle_x, right_x})
+            CHECK(near(px.at(x, square_y), white));
+        CHECK(near(px.at(left_x, top_y), white));
+        CHECK(near(px.at(right_x, top_y), white));
+        CHECK(near(px.at(middle_x, top_y), black));
+    }
+
+    // (g) The renderer started again for 65,537 draws: A 65,535 times, then B and C. A run ends at 65,535 calls, and
+    // the next run's commands follow them.
+    sl_render_shutdown();
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.width = desc.height = size;
+    desc.flags = SL_RENDER_HASH_FRAMES;
+    desc.pipeline_cache = "";
+    desc.max_draws = 65537;
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    const sl_material plain = material();
+    const sl_mesh first = squares({left}), second = squares({middle}), third = squares({right});
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        for (uint32_t n = 0; n < 65535; ++n)
+            draw(frame, v, {first, plain});
+        draw(frame, v, {second, plain});
+        draw(frame, v, {third, plain});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+    CHECK(present_adds({65537, 2, 1, 2, 0, 2, 0}));
+    {
+        Pixels px;
+        for (const uint32_t x : {left_x, middle_x, right_x})
+            CHECK(near(px.at(x, square_y), white));
     }
 }
 

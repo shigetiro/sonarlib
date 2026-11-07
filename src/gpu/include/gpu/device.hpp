@@ -117,6 +117,10 @@ class Device {
                       uint32_t first_instance) = 0;
     virtual void draw_indexed(RenderPass* pass, uint32_t indices, uint32_t instances, uint32_t first_index,
                               int32_t vertex_offset, uint32_t first_instance) = 0;
+    // count draws whose arguments are in buffer, made with buffer_indirect, one after another from offset, a
+    // multiple of 4: an IndirectDraw or an IndexedIndirectDraw each, drawn in that order.
+    virtual void draw_indirect(RenderPass* pass, Buffer* buffer, uint32_t offset, uint32_t count) = 0;
+    virtual void draw_indexed_indirect(RenderPass* pass, Buffer* buffer, uint32_t offset, uint32_t count) = 0;
     virtual void end_render_pass(RenderPass* pass) = 0;
 
     // Copies a region between textures, scaling and converting formats, outside any pass. False when invalid.

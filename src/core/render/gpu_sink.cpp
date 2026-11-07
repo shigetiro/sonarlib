@@ -1435,13 +1435,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     };
     ViewArea view_area(const sl_view_desc& view, const Mapping& map) const;
     // A call draw_view() encodes: a pass of a batch over consecutive table entries, or a particle draw, which pushes
-    // its record's row and its fragment block's.
+    // its record's row and its fragment block's. The first call of a run that binds nothing new draws the run by one
+    // indirect call.
     struct RecordCall {
-        uint32_t batch;     // its PreparedDraws::batches entry
-        uint32_t first;     // its first table entry, or a particle draw's record row
-        uint32_t instances; // a mesh draw's; a particle draw's are its particles
-        uint32_t fragment;  // a particle draw's fragment block row
-        uint8_t pass;       // its pipeline in the batch: 0 or 1
+        uint32_t batch;       // its PreparedDraws::batches entry
+        uint32_t first;       // its first table entry, or a particle draw's record row
+        uint32_t instances;   // a mesh draw's; a particle draw's are its particles
+        uint32_t fragment;    // a particle draw's fragment block row
+        uint8_t pass;         // its pipeline in the batch: 0 or 1
+        uint32_t run = 1;     // the calls its indirect call draws, from it; 1: drawn directly
+        uint32_t command = 0; // its run's first command, in bytes into Records::commands
     };
     // A view's records as write_view() wrote them for draw_view().
     struct ViewRecords {
@@ -1609,8 +1612,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     SkinTransforms skin_transforms_;
     std::atomic<bool> skin_logged_{false};
     // The records of the present being drawn, or of a window's 2D layer: their rows written by write_view() straight
-    // into the mapped transfer buffer, then the table after them and the copy to data, before the pass that reads
-    // them, by upload_records(). Main thread.
+    // into the mapped transfer buffer, then the table and the runs' commands after them and the copy to data, before
+    // the pass that reads them, by upload_records(). Main thread.
     struct Records {
         gpu::Buffer* data = nullptr;
         gpu::TransferBuffer* transfer = nullptr;
@@ -1619,6 +1622,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint8_t* mapped = nullptr; // the transfer buffer, while a present or layer writes its rows into it
         size_t rows = 0;           // rows written
         Vector<TableEntry> entries;
+        Vector<uint32_t> commands;   // the runs' indirect commands, after the table in data
+        uint32_t command_offset = 0; // bytes before the commands in data, as last uploaded
         Vector<RecordCall> calls;
         Vector<ViewRecords> views; // by view
         bool logged = false;
@@ -3559,6 +3564,7 @@ bool GpuSink::begin_records(uint32_t view_count) {
     Records& r = records_;
     r.rows = 0;
     r.entries.clear();
+    r.commands.clear();
     r.calls.clear();
     r.views.clear();
     if (!r.views.resize(view_count))
@@ -3579,8 +3585,8 @@ bool GpuSink::begin_records(uint32_t view_count) {
 bool GpuSink::grow_records(size_t size) {
     Records& r = records_;
     const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(size), least_records));
-    gpu::Buffer* data =
-        device_->create_buffer({gpu::buffer_vertex | gpu::buffer_graphics_storage, capacity, "records"});
+    gpu::Buffer* data = device_->create_buffer(
+        {gpu::buffer_vertex | gpu::buffer_indirect | gpu::buffer_graphics_storage, capacity, "records"});
     gpu::TransferBuffer* transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, capacity, "records"});
     auto* mapped = data && transfer ? static_cast<uint8_t*>(device_->map(transfer, false)) : nullptr;
     if (mapped && r.mapped)
@@ -3907,23 +3913,78 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
         }
     }
     out.end = static_cast<uint32_t>(r.calls.size());
+    // Runs of consecutive calls that bind nothing their first does not, each of two or more drawn by one indirect
+    // call of a command a call, at most 65,535: Vulkan's least maxDrawIndirectCount, which SDL_GPU does not check.
+    const auto mergeable = [&](const RecordCall& a, const RecordCall& b) {
+        const PreparedBatch& x = prepared.batches[a.batch];
+        const PreparedBatch& y = prepared.batches[b.batch];
+        const MeshMirror& m = *x.mesh;
+        const MeshMirror& n = *y.mesh;
+        if (m.layout.primitive == SL_PRIMITIVE_PARTICLES || n.layout.primitive == SL_PRIMITIVE_PARTICLES)
+            return false;
+        if (x.pipelines[a.pass] != y.pipelines[b.pass])
+            return false;
+        if (m.vertices != n.vertices || m.vertex_offset != n.vertex_offset ||
+            m.layout.vertex_blend != n.layout.vertex_blend || (m.layout.vertex_blend && &m != &n))
+            return false;
+        if ((m.indices == nullptr) != (n.indices == nullptr) ||
+            (m.indices && (m.indices != n.indices || m.index_offset != n.index_offset || m.index_size != n.index_size)))
+            return false;
+        if (x.has_samplers != y.has_samplers)
+            return false;
+        return !x.has_samplers || x.samplers == y.samplers ||
+               prepared.sampler_sets[x.samplers] == prepared.sampler_sets[y.samplers];
+    };
+    for (uint32_t c = out.first; c < out.end;) {
+        uint32_t e = c + 1;
+        while (e < out.end && e - c < 65535 && mergeable(r.calls[c], r.calls[e]))
+            ++e;
+        if (e - c > 1) {
+            RecordCall& head = r.calls[c];
+            head.run = e - c;
+            head.command = static_cast<uint32_t>(r.commands.size() * sizeof(uint32_t));
+            const MeshMirror& mesh = *prepared.batches[head.batch].mesh;
+            const uint32_t words = mesh.indices ? 5 : 4;
+            const size_t start = r.commands.size();
+            if (!r.commands.resize(start + size_t{words} * (e - c)))
+                return false;
+            uint32_t* to = r.commands.data() + start;
+            for (uint32_t i = c; i < e; ++i, to += words) {
+                const RecordCall& call = r.calls[i];
+                const PreparedBatch& b = prepared.batches[call.batch];
+                const MeshMirror& mm = *b.mesh;
+                if (mm.indices) {
+                    const gpu::IndexedIndirectDraw d{b.elements, call.instances, b.first + mm.first_index,
+                                                     static_cast<int32_t>(mm.base_vertex), call.first};
+                    std::memcpy(to, &d, sizeof d);
+                } else {
+                    const gpu::IndirectDraw d{b.elements, call.instances, b.first + mm.base_vertex, call.first};
+                    std::memcpy(to, &d, sizeof d);
+                }
+            }
+        }
+        c = e;
+    }
     out.written = true;
     return true;
 }
 
-// Copies the present's records and table to the GPU after the views' write_view(), or logs once that its draws are
-// not drawn when one could not write them (written false) or they could not be copied.
+// Copies the present's records, table and commands to the GPU after the views' write_view(), or logs once that its
+// draws are not drawn when one could not write them (written false) or they could not be copied.
 bool GpuSink::upload_records(gpu::CommandBuffer* cmd, bool written) {
     Records& r = records_;
     const char* problem = written ? nullptr : "their records are past 128 MiB, or out of memory";
-    const size_t table = r.rows * sizeof(Row), size = table + r.entries.size() * sizeof(TableEntry);
+    const size_t table = r.rows * sizeof(Row), commands = table + r.entries.size() * sizeof(TableEntry),
+                 size = commands + r.commands.size() * sizeof(uint32_t);
     bool ok = written && r.calls.empty(); // nothing reads them
     if (!problem && !ok && size > most_records)
         problem = "a present needs more than 128 MiB of records";
     if (!problem && !ok && size > r.capacity && !grow_records(size))
         problem = "could not have a buffer";
     if (!problem && !ok && !r.entries.empty()) // particles alone have no entries
-        std::memcpy(r.mapped + table, r.entries.data(), size - table);
+        std::memcpy(r.mapped + table, r.entries.data(), commands - table);
+    if (!problem && !ok && !r.commands.empty())
+        std::memcpy(r.mapped + commands, r.commands.data(), size - commands);
     if (r.mapped)
         device_->unmap(r.transfer);
     r.mapped = nullptr;
@@ -3933,6 +3994,7 @@ bool GpuSink::upload_records(gpu::CommandBuffer* cmd, bool written) {
             device_->end_copy_pass(pass);
         }
         r.table = static_cast<uint32_t>(table);
+        r.command_offset = static_cast<uint32_t>(commands);
     }
     if (!ok && !r.logged) {
         SL_WARN("render", "the GPU sink's draws are not drawn: %s",
@@ -4059,6 +4121,12 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, rows, sizeof rows);
             ++uniform_pushes;
             device_->draw(pass, 6, entry.elements, 0, 0); // a quad a particle
+        } else if (call.run > 1) {
+            if (mesh.indices)
+                device_->draw_indexed_indirect(pass, records_.data, records_.command_offset + call.command, call.run);
+            else
+                device_->draw_indirect(pass, records_.data, records_.command_offset + call.command, call.run);
+            c += call.run - 1;
         } else if (mesh.indices) {
             device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
                                   static_cast<int32_t>(mesh.base_vertex), call.first);

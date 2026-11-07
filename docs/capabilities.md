@@ -112,7 +112,7 @@ This applies only to results the game never reads back. Joint matrices that game
 
 ### GPU-driven rendering
 
-- **Batching.** Draws that a kit marks order-independent, such as opaque geometry with depth writes, are sorted by pipeline, instanced, and submitted as indirect draws. Draws whose order matters keep their recorded order, because GameCube content depends on it.
+- **Batching.** Draws that a kit marks order-independent, such as opaque geometry with depth writes, are sorted by pipeline, instanced, and submitted as indirect draws. Draws whose order matters keep their recorded order, because GameCube content depends on it, and neighbors among them that bind nothing new share indirect draws too, drawn in their order.
 - **Culling for extra views.** Shadow cascades and reflection views cull the recorded draws in a compute pass that writes indirect arguments.
 - **Pixels.** Render scale, dynamic resolution and temporal upscaling put pixel cost under the GPU budget. Dynamic resolution holds a frame-time target measured with fences.
 - **Copies and readbacks.** Copies stay on the GPU. Readbacks are asynchronous queries answered a fixed number of ticks later, one by default. Synchronous readback is kept only for validation at 1x.

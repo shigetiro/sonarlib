@@ -1,12 +1,13 @@
 // The GPU device, headless on the host's GPU: clears, uploads, copies and readbacks checked to the byte, a triangle
-// drawn with the built-in shaders, fences, and the descriptors the device refuses. Needs a GPU the sdlgpu backend can
-// use; without one every case fails rather than skips (validation.md, gpu tier).
+// drawn with the built-in shaders, indirect draws, fences, and the descriptors the device refuses. Needs a GPU the
+// sdlgpu backend can use; without one every case fails rather than skips (validation.md, gpu tier).
 #include <gpu/device.hpp>
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include "sl_test.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -358,6 +359,121 @@ TEST_CASE("gpu: draw a triangle with the built-in shaders") {
 
     device->release(transfer);
     device->release(buffer);
+    device->release(pipeline);
+    device->release(fragment);
+    device->release(vertex);
+    device->release(target);
+    close(device);
+}
+
+// Draws whose arguments are in a buffer, by roadmap.md, Step 7g: two unindexed and two indexed, each a triangle of
+// its own color in a quadrant of its own.
+TEST_CASE("gpu: indirect draws") {
+    gpu::Device* device = open();
+    constexpr uint32_t size = 32;
+    gpu::Texture* target = make_texture(*device, gpu::texture_color_target, size, size);
+    gpu::Shader* vertex =
+        gpu::create_shader(*device, *sl_shader_blob_library_find(&sonar::builtin_shaders, "transform.vert"));
+    gpu::Shader* fragment =
+        gpu::create_shader(*device, *sl_shader_blob_library_find(&sonar::builtin_shaders, "vertex_color.frag"));
+    REQUIRE(vertex != nullptr);
+    REQUIRE(fragment != nullptr);
+    gpu::GraphicsPipelineDesc desc{};
+    desc.vertex = vertex;
+    desc.fragment = fragment;
+    desc.vertex_layout.buffers[0] = {sizeof(Vertex), false};
+    desc.vertex_layout.buffer_count = 1;
+    desc.vertex_layout.attributes[0] = {0, 0, gpu::VertexFormat::float3, 0};
+    desc.vertex_layout.attributes[1] = {1, 0, gpu::VertexFormat::float4, sizeof(float) * 3};
+    desc.vertex_layout.attribute_count = 2;
+    desc.color_targets[0].format = gpu::Format::rgba8_unorm;
+    desc.color_target_count = 1;
+    desc.debug_name = "indirect";
+    gpu::GraphicsPipeline* pipeline = device->create_pipeline(desc);
+    REQUIRE(pipeline != nullptr);
+
+    // A triangle about each quadrant's centre: the top left red, the top right green, the bottom left blue and the
+    // bottom right white, in clip space with y up.
+    constexpr float centres[4][2] = {{-0.5f, 0.5f}, {0.5f, 0.5f}, {-0.5f, -0.5f}, {0.5f, -0.5f}};
+    constexpr float colors[4][4] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {1, 1, 1, 1}};
+    Vertex vertices[12];
+    for (uint32_t t = 0; t < 4; ++t) {
+        const float x = centres[t][0], y = centres[t][1];
+        const float corners[3][2] = {{x - 0.4f, y - 0.4f}, {x + 0.4f, y - 0.4f}, {x, y + 0.4f}};
+        for (uint32_t i = 0; i < 3; ++i)
+            vertices[t * 3 + i] = {{corners[i][0], corners[i][1], 0.0f},
+                                   {colors[t][0], colors[t][1], colors[t][2], colors[t][3]}};
+    }
+    const uint16_t indices[4] = {0, 1, 2, 0}; // the last pads the upload to 4 bytes
+    // Two unindexed draws, of vertices 0 to 2 and 3 to 5, then from offset 32 two indexed ones, of the three indices
+    // from vertices 6 and 9.
+    struct Commands {
+        gpu::IndirectDraw draws[2];
+        gpu::IndexedIndirectDraw indexed[2];
+    };
+    static_assert(offsetof(Commands, indexed) == 32);
+    const Commands commands{{{3, 1, 0, 0}, {3, 1, 3, 0}}, {{3, 1, 0, 6, 0}, {3, 1, 0, 9, 0}}};
+    const float clip_from_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    gpu::Buffer* vertex_buffer = device->create_buffer({gpu::buffer_vertex, sizeof vertices, "triangles"});
+    gpu::Buffer* index_buffer = device->create_buffer({gpu::buffer_index, sizeof indices, "indices"});
+    gpu::Buffer* command_buffer = device->create_buffer({gpu::buffer_indirect, sizeof commands, "commands"});
+    REQUIRE(vertex_buffer != nullptr);
+    REQUIRE(index_buffer != nullptr);
+    REQUIRE(command_buffer != nullptr);
+    gpu::TransferBuffer* transfers[3] = {staged(*device, vertices, sizeof vertices),
+                                         staged(*device, indices, sizeof indices),
+                                         staged(*device, &commands, sizeof commands)};
+
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+    REQUIRE(copy != nullptr);
+    CHECK(device->upload(copy, transfers[0], 0, {vertex_buffer, 0, sizeof vertices}, false));
+    CHECK(device->upload(copy, transfers[1], 0, {index_buffer, 0, sizeof indices}, false));
+    CHECK(device->upload(copy, transfers[2], 0, {command_buffer, 0, sizeof commands}, false));
+    device->end_copy_pass(copy);
+    gpu::RenderPassDesc pass{};
+    pass.color_count = 1;
+    pass.color[0].texture = target;
+    pass.color[0].load = gpu::LoadOp::clear;
+    pass.color[0].store = gpu::StoreOp::store;
+    pass.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};
+    gpu::RenderPass* render = device->begin_render_pass(cmd, pass);
+    REQUIRE(render != nullptr);
+    device->bind_pipeline(render, pipeline);
+    const gpu::BufferBinding binding = {vertex_buffer, 0};
+    device->bind_vertex_buffers(render, 0, &binding, 1);
+    device->bind_index_buffer(render, {index_buffer, 0}, gpu::IndexSize::u16);
+    device->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, clip_from_model, sizeof clip_from_model);
+    device->draw_indirect(render, command_buffer, 0, 2);
+    device->draw_indexed_indirect(render, command_buffer, offsetof(Commands, indexed), 2);
+    device->end_render_pass(render);
+    finish(*device, cmd);
+
+    uint8_t out[size * size * 4];
+    gpu::TextureRegion whole{};
+    whole.texture = target;
+    whole.width = size;
+    whole.height = size;
+    REQUIRE_EQ(gpu::read_texture(*device, whole, out, 0), SL_OK);
+    // Each triangle's centre, row 0 at the top, then the target's centre, which no triangle covers.
+    const auto at = [&](uint32_t x, uint32_t y) { return out + (y * size + x) * 4; };
+    for (uint32_t t = 0; t < 4; ++t) {
+        const uint8_t* texel = at(t % 2 ? size * 3 / 4 : size / 4, t < 2 ? size / 4 : size * 3 / 4);
+        for (uint32_t c = 0; c < 4; ++c)
+            CHECK_EQ(texel[c], static_cast<uint8_t>(colors[t][c] * 255.0f));
+    }
+    const uint8_t* centre = at(size / 2, size / 2);
+    CHECK_EQ(centre[0], 0);
+    CHECK_EQ(centre[1], 0);
+    CHECK_EQ(centre[2], 0);
+    CHECK_EQ(centre[3], 255);
+
+    for (gpu::TransferBuffer* transfer : transfers)
+        device->release(transfer);
+    device->release(command_buffer);
+    device->release(index_buffer);
+    device->release(vertex_buffer);
     device->release(pipeline);
     device->release(fragment);
     device->release(vertex);

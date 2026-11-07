@@ -34,13 +34,12 @@ namespace {
 using sonar::Mat34;
 using Clock = std::chrono::steady_clock;
 
+// Draw i is in view i % 4 with mesh i % 64 and material (i / 7) % 32: the pair repeats every 448 draws and is
+// different for each within them, each pair in one view, so order-independent draws make 448 batches of at most 12.
 constexpr uint32_t draws = 5000;
 constexpr uint32_t views = 4;
 constexpr uint32_t meshes = 64;
 constexpr uint32_t materials = 32;
-// Draw i is in view i % 4 with mesh i % 64 and material (i / 7) % 32: the pair repeats every 448 draws and is
-// different for each within them, each pair in one view, so order-independent draws make 448 batches of at most 12.
-constexpr uint32_t batches = 448;
 constexpr uint32_t warm_up = 16;
 constexpr uint32_t samples = 101;
 constexpr uint32_t paced_ticks = 60;
@@ -223,12 +222,13 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
                                         after.uniform_pushes - before.uniform_pushes};
             for (uint32_t c = 0; c < 7; ++c)
                 encoded[c] += counts[c];
-            // Each draw drawn once, in a call of its own in order and one call a batch order-independent; each view
-            // binding one vertex and one index buffer, which its meshes share, and its records to both stages, with
-            // nothing pushed.
+            // Each draw drawn once, each view's by one indirect call, in order and batched, since they share a
+            // pipeline, the vertex and index buffers and, with classic materials, a texture; each view binding one
+            // vertex and one index buffer, which its meshes share, and its records to both stages, with nothing
+            // pushed.
             if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
                 CHECK_EQ(counts[0], uint64_t{draws});
-                CHECK_EQ(counts[1], uint64_t{flags ? batches : draws});
+                CHECK_EQ(counts[1], uint64_t{views});
                 CHECK_EQ(counts[3], uint64_t{8});
                 CHECK_EQ(counts[5], uint64_t{8});
                 CHECK_EQ(counts[6], uint64_t{0});

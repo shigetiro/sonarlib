@@ -127,6 +127,16 @@ inline constexpr uint32_t buffer_index = 2;
 inline constexpr uint32_t buffer_indirect = 4;
 inline constexpr uint32_t buffer_graphics_storage = 8; // read by vertex and fragment shaders
 
+// An indirect draw's arguments, as draw() and draw_indexed() take them.
+struct IndirectDraw {
+    uint32_t vertices, instances, first_vertex, first_instance;
+};
+struct IndexedIndirectDraw {
+    uint32_t indices, instances, first_index;
+    int32_t vertex_offset;
+    uint32_t first_instance;
+};
+
 struct BufferDesc {
     uint32_t usage; // buffer_* bits; at least one
     uint32_t size;  // bytes; nonzero

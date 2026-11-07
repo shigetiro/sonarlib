@@ -161,6 +161,10 @@ static_assert(SDL_GPU_SHADERSTAGE_FRAGMENT == static_cast<int>(ShaderStage::frag
 static_assert(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD == static_cast<int>(TransferUsage::download));
 static_assert(SDL_GPU_INDEXELEMENTSIZE_32BIT == static_cast<int>(IndexSize::u32));
 
+// The indirect commands, which types.hpp lays out as SDL_GPU does.
+static_assert(sizeof(IndirectDraw) == sizeof(SDL_GPUIndirectDrawCommand));
+static_assert(sizeof(IndexedIndirectDraw) == sizeof(SDL_GPUIndexedIndirectDrawCommand));
+
 SDL_GPUCompareOp to_sdl(CompareOp op) { return same_order<SDL_GPUCompareOp>(op, 1); }
 SDL_GPUStencilOp to_sdl(StencilOp op) { return same_order<SDL_GPUStencilOp>(op, 1); }
 SDL_GPUBlendOp to_sdl(BlendOp op) { return same_order<SDL_GPUBlendOp>(op, 1); }
@@ -448,6 +452,12 @@ class SdlDevice final : public Device {
     void draw_indexed(RenderPass* pass, uint32_t indices, uint32_t instances, uint32_t first_index,
                       int32_t vertex_offset, uint32_t first_instance) override {
         SDL_DrawGPUIndexedPrimitives(sdl(pass), indices, instances, first_index, vertex_offset, first_instance);
+    }
+    void draw_indirect(RenderPass* pass, Buffer* buffer, uint32_t offset, uint32_t count) override {
+        SDL_DrawGPUPrimitivesIndirect(sdl(pass), reinterpret_cast<SdlBuffer*>(buffer)->buffer, offset, count);
+    }
+    void draw_indexed_indirect(RenderPass* pass, Buffer* buffer, uint32_t offset, uint32_t count) override {
+        SDL_DrawGPUIndexedPrimitivesIndirect(sdl(pass), reinterpret_cast<SdlBuffer*>(buffer)->buffer, offset, count);
     }
     void end_render_pass(RenderPass* pass) override { SDL_EndGPURenderPass(sdl(pass)); }
 

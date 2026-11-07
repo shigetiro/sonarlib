@@ -177,7 +177,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 7d (done) | Per-draw values in storage buffers: transforms, colors, combiner values and texture matrices, read by instance | As 7c; `uniform_pushes` fall |
 | 7e (done) | Presents in flight and GPU time: at most three presents the GPU has not finished, the preparation's copies in one submit, and measured runs timing each present's GPU work | As 7c, with each present's GPU time; the kit's preparation measured against 7c's and 7d's |
 | 7f (done) | The combiner's GPU cost: its fragment shader reads no array at an index known only when it runs, so the stages' values stay in registers | As 7c; the measured runs' GPU time falls |
-| 7g | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
+| 7g (done) | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |

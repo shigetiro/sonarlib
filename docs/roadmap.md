@@ -180,7 +180,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 7b are specified in [Step specs](#step-specs) below. Steps 7c to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7c are specified in [Step specs](#step-specs) below. Steps 7d to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2223,7 +2223,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 
 **7b: the port's measured run.** The roadmap's town replay needs input replays, which no step has made; until one does, the run is the title demo's town, which needs no input. The GX front end drawing the original emu64 runs today only as `--diff`'s second capture; this step gives it a run of its own that draws every frame, in the same build as the kit's. Specified in full in [Step 7b](#step-7b-the-ports-measured-run) below.
 
-**7c: shared mesh buffers. 7d: per-draw values in storage buffers. 7e: indirect draws.** Each is measured against the step before it and against 7b's reference run.
+**7c: shared mesh buffers,** specified in full in [Step 7c](#step-7c-shared-mesh-buffers) below. **7d: per-draw values in storage buffers. 7e: indirect draws.** Each is measured against the step before it and against 7b's reference run.
 
 - **Decided (2026-11-07):**
   - Neighbors in recorded order merge too. The Vulkan specification's primitive order makes the draws of one indirect call, and the instances of each, run in the call's order, so draws whose order matters keep it in one call. SDL_GPU on Vulkan without `multiDrawIndirect` issues the call's draws one by one, in order. Metal draws them one by one; D3D12's order is for 7e's spec to show. With this, step 7 gives the port, whose draws are all in order, what it measures, and [rendering.md](rendering.md)'s Merging says so in 7e's change.
@@ -2464,6 +2464,78 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
   - architecture.md, Threads: the exception that a port's goldens and measured runs make, where the game thread waits in `sl_goldens_frame` or `sl_measure_frame` for the main thread's present.
   - porting-model.md: "A port's measured run", after "A port's goldens": the flag, the GPU sink with no window, `sl_measure_frame` after each submit from where the measured part begins, `sl_measure_serve` on the main thread, the stop and the lines printed on the game thread at the end, and a reference run where the port keeps the original renderer.
   - roadmap.md: the 7b paragraph points here; "Steps 2a to 7b are specified", "Steps 7c to 10"; row 7b done.
+
+#### Step 7c: shared mesh buffers
+
+- **Does:** the GPU sink keeps retained meshes (`sl_mesh_create`) in device buffers they share: one vertex buffer per stride and one index buffer per index size, each mesh at a range of its own. A draw binds the shared buffers and draws from the mesh's first vertex and first index, so draws of different meshes bind them once. A destroyed mesh's ranges are used again once the GPU has finished the presents that could have drawn it.
+- **Why:** the row asks for `buffer_binds` to fall with every hash and pixel kept ([rendering.md](rendering.md), Merging). Today each retained mesh has a vertex and an index buffer of its own, and `draw_view` binds both at every change of mesh, 199 times a present in the port's measured run on lavapipe. Draws that bind the same buffers are also what 7e's indirect calls need.
+- **Found by a prototype** (counters in the GPU sink, printed every 200 presents of the kit's `--measure --ticks 1200` run on lavapipe; never committed):
+  - **The kit's meshes are few and stay.** 182 retained meshes were created and 96 destroyed, with at most 86 alive. 178 were of stride 40 with 16-bit indices, holding at most 103,560 vertex and 10,272 index bytes; 4 were of stride 84 with 32-bit indices, 1,344 and 96 bytes, all destroyed. Each creation took 81 µs on lavapipe, its upload included. So creating meshes costs the port nothing worth merging, and one buffer per stride and per index size holds them all.
+  - **The bindings.** Counting what `draw_view` would bind with one buffer per stride and per index size, the first 600 presents took 12,607 buffer bindings, 21.0 a present, against 199 as built (127,981 over 643 presents), 89% fewer. 9.8 a present are frame meshes' (`sl_frame_mesh`), which this step leaves as they are (Leaves out). The rest are each view's first retained mesh and the first after each frame mesh.
+- **Settled here:**
+  - **Pools.** A pool per stride holds the retained meshes' vertices, and one per index size (16 and 32 bits) their indices: one buffer each while it holds them, as decided ([Steps 7a to 7e](#steps-7a-to-7e-merging-in-core)). A pool's first buffer is 1 MiB for vertices and 256 KiB for indices, or the mesh's size when larger. When a mesh fits in none of a pool's buffers, the pool gains a buffer twice the size of its newest, or the mesh's size when larger, at most 256 MiB unless the mesh needs more. A buffer is never moved or made again: the presenter binds the buffers of the meshes the frames it draws hold while the game thread creates meshes, so a buffer a mesh is in stays until the mesh is destroyed. A buffer left with no mesh is released, unless it is its pool's only one. Meshes the sink cannot draw take no range.
+  - **Ranges.** A mesh's vertices start at an offset that is a multiple of both its stride and 4 bytes, and its indices at a multiple of 4 bytes, each range rounded up to 4 bytes, since copies on some backends (Metal) work in multiples of 4. A range is the first that fits, from the lowest offset of the oldest buffer. `MeshMirror` gains the mesh's first vertex (its offset over its stride) and first index (its offset over its index size), and its buffers' offsets are 0.
+  - **Drawing.** `draw_view` binds vertex and index buffers by what it binds, not by which mesh: it binds the vertex buffer when the buffer, offset or, for a frame mesh, the previous frame's binding differs from what it bound last, and the index buffer when the buffer, offset or index size differs. The frame meshes' blend is pushed with their vertex binding, as today. `draw_indexed` takes the mesh's first index plus the range's first, with the mesh's first vertex as its vertex offset; an unindexed draw starts at the mesh's first vertex plus the range's first. 16-bit indices reach past vertex 65,535 this way, since the vertex offset is added after the index is read. Frame meshes and particle sets keep their first vertex and first index at 0, so they draw as today.
+  - **When a range is free again.** A mesh is destroyed (`mesh_destroyed`, on the game thread) only once no frame the presenter holds can draw it (`Renderer::collect`), so every present that drew it has been submitted. The sink numbers its presents: each `present` adds one to an atomic count after its submit. A destroyed mesh's ranges are tagged with that count plus one, and become free once a present of that number or later has finished on the GPU. The present's submit carries a fence when none is outstanding; each present first checks the outstanding fence and, once it has signaled, stores its present's number as the count completed (an atomic) and releases it. Nothing waits on a fence, so presents keep today's pacing. A window's present, which draws the 2D layer outside the sink's present, is covered as well: SDL_GPU submits all work to one queue, and a fence signals once all work submitted before it has finished (the Vulkan specification's fence signal operation covers every command earlier in submission order). Freed ranges are taken back when the game thread next allocates, joined with their free neighbors.
+  - **Uploads.** A mesh's vertices and indices still go through one transfer buffer and one copy pass, now at its ranges' offsets, without cycling: cycling gives a buffer new memory, without the other meshes in it. The upload is submitted before any frame that draws the mesh, as today, and a range used again was last read by work that has finished.
+  - **The allocator** is a class of its own, `render/buffer_ranges.hpp` and `.cpp`, built in every configuration and tested on its own:
+    ```cpp
+    // The byte ranges of one buffer the GPU sink shares between meshes: those in use, those free, and those given
+    // back that the GPU may still read, each with the present number after which it is free. Game thread.
+    class BufferRanges {
+      public:
+        static constexpr uint32_t none = UINT32_MAX;
+        // Empty, holding capacity bytes.
+        explicit BufferRanges(uint32_t capacity);
+        // A range of size bytes at a multiple of align, the first that fits from offset 0, after taking back the
+        // ranges given back with a present number at most completed. none when none fits, or out of memory.
+        uint32_t allocate(uint32_t size, uint32_t align, uint64_t completed);
+        // Gives back an allocated range, free once a present numbered `after` or later has completed. A range that
+        // cannot be recorded for want of memory is never used again, and logged once.
+        void release(uint32_t offset, uint32_t size, uint64_t after);
+        uint32_t capacity() const;
+        uint32_t used() const; // bytes allocated and not given back
+    };
+    ```
+    The free ranges are kept sorted by offset with neighbors joined, so a free range never touches another.
+  - **The count.** `buffer_binds` counts as 7a defined it: each `bind_vertex_buffers` and each `bind_index_buffer` in `draw_view`.
+- **Files:** `src/core/render/gpu_sink.cpp`; `src/core/render/buffer_ranges.hpp` and `buffer_ranges.cpp`, new; `src/core/CMakeLists.txt`; `tests/unit/core/buffer_ranges_test.cpp`, new, and `tests/CMakeLists.txt`; `tests/gpu/render_test.cpp`; `tests/synthetic/render_budget_test.cpp`; the docs below. The port's `port/NOTES.md`.
+- **Behavior kept:** every frame hash, pixel, readback and golden; every count but `buffer_binds`; the null sink. In `gpu_render`'s "draw counts in sl_render_stats", only (d)'s `buffer_binds` changes, from 6 to 2. The port: every test, with its lines and hashes, unchanged.
+- **Leaves out:**
+  - Frame meshes and particle sets. Each frame's are in its slot's buffer at the offsets its data has, with the previous frame's bound beside them; sharing a binding would mean placing them by stride in the slot's buffer. They keep 9.8 of the port's 21 bindings a present.
+  - Sizing the pools from `sl_render_desc`, and compacting a pool's buffers into one.
+  - Uploading several meshes in one copy pass.
+  - The `gl` backend, as decided.
+- **Proof:**
+  - **`core_buffer_ranges`,** a new unit test:
+    - "buffer ranges: first fit at aligned offsets": in 1,000 bytes, ranges of 80 at 40, 120 at 40 and 12 at 12 are at 0, 80 and 200; one of 700 at 4 gives `none`; `used` is 212.
+    - "buffer ranges: a range given back is free only once its present completed": the range at 80 given back after present 5; a range of 120 at 40, with 4 completed, is at 240; again with 5 completed, at 80.
+    - "buffer ranges: neighbors join": the ranges at 0 and 80 given back after present 1, then with 1 completed a range of 200 at 40 is at 0.
+    - "buffer ranges: an aligned range leaves the bytes before it free": in 100 bytes, a range of 4 at 4, then one of 40 at 40, are at 0 and 40; one of 32 at 4 is then at 4.
+    - "buffer ranges: all given back": every range given back and taken back leaves `used` 0, and one range of the capacity fits at 0.
+  - **`gpu_render`,** a new case, "gpu render: shared mesh buffers": the 64 x 64 target, one view, draws in recorded order; meshes of positions only (stride 12) and indexed with 16-bit indices unless given, each a square in clip space; an opaque white material with no combiner; draws with no transforms. Counts as 7a's case works them, by hand from `draw_view`, the order being draws, draw calls, pipeline, buffer, texture and storage buffer bindings, and uniform pushes:
+
+    | Frame | Counts | Pixels |
+    |---|---|---|
+    | (a) meshes A, B and C, one square each, left, middle and right | 3 3 1 2 0 0 4 | the three squares' centers white, the gaps between them black |
+    | (b) mesh D of two squares, left and right, 12 indices; one draw of indices 6 to 11 | 1 1 1 2 0 0 2 | the right square's center white, the left's black |
+    | (c) unindexed meshes E and F, left and right | 2 2 1 1 0 0 3 | both centers white |
+    | (d) mesh G of stride 12, then H of stride 16 (positions and 4 bytes after), then G | 3 3 3 4 0 0 4 | G's and H's centers white |
+    | (e) mesh I with 16-bit indices, J with 32-bit, then I, one stride | 3 3 1 4 0 0 4 | I's and J's centers white |
+    | (f) A, then mesh K of 100,000 vertices of stride 12, its square in the first four, then A | 3 3 1 4 0 0 4 | A's and K's centers white |
+    | (g) 100 rounds: mesh L created with its square at round `n` % 3, drawn, presented and read back, then released | — | each round only its square's center white |
+
+    (a) one vertex and one index binding for the three; (b) the range's first index plus D's; (c) one vertex binding; (d) a vertex binding at each change of stride, one index binding, and a pipeline binding at each change, since the stride is in the key; (e) an index binding at each change of index size; (f) K, at 1.2 MB, in a second vertex buffer, its indices in the same index buffer; (g) a released mesh's ranges used again, its readback never another round's square. Where the build counts otherwise, the case and this spec are corrected together, with the reason.
+  - **`gpu_render`:** in "draw counts in sl_render_stats", (d) is 3 3 1 2 0 0 4. The file's other cases and their readbacks are unchanged.
+  - **`gpu_render_budget`:** on the GPU sink, every present has 8 buffer bindings, in order and order-independent, with either kind of material: each view binds the vertex and index buffer once, its 64 meshes being of one stride and index size. Before, 10,000 in order and 862 or 842 order-independent.
+  - **The port's measured runs** (`ac_port_measure`) pass as they are; their `buffers` fall.
+  - **Measured:** 7b's baseline runs again, the kit's and the reference's, three each, on the default device, in the port's notes beside the baseline; and `gpu_render_budget`'s times beside 7b's in rendering.md, Cost.
+  - **Gates:** dev `check-tests`; `gpu` and `asan-gpu` (the GPU sink changes); ci-clang with 0 warnings; clang-format. The port's `ctest` against the new library, with the disc, Dolphin and lavapipe, and none skipped.
+- **Docs:**
+  - rendering.md, GPU sink, Meshes: the pools, ranges and first vertex, and when a range is free again. Frames, Cost: the budget's buffer bindings and times. Merging: retained meshes of one stride share buffers, done; frame meshes do not.
+  - validation.md, Performance budgets: `gpu_render_budget` checks 8 buffer bindings a present.
+  - roadmap.md: the 7c paragraph points here; "Steps 2a to 7c are specified", "Steps 7d to 10"; row 7c done.
+  - The port's notes, Measured runs: the runs after 7c.
 
 ## M7: JSystem and Twilight Princess
 

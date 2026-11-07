@@ -176,7 +176,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6l are specified in [Step specs](#step-specs) below. Steps 6m, 6n and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 6m are specified in [Step specs](#step-specs) below. Steps 6n and 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -642,7 +642,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
 
 **6l: the game's sound,** specified in full in [Step 6l](#step-6l-the-games-sound) below. Step 6k's first window run with sound crashed in the game's own sound engine within seconds of boot: jaudio_NES's sequence player read a command no sequence holds (`MK_load` with table type 209, then `__Link_BankNum` on no table, `track.c` and `system.c`). No run had reached that engine before: headless runs never start sound, and the AI/DSP glue's tests (`ac_ai_dsp_port`, `ac_audio_port`) drive the glue, not the game's sequences. So 6k ships without sound, and this step brings it up.
 
-**6m: the boot jingle.** The jingle at the Nintendo logo is not the sequenced engine's: it is JAudio1's (`Jaq_*`, `bankdrv.c`, `waveread.c`), the only use the game makes of the DSP's channels, from a sequence, a bank and a wave set linked into the executable (`game64_dummy.c_inc`), and its samples, `nintendo_hi_0`, linked in too (`BootSound`). Its formats, IBNK and WSYS, are JAudio1's, which other GameCube games share (Pikmin, Luigi's Mansion, Super Mario Sunshine), so their converter is sonarlib's, beside `kits/jaudio`, and the port only calls it. Step 6f's edit keeps the jingle off until then.
+**6m: the boot jingle,** specified in full in [Step 6m](#step-6m-the-boot-jingle) below. The jingle at the Nintendo logo is not the sequenced engine's: it is JAudio1's (`Jaq_*`, `bankdrv.c`, `waveread.c`), the only use the game makes of the DSP's channels, from a sequence, a bank and a wave set linked into the executable (`game64_dummy.c_inc`), and its samples, `nintendo_hi_0`, linked in too (`BootSound`). Its formats, IBNK and WSYS, are JAudio1's, which other GameCube games share (Pikmin, Luigi's Mansion, Super Mario Sunshine), so their converter is sonarlib's, beside `kits/jaudio`, and the port only calls it. Step 6f's edit keeps the jingle off until then.
 
 **6n: the first port goldens.** ([validation.md](validation.md), Port goldens)
 
@@ -2064,6 +2064,72 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - porting-model.md (Data): the exception for data an interpreter walks, and the jaudio pool row's new margin.
   - audio.md (Kits): Animal Crossing's sequenced music and sounds mix on the CPU through `Nas_*`; the DSP's JAudio1 channels play only the boot jingle; `kits/jaudio`'s audio ROM layout. audio.md: the mix statistics.
   - `port/README.md`: sound, and re-importing after this step. `port/NOTES.md`: the package's audio entries, the edits, and sound in the program.
+
+#### Step 6m: the boot jingle
+
+- **Does:** the jingle plays at the Nintendo logo. It is JAudio1's, the DSP-channel engine in `jaudio_NES/internal` (`Jaq_*`, `jammain_2.c`, `bankdrv.c`, `oneshot.c`), from a sequence, a bank (IBNK) and a wave set (WSYS) linked into the executable (`game64_dummy.c_inc`). The bank and the wave set are laid out for the host by sonarlib's `kits/jaudio`, which reads JAudio1's formats for any game that has them, when the port is built, as the system font is converted; the port registers them as the console does and its DSP glue renders the channels they start. `--window` plays the jingle at boot, and headless runs mix it on the null sink.
+- **Why:** step 6f left the jingle off (`game64_dummy.c_inc:203`): `Bank_Test` (`bankread.c:27-106`) and `Wave_Test` (`waveread.c:37-118`) read the bank and the wave set in place as structures of 4-byte pointers and console-order integers, and turn each offset into a pointer with `PTconvert`. On the host each pointer is 8 bytes, so every structure that holds one moves its fields, and every integer and float is the other way round. Their formats are shared with other GameCube games (Pikmin, Luigi's Mansion, Super Mario Sunshine), so their layout is sonarlib's, not the port's ([Steps 6b to 6n](#steps-6b-to-6n-from-packages-to-the-first-goldens), 6m).
+- **Found, reading the engine and the executable** (`orig/GAFE01_00`, the symbols in both revisions' `symbols.txt`):
+  - **The data.** `NIN_SEQ` (0x60 bytes), `NIN_BANK` (0x880) and `NIN_WAVE` (0x240) are byte arrays in `game64_dummy.c_inc`, 32-byte aligned. `BootSound` (`game64_dummy.c_inc:198`) registers `NIN_WAVE` with `Wavegroup_Regist` and `NIN_BANK` with `Bank_Regist`, sets `dummy_callback` as the ARAM callback, and loads scene 0 (`WaveScene_Set`); the callback copies the samples, `nintendo_hi_0` (0x66A0 bytes of AFC, which the decompilation's build already extracts), into the heap `Jac_AllocHeap` gives it in ARAM. `DVDT_CheckPass` then calls `__OK`, which starts `NIN_SEQ` (`Jaq_SetSeqData`, `Jaq_StartSeq`). Nothing else in the game uses JAudio1's banks, wave sets or sequences.
+  - **The sequence** is read a byte at a time (`__ByteRead` and the reads built on it assemble big-endian values), so it stays the console's bytes. The engine's only native reads of a sequence are `Cmd_FIRSet` (0xED) and `Cmd_EXTSet` (0xEE), which `NIN_SEQ` does not hold.
+  - **The bank,** as `Bank_Test` walks it and the engine reads it (`bx.h`, invented names kept): `Ibnk_` ('IBNK', `_04` the file's size, `_08` the virtual bank number `Bank_Regist` reads, `_0C`, a pointer at 0x10 nothing relocates, then `Bank_` at 0x20: 'BANK' and 0xF0 slots). Slots 0x00 to 0x7F are instruments (`Inst_`: a flag, two `f32`, two oscillators `Osc_`, two `Rand_`, two `Sense_`, a count and that many `InstKeymap_`), 0x80 to 0xE3 voices (`Voice_`, whose contents `Bank_Test` relocates but nothing reads), 0xE4 to 0xEF percussion (`Perc_`: 'PER2', 0x84 bytes nothing reads, 128 `PercKeymap_`, an `s8` pan and a `u16` release per key). A keymap holds its velocity regions (`Vmap_`), as many as its count, each a velocity byte, at 4 a `u32` of the wave set's number and the wave's (`map[1]`, `oneshot.c:823, 875, 964`; `bx.h`'s two `s16` there are not what the code reads) and two `f32`. A percussion keymap's 0x08 and 0x0C are `Rand_` pointers (`EffecterInit_Perc`, `oneshot.c:144-149`). An oscillator's two vectors are `s16` triples read natively (`bankdrv.c:283-300`) up to one whose first value is 0xD (go to the triple its third value names), 0xE (hold) or 0xF (stop). `NIN_BANK` holds one percussion set (slot 0xE4) with keys 23 and 24, each with one velocity region, of waves 0 and 1; no instruments, voices, oscillators or random effects.
+  - **The wave set,** as `Wave_Test` walks it: `Wsys_` ('WSYS', size, number, `_0C`, the archive table, the control group); `WaveArchiveBank_` ('WINF', a count, that many `WaveArchive_`); `WaveArchive_` (a 0x40-byte file name, a `jaheap_`, a load status, a count and that many `Wave_`); `Wave_` (format bytes, an `f32` rate, the sample's offset and length in its archive, loop fields, two `s16` history values, a pointer the engine sets, and at 0x28 a word nothing reads, as the archive places waves 0x2C apart); `CtrlGroup_` ('WBCT', the current scene, a count, that many `SCNE_`); `SCNE_` ('SCNE', a flag, a count, three `Ctrl_` pointers, that many `u32`); `Ctrl_` ('C-DF', 'C-EX' or 'C-ST', a count, that many `WaveID_`); `WaveID_` (an id, a `jaheap_`, a load status and a `Wave_` pointer the engine sets, -1 in the file). The `jaheap_`s are reset by `Wave_Test` (`Jac_InitHeap`). `NIN_WAVE` holds one archive, `nintendo_hi_0.aw`, of two waves, and one scene whose `C-DF` lists them; its `C-EX` and `C-ST` are empty. Its size field says 0x230.
+  - **Host sizes:** `Ibnk_` 0x3E4 bytes to the end of its slots on the console, 0x7B0 on the host; `Perc_` 0x408 and 0x608; `PercKeymap_` 0x14 and 0x20 before its regions; `Osc_` 0x18 and 0x20; `WaveArchive_` 0x74 and 0x90 before its waves; `jaheap_` 0x2C and 0x48; `WaveID_` 0x38 and 0x60; `Wave_` 0x2C and 0x38. `Vmap_` (0x10), `Sense_` (0xC) and `Rand_` (0x10) keep theirs.
+  - **Byte order and pointer width on the jingle's path,** besides the bank and the wave set:
+    - `SOUNDID_` (`oneshot.h:30`) is a `u32` and its four bytes. `Jam_NoteOn` builds it as a value (`noteon.c:66-76`), and `Cmd_CheckWave` too (`jammain_2.c:2544`), and the one-shots read its bytes as bank, program, key and velocity (`oneshot.c:811-999, 1022-1034`), which on the host come in the other order. `oneshot.c:910` reads the value.
+    - `Jam_SeqmainNote` reads a track's children at console offsets (`jammain_2.c:3202-3211`, `(u8*)track + 0x44 + 4 * i`) and its last key at 0xD5 (`jammain_2.c:2985`), which `seqp_` declares (`children`, `_D5`).
+    - `EffecterInit_Perc` reads a percussion keymap's two `Rand_` pointers as `(int*)pmap + i + 2`, 4 bytes apart (`oneshot.c:145`).
+    - `FORCE_RELEASE_TABLE` (`bankdrv.c:8`) is three `u32` that `Osc_Next` reads as six `s16` when a channel is forced to release (`bankdrv.c:251`), which on the host come in the other order.
+    - `connect.c:177, 185, 192` compare a `WaveID_`'s `Wave_` pointer with `0xffffffff` through `saddr`, so on the host the file's -1 must be `0xffffffff` widened without its sign to match.
+- **Settled here:**
+  - **The layout is `kits/jaudio`'s** (`sonar/jaudio/jaudio1.h`, new): `sl_jaudio_ibnk_layout` and `sl_jaudio_wsys_layout` lay a JAudio1 bank and wave set out for the host, from the console's bytes, into the caller's buffer; with no buffer they give only the size. The kit declares the host structures as the engine declares them (`sl_jaudio_ibnk_*`, `sl_jaudio_wsys_*`, and `sl_jaudio_jaheap` for `jaheap_`), with each pointer field a `uintptr_t`, so the host's compiler lays them out as it lays out the game's, and converts them itself, field by field:
+    - The walk is `Bank_Test`'s and `Wave_Test`'s, and the structures each reaches, by the engine's conditions: slots and pointers of 0 are empty; counts give the lengths of the arrays that follow them; an oscillator's vectors run to their 0xD, 0xE or 0xF triple; a `Ctrl_` is followed only in the slot its magic names.
+    - The image holds those structures in the order of their console offsets, each at a multiple of 16 and once however many pointers name it. Each pointer field the engine relocates holds its target's offset in the image, which `PTconvert` turns into the pointer as on the console, since the image is linked at an address above its own size. A pointer field the engine does not relocate keeps the console's value, widened without its sign, so the file's -1 stays `0xffffffff` (`connect.c`).
+    - Integers, floats and vectors are converted to host order; bytes, the file name and the fields nothing reads but whose types are unknown (`Perc_`'s 0x84 bytes, `Ibnk_`'s 0x14 to 0x1F) stay the console's bytes. A `Wave_`'s word at 0x28 is converted and kept after its declared fields. Every other field, the size fields included, holds the console's value.
+    - It fails with `SL_ERROR_IO`, and the error text names the structure, its console offset and what it found, for: a wrong magic ('IBNK', 'BANK', 'PER2', 'WSYS', 'WINF', 'WBCT', 'SCNE'); a voice that is not empty, whose contents are unknown; a structure past the data's end, overlapping another, or reached as two kinds; a vector with no end triple, or a 0xD whose triple is past its end; and a buffer smaller than the image.
+    - Its unit test lays out banks and wave sets built in the test: every kind of structure, structures shared by several pointers, empty slots and pointers, a looping vector, the unrelocated -1, and each failure, checking each field of the image against the input read in the console's order.
+  - **The port** converts at build time, as the system font is (step 6f):
+    - The decompilation's `config.yml`, both revisions, extracts `NIN_BANK` and `NIN_WAVE` as binaries (`assets/jaudio/NIN_BANK.bin`, `NIN_WAVE.bin`), which changes nothing it compiles. A build tree without them stops the port's configure with a message to build the decompilation again.
+    - `ac-boot-sound <bank.bin> <wave.bin> <out.inc>` (`port/importer/boot_sound.cpp`, `boot_sound_main.cpp`, new) calls the kit and writes the two images as byte lists. It checks each kit structure's size and field offsets against the game's own (`static_assert`), `Vmap_` against the code's view (`testPercMap`, `oneshot.c:846`) and `Wave_`'s declared fields only.
+    - Under `SONAR_PORT`, `NIN_BANK` and `NIN_WAVE` in `game64_dummy.c_inc` are those bytes, 32-byte aligned, and `BootSound` registers them as on the console: step 6f's edit is removed. `NIN_SEQ` is unchanged.
+  - **Portability edits** (each guarded):
+    - `SOUNDID_` keeps the console's byte order: `noteon.c:76` and `jammain_2.c:2544` store the value with `sl_store_be32` into its bytes, and `oneshot.c:910` loads it with `sl_load_be32`.
+    - `Jam_SeqmainNote` reads `track->children[i]` and `track->_D5` by name.
+    - `EffecterInit_Perc` reads the keymap's `_08` and `_0C`.
+    - `FORCE_RELEASE_TABLE` is the six `s16` the console reads ({0, 5, 0, 15, 0, 0}).
+  - **The proof's line:** the DSP glue (`port/adapter/dolphin_dsp.c`) counts the audio frames in which the rendered channels hold any sample at or above 1/256 of full scale. The play and window lines gain `dsp <n>` after `loud`. Only the jingle uses the DSP's channels.
+- **Files:**
+  - The port (a branch from step 6l's):
+    - `config/GAFE01_00/config.yml`, `config/GAFU01_00/config.yml`: the two extracts;
+    - `port/importer/boot_sound.cpp`, `boot_sound.hpp`, `boot_sound_main.cpp` (new), `port/CMakeLists.txt`: the tool, its rule and the check for the extracts;
+    - `src/static/jaudio_NES/game/game64_dummy.c_inc`, `src/static/jaudio_NES/internal/noteon.c`, `jammain_2.c`, `oneshot.c`, `bankdrv.c`: the edits above;
+    - `port/adapter/dolphin_dsp.c`, `port/adapter/main.c`, `port/adapter/ac_port.h`: the `dsp` count and the lines;
+    - `port/tests/play_test.cmake`, `port/tests/window_test.cmake`, and the boot sound test (new);
+    - `port/README.md` (building the decompilation again), `port/NOTES.md`.
+  - sonarlib:
+    - `kits/jaudio/include/sonar/jaudio/jaudio1.h`, `kits/jaudio/src/jaudio1.cpp`, `kits/jaudio/tests/jaudio1_test.cpp` (new): the layout;
+    - the docs below.
+- **Behavior kept:**
+  - sonarlib's other tests.
+  - The AI/DSP glue's tests (`ac_ai_dsp_port`, `ac_audio_port`) and the import test pass unchanged; the package is unchanged.
+  - The decomp's matching build: every edit is guarded, and the new extracts compile nothing.
+  - `ac_port_diff`: 0 different and 0 refused.
+- **Leaves out:**
+  - JAudio1's voices (`Voice_`), which the kit refuses until a game's code reads them.
+  - Laying out for a target other than the machine that builds: the tool's layout is its own compiler's, like `ac-font`'s byte order. Cross-building is a gap for the platforms that need it.
+  - Code the jingle does not reach: instruments and oscillators from a bank, the sequence commands `NIN_SEQ` does not hold, and the engine's other loads. A run that reaches one with a host problem is a gap.
+  - The jingle in goldens (step 6n) and a sound hash compared across compilers.
+- **Proof:**
+  - **The boot sound test** (port, new): the tool's output for `orig/GAFE01_00` is the same bytes run after run. Walked through the game's own structures (`bx.h`, `heapctrl.h`), each structure in the two images equals the extracted console bytes field by field, read in the console's byte order, with each relocated pointer naming the new offset of the structure the console's offset named, and each unrelocated pointer the console's value.
+  - **`ac_port_play`** (port): the three runs print one line, with `dsp` above 0: the jingle sounded before play's first frame. Its other counts and hashes are reported, and the builder says which changed from step 6l's.
+  - **`ac_port_window`** (port): as step 6l's, with `dsp` above 0.
+  - **`ac_port_diff`**: 0 different and 0 refused.
+  - **The kit's unit test** (sonarlib), as above.
+  - **Gates:** sonarlib's dev `check-tests`, ci-clang with 0 warnings and clang-format (no GPU code changes); the port's build with no new warnings, its `ctest` on `orig/GAFE01_00`, the matching build unchanged.
+- **Docs:**
+  - audio.md (Kits): JAudio1's bank and wave set layout in `kits/jaudio`, and that the jingle plays.
+  - porting-model.md (Assets): data linked into the executable that the game reads in place is converted when the port is built, by a tool that calls sonarlib.
+  - `port/README.md`: building the decompilation again after this step. `port/NOTES.md`: the boot sound, the edits and the `dsp` count.
 
 ## M7: JSystem and Twilight Princess
 

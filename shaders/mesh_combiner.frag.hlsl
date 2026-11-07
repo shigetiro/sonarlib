@@ -118,12 +118,44 @@ struct Input {
     [[vk::location(12)]] nointerpolation uint fragment : TEXCOORD12; // the draw's fragment block's row
 };
 
-// The registers, and the stage's texture, rasterized and konst values, as the current stage reads them.
+// Coordinates n: a set the mesh lacks reads 0, and a projected one is divided by its q unless q is 0, as Dolphin
+// divides. Their gradients are taken where they are sampled, in branches on the draw's values alone, which are the
+// same across a quad, and carry the level bias, which not every backend's sampler can apply.
+float2 coords(Input input, uint n) {
+    float3 stq;
+    switch (n) {
+    case 0u: stq = input.uv; break;
+    case 1u: stq = input.uv1; break;
+    case 2u: stq = input.uv2; break;
+    case 3u: stq = input.uv3; break;
+    case 4u: stq = input.uv4; break;
+    case 5u: stq = input.uv5; break;
+    case 6u: stq = input.uv6; break;
+    default: stq = input.uv7; break;
+    }
+    if ((inputs & (4u << n)) == 0u)
+        return float2(0.0, 0.0);
+    return (inputs & (0x400u << n)) != 0u && stq.z != 0.0 ? stq.xy / stq.z : stq.xy;
+}
+
+// The registers, and the stage's texture, rasterized and konst values, as the current stage reads them. The shader
+// indexes its arrays only with constants, reading and writing an element known only when it runs by comparing
+// with each index in turn: an array indexed otherwise leaves the registers for memory on some GPUs, and made the
+// shader about three times slower on one.
 static int4 reg[4];
 static int4 tex;
 static int4 ras;
 static int3 konst_rgb;
 static int konst_a;
+
+int4 reg_at(uint n) {
+    int4 r = reg[0];
+    [unroll]
+    for (uint k = 1u; k < 4u; ++k)
+        if (n == k)
+            r = reg[k];
+    return r;
+}
 
 int channel_of(int4 v, uint c) { return c == 0u ? v.x : c == 1u ? v.y : c == 2u ? v.z : v.w; }
 
@@ -160,7 +192,7 @@ int select_konst_alpha(uint sel) {
 
 int3 color_input(uint sel) {
     if (sel < 8u) {
-        const int4 r = reg[sel >> 1];
+        const int4 r = reg_at(sel >> 1);
         if ((sel & 1u) != 0u)
             return r.aaa;
         return r.rgb;
@@ -179,7 +211,7 @@ int3 color_input(uint sel) {
 
 int alpha_input(uint sel) {
     if (sel < 4u)
-        return reg[sel].a;
+        return reg_at(sel).a;
     switch (sel) {
     case 4u: return tex.a;
     case 5u: return ras.a;
@@ -358,19 +390,6 @@ struct Output {
 #endif
 Output main(Input input) {
     load_block(input.fragment);
-    // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0, and a
-    // projected one is divided by its q unless q is 0, as Dolphin divides. The gradients carry the level bias, which
-    // not every backend's sampler can apply.
-    const float3 stq[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
-    float2 uv[8], dx[8], dy[8];
-    [unroll]
-    for (uint n = 0u; n < 8u; ++n) {
-        uv[n] = (inputs & (0x400u << n)) != 0u && stq[n].z != 0.0 ? stq[n].xy / stq[n].z : stq[n].xy;
-        if ((inputs & (4u << n)) == 0u)
-            uv[n] = float2(0.0, 0.0);
-        dx[n] = ddx(uv[n]);
-        dy[n] = ddy(uv[n]);
-    }
     // Each indirect lookup's s, t and u: its texture's alpha, blue and green.
     int3 lookups[4];
     [unroll]
@@ -382,8 +401,8 @@ Output main(Input input) {
             const uint2 shift = uint2((ind >> 8) & 15u, (ind >> 12) & 15u);
             const float2 size = float2(coord_dims(coord, map));
             const float2 grad = size / (float2(texture_dims(map)) * exp2(float2(shift)));
-            const int4 s = sample_fixed(map, int2(uv[coord] * size * 128.0) >> shift, dx[coord] * grad,
-                                        dy[coord] * grad);
+            const float2 uv = coords(input, coord);
+            const int4 s = sample_fixed(map, int2(uv * size * 128.0) >> shift, ddx(uv) * grad, ddy(uv) * grad);
             lookups[j] = s.abg;
         }
     }
@@ -407,12 +426,17 @@ Output main(Input input) {
         const uint map = misc & 255u;
         const uint coord = (misc >> 8) & 7u;
         const float2 size = float2(map < 8u ? coord_dims(coord, map) : unpacked(coord_size(coord >> 2)[coord & 3u]));
-        const int2 fixpoint = int2(uv[coord] * size * 128.0);
+        const float2 uv = coords(input, coord);
+        const int2 fixpoint = int2(uv * size * 128.0);
         const uint lookup = ind & 3u, format = (ind >> 2) & 3u, bias = (ind >> 4) & 7u;
         const uint bump_alpha = (ind >> 7) & 3u, mtx = (ind >> 9) & 15u;
         int2 offset = int2(0, 0);
         if (lookup < indirect_count) {
-            const int3 l = lookups[lookup];
+            int3 l = lookups[0];
+            [unroll]
+            for (uint k = 1u; k < 4u; ++k)
+                if (lookup == k)
+                    l = lookups[k];
             if (bump_alpha != 0u)
                 bump = (channel_of(int4(l, 0), bump_alpha - 1u) << (format == 0u ? 0 : 6 - int(format))) & 248;
             const uint number = mtx & 3u, kind = mtx >> 2;
@@ -436,7 +460,7 @@ Output main(Input input) {
         tex = int4(255, 255, 255, 255);
         if (map < 8u) {
             const float2 grad = size / float2(texture_dims(map));
-            last_texel = sample_fixed(map, tevcoord, dx[coord] * grad, dy[coord] * grad);
+            last_texel = sample_fixed(map, tevcoord, ddx(uv) * grad, ddy(uv) * grad);
             tex = swapped(last_texel, (misc >> 28) & 3u);
         }
         const uint channel = (misc >> 12) & 15u;
@@ -485,12 +509,17 @@ Output main(Input input) {
 
         color_dest = (cu >> 25) & 3u;
         alpha_dest = (au >> 25) & 3u;
-        reg[color_dest].rgb = color;
-        reg[alpha_dest].a = alpha;
+        [unroll]
+        for (uint k = 0u; k < 4u; ++k) {
+            if (color_dest == k)
+                reg[k].rgb = color;
+            if (alpha_dest == k)
+                reg[k].a = alpha;
+        }
     }
 
     // The last stage's outputs, in their low 8 bits.
-    const int4 out_value = int4(reg[color_dest].rgb, reg[alpha_dest].a) & 255;
+    const int4 out_value = int4(reg_at(color_dest).rgb, reg_at(alpha_dest).a) & 255;
     if ((alpha_test >> 24) != 0u && !alpha_passes(out_value.a))
         discard;
     // RGBA6's dither, as Dolphin's: 0, 2, 3 and 1 added in a 2 x 2 pattern, the color scaled by 63 / 64 to make room.

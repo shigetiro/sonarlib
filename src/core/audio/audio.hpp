@@ -36,6 +36,7 @@
 #include "audio/resampler.hpp"
 #include "audio/voice.hpp"
 
+#include <sonar/base/hash.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/os.h>
 
@@ -61,6 +62,7 @@ class Engine {
 
     sl_result step(uint32_t frames);
     uint64_t frame_count() const { return frames_.load(); }
+    sl_audio_mix_stats mix_stats();
 
     sl_voice voice_create();
     sl_voice voice_acquire(uint32_t priority, sl_voice_stolen_fn stolen, void* user);
@@ -131,6 +133,8 @@ class Engine {
     // Output frames the sink has queued, and adds resampled_'s first `frames` to it.
     uint64_t sink_queued();
     void sink_put(const float* samples, uint32_t frames);
+    // Adds `frames` interleaved stereo output frames to the mix statistics.
+    void count_output(const float* samples, uint32_t frames);
 
     sl_audio_desc desc_{};
     std::mutex voices_;
@@ -156,6 +160,10 @@ class Engine {
     Delay rear_[2];                              // Dolby Pro Logic II's rear left and right, a frame late
     std::mutex stepping_;                        // one frame at a time
     std::atomic<uint64_t> frames_{0};
+    std::mutex stats_mutex_;  // the mix statistics
+    uint64_t out_frames_ = 0; // needs stats_mutex_
+    uint64_t loud_frames_ = 0;
+    sl_hash_state hash_{};
 
     std::thread thread_; // the audio thread, with SL_AUDIO_PACE_DEVICE
     std::mutex wake_mutex_;

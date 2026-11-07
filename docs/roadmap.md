@@ -167,8 +167,8 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 6h (done) | The GX seam: the SDK's GX units feeding the GX front end for the files `seam-policy.toml` lists; `tools/seam-audit` | Their draws recorded beside the kit's, the frame hash fixed; the seam audit's first counts |
 | 6i (done) | Frame captures: a submitted frame flattened into triangles with their evaluated vertices, materials and textures by content, and two captures compared | Synthetic tests: a skinned, lit, generated draw agrees with the same triangles baked, a difference is named by triangle, vertex and field, and the GX front end agrees with the same scene recorded natively |
 | 6j (done) | The emu64 differential test | The kit and the original emu64 through the GX front end agree at each tick the test runs |
-| 6k | A window: retraces on time in normal mode while the tick thread waits in `os`, the game's main on a game thread of its own, and `ac_port --window` | `runtime_os` in normal mode; `ac_port_play` unchanged; `ac_port_window` on a headless window |
-| 6l | The game's sound: jaudio_NES's sequenced engine on the host in every run, from an `audiorom.img` whose banks `kits/jaudio` lays out for the host at import | The kit's and the mix statistics' unit tests; the import test field by field; headless, the sound's counts and hash the same run after run; `ac_port_window` hears the title's music; the AI/DSP glue's tests unchanged |
+| 6k (done) | A window: retraces on time in normal mode while the tick thread waits in `os`, the game's main on a game thread of its own, and `ac_port --window` | `runtime_os` in normal mode; `ac_port_play` unchanged; `ac_port_window` on a headless window |
+| 6l (done) | The game's sound: jaudio_NES's sequenced engine on the host in every run, from an `audiorom.img` whose banks `kits/jaudio` lays out for the host at import | The kit's and the mix statistics' unit tests; the import test field by field; headless, the sound's counts and hash the same run after run; `ac_port_window` hears the title's music; the AI/DSP glue's tests unchanged |
 | 6m | The boot jingle: JAudio1's banks and wave sets (IBNK, WSYS), which other GameCube games share, converted by sonarlib | The jingle's converted structures equal the console's field by field; `--window` plays it at boot |
 | 6n | The first port goldens | Goldens against Dolphin at 1x with enhancements off |
 | 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
@@ -2029,6 +2029,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
     - Headless: the null sink, so the deterministic run's alarm pacing makes the mix the same run after run. The play line gains `audio <frames> loud <n> sound <hash>` from the mix statistics.
     - `--window`: the device sink, the driver the environment's choice, else the platform's. The window line gains `audio <frames> loud <n>`.
     - `AIInit`'s report that the game will not be heard then never prints; it stays for a glue run without audio.
+    - A package the mount refuses for its importer version says to import the disc again, rather than the mount's error alone (found building this step: the error names only a version mismatch).
   - **Kept:** step 6f's boot sound edit (`game64_dummy.c_inc:203`) and the restart edit (`game64.c_inc:3573`), which does nothing once audio frames run.
 - **Files:**
   - The port (a branch from step 6k's):
@@ -2054,7 +2055,7 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - Audio in goldens (step 6n) and a sound hash compared across compilers.
 - **Proof:**
   - **The import test** (port): `audiorom.img` and `audiorom.tbl` imported twice are the same bytes. The sequence and wave regions equal the disc's. In every bank, each structure the walk lays out equals the disc's, read in the console's byte order field by field, with each pointer field naming the new offset of the structure the console's offset named. The table's sizes match the banks laid out.
-  - **`ac_port_play`** (port): the three runs print one line, with `audio` above 0. Its counts and frame hash before `audio` are reported: they may differ from step 6k's, since sound's threads now take turns in os, and the builder says which changed.
+  - **`ac_port_play`** (port): the three runs print one line, with `audio` above 0. Its counts and frame hash before `audio` are reported: they may differ from step 6k's, since sound's threads now take turns in os, and the builder says which changed. (Built: play's first frame comes at tick 557, not 712, so the ticks, GX bytes, DVD reads, frame hash, compiles and list holes changed; the instances and the other counts did not. `loud` is 0 there, as the title's music starts later. The port's NOTES.md has the line and the pools' use.)
   - **`ac_port_window`** (port): as step 6k's, on SDL's dummy audio driver, with `loud` above 0: by tick 1800 the title's music is playing.
   - **`ac_port_diff`**: 0 different and 0 refused.
   - **The kit's and the statistics' unit tests** (sonarlib), as above.

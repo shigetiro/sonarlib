@@ -6,6 +6,7 @@
 #include "audio/resampler.hpp"
 
 #include <sonar/audio.h>
+#include <sonar/base/hash.h>
 #include <sonar/base/time.h>
 
 #include "sl_test.hpp"
@@ -805,6 +806,43 @@ TEST_CASE("the mix reaches the capture callback at the output rate") {
     for (size_t i = 200; i < capture.frames(); ++i) {
         CHECK_NEAR(capture.left(i), 0.25, 1e-5);
         CHECK_NEAR(capture.right(i), 0.25, 1e-5);
+    }
+}
+
+TEST_CASE("the mix statistics count the output and its loud frames and hash its samples") {
+    sl_audio_mix_stats stats{1, 1, 1};
+    sl_audio_get_mix_stats(&stats);
+    CHECK_EQ(stats.frames, 0u); // stopped
+    CHECK_EQ(stats.hash, 0u);
+    sl_audio_get_mix_stats(nullptr);
+    {
+        Capture capture;
+        Library library(manual(&capture));
+        REQUIRE_EQ(sl_audio_step(3), SL_OK);
+        sl_audio_get_mix_stats(&stats);
+        CHECK_EQ(stats.frames, capture.frames());
+        CHECK_EQ(stats.loud_frames, 0u); // nothing playing
+        CHECK_EQ(stats.hash, sl_hash64(capture.samples.data(), capture.samples.size() * sizeof(float), 0));
+    }
+    uint64_t first = 0;
+    for (int run = 0; run < 2; ++run) {
+        Capture capture;
+        Library library(manual(&capture));
+        // A loop at 1/256 of full scale for 8 samples, then just under it for 8, on the left only.
+        std::vector<int16_t> values(16, 127);
+        std::fill(values.begin(), values.begin() + 8, int16_t{128});
+        const std::vector<uint8_t> bytes = be16(values);
+        play(pcm16(bytes, SL_SAMPLE_PCM16_BE, 0, 15, 1), params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+        REQUIRE_EQ(sl_audio_step(2), SL_OK);
+        sl_audio_get_mix_stats(&stats);
+        CHECK_EQ(stats.frames, size_t{2 * frame});
+        CHECK_EQ(stats.frames, capture.frames());
+        CHECK_EQ(stats.loud_frames, size_t{frame});
+        CHECK_EQ(stats.hash, sl_hash64(capture.samples.data(), capture.samples.size() * sizeof(float), 0));
+        if (run == 0)
+            first = stats.hash;
+        else
+            CHECK_EQ(stats.hash, first);
     }
 }
 

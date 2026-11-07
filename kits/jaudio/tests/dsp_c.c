@@ -1,5 +1,7 @@
-/* Compiled as C11: jaudio/dsp.h must be valid C. Runs with the kit started and not yet set up. */
+/* Compiled as C11: jaudio/dsp.h and jaudio/nas_rom.h must be valid C. sl_test_jaudio_dsp_c runs with the kit started
+   and not yet set up. */
 #include <sonar/jaudio/dsp.h>
+#include <sonar/jaudio/nas_rom.h>
 
 int sl_test_jaudio_dsp_c(void);
 
@@ -13,4 +15,14 @@ int sl_test_jaudio_dsp_c(void) {
     left[0] = right[SL_JAUDIO_DSP_FRAME_SAMPLES - 1] = 1;
     sl_jaudio_dsp_render(left, right, 0x1000);
     return left[0] == 0 && right[SL_JAUDIO_DSP_FRAME_SAMPLES - 1] == 0 ? 0 : 3;
+}
+
+int sl_test_jaudio_nas_rom_c(void);
+
+int sl_test_jaudio_nas_rom_c(void) {
+    sl_jaudio_nas_rom_desc desc = {.rom = NULL};
+    size_t size = 0;
+    if (sizeof(sl_jaudio_nas_entry) != 0x10 || sizeof(sl_jaudio_nas_loop) != 0x30)
+        return 1;
+    return sl_jaudio_nas_rom_layout(&desc, &size) == SL_ERROR_INVALID_ARGUMENT ? 0 : 2;
 }

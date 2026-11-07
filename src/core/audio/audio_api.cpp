@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <system_error>
 
@@ -68,6 +69,7 @@ Engine::~Engine() {
 sl_result Engine::init(const sl_audio_desc& desc) {
     desc_ = desc;
     desc_.audio_driver = nullptr; // the caller's, read only here
+    sl_hash_reset(&hash_, 0);
     if (raw(desc.sink) == SL_AUDIO_SINK_DEVICE) {
         platform::AudioDevice device{};
         if (const sl_result result = platform::audio_open(desc.audio_driver, 2, desc.output_rate, &device);
@@ -619,12 +621,31 @@ bool Engine::run_frame() {
         samples = resampled_.data();
     }
     sink_put(samples, out);
+    count_output(samples, out);
     if (desc_.capture_fn && out) {
         CallbackScope scope;
         desc_.capture_fn(desc_.capture_user, samples, out, 2, desc_.output_rate);
     }
     frames_.store(frame + 1);
     return true;
+}
+
+void Engine::count_output(const float* samples, uint32_t frames) {
+    constexpr float loud = 1.0f / 256.0f;
+    uint64_t loud_frames = 0;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (std::fabs(samples[2 * i]) >= loud || std::fabs(samples[2 * i + 1]) >= loud)
+            ++loud_frames;
+    }
+    std::lock_guard lock(stats_mutex_);
+    out_frames_ += frames;
+    loud_frames_ += loud_frames;
+    sl_hash_update(&hash_, samples, size_t{frames} * 2 * sizeof *samples);
+}
+
+sl_audio_mix_stats Engine::mix_stats() {
+    std::lock_guard lock(stats_mutex_);
+    return {out_frames_, loud_frames_, sl_hash_digest(&hash_)};
 }
 
 sl_result Engine::step(uint32_t frames) {
@@ -763,6 +784,13 @@ sl_result sl_audio_step(uint32_t frames) {
 uint64_t sl_audio_frame_count(void) {
     Use a;
     return a ? a->frame_count() : 0;
+}
+
+void sl_audio_get_mix_stats(sl_audio_mix_stats* stats) {
+    if (!stats)
+        return;
+    Use a;
+    *stats = a ? a->mix_stats() : sl_audio_mix_stats{};
 }
 
 sl_voice sl_voice_create(void) {

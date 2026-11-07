@@ -180,7 +180,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 7c are specified in [Step specs](#step-specs) below. Steps 7d to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7d are specified in [Step specs](#step-specs) below. Steps 7e to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2223,7 +2223,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 
 **7b: the port's measured run.** The roadmap's town replay needs input replays, which no step has made; until one does, the run is the title demo's town, which needs no input. The GX front end drawing the original emu64 runs today only as `--diff`'s second capture; this step gives it a run of its own that draws every frame, in the same build as the kit's. Specified in full in [Step 7b](#step-7b-the-ports-measured-run) below.
 
-**7c: shared mesh buffers,** specified in full in [Step 7c](#step-7c-shared-mesh-buffers) below. **7d: per-draw values in storage buffers. 7e: indirect draws.** Each is measured against the step before it and against 7b's reference run.
+**7c: shared mesh buffers,** specified in full in [Step 7c](#step-7c-shared-mesh-buffers) below. **7d: per-draw values in storage buffers,** specified in full in [Step 7d](#step-7d-per-draw-values-in-storage-buffers) below. **7e: indirect draws.** Each is measured against the step before it and against 7b's reference run.
 
 - **Decided (2026-11-07):**
   - Neighbors in recorded order merge too. The Vulkan specification's primitive order makes the draws of one indirect call, and the instances of each, run in the call's order, so draws whose order matters keep it in one call. SDL_GPU on Vulkan without `multiDrawIndirect` issues the call's draws one by one, in order. Metal draws them one by one; D3D12's order is for 7e's spec to show. With this, step 7 gives the port, whose draws are all in order, what it measures, and [rendering.md](rendering.md)'s Merging says so in 7e's change.
@@ -2536,6 +2536,84 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
   - validation.md, Performance budgets: `gpu_render_budget` checks 8 buffer bindings a present.
   - roadmap.md: the 7c paragraph points here; "Steps 2a to 7c are specified", "Steps 7d to 10"; row 7c done.
   - The port's notes, Measured runs: the runs after 7c.
+
+#### Step 7d: per-draw values in storage buffers
+
+- **Does:** the GPU sink writes each present's per-draw values, the values it pushes as uniforms today, as 16-byte rows into one storage buffer, uploaded once before the main pass. A draw's shaders find its rows through a per-instance table, an instance-rate vertex attribute read from the call's first instance. The values are computed on the CPU exactly as today, and the shaders read the same bytes they read from their uniform blocks today. A one-pass batch's instances are drawn in one call however many there are, and no draw pushes uniforms but a particle draw's one.
+- **Why:** the row asks for `uniform_pushes` to fall with every hash and pixel kept ([rendering.md](rendering.md), Merging). Today a draw call pushes its vertex block, and its fragment, generate and light blocks when they change: 357,806 pushes in the port's measured kit run after 7c, 556 a present, and 177,862 in the reference's, each copied by SDL_GPU into a uniform buffer and bound to a descriptor. The push sizes cap a call at 64 instances, 31 with motion vectors, 51 or 28 skinned and 32 lit. And 7e's indirect calls cannot push between their draws, so their values must already be on the GPU, read by each draw's first instance ([Steps 7a to 7e](#steps-7a-to-7e-merging-in-core)).
+- **Found by a prototype** (counters in the GPU sink sizing the rows each present would write, over 600 presents of the kit's `--measure --ticks 1200` run on lavapipe; never committed):
+  - **The rows.** The 600 presents drew 3,752 views and 110,142 instances, with no particle draws, and would write 1,309,447 instance rows, 2,521,772 fragment rows, 2,808,264 generate rows and 4,581,654 light rows, each block written when it differs from the last one written in its view, as pushes are today. The most in one present was 20,816 rows, 333 KB.
+  - **Light blocks repeat.** Of the 109,087 light blocks the instances need, only 3,395 differ from the one written before them: the lights and colors stay while the instance's eye rows, which today share the light block, change. With the eye rows in the instance's record and a light block written only when its contents differ, a present writes about 11,300 rows, 181 KB, on average.
+  - **Pushes left.** With the values in the buffer, the 995 pushes of the frame meshes' blend go too, the blend being one row a present.
+- **Settled here:**
+  - **The records buffer.** One GPU buffer, usage vertex and graphics storage, of 16-byte rows, with an upload transfer buffer of its size. Both start at 512 KiB and grow to the next power of two that holds a present's rows and table: the old ones are released (SDL_GPU destroys them once the GPU is done) and new ones made. A present needing more than 128 MiB, Vulkan's least `maxStorageBufferRange`, draws none of its views and logs once, as a frame the sink cannot draw does today. The transfer buffer is mapped with cycling and the upload cycles the GPU buffer, so a present never waits for the last one's reads.
+  - **The rows,** each block in the layout its uniform block has today, byte for byte:
+    - row 0: the present's blend, `BlendUniforms`, which the frame meshes read in place of their push;
+    - one row a view that draws: its pixels per clip unit, x and y, then 0 and 0, which motion vectors read;
+    - a record for each mesh instance: row 0 four `uint`s, its generate block's row, its light block's row, where its transforms' handles start in its slot's `SkinRefs` (today's `joints[0]`), and its view's row; then its clip from model, four rows as `store_columns` stores them; with motion vectors the last present's, four more; lit or embossed, its six eye rows, as `LightUniforms::eye[n]` today;
+    - a particle draw's record: row 0 as an instance's, its clip and with motion vectors its last clip, then its four axes rows, as `ParticleUniforms::axes`;
+    - a fragment block: `DrawUniforms`, 2 rows, or `CombinerUniforms`, 44 rows;
+    - a generate block: `GenerateUniforms` through its last generator's rows, 3 rows and 6 a generator;
+    - a light block: `LightUniforms` without its eye rows, 42 rows: the channels, the colors and the lights.
+  - **When blocks are written.** A fragment block is written where `push_fragment` pushes today: when the fragment key differs from the last written in the view, and always for a draw whose values blend, which then has a block of its own; a two-pass batch's second pass has its own block, with the constant alpha. A generate block is written when its contents differ from the last generate block written in the view, and a light block when its contents differ from the last light block written in the view, a blended draw's registers included.
+  - **The table.** After the rows, the same buffer holds a table of two `uint`s an instance and pass, its record's row and its fragment block's row; a call's instances are consecutive entries, and the call draws from its first entry as its first instance. The mesh binds the buffer at the table's offset as an instance-rate vertex buffer with a new `VertexFormat::uint2` attribute: vertex buffer 1 and attribute location 15 for a mesh without blend or joints, buffer 2 and location 15 for a frame mesh (`MESH_BLEND`, which reads its previous positions from buffer 1 at location 11), and buffer 1 at location 11 for a mesh with joints (whose joint indices are at location 15). The table is bound in the same `bind_vertex_buffers` call as the mesh's vertices, so `buffer_binds` is unchanged. A two-pass batch's second pass has entries of its own, the same records with the second pass's fragment block.
+  - **The shaders.**
+    - Records are a `ByteAddressBuffer`, read with `Load4(row * 16)`. SDL_GPU's D3D12 backend views every storage buffer as raw (`R32_TYPELESS` with `D3D12_BUFFER_SRV_FLAG_RAW`), which `ByteAddressBuffer` is, so the skin buffers, `StructuredBuffer`s today, become `ByteAddressBuffer`s too as they move slots.
+    - Vertex stage: records at `t0`, then the skin buffers, the transforms at `t1`, the references at `t2` and, with motion vectors, the last present's transforms at `t3`. Fragment stage: records after the samplers, `t0` for `mesh.frag`, `t1` for `mesh_textured.frag` and `t8` for the combiner's, in `space2`.
+    - The vertex shader reads its record's rows where it reads its uniform blocks today, row by row with no copy into an array, builds each matrix from its four rows as the uniform block's layout gives it, and multiplies as today. It passes the fragment row to the fragment shader as a `nointerpolation uint` at location 12, which the fragment shader reads its block from.
+    - A particle draw keeps one push, at vertex `b0`: its record's row and its fragment block's row, since its instances are its particles.
+    - The mesh and particle shaders are built as `STORAGE_SOURCES`, with no GLSL or ESSL; the `gl` backend, not built, will need its own path for them, as skinning does ([rendering.md](rendering.md), Skinning). 16-byte rows fit an `RGBA32UI` texture read with `texelFetch` on GL 3.3, GLES 3.0 and WebGL2, so that path stays open for Android and the web.
+  - **Binding.** In each view that draws, at its first draw, one `bind_storage_buffers` for the vertex stage, the records, and with them the skin buffers when the frame has joints, and one for the fragment stage, the records. A stage reads at most 4 storage buffers, Android's least.
+  - **Calls.** The push limits go: a batch's instances that do not blend are one call. A two-pass batch keeps today's calls, each of as many instances as one push held (64, 31 with motion vectors, 51 or 28 skinned, 32 lit or embossed), its first pass then its second: a pass-2 write depends on the depth the instances drawn before it left, so drawing all of a batch's first pass before its second would change pixels under some depth compares (`SL_DEPTH_NEQUAL`), which no merging step may ([rendering.md](rendering.md), Merging). Only order-independent batches have more than one instance, and the port has no two-pass draw.
+  - **When the rows are written.** `present` writes every view's records, table and a list of its calls before the main pass, into arrays the presenter keeps, through the logic that decides `draw_view`'s draws and skips today; a view that is not ready is prepared first, as today, and one that fails writes nothing and is not drawn. It uploads them in a copy pass before `begin_main_pass`, after the transforms' copy. `draw_view` then encodes from the call list: viewport, scissor and clear, the storage bindings, pipelines, vertex and index buffers, samplers and draws. The 2D layer's `draw_layer` writes and uploads its own rows on the window's command buffer before its pass, into the same buffers, cycled.
+  - **The counts.** As 7a defined them. `storage_binds` gains the two bindings a drawing view; `uniform_pushes` counts the particle pushes alone.
+- **Files:** `src/core/render/gpu_sink.cpp`; `src/gpu/include/gpu/types.hpp` and `src/gpu/sdlgpu/sdlgpu_device.cpp` (`VertexFormat::uint2`); `shaders/mesh.hlsli`, `particles.hlsli`, `mesh.frag.hlsl`, `mesh_textured.frag.hlsl`, `mesh_combiner.frag.hlsl` and the variants that include them; `shaders/CMakeLists.txt`; `tests/unit/shaders/library_test.cpp`; `tests/gpu/render_test.cpp`; `tests/gpu/window_test.cpp`; `tests/synthetic/render_budget_test.cpp`; the docs below. The port's `port/NOTES.md`.
+- **Behavior kept:** every frame hash, pixel, readback and golden; every count but `storage_binds`, `uniform_pushes`, and `draw_calls` where a one-pass batch went past a push; the null sink. The port: every test, with its lines and hashes, unchanged.
+- **Leaves out:**
+  - Composing the matrices on the GPU from the frame's transforms, which would change their rounding against today's pixels.
+  - Writing the rows on the worker that prepares the view: the presenter writes them, after `prepare`.
+  - Merging draws with different values into one call: 7e.
+  - Measuring GPU time.
+  - The `gl` backend, as decided.
+- **Proof:**
+  - **`shaders_library`:** each mesh and particle shader's resources: mesh vertex shaders 1 storage buffer and no uniform buffer; with joints 3, or 4 with motion vectors; `mesh.frag` 1 storage buffer, `mesh_textured.frag` 1 sampler and 1 storage buffer, the combiner's 8 samplers and 1 storage buffer, each with no uniform buffer; particle vertex shaders 1 storage buffer and 1 uniform buffer. The check that mesh shaders have ESSL 310 goes, as they have no ESSL.
+  - **`gpu_render`,** a new case, "gpu render: a batch past the old push limits is one call, each instance by its own values": the 64 x 64 target, one view, order-independent draws of one pooled quad mesh, each a square of its own on a grid by its own transform; an opaque white material with no combiner unless given. Counts as 7a's case works them, by hand from `draw_view`, the order being draws, draw calls, pipeline, buffer, texture and storage buffer bindings, and uniform pushes:
+
+    | Frame | Counts | Pixels |
+    |---|---|---|
+    | (a) 200 draws on a 20 x 10 grid | 200 1 1 1 0 2 0 | every square's center white, the gaps black |
+    | (b) (a) with `SL_RENDER_MOTION_VECTORS`, the renderer shut down and initialized again, presented twice, the grid moved one square right in the second | 200 1 1 1 0 2 0 | as (a), and each square's motion one square right |
+    | (c) 40 lit combiner draws on an 8 x 5 grid, each tilted about x by its own angle, one directional light | 40 1 1 1 1 2 0 | each center as the same draw drawn alone, in order |
+    | (d) 70 draws of a quad by one joint on a 10 x 7 grid, each by a joint transform of its own, with motion vectors | 70 1 1 1 0 2 0 | every square's center white |
+    | (e) 70 combiner draws on a 10 x 7 grid with constant alpha 0.5 and `SL_BLEND_ALPHA`, opaque gray, over a clear of red | 70 4 4 1 1 2 0 | each center gray, its alpha 0.5 |
+
+    (a) past 64 instances; (b) past 31; (c) past 32 lit, the eye rows in each instance's record and one light block; (d) past 28, the joint references in its records; (e) two passes keep today's calls, 64 instances and then 6, each call's first pass and then its second, which reads the constant alpha's block. The pixels are worked by hand, (c)'s against the same draws in recorded order, one call each; where the build counts or draws otherwise, the case and this spec are corrected together, with the reason. The file's existing cases, among them the particles', the blended draws', the lit, skinned and stretched ones, keep their readbacks, which hold the other paths to today's pixels.
+  - **`gpu_render`:** in "draw counts in sl_render_stats", `uniform_pushes` is 0 in every frame and `storage_binds` 2 a view that draws; (b) and (c) are each one call; (i) all 0:
+
+    | Frame | Counts |
+    |---|---|
+    | (a) | 4 4 1 1 0 2 0 |
+    | (b) | 4 1 1 1 0 2 0 |
+    | (c) | 65 1 1 1 0 2 0 |
+    | (c) with motion vectors | 65 1 1 1 0 2 0 |
+    | (d) | 3 3 1 2 0 2 0 |
+    | (e) | 3 3 1 1 2 2 0 |
+    | (f) | 3 3 2 2 0 4 0 |
+    | (g) | 1 2 2 1 1 2 0 |
+    | (i) | 0 0 0 0 0 0 0 |
+
+    In "shared mesh buffers", each frame's `storage_binds` is 2 and `uniform_pushes` 0. The file's other cases and their readbacks are unchanged.
+  - **`gpu_window`:** the window present adds `draws` 1, `draw_calls` 1, `pipeline_binds` 1, `buffer_binds` 1, `storage_binds` 2, the others 0.
+  - **`gpu_render_budget`:** on the GPU sink, every present has 0 uniform pushes and 8 storage bindings, its four views drawing; before, 5,004 or 7,862 pushes in order and 452 or 890 order-independent.
+  - **The port's measured runs** (`ac_port_measure`) pass as they are; their `pushes` fall to 0 and their `storage` is 2 a view drawn.
+  - **The port's goldens** (`ac_port --goldens`, as `ac_port_goldens` runs it) written on lavapipe before this step and after it are the same, byte for byte. A difference is fixed in the shaders, not accepted.
+  - **Measured:** 7b's baseline runs again, the kit's and the reference's, three each, on the default device, in the port's notes beside 7c's; and `gpu_render_budget`'s times beside 7c's in rendering.md, Cost.
+  - **Gates:** dev `check-tests`; `gpu` and `asan-gpu` (the GPU sink changes); ci-clang with 0 warnings; clang-format. The port's `ctest` against the new library, with the disc, Dolphin and lavapipe, and none skipped.
+- **Docs:**
+  - rendering.md, Shaders: the mesh and particle shaders' storage buffers, with no ESSL. GPU sink, Draws: the records, the table and the calls, the push limits kept only for two-pass batches. Frames, Cost: the budget's pushes, storage bindings and times. Skinning and Normal matrices: the limits gone but for two passes, the `gl` path for records as for skinning. Merging: per-draw values in storage buffers, done.
+  - validation.md, Performance budgets: `gpu_render_budget` checks 0 pushes and 8 storage bindings a present.
+  - roadmap.md: the 7d paragraph points here; "Steps 2a to 7d are specified", "Steps 7e to 10"; row 7d done.
+  - The port's notes, Measured runs: the runs after 7d.
 
 ## M7: JSystem and Twilight Princess
 

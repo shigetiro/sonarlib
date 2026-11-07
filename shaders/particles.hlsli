@@ -1,32 +1,34 @@
 // The vertex shader of a particle set's draw (rendering.md, Particles): each instance is a particle, an sl_particle
 // record from vertex buffer 0 at attributes 0 to 3, and the same particle's previous record from vertex buffer 1 at
 // attributes 4 to 7. Its six vertices are a quad facing the view, from SV_VertexID. Vertex uniform buffer 0 holds
-// the draw's transform as mesh.hlsli's does, its instance 0 for every particle; vertex uniform buffer 1 blends each
-// particle toward its current record and holds the view's x and y axes in clip space. The file that includes this
-// defines MESH_COMBINER for a combiner draw and MESH_MOTION for motion vectors (motion.hlsli).
+// the rows of the draw's record and its fragment block in vertex storage buffer 0, the present's records
+// (mesh.hlsli): the record's first row as an instance's, its transform as an instance's, then the view's x and y axes
+// in clip space; the present's blend in row 0 blends each particle toward its current record. The file that includes
+// this defines MESH_COMBINER for a combiner draw and MESH_MOTION for motion vectors (motion.hlsli).
 #ifndef SONAR_SHADERS_PARTICLES_HLSLI
 #define SONAR_SHADERS_PARTICLES_HLSLI
 
 #include "motion.hlsli"
 
-#ifdef MESH_MOTION
-cbuffer Transform : register(b0, space1) {
-    float4 pixels_per_clip; // x and y: the viewport's half size in pixels, y negated, as pixels go down
-    float4x4 clip_from_model;
-    float4x4 previous_clip_from_model; // as the last present had it
+// x: the draw's record's row; y: its fragment block's row.
+cbuffer Draw : register(b0, space1) {
+    uint4 draw_rows;
 };
-#else
-cbuffer Transform : register(b0, space1) {
-    float4x4 clip_from_model;
-};
-#endif
 
-// x: the present's alpha; y: the alpha that stands for what the last present showed, for motion vectors. axes[0]
-// and axes[1] are clip space's change for a unit of the view's x and y; axes[2] and axes[3] are the last present's.
-cbuffer Particles : register(b1, space1) {
-    float4 blend_alpha;
-    float4 axes[4];
-};
+ByteAddressBuffer records : register(t0, space0);
+
+float4 record_float4(uint row) { return asfloat(records.Load4(row * 16u)); }
+float4x4 record_matrix(uint row) {
+    return float4x4(record_float4(row), record_float4(row + 1u), record_float4(row + 2u), record_float4(row + 3u));
+}
+
+// After the record's first row and its clip from model, with MESH_MOTION the last present's: axes 0 and 1 are clip
+// space's change for a unit of the view's x and y, and axes 2 and 3 the last present's.
+#ifdef MESH_MOTION
+#define PARTICLE_AXES_ROW 9u
+#else
+#define PARTICLE_AXES_ROW 5u
+#endif
 
 struct Input {
     [[vk::location(0)]] float3 position : TEXCOORD0;
@@ -57,6 +59,7 @@ struct Output {
     [[vk::location(1)]] float2 uv : TEXCOORD1;
 #endif
     MOTION_VARYINGS
+    [[vk::location(12)]] nointerpolation uint fragment : TEXCOORD12; // the draw's fragment block's row
 };
 
 // Between the previous value and the current one at alpha a, either exactly where a is 0 or 1.
@@ -88,13 +91,18 @@ Output main(Input input, uint vertex : SV_VertexID) {
     const uint index = corners[vertex];
     const float2 corner = float2((index & 1) ? 0.5 : -0.5, (index & 2) ? 0.5 : -0.5);
 
+    const uint record = draw_rows.x;
+    const float4 blend_alpha = record_float4(0u);
+    const uint axes = record + PARTICLE_AXES_ROW;
     const float a = blend_alpha.x;
     const float3 position = blend(float4(input.previous_position, 0.0), float4(input.position, 0.0), a).xyz;
     const float rotation = blend_angle(input.previous_rotation, input.rotation, a);
     const float2 size = blend(float4(input.previous_size, 0.0, 0.0), float4(input.size, 0.0, 0.0), a).xy;
 
     Output output;
-    output.position = corner_clip(clip_from_model, axes[0], axes[1], position, rotation, size, corner);
+    output.position = corner_clip(record_matrix(record + 1u), record_float4(axes), record_float4(axes + 1u), position,
+                                  rotation, size, corner);
+    output.fragment = draw_rows.y;
     output.color = blend(input.previous_color, input.color, a);
     const float2 uv = float2(corner.x + 0.5, 0.5 - corner.y);
 #ifdef MESH_COMBINER
@@ -118,11 +126,11 @@ Output main(Input input, uint vertex : SV_VertexID) {
     const float shown_rotation = blend_angle(input.previous_rotation, input.rotation, shown_alpha);
     const float2 shown_size =
         blend(float4(input.previous_size, 0.0, 0.0), float4(input.size, 0.0, 0.0), shown_alpha).xy;
-    const float4 pixels = float4(pixels_per_clip.xy, 1.0, 1.0);
+    const float4 pixels = float4(record_float4(records.Load(record * 16u + 12u)).xy, 1.0, 1.0); // the view's row
     output.motion_current = output.position * pixels;
-    output.motion_previous =
-        corner_clip(previous_clip_from_model, axes[2], axes[3], shown_position, shown_rotation, shown_size, corner) *
-        pixels;
+    output.motion_previous = corner_clip(record_matrix(record + 5u), record_float4(axes + 2u),
+                                         record_float4(axes + 3u), shown_position, shown_rotation, shown_size, corner) *
+                             pixels;
 #endif
     return output;
 }

@@ -132,6 +132,7 @@ SDL_GPUVertexElementFormat to_sdl(VertexFormat format) {
     case VertexFormat::half2: return SDL_GPU_VERTEXELEMENTFORMAT_HALF2;
     case VertexFormat::half4: return SDL_GPU_VERTEXELEMENTFORMAT_HALF4;
     case VertexFormat::uint1: return SDL_GPU_VERTEXELEMENTFORMAT_UINT;
+    case VertexFormat::uint2: return SDL_GPU_VERTEXELEMENTFORMAT_UINT2;
     case VertexFormat::ubyte4: return SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4;
     case VertexFormat::invalid: break;
     }

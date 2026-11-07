@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -2654,8 +2655,9 @@ bool present_adds(const DrawCounts& want) {
 } // namespace
 
 TEST_CASE("gpu render: draw counts in sl_render_stats") {
-    // Counts worked by hand from GpuSink::draw_view (roadmap.md, Step 7a): one view unless given, draws in recorded
-    // order unless given, pooled quads of positions only, an opaque material and no transforms.
+    // Counts worked by hand from GpuSink::write_view and draw_view (roadmap.md, Steps 7a and 7d): one view unless
+    // given, draws in recorded order unless given, pooled quads of positions only, an opaque material and no
+    // transforms. Each view binds its records to both stages at its first call, and nothing is pushed.
     Library lib;
     const sl_material opaque = material();
     // One frame drawing `m` `count` times in one view, with `flags`, submitted.
@@ -2675,18 +2677,18 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     };
 
-    // (a) Four vertex pushes and one fragment push, its key repeating after.
+    // (a) Four calls, the mesh's buffer and the table bound once.
     const sl_mesh whole_target = fullscreen();
     submit(whole_target, opaque, 4, 0);
-    CHECK(present_adds({4, 4, 1, 1, 0, 0, 5}));
+    CHECK(present_adds({4, 4, 1, 1, 0, 2, 0}));
     // (h) The same frame presented again.
-    CHECK(present_adds({4, 4, 1, 1, 0, 0, 5}));
-    // (b) Order-independent: one batch, one push of each.
+    CHECK(present_adds({4, 4, 1, 1, 0, 2, 0}));
+    // (b) Order-independent: one batch, one call.
     submit(whole_target, opaque, 4, SL_DRAW_ORDER_INDEPENDENT);
-    CHECK(present_adds({4, 1, 1, 1, 0, 0, 2}));
-    // (c) 65 order-independent: 64 instances a push.
+    CHECK(present_adds({4, 1, 1, 1, 0, 2, 0}));
+    // (c) 65 order-independent: still one call, past the 64 instances a push held.
     submit(whole_target, opaque, 65, SL_DRAW_ORDER_INDEPENDENT);
-    CHECK(present_adds({65, 2, 1, 1, 0, 0, 3}));
+    CHECK(present_adds({65, 1, 1, 1, 0, 2, 0}));
 
     // (d) Indexed meshes A, B, A: one vertex and one index binding, the meshes sharing their buffers (Step 7c).
     const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
@@ -2711,7 +2713,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
             draw(frame, v, {m, opaque});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 1, 2, 0, 0, 4}));
+    CHECK(present_adds({3, 3, 1, 2, 0, 2, 0}));
 
     // (e) Textures T1, T1, T2: a sampler set at each change of texture.
     const float textured_vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
@@ -2751,10 +2753,10 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 1, 1, 2, 0, 4}));
+    CHECK(present_adds({3, 3, 1, 1, 2, 2, 0}));
 
     // (f) A mesh by one joint, two draws in one view and one in a second: the pipeline, mesh and storage buffers
-    // again in the second, and one fragment push in each.
+    // again in the second.
     std::vector<SkinVertex> skin_vertices;
     skin_quad(skin_vertices, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f, {0, 0, 0, 0});
     const sl_mesh by_joint = skin_mesh(skin_vertices);
@@ -2776,10 +2778,10 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 2, 2, 0, 2, 5}));
+    CHECK(present_adds({3, 3, 2, 2, 0, 4, 0}));
 
-    // (g) A combiner writing a constant alpha under alpha blending, in two passes: the generate block, pushed though
-    // the material has no generators, the vertex block, and a fragment push in each pass.
+    // (g) A combiner writing a constant alpha under alpha blending, in two passes: a call in each, the pipeline
+    // bound for each.
     sl_combiner_desc combiner = one_stage();
     sl_combiner_stage& s = combiner.stages[0];
     s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
@@ -2794,7 +2796,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     const sl_material constant = sl_material_create(&md);
     REQUIRE(constant.id != 0);
     submit(whole_target, constant, 1, 0);
-    CHECK(present_adds({1, 2, 2, 1, 1, 0, 4}));
+    CHECK(present_adds({1, 2, 2, 1, 1, 2, 0}));
 
     // (i) A 2D layer view with a draw: with no window, nothing draws it.
     {
@@ -2809,7 +2811,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     }
     CHECK(present_adds({0, 0, 0, 0, 0, 0, 0}));
 
-    // (c) again, the renderer started again with motion vectors: 31 instances a push.
+    // (c) again, the renderer started again with motion vectors: one call, past the 31 instances a push held.
     sl_render_shutdown();
     sl_render_desc desc{};
     desc.sink = SL_RENDER_SINK_GPU;
@@ -2818,7 +2820,247 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     desc.pipeline_cache = "";
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     submit(fullscreen(), material(), 65, SL_DRAW_ORDER_INDEPENDENT);
-    CHECK(present_adds({65, 3, 1, 1, 0, 0, 4}));
+    CHECK(present_adds({65, 1, 1, 1, 0, 2, 0}));
+}
+
+TEST_CASE("gpu render: a batch past the old push limits is one call, each instance by its own values") {
+    // Order-independent draws of one pooled mesh, each a square on a grid by its own transform, past the instances
+    // one push held: 64, 31 with motion vectors, 32 lit, 28 by joints (roadmap.md, Step 7d). Counts as the draw
+    // counts case works them. Squares are whole pixels, their edges between pixel centers.
+    // Clip space's place of logical pixel edge (x, y) at depth z.
+    const auto clip_at = [](float x, float y, float z) { return Vec3{-1.0f + x / 32.0f, 1.0f - y / 32.0f, z}; };
+    constexpr float pixel = 1.0f / 32.0f;
+    const auto as_float = [](uint32_t n) { return static_cast<float>(n); };
+    // One frame of one view, `count` draws by `fill`, submitted: draw i white with `flags` and by transform x,
+    // which `fill` sets.
+    const auto submit = [](const sl_view_desc& desc, uint32_t count, uint32_t flags,
+                           const std::function<void(sl_frame*, uint32_t, sl_draw_desc&, sl_xform&)>& fill) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view v = sl_frame_view(frame, &desc);
+        for (uint32_t i = 0; i < count; ++i) {
+            sl_xform x{};
+            sl_draw_desc d{};
+            d.color = {1, 1, 1, 1};
+            d.flags = flags;
+            d.xforms = &x;
+            d.xform_count = 1;
+            fill(frame, i, d, x);
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    };
+    const Rgba white{255, 255, 255, 255};
+
+    {
+        Library lib;
+        // (a) 200 squares 2 pixels a side on a 20 x 10 grid of 3-pixel cells: one call.
+        const sl_mesh square = quad(0.0f, -2.0f * pixel, 2.0f * pixel, 0.0f, 0.5f);
+        const sl_material opaque = material();
+        submit(view(), 200, SL_DRAW_ORDER_INDEPENDENT, [&](sl_frame* frame, uint32_t i, sl_draw_desc& d, sl_xform& x) {
+            const Mat34 world =
+                Mat34::from_translation(clip_at(2.0f + 3.0f * as_float(i % 20), 2.0f + 3.0f * as_float(i / 20), 0));
+            x = sl_xform_set(frame, 0, &world, 0);
+            d.mesh = square;
+            d.material = opaque;
+        });
+        CHECK(present_adds({200, 1, 1, 1, 0, 2, 0}));
+        {
+            const Pixels p;
+            for (uint32_t i = 0; i < 200; ++i) {
+                const uint32_t x = 2 + 3 * (i % 20), y = 2 + 3 * (i / 20);
+                CHECK(near(p.at(x, y), white));
+                CHECK(near(p.at(x + 1, y + 1), white));
+                CHECK(near(p.at(x + 2, y), black));
+                CHECK(near(p.at(x, y + 2), black));
+            }
+        }
+
+        // (c) 40 lit combiner squares 4 pixels a side on an 8 x 5 grid of 8-pixel cells, each tilted about x by its
+        // own angle, under one light far along 0, 0.28, 0.96: one call, each square's eye rows in its record and one
+        // light block, drawn as the same draws in recorded order, one call each.
+        struct Vertex {
+            float position[3];
+            float normal[3];
+        };
+        const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+        const float corners[6][2] = {{-2, -2}, {2, -2}, {2, 2}, {-2, -2}, {2, 2}, {-2, 2}};
+        Vertex vertices[6];
+        for (uint32_t i = 0; i < 6; ++i)
+            vertices[i] = {{corners[i][0] * pixel, corners[i][1] * pixel, 0.0f}, {0.0f, 0.0f, 1.0f}};
+        sl_mesh_desc mesh_desc{};
+        mesh_desc.vertex_count = 6;
+        mesh_desc.vertex_stride = sizeof(Vertex);
+        mesh_desc.attributes = attributes;
+        mesh_desc.attribute_count = 2;
+        mesh_desc.vertices = vertices;
+        const sl_mesh lit_square = sl_mesh_create(&mesh_desc);
+        REQUIRE(lit_square.id != 0);
+        sl_combiner_desc combiner = one_stage();
+        sl_combiner_stage& s = combiner.stages[0];
+        s.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        s.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        s.texture = SL_COMBINER_NO_TEXTURE;
+        s.channel = SL_COLOR0A0;
+        combiner.channel_count = 1;
+        combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+        combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+        sl_material_desc md{};
+        md.combiner = &combiner;
+        const sl_material lit = sl_material_create(&md);
+        REQUIRE(lit.id != 0);
+        sl_combiner_params params{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            params.ambient[0][k] = 10;
+            params.material[0][k] = 255;
+        }
+        const auto lit_frame = [&](uint32_t flags) {
+            sl_light light{};
+            submit(view(), 40, flags, [&](sl_frame* frame, uint32_t i, sl_draw_desc& d, sl_xform& x) {
+                if (i == 0) {
+                    constexpr float far = 100000.0f;
+                    const sl_mat34 light_at = {{{1, 0, 0, 0}, {0, 1, 0, 0.28f * far}, {0, 0, 1, 0.5f + 0.96f * far}}};
+                    sl_light_desc ld{};
+                    ld.xform = sl_xform_set(frame, 0, &light_at, 0);
+                    ld.color[0] = 201;
+                    ld.color[1] = 101;
+                    ld.color[2] = 51;
+                    ld.color[3] = 255;
+                    light = sl_frame_light(frame, &ld);
+                    REQUIRE(light.id != 0);
+                }
+                Mat34 world = Mat34::from_axis_angle(Vec3{1.0f, 0.0f, 0.0f}, 0.025f * static_cast<float>(i));
+                const Vec3 center = clip_at(4.0f + 8.0f * as_float(i % 8), 4.0f + 8.0f * as_float(i / 8), 0.5f);
+                world.m[0][3] = center.x;
+                world.m[1][3] = center.y;
+                world.m[2][3] = center.z;
+                x = sl_xform_set(frame, 0, &world, 0);
+                d.mesh = lit_square;
+                d.material = lit;
+                d.combiner_params = &params;
+                d.lights = &light;
+                d.light_count = 1;
+            });
+        };
+        lit_frame(0);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const std::vector<uint8_t> in_order = target_pixels();
+        lit_frame(SL_DRAW_ORDER_INDEPENDENT);
+        CHECK(present_adds({40, 1, 1, 1, 1, 2, 0}));
+        CHECK(target_pixels() == in_order);
+        {
+            // Lit, and each by its own angle: the first square's center is lit most, the last's least.
+            const Pixels p;
+            const Rgba first = p.at(4, 4), last = p.at(4 + 8 * 7, 4 + 8 * 4);
+            CHECK(first.r > 150);
+            CHECK(last.r > 20);
+            CHECK(first.r > last.r + 10);
+            CHECK(near(p.at(0, 0), black));
+        }
+
+        // (e) 70 squares on a 10 x 7 grid of 6-pixel cells, opaque gray of a combiner writing a constant alpha of
+        // 128 under alpha blending, over a clear of red: two passes, so 64 and then 6 a call, each call's first pass
+        // and then its second.
+        sl_combiner_desc constant_combiner = one_stage();
+        sl_combiner_stage& k = constant_combiner.stages[0];
+        k.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        k.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        k.texture = SL_COMBINER_NO_TEXTURE;
+        k.channel = SL_COLOR_ZERO;
+        constant_combiner.constant_alpha = 1;
+        constant_combiner.constant_alpha_value = 128;
+        sl_material_desc cd{};
+        cd.blend = SL_BLEND_ALPHA;
+        cd.combiner = &constant_combiner;
+        const sl_material constant = sl_material_create(&cd);
+        REQUIRE(constant.id != 0);
+        sl_combiner_params gray{};
+        for (uint32_t c = 0; c < 3; ++c)
+            gray.konst[0][c] = 128;
+        gray.konst[0][3] = 255;
+        submit(view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {1, 0, 0, 1}), 70, SL_DRAW_ORDER_INDEPENDENT,
+               [&](sl_frame* frame, uint32_t i, sl_draw_desc& d, sl_xform& x) {
+                   const Mat34 world = Mat34::from_translation(
+                       clip_at(2.0f + 6.0f * as_float(i % 10), 2.0f + 6.0f * as_float(i / 10), 0));
+                   x = sl_xform_set(frame, 0, &world, 0);
+                   d.mesh = square;
+                   d.material = constant;
+                   d.combiner_params = &gray;
+               });
+        CHECK(present_adds({70, 4, 4, 1, 1, 2, 0}));
+        {
+            const Pixels p;
+            for (uint32_t i = 0; i < 70; ++i) {
+                const uint32_t x = 2 + 6 * (i % 10), y = 2 + 6 * (i / 10);
+                CHECK(near(p.at(x, y), Rgba{128, 128, 128, 128}));
+                CHECK(near(p.at(x + 2, y), Rgba{255, 0, 0, 255}));
+            }
+        }
+    }
+
+    {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS);
+        // (b) (a) with motion vectors, presented twice, the grid one square right in the second: one call.
+        const sl_mesh square = quad(0.0f, -2.0f * pixel, 2.0f * pixel, 0.0f, 0.5f);
+        const sl_material opaque = material();
+        const auto grid = [&](float shift) {
+            submit(view(), 200, SL_DRAW_ORDER_INDEPENDENT,
+                   [&](sl_frame* frame, uint32_t i, sl_draw_desc& d, sl_xform& x) {
+                       const Mat34 world = Mat34::from_translation(
+                           clip_at(2.0f + 3.0f * as_float(i % 20) + shift, 2.0f + 3.0f * as_float(i / 20), 0));
+                       x = sl_xform_set(frame, SL_ID(1, i), &world, 0);
+                       d.mesh = square;
+                       d.material = opaque;
+                   });
+        };
+        grid(0.0f);
+        CHECK(present_adds({200, 1, 1, 1, 0, 2, 0}));
+        grid(3.0f);
+        CHECK(present_adds({200, 1, 1, 1, 0, 2, 0}));
+        std::vector<float> motion(size_t{size} * size * 2);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        {
+            const Pixels p;
+            for (uint32_t i = 0; i < 200; ++i) {
+                const uint32_t x = 5 + 3 * (i % 20), y = 2 + 3 * (i / 20);
+                CHECK(near(p.at(x, y), white));
+                CHECK(near(p.at(x + 2, y), black));
+                const float* m = &motion[(size_t{y} * size + x) * 2];
+                CHECK(std::fabs(m[0] + 3.0f) < 0.05f);
+                CHECK(std::fabs(m[1]) < 0.05f);
+            }
+        }
+
+        // (d) 70 squares by one joint each on a 10 x 7 grid of 6-pixel cells, with motion vectors: one call, each
+        // record naming where its joints' handles start.
+        std::vector<SkinVertex> skin_vertices;
+        skin_quad(skin_vertices, 0.0f, -2.0f * pixel, 2.0f * pixel, 0.0f, 0.5f, {0, 0, 0, 0});
+        const sl_mesh by_joint = skin_mesh(skin_vertices);
+        submit(view(), 70, SL_DRAW_ORDER_INDEPENDENT, [&](sl_frame* frame, uint32_t i, sl_draw_desc& d, sl_xform& x) {
+            const Mat34 world =
+                Mat34::from_translation(clip_at(2.0f + 6.0f * as_float(i % 10), 2.0f + 6.0f * as_float(i / 10), 0));
+            x = sl_xform_set(frame, SL_ID(2, i), &world, 0);
+            d.mesh = by_joint;
+            d.material = opaque;
+        });
+        CHECK(present_adds({70, 1, 1, 1, 0, 2, 0}));
+        {
+            const Pixels p;
+            for (uint32_t i = 0; i < 70; ++i) {
+                const uint32_t x = 2 + 6 * (i % 10), y = 2 + 6 * (i / 10);
+                CHECK(near(p.at(x, y), white));
+                CHECK(near(p.at(x + 1, y + 1), white));
+                CHECK(near(p.at(x + 2, y), black));
+            }
+        }
+    }
 }
 
 namespace {
@@ -2901,7 +3143,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     // (a) A, B and C, one square each: one vertex and one index binding for the three.
     const sl_mesh a = squares({left}), b = squares({middle}), c = squares({right});
     submit_ranges(opaque, {{a}, {b}, {c}});
-    CHECK(present_adds({3, 3, 1, 2, 0, 0, 4}));
+    CHECK(present_adds({3, 3, 1, 2, 0, 2, 0}));
     {
         Pixels px;
         for (const uint32_t x : {left_x, middle_x, right_x})
@@ -2913,7 +3155,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     // (b) D, two squares, drawn from its seventh index: only the right square.
     const sl_mesh d = squares({left, right});
     submit_ranges(opaque, {{d, {6, 6}}});
-    CHECK(present_adds({1, 1, 1, 2, 0, 0, 2}));
+    CHECK(present_adds({1, 1, 1, 2, 0, 2, 0}));
     {
         Pixels px;
         CHECK(near(px.at(right_x, square_y), white));
@@ -2923,7 +3165,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     // (c) Unindexed E and F: one vertex binding.
     const sl_mesh e = squares({left}, 12, SL_INDEX_NONE), f = squares({right}, 12, SL_INDEX_NONE);
     submit_ranges(opaque, {{e}, {f}});
-    CHECK(present_adds({2, 2, 1, 1, 0, 0, 3}));
+    CHECK(present_adds({2, 2, 1, 1, 0, 2, 0}));
     {
         Pixels px;
         CHECK(near(px.at(left_x, square_y), white));
@@ -2935,7 +3177,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     // in the pipeline's key, and one index binding.
     const sl_mesh g = squares({left}), h = squares({right}, 16);
     submit_ranges(opaque, {{g}, {h}, {g}});
-    CHECK(present_adds({3, 3, 3, 4, 0, 0, 4}));
+    CHECK(present_adds({3, 3, 3, 4, 0, 2, 0}));
     {
         Pixels px;
         CHECK(near(px.at(left_x, square_y), white));
@@ -2945,7 +3187,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     // (e) I with 16-bit indices, J with 32-bit, then I: an index binding at each change of index size.
     const sl_mesh i = squares({left}), j = squares({right}, 12, SL_INDEX_U32);
     submit_ranges(opaque, {{i}, {j}, {i}});
-    CHECK(present_adds({3, 3, 1, 4, 0, 0, 4}));
+    CHECK(present_adds({3, 3, 1, 4, 0, 2, 0}));
     {
         Pixels px;
         CHECK(near(px.at(left_x, square_y), white));
@@ -2955,7 +3197,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     // (f) K, of 100,000 vertices, past the first vertex buffer of its stride: A, K, A bind two vertex buffers.
     const sl_mesh k = squares({right}, 12, SL_INDEX_U16, 100000);
     submit_ranges(opaque, {{a}, {k}, {a}});
-    CHECK(present_adds({3, 3, 1, 4, 0, 0, 4}));
+    CHECK(present_adds({3, 3, 1, 4, 0, 2, 0}));
     {
         Pixels px;
         CHECK(near(px.at(left_x, square_y), white));

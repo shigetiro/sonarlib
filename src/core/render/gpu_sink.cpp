@@ -413,67 +413,58 @@ struct MaterialMirror {
     bool lights = false; // its draws push LightUniforms: it lights, or has an emboss generator
 };
 
-// A mesh draw's vertex uniform buffer (mesh.hlsli), laid out as the shader declares it: each instance's transform,
-// or with motion vectors the viewport's half size, then each instance's transform and the last present's.
-constexpr uint32_t max_instances = 64, max_motion_instances = 31;
-struct VertexUniforms {
-    float clip[max_instances][16];
+// The present's records (rendering.md, GPU sink, Draws): 16-byte rows that the mesh and particle shaders read as a
+// storage buffer, each block laid out as the shaders read it.
+struct Row {
+    uint32_t words[4];
 };
-struct MotionUniforms {
-    float pixels_per_clip[4];
-    struct {
-        float clip[16];
-        float previous_clip[16];
-    } instances[max_motion_instances];
+static_assert(sizeof(Row) == 16);
+// A table entry: an instance's record row and its fragment block's row, read as an instance-rate vertex attribute.
+struct TableEntry {
+    uint32_t record;
+    uint32_t fragment;
 };
-// A draw of a mesh with joints (mesh.hlsli, MESH_SKIN): each instance's clip from world, with motion vectors the
-// last present's after it, and where its transforms' handles start in its slot's GpuSink::SkinRefs, in joints[0].
-// With motion vectors the viewport's half size comes first.
-constexpr uint32_t max_skin_instances = 51, max_skin_motion_instances = 28;
-struct SkinUniforms {
-    struct {
-        float clip[16];
-        uint32_t joints[4];
-    } instances[max_skin_instances];
-};
-struct SkinMotionUniforms {
-    float pixels_per_clip[4];
-    struct {
-        float clip[16];
-        float previous_clip[16];
-        uint32_t joints[4];
-    } instances[max_skin_motion_instances];
-};
-// Within the 4 KiB SDL_GPU binds of a uniform buffer on Vulkan.
-static_assert(sizeof(VertexUniforms) <= 4096 && sizeof(MotionUniforms) <= 4096 && sizeof(SkinUniforms) <= 4096 &&
-              sizeof(SkinMotionUniforms) <= 4096);
-// A frame mesh draw's vertex uniform buffer 1 (mesh.hlsli, MESH_BLEND): the present's alpha, and the alpha that
-// stands for what the last present showed.
+static_assert(sizeof(TableEntry) == 8);
+// A record: its first row, the generate block's row, the light block's, where a skinned draw's transforms' handles
+// start in its slot's GpuSink::SkinRefs, and its view's row; its clip from model, rows as Mat44 holds them; with
+// motion vectors the last present's; then, lit or embossed, its six eye rows (LightUniforms), or a particle draw's
+// four axes rows.
+constexpr uint32_t clip_rows = 4, eye_rows = 6, axes_rows = 4;
+// The records buffer's least and greatest sizes: Vulkan's least maxStorageBufferRange.
+constexpr uint32_t least_records = 512u << 10, most_records = 128u << 20;
+// A two-pass batch's instances a call, as one push of transforms held before records (rendering.md, Draws): each
+// call's first pass then its second keeps the depth each instance's second pass sees.
+constexpr uint32_t max_instances = 64, max_motion_instances = 31, max_skin_instances = 51,
+                   max_skin_motion_instances = 28, max_lit_instances = 32;
+// Records row 0 (mesh.hlsli, MESH_BLEND, and particles.hlsli): the present's alpha, and the alpha that stands for
+// what the last present showed.
 struct BlendUniforms {
     float alpha = 1.0f;
     float shown_alpha = 1.0f;
     float unused[2] = {};
 };
 
-// A combiner draw's vertex uniform buffer after its transforms and any blend (mesh.hlsli, Generate): the material's
-// coordinate generators and the draw's matrices for them. Pushed through the last generator's rows.
+// A combiner draw's generate block (mesh.hlsli): the material's coordinate generators and the draw's matrices for
+// them. Written through the last generator's rows.
 struct GenerateUniforms {
     uint32_t texgen_count;
     // Bit n: the mesh has texture coordinates n; bits 8 and 9: colors 0 and 1; bits 10 to 12: the normal, the
     // binormal and the tangent.
     uint32_t inputs;
     uint32_t channel_count; // sl_combiner_desc::channel_count: 0, unlit
-    uint32_t lights;        // 1: LightUniforms is pushed (MaterialMirror::lights)
+    uint32_t lights;        // 1: the record has a light block and eye rows (MaterialMirror::lights)
     // Each generator's type in 2 bits, its source in 4 from bit 2, projected, abc1 and normalize at bits 6 to 8, and
     // an emboss generator's light in 3 from bit 9.
     uint32_t texgens[SL_COMBINER_MAX_TEXGENS];
     float rows[SL_COMBINER_MAX_TEXGENS][6][4]; // each texture matrix's three rows, then its post matrix's
 };
-static_assert(sizeof(GenerateUniforms) == 816);
+static_assert(sizeof(GenerateUniforms) == 816 && offsetof(GenerateUniforms, rows) == 3 * sizeof(Row) &&
+              sizeof(GenerateUniforms::rows[0]) == 6 * sizeof(Row));
 
-// A lit or embossed combiner draw's vertex uniform buffer after its generators (mesh.hlsli, Light), in view space.
-// Pushed through the last instance's rows, which leave room for fewer instances than other draws push.
-constexpr uint32_t max_lit_instances = 32;
+// A lit or embossed combiner draw's light block (mesh.hlsli), in view space. Its instances' eye rows are in their
+// records: the view from model, its rows, then the rows that take normals to view space, the view's rotation times
+// the normal matrix (sl_xform_set_normal), or times its own; both the view from world for a mesh with joints, whose
+// normals reach world space by their joints' normal matrices.
 struct LightUniforms {
     // COLOR0, COLOR1, ALPHA0 and ALPHA1: lit at bit 0, the material's and the ambient's sl_channel_source at bits 1
     // and 2, sl_diffuse in 2 bits from bit 3, sl_attenuation in 2 from bit 5, and the lights in 8 from bit 8, less
@@ -483,19 +474,8 @@ struct LightUniforms {
     // Each light's position, w 1, or 0 when the draw does not have it; its direction; its color, 0 to 255; its
     // angle and its distance coefficients.
     float lights[SL_COMBINER_MAX_LIGHTS][5][4];
-    // Each instance's view from model, its rows, then the rows that take its normals to view space: the view's
-    // rotation times its normal matrix (sl_xform_set_normal), or times its own. Both are the view from world for a
-    // mesh with joints, whose normals reach world space by their joints' normal matrices.
-    float eye[max_lit_instances][6][4];
 };
-static_assert(sizeof(LightUniforms) <= 4096);
-
-// A particle set draw's vertex uniform buffer 1 (particles.hlsli): BlendUniforms, then what one unit of view space
-// along x and along y moves a clip position, by the current projection and by the last present's.
-struct ParticleUniforms {
-    BlendUniforms blend;
-    float axes[4][4];
-};
+static_assert(sizeof(LightUniforms) == 42 * sizeof(Row));
 
 // A motion target's value: half floats to floats.
 float from_half(uint16_t h) {
@@ -515,6 +495,7 @@ struct DrawUniforms {
     uint32_t swizzle;
     uint32_t samples; // the target's samples a pixel, which the alpha cutoff covers in proportion
 };
+static_assert(sizeof(DrawUniforms) == 2 * sizeof(Row));
 
 // copy.frag's uniform buffer, laid out as the shader declares it.
 struct CopyUniforms {
@@ -574,6 +555,18 @@ struct CombinerUniforms {
     uint32_t stages[SL_COMBINER_MAX_STAGES][4];
 };
 static_assert(sizeof(CombinerUniforms) == 704);
+// The rows mesh_combiner.frag reads each part from.
+static_assert(offsetof(CombinerUniforms, lod_bias) == 2 * sizeof(Row) &&
+              offsetof(CombinerUniforms, registers) == 4 * sizeof(Row) &&
+              offsetof(CombinerUniforms, konst) == 8 * sizeof(Row) &&
+              offsetof(CombinerUniforms, fog_a) == 12 * sizeof(Row) &&
+              offsetof(CombinerUniforms, fog_range_center) == 13 * sizeof(Row) &&
+              offsetof(CombinerUniforms, fog_range_k) == 14 * sizeof(Row) &&
+              offsetof(CombinerUniforms, indirects) == 17 * sizeof(Row) &&
+              offsetof(CombinerUniforms, ind_matrix) == 18 * sizeof(Row) &&
+              offsetof(CombinerUniforms, coord_size) == 24 * sizeof(Row) &&
+              offsetof(CombinerUniforms, texture_size) == 26 * sizeof(Row) &&
+              offsetof(CombinerUniforms, stages) == 28 * sizeof(Row) && sizeof(CombinerUniforms) == 44 * sizeof(Row));
 
 // A draw's texture bindings before present resolves them (GpuSink::device_texture()): each slot's texture, null for
 // the white texture, and sampler. A combiner draw binds every slot, another its first.
@@ -1124,13 +1117,6 @@ void offset_depth(Mat44& clip, float offset) {
         clip.m[2][c] += offset * clip.m[3][c];
 }
 
-// Column by column, as the shaders' float4x4 reads it.
-void store_columns(const Mat44& m, float (&out)[16]) {
-    for (int c = 0; c < 4; ++c)
-        for (int r = 0; r < 4; ++r)
-            out[c * 4 + r] = m.m[r][c];
-}
-
 class GpuSink final : public RenderSink, public SwapchainOverlay {
   public:
     GpuSink(bool hash, uint32_t width, uint32_t height) : checks_(hash, width, height) {}
@@ -1427,14 +1413,49 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // takes it. The preparation worker's for the main target, whose pipelines submit made; the main thread's for the
     // 2D layer's, whose window formats it alone knows. False when out of memory.
     bool prepare_view(const Frame& frame, uint32_t v, uint8_t target, PreparedDraws& out) const;
-    // Records view v of the frame into a pass begun on its target: its clears, then its draws, from its batches in
-    // `prepared` from `first`. `target` is 0 for the main target, otherwise the gpu::Format of the window image the
-    // 2D layer is drawn into.
+    // Where a view lands in a target: its viewport and scissor, mapped, and its place.
+    struct ViewArea {
+        gpu::Viewport viewport;
+        gpu::Rect scissor;
+        Place at;
+    };
+    ViewArea view_area(const sl_view_desc& view, const Mapping& map) const;
+    // A call draw_view() encodes: a pass of a batch over consecutive table entries, or a particle draw, which pushes
+    // its record's row and its fragment block's.
+    struct RecordCall {
+        uint32_t batch;     // its PreparedDraws::batches entry
+        uint32_t first;     // its first table entry, or a particle draw's record row
+        uint32_t instances; // a mesh draw's; a particle draw's are its particles
+        uint32_t fragment;  // a particle draw's fragment block row
+        uint8_t pass;       // its pipeline in the batch: 0 or 1
+    };
+    // A view's records as write_view() wrote them for draw_view().
+    struct ViewRecords {
+        ViewArea area;
+        uint32_t first = 0, end = 0; // its calls in Records::calls
+        uint64_t draws = 0;          // the draws its calls draw
+        bool written = false;        // false: it is not drawn
+    };
+    // Starts the records of a present, or of a window's 2D layer: row 0, the blend, and no views.
+    bool begin_records(uint32_t view_count);
+    // Makes the records' buffers hold size bytes, mapping the new transfer buffer with the rows written so far
+    // copied in. False, the buffers released, when it cannot.
+    bool grow_records(size_t size);
+    // Writes the rows, table entries and calls of view v's batches in `prepared` from `first`, through the logic that
+    // decides its draws and skips, for a target of `target` (draw_view()). False when out of memory.
+    bool write_view(const sl_resolved_frame& frame, const Frame& current, uint32_t v, const Mapping& map,
+                    uint8_t target, const PreparedDraws& prepared, uint32_t first, ViewRecords& out);
+    // Adds the table after the rows written, growing the buffers when it does not fit, unmaps the transfer buffer
+    // and copies both to the records buffer in a copy pass of cmd. False, logged once, when it cannot: the views are
+    // not drawn.
+    bool upload_records(gpu::CommandBuffer* cmd, bool written);
+    // Records view v of the frame into a pass begun on its target: its clears, then its calls. `target` is 0 for
+    // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
-                   uint32_t v, const Mapping& map, uint8_t target, const PreparedDraws& prepared, uint32_t first);
-    bool push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
-                       const MeshMirror& mesh, const MaterialMirror* material, GenerateUniforms& last,
-                       uint32_t& last_size, uint32_t& last_slot, bool& blend_pushed) const;
+                   uint32_t v, uint8_t target, const PreparedDraws& prepared, const ViewRecords& view);
+    // A combiner draw's generate block, and its size in bytes: a material without generators has a block of none.
+    uint32_t make_generate(const sl_resolved_frame& frame, const sl_draw_desc& d, const MeshMirror& mesh,
+                           const MaterialMirror* material, GenerateUniforms& g) const;
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
     // main target is letterboxed. Main thread.
     void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
@@ -1562,6 +1583,22 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     };
     SkinTransforms skin_transforms_;
     std::atomic<bool> skin_logged_{false};
+    // The records of the present being drawn, or of a window's 2D layer: their rows written by write_view() straight
+    // into the mapped transfer buffer, then the table after them and the copy to data, before the pass that reads
+    // them, by upload_records(). Main thread.
+    struct Records {
+        gpu::Buffer* data = nullptr;
+        gpu::TransferBuffer* transfer = nullptr;
+        uint32_t capacity = 0;     // bytes of both
+        uint32_t table = 0;        // bytes before the table in data, as last uploaded
+        uint8_t* mapped = nullptr; // the transfer buffer, while a present or layer writes its rows into it
+        size_t rows = 0;           // rows written
+        Vector<TableEntry> entries;
+        Vector<RecordCall> calls;
+        Vector<ViewRecords> views; // by view
+        bool logged = false;
+    };
+    Records records_;
     Vector<MaterialMirror> materials_; // by handle index
     Vector<TextureMirror> textures_;   // by handle index
     PipelineSlot pipelines_[pipeline_slots];
@@ -1627,6 +1664,8 @@ GpuSink::~GpuSink() {
     device_->release(skin_transforms_.data);
     device_->release(skin_transforms_.previous);
     device_->release(skin_transforms_.transfer);
+    device_->release(records_.data);
+    device_->release(records_.transfer);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_)
@@ -2287,7 +2326,8 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.vertex_layout.attribute_count = 1;
     if (key.primitive == SL_PRIMITIVE_PARTICLES) {
         // A particle an instance, from buffer 0 at locations 0 to 3 and its previous record from buffer 1 at 4 to 7
-        // (particles.hlsli). The fragment shaders are a mesh's with colors and texture coordinates.
+        // (particles.hlsli), its rows pushed: it has no table. The fragment shaders are a mesh's with colors and
+        // texture coordinates.
         for (uint32_t b = 0; b < 2; ++b) {
             d.vertex_layout.buffers[b] = {sizeof(sl_particle), true};
             d.vertex_layout.attributes[b * 4 + 0] = {b * 4 + 0, b, gpu::VertexFormat::float3,
@@ -2349,6 +2389,13 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     if (skinned) // the joints, of which the shader reads x
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {15, 0, gpu::VertexFormat::ubyte4,
                                                                          key.joints_offset};
+    if (key.primitive != SL_PRIMITIVE_PARTICLES) {
+        // The instance's table entry, from the records buffer after the mesh's buffers (mesh.hlsli).
+        const uint32_t b = d.vertex_layout.buffer_count++;
+        d.vertex_layout.buffers[b] = {sizeof(TableEntry), true};
+        d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {skinned ? 11u : 15u, b,
+                                                                         gpu::VertexFormat::uint2, 0};
+    }
     d.primitive = primitive(key.primitive);
     d.rasterizer.cull = cull_mode(key.cull);
     d.rasterizer.front_face = gpu::FrontFace::counter_clockwise;
@@ -3283,11 +3330,33 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
     gpu::RenderPass* pass = nullptr;
     const bool keep = frame.copy_count != 0;
+    // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
+    // where each view is placed by its anchor.
+    const Mapping map = main_mapping();
+    // The batches the views draw: the preparation worker's, or when it left the frame unprepared, the views prepared
+    // here, each from its first batch.
+    const PreparedDraws& ready = prepared_[current.slot];
+    const bool is_ready = ready.serial == current.serial;
+    const PreparedDraws& prepared = is_ready ? ready : view_draws_;
+    bool recorded = false; // the views' records are on the GPU
     if (cmd) {
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
         copy_previous_particles(cmd, frame);
         copy_transforms(cmd, frame, current);
+        if (!is_ready)
+            view_draws_.clear();
+        recorded = begin_records(frame.view_count);
+        for (uint32_t v = 0; recorded && v < frame.view_count; ++v) {
+            const sl_view_desc& view = frame.views[v];
+            if (view.target != SL_TARGET_MAIN || !drawable(view))
+                continue; // the 2D layer's are drawn in each window; the others were reported at submit
+            uint32_t first = is_ready ? ready.view_batch[v] : static_cast<uint32_t>(view_draws_.batches.size());
+            if (!is_ready && !prepare_view(current, v, 0, view_draws_))
+                continue; // out of memory: the view is not drawn
+            recorded = write_view(frame, current, v, map, 0, prepared, first, records_.views[v]);
+        }
+        recorded = upload_records(cmd, recorded);
         pass = begin_main_pass(cmd, true, keep);
         if (!pass)
             device_->cancel(cmd);
@@ -3300,23 +3369,13 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         return;
     }
 
-    // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
-    // where each view is placed by its anchor.
-    const Mapping map = main_mapping();
     const float full_h = static_cast<float>(target_height_);
-    const PreparedDraws& prepared = prepared_[current.slot];
-    const bool ready = prepared.serial == current.serial;
     for (uint32_t v = 0; v < frame.view_count; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
-            continue; // the 2D layer's are drawn in each window; the others were reported at submit
-        if (ready) {
-            draw_view(cmd, pass, frame, current, v, map, 0, prepared, prepared.view_batch[v]);
-        } else {
-            view_draws_.clear();
-            if (prepare_view(current, v, 0, view_draws_))
-                draw_view(cmd, pass, frame, current, v, map, 0, view_draws_, 0);
-        }
+            continue;
+        if (recorded && records_.views[v].written)
+            draw_view(cmd, pass, frame, current, v, 0, prepared, records_.views[v]);
         const Place at = place(raw(view.anchor));
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
@@ -3380,13 +3439,10 @@ bool GpuSink::drawable(const sl_view_desc& view) {
            std::isfinite(in.max_depth) && in.width >= 0.0f && in.height >= 0.0f;
 }
 
-// Pushes a combiner draw's generators and the blended matrices it gives them (GenerateUniforms) after its transforms
-// and any blend, unless they repeat what was last pushed there: a material without generators pushes a block of none.
-// True when it pushed.
-bool GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const sl_draw_desc& d,
-                            const MeshMirror& mesh, const MaterialMirror* material, GenerateUniforms& last,
-                            uint32_t& last_size, uint32_t& last_slot, bool& blend_pushed) const {
-    GenerateUniforms g{};
+// A combiner draw's generators and the blended matrices it gives them (GenerateUniforms).
+uint32_t GpuSink::make_generate(const sl_resolved_frame& frame, const sl_draw_desc& d, const MeshMirror& mesh,
+                                const MaterialMirror* material, GenerateUniforms& g) const {
+    g = {};
     const uint32_t count = material ? material->texgen_count : 0;
     g.texgen_count = count;
     if (material) {
@@ -3409,23 +3465,10 @@ bool GpuSink::push_generate(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
             const sl_mat34 matrix = id && id <= frame.xform_count ? frame.xforms[id - 1] : sl_mat34_identity();
             std::memcpy(g.rows[n][m * 3], matrix.m, sizeof matrix.m);
         }
-    const uint32_t size = static_cast<uint32_t>(offsetof(GenerateUniforms, rows) + count * sizeof g.rows[0]);
-    const uint32_t slot = mesh.layout.vertex_blend ? 2 : 1;
-    if (slot == last_slot && size == last_size && std::memcmp(&g, &last, size) == 0)
-        return false;
-    device_->push_uniforms(cmd, gpu::ShaderStage::vertex, slot, &g, size);
-    std::memcpy(&last, &g, size);
-    last_size = size;
-    last_slot = slot;
-    if (slot == 1)
-        blend_pushed = false; // pushed over
-    return true;
+    return static_cast<uint32_t>(offsetof(GenerateUniforms, rows) + count * sizeof g.rows[0]);
 }
 
-void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
-                        const Frame& current, uint32_t v, const Mapping& map, uint8_t target,
-                        const PreparedDraws& prepared, uint32_t first_batch) {
-    const sl_view_desc& view = frame.views[v];
+GpuSink::ViewArea GpuSink::view_area(const sl_view_desc& view, const Mapping& map) const {
     const sl_viewport& in = view.viewport;
     const Place at = place(raw(view.anchor));
     const auto column = [&](float x) { return static_cast<float>(map_column(at, map, x)); };
@@ -3447,7 +3490,402 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         const int64_t y1 = std::clamp<int64_t>(int64_t{view.scissor.y} + view.scissor.height, y0, height_);
         scissor = columns(at, map, x0, y0, x1, y1);
     }
-    device_->set_scissor(pass, scissor);
+    return {vp, scissor, at};
+}
+
+bool GpuSink::begin_records(uint32_t view_count) {
+    Records& r = records_;
+    r.rows = 0;
+    r.entries.clear();
+    r.calls.clear();
+    r.views.clear();
+    if (!r.views.resize(view_count))
+        return false;
+    // The rows are written straight into the transfer buffer, cycled when the GPU still reads its last contents.
+    if (r.transfer)
+        r.mapped = static_cast<uint8_t*>(device_->map(r.transfer, true));
+    else
+        grow_records(least_records);
+    if (!r.mapped)
+        return false;
+    static_assert(sizeof blend_ == sizeof(Row));
+    std::memcpy(r.mapped, &blend_, sizeof blend_);
+    r.rows = 1;
+    return true;
+}
+
+bool GpuSink::grow_records(size_t size) {
+    Records& r = records_;
+    const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(size), least_records));
+    gpu::Buffer* data =
+        device_->create_buffer({gpu::buffer_vertex | gpu::buffer_graphics_storage, capacity, "records"});
+    gpu::TransferBuffer* transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, capacity, "records"});
+    auto* mapped = data && transfer ? static_cast<uint8_t*>(device_->map(transfer, false)) : nullptr;
+    if (mapped && r.mapped)
+        std::memcpy(mapped, r.mapped, r.rows * sizeof(Row));
+    if (r.mapped)
+        device_->unmap(r.transfer);
+    device_->release(r.data);
+    device_->release(r.transfer);
+    if (!mapped) {
+        device_->release(data);
+        device_->release(transfer);
+        data = nullptr;
+        transfer = nullptr;
+    }
+    r.data = data;
+    r.transfer = transfer;
+    r.mapped = mapped;
+    r.capacity = mapped ? capacity : 0;
+    return mapped != nullptr;
+}
+
+bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, uint32_t v, const Mapping& map,
+                         uint8_t target, const PreparedDraws& prepared, uint32_t first_batch, ViewRecords& out) {
+    Records& r = records_;
+    // Claims count rows and returns the first's index; UINT32_MAX when out of memory, or past what one buffer can
+    // hold. The rows are only written, never read: the transfer buffer may be write-combined.
+    const auto claim_rows = [this, &r](size_t count) {
+        const size_t at = r.rows;
+        if (at + count > most_records / sizeof(Row) ||
+            ((at + count) * sizeof(Row) > r.capacity && !grow_records((at + count) * sizeof(Row))))
+            return UINT32_MAX;
+        r.rows = at + count;
+        return static_cast<uint32_t>(at);
+    };
+    // Appends size bytes of rows, the last zero-filled past them, and returns the first's index, or UINT32_MAX.
+    const auto add_rows = [&r, &claim_rows](const void* data, size_t size) {
+        const size_t count = (size + sizeof(Row) - 1) / sizeof(Row);
+        const uint32_t at = claim_rows(count);
+        if (at == UINT32_MAX)
+            return UINT32_MAX;
+        uint8_t* to = r.mapped + size_t{at} * sizeof(Row);
+        std::memcpy(to, data, size);
+        std::memset(to + size, 0, count * sizeof(Row) - size);
+        return at;
+    };
+    const sl_view_desc& view = frame.views[v];
+    out = {};
+    out.area = view_area(view, map);
+    out.first = static_cast<uint32_t>(r.calls.size());
+    const gpu::Viewport& vp = out.area.viewport;
+    const Place& at = out.area.at;
+    const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
+    // With motion vectors, every main-target draw takes the last present's transform too: the pipelines that write
+    // none read only the first.
+    const bool motion = motion_ && target == 0;
+    const sl_camera& previous_camera = frame.previous_cameras ? frame.previous_cameras[v] : view.camera;
+    const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
+    const Mat34 view_from_world(view.camera.view);
+    // The view's row, its viewport's half size in pixels, which motion vectors read; written with its first record.
+    uint32_t view_row = UINT32_MAX;
+    // The blocks last written in this view, which a draw with the same reads again. The fragment block's is its
+    // entry, kind and constant alpha bit (fragment_key()).
+    uint64_t fragment_written = UINT64_MAX;
+    uint32_t fragment_row = 0;
+    const auto fragment_key = [](uint32_t entry, bool combiner, bool constant) {
+        return uint64_t{entry} << 2 | (combiner ? 2u : 0u) | (constant ? 1u : 0u);
+    };
+    GenerateUniforms generate, generate_written;
+    uint32_t generate_size = 0, generate_row = 0;
+    LightUniforms light{}, light_written{};
+    uint32_t light_row = UINT32_MAX;
+    // Skinned draws read the frame's transforms and their handles from storage buffers.
+    const SkinRefs& refs = skin_refs_[current.slot];
+    const uint32_t per_call = motion ? max_motion_instances : max_instances;
+    const uint32_t per_skin_call = motion ? max_skin_motion_instances : max_skin_instances;
+    const uint32_t* order = current.order.data();
+    for (uint32_t k = current.view_first[v], end = current.view_first[v + 1], next = first_batch; k < end; ++next) {
+        // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
+        const uint32_t* batch = order + k;
+        const uint32_t count = current.batch[k];
+        k += count;
+        const PreparedBatch& entry = prepared.batches[next];
+        if (!entry.pipelines[0])
+            continue;
+        const MeshMirror& mesh = *entry.mesh;
+        const bool skinned = mesh.layout.joints_offset != no_joints;
+        if (skinned && (!skin_transforms_.ready || refs.count == 0))
+            continue; // their transforms or handles could not be copied (logged)
+        const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
+        // The row of the batch's fragment block for a pass, or of a blended draw's with its color or combiner
+        // parameters in place of the batch's, which nothing written later shares.
+        const auto fragment = [&](bool second, const sl_draw_desc* blended) {
+            const bool constant = second || entry.constant;
+            const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant);
+            if (!blended && key == fragment_written)
+                return fragment_row;
+            fragment_written = blended ? UINT64_MAX : key;
+            if (!entry.combiner) {
+                DrawUniforms plain = prepared.plain[entry.uniforms];
+                if (blended) {
+                    plain.color[0] = blended->color.x;
+                    plain.color[1] = blended->color.y;
+                    plain.color[2] = blended->color.z;
+                    plain.color[3] = blended->color.w;
+                }
+                return fragment_row = add_rows(&plain, sizeof plain);
+            }
+            CombinerUniforms fs = prepared.combiner[entry.uniforms];
+            if (blended && blended->combiner_params)
+                set_params(fs, *blended->combiner_params);
+            fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u);
+            if (entry.ranged) {
+                fs.fog_range_center = static_cast<float>(map_column(at, map, fs.fog_range_center));
+                fs.fog_range_scale = 2.0f / vp.width;
+            }
+            return fragment_row = add_rows(&fs, sizeof fs);
+        };
+        // A combiner mesh draw's generate block, which its records name.
+        if (entry.combiner && !particles) {
+            const uint32_t size = make_generate(frame, frame.draws[batch[0]].desc, mesh, entry.generates, generate);
+            if (size != generate_size || std::memcmp(&generate, &generate_written, size) != 0) {
+                generate_row = add_rows(&generate, size);
+                if (generate_row == UINT32_MAX)
+                    return false;
+                std::memcpy(&generate_written, &generate, size);
+                generate_size = size;
+            }
+        }
+        // A lit or embossed batch's lights in view space, which its draws share; the draw's lights it lacks are left
+        // out of the channels' masks.
+        const MaterialMirror* const lighting = entry.generates && entry.generates->lights ? entry.generates : nullptr;
+        if (lighting) {
+            const sl_draw_desc& d = frame.draws[batch[0]].desc;
+            uint32_t present = 0;
+            std::memset(light.lights, 0, sizeof light.lights);
+            for (uint32_t i = 0; i < d.light_count; ++i) {
+                const uint32_t id = d.lights[i].id;
+                if (!id || id > frame.light_count)
+                    continue;
+                const sl_light_desc& l = frame.lights[id - 1];
+                const Mat34 world = l.xform.id <= frame.xform_count ? Mat34(frame.xforms[l.xform.id - 1]) : Mat34();
+                const Vec3 position = transform_point(view_from_world, world.column(3));
+                const Vec3 direction = transform_vector(view_from_world, world.column(2));
+                const float rows[5][4] = {
+                    {position.x, position.y, position.z, 1.0f},
+                    {direction.x, direction.y, direction.z, 0.0f},
+                    {static_cast<float>(l.color[0]), static_cast<float>(l.color[1]), static_cast<float>(l.color[2]),
+                     static_cast<float>(l.color[3])},
+                    {l.angle_attenuation[0], l.angle_attenuation[1], l.angle_attenuation[2], 0.0f},
+                    {l.distance_attenuation[0], l.distance_attenuation[1], l.distance_attenuation[2], 0.0f}};
+                std::memcpy(light.lights[i], rows, sizeof rows);
+                present |= 1u << i;
+            }
+            for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
+                light.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
+        }
+        // The light block of the batch's draws, or of a blended draw, whose registers may differ from its batch's.
+        const auto light_block = [&](const sl_draw_desc* blended) {
+            const sl_combiner_params* params = (blended ? *blended : frame.draws[batch[0]].desc).combiner_params;
+            for (uint32_t c = 0; c < 2; ++c) {
+                light.colors[c] = params ? pack_rgba8(params->ambient[c]) : 0u;
+                light.colors[2 + c] = params ? pack_rgba8(params->material[c]) : 0u;
+            }
+            if (light_row == UINT32_MAX || std::memcmp(&light, &light_written, sizeof light) != 0) {
+                light_row = add_rows(&light, sizeof light);
+                light_written = light;
+            }
+            return light_row;
+        };
+
+        // Writes draw j's record and returns its row: its first row, then its transforms.
+        const auto add_record = [&](uint32_t j, uint32_t lights) {
+            const sl_draw_desc& instance = frame.draws[j].desc;
+            if (view_row == UINT32_MAX) {
+                const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
+                view_row = add_rows(pixels, sizeof pixels);
+                if (view_row == UINT32_MAX)
+                    return UINT32_MAX;
+            }
+            const uint32_t record = claim_rows(1 + clip_rows + (motion ? clip_rows : 0u) + (lighting ? eye_rows : 0u));
+            if (record == UINT32_MAX)
+                return UINT32_MAX;
+            Row* const rows = reinterpret_cast<Row*>(r.mapped) + record;
+            rows[0] = {{entry.combiner && !particles ? generate_row : 0u, lighting ? lights : 0u,
+                        skinned ? refs.starts[j] : 0u, view_row}};
+            Mat44 clip = clip_from_world, previous_clip = previous_clip_from_world;
+            Mat34 eye = view_from_world, eye_normal = view_from_world;
+            if (!skinned) {
+                // Its vertices reach world space by its first transform, or by the frame's for a mesh with joints
+                // (mesh.hlsli), whose normals take their joints' normal matrices.
+                Mat34 world, previous, normal;
+                if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
+                    world = frame.xforms[instance.xforms[0].id - 1];
+                    previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
+                    normal = frame.normal_xforms ? Mat34(frame.normal_xforms[instance.xforms[0].id - 1]) : world;
+                }
+                clip = clip_from_world * world;
+                if (motion)
+                    previous_clip = previous_clip_from_world * previous;
+                if (lighting) {
+                    // Only the normal rows' 3x3 is read, so the normal matrix's translation is ignored.
+                    eye = view_from_world * world;
+                    eye_normal = view_from_world * normal;
+                }
+            }
+            if (at.stretched) {
+                draw_columns(clip, raw(instance.anchor));
+                if (motion)
+                    draw_columns(previous_clip, raw(instance.anchor));
+            }
+            offset_depth(clip, entry.depth_offset);
+            uint32_t n = 1 + clip_rows;
+            std::memcpy(&rows[1], clip.m, sizeof clip.m);
+            if (motion) {
+                offset_depth(previous_clip, entry.depth_offset);
+                std::memcpy(&rows[n], previous_clip.m, sizeof previous_clip.m);
+                n += clip_rows;
+            }
+            if (lighting) {
+                std::memcpy(&rows[n], eye.m, sizeof eye.m);
+                std::memcpy(&rows[n + 3], eye_normal.m, sizeof eye_normal.m);
+            }
+            return record;
+        };
+        // A call of one pass over the table entries from first: the records at records[0..n), with the pass's
+        // fragment block.
+        const auto add_call = [&](uint32_t pass, const uint32_t* records, uint32_t n, uint32_t fragment_block) {
+            const auto first = static_cast<uint32_t>(r.entries.size());
+            if (fragment_block == UINT32_MAX || !r.entries.resize(first + n) ||
+                !r.calls.push_back({next, first, n, 0, static_cast<uint8_t>(pass)}))
+                return false;
+            for (uint32_t i = 0; i < n; ++i)
+                r.entries[first + i] = {records[i], fragment_block};
+            return true;
+        };
+        const uint8_t* blends = frame.draw_blends;
+        if (particles) {
+            // Each draw alone, its particles the instances from the first of its range: the quad's axes depend on
+            // its anchor, and the instance index on its particle. Its record is an instance's, then the axes.
+            for (uint32_t b = 0; b < count; ++b) {
+                const uint32_t j = batch[b];
+                if (!current.draw_ok[j])
+                    continue;
+                const sl_draw_desc& instance = frame.draws[j].desc;
+                const uint32_t record = add_record(j, 0);
+                float axes[axes_rows][4];
+                Mat44 projections[2] = {Mat44(view.camera.projection), Mat44(previous_camera.projection)};
+                for (uint32_t n = 0; n < 2; ++n) {
+                    if (at.stretched)
+                        draw_columns(projections[n], raw(instance.anchor));
+                    offset_depth(projections[n], entry.depth_offset); // the axes' z moves by their w, as the center's
+                    for (uint32_t c = 0; c < 4; ++c) {
+                        axes[n * 2][c] = projections[n].m[c][0];
+                        axes[n * 2 + 1][c] = projections[n].m[c][1];
+                    }
+                }
+                if (record == UINT32_MAX || add_rows(axes, sizeof axes) == UINT32_MAX)
+                    return false;
+                const sl_draw_desc* blended = blends && blends[j] ? &instance : nullptr;
+                for (uint32_t p = 0; p < entry.pass_count; ++p) {
+                    const uint32_t block = fragment(p == 1, blended);
+                    if (block == UINT32_MAX || !r.calls.push_back({next, record, 0, block, static_cast<uint8_t>(p)}))
+                        return false;
+                }
+                ++out.draws;
+            }
+            continue;
+        }
+        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it.
+        // The others are one call, or with two passes, calls of as many as one push held.
+        const uint32_t per_push = skinned ? per_skin_call : per_call;
+        const uint32_t chunk =
+            entry.pass_count == 2 ? (lighting ? std::min(per_push, max_lit_instances) : per_push) : UINT32_MAX;
+        uint32_t records[max_instances];
+        const uint32_t lights = lighting ? light_block(nullptr) : 0;
+        if (lights == UINT32_MAX)
+            return false;
+        for (uint32_t b = 0; b < count;) {
+            // The records of the call's instances, consecutive in the table.
+            const auto first_entry = static_cast<uint32_t>(r.entries.size());
+            uint32_t n = 0;
+            for (; b < count && n < chunk; ++b) {
+                const uint32_t j = batch[b];
+                if (!current.draw_ok[j] || (blends && blends[j]))
+                    continue;
+                const uint32_t record = add_record(j, lights);
+                if (record == UINT32_MAX)
+                    return false;
+                if (entry.pass_count == 2) {
+                    records[n] = record;
+                } else if (!r.entries.push_back({record, 0})) {
+                    return false;
+                }
+                ++n;
+            }
+            if (!n)
+                continue;
+            if (entry.pass_count == 2) {
+                for (uint32_t p = 0; p < 2; ++p)
+                    if (!add_call(p, records, n, fragment(p == 1, nullptr)))
+                        return false;
+            } else {
+                const uint32_t block = fragment(false, nullptr);
+                if (block == UINT32_MAX || !r.calls.push_back({next, first_entry, n, 0, 0}))
+                    return false;
+                for (uint32_t i = first_entry; i < first_entry + n; ++i)
+                    r.entries[i].fragment = block;
+            }
+            out.draws += n;
+        }
+        for (uint32_t b = 0; blends && b < count; ++b) {
+            const uint32_t j = batch[b];
+            if (!current.draw_ok[j] || !blends[j])
+                continue;
+            const sl_draw_desc& instance = frame.draws[j].desc;
+            const uint32_t own_lights = lighting ? light_block(&instance) : 0;
+            const uint32_t record = own_lights == UINT32_MAX ? UINT32_MAX : add_record(j, own_lights);
+            if (record == UINT32_MAX)
+                return false;
+            for (uint32_t p = 0; p < entry.pass_count; ++p)
+                if (!add_call(p, &record, 1, fragment(p == 1, &instance)))
+                    return false;
+            ++out.draws;
+        }
+    }
+    out.end = static_cast<uint32_t>(r.calls.size());
+    out.written = true;
+    return true;
+}
+
+// Copies the present's records and table to the GPU after the views' write_view(), or logs once that its draws are
+// not drawn when one could not write them (written false) or they could not be copied.
+bool GpuSink::upload_records(gpu::CommandBuffer* cmd, bool written) {
+    Records& r = records_;
+    const char* problem = written ? nullptr : "their records are past 128 MiB, or out of memory";
+    const size_t table = r.rows * sizeof(Row), size = table + r.entries.size() * sizeof(TableEntry);
+    bool ok = written && r.calls.empty(); // nothing reads them
+    if (!problem && !ok && size > most_records)
+        problem = "a present needs more than 128 MiB of records";
+    if (!problem && !ok && size > r.capacity && !grow_records(size))
+        problem = "could not have a buffer";
+    if (!problem && !ok && !r.entries.empty()) // particles alone have no entries
+        std::memcpy(r.mapped + table, r.entries.data(), size - table);
+    if (r.mapped)
+        device_->unmap(r.transfer);
+    r.mapped = nullptr;
+    if (!problem && !ok) {
+        if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
+            ok = device_->upload(pass, r.transfer, 0, {r.data, 0, static_cast<uint32_t>(size)}, true);
+            device_->end_copy_pass(pass);
+        }
+        r.table = static_cast<uint32_t>(table);
+    }
+    if (!ok && !r.logged) {
+        SL_WARN("render", "the GPU sink's draws are not drawn: %s",
+                problem ? problem : "their records could not be copied");
+        r.logged = true;
+    }
+    return ok;
+}
+
+void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
+                        const Frame& current, uint32_t v, uint8_t target, const PreparedDraws& prepared,
+                        const ViewRecords& records) {
+    const sl_view_desc& view = frame.views[v];
+    const gpu::Viewport& vp = records.area.viewport;
+    device_->set_scissor(pass, records.area.scissor);
 
     // The view's clear covers its viewport and scissor, at the clear depth itself: the viewport's depth range does
     // not apply to it. The 2D layer's clears color alone.
@@ -3463,116 +3901,74 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     }
     device_->set_viewport(pass, vp);
 
-    const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
-    // With motion vectors, every main-target draw takes the last present's transform too: the pipelines that write
-    // none read only the first.
     const bool motion = motion_ && target == 0;
-    const sl_camera& previous_camera = frame.previous_cameras ? frame.previous_cameras[v] : view.camera;
-    const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
     gpu::GraphicsPipeline* bound = nullptr;
-    // The vertex buffers and index buffer last bound, which a draw binds again only when its own differ.
-    gpu::BufferBinding bound_vertices[2] = {};
+    // The vertex buffers and index buffer last bound, which a call binds again only when its own differ.
+    gpu::BufferBinding bound_vertices[3] = {};
     uint32_t bound_vertex_count = 0; // 0: none, or a particle set's
     gpu::BufferBinding bound_indices = {};
     gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
-    bool blend_pushed = false; // the frame meshes' blend, which is the same for all of them
-    // The combiner's generators last pushed, how much of them and to which slot; slot 1 is the blend's too.
-    GenerateUniforms generate;
-    uint32_t generate_size = 0, generate_slot = 0;
-    // What this view last bound and pushed for its fragment shaders, which pipeline binds keep: a draw that would
-    // bind or push the same again skips it. Every real binding is non-null, so zeroes mean nothing yet. The push is
-    // its block's entry, kind and constant alpha bit (fragment_key()).
+    // The samplers last bound, which pipeline binds keep: a call that would bind the same again skips it. Every real
+    // binding is non-null, so zeroes mean nothing yet.
     gpu::TextureSamplerBinding bound_samplers[SL_DRAW_MAX_TEXTURES] = {};
     uint32_t bound_set = UINT32_MAX;
-    uint64_t pushed = UINT64_MAX;
-    const auto fragment_key = [](uint32_t entry, bool combiner, bool constant) {
-        return uint64_t{entry} << 2 | (combiner ? 2u : 0u) | (constant ? 1u : 0u);
+    const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
+        return a.buffer == b.buffer && a.offset == b.offset;
     };
-    // Each instance's transforms, as many as one push holds (mesh.hlsli), or a skinned draw's clip from world and
-    // where its transforms' handles start.
-    VertexUniforms vs;
-    MotionUniforms ms;
-    SkinUniforms ss;
-    SkinMotionUniforms sms;
-    LightUniforms lu;
-    const Mat34 view_from_world(view.camera.view);
-    if (motion) {
-        const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
-        std::memcpy(ms.pixels_per_clip, pixels, sizeof pixels);
-        std::memcpy(sms.pixels_per_clip, pixels, sizeof pixels);
-    }
-    const uint32_t per_push = motion ? max_motion_instances : max_instances;
-    const uint32_t per_skin_push = motion ? max_skin_motion_instances : max_skin_instances;
-    // Skinned draws read the frame's transforms and their handles from storage buffers, bound for the first.
+    const gpu::BufferBinding table{records_.data, records_.table};
     const SkinRefs& refs = skin_refs_[current.slot];
-    bool skin_bound = false;
     // What this view encodes for its draws, added to the sink's counts at its end (sl_render_stats).
-    uint64_t draws = 0, draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0, storage_binds = 0,
+    uint64_t draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0, storage_binds = 0,
              uniform_pushes = 0;
-    const uint32_t* order = current.order.data();
-    for (uint32_t k = current.view_first[v], end = current.view_first[v + 1], next = first_batch; k < end; ++next) {
-        // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
-        const uint32_t* batch = order + k;
-        const uint32_t count = current.batch[k];
-        k += count;
-        const PreparedBatch& entry = prepared.batches[next];
-        if (!entry.pipelines[0])
-            continue;
+    for (uint32_t c = records.first; c < records.end; ++c) {
+        const RecordCall& call = records_.calls[c];
+        const PreparedBatch& entry = prepared.batches[call.batch];
         const MeshMirror& mesh = *entry.mesh;
-        const bool skinned = mesh.layout.joints_offset != no_joints;
-        if (skinned && (!skin_transforms_.ready || refs.count == 0))
-            continue; // their transforms or handles could not be copied (logged)
-        gpu::GraphicsPipeline* const* pipelines = entry.pipelines;
-        // Pushes the batch's fragment uniforms, or with a blended draw's color or combiner parameters in place of
-        // the batch's, which nothing pushed later shares.
-        const auto push_fragment = [&](bool second, const sl_draw_desc* blended) {
-            const bool constant = second || entry.constant;
-            const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant);
-            if (!blended && key == pushed)
-                return;
-            pushed = blended ? UINT64_MAX : key;
-            if (!entry.combiner) {
-                DrawUniforms plain = prepared.plain[entry.uniforms];
-                if (blended) {
-                    plain.color[0] = blended->color.x;
-                    plain.color[1] = blended->color.y;
-                    plain.color[2] = blended->color.z;
-                    plain.color[3] = blended->color.w;
-                }
-                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &plain, sizeof plain);
-                ++uniform_pushes;
-                return;
-            }
-            CombinerUniforms fs = prepared.combiner[entry.uniforms];
-            if (blended && blended->combiner_params)
-                set_params(fs, *blended->combiner_params);
-            fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u);
-            if (entry.ranged) {
-                fs.fog_range_center = column(fs.fog_range_center);
-                fs.fog_range_scale = 2.0f / vp.width;
-            }
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &fs, sizeof fs);
-            ++uniform_pushes;
-        };
-        if (pipelines[0] != bound) {
-            device_->bind_pipeline(pass, pipelines[0]);
-            bound = pipelines[0];
+        gpu::GraphicsPipeline* const pipeline = entry.pipelines[call.pass];
+        if (pipeline != bound) {
+            device_->bind_pipeline(pass, pipeline);
+            bound = pipeline;
             ++pipeline_binds;
         }
-        push_fragment(false, nullptr);
+        if (c == records.first) {
+            // The records, for both stages, and the skin buffers when the frame's skinned draws can be drawn.
+            const bool skins = skin_transforms_.ready && refs.count != 0;
+            gpu::Buffer* const buffers[4] = {records_.data, skin_transforms_.data, refs.data,
+                                             skin_transforms_.previous};
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? (motion ? 4 : 3) : 1);
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, buffers, 1);
+            storage_binds += 2;
+        }
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
-        if (!particles) {
-            const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset}, previous_vertices(mesh)};
-            const uint32_t vertex_count = mesh.layout.vertex_blend ? 2 : 1;
-            const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
-                return a.buffer == b.buffer && a.offset == b.offset;
-            };
-            if (vertex_count != bound_vertex_count || !same(bindings[0], bound_vertices[0]) ||
-                (vertex_count == 2 && !same(bindings[1], bound_vertices[1]))) {
-                device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
+        if (particles) {
+            // Its particles from the first of its range, which no other draw binds.
+            const gpu::BufferBinding previous = previous_vertices(mesh);
+            const uint32_t skip = entry.first * uint32_t{sizeof(sl_particle)};
+            const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset + skip},
+                                                    {previous.buffer, previous.offset + skip}};
+            if (bound_vertex_count != 0 || !same(bindings[0], bound_vertices[0]) ||
+                !same(bindings[1], bound_vertices[1])) {
+                device_->bind_vertex_buffers(pass, 0, bindings, 2);
                 ++buffer_binds;
                 bound_vertices[0] = bindings[0];
                 bound_vertices[1] = bindings[1];
+                bound_vertex_count = 0;
+            }
+        } else {
+            // The mesh's vertices, a frame mesh's previous ones, then the table.
+            gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
+            uint32_t vertex_count = 2;
+            if (mesh.layout.vertex_blend) {
+                bindings[1] = previous_vertices(mesh);
+                vertex_count = 3;
+            }
+            bool differs = vertex_count != bound_vertex_count;
+            for (uint32_t i = 0; !differs && i < vertex_count; ++i)
+                differs = !same(bindings[i], bound_vertices[i]);
+            if (differs) {
+                device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
+                ++buffer_binds;
+                std::memcpy(bound_vertices, bindings, sizeof bindings);
                 bound_vertex_count = vertex_count;
             }
             const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
@@ -3582,24 +3978,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 bound_indices = indices;
                 bound_index_size = mesh.index_size;
             }
-            if (mesh.layout.vertex_blend && !blend_pushed) {
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &blend_, sizeof blend_);
-                ++uniform_pushes;
-                blend_pushed = true;
-                if (generate_slot == 1)
-                    generate_slot = 0;
-            }
         }
-        if (skinned && !skin_bound) {
-            gpu::Buffer* const buffers[3] = {skin_transforms_.data, refs.data, skin_transforms_.previous};
-            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, motion ? 3 : 2);
-            ++storage_binds;
-            skin_bound = true;
-        }
-        if (entry.combiner && !particles &&
-            push_generate(cmd, frame, frame.draws[batch[0]].desc, mesh, entry.generates, generate, generate_size,
-                          generate_slot, blend_pushed))
-            ++uniform_pushes;
         // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.
         if (entry.has_samplers && entry.samplers != bound_set) {
             const SamplerSet& set = prepared.sampler_sets[entry.samplers];
@@ -3613,206 +3992,20 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             }
             bound_set = entry.samplers;
         }
-        const uint32_t first = entry.first;
-        const uint32_t elements = entry.elements;
-        // A lit or embossed batch's lights in view space, which its draws share; the draw's lights it lacks are left
-        // out of the channels' masks.
-        const MaterialMirror* const lighting = entry.generates && entry.generates->lights ? entry.generates : nullptr;
-        if (lighting) {
-            const sl_draw_desc& d = frame.draws[batch[0]].desc;
-            uint32_t present = 0;
-            std::memset(lu.lights, 0, sizeof lu.lights);
-            for (uint32_t i = 0; i < d.light_count; ++i) {
-                const uint32_t id = d.lights[i].id;
-                if (!id || id > frame.light_count)
-                    continue;
-                const sl_light_desc& light = frame.lights[id - 1];
-                const Mat34 world =
-                    light.xform.id <= frame.xform_count ? Mat34(frame.xforms[light.xform.id - 1]) : Mat34();
-                const Vec3 position = transform_point(view_from_world, world.column(3));
-                const Vec3 direction = transform_vector(view_from_world, world.column(2));
-                const float rows[5][4] = {
-                    {position.x, position.y, position.z, 1.0f},
-                    {direction.x, direction.y, direction.z, 0.0f},
-                    {static_cast<float>(light.color[0]), static_cast<float>(light.color[1]),
-                     static_cast<float>(light.color[2]), static_cast<float>(light.color[3])},
-                    {light.angle_attenuation[0], light.angle_attenuation[1], light.angle_attenuation[2], 0.0f},
-                    {light.distance_attenuation[0], light.distance_attenuation[1], light.distance_attenuation[2],
-                     0.0f}};
-                std::memcpy(lu.lights[i], rows, sizeof rows);
-                present |= 1u << i;
-            }
-            for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
-                lu.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
-        }
-
-        // Stores draw j's transforms as instance n of the next push.
-        const auto store_instance = [&](uint32_t j, uint32_t n) {
-            const sl_draw_desc& instance = frame.draws[j].desc;
-            if (skinned) {
-                // Its vertices reach world space by their joints' transforms (mesh.hlsli).
-                Mat44 clip = clip_from_world, previous_clip = previous_clip_from_world;
-                if (at.stretched) {
-                    draw_columns(clip, raw(instance.anchor));
-                    draw_columns(previous_clip, raw(instance.anchor));
-                }
-                offset_depth(clip, entry.depth_offset);
-                offset_depth(previous_clip, entry.depth_offset);
-                if (lighting) {
-                    std::memcpy(lu.eye[n][0], view_from_world.m, sizeof view_from_world.m);
-                    std::memcpy(lu.eye[n][3], view_from_world.m, sizeof view_from_world.m);
-                }
-                const uint32_t joints[4] = {refs.starts[j], 0, 0, 0};
-                if (!motion) {
-                    store_columns(clip, ss.instances[n].clip);
-                    std::memcpy(ss.instances[n].joints, joints, sizeof joints);
-                    return;
-                }
-                store_columns(clip, sms.instances[n].clip);
-                store_columns(previous_clip, sms.instances[n].previous_clip);
-                std::memcpy(sms.instances[n].joints, joints, sizeof joints);
-                return;
-            }
-            Mat34 world, previous, normal;
-            if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
-                world = frame.xforms[instance.xforms[0].id - 1];
-                previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
-                normal = frame.normal_xforms ? Mat34(frame.normal_xforms[instance.xforms[0].id - 1]) : world;
-            }
-            Mat44 clip = clip_from_world * world;
-            if (at.stretched)
-                draw_columns(clip, raw(instance.anchor));
-            offset_depth(clip, entry.depth_offset);
-            if (lighting) {
-                // Only the normal rows' 3x3 is read, so the normal matrix's translation is ignored.
-                const Mat34 eye = view_from_world * world, eye_normal = view_from_world * normal;
-                std::memcpy(lu.eye[n][0], eye.m, sizeof eye.m);
-                std::memcpy(lu.eye[n][3], eye_normal.m, sizeof eye_normal.m);
-            }
-            if (!motion) {
-                store_columns(clip, vs.clip[n]);
-                return;
-            }
-            Mat44 previous_clip = previous_clip_from_world * previous;
-            if (at.stretched)
-                draw_columns(previous_clip, raw(instance.anchor));
-            offset_depth(previous_clip, entry.depth_offset);
-            store_columns(clip, ms.instances[n].clip);
-            store_columns(previous_clip, ms.instances[n].previous_clip);
-        };
-        // Pushes n stored instances and draws them in each pass.
-        const auto draw_instances = [&](uint32_t n, const sl_draw_desc* blended) {
-            if (skinned && motion)
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &sms,
-                                       static_cast<uint32_t>(sizeof sms.pixels_per_clip + n * sizeof sms.instances[0]));
-            else if (skinned)
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &ss,
-                                       static_cast<uint32_t>(n * sizeof ss.instances[0]));
-            else if (motion)
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &ms,
-                                       static_cast<uint32_t>(sizeof ms.pixels_per_clip + n * sizeof ms.instances[0]));
-            else
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, &vs,
-                                       static_cast<uint32_t>(n * sizeof vs.clip[0]));
-            ++uniform_pushes;
-            if (lighting) {
-                // The registers are the blended draw's, which may differ from its batch's.
-                const sl_combiner_params* params = (blended ? *blended : frame.draws[batch[0]].desc).combiner_params;
-                for (uint32_t c = 0; c < 2; ++c) {
-                    lu.colors[c] = params ? pack_rgba8(params->ambient[c]) : 0u;
-                    lu.colors[2 + c] = params ? pack_rgba8(params->material[c]) : 0u;
-                }
-                const uint32_t slot = mesh.layout.vertex_blend ? 3 : 2;
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, slot, &lu,
-                                       static_cast<uint32_t>(offsetof(LightUniforms, eye) + n * sizeof lu.eye[0]));
-                ++uniform_pushes;
-                if (slot == generate_slot)
-                    generate_slot = 0; // pushed over
-            }
-            const auto draw_range = [&] {
-                if (particles)
-                    device_->draw(pass, 6, elements, 0, 0); // a quad a particle, its range bound (below)
-                else if (mesh.indices)
-                    device_->draw_indexed(pass, elements, n, first + mesh.first_index,
-                                          static_cast<int32_t>(mesh.base_vertex), 0);
-                else
-                    device_->draw(pass, elements, n, first + mesh.base_vertex, 0);
-                ++draw_calls;
-            };
-            if (bound != pipelines[0]) {
-                device_->bind_pipeline(pass, pipelines[0]);
-                bound = pipelines[0];
-                ++pipeline_binds;
-            }
-            push_fragment(false, blended);
-            draw_range();
-            if (entry.pass_count == 2) {
-                device_->bind_pipeline(pass, pipelines[1]);
-                bound = pipelines[1];
-                ++pipeline_binds;
-                push_fragment(true, blended);
-                draw_range();
-            }
-            draws += n;
-        };
-        const uint8_t* blends = frame.draw_blends;
         if (particles) {
-            // Each draw alone, its particles the instances from the first of its range: the quad's axes depend on
-            // its anchor, and the instance index on its particle.
-            const gpu::BufferBinding previous = previous_vertices(mesh);
-            const uint32_t skip = first * uint32_t{sizeof(sl_particle)};
-            const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset + skip},
-                                                    {previous.buffer, previous.offset + skip}};
-            device_->bind_vertex_buffers(pass, 0, bindings, 2);
-            ++buffer_binds;
-            bound_vertex_count = 0; // a particle set's, which no other draw binds
-            blend_pushed = false;   // pushed over
-            if (generate_slot == 1)
-                generate_slot = 0;
-            ParticleUniforms particle{blend_, {}};
-            for (uint32_t b = 0; b < count; ++b) {
-                const uint32_t j = batch[b];
-                if (!current.draw_ok[j])
-                    continue;
-                const sl_draw_desc& instance = frame.draws[j].desc;
-                Mat44 projections[2] = {Mat44(view.camera.projection), Mat44(previous_camera.projection)};
-                for (uint32_t n = 0; n < 2; ++n) {
-                    if (at.stretched)
-                        draw_columns(projections[n], raw(instance.anchor));
-                    offset_depth(projections[n], entry.depth_offset); // the axes' z moves by their w, as the center's
-                    for (uint32_t r = 0; r < 4; ++r) {
-                        particle.axes[n * 2][r] = projections[n].m[r][0];
-                        particle.axes[n * 2 + 1][r] = projections[n].m[r][1];
-                    }
-                }
-                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &particle, sizeof particle);
-                ++uniform_pushes;
-                store_instance(j, 0);
-                draw_instances(1, blends && blends[j] ? &instance : nullptr);
-            }
-            continue;
+            const uint32_t rows[4] = {call.first, call.fragment, 0, 0};
+            device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, rows, sizeof rows);
+            ++uniform_pushes;
+            device_->draw(pass, 6, entry.elements, 0, 0); // a quad a particle
+        } else if (mesh.indices) {
+            device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
+                                  static_cast<int32_t>(mesh.base_vertex), call.first);
+        } else {
+            device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
         }
-        // A draw whose color or combiner parameters blend no longer shares its batch's: it is drawn alone after it. A
-        // lit or embossed batch pushes at most max_lit_instances at a time, which its light rows hold.
-        const uint32_t pushed_instances = skinned ? per_skin_push : per_push;
-        const uint32_t instances = lighting ? std::min(pushed_instances, max_lit_instances) : pushed_instances;
-        for (uint32_t b = 0; b < count;) {
-            uint32_t n = 0;
-            for (; b < count && n < instances; ++b)
-                if (current.draw_ok[batch[b]] && !(blends && blends[batch[b]]))
-                    store_instance(batch[b], n++);
-            if (n)
-                draw_instances(n, nullptr);
-        }
-        for (uint32_t b = 0; blends && b < count; ++b) {
-            const uint32_t j = batch[b];
-            if (current.draw_ok[j] && blends[j]) {
-                store_instance(j, 0);
-                draw_instances(1, &frame.draws[j].desc);
-            }
-        }
+        ++draw_calls;
     }
-    draws_.fetch_add(draws, std::memory_order_relaxed);
+    draws_.fetch_add(records.draws, std::memory_order_relaxed);
     draw_calls_.fetch_add(draw_calls, std::memory_order_relaxed);
     pipeline_binds_.fetch_add(pipeline_binds, std::memory_order_relaxed);
     buffer_binds_.fetch_add(buffer_binds, std::memory_order_relaxed);
@@ -3851,6 +4044,20 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
     const Letterbox box = letterbox(target_width_, target_height_, width, height);
     if (!box.width || !box.height)
         return;
+    // The letterbox holds display_width_ x height_ logical pixels. The layer's views write their own records, which
+    // the window's command buffer copies before its pass.
+    const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
+    view_draws_.clear();
+    bool recorded = begin_records(frame.view_count);
+    for (uint32_t v = first; recorded && v < frame.view_count; ++v) {
+        if (frame.views[v].target != SL_TARGET_LAYER || !drawable(frame.views[v]))
+            continue;
+        const auto batch = static_cast<uint32_t>(view_draws_.batches.size());
+        if (prepare_view(*layer_current_, v, f, view_draws_))
+            recorded = write_view(frame, *layer_current_, v, map, f, view_draws_, batch, records_.views[v]);
+    }
+    if (!upload_records(cmd, recorded))
+        return;
     gpu::RenderPassDesc desc{};
     desc.color[0].texture = target;
     desc.color[0].load = gpu::LoadOp::load;
@@ -3863,15 +4070,9 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
         present_failed_logged_ = true;
         return;
     }
-    // The letterbox holds display_width_ x height_ logical pixels.
-    const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
-    for (uint32_t v = first; v < frame.view_count; ++v) {
-        if (frame.views[v].target != SL_TARGET_LAYER || !drawable(frame.views[v]))
-            continue;
-        view_draws_.clear();
-        if (prepare_view(*layer_current_, v, f, view_draws_))
-            draw_view(cmd, pass, frame, *layer_current_, v, map, f, view_draws_, 0);
-    }
+    for (uint32_t v = first; v < frame.view_count; ++v)
+        if (records_.views[v].written)
+            draw_view(cmd, pass, frame, *layer_current_, v, f, view_draws_, records_.views[v]);
     device_->end_render_pass(pass);
 }
 

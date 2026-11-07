@@ -303,13 +303,13 @@ TEST_CASE("gpu window: the 2D layer draws over the main target at the window's r
     CHECK(near({middle[0], middle[1], middle[2], middle[3]}, {255, 0, 0, 255}));
 
     // Presenting the target again draws nothing, its view having no draws; a window present draws the layer's one
-    // draw, with a vertex and a fragment push.
+    // draw, its records bound to both stages.
     DrawCounts before = draw_counts();
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     CHECK(added_since(before) == (DrawCounts{0, 0, 0, 0, 0, 0, 0}));
     before = draw_counts();
     present(window);
-    CHECK(added_since(before) == (DrawCounts{1, 1, 1, 1, 0, 0, 2}));
+    CHECK(added_since(before) == (DrawCounts{1, 1, 1, 1, 0, 2, 0}));
 }
 
 TEST_CASE("gpu window: the 2D layer is placed by its anchors on a wider display") {

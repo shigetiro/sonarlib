@@ -207,6 +207,7 @@ enum class VertexFormat : uint8_t {
     half2,
     half4,
     uint1,
+    uint2,
     ubyte4
 };
 

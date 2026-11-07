@@ -6,56 +6,10 @@
 // SL_COMBINER_EARLY_DEPTH before including it, to test and write depth before it runs, and mesh_combiner_depth.frag
 // SL_COMBINER_WRITES_DEPTH, to write the depth its depth texture gives. MESH_MOTION and MESH_DEPTH_COLOR also
 // write motion and depth (targets.hlsli).
-// Fragment uniform buffer 0 holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and
-// the draw's starting registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
+// The draw's fragment block in fragment storage buffer 0, the present's records (mesh.hlsli), at the row location 12
+// names, holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and the draw's starting
+// registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
 #include "targets.hlsli"
-
-cbuffer Combiner : register(b0, space3) {
-    uint stage_count;
-    // Bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n; bit 10 + n: coordinates n are
-    // divided by their q.
-    uint inputs;
-    uint swap;          // swap table t's source for channel c in bits 8t + 2c
-    uint swizzles;      // texture n's channels in bits 2n: 0: r, g, b, a; 1: r, r, r, r; 2: r, r, r, g
-    float alpha_cutoff; // 0: keeps every fragment
-    // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
-    // from bit 8 and the enable at bit 24.
-    uint alpha_test;
-    uint fog;           // the material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8,
-                        // its write in 2 bits from bit 13, and its constant alpha from bit 16, written when bit
-                        // 12 is set
-    uint indirect_count;
-    float4 lod_bias[2]; // texture n's sampler's level bias, in component n % 4 of lod_bias[n / 4]
-    int4 registers[4];  // PREV and REG0 to REG2 before the first stage
-    int4 konst[4];
-    // The draw's fog: a and c; b's magnitude in 24 bits and its shift in 5 from bit 24; the color, red, green and
-    // blue in 8 bits each from bit 0; the range adjustment's center in the target's pixels and 1 over half the
-    // viewport's width; and its table, entry n in component n % 4 of fog_range_k[n / 4], in 64ths.
-    float fog_a, fog_c;
-    uint fog_b, fog_color;
-    float fog_range_center, fog_range_scale;
-    // The depth texture: its sl_combiner_depth_texture in 2 bits and its sl_combiner_depth_format in 2 from bit 2;
-    // and the draw's bias, in 24 bits.
-    uint depth_texture, depth_bias;
-    float4 fog_range_k[3];
-    // Indirect lookup n in component n: its texture in 3 bits, its coordinates in 3 from bit 4, and its scales in 4
-    // each from bits 8 and 12.
-    uint4 indirects;
-    // Row r of indirect matrix m in ind_matrix[2m + r]: its entries, and in w the right shift its scale gives.
-    int4 ind_matrix[6];
-    // The texels coordinates n span (0: the size of the texture they sample) and texture n's size, s or width in
-    // 16 bits and t or height in 16 from bit 16, in component n % 4 of coord_size[n / 4] and texture_size[n / 4].
-    uint4 coord_size[2];
-    uint4 texture_size[2];
-    // x: the color unit; y: the alpha unit. Each holds a, b, c and d in 4 bits each from bit 0, the op in 4 bits
-    // from bit 16, the bias and the scale in 2 bits each from bit 20, the clamp at bit 24 and the destination in 2
-    // bits from bit 25. z: the texture in 8 bits, the coordinates in 4 bits from bit 8, the channel in 4 bits from
-    // bit 12, the konst selections in 5 bits each from bits 16 and 21, and the swap tables in 2 bits each from bits
-    // 26 and 28. w: the indirect lookup in 2 bits, the format in 2 from bit 2, the bias in 3 from bit 4, the bump
-    // alpha in 2 from bit 7, the matrix in 4 from bit 9, the wraps in 3 each from bits 13 and 16, and the add at bit
-    // 19.
-    uint4 stages[16];
-};
 
 Texture2D<float4> texture0 : register(t0, space2);
 Texture2D<float4> texture1 : register(t1, space2);
@@ -73,6 +27,80 @@ SamplerState sampler4 : register(s4, space2);
 SamplerState sampler5 : register(s5, space2);
 SamplerState sampler6 : register(s6, space2);
 SamplerState sampler7 : register(s7, space2);
+ByteAddressBuffer records : register(t8, space2);
+
+// The draw's fragment block, row by row: its scalars, read once, and its arrays, read where they are used.
+static uint block_row;
+uint4 block_uint4(uint row) { return records.Load4((block_row + row) * 16u); }
+
+static uint stage_count;
+// Bit 0: the mesh has color 0; bit 1: color 1; bit 2 + n: texture coordinates n; bit 10 + n: coordinates n are divided
+// by their q.
+static uint inputs;
+static uint swap;          // swap table t's source for channel c in bits 8t + 2c
+static uint swizzles;      // texture n's channels in bits 2n: 0: r, g, b, a; 1: r, r, r, r; 2: r, r, r, g
+static float alpha_cutoff; // 0: keeps every fragment
+// The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each from
+// bit 8 and the enable at bit 24.
+static uint alpha_test;
+// The material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8, its write in 2 bits from bit
+// 13, and its constant alpha from bit 16, written when bit 12 is set.
+static uint fog;
+static uint indirect_count;
+// Texture n's sampler's level bias, in component n % 4 of lod_bias(n / 4).
+float4 lod_bias(uint n) { return asfloat(block_uint4(2u + n)); }
+int4 registers(uint n) { return asint(block_uint4(4u + n)); } // PREV and REG0 to REG2 before the first stage
+int4 konst(uint n) { return asint(block_uint4(8u + n)); }
+// The draw's fog: a and c; b's magnitude in 24 bits and its shift in 5 from bit 24; the color, red, green and blue in
+// 8 bits each from bit 0; the range adjustment's center in the target's pixels and 1 over half the viewport's width;
+// and its table, entry n in component n % 4 of fog_range_k(n / 4), in 64ths.
+static float fog_a, fog_c;
+static uint fog_b, fog_color;
+static float fog_range_center, fog_range_scale;
+// The depth texture: its sl_combiner_depth_texture in 2 bits and its sl_combiner_depth_format in 2 from bit 2; and the
+// draw's bias, in 24 bits.
+static uint depth_texture, depth_bias;
+float4 fog_range_k(uint n) { return asfloat(block_uint4(14u + n)); }
+// Indirect lookup n in component n: its texture in 3 bits, its coordinates in 3 from bit 4, and its scales in 4 each
+// from bits 8 and 12.
+static uint4 indirects;
+// Row r of indirect matrix m in ind_matrix(2m + r): its entries, and in w the right shift its scale gives.
+int4 ind_matrix(uint n) { return asint(block_uint4(18u + n)); }
+// The texels coordinates n span (0: the size of the texture they sample) and texture n's size, s or width in 16 bits
+// and t or height in 16 from bit 16, in component n % 4 of coord_size(n / 4) and texture_size(n / 4).
+uint4 coord_size(uint n) { return block_uint4(24u + n); }
+uint4 texture_size(uint n) { return block_uint4(26u + n); }
+// x: the color unit; y: the alpha unit. Each holds a, b, c and d in 4 bits each from bit 0, the op in 4 bits from bit
+// 16, the bias and the scale in 2 bits each from bit 20, the clamp at bit 24 and the destination in 2 bits from bit
+// 25. z: the texture in 8 bits, the coordinates in 4 bits from bit 8, the channel in 4 bits from bit 12, the konst
+// selections in 5 bits each from bits 16 and 21, and the swap tables in 2 bits each from bits 26 and 28. w: the
+// indirect lookup in 2 bits, the format in 2 from bit 2, the bias in 3 from bit 4, the bump alpha in 2 from bit 7,
+// the matrix in 4 from bit 9, the wraps in 3 each from bits 13 and 16, and the add at bit 19.
+uint4 stages(uint n) { return block_uint4(28u + n); }
+
+// Reads the block's scalars, at row row.
+void load_block(uint row) {
+    block_row = row;
+    const uint4 r0 = block_uint4(0u), r1 = block_uint4(1u), r12 = block_uint4(12u), r13 = block_uint4(13u);
+    stage_count = r0.x;
+    inputs = r0.y;
+    swap = r0.z;
+    swizzles = r0.w;
+    alpha_cutoff = asfloat(r1.x);
+    alpha_test = r1.y;
+    fog = r1.z;
+    indirect_count = r1.w;
+    fog_a = asfloat(r12.x);
+    fog_c = asfloat(r12.y);
+    fog_b = r12.z;
+    fog_color = r12.w;
+    fog_range_center = asfloat(r13.x);
+    fog_range_scale = asfloat(r13.y);
+    depth_texture = r13.z;
+    depth_bias = r13.w;
+    indirects = block_uint4(17u);
+}
+
 
 struct Input {
     float4 position : SV_Position;
@@ -87,6 +115,7 @@ struct Input {
     [[vk::location(8)]] float3 uv6 : TEXCOORD8;
     [[vk::location(9)]] float3 uv7 : TEXCOORD9;
     MOTION_VARYINGS
+    [[vk::location(12)]] nointerpolation uint fragment : TEXCOORD12; // the draw's fragment block's row
 };
 
 // The registers, and the stage's texture, rasterized and konst values, as the current stage reads them.
@@ -116,8 +145,8 @@ int3 select_konst_color(uint sel) {
     if (sel < 12u)
         return int3(0, 0, 0);
     if (sel < 16u)
-        return konst[sel - 12u].rgb;
-    const int v = channel_of(konst[sel & 3u], (sel - 16u) >> 2);
+        return konst(sel - 12u).rgb;
+    const int v = channel_of(konst(sel & 3u), (sel - 16u) >> 2);
     return int3(v, v, v);
 }
 
@@ -126,7 +155,7 @@ int select_konst_alpha(uint sel) {
         return fraction(sel);
     if (sel < 16u)
         return 0;
-    return channel_of(konst[sel & 3u], (sel - 16u) >> 2);
+    return channel_of(konst(sel & 3u), (sel - 16u) >> 2);
 }
 
 int3 color_input(uint sel) {
@@ -222,11 +251,11 @@ float4 sample_texture(uint n, float2 uv, float2 dx, float2 dy) {
 
 uint2 unpacked(uint v) { return uint2(v & 0xFFFFu, v >> 16); }
 
-uint2 texture_dims(uint map) { return unpacked(texture_size[map >> 2][map & 3u]); }
+uint2 texture_dims(uint map) { return unpacked(texture_size(map >> 2)[map & 3u]); }
 
 // The texels coordinates n span for texture map: their own size, or the texture's.
 uint2 coord_dims(uint n, uint map) {
-    const uint2 size = unpacked(coord_size[n >> 2][n & 3u]);
+    const uint2 size = unpacked(coord_size(n >> 2)[n & 3u]);
     const uint2 dims = texture_dims(map);
     return uint2(size.x != 0u ? size.x : dims.x, size.y != 0u ? size.y : dims.y);
 }
@@ -235,7 +264,7 @@ uint2 coord_dims(uint n, uint map) {
 // the gradients are those of the coordinates the level of detail comes from, in the texture's units.
 int4 sample_fixed(uint map, int2 coord, float2 dx, float2 dy) {
     const float2 size = float2(texture_dims(map)) * 128.0;
-    const float scale = exp2(component(lod_bias[map >> 2], map & 3u));
+    const float scale = exp2(component(lod_bias(map >> 2), map & 3u));
     float4 s = sample_texture(map, float2(coord) / size, dx * scale, dy * scale);
     const uint swizzle = (swizzles >> (2u * map)) & 3u;
     if (swizzle == 1u)
@@ -280,7 +309,7 @@ bool alpha_passes(int alpha) {
     }
 }
 
-float range_k(uint n) { return component(fog_range_k[n >> 2], n & 3u) / 64.0; }
+float range_k(uint n) { return component(fog_range_k(n >> 2), n & 3u) / 64.0; }
 
 // The color through the draw's fog at this fragment's depth and x (render.h, sl_combiner_desc).
 int3 apply_fog(int3 color, int z, float4 position) {
@@ -328,6 +357,7 @@ struct Output {
 [earlydepthstencil]
 #endif
 Output main(Input input) {
+    load_block(input.fragment);
     // The coordinates and their gradients, taken before the stages branch; a set the mesh lacks reads 0, and a
     // projected one is divided by its q unless q is 0, as Dolphin divides. The gradients carry the level bias, which
     // not every backend's sampler can apply.
@@ -362,21 +392,21 @@ Output main(Input input) {
 
     [unroll]
     for (uint r = 0u; r < 4u; ++r)
-        reg[r] = registers[r];
+        reg[r] = registers(r);
     uint color_dest = 0u, alpha_dest = 0u;
     int2 tevcoord = int2(0, 0);
     int bump = 0;
     int4 last_texel = int4(0, 0, 0, 0); // the last stage's to sample, before its swap table, as Dolphin keeps it
     const uint count = min(stage_count, 16u);
     for (uint i = 0u; i < count; ++i) {
-        const uint4 stage = stages[i];
+        const uint4 stage = stages(i);
         const uint cu = stage.x, au = stage.y, misc = stage.z, ind = stage.w;
 
         // The stage's coordinates, offset by its indirect lookup (render.h, sl_combiner_stage_indirect), as Dolphin
         // offsets them; they wrap at 24 bits.
         const uint map = misc & 255u;
         const uint coord = (misc >> 8) & 7u;
-        const float2 size = float2(map < 8u ? coord_dims(coord, map) : unpacked(coord_size[coord >> 2][coord & 3u]));
+        const float2 size = float2(map < 8u ? coord_dims(coord, map) : unpacked(coord_size(coord >> 2)[coord & 3u]));
         const int2 fixpoint = int2(uv[coord] * size * 128.0);
         const uint lookup = ind & 3u, format = (ind >> 2) & 3u, bias = (ind >> 4) & 7u;
         const uint bump_alpha = (ind >> 7) & 3u, mtx = (ind >> 9) & 15u;
@@ -389,7 +419,7 @@ Output main(Input input) {
             if (number != 0u && kind != 3u) {
                 int3 c = l >> (format == 0u ? 0 : int(format) + 2);
                 c += int3((bias & 1u) != 0u, (bias & 2u) != 0u, (bias & 4u) != 0u) * (format == 0u ? -128 : 1);
-                const int4 row0 = ind_matrix[2u * (number - 1u)], row1 = ind_matrix[2u * (number - 1u) + 1u];
+                const int4 row0 = ind_matrix(2u * (number - 1u)), row1 = ind_matrix(2u * (number - 1u) + 1u);
                 if (kind == 0u)
                     offset = int2(dot(row0.xyz, c), dot(row1.xyz, c)) >> 3;
                 else if (kind == 1u)

@@ -171,12 +171,16 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 6l (done) | The game's sound: jaudio_NES's sequenced engine on the host in every run, from an `audiorom.img` whose banks `kits/jaudio` lays out for the host at import | The kit's and the mix statistics' unit tests; the import test field by field; headless, the sound's counts and hash the same run after run; `ac_port_window` hears the title's music; the AI/DSP glue's tests unchanged |
 | 6m (done) | The boot jingle: JAudio1's banks and wave sets (IBNK, WSYS), which other GameCube games share, converted by sonarlib | The jingle's converted structures equal the console's field by field; `--window` plays it at boot |
 | 6n (done) | The first port goldens: `sl-capture` runs Dolphin on the player's disc and compares, `sonar/goldens.h` writes a port's frames for scenes keyed by the game's state, and the fade's byte order is the console's | `ac_port_goldens`: the logo's fade-in, hold and fade-out and the title demo to play's 80th frame against Dolphin at 1x with enhancements off, every scene within 0.44%; `tools_capture`, `gpu_goldens` |
-| 7 | Merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws | Each part leaves the frame hash, the goldens and a GPU readback unchanged, and `sl_render_stats` shows fewer batches and bindings. `gpu_render_budget` and the town replay are measured against the step before and against the GX front end drawing the original emu64, in the same build. |
+| 7a | Draw counts in `sl_render_stats`: the draws, draw calls, bindings and uniform pushes the GPU sink encodes at each present | `gpu_render` against counts worked by hand: in order and batched, past a push's instances, indexed, textured, skinned in two views, two passes, a present repeated and the 2D layer without a window; `core_render` on the null sink; `gpu_window` for the 2D layer in a window; `gpu_render_budget` prints and checks them; every frame hash, pixel and golden unchanged |
+| 7b | The port's measured run: CPU time per tick and per present with the counts, and a run whose every frame the console's emu64 draws through the GX front end, in the same build | Both deterministic, their counts the same run after run; the reference run passes the goldens; the first numbers, the baseline for 7c to 7e, in the port's notes |
+| 7c | Shared mesh buffers: retained meshes of one stride and index size in shared device buffers, drawn from their base vertex | The frame hash, the goldens and a GPU readback unchanged; `buffer_binds` fall. `gpu_render_budget` and 7b's runs measured against the step before and against the GX front end drawing the original emu64, in the same build |
+| 7d | Per-draw values in storage buffers: transforms, colors, combiner values and texture matrices, read by instance | As 7c; `uniform_pushes` fall |
+| 7e | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 6n are specified in [Step specs](#step-specs) below. Steps 7 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7a are specified in [Step specs](#step-specs) below. Steps 7b to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2208,6 +2212,87 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - validation.md: Port goldens as built (the scenes, keys, tolerance, Dolphin's settings, the cache, what the hash may depend on), and Captures (`tools/capture` as built).
   - porting-model.md: a port's goldens through `sonar/goldens.h` and `sl-capture`.
   - `port/README.md`: building Dolphin 2609 and `AC_DOLPHIN`. `port/NOTES.md`: the capture run, the keys, the edits.
+
+#### Steps 7a to 7e: merging in core
+
+Step 7 was one row, "merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws", proved by `sl_render_stats` showing fewer batches and bindings and by the town replay measured against the GX front end drawing the original emu64. `sl_render_stats` counts no batches or bindings, and nothing measures the port's run, so neither the savings nor the comparison could be shown. The step is five, in this order, each specified in a document change of its own before it starts: the counts, the port's measured run and its reference, then the three parts of merging ([rendering.md](rendering.md), Retained models, Merging), each proved against the steps before it.
+
+A prototype counted what the GPU sink encodes at each present of the port's title demo in play, headless on lavapipe, with the port's draws as step 6n leaves them. A present encodes 172 draws on average (87 to 199) in 172 draw calls, over 8.4 views: 19 pipeline bindings, 96 vertex and 81 index buffer bindings, 114 texture bindings, 5.7 storage buffer bindings, and 513 uniform pushes (426 vertex, 87 fragment). 157 of the draws are skinned, 168 lit and all combiner draws; none takes two passes or blends. The mesh changes 89 times a present and its stride about once, so shared buffers per stride (7c) would remove about 95% of the buffer bindings. The vertex pushes are per draw, which storage buffers (7d) remove. 52 draws a present (17 to 71, the longest run 44) have the same pipeline and textures as the draw before them, so indirect draws (7e) would take the calls from 172 to about 120. The texture bindings are what is left, and texture arrays stay a later option ([rendering.md](rendering.md), Merging). The 2D layer's views draw nothing in play; the title's and the logo's frames draw 1 or 2.
+
+**7a: draw counts in `sl_render_stats`,** specified in full in [Step 7a](#step-7a-draw-counts-in-sl_render_stats) below.
+
+**7b: the port's measured run.** The roadmap's town replay needs input replays, which no step has made; until one does, the run is the title demo's town, which needs no input. The GX front end drawing the original emu64 runs today only as `--diff`'s second capture; this step gives it a run of its own that draws every frame, in the same build as the kit's.
+
+**7c: shared mesh buffers. 7d: per-draw values in storage buffers. 7e: indirect draws.** Each is measured against the step before it and against 7b's reference run.
+
+- **Decided (2026-11-07):**
+  - Neighbors in recorded order merge too. The Vulkan specification's primitive order makes the draws of one indirect call, and the instances of each, run in the call's order, so draws whose order matters keep it in one call. SDL_GPU on Vulkan without `multiDrawIndirect` issues the call's draws one by one, in order. Metal draws them one by one; D3D12's order is for 7e's spec to show. With this, step 7 gives the port, whose draws are all in order, what it measures, and [rendering.md](rendering.md)'s Merging says so in 7e's change.
+  - Marking emu64's draws order-independent (D32) is not part of step 7: the order of draws at equal depth changes pixels, and the goldens and the differential test hold today's.
+  - "Batches" in the proofs are draw calls (`draw_calls`), as the GPU sink encodes them.
+  - SDL_GPU is the only backend measured: the draw's index reaches the shaders by an instance-rate attribute from `firstInstance`, which SDL_GPU's Vulkan backend asks for by default; shared buffers are one per stride and index size, their ranges reused after the frames that read them complete. The `gl` backend, not built yet, is left out.
+
+#### Step 7a: draw counts in `sl_render_stats`
+
+- **Does:** `sl_render_stats` counts what the GPU sink encodes for a frame's draws at each present: the draws, the draw commands, and the pipeline, buffer, texture and storage buffer bindings and uniform pushes that draw them.
+- **Why:** merging's steps are proved by these counts falling while every hash and pixel stays ([validation.md](validation.md), Port goldens, Retained models), and 7b reads them for the port's baseline. Today `sl_render_stats` counts no batches or bindings.
+- **Found by a prototype** (the counters below added to the GPU sink, printed by the port and by `gpu_render_budget`; never committed): the port's counts above ([Steps 7a to 7e](#steps-7a-to-7e-merging-in-core)), which 7b measures again with the counters as built. The counting only tallies what `draw_view` encodes, so no frame's hash or pixels can change with it.
+- **Settled here:**
+  - **`sl_render_stats`** gains, after `models`:
+    ```c
+    /* What the GPU sink encoded for the frames' draws, at every present: the main target's views at each
+       sl_render_present, the 2D layer's at each window present that draws it. Not clears, copies, the post chain or
+       the overlay. 0 on the null sink. */
+    uint64_t draws;          /* draws drawn, each once however many passes or calls draw it */
+    uint64_t draw_calls;     /* draw commands, each pass of each */
+    uint64_t pipeline_binds;
+    uint64_t buffer_binds;   /* vertex and index buffer bindings, each call once */
+    uint64_t texture_binds;  /* texture and sampler bindings, each call once */
+    uint64_t storage_binds;  /* storage buffer bindings, each call once */
+    uint64_t uniform_pushes;
+    ```
+    Like the other counters, they count since `sl_render_init` and are zeroed while stopped.
+  - **What each counts,** in `GpuSink::draw_view`, which encodes every view's draws, the main target's and the 2D layer's. Only the calls made in its own body, its `draw_instances` and `draw_range`, and `push_generate` count; none made in `draw_clear` or `run_copy`, wherever they are called from:
+    - `draws`: the instances `draw_instances` draws, the sum of its `n`; a particle draw is one.
+    - `draw_calls`: each `draw` or `draw_indexed` in `draw_range`, so a two-pass draw counts two and a batch past a push's instances one a push.
+    - `pipeline_binds`: each `bind_pipeline` in `draw_view`, including a second pass's; not `draw_clear`'s.
+    - `buffer_binds`: each `bind_vertex_buffers` and each `bind_index_buffer`, a particle draw's included.
+    - `texture_binds`: each `bind_samplers` in `draw_view`.
+    - `storage_binds`: each `bind_storage_buffers` in `draw_view`.
+    - `uniform_pushes`: each `push_uniforms` in `draw_view` and `push_generate`: fragment, generators, the frame meshes' blend, particles, vertices and lights. `push_generate` returns whether it pushed, and `draw_view` counts it. A view's first combiner batch always pushes its generate block, a material without generators included, since nothing was pushed to its slot yet; `push_generate`'s comment, which says otherwise, is corrected.
+    - Nothing else the sink encodes counts: view clears, copies and render-target resolves, the post chain, the letterbox, upscaling and the overlay.
+  - **Where they live:** atomics in the GPU sink, which each `draw_view` adds its own tallies to once, at its end, relaxed; `GpuSink::stats` loads them into `sl_render_stats`, as it does `pipelines`. The null sink leaves them 0.
+- **Files:** `include/sonar/render.h`; `src/core/render/gpu_sink.cpp`; `tests/gpu/render_test.cpp` (the case below, named in the file's header comment), `tests/gpu/window_test.cpp`, `tests/unit/core/render_test.cpp`, `tests/synthetic/render_budget_test.cpp`; the docs below.
+- **Behavior kept:** every frame hash, pixel, readback and golden; every other counter. The port: `ac_port_play`'s line, `ac_port_diff`, `ac_port_goldens` and the port's other tests unchanged.
+- **Leaves out:**
+  - The overlay's Statistics page showing the counts: ImGui's text lines never reach the item hook the UI tests read (`ItemAdd` calls it only for an item with an id), so no test could check it. A later change with a test of its own.
+  - Counts per view, and the encoding the counts leave out (above).
+  - Times, and the port reading the counts: 7b.
+  - Merging: 7c to 7e.
+- **Proof:**
+  - **`gpu_render`**, a new case, "gpu render: draw counts in sl_render_stats": the 64 x 64 target, one view unless given, draws in recorded order unless given; pooled meshes (`sl_mesh_create`), quads of positions only and not indexed unless given, (f)'s adding one joint index a vertex; an opaque material with no combiner unless given; draws with no transforms, but a skinned draw's one, for its mesh's one joint; textures RGBA8 with the default sampler. Each count is the difference around one `sl_render_present` of the frame (the sink makes a frame's pipelines at its submit). Worked by hand from `draw_view`:
+
+    | Frame | `draws` | `draw_calls` | `pipeline_binds` | `buffer_binds` | `texture_binds` | `storage_binds` | `uniform_pushes` |
+    |---|---|---|---|---|---|---|---|
+    | (a) 4 draws of one mesh, in order | 4 | 4 | 1 | 1 | 0 | 0 | 5 |
+    | (b) the same, order-independent | 4 | 1 | 1 | 1 | 0 | 0 | 2 |
+    | (c) 65 such draws, order-independent | 65 | 2 | 1 | 1 | 0 | 0 | 3 |
+    | (c) again, the renderer shut down and initialized again with `SL_RENDER_MOTION_VECTORS` | 65 | 3 | 1 | 1 | 0 | 0 | 4 |
+    | (d) indexed meshes A, B, A, in order | 3 | 3 | 1 | 6 | 0 | 0 | 4 |
+    | (e) a mesh with texture coordinates, textures T1, T1, T2, in order | 3 | 3 | 1 | 1 | 2 | 0 | 4 |
+    | (f) a skinned mesh, 2 draws in one view and 1 in a second | 3 | 3 | 2 | 2 | 0 | 2 | 5 |
+    | (g) a combiner draw with constant alpha and `SL_BLEND_ALPHA` | 1 | 2 | 2 | 1 | 1 | 0 | 4 |
+    | (h) frame (a) presented again | as (a) | | | | | | |
+    | (i) a 2D layer view with a draw, no window | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+    (a) pushes four vertex blocks and one fragment block, its key repeating after; (b) one of each; (c) 64 instances a push, 31 with motion vectors; (d) a vertex and an index binding at each change of mesh; (e) a sampler set at each change of texture; (f) the pipeline, mesh and storage buffers again in the second view, and one fragment push per view; (g) the generate block, pushed though the material has no generators, the vertex block, and a fragment push in each pass. The file's other cases and their readbacks are unchanged.
+  - **`core_render`:** on the null sink, a frame of draws submitted and presented leaves all seven 0.
+  - **`gpu_window`:** in "the 2D layer draws over the main target", after the loop, one more `sl_render_present` adds 0 (the main target's view draws nothing) and a window present adds `draws` 1, `draw_calls` 1, `pipeline_binds` 1, `buffer_binds` 1, `uniform_pushes` 2, the others 0.
+  - **`gpu_render_budget`:** each run prints the counts a present. On the GPU sink it checks, for plain and classic materials: in order, 5,000 draws in 5,000 draw calls a present; order-independent, 5,000 draws in 448 calls. Draw `i` is in view `i % 4` with mesh `i % 64` and material `(i / 7) % 32`; that pair repeats every 448 draws and is different for each within them, each pair in one view, so a present has 448 batches of at most 12 draws, each one call. `render_budget` on the null sink is unchanged.
+  - **Gates:** dev `check-tests`; `gpu` and `asan-gpu` (the GPU sink changes); ci-clang with 0 warnings; clang-format. The port's `ctest` against the new library.
+- **Docs:**
+  - rendering.md, Frames, Cost: the counts, what they leave out, and the budget's numbers.
+  - validation.md: Performance budgets, the counts `gpu_render_budget` prints and checks; Port goldens, Retained models, a merging step reports what it saved as `sl_render_stats`' draw calls, bindings and pushes.
+  - roadmap.md: row 7a done.
 
 ## M7: JSystem and Twilight Princess
 

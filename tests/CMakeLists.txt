@@ -77,6 +77,21 @@ if(TARGET sl-seam-audit)
             SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_seam_audit")
     endif()
 endif()
+# sl-capture's scenes, its run of a stand-in Dolphin that sends scripted MemoryWatcher fields and dumps, its cache and
+# its comparison, on files written below the build directory.
+if(TARGET sl-capture)
+    sl_add_test(tools_capture TIER unit SOURCES unit/tools/capture_test.cpp
+                "${PROJECT_SOURCE_DIR}/tools/capture/capture.cpp" LIBRARIES sonar::base ${SONAR_SDL3_TARGET})
+    if(TARGET tools_capture)
+        add_executable(tools_capture_standin unit/tools/capture_standin.cpp)
+        sl_target_defaults(tools_capture_standin)
+        target_include_directories(tools_capture PRIVATE "${PROJECT_SOURCE_DIR}/tools/capture" unit/core)
+        target_compile_definitions(tools_capture PRIVATE
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_capture"
+            SL_TEST_STANDIN="$<TARGET_FILE:tools_capture_standin>")
+        add_dependencies(tools_capture tools_capture_standin)
+    endif()
+endif()
 if(TARGET sonar_import)
     sl_add_test(tools_import TIER unit SOURCES unit/tools/import_test.cpp unit/tools/import_c.c
                 LIBRARIES sonar::import sonar_core_internal)

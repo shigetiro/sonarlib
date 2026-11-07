@@ -17,6 +17,13 @@ sl_target_defaults(sl-schema)
 add_executable(sl-seam-audit seam-audit/main.cpp seam-audit/audit.cpp)
 target_link_libraries(sl-seam-audit PRIVATE sonar_core_internal)
 sl_target_defaults(sl-seam-audit)
+# sl-capture: a game's frames from Dolphin, picked by the game's own variables, and a port's frames compared with
+# them (roadmap.md, M6 step 6n). POSIX only, for MemoryWatcher's Unix socket; SDL3 reads and writes the PNGs.
+if(SONAR_WITH_SDL3 AND UNIX)
+    add_executable(sl-capture capture/main.cpp capture/capture.cpp)
+    target_link_libraries(sl-capture PRIVATE sonar::base ${SONAR_SDL3_TARGET})
+    sl_target_defaults(sl-capture)
+endif()
 # sl-package: lists, verifies and extracts the packages sonar::import writes.
 add_executable(sl-package package/main.cpp)
 target_link_libraries(sl-package PRIVATE sonar_core_internal)

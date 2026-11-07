@@ -2,6 +2,7 @@
 
 #include "fs/path.hpp"
 #include "gpu/device.hpp"
+#include "render/buffer_ranges.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/post_chain.hpp"
@@ -29,6 +30,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <numeric>
 #include <type_traits>
 
 namespace sonar::render {
@@ -325,15 +327,42 @@ struct SamplerSlot {
 };
 
 // A mesh as the device holds it. vertices is null when the mesh cannot be drawn.
+struct SharedBuffer;
+
 struct MeshMirror {
     uint32_t id = 0; // its handle; 0: none
     gpu::Buffer* vertices = nullptr;
     gpu::Buffer* indices = nullptr;
     uint32_t vertex_offset = 0; // bytes into vertices; a frame mesh's place in its slot's buffer
     uint32_t index_offset = 0;
+    // A retained mesh's first vertex and first index in the buffers it shares, which it draws from; 0 for a frame
+    // mesh, which is bound at its offsets.
+    uint32_t base_vertex = 0;
+    uint32_t first_index = 0;
     gpu::IndexSize index_size = gpu::IndexSize::u16;
     uint32_t elements = 0; // Mesh::element_count()
     PipelineKey layout;    // the mesh's fields of its pipelines' key, the texture coordinates' among them
+    // Game thread: a retained mesh's shared buffers and its ranges' sizes in bytes, given back when it is destroyed.
+    SharedBuffer* vertex_block = nullptr;
+    SharedBuffer* index_block = nullptr;
+    uint32_t vertex_bytes = 0, index_bytes = 0;
+};
+
+// A device buffer retained meshes share, at ranges of their own (rendering.md, Meshes). Never moved or made again
+// while a mesh is in it: the presenter binds it while the game thread creates meshes. Game thread.
+struct SharedBuffer {
+    gpu::Buffer* buffer = nullptr;
+    BufferRanges ranges;
+    uint32_t meshes = 0;
+
+    explicit SharedBuffer(uint32_t capacity) : ranges(capacity) {}
+};
+
+// The shared buffers of one vertex stride, or of one index size, oldest first. Game thread.
+struct SharedPool {
+    bool index = false;
+    uint32_t key = 0; // the stride, or the index size in bytes
+    Vector<SharedBuffer*> buffers;
 };
 
 // How mesh_textured.frag maps a texture's channels to its sample.
@@ -1325,8 +1354,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const auto* vertices = static_cast<const uint8_t*>(r.previous_frame_meshes[i].vertices);
         return {s.data, static_cast<uint32_t>(vertices - layer_previous_->mesh_data.data())};
     }
-    bool upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
-                uint32_t index_bytes, const void* index_data);
+    // Copies a retained mesh's vertices and indices to their ranges through one transfer buffer, and submits the
+    // copy. Game thread.
+    bool upload(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
+                uint32_t index_bytes);
+    // A range of size bytes at a multiple of align in one of the pool's shared buffers, adding one when none has
+    // room. Null when no buffer can be made. Game thread.
+    SharedBuffer* place(bool index, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset);
+    // Gives back a range placed in block, free once the presents that could draw it have completed, and releases the
+    // block when it is left with no mesh and is not its pool's only one. Game thread.
+    void give_back(SharedBuffer* block, uint32_t offset, uint32_t size);
     // Fills a new texture's levels from a texture's data, converted to format, or zeros where data is null, through
     // a transfer buffer of total bytes, and submits the copy. Game thread.
     bool upload_texture(gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
@@ -1473,6 +1510,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool depth_copy_logged_ = false;     // main thread
     bool rescale_failed_logged_ = false; // main thread
     Vector<MeshMirror> meshes_;          // by handle index
+    Vector<SharedPool> pools_;           // game thread: the retained meshes' shared buffers
+    // The sink's presents submitted, and the number of the last the GPU finished, which frees the ranges of meshes
+    // destroyed before it (rendering.md, Meshes). Written on the main thread, read on the game thread.
+    std::atomic<uint64_t> presents_{0};
+    std::atomic<uint64_t> completed_{0};
+    gpu::Fence* fence_ = nullptr; // main thread: the outstanding present's, numbered fence_present_
+    uint64_t fence_present_ = 0;
+    gpu::Fence* spent_fence_ = nullptr; // main thread: a finished present's, released at the next
     // A frame's own meshes, by its slot: mirrored by submit, which sizes the buffers, and copied to the GPU by
     // prepare. All of a frame's meshes share one buffer, at the places they have in its mesh_data.
     struct FrameMeshes {
@@ -1561,10 +1606,14 @@ GpuSink::~GpuSink() {
     mem_delete(ui_);
 #endif
     mem_delete(post_);
-    for (MeshMirror& m : meshes_) {
-        device_->release(m.vertices);
-        device_->release(m.indices);
+    for (SharedPool& p : pools_) {
+        for (SharedBuffer* b : p.buffers) {
+            device_->release(b->buffer);
+            mem_delete(b);
+        }
     }
+    device_->release(fence_);
+    device_->release(spent_fence_);
     for (FrameMeshes& s : frame_meshes_) {
         device_->release(s.data);
         device_->release(s.transfer);
@@ -1756,33 +1805,113 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         SL_WARN("render", "mesh \"%s\" %s: it is not drawn", mesh.name, problem);
         return;
     }
-    const uint64_t vertex_bytes = uint64_t{mesh.vertex_count} * mesh.vertex_stride;
-    const uint64_t index_bytes = mesh.index_format == SL_INDEX_NONE
-                                     ? 0
-                                     : uint64_t{mesh.index_count} * (made.index_size == gpu::IndexSize::u32 ? 4 : 2);
+    const uint32_t stride = mesh.vertex_stride;
+    const uint32_t index_size = made.index_size == gpu::IndexSize::u32 ? 4 : 2;
+    const uint64_t vertex_bytes = uint64_t{mesh.vertex_count} * stride;
+    const uint64_t index_bytes = mesh.index_format == SL_INDEX_NONE ? 0 : uint64_t{mesh.index_count} * index_size;
 
-    // Copies and buffers work in multiples of 4 bytes.
+    // The mesh's ranges in the buffers of its stride and index size, its vertices at a multiple of the stride, and
+    // ranges and copies in multiples of 4 bytes, which some backends copy in.
     const auto round4 = [](uint64_t n) { return static_cast<uint32_t>((n + 3) & ~uint64_t{3}); };
-    const char* name = mesh.name[0] ? mesh.name : "mesh";
-    gpu::Buffer* vb = device_->create_buffer({gpu::buffer_vertex, round4(vertex_bytes), name});
-    gpu::Buffer* ib = index_bytes ? device_->create_buffer({gpu::buffer_index, round4(index_bytes), name}) : nullptr;
-    if (!vb || (index_bytes && !ib) ||
-        !upload(vb, static_cast<uint32_t>(vertex_bytes), vertices, ib, static_cast<uint32_t>(index_bytes), indices)) {
+    uint32_t vertex_offset = 0, index_offset = 0;
+    if (vertex_bytes + index_bytes <= UINT32_MAX - 7) {
+        made.vertex_bytes = round4(vertex_bytes);
+        made.vertex_block = place(false, stride, made.vertex_bytes, std::lcm(stride, 4u), vertex_offset);
+        if (made.vertex_block && index_bytes) {
+            made.index_bytes = round4(index_bytes);
+            made.index_block = place(true, index_size, made.index_bytes, 4, index_offset);
+        }
+    }
+    if (made.vertex_block) {
+        made.vertices = made.vertex_block->buffer;
+        made.base_vertex = vertex_offset / stride;
+    }
+    if (made.index_block) {
+        made.indices = made.index_block->buffer;
+        made.first_index = index_offset / index_size;
+    }
+    if (!made.vertex_block || (index_bytes && !made.index_block) ||
+        !upload(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes))) {
         SL_WARN("render", "mesh \"%s\" could not be copied to the GPU: it is not drawn", mesh.name);
-        device_->release(vb);
-        device_->release(ib);
+        give_back(made.vertex_block, vertex_offset, made.vertex_bytes);
+        give_back(made.index_block, index_offset, made.index_bytes);
         return;
     }
     m = made;
-    m.vertices = vb;
-    m.indices = ib;
 }
 
 void GpuSink::mesh_destroyed(uint32_t id) {
     MeshMirror& m = meshes_[handle_index(id)];
-    device_->release(m.vertices);
-    device_->release(m.indices);
+    const MeshMirror gone = m;
     m = {};
+    give_back(gone.vertex_block, gone.base_vertex * gone.layout.stride, gone.vertex_bytes);
+    give_back(gone.index_block, gone.first_index * (gone.index_size == gpu::IndexSize::u32 ? 4u : 2u),
+              gone.index_bytes);
+}
+
+SharedBuffer* GpuSink::place(bool index, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset) {
+    SharedPool* pool = nullptr;
+    for (SharedPool& p : pools_)
+        if (p.index == index && p.key == key)
+            pool = &p;
+    if (!pool) {
+        SharedPool* added = pools_.emplace_back();
+        if (!added)
+            return nullptr;
+        pool = added;
+        pool->index = index;
+        pool->key = key;
+    }
+    const uint64_t completed = completed_.load(std::memory_order_acquire);
+    for (SharedBuffer* b : pool->buffers) {
+        offset = b->ranges.allocate(size, align, completed);
+        if (offset != BufferRanges::none) {
+            ++b->meshes;
+            return b;
+        }
+    }
+    // None has room: a buffer of 1 MiB for vertices or 256 KiB for indices first, then twice the newest, up to
+    // 256 MiB, or the mesh's size when larger.
+    constexpr uint64_t largest = uint64_t{256} << 20;
+    uint64_t capacity = index ? uint64_t{256} << 10 : uint64_t{1} << 20;
+    if (!pool->buffers.empty())
+        capacity = std::min(uint64_t{pool->buffers[pool->buffers.size() - 1]->ranges.capacity()} * 2, largest);
+    capacity = std::max(capacity, uint64_t{size});
+    SharedBuffer* b = mem_new<SharedBuffer>(static_cast<uint32_t>(capacity));
+    if (!b)
+        return nullptr;
+    b->buffer = device_->create_buffer({index ? gpu::buffer_index : gpu::buffer_vertex, static_cast<uint32_t>(capacity),
+                                        index ? "mesh indices" : "mesh vertices"});
+    offset = b->buffer ? b->ranges.allocate(size, align, completed) : BufferRanges::none;
+    if (offset == BufferRanges::none || !pool->buffers.push_back(b)) {
+        device_->release(b->buffer);
+        mem_delete(b);
+        return nullptr;
+    }
+    ++b->meshes;
+    return b;
+}
+
+void GpuSink::give_back(SharedBuffer* block, uint32_t offset, uint32_t size) {
+    if (!block)
+        return;
+    // Every present that could draw the mesh was submitted before the renderer let go of its last frame holding it,
+    // and counted, so the next to be submitted is after them all.
+    block->ranges.release(offset, size, presents_.load(std::memory_order_acquire) + 1);
+    if (--block->meshes != 0)
+        return;
+    for (SharedPool& p : pools_) {
+        for (size_t i = 0; i < p.buffers.size(); ++i) {
+            if (p.buffers[i] != block)
+                continue;
+            if (p.buffers.size() > 1) {
+                device_->release(block->buffer); // freed once the GPU is done with it
+                mem_delete(block);
+                p.buffers.erase(i);
+            }
+            return;
+        }
+    }
 }
 
 void GpuSink::material_created(uint32_t id, const Material& material) {
@@ -2009,10 +2138,10 @@ bool GpuSink::upload_texture(gpu::Texture* made, const Texture& texture, gpu::Fo
     return ok;
 }
 
-bool GpuSink::upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* vertex_data, gpu::Buffer* indices,
-                     uint32_t index_bytes, const void* index_data) {
-    const uint32_t index_offset = (vertex_bytes + 3) & ~3u;
-    const uint32_t total = index_offset + ((index_bytes + 3) & ~3u);
+bool GpuSink::upload(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
+                     uint32_t index_bytes) {
+    // Into the ranges as they are, without cycling: a new buffer would leave the other meshes behind.
+    const uint32_t total = m.vertex_bytes + m.index_bytes;
     gpu::TransferBuffer* transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, total, "mesh upload"});
     if (!transfer)
         return false;
@@ -2021,16 +2150,18 @@ bool GpuSink::upload(gpu::Buffer* vertices, uint32_t vertex_bytes, const void* v
         std::memset(bytes, 0, total);
         if (vertex_data)
             std::memcpy(bytes, vertex_data, vertex_bytes);
-        if (index_data)
-            std::memcpy(bytes + index_offset, index_data, index_bytes);
+        if (index_data && m.indices)
+            std::memcpy(bytes + m.vertex_bytes, index_data, index_bytes);
         device_->unmap(transfer);
         if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
             gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
             ok = pass != nullptr;
             if (pass) {
-                ok = device_->upload(pass, transfer, 0, {vertices, 0, index_offset}, false) &&
-                     (!indices ||
-                      device_->upload(pass, transfer, index_offset, {indices, 0, total - index_offset}, false));
+                const uint32_t index_size = m.index_size == gpu::IndexSize::u32 ? 4 : 2;
+                ok = device_->upload(pass, transfer, 0, {m.vertices, m.base_vertex * m.layout.stride, m.vertex_bytes},
+                                     false) &&
+                     (!m.indices || device_->upload(pass, transfer, m.vertex_bytes,
+                                                    {m.indices, m.first_index * index_size, m.index_bytes}, false));
                 device_->end_copy_pass(pass);
             }
             ok = device_->submit(cmd) && ok;
@@ -3109,6 +3240,16 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
 }
 
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) {
+    // A present the GPU finished frees the ranges of the meshes destroyed before it was submitted. Its fence is kept
+    // one present more: SDL cleans up a finished command buffer at a later submit, and a fence back in its pool before
+    // then is reset by the next, which leaves that command buffer's uniform buffers out of the pool until it finishes.
+    device_->release(spent_fence_);
+    spent_fence_ = nullptr;
+    if (fence_ && device_->signaled(fence_)) {
+        completed_.store(fence_present_, std::memory_order_release);
+        spent_fence_ = fence_;
+        fence_ = nullptr;
+    }
     // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;
     layer_current_ = &current;
@@ -3212,7 +3353,20 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         SL_ERROR("render", "the GPU sink could not resume a frame after a copy: the rest is not drawn");
         present_failed_logged_ = true;
     }
-    if (!device_->submit(cmd) && !present_failed_logged_) {
+    // Numbered, one present at a time with a fence: the GPU runs the work in the order it is submitted, so a present
+    // finished means every one before it, and every window's present, finished too.
+    const uint64_t number = presents_.load(std::memory_order_relaxed) + 1;
+    bool submitted = false;
+    if (!fence_) {
+        fence_ = device_->submit_with_fence(cmd);
+        fence_present_ = number;
+        submitted = fence_ != nullptr;
+    } else {
+        submitted = device_->submit(cmd);
+    }
+    if (submitted) {
+        presents_.store(number, std::memory_order_release);
+    } else if (!present_failed_logged_) {
         SL_ERROR("render", "the GPU sink could not submit a frame");
         present_failed_logged_ = true;
     }
@@ -3316,7 +3470,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const sl_camera& previous_camera = frame.previous_cameras ? frame.previous_cameras[v] : view.camera;
     const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
     gpu::GraphicsPipeline* bound = nullptr;
-    const MeshMirror* bound_mesh = nullptr;
+    // The vertex buffers and index buffer last bound, which a draw binds again only when its own differ.
+    gpu::BufferBinding bound_vertices[2] = {};
+    uint32_t bound_vertex_count = 0; // 0: none, or a particle set's
+    gpu::BufferBinding bound_indices = {};
+    gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
     bool blend_pushed = false; // the frame meshes' blend, which is the same for all of them
     // The combiner's generators last pushed, how much of them and to which slot; slot 1 is the blend's too.
     GenerateUniforms generate;
@@ -3403,13 +3561,26 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         push_fragment(false, nullptr);
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
-        if (&mesh != bound_mesh && !particles) {
+        if (!particles) {
             const gpu::BufferBinding bindings[2] = {{mesh.vertices, mesh.vertex_offset}, previous_vertices(mesh)};
-            device_->bind_vertex_buffers(pass, 0, bindings, mesh.layout.vertex_blend ? 2 : 1);
-            ++buffer_binds;
-            if (mesh.indices) {
-                device_->bind_index_buffer(pass, {mesh.indices, mesh.index_offset}, mesh.index_size);
+            const uint32_t vertex_count = mesh.layout.vertex_blend ? 2 : 1;
+            const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
+                return a.buffer == b.buffer && a.offset == b.offset;
+            };
+            if (vertex_count != bound_vertex_count || !same(bindings[0], bound_vertices[0]) ||
+                (vertex_count == 2 && !same(bindings[1], bound_vertices[1]))) {
+                device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
                 ++buffer_binds;
+                bound_vertices[0] = bindings[0];
+                bound_vertices[1] = bindings[1];
+                bound_vertex_count = vertex_count;
+            }
+            const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
+            if (mesh.indices && (!same(indices, bound_indices) || mesh.index_size != bound_index_size)) {
+                device_->bind_index_buffer(pass, indices, mesh.index_size);
+                ++buffer_binds;
+                bound_indices = indices;
+                bound_index_size = mesh.index_size;
             }
             if (mesh.layout.vertex_blend && !blend_pushed) {
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 1, &blend_, sizeof blend_);
@@ -3418,7 +3589,6 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 if (generate_slot == 1)
                     generate_slot = 0;
             }
-            bound_mesh = &mesh;
         }
         if (skinned && !skin_bound) {
             gpu::Buffer* const buffers[3] = {skin_transforms_.data, refs.data, skin_transforms_.previous};
@@ -3563,9 +3733,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 if (particles)
                     device_->draw(pass, 6, elements, 0, 0); // a quad a particle, its range bound (below)
                 else if (mesh.indices)
-                    device_->draw_indexed(pass, elements, n, first, 0, 0);
+                    device_->draw_indexed(pass, elements, n, first + mesh.first_index,
+                                          static_cast<int32_t>(mesh.base_vertex), 0);
                 else
-                    device_->draw(pass, elements, n, first, 0);
+                    device_->draw(pass, elements, n, first + mesh.base_vertex, 0);
                 ++draw_calls;
             };
             if (bound != pipelines[0]) {
@@ -3594,8 +3765,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                                     {previous.buffer, previous.offset + skip}};
             device_->bind_vertex_buffers(pass, 0, bindings, 2);
             ++buffer_binds;
-            bound_mesh = nullptr;
-            blend_pushed = false; // pushed over
+            bound_vertex_count = 0; // a particle set's, which no other draw binds
+            blend_pushed = false;   // pushed over
             if (generate_slot == 1)
                 generate_slot = 0;
             ParticleUniforms particle{blend_, {}};

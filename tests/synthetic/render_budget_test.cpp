@@ -8,7 +8,8 @@
 // null sink, and as gpu_render_budget on the GPU sink, headless, where presenting also encodes and submits the
 // frame. Every build measures and prints the medians; only a build configured with SONAR_PERF_BUDGETS, the
 // reference machine profile, fails when one is exceeded. gpu_render_budget also prints what the sink encodes a present,
-// the draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks the draws and draw calls.
+// the draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks the draws, draw calls and buffer
+// bindings.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -218,10 +219,12 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
                                         after.uniform_pushes - before.uniform_pushes};
             for (uint32_t c = 0; c < 7; ++c)
                 encoded[c] += counts[c];
-            // Each draw drawn once, in a call of its own in order and one call a batch order-independent.
+            // Each draw drawn once, in a call of its own in order and one call a batch order-independent, and each
+            // view binding one vertex and one index buffer, which its meshes share.
             if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
                 CHECK_EQ(counts[0], uint64_t{draws});
                 CHECK_EQ(counts[1], uint64_t{flags ? batches : draws});
+                CHECK_EQ(counts[3], uint64_t{8});
             }
         }
         const double recorded = median(record_ms, samples);

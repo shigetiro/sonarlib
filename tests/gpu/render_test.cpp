@@ -8,7 +8,7 @@
 // lit, through a generator and by their anchors. Lighting and emboss take normals through a transform's normal
 // matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides the depth test
 // between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
-// sl_render_stats against counts worked by hand. Needs a GPU.
+// sl_render_stats against counts worked by hand, and retained meshes drawn from the buffers they share. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -2688,7 +2688,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     submit(whole_target, opaque, 65, SL_DRAW_ORDER_INDEPENDENT);
     CHECK(present_adds({65, 2, 1, 1, 0, 0, 3}));
 
-    // (d) Indexed meshes A, B, A: a vertex and an index binding at each change of mesh.
+    // (d) Indexed meshes A, B, A: one vertex and one index binding, the meshes sharing their buffers (Step 7c).
     const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
     const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
     sl_mesh_desc indexed_desc{};
@@ -2711,7 +2711,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
             draw(frame, v, {m, opaque});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
-    CHECK(present_adds({3, 3, 1, 6, 0, 0, 4}));
+    CHECK(present_adds({3, 3, 1, 2, 0, 0, 4}));
 
     // (e) Textures T1, T1, T2: a sampler set at each change of texture.
     const float textured_vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
@@ -2819,4 +2819,161 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     submit(fullscreen(), material(), 65, SL_DRAW_ORDER_INDEPENDENT);
     CHECK(present_adds({65, 3, 1, 1, 0, 0, 4}));
+}
+
+namespace {
+
+// A mesh of squares in clip space, each from x0 to x1 and y -0.5 to 0.5, of positions and, past them, stride - 12
+// bytes more: 4 vertices a square with 6 indices of index_format, or 6 vertices with SL_INDEX_NONE. Its vertex count
+// is at least min_vertices, those past the squares' at 0.
+sl_mesh squares(std::initializer_list<std::pair<float, float>> xs, uint32_t stride = 12,
+                sl_index_format index_format = SL_INDEX_U16, uint32_t min_vertices = 0) {
+    const bool indexed = index_format != SL_INDEX_NONE;
+    const uint32_t per_square = indexed ? 4 : 6;
+    const uint32_t count = std::max(static_cast<uint32_t>(xs.size()) * per_square, min_vertices);
+    std::vector<uint8_t> vertices(size_t{count} * stride);
+    std::vector<uint32_t> indices;
+    uint32_t v = 0;
+    for (const auto& [x0, x1] : xs) {
+        const float corners[4][2] = {{x0, -0.5f}, {x1, -0.5f}, {x1, 0.5f}, {x0, 0.5f}};
+        const uint32_t base = v;
+        for (const uint32_t c : indexed ? std::initializer_list<uint32_t>{0, 1, 2, 3}
+                                        : std::initializer_list<uint32_t>{0, 1, 2, 0, 2, 3}) {
+            const float position[3] = {corners[c][0], corners[c][1], 0.5f};
+            std::memcpy(&vertices[size_t{v++} * stride], position, sizeof position);
+        }
+        if (indexed)
+            for (const uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
+                indices.push_back(base + i);
+    }
+    std::vector<uint16_t> indices16(indices.begin(), indices.end());
+    sl_mesh_desc desc{};
+    desc.vertex_count = count;
+    desc.vertex_stride = stride;
+    desc.attributes = position3;
+    desc.attribute_count = 1;
+    desc.vertices = vertices.data();
+    if (indexed) {
+        desc.index_count = static_cast<uint32_t>(indices.size());
+        desc.index_format = index_format;
+        desc.indices = index_format == SL_INDEX_U16 ? static_cast<const void*>(indices16.data()) : indices.data();
+    }
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// The squares' places: left, middle and right, and the gaps between them.
+constexpr std::pair<float, float> left{-0.9f, -0.5f}, middle{-0.2f, 0.2f}, right{0.5f, 0.9f};
+constexpr uint32_t left_x = 9, middle_x = 32, right_x = 54, gap_xs[2] = {20, 43}, square_y = 32;
+
+struct Ranged {
+    sl_mesh mesh;
+    sl_range range = {0, 0};
+};
+
+// One frame of one full view drawing each in order, opaque and white, submitted.
+void submit_ranges(sl_material opaque, std::initializer_list<Ranged> draws) {
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    const sl_view_desc full = view();
+    const sl_view v = sl_frame_view(frame, &full);
+    for (const Ranged& d : draws) {
+        sl_draw_desc desc{};
+        desc.mesh = d.mesh;
+        desc.range = d.range;
+        desc.material = opaque;
+        desc.color = {1, 1, 1, 1};
+        REQUIRE_EQ(sl_frame_draw(frame, v, &desc), SL_OK);
+    }
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+}
+
+} // namespace
+
+TEST_CASE("gpu render: shared mesh buffers") {
+    // Retained meshes of one stride and index size share buffers, each drawn from its first vertex and index
+    // (roadmap.md, Step 7c). Counts worked by hand from GpuSink::draw_view, as in the draw counts case.
+    Library lib;
+    const sl_material opaque = material();
+    const Rgba white{255, 255, 255, 255};
+
+    // (a) A, B and C, one square each: one vertex and one index binding for the three.
+    const sl_mesh a = squares({left}), b = squares({middle}), c = squares({right});
+    submit_ranges(opaque, {{a}, {b}, {c}});
+    CHECK(present_adds({3, 3, 1, 2, 0, 0, 4}));
+    {
+        Pixels px;
+        for (const uint32_t x : {left_x, middle_x, right_x})
+            CHECK(near(px.at(x, square_y), white));
+        for (const uint32_t x : gap_xs)
+            CHECK(near(px.at(x, square_y), black));
+    }
+
+    // (b) D, two squares, drawn from its seventh index: only the right square.
+    const sl_mesh d = squares({left, right});
+    submit_ranges(opaque, {{d, {6, 6}}});
+    CHECK(present_adds({1, 1, 1, 2, 0, 0, 2}));
+    {
+        Pixels px;
+        CHECK(near(px.at(right_x, square_y), white));
+        CHECK(near(px.at(left_x, square_y), black));
+    }
+
+    // (c) Unindexed E and F: one vertex binding.
+    const sl_mesh e = squares({left}, 12, SL_INDEX_NONE), f = squares({right}, 12, SL_INDEX_NONE);
+    submit_ranges(opaque, {{e}, {f}});
+    CHECK(present_adds({2, 2, 1, 1, 0, 0, 3}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), white));
+        CHECK(near(px.at(right_x, square_y), white));
+        CHECK(near(px.at(middle_x, square_y), black));
+    }
+
+    // (d) G of stride 12, H of stride 16, then G: a vertex and a pipeline binding at each change of stride, which is
+    // in the pipeline's key, and one index binding.
+    const sl_mesh g = squares({left}), h = squares({right}, 16);
+    submit_ranges(opaque, {{g}, {h}, {g}});
+    CHECK(present_adds({3, 3, 3, 4, 0, 0, 4}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), white));
+        CHECK(near(px.at(right_x, square_y), white));
+    }
+
+    // (e) I with 16-bit indices, J with 32-bit, then I: an index binding at each change of index size.
+    const sl_mesh i = squares({left}), j = squares({right}, 12, SL_INDEX_U32);
+    submit_ranges(opaque, {{i}, {j}, {i}});
+    CHECK(present_adds({3, 3, 1, 4, 0, 0, 4}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), white));
+        CHECK(near(px.at(right_x, square_y), white));
+    }
+
+    // (f) K, of 100,000 vertices, past the first vertex buffer of its stride: A, K, A bind two vertex buffers.
+    const sl_mesh k = squares({right}, 12, SL_INDEX_U16, 100000);
+    submit_ranges(opaque, {{a}, {k}, {a}});
+    CHECK(present_adds({3, 3, 1, 4, 0, 0, 4}));
+    {
+        Pixels px;
+        CHECK(near(px.at(left_x, square_y), white));
+        CHECK(near(px.at(right_x, square_y), white));
+        CHECK(near(px.at(middle_x, square_y), black));
+    }
+
+    // (g) 100 rounds of a mesh made, drawn, read back and released: the ranges given back are used again, and each
+    // round shows only its own square.
+    const std::pair<float, float> places[3] = {left, middle, right};
+    const uint32_t xs[3] = {left_x, middle_x, right_x};
+    for (uint32_t n = 0; n < 100; ++n) {
+        const sl_mesh l = squares({places[n % 3]});
+        submit_ranges(opaque, {{l}});
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        Pixels px;
+        for (uint32_t x = 0; x < 3; ++x)
+            CHECK(near(px.at(xs[x], square_y), x == n % 3 ? white : black));
+        sl_mesh_release(l);
+    }
 }

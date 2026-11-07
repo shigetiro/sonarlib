@@ -43,6 +43,7 @@ add_library(sonar_core STATIC
     os/retrace_clock.cpp
     os/thread.cpp
     os/time.cpp
+    render/buffer_ranges.cpp
     render/capture.cpp
     render/material_cache.cpp
     render/null_sink.cpp

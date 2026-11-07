@@ -32,6 +32,7 @@ sl_add_test(core_fs TIER unit SOURCES unit/core/fs_test.cpp unit/core/fs_c.c LIB
 sl_add_test(core_save TIER unit SOURCES unit/core/save_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_log TIER unit SOURCES unit/core/log_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_pipeline_list TIER unit SOURCES unit/core/pipeline_list_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_buffer_ranges TIER unit SOURCES unit/core/buffer_ranges_test.cpp LIBRARIES sonar_core_internal)
 # The file system, save, settings, log and pipeline list tests write only below the build directory.
 foreach(test core_fs core_save core_settings core_log core_pipeline_list)
     if(TARGET ${test})

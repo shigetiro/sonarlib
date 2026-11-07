@@ -20,6 +20,7 @@
 #include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/time.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/fs.h>
 #include <sonar/shaders/builtin_shaders.hpp>
@@ -1136,6 +1137,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result read_motion(void* out, uint32_t row_bytes) override;
+    sl_result wait_gpu(uint64_t* gpu_ns) override;
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
     sl_result set_post(const sl_post_desc& post) override {
@@ -1168,6 +1170,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.texture_binds = texture_binds_.load(std::memory_order_relaxed);
         out.storage_binds = storage_binds_.load(std::memory_order_relaxed);
         out.uniform_pushes = uniform_pushes_.load(std::memory_order_relaxed);
+        out.gpu_waits = gpu_waits_.load(std::memory_order_relaxed);
+        out.gpu_wait_ns = gpu_wait_ns_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -1318,10 +1322,20 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return mesh.id <= s.count ? s.meshes[mesh.id - 1] : no_mesh_;
     }
     void mirror_frame_meshes(const Frame& frame);
-    void upload_frame_meshes(const Frame& frame);
+    // Preparation worker: a frame's copies, in one command buffer and copy pass begun by the first that has something
+    // to copy, and submitted by prepare after the last.
+    struct WorkerCopy {
+        gpu::CommandBuffer* cmd = nullptr;
+        gpu::CopyPass* pass = nullptr;
+    };
+    gpu::CopyPass* worker_pass(WorkerCopy& copy);
+    bool upload_frame_meshes(const Frame& frame, WorkerCopy& copy);
+    void frame_meshes_lost(const Frame& frame);
     void copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
-    void upload_refs(const Frame& frame);
+    bool upload_refs(const Frame& frame, WorkerCopy& copy);
+    void refs_lost(const Frame& frame, const char* problem);
     void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
+    bool finish_presents();
     // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
     // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
     // A matched particle set blends from the previous records copied for the pair.
@@ -1536,9 +1550,20 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // destroyed before it (rendering.md, Meshes). Written on the main thread, read on the game thread.
     std::atomic<uint64_t> presents_{0};
     std::atomic<uint64_t> completed_{0};
-    gpu::Fence* fence_ = nullptr; // main thread: the outstanding present's, numbered fence_present_
-    uint64_t fence_present_ = 0;
-    gpu::Fence* spent_fence_ = nullptr; // main thread: a finished present's, released at the next
+    // Main thread: the fences of the last presents, each in the place of its number, the GPU not yet found to have
+    // finished them; those found finished at the last present, released at the next; and when the latest present's
+    // submit returned.
+    static constexpr uint32_t presents_in_flight = 3;
+    struct InFlight {
+        gpu::Fence* fence = nullptr;
+        uint64_t number = 0;
+    };
+    InFlight in_flight_[presents_in_flight];
+    gpu::Fence* spent_[presents_in_flight] = {};
+    uint64_t submitted_ns_ = 0;
+    // Presents that waited for the GPU, the third before them unfinished, and how long (sl_render_stats).
+    std::atomic<uint64_t> gpu_waits_{0};
+    std::atomic<uint64_t> gpu_wait_ns_{0};
     // A frame's own meshes, by its slot: mirrored by submit, which sizes the buffers, and copied to the GPU by
     // prepare. All of a frame's meshes share one buffer, at the places they have in its mesh_data.
     struct FrameMeshes {
@@ -1649,8 +1674,10 @@ GpuSink::~GpuSink() {
             mem_delete(b);
         }
     }
-    device_->release(fence_);
-    device_->release(spent_fence_);
+    for (const InFlight& f : in_flight_)
+        device_->release(f.fence);
+    for (gpu::Fence* f : spent_)
+        device_->release(f);
     for (FrameMeshes& s : frame_meshes_) {
         device_->release(s.data);
         device_->release(s.transfer);
@@ -2708,31 +2735,34 @@ void GpuSink::mirror_frame_meshes(const Frame& frame) {
         SL_WARN("render", "the GPU sink's frame meshes are not drawn: %s", problem);
 }
 
-// The frame's own meshes to its slot's buffer, the copy submitted ahead of the frame's draws. Preparation worker.
-void GpuSink::upload_frame_meshes(const Frame& frame) {
+gpu::CopyPass* GpuSink::worker_pass(WorkerCopy& copy) {
+    if (!copy.cmd && (copy.cmd = device_->acquire_command_buffer()))
+        copy.pass = device_->begin_copy_pass(copy.cmd);
+    return copy.pass;
+}
+
+// The frame's own meshes to its slot's buffer, copied ahead of the frame's draws: true once the copy is recorded.
+// Preparation worker.
+bool GpuSink::upload_frame_meshes(const Frame& frame, WorkerCopy& copy) {
     FrameMeshes& s = frame_meshes_[frame.slot];
     if (s.count == 0)
-        return;
+        return false;
     // Copies work in multiples of 4 bytes; each mesh's data starts at a multiple of 16.
     const uint32_t bytes = (frame.mesh_data_bytes + 3) & ~3u;
-    bool ok = false;
     if (auto* mapped = static_cast<uint8_t*>(device_->map(s.transfer, true))) {
         std::memcpy(mapped, frame.mesh_data.data(), frame.mesh_data_bytes);
         std::memset(mapped + frame.mesh_data_bytes, 0, bytes - frame.mesh_data_bytes);
         device_->unmap(s.transfer);
-        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
-            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
-            ok = pass != nullptr;
-            if (pass) {
-                ok = device_->upload(pass, s.transfer, 0, {s.data, 0, bytes}, true);
-                device_->end_copy_pass(pass);
-            }
-            ok = device_->submit(cmd) && ok;
-        }
+        gpu::CopyPass* pass = worker_pass(copy);
+        if (pass && device_->upload(pass, s.transfer, 0, {s.data, 0, bytes}, true))
+            return true;
     }
-    if (ok)
-        return;
-    s.count = 0;
+    frame_meshes_lost(frame);
+    return false;
+}
+
+void GpuSink::frame_meshes_lost(const Frame& frame) {
+    frame_meshes_[frame.slot].count = 0;
     if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
         SL_WARN("render", "the GPU sink could not copy a frame's meshes: they are not drawn");
 }
@@ -2792,9 +2822,9 @@ void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved
     }
 }
 
-// The handle ids of the frame's skinned draws' transforms, each draw's in order, to the slot's buffer, the copy
-// submitted ahead of the frame's draws. Preparation worker.
-void GpuSink::upload_refs(const Frame& frame) {
+// The handle ids of the frame's skinned draws' transforms, each draw's in order, to the slot's buffer, copied ahead of
+// the frame's draws: true once the copy is recorded. Preparation worker.
+bool GpuSink::upload_refs(const Frame& frame, WorkerCopy& copy) {
     SkinRefs& s = skin_refs_[frame.slot];
     s.count = 0;
     const auto skinned = [&](uint32_t d) {
@@ -2805,7 +2835,7 @@ void GpuSink::upload_refs(const Frame& frame) {
         if (skinned(d))
             count += frame.draws[d].desc.xform_count;
     if (count == 0)
-        return;
+        return false;
     const char* problem = nullptr;
     if (s.starts.size() < frame.draw_count && !s.starts.resize(frame.draw_count))
         problem = "out of memory";
@@ -2837,21 +2867,18 @@ void GpuSink::upload_refs(const Frame& frame) {
                 mapped[n++] = draw.xforms[r].id;
         }
         device_->unmap(s.transfer);
-        bool ok = false;
-        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
-            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
-            ok = pass != nullptr;
-            if (pass) {
-                ok = device_->upload(pass, s.transfer, 0, {s.data, 0, bytes}, true);
-                device_->end_copy_pass(pass);
-            }
-            ok = device_->submit(cmd) && ok;
-        }
-        if (ok) {
+        gpu::CopyPass* pass = worker_pass(copy);
+        if (pass && device_->upload(pass, s.transfer, 0, {s.data, 0, bytes}, true)) {
             s.count = count;
-            return;
+            return true;
         }
     }
+    refs_lost(frame, problem);
+    return false;
+}
+
+void GpuSink::refs_lost(const Frame& frame, const char* problem) {
+    skin_refs_[frame.slot].count = 0;
     if (!skin_logged_.exchange(true, std::memory_order_relaxed))
         SL_WARN("render", "the GPU sink's meshes with joints are not drawn: %s",
                 problem ? problem : "their transforms' handles could not be copied");
@@ -2910,8 +2937,21 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
 // pipelines and samplers were made by it. A frame left unprepared, out of memory, is prepared view by view at
 // present instead.
 void GpuSink::prepare(const Frame& frame) {
-    upload_frame_meshes(frame);
-    upload_refs(frame);
+    // Both copies in one submit: each submit has SDL_GPU check every command buffer it has not yet cleaned up.
+    WorkerCopy copy;
+    const bool meshes = upload_frame_meshes(frame, copy);
+    const bool refs = upload_refs(frame, copy);
+    if (copy.pass) {
+        device_->end_copy_pass(copy.pass);
+        if (!device_->submit(copy.cmd)) {
+            if (meshes)
+                frame_meshes_lost(frame);
+            if (refs)
+                refs_lost(frame, nullptr);
+        }
+    } else if (copy.cmd) {
+        device_->cancel(copy.cmd);
+    }
     PreparedDraws& out = prepared_[frame.slot];
     out.clear();
     if (!out.view_batch.resize(frame.view_count))
@@ -3286,17 +3326,43 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     device_->end_render_pass(pass);
 }
 
-void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) {
-    // A present the GPU finished frees the ranges of the meshes destroyed before it was submitted. Its fence is kept
-    // one present more: SDL cleans up a finished command buffer at a later submit, and a fence back in its pool before
-    // then is reset by the next, which leaves that command buffer's uniform buffers out of the pool until it finishes.
-    device_->release(spent_fence_);
-    spent_fence_ = nullptr;
-    if (fence_ && device_->signaled(fence_)) {
-        completed_.store(fence_present_, std::memory_order_release);
-        spent_fence_ = fence_;
-        fence_ = nullptr;
+// The presents the GPU finished free the ranges of the meshes destroyed before they were submitted. Each fence is
+// kept one present more: SDL cleans up a finished command buffer at a later submit, and a fence back in its pool
+// before then is reset by the next, which leaves that command buffer's uniform buffers out of the pool until it
+// finishes. The oldest, in this present's place, is waited for when unfinished, so at most presents_in_flight are
+// once this one submits; a window's present, waiting for its own frames in flight, leaves none to wait for. False
+// when that wait failed. Main thread.
+bool GpuSink::finish_presents() {
+    for (gpu::Fence*& f : spent_) {
+        device_->release(f);
+        f = nullptr;
     }
+    // Oldest first: the GPU finishes them in the order they were submitted.
+    const uint64_t next = presents_.load(std::memory_order_relaxed) + 1;
+    uint32_t spent = 0;
+    for (uint32_t i = 0; i < presents_in_flight; ++i) {
+        InFlight& f = in_flight_[(next + i) % presents_in_flight];
+        if (!f.fence)
+            continue;
+        if (!device_->signaled(f.fence)) {
+            if (i != 0)
+                break;
+            const uint64_t start = sl_time_now_ns();
+            const bool waited = device_->wait(f.fence);
+            gpu_wait_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
+            gpu_waits_.fetch_add(1, std::memory_order_relaxed);
+            if (!waited)
+                return false;
+        }
+        completed_.store(f.number, std::memory_order_release);
+        spent_[spent++] = f.fence;
+        f = {};
+    }
+    return true;
+}
+
+void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) {
+    const bool finished = finish_presents();
     // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;
     layer_current_ = &current;
@@ -3327,7 +3393,8 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         destroyed_copies_.clear();
     }
     skin_transforms_.ready = false; // until this present copies the frame's
-    gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
+    // A present whose wait failed is not drawn, its fence left for the next to wait for.
+    gpu::CommandBuffer* cmd = finished ? device_->acquire_command_buffer() : nullptr;
     gpu::RenderPass* pass = nullptr;
     const bool keep = frame.copy_count != 0;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
@@ -3412,18 +3479,13 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         SL_ERROR("render", "the GPU sink could not resume a frame after a copy: the rest is not drawn");
         present_failed_logged_ = true;
     }
-    // Numbered, one present at a time with a fence: the GPU runs the work in the order it is submitted, so a present
-    // finished means every one before it, and every window's present, finished too.
+    // Numbered, each with a fence in the place finish_presents emptied: the GPU runs the work in the order it is
+    // submitted, so a present finished means every one before it, and every window's present, finished too.
     const uint64_t number = presents_.load(std::memory_order_relaxed) + 1;
-    bool submitted = false;
-    if (!fence_) {
-        fence_ = device_->submit_with_fence(cmd);
-        fence_present_ = number;
-        submitted = fence_ != nullptr;
-    } else {
-        submitted = device_->submit(cmd);
-    }
-    if (submitted) {
+    gpu::Fence* fence = device_->submit_with_fence(cmd);
+    in_flight_[number % presents_in_flight] = {fence, number};
+    if (fence) {
+        submitted_ns_ = sl_time_now_ns();
         presents_.store(number, std::memory_order_release);
     } else if (!present_failed_logged_) {
         SL_ERROR("render", "the GPU sink could not submit a frame");
@@ -4133,6 +4195,20 @@ sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
             std::memcpy(bytes + size_t{i} * 4, &f, sizeof f);
         }
     }
+    return SL_OK;
+}
+
+sl_result GpuSink::wait_gpu(uint64_t* gpu_ns) {
+    // Every present the GPU was not found to have finished; those found finished have.
+    gpu::Fence* fences[presents_in_flight];
+    uint32_t count = 0;
+    for (const InFlight& f : in_flight_)
+        if (f.fence)
+            fences[count++] = f.fence;
+    if (count && !device_->wait(fences, count, true))
+        return SL_ERROR_IO;
+    if (gpu_ns)
+        *gpu_ns = presents_.load(std::memory_order_relaxed) ? sl_time_now_ns() - submitted_ns_ : 0;
     return SL_OK;
 }
 

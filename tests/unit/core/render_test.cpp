@@ -181,6 +181,9 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         CHECK(!sl_render_is_initialized());
         CHECK(!sl_frame_begin());
         CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_INITIALIZED);
+        uint64_t gpu_ns = 1;
+        CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(gpu_ns, 0u);
         REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
         CHECK_EQ(sl_render_init(nullptr), SL_ERROR_ALREADY_INITIALIZED);
         CHECK(sl_render_is_initialized());
@@ -342,7 +345,11 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(r.draws[1].view.id, 2u);
     CHECK_EQ(r.draws[2].desc.xform_count, 1u);
     CHECK_EQ(r.draws[2].desc.xforms[0].id, 3u);
-    // The null sink encodes nothing, so counts no draws, calls, bindings or pushes.
+    // The null sink encodes nothing, so counts no draws, calls, bindings or pushes, and has no GPU to wait for.
+    uint64_t gpu_ns = 1;
+    CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(gpu_ns, 0u);
+    CHECK_EQ(sl_render_wait_gpu(nullptr), SL_ERROR_UNSUPPORTED);
     const sl_render_stats drawn = stats();
     CHECK_EQ(drawn.draws, 0u);
     CHECK_EQ(drawn.draw_calls, 0u);
@@ -351,6 +358,8 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(drawn.texture_binds, 0u);
     CHECK_EQ(drawn.storage_binds, 0u);
     CHECK_EQ(drawn.uniform_pushes, 0u);
+    CHECK_EQ(drawn.gpu_waits, 0u);
+    CHECK_EQ(drawn.gpu_wait_ns, 0u);
 }
 
 TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unbalanced owners") {

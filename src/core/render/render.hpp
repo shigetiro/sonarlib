@@ -104,6 +104,11 @@ class Renderer {
     sl_result read_motion(void* out, uint32_t row_bytes) {
         return out ? sink_->read_motion(out, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
     }
+    sl_result wait_gpu(uint64_t* gpu_ns) {
+        if (gpu_ns)
+            *gpu_ns = 0;
+        return sink_->wait_gpu(gpu_ns);
+    }
     sl_result target_size(uint32_t* width, uint32_t* height) const;
     sl_result samples(uint32_t* samples) const;
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }

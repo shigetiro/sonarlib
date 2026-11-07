@@ -3219,3 +3219,53 @@ TEST_CASE("gpu render: shared mesh buffers") {
         sl_mesh_release(l);
     }
 }
+
+TEST_CASE("gpu render: at most three presents in flight, and waiting for the GPU") {
+    // roadmap.md, Step 7e. Render scale 8, so the 16 blended quads over the whole target are heavy for the GPU.
+    Library lib(SL_RENDER_SINK_GPU, "", 8);
+    const auto waits = [] {
+        sl_render_stats s{};
+        sl_render_get_stats(&s);
+        return std::pair{s.gpu_waits, s.gpu_wait_ns};
+    };
+    uint64_t gpu_ns = 1;
+    CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_OK);
+    CHECK_EQ(gpu_ns, 0u); // before any present
+    CHECK_EQ(sl_render_wait_gpu(nullptr), SL_OK);
+
+    present(view(SL_VIEW_CLEAR_COLOR, {0.0f, 0.0f, 1.0f, 1.0f}), {});
+    CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_OK);
+    CHECK_PIXEL(Pixels(8), 32, 32, 0, 0, 255, 255);
+
+    // With every present finished, the next three find the third before each finished.
+    auto before = waits();
+    for (int n = 0; n < 3; ++n)
+        present(view(), {});
+    CHECK(waits() == before);
+
+    // 30 presents back to back, the last green, the others red: past the first three, each may wait for the third
+    // before it.
+    const sl_mesh m = fullscreen();
+    const sl_material add = material(SL_BLEND_ADD);
+    REQUIRE_EQ(sl_render_wait_gpu(nullptr), SL_OK);
+    before = waits();
+    for (int n = 1; n <= 30; ++n) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = view();
+        const sl_view v = sl_frame_view(frame, &desc);
+        for (int d = 0; d < 16; ++d)
+            draw(frame, v, {m, add, n == 30 ? sl_vec4{0, 1, 0, 1} : sl_vec4{1, 0, 0, 1}});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+    const auto after = waits();
+    const uint64_t waited = after.first - before.first, waited_ns = after.second - before.second;
+    CHECK(waited <= 27);
+    CHECK((waited > 0 || waited_ns == 0));
+    std::printf("  30 presents: %llu waited for the GPU, %.3f ms\n", static_cast<unsigned long long>(waited),
+                static_cast<double>(waited_ns) / 1e6);
+    CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_OK);
+    CHECK(gpu_ns > 0);
+    CHECK_PIXEL(Pixels(8), 32, 32, 0, 255, 0, 255);
+}

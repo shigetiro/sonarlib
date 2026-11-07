@@ -3,13 +3,14 @@
 // draw in order and once with every draw order-independent, which sinks may batch; and each of those with plain
 // materials and with classic ones, a combiner's, whose draws carry their combiner parameters as a port's do. The render
 // stats split the costs by thread: the game thread's recording and submit, the worker's preparation and the present's
-// own work, apart from any wait for the worker. Then a paced run, the game thread ticking on a thread of its own while
-// this thread presents faster, shows how often each side waits when the two overlap as in a game. Built twice: on the
-// null sink, and as gpu_render_budget on the GPU sink, headless, where presenting also encodes and submits the
-// frame. Every build measures and prints the medians; only a build configured with SONAR_PERF_BUDGETS, the
-// reference machine profile, fails when one is exceeded. gpu_render_budget also prints what the sink encodes a present,
-// the draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks the draws, draw calls, buffer and
-// storage buffer bindings and uniform pushes.
+// own work, apart from any wait for the worker or, on the GPU sink, for the GPU. Then a paced run, the game thread
+// ticking on a thread of its own while this thread presents faster, shows how often each side waits when the two
+// overlap as in a game. Built twice: on the null sink, and as gpu_render_budget on the GPU sink, headless, where
+// presenting also encodes and submits the frame. Every build measures and prints the medians; only a build configured
+// with SONAR_PERF_BUDGETS, the reference machine profile, fails when one is exceeded. gpu_render_budget also prints
+// what the sink encodes a present, the draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks
+// the draws, draw calls, buffer and storage buffer bindings and uniform pushes; and it prints the presents that waited
+// for the GPU, and how long.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -189,6 +190,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         // wait apart from the present's own work.
         double record_ms[samples], prepare_ms[samples], total_ms[samples], own_ms[samples], wait_ms[samples];
         uint32_t waited = 0;
+        uint64_t gpu_waits = 0, gpu_wait_ns = 0;
         // What the GPU sink encoded for the presents' draws: draws, draw calls, then pipeline, buffer, texture and
         // storage buffer bindings, and uniform pushes.
         uint64_t encoded[7] = {};
@@ -207,7 +209,9 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             const sl_render_stats after = render_stats();
             prepare_ms[n] = ms_of(after.prepare_ns - before.prepare_ns);
             wait_ms[n] = ms_of(after.present_wait_ns - before.present_wait_ns);
-            own_ms[n] = present_ms - wait_ms[n];
+            own_ms[n] = present_ms - wait_ms[n] - ms_of(after.gpu_wait_ns - before.gpu_wait_ns);
+            gpu_waits += after.gpu_waits - before.gpu_waits;
+            gpu_wait_ns += after.gpu_wait_ns - before.gpu_wait_ns;
             total_ms[n] = record_ms[n] + prepare_ms[n];
             waited += static_cast<uint32_t>(after.present_waits - before.present_waits);
             const uint64_t counts[7] = {after.draws - before.draws,
@@ -249,6 +253,8 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
                 "texture, %.1f storage; %.1f uniform pushes\n",
                 per_present(0), per_present(1), per_present(2), per_present(3), per_present(4), per_present(5),
                 per_present(6));
+            std::printf("    present, waiting for the GPU: %llu of %u presents, %.3f ms in all\n",
+                        static_cast<unsigned long long>(gpu_waits), samples, ms_of(gpu_wait_ns));
         }
         if (SL_TEST_ENFORCE_BUDGETS) {
             CHECK(total < record_budget_ms);
@@ -312,6 +318,10 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
                     ms_of(after.present_wait_ns - before.present_wait_ns));
         std::printf("    begins waiting for the worker: %llu, %.3f ms in all\n",
                     static_cast<unsigned long long>(begin_waits), ms_of(after.begin_wait_ns - before.begin_wait_ns));
+        if (SL_TEST_SINK == SL_RENDER_SINK_GPU)
+            std::printf("    presents waiting for the GPU: %llu, %.3f ms in all\n",
+                        static_cast<unsigned long long>(after.gpu_waits - before.gpu_waits),
+                        ms_of(after.gpu_wait_ns - before.gpu_wait_ns));
         // A begin takes a slot whose frame was submitted two ticks before or earlier.
         if (SL_TEST_ENFORCE_BUDGETS)
             CHECK_EQ(begin_waits, uint64_t{0});

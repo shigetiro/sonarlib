@@ -193,6 +193,11 @@ class RenderSink {
         (void)row_bytes;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_wait_gpu, gpu_ns set to 0 already.
+    virtual sl_result wait_gpu(uint64_t* gpu_ns) {
+        (void)gpu_ns;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Main thread: sl_render_set_scale, applied at the start of the next present().
     virtual sl_result set_scale(uint32_t scale) {
         (void)scale;

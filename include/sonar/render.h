@@ -1396,8 +1396,10 @@ typedef struct sl_resolved_frame {
 /* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)
    and hands the result to the sink, which presents it. Out, when not NULL, receives the result. With one frame
    submitted so far it shows that frame unblended, and once a tick has begun without submitting one (a load, a
-   stall) it holds the latest at alpha 1 until one arrives. SL_ERROR_NOT_FOUND before the first submit,
-   SL_ERROR_NOT_INITIALIZED while stopped. Never allocates. Main thread. */
+   stall) it holds the latest at alpha 1 until one arrives. The GPU sink lets at most three presents be unfinished on
+   the GPU: while the third before this one is, the present first waits for it (sl_render_stats' gpu_waits). A
+   window's present waits for its own frames in flight, so with a window none waits here. SL_ERROR_NOT_FOUND before
+   the first submit, SL_ERROR_NOT_INITIALIZED while stopped. Never allocates. Main thread. */
 SL_API sl_result sl_render_present(float alpha, sl_resolved_frame* out);
 
 /* ---- Checks ------------------------------------------------------------------------------------------------ */
@@ -1436,6 +1438,10 @@ typedef struct sl_render_stats {
     uint64_t texture_binds; /* texture and sampler bindings, each call once */
     uint64_t storage_binds; /* storage buffer bindings, each call once */
     uint64_t uniform_pushes;
+    /* GPU sink presents that waited for the GPU, the third present before them unfinished (sl_render_present), and
+       how long they waited. 0 on the null sink. */
+    uint64_t gpu_waits;
+    uint64_t gpu_wait_ns;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1498,6 +1504,13 @@ SL_API sl_result sl_render_read_pixels(void* out, uint32_t row_bytes);
    that draws them, or on the null sink; SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 8;
    SL_ERROR_IO when the GPU fails. Main thread. */
 SL_API sl_result sl_render_read_motion(void* out, uint32_t row_bytes);
+
+/* Waits until the GPU has finished every present submitted. gpu_ns, when not NULL, receives the time from the latest
+   present's submit to the end of the wait, on the host clock (sl_time_now_ns), or 0 before the first present: that
+   present's GPU time when nothing else ran on the GPU, as in measured runs (measure.h). It counts in neither
+   gpu_waits nor gpu_wait_ns. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped,
+   SL_ERROR_IO when the wait fails; gpu_ns is 0 after any error. Main thread. */
+SL_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
 
 SL_EXTERN_C_END
 

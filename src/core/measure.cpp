@@ -1,7 +1,7 @@
 // Measured runs (measure.h): the hand-off of each measured frame to the main thread, which presents and times it.
 // One mutex guards the hand-off, as goldens.cpp's does: the game thread posts its frame and waits, the main thread
-// takes it, presents, times it and marks it done. A frame taken is always finished, so the game thread never submits
-// another before the one it posted is presented.
+// takes it, presents, times it and marks it done, then waits for the GPU to finish it while the game makes the next.
+// A frame taken is always finished, so the game thread never submits another before the one it posted is presented.
 #include <sonar/base/time.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/measure.h>
@@ -35,13 +35,13 @@ struct Measure {
     // Under mutex.
     bool open = false;
     bool stopped = false;
-    sl_result failure = SL_OK; // the first present that failed
+    sl_result failure = SL_OK; // the first present, or wait for the GPU, that failed
     uint32_t in_frame = 0;     // sl_measure_frame calls running
     bool pending = false, taken = false, done = false;
     bool request_timed = false; // the posted frame has a game time
     uint64_t request_game_ns = 0;
     uint64_t frames = 0;
-    Time game, prepare, present;
+    Time game, prepare, present, gpu;
     Vector<uint64_t> scratch; // for the medians, reserved at open
 
     // The game thread's.
@@ -63,7 +63,7 @@ void reset(Measure& m) {
     m.failure = SL_OK;
     m.in_frame = 0;
     m.request_game_ns = m.frames = m.game_start = m.last_prepare_ns = 0;
-    for (Time* time : {&m.game, &m.prepare, &m.present}) {
+    for (Time* time : {&m.game, &m.prepare, &m.present, &m.gpu}) {
         time->values.reset();
         time->count = time->total = time->max = 0;
     }
@@ -102,7 +102,7 @@ sl_result sl_measure_open(uint32_t max_frames) {
     if (max_frames == 0)
         return SL_ERROR_INVALID_ARGUMENT;
     if (!m.game.values.reserve(max_frames) || !m.prepare.values.reserve(max_frames) ||
-        !m.present.values.reserve(max_frames) || !m.scratch.reserve(max_frames)) {
+        !m.present.values.reserve(max_frames) || !m.gpu.values.reserve(max_frames) || !m.scratch.reserve(max_frames)) {
         reset(m);
         return SL_ERROR_OUT_OF_MEMORY;
     }
@@ -126,9 +126,10 @@ sl_result sl_measure_frame(void) {
     m.request_timed = m.started;
     m.request_game_ns = m.started ? now - m.game_start : 0;
     m.changed.notify_all();
-    m.changed.wait(lock, [&] { return m.done || (m.stopped && !m.taken); });
+    // A failed wait for the GPU fails a frame posted while it ran, which serve then leaves.
+    m.changed.wait(lock, [&] { return m.done || m.failure != SL_OK || (m.stopped && !m.taken); });
     const bool presented = m.done && m.failure == SL_OK;
-    const sl_result result = m.done ? m.failure : SL_OK;
+    const sl_result result = m.failure;
     m.pending = m.taken = m.done = false;
     if (--m.in_frame == 0)
         m.changed.notify_all();
@@ -161,7 +162,8 @@ sl_result sl_measure_serve(void) {
             sl_render_get_stats(&after);
             lock.lock();
             if (result == SL_OK) {
-                const uint64_t waited = after.present_wait_ns - before.present_wait_ns;
+                const uint64_t waited =
+                    after.present_wait_ns - before.present_wait_ns + after.gpu_wait_ns - before.gpu_wait_ns;
                 const uint64_t took = end - start;
                 if (m.request_timed)
                     m.game.add(m.request_game_ns);
@@ -175,6 +177,20 @@ sl_result sl_measure_serve(void) {
             }
             m.done = true;
             m.changed.notify_all();
+            if (result != SL_OK)
+                continue;
+            // The GPU's time for the frame, while the game makes the next: the next present then begins with none
+            // unfinished.
+            lock.unlock();
+            uint64_t gpu_ns = 0;
+            const sl_result waited = sl_render_wait_gpu(&gpu_ns);
+            lock.lock();
+            if (waited == SL_OK) {
+                m.gpu.add(gpu_ns);
+            } else {
+                m.failure = waited;
+                m.changed.notify_all();
+            }
             continue;
         }
         m.changed.wait(lock);
@@ -201,6 +217,7 @@ sl_result sl_measure_get_stats(sl_measure_stats* out) {
     out->game = summary(m, m.game);
     out->prepare = summary(m, m.prepare);
     out->present = summary(m, m.present);
+    out->gpu = summary(m, m.gpu);
     return SL_OK;
 }
 

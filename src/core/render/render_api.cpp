@@ -271,6 +271,16 @@ sl_result sl_render_read_motion(void* out, uint32_t row_bytes) {
     return r ? r->read_motion(out, row_bytes) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_wait_gpu(uint64_t* gpu_ns) {
+    Use r;
+    if (!r) {
+        if (gpu_ns)
+            *gpu_ns = 0;
+        return SL_ERROR_NOT_INITIALIZED;
+    }
+    return r->wait_gpu(gpu_ns);
+}
+
 sl_result sl_render_set_scale(uint32_t scale) {
     Use r;
     return r ? r->set_scale(scale) : SL_ERROR_NOT_INITIALIZED;

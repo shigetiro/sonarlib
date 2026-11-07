@@ -1,7 +1,8 @@
 // Measured runs (measure.h) on the GPU sink, headless: a game thread submits frames and hands each over while the main
-// thread presents and times it. Each frame is presented once, render counts every present's draws, and the medians
-// cover the first max_frames frames while counts, totals and maxima cover all. A frame waiting at a stop returns
-// untimed, and each error of open, frame, serve and stats. Needs a GPU.
+// thread presents and times it, then waits for the GPU to finish it. Each frame is presented once and its GPU work
+// timed, none waiting in the present, render counts every present's draws, and the medians cover the first max_frames
+// frames while counts, totals and maxima cover all. A frame waiting at a stop returns untimed, and each error of open,
+// frame, serve and stats. Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/measure.h>
 #include <sonar/render.h>
@@ -134,13 +135,18 @@ TEST_CASE("gpu measure: each frame presented once, timed and counted") {
     check_time(stats.game, 9);
     check_time(stats.prepare, 9);
     check_time(stats.present, 10);
+    check_time(stats.gpu, 10);
     CHECK(stats.game.median_ns >= 2 * ms);
+    CHECK(stats.gpu.total_ns > 0);
 
     sl_render_stats render{};
     sl_render_get_stats(&render);
     CHECK_EQ(render.frames_submitted, uint64_t{10});
     CHECK_EQ(render.frames_presented, uint64_t{10});
     CHECK_EQ(render.draws, uint64_t{30});
+    // Each present begins with the GPU done with the last.
+    CHECK_EQ(render.gpu_waits, uint64_t{0});
+    CHECK_EQ(render.gpu_wait_ns, uint64_t{0});
     sl_measure_close();
 }
 

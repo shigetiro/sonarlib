@@ -1107,10 +1107,11 @@ void capture_card(void* user, const sl_log_record* record) {
         static_cast<std::vector<std::string>*>(user)->push_back(record->message);
 }
 
-// The library with the slots' settings bound to the defaults given, core os and the runtime deterministic with the
-// test's thread the tick thread, and a memory store, for one case. The kit starts at start().
+// The library with the slots' settings bound to the defaults given, core os and the runtime with the test's thread
+// the tick thread, under a virtual clock unless `deterministic` is 0, and a memory store, for one case. The kit starts
+// at start().
 struct Slots {
-    Slots(const char* default_a, const char* default_b) {
+    Slots(const char* default_a, const char* default_b, int32_t deterministic = 1) {
         sink = sl_log_add_sink(capture_card, &warnings);
         sl_log_console(0);
         sl_init_desc init{};
@@ -1119,13 +1120,13 @@ struct Slots {
         sl_log_set_level("card", SL_LOG_WARN);
         bound = initialized && sl_memcard_settings_bind(default_a, default_b) == SL_OK;
         sl_os_desc os{};
-        os.deterministic = 1;
+        os.deterministic = deterministic;
         started = initialized && sl_os_start(&os) == SL_OK;
         sl_os_thread_desc thread{};
         thread.name = "test-main";
         attached = started && sl_os_thread_attach(&thread, &self) == SL_OK;
         sl_runtime_desc runtime{};
-        runtime.deterministic = 1;
+        runtime.deterministic = deterministic;
         running = attached && sl_runtime_start(&runtime) == SL_OK;
         sl_save_store_desc store_desc{};
         store_desc.flags = SL_SAVE_STORE_MEMORY | SL_SAVE_STORE_NO_BACKUPS;
@@ -1284,25 +1285,64 @@ TEST_CASE("a refused name leaves the slot empty") {
     }
     REQUIRE_EQ(slots.warnings.size(), 2u);
     CHECK_EQ(slots.warnings[0], "slot A: \"Card A\" is not a card name; the slot is left empty");
-    const std::string tail = "...\" is not a card name; the slot is left empty";
-    CHECK_EQ(slots.warnings[1].rfind("slot A: \"", 0), 0u);
-    REQUIRE(slots.warnings[1].size() >= tail.size());
-    CHECK_EQ(slots.warnings[1].substr(slots.warnings[1].size() - tail.size()), tail);
+    CHECK_EQ(slots.warnings[1],
+             "slot A: \"" + std::string(59, 'a') + "...\" is not a card name; the slot is left empty");
 }
 
-TEST_CASE("one change exchanges the two cards") {
-    Slots slots("card-a", "card-b");
+TEST_CASE("a long name is logged by its start") {
+    Slots slots("card-a", nullptr);
     REQUIRE(slots.ready);
     REQUIRE_EQ(slots.start(), SL_OK);
+    std::string name;
+    for (size_t i = 0; i < 80; ++i)
+        name += static_cast<char>('a' + i % 26);
+    REQUIRE_EQ(slots.set(0, name.c_str()), SL_OK);
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.card(0), "");
+    REQUIRE_EQ(slots.warnings.size(), 1u);
+    CHECK_EQ(slots.warnings[0], "slot A: \"" + name.substr(0, 59) + "...\" is not a card name; the slot is left empty");
+
+    // The kit compares the whole name: one that differs past the first 59 characters is a change.
+    name.back() = '-';
+    REQUIRE_EQ(slots.set(0, name.c_str()), SL_OK);
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.warnings.size(), 2u);
+}
+
+namespace {
+
+// Slot A's card at each settings change, from a watch added after the kit's.
+void see_slot_a(void* user, sl_setting) {
+    char name[SL_MEMCARD_CARD_NAME_MAX + 1];
+    (void)sl_memcard_get_card(0, name);
+    static_cast<std::vector<std::string>*>(user)->push_back(name);
+}
+
+// With card-a in slot A and card-b in B, each holding a file, both settings change at one tick boundary. Its first
+// watch marks both slots, and every marked card comes out before any goes in. Under the host clock the test's thread
+// holds its CPU token at the boundary, as a port's game thread does, so the interrupt runs inside that watch; under a
+// virtual clock it waits for the next dispatch.
+void exchange(int32_t deterministic) {
+    std::vector<std::string> seen;
+    Slots slots("card-a", "card-b", deterministic);
+    REQUIRE(slots.ready);
+    REQUIRE_EQ(slots.start(), SL_OK);
+    REQUIRE_EQ(sl_settings_add_watch(see_slot_a, &seen), SL_OK);
     REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
     REQUIRE_EQ(sl_memcard_mount(1, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
     REQUIRE(slots.put_file(0, "a-file", 0xa1));
     REQUIRE(slots.put_file(1, "b-file", 0xb2));
 
-    // Both settings change at one tick boundary: every marked card comes out before any goes in.
     REQUIRE_EQ(slots.set(0, "card-b"), SL_OK);
     REQUIRE_EQ(slots.set(1, "card-a"), SL_OK);
-    REQUIRE(slots.tick());
+    REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
+    REQUIRE_EQ(seen.size(), 2u); // a watch for each setting
+    CHECK_EQ(seen[0], deterministic ? "card-a" : "card-b");
+    if (deterministic) {
+        CHECK_EQ(slots.card(0), "card-a");
+        CHECK_EQ(slots.card(1), "card-b");
+        sl_os_irq_dispatch();
+    }
     CHECK_EQ(slots.card(0), "card-b");
     CHECK_EQ(slots.card(1), "card-a");
     CHECK(slots.warnings.empty());
@@ -1312,6 +1352,13 @@ TEST_CASE("one change exchanges the two cards") {
     CHECK(slots.has_file(1, "a-file", 0xa1));
     CHECK_EQ(sl_memcard_open(0, "a-file", nullptr), SL_MEMCARD_NO_FILE);
     CHECK_EQ(sl_memcard_open(1, "b-file", nullptr), SL_MEMCARD_NO_FILE);
+}
+
+} // namespace
+
+TEST_CASE("one change exchanges the two cards") {
+    exchange(1);
+    exchange(0);
 }
 
 TEST_CASE("a completion pending at a swap is delivered first") {

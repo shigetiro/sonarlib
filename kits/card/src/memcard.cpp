@@ -4,6 +4,7 @@
 // it at once and its callback may call back in.
 #include <sonar/base/endian.h>
 #include <sonar/base/log.h>
+#include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/card/memcard.h>
 #include <sonar/os.h>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 namespace {
 
@@ -43,12 +45,6 @@ struct Delivery {
     int32_t result = SL_MEMCARD_READY;
 };
 
-// A slot's setting as the kit read it: a name that does not fit is not a card name.
-struct Wanted {
-    char name[SL_MEMCARD_CARD_NAME_MAX + 1] = {};
-    bool fits = true;
-};
-
 struct Slot {
     bool inserted = false;
     bool mounted = false;
@@ -66,8 +62,8 @@ struct Slot {
     File files[SL_CARD_MAX_FILES];
     Delivery op;
     Delivery detached;
-    bool marked = false; // the slot's setting changed: the interrupt puts in `wanted`
-    Wanted wanted;
+    bool marked = false; // the slot's setting changed: the interrupt puts in `taken`
+    sonar::String taken; // the slot's setting, whole, as the kit last took it
 };
 
 struct Kit {
@@ -93,12 +89,10 @@ uint32_t data_blocks(const Slot& s) {
     return uint32_t{s.size_mbits} * (SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE) - SL_CARD_SYSTEM_BLOCKS;
 }
 
-bool valid_card_name(const char* name) {
-    const size_t n = name ? std::strlen(name) : 0;
-    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX)
+bool valid_card_name(std::string_view name) {
+    if (name.empty() || name.size() > SL_MEMCARD_CARD_NAME_MAX)
         return false;
-    for (size_t i = 0; i < n; ++i) {
-        const char c = name[i];
+    for (const char c : name) {
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
             return false;
     }
@@ -530,57 +524,80 @@ sl_result put_in(Slot& s, const char* name, uint16_t mbits) {
 
 // ---- The slots' settings ----
 
-// Reads the slot's setting into a card name's buffer. Without the setting the slot wants no card.
-Wanted read_wanted(uint32_t slot) {
-    Wanted w;
+// Reads the slot's setting whole into `value`: by its length, then its value, again if it grew meanwhile. Without the
+// setting the value is empty. False when the value cannot be held.
+bool read_setting(uint32_t slot, sonar::String& value) {
+    value.clear();
     const sl_setting setting = sl_settings_find(slot_keys[slot]);
-    if (setting.id != 0 && sl_settings_get_string(setting, w.name, sizeof w.name, nullptr) != SL_OK) {
-        w.name[0] = '\0';
-        w.fits = false;
+    size_t length = 0;
+    if (setting.id != 0)
+        (void)sl_settings_get_string(setting, nullptr, 0, &length);
+    sonar::Vector<char> text;
+    while (length != 0) {
+        if (!text.resize(length + 1))
+            return false;
+        if (sl_settings_get_string(setting, text.data(), text.size(), &length) == SL_OK)
+            return value.assign(std::string_view(text.data(), length));
     }
-    return w;
+    return true;
 }
 
 // Puts in the empty slot the card its setting names, under the lock. A name that is not a card name, that the other
-// slot holds, or whose card cannot be read leaves the slot empty, logged. An empty name is no card.
-void put_wanted(uint32_t slot, const Wanted& w) {
-    if (w.fits && w.name[0] == '\0')
+// slot holds, or whose card cannot be read leaves the slot empty, logged; a name longer than a card's is logged by its
+// first SL_MEMCARD_CARD_NAME_MAX characters. An empty name is no card.
+void put_wanted(uint32_t slot, const sonar::String& name) {
+    if (name.empty())
         return;
     char why[64];
-    if (!w.fits || !valid_card_name(w.name)) {
+    if (!valid_card_name(name.view())) {
         std::snprintf(why, sizeof why, "is not a card name");
-    } else if (const sl_result r = put_in(kit().slots[slot], w.name, 16); r == SL_ERROR_BUSY) {
+    } else if (const sl_result r = put_in(kit().slots[slot], name.c_str(), 16); r == SL_ERROR_BUSY) {
         std::snprintf(why, sizeof why, "is in the other slot");
     } else if (r != SL_OK) {
         std::snprintf(why, sizeof why, "cannot be read: %s", sl_result_string(r));
     } else {
         return;
     }
-    // A name that did not fit the buffer is not here to show: only its cut's "...".
-    SL_WARN(log_module, "slot %c: \"%s%s\" %s; the slot is left empty", 'A' + static_cast<int>(slot), w.name,
-            w.fits ? "" : "...", why);
+    const bool cut = name.size() > SL_MEMCARD_CARD_NAME_MAX;
+    SL_WARN(log_module, "slot %c: \"%.*s%s\" %s; the slot is left empty", 'A' + static_cast<int>(slot),
+            static_cast<int>(cut ? SL_MEMCARD_CARD_NAME_MAX : name.size()), name.c_str(), cut ? "..." : "", why);
 }
 
-// A change of a slot's setting marks the slot with the name, for the interrupt to put in. While the kit is stopped,
-// the change only sets the value.
+// A change of either slot's setting reads both whole, before the lock, and marks each slot whose setting differs
+// from the name the kit last took for it, for the interrupt to put in. A tick boundary applies every pending setting
+// before it runs any watch, so the first watch of a change naming both slots marks both, under either clock. While
+// the kit is stopped, a change only sets the value.
 void slot_watch(void*, sl_setting setting) {
-    Kit& k = kit();
+    bool own = false;
+    for (const char* key : slot_keys)
+        own = own || (setting.id != 0 && sl_settings_find(key).id == setting.id);
+    if (!own)
+        return;
+    sonar::String names[SL_MEMCARD_SLOTS];
+    bool read[SL_MEMCARD_SLOTS] = {};
     for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
-        const sl_setting own = sl_settings_find(slot_keys[slot]);
-        if (own.id == 0 || own.id != setting.id)
-            continue;
-        const Wanted w = read_wanted(slot);
-        sl_os_irq irq{};
-        {
-            std::lock_guard<std::mutex> lock(k.m);
-            if (!k.started)
-                return;
-            k.slots[slot].marked = true;
-            k.slots[slot].wanted = w;
-            irq = k.irq;
-        }
-        sl_os_irq_raise(irq);
+        read[slot] = read_setting(slot, names[slot]);
+        if (!read[slot])
+            SL_WARN(log_module, "slot %c: out of memory reading its setting", 'A' + static_cast<int>(slot));
     }
+    Kit& k = kit();
+    bool marked = false;
+    sl_os_irq irq{};
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started)
+            return;
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+            Slot& s = k.slots[slot];
+            if (!read[slot] || s.taken == names[slot])
+                continue;
+            s.taken.swap(names[slot]);
+            s.marked = marked = true;
+        }
+        irq = k.irq;
+    }
+    if (marked)
+        sl_os_irq_raise(irq);
 }
 
 // The completion interrupt: each slot's operation, then its detach callback. Then the slots whose settings changed
@@ -620,7 +637,7 @@ void deliver(void*) {
         }
         for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
             if (marked[slot])
-                put_wanted(slot, k.slots[slot].wanted);
+                put_wanted(slot, k.slots[slot].taken);
     }
     for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
         if (detached[slot].pending)
@@ -658,6 +675,11 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
+    // The slots' settings, read before the lock as the watch reads them, and taken once the kit starts.
+    sonar::String names[SL_MEMCARD_SLOTS];
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+        if (!read_setting(slot, names[slot]))
+            return SL_ERROR_OUT_OF_MEMORY;
     std::lock_guard<std::mutex> lock(k.m);
     if (k.started)
         return SL_ERROR_ALREADY_INITIALIZED;
@@ -675,8 +697,10 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     }
     k.desc.views = k.views;
     k.started = true;
-    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
-        put_wanted(slot, read_wanted(slot));
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+        k.slots[slot].taken.swap(names[slot]);
+        put_wanted(slot, k.slots[slot].taken);
+    }
     return SL_OK;
 }
 
@@ -700,7 +724,7 @@ void sl_memcard_shutdown(void) {
 
 sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
     Kit& k = kit();
-    if (slot >= SL_MEMCARD_SLOTS || !desc || !valid_card_name(desc->name))
+    if (slot >= SL_MEMCARD_SLOTS || !desc || !desc->name || !valid_card_name(desc->name))
         return SL_ERROR_INVALID_ARGUMENT;
     const uint16_t mbits = desc->size_mbits == 0 ? 16 : desc->size_mbits;
     if (!valid_mbits(mbits))

@@ -143,19 +143,23 @@ SL_API int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME
      kit.card.slot_a  string "Memory card in slot A", default default_a, applied at the tick boundary
      kit.card.slot_b  string "Memory card in slot B", default default_b, applied at the tick boundary
    A value is a card's name in the store, and empty, as a NULL default is, for no card. Bind before
-   sl_memcard_init, which puts in the cards the settings name. While the kit is stopped a change only sets the value,
-   and a bind while it runs changes no slot.
+   sl_memcard_init, which takes the cards the settings name and puts them in. While the kit is stopped a change only
+   sets the value. A bind while it runs changes no slot; since init took neither name, the next change of either
+   setting puts in the cards both name.
 
-   While the kit runs, a change pulls the slot's card and puts in the one named, as a hand at the console did. The
-   setting's watch, on the thread that applies the change, raises the kit's interrupt: under a virtual clock it runs
-   at the CPU's next dispatch, and under a host clock it may run inside the watch. There, after the completions it
-   delivers, every changed slot's card is ejected as sl_memcard_eject does before any goes in as sl_memcard_insert
-   does, a new card at 16 Mbit, so one change may exchange the two cards. Each detach callback the ejects call for
-   then runs with SL_MEMCARD_NO_CARD, in slot order, in the same interrupt.
+   While the kit runs, a change of either setting compares both with the names the kit last took, and each slot whose
+   setting differs has its card pulled and the one named put in, as a hand at the console did. The setting's watch,
+   on the thread that applies the change, raises the kit's interrupt: under a virtual clock it runs at the CPU's next
+   dispatch, and under a host clock it may run inside the watch. There, after the completions it delivers, every
+   changed slot's card is ejected as sl_memcard_eject does before any goes in as sl_memcard_insert does, a new card
+   at 16 Mbit. A tick boundary applies every pending change before any watch runs, so both settings changed at one
+   boundary exchange the two cards, under either clock. Each detach callback the ejects call for then runs with
+   SL_MEMCARD_NO_CARD, in slot order, in the same interrupt.
 
    A name that is not a card name (sl_memcard_card_desc), that the other slot holds, or whose card cannot be read
-   leaves its slot empty and is logged as a warning, and the setting keeps it; it is not tried again until it
-   changes. A card whose header save is damaged goes in broken, as sl_memcard_insert puts it in.
+   leaves its slot empty and is logged as a warning, a longer name than a card's by its first
+   SL_MEMCARD_CARD_NAME_MAX characters and "...", and the setting keeps it; it is not tried again until it changes. A
+   card whose header save is damaged goes in broken, as sl_memcard_insert puts it in.
 
    The settings stay registered until sl_shutdown. A call after one that failed finishes what it left, and the
    watch is never installed twice. SL_ERROR_NOT_INITIALIZED before sl_init, or the registration's or the watch's

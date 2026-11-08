@@ -3517,6 +3517,151 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **The port's README:** `--user-dir`, `--set`, where the files are, F1, F11 and Alt+Enter, the settings that matter to a player, and what a broken settings file does.
   - **The port's notes:** the program's setup order under `--window`, and the window line as it now reads.
 
+#### Step 11b: card files in the console's bytes
+
+- **Does:** lets a port keep the game's card code unchanged while its files stay in the console's bytes, for any game on `kits/card`:
+  - **Views of card files.** A port gives `kits/card` a view for the files it names: two functions that convert a whole file between the console's bytes and the host's. The game then reads and writes those files in the host's layout, a part at a time as its card code does. The store, the save manager and export keep the console's bytes.
+  - **sl-schema, for save structures.** The converters a view is written with:
+    - member paths, `a.b.c`, so a structure's unnamed members and one member of a union are reached without a C type of their own;
+    - unions whose member another member decides;
+    - signed bitfield members;
+    - bitfield members that are C bit-fields, in C;
+    - `update_console`, which writes a structure's fields into console bytes already there and keeps every byte no field names;
+    - `same`, which asserts that the port's type has the console's layout.
+- **Why:**
+  - Step 11c keeps Animal Crossing's 7,280 lines of card code. That code reads parts of its files straight off the card buffer, at 57 checksum and check sites and three partial reads of a few fields each. platform.md's way, converting at each copy between a structure and the card buffer with a checksum over the console's bytes, would edit every one of those sites. A view converts at the one place every byte passes, the card.
+  - Animal Crossing's save files hold 67 bit-fields, two of them signed, 9 union types, and 12 structures and unions declared inside another, 4 of them unnamed members (gdb on the port's build). sl-schema today converts none of those; porting-model.md leaves them to the port's code.
+  - A view is generic: any game whose card code reads its own structures off the card buffer uses it the same way, and the kit knows nothing of the game.
+- **Found by a prototype** (GCC 16.2.1 and Clang 23.1.3, C11 and C++17, `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror`):
+  - Assigning a masked unsigned value to an unsigned C bit-field without a cast builds clean on both compilers, in C and in C++.
+  - A signed bit-field takes a sign-extended value: `(int64_t)((v & mask) ^ top) - (int64_t)top`, with `top` its top bit, in 64-bit arithmetic. In 32-bit arithmetic the subtraction overflows at a width of 32. A width of 64 is the whole container, `(int64_t)` of it.
+    - Both compilers warn that the conversion may change the value, in C and in C++, with or without a cast to the member's declared type.
+    - Inside `#pragma GCC diagnostic ignored "-Wconversion"` and `"-Wsign-conversion"`, which Clang reads too, it builds clean.
+    - Built with `-fsanitize=undefined`, it round trips, on both compilers, in C and in C++:
+      - every 7th of 2^29 patterns of an `s8 :5`, an `s8 :3`, an `s16 :12`, a `u16 :4`, a 3-bit enum, a `u8 :1` and an `s8 :1` together;
+      - widths 32, 63 and 64 at 0, 1, the most positive and the most negative values and all ones.
+  - Clang takes an unsigned bit pattern into a signed bit-field without a warning, and GCC warns, so sign-extending is the portable way.
+  - C++ needs the cast for an enum member (C converts an integer to an enum implicitly), and `static_cast` to a bit-field's `decltype`, its declared type, builds clean.
+  - `offsetof` takes a member path, `outer.un.x.b`, through an unnamed structure inside a union, in C and in C++, on both compilers.
+  - `__typeof__` of a bit-field fails in C on both compilers (the research before this step), so sl-schema's `TO` cast cannot be used on bits members in C.
+  - kits/card keeps each file as its GCI bytes in memory (`File::gci`) and writes the whole file to its save at each change (`write_file`), so a view's conversion of the whole file at each write costs no more store traffic than today.
+- **Settled here:**
+  - **Views** (`memcard.h`):
+    - `sl_memcard_desc` gains `const sl_memcard_view* views` and `uint32_t view_count`, at most `SL_MEMCARD_MAX_VIEWS` (16), copied at init with their prefixes:
+
+      ```c
+      typedef struct sl_memcard_view {
+          const char* prefix; /* the game's files whose names start with this: 1 to 32 bytes */
+          void (*to_host)(void* user, const sl_card_dir_entry* entry, const void* console, void* host, uint32_t length);
+          void (*to_console)(void* user, const sl_card_dir_entry* entry, const void* host, void* console, uint32_t length);
+          void* user;
+      } sl_memcard_view;
+      ```
+
+    - **Which files.** A view covers the game's own files (its game and maker codes) whose names start with its prefix. Where two cover a name, the longer prefix wins. `sl_memcard_init` refuses with `SL_ERROR_INVALID_ARGUMENT` a prefix that is empty, longer than 32 bytes or given twice, a missing function, or more than 16 views. Another game's public file, and every file no view covers, is read as its bytes, as today.
+    - **The host copy.** For each file a view covers, the kit keeps a copy in the host's layout, the file's length. It is made at the file's first read or write: zeroed, then `to_host` from the file's console bytes. It is dropped when the file is deleted, the card is formatted or ejected, or the kit stops, and when a rename moves the file to another view or to none. A rename within one view keeps it. `sl_memcard_set_entry` is a rename when it changes the name or the codes. The entry, the comment and the graphics are the console's bytes, as today.
+    - **Reads** of a covered file copy from the host copy, so a part the game reads is in the host's layout however the file was cut.
+    - **Writes** of a covered file:
+      1. copy the written bytes into the host copy;
+      2. start the new console bytes as a copy of the file's console bytes before the write, and call `to_console` over them with the whole host copy;
+      3. commit the new console bytes to the store as one change, as every write does.
+
+      On a refusal (`SL_MEMCARD_IO_ERROR`), the host copy and the console bytes are both as they were. A part of the file the game did not write keeps its console bytes, except where the view changes them for the part that was written: a checksum, or a union's member.
+    - **Entry changes.** Each change to a covered file's entry that keeps it in its view (`sl_memcard_set_graphics`, `sl_memcard_set_entry`, `sl_memcard_set_permissions` and a rename) calls `to_console` again, with the new entry, over the file's console bytes and the whole host copy, and commits the entry and the bytes as one change. A file with no host copy gets one first, from the entry before the change. A game can write a file before it sets the entry that says where its data starts: Animal Crossing's Famicom save is written with no icon address (`famicom.cpp:906`) and gets its banner and icons at `:952`, and its loader finds the save's header after them (`:1113`). A view whose layout does not depend on the entry gives the same bytes again. A refusal leaves the entry, the bytes and the host copy as they were.
+    - **The view's contract,** in memcard.h:
+      - Both functions convert the whole file, `length` bytes, the file's blocks times 8 KB. They must not call the kit, and run under its lock on the caller's thread: a game thread, or interrupt context.
+      - `entry` is the file's directory entry as it is at the call: its name (`file_name`, 32 bytes, not NUL-terminated), and where its banner, icons and comment are. A game that keeps its data after its graphics finds it where `sl_card_graphics_layout` puts `data`, as the card library's `offsetData`. It is valid only during the call.
+      - `to_console` keeps every console byte it does not convert, so the bytes no field names stay as the console wrote them.
+      - Converting a file to the host and back gives its console bytes again, so a file read and never written exports as it came.
+      - A checksum the game keeps over the file is the view's to carry: valid in the console's bytes exactly when it is valid in the host's.
+      - A view converts any bytes, damaged ones included: a value it does not know stays as it is.
+    - **Memory.** A host copy that cannot be allocated fails the read or write with `SL_MEMCARD_IO_ERROR`, and the card is as it was.
+  - **sl-schema:**
+    - **Member paths.** Wherever a schema names a port member (a field, a bits member, a union, `by`), it may be a path: identifiers joined by `.`, with array counts only after the last. `info.chain.used_num` reaches an unnamed structure inside a union member. Two lines may not name the same path.
+    - **One C type, several schemas.** Two structures of a schema may name the same port type, so a structure that holds one union member in one place and another elsewhere is two schemas. Animal Crossing's villager memories hold a town's land in the town's villagers and an island's furniture in the islander. Today's parser already allows it; the docs say so, and a test uses it.
+    - **A union with one member.** A schema's type may be a union type, its lines paths into one member, for a union whose member is always the same. An array of such unions is then a structure field, as Animal Crossing's month-and-day pairs are.
+    - **Unions a member decides:**
+
+      ```
+      union <member> <offset> <size> by <member>
+      case <value>[,<value>]...
+          <field and bits lines>
+      else
+          <field and bits lines>
+      end
+      ```
+
+      - The union's member is copied whole, or one case's lines are converted. Lines inside a case take offsets from the union's start, which must lie within its size, and member paths under the union's member. Lines in different cases may overlap; lines in one case may not.
+      - `by` names an integer member that a line above the union in the schema converts, whatever its offset. That may be a field, a bits member, or a member of a structure field above, through its schema, such as `base.quest_kind`. It may not be an array or a `ptr`. Both directions read it from the port's structure, so the same value picks the same case both ways.
+      - The union's member is not an array. An array of unions is an array of a structure that holds one.
+      - A value is an integer, decimal or hexadecimal. It may be negative only when the member is signed in the schema: a signed type, or a signed bits member. No value may be named twice.
+      - Without `else`, a value no case names copies the union's bytes as they are, both ways, into the whole union member (`memcpy`, with a static assertion of its size). That is lossless whatever the member, and wrong only for a host read of a value the schema does not know. An `else` with no lines converts nothing.
+      - Unions do not nest. A union may hold a structure field whose schema has a union of its own.
+    - **Signed bits.** A bits member written `name:<width>s` is signed: it gets its value sign-extended from its top bit in 64-bit arithmetic, as the prototype's form. A width of 64 converts the container as `int64_t`. `to_console` masks it as today.
+    - **C bit-fields.** A bits member is assigned a value already in its range, masked when unsigned and sign-extended when signed, through a cast of its own (`TO_BITS`, with the generated prefix as `TO` has):
+      - in C++, `TO`'s `static_cast`, so enum members keep working;
+      - in C, none, as `__typeof__` cannot name a bit-field.
+
+      The generated source turns off `-Wconversion` and `-Wsign-conversion` around its functions, with `#pragma GCC diagnostic push` and `pop` on GCC and Clang, and warnings C4242 and C4244 with `#pragma warning` on MSVC. A comment says that every bits value is masked or sign-extended into its member. Bits members may then be C bit-fields, in C and in C++; plain integer and enum members keep working.
+    - **`update_console`.** For each structure, `int <prefix>_<Name>_update_console(void* dst, const <type>* src)` writes the fields the schema names into the bytes already at `dst`, and keeps every other byte. That covers the padding, the bytes no line names, and the bytes of a case's union that its lines do not name. Structure fields call their own `update_console`. Its result is `to_console`'s: 0 for an offset past 32 bits. `to_console` zeroes the console bytes, then calls it.
+    - **`same`.** `struct <Name> size <n> type "<ctype>" same` asserts, in the generated source:
+      - that `sizeof(<ctype>)` is the size;
+      - that every member a field line or a union names sits at its offset (`offsetof`, member paths included, a case's lines at the union's offset plus theirs);
+      - that each field's element is its type's width, or its structure's size, so a `u16` the port declares as two bytes fails.
+
+      A port whose structures are the card's bytes on the host, as Animal Crossing's are, finds a compiler that lays one out otherwise at build time. Bits members have no offset or size of their own, so `same` asserts nothing of them; the fields around them are asserted.
+  - **What stays as it is:** the existing grammar, and every output for a schema that uses none of the above, except the pragmas around the functions, bits members cast by `TO_BITS`, and `to_console` calling `update_console` after its `memset`.
+- **Files:**
+  - `kits/card/include/sonar/card/memcard.h`, `kits/card/src/memcard.cpp`: views;
+  - `kits/card/tests/memcard_test.cpp`, `kits/card/tests/memcard_c.c`: the views' cases, and the new desc fields from C;
+  - `tools/schema/schema.hpp`, `schema.cpp`, `main.cpp` (usage text): the grammar and the generator;
+  - `tests/unit/tools/schema_test.schema`, `schema_test.h`, `schema_test.cpp`, `schema_c.c`: the new structures and cases;
+  - `docs/platform.md`, `docs/porting-model.md`, `docs/decisions.md`, `docs/roadmap.md`.
+- **Internal interfaces:**
+  - In memcard.cpp, `File` gains `sonar::Vector<uint8_t> host` and the index of its view, or none. The kit keeps the views and their prefixes in fixed arrays.
+  - In schema.hpp, `Field` gains a `bool is_signed` on each `Bits`; `Struct` gains `bool same`. A union is a `Field` of a new kind, which holds its `by` path, the discriminant's signedness, and its cases, each a list of values and of fields, with an optional `else`.
+- **Behavior kept:**
+  - A port that gives no views sees no change: reads, writes, the store's bytes and every result are today's.
+  - sl-schema's output for today's schemas converts the same bytes: the importer's package and the port's goldens are unchanged.
+  - Animal Crossing's port is unchanged in this step, and its ctest passes as it is.
+- **Leaves out:**
+  - Animal Crossing's views, schemas and cards: 11c.
+  - Import and export: 11d.
+  - Unions decided by anything but one member's value; a port converts those in its own code after the generated converter, on the bytes the schema leaves.
+  - Schemas made from DWARF.
+  - `sonar/legacy_endian.h`: a view serves every partial read from the host copy, so no game code reads a console field.
+- **Proof:**
+  - **`kit_card`,** new cases, on a toy view: a 2-block file whose console layout is a big-endian `u32` at 0, a big-endian `u16` at 0x2000, a 16-bit word-sum checksum at 4 that makes the file's words sum to 0, and holes elsewhere. It is converted by hand-written functions that carry the checksum's validity.
+    - "a view's file reads in the host's layout, a part at a time". A GCI made by hand with known big-endian values, put in the store before insert: a read of 512 bytes at 0 gives the `u32` native; a read of 512 at 0x2000 gives the `u16` native, without a read of block 0 first.
+    - "a write converts the whole file and keeps the console bytes no field covers". The holes filled with 0xA5 in the console's bytes. A write of block 1 alone, with a new `u16`: the store's GCI holds the new `u16` big-endian, block 0's holes still 0xA5, and a checksum that is valid over the console's words exactly when the host's was. Written again with a wrong host checksum: the console's is wrong too.
+    - "a file read and never written exports as it came". Insert, read every block, eject: the store's GCI is byte for byte the one put in.
+    - "a file comes back the same after a write, an eject and an insert". Write, eject, insert, read: the fields the game wrote, and zero in the host's holes, as `to_host` leaves them.
+    - "which view covers a file": the longer of two prefixes wins. Another game's public file and a file no view covers read as their bytes. A rename within one prefix keeps the host copy: a write, then a rename, then a read gives the write's bytes without another `to_host`, counted by the toy view. A rename to a name no view covers reads the console's bytes. `sl_memcard_set_entry` with another game's codes does the same.
+    - "an entry change converts the file again". A second toy view finds its `u16` at the data offset of `sl_card_graphics_layout`. A file is created, written with the `u16` after where its banner and icons will be, then given them by `sl_memcard_set_graphics`: the store's GCI holds the `u16` big-endian at the new offset, and the bytes the first conversion swapped are the written ones again. With the store closed, the set fails with `SL_MEMCARD_IO_ERROR` and the entry and bytes are as they were.
+    - "a refused write leaves both copies". The store closed as the existing case does: the write fails with `SL_MEMCARD_IO_ERROR`, a read gives the host bytes from before it, and after a new store the console bytes are those from before it too.
+    - "views are checked at init": an empty prefix, a prefix of 33 bytes, a prefix twice, a NULL function and 17 views each give `SL_ERROR_INVALID_ARGUMENT`.
+    - `memcard_c.c` fills a desc with one view from C.
+  - **`tools_schema`,** new structures in `schema_test.schema` and `schema_test.h`, converted from bytes worked out by hand:
+    - member paths into an unnamed structure and into one member of a union;
+    - one C type with two schemas, each a different member of its union;
+    - a union decided by a `u8` field, by a signed bits member and by a member of a structure field above (`base.kind`): each case's bytes both ways; a value no case names, copied as it is; an `else`;
+    - signed bits of widths 1, 3, 5, 12, 32, 63 and 64, in `u8`, `u16`, `u32` and `u64` containers: -1, the most negative value, the most positive and 0, worked by hand both ways;
+    - an enum bits member, built as C and as C++;
+    - bits members that are C bit-fields, built as C by `schema_c.c` and as C++ by `schema_cxx.cpp`;
+    - `update_console` over bytes filled with 0xA5: every field written, and every other byte still 0xA5, those of a case's union that its lines do not name included; `to_console` of the same structure still zeroes them;
+    - a `same` structure, `schema_test.h` laying it out as the console does, builds; the generated source holds an `offsetof` and a size assertion for each named member, a case's lines included;
+    - a union-typed schema, used as an array of structure fields;
+    - parser errors, each naming its line: a path with an empty or invalid part; `by` naming a member below the union, an unknown member, an array, a `ptr` or a structure; a negative value for an unsigned member; a value twice; a case line past the union's size; two lines overlapping in one case; a union inside a case; a union whose member has a count; `case` or `else` outside a union; a union with no `end`; `same` on a structure with a size or type missing.
+    - Two runs of `sl-schema` write the same bytes, as today.
+  - **Gates:** dev `check-tests`, ci-clang with 0 warnings, clang-format. The port's `ctest` against the new library, with the disc, Dolphin and lavapipe, none skipped: the goldens unchanged.
+- **Docs:**
+  - **platform.md,** Saves, Two ways to port save code: the paragraph on converting at the copy is replaced by views. kits/card keeps each file in the console's bytes and gives the game the files a view covers in the host's layout, whole or in parts; the view carries checksums. The paragraph on prompts and missing cards stays.
+  - **porting-model.md,** Data: member paths, unions a member decides, signed bits, C bit-fields, `update_console` and `same` join the schema paragraph, and the sentence that leaves unions, variable-length data and signed bitfield members to the port's convert code becomes one that leaves it unions decided otherwise and variable-length data. `bits` reads an unsigned field, as today, and its members may now be signed.
+  - **decisions.md:** D45, under "Accepted, with rationale": ports that keep the game's card code convert at the card, through `kits/card`'s views, rather than at each copy in the game's code. The rationale is Animal Crossing's 57 sites and its partial reads. The alternative was converting at each copy (platform.md's old paragraph), or a wrapper around the card library's reads, which partial reads defeat.
+  - **roadmap.md:**
+    - row 11b done, and "Steps 2a to 7h, 9a, 9b, 11a and 11b are specified";
+    - M6's Saves line: "The game's card code is kept, and kits/card's views convert its files at the card, so saves import from and export to Dolphin."
+
 ## M7: JSystem and Twilight Princess
 
 Twilight Princess is the second test platform. It completes `kits/jsys`, the kit most likely to be reused, because JSystem underlies many other GameCube and Wii games. It is also the one target with a mature aurora-based port, Dusklight, so the two approaches can be measured on the same game.

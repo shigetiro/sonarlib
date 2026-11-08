@@ -675,14 +675,15 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
-    // The slots' settings, read before the lock as the watch reads them, and taken once the kit starts.
+    std::lock_guard<std::mutex> lock(k.m);
+    if (k.started)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    // The slots' settings, read under the lock: a change applied meanwhile is read here, or its watch waits for the
+    // lock, finds the kit started and marks it. Nothing holds the settings' lock while it takes the kit's.
     sonar::String names[SL_MEMCARD_SLOTS];
     for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
         if (!read_setting(slot, names[slot]))
             return SL_ERROR_OUT_OF_MEMORY;
-    std::lock_guard<std::mutex> lock(k.m);
-    if (k.started)
-        return SL_ERROR_ALREADY_INITIALIZED;
     sl_os_irq_desc irq{};
     irq.fn = deliver;
     irq.name = "memory card";

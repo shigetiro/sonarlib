@@ -109,7 +109,7 @@ typedef struct sl_memcard_desc {
    (sl_memcard_settings_bind), and both slots empty without them. A name the kit refuses leaves its slot empty and
    is logged, and init still succeeds. Requires core os started. SL_ERROR_INVALID_ARGUMENT for more than
    SL_MEMCARD_MAX_VIEWS views, or a view whose prefix is empty, longer than 32 bytes or another view's, or that lacks
-   a function. Game thread. */
+   a function; SL_ERROR_OUT_OF_MEMORY when a setting's value cannot be held. Game thread. */
 SL_API sl_result sl_memcard_init(const sl_memcard_desc* desc);
 /* Ejects both cards, dropping callbacks not yet delivered and setting changes not yet taken, and stops. Game
    thread. */

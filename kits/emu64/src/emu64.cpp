@@ -52,6 +52,8 @@ struct sl_emu64 {
     ProgramCache cache;
     Replay replay;
     sonar::Vector<uint64_t> forgets; // the owners the next task forgets, in the order queued
+    sonar::Vector<uint64_t> snaps;   // the owners the next task's frame snaps, in the order queued
+    bool snap_all = false;           // the next task's frame snaps everything
     sl_emu64_stats stats{};          // the counts the kit adds up; get_stats takes the cache's from the cache
     bool clears = false;             // set_clear was called: each task's first view clears to these
     sl_vec4 clear_color{};
@@ -93,10 +95,18 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     if (!emu || !frame || !gfx)
         return;
     sl_emu64_stats& s = emu->stats;
+    // The marks queued: the forgets, then the owner snaps, then the snap-all.
     for (const uint64_t owner : emu->forgets)
         if (sl_xform_forget(owner) != SL_OK)
             ++s.refused;
     emu->forgets.clear();
+    for (const uint64_t owner : emu->snaps)
+        if (sl_owner_snap(frame, owner) != SL_OK)
+            ++s.refused;
+    emu->snaps.clear();
+    if (emu->snap_all)
+        sl_frame_snap_all(frame);
+    emu->snap_all = false;
 
     // A task is one of emu64's frames, and starts with emu64_init.
     sl_emu64_materials_frame(emu->materials.materials);
@@ -120,6 +130,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     s.refused +=
         uint64_t{run.aborts} + run.bounds + run.list_overflows + run.past_entries + run.unremembered + recorded.refused;
     s.view_overflows += recorded.views_over;
+    s.strays += uint64_t{recorded.stray_closes} + recorded.stray_parts + recorded.open_owners;
     s.instances = recorded.instances;
 }
 
@@ -129,6 +140,16 @@ void sl_emu64_forget(sl_emu64* emu, uint64_t owner) {
     // An owner the queue cannot hold is forgotten at once.
     if (!emu->forgets.push_back(owner) && sl_xform_forget(owner) != SL_OK)
         ++emu->stats.refused;
+}
+
+void sl_emu64_snap(sl_emu64* emu, uint64_t owner) {
+    if (emu && !emu->snaps.push_back(owner))
+        ++emu->stats.refused;
+}
+
+void sl_emu64_snap_all(sl_emu64* emu) {
+    if (emu)
+        emu->snap_all = true;
 }
 
 void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z) {

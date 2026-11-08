@@ -5,6 +5,7 @@
 #include "material.hpp"
 #include "texture.hpp"
 
+#include <sonar/emu64/emu64.h>
 #include <sonar/render_capture.h>
 
 #include <cmath>
@@ -21,6 +22,13 @@ constexpr uint8_t G_TEXRECT = 0xE4;
 constexpr uint32_t G_CYC_COPY = 2u << 20, G_TF_BILERP = 0x2000;
 constexpr uint8_t G_TA_DOLPHIN = 1, GX_PERSPECTIVE = 0;
 constexpr uint32_t max_lights = 7; // the count, as the materials clamp it
+
+// The ordinals of an owner's or part's transforms: joints and lights below 2^23, then its instances' texture
+// matrices, 2 a section, to 2^23 + 2^22, then its frame meshes', 2 each, to 2^24. Its instances and its frame meshes
+// take ordinals below 2^24 each. A part marker's w1 below 2^24 opens a part.
+constexpr uint64_t joint_end = 1u << 23, instance_end = joint_end + (1u << 22), mesh_end = 1u << 24;
+constexpr uint64_t count_end = 1u << 24;
+constexpr uint32_t part_end = 1u << 24;
 
 // A draw's label: the host address of the command that drew it (sl_frame_label).
 uint64_t label(const sl_emu64_gfx* gfx) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(gfx)); }
@@ -145,6 +153,25 @@ struct RectVertex {
 
 namespace sonar::emu64 {
 
+uint32_t take(uint32_t& count, uint64_t end) {
+    const uint32_t k = count;
+    if (k < end)
+        ++count;
+    return k;
+}
+
+bool ordinal_id(bool owned, uint64_t owner, uint64_t ordinal, uint64_t end, uint64_t& id, uint32_t& refused) {
+    id = 0;
+    if (!owned)
+        return true;
+    if (ordinal >= end) {
+        ++refused;
+        return false;
+    }
+    id = SL_ID(owner, ordinal);
+    return true;
+}
+
 bool operator==(const JointKey& a, const JointKey& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
 Recorder::Recorder(sl_frame* frame, sl_emu64_textures* textures) : frame_(frame), textures_(textures) {
@@ -157,10 +184,17 @@ void Recorder::set_clear(const sl_vec4& color, float depth) {
     clear_depth_ = depth;
 }
 
-// SL_ID(owner, k) with k the scope's count, or 0 outside every owner.
-uint64_t Recorder::next_id(uint32_t& count) {
-    const uint32_t k = count++;
-    return depth_ == 0 ? 0 : SL_ID(scopes_[depth_].owner, k);
+// The id of s's ordinal below end, inside an owner when any scope is open (ordinal_id).
+bool Recorder::id_of(const Scope& s, uint64_t ordinal, uint64_t end, uint64_t& id) {
+    return ordinal_id(depth_ != 0, s.owner, ordinal, end, id, counts_.refused);
+}
+
+// The innermost scope that is not a part: the frame's outside every owner. A part opens only inside an owner.
+Recorder::Scope& Recorder::owner_scope() {
+    uint32_t d = depth_;
+    while (scopes_[d].part)
+        --d;
+    return scopes_[d];
 }
 
 void Recorder::refresh_space(const Replay& replay) {
@@ -292,8 +326,15 @@ bool Recorder::record_lights(const Replay& replay) {
             x.m[r][2] = axis[r];
             x.m[r][3] = at[r];
         }
+        // In the innermost owner's count, a part's lights its owner's.
         lights_[i] = sl_light{};
-        d.xform = sl_xform_set(frame_, next_id(scope().transforms), &x, SL_XF_LERP);
+        Scope& s = owner_scope();
+        uint64_t id = 0;
+        if (!id_of(s, take(s.transforms, joint_end), joint_end, id)) {
+            lights_ok_ = false;
+            continue;
+        }
+        d.xform = sl_xform_set(frame_, id, &x, SL_XF_LERP);
         if (d.xform.id != 0)
             lights_[i] = sl_frame_light(frame_, &d);
         if (lights_[i].id == 0) {
@@ -304,9 +345,9 @@ bool Recorder::record_lights(const Replay& replay) {
     return lights_ok_;
 }
 
-// Entry n for each bit n of texture_matrices: texture_mtx[n], times V3 where bit n of normal_matrices is set. id
-// SL_ID(id, base + n), or none for id 0. False when one was refused.
-bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t id, uint32_t base, sl_xform* out,
+// Entry n for each bit n of texture_matrices: texture_mtx[n], times V3 where bit n of normal_matrices is set, of
+// ordinal first + n in the scope's count, below end. False when one was refused.
+bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t first, uint64_t end, sl_xform* out,
                               uint32_t& count) {
     count = 0;
     const sl_mat34 v3 = linear(space_.v);
@@ -315,7 +356,10 @@ bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t id, uint
         if ((m.texture_matrices >> n & 1) == 0)
             continue;
         const sl_mat34 x = (m.normal_matrices >> n & 1) != 0 ? concat(m.texture_mtx[n], v3) : m.texture_mtx[n];
-        out[n] = sl_xform_set(frame_, id != 0 ? SL_ID(id, base + n) : 0, &x, SL_XF_LERP);
+        uint64_t id = 0;
+        if (!id_of(scope(), first + n, end, id))
+            return false;
+        out[n] = sl_xform_set(frame_, id, &x, SL_XF_LERP);
         if (out[n].id == 0) {
             ++counts_.refused;
             return false;
@@ -326,12 +370,13 @@ bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t id, uint
 }
 
 // A frame mesh drawn with no transform in the current view, with the material's bindings and texture matrices, and
-// the current lights when lit, labeled with the address of the command that drew it.
-bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, const sl_emu64_draw_material& m, bool lit,
-                          const sl_emu64_gfx* gfx) {
+// the current lights when lit, labeled with the address of the command that drew it. ordinal is its place in the
+// scope's frame meshes.
+bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, uint32_t ordinal, const sl_emu64_draw_material& m,
+                          bool lit, const sl_emu64_gfx* gfx) {
     sl_xform xforms[2];
     uint32_t xform_count = 0;
-    if (!texture_xforms(m, id, 0, xforms, xform_count))
+    if (!texture_xforms(m, instance_end + uint64_t{ordinal} * 2, mesh_end, xforms, xform_count))
         return false;
     const sl_mesh mesh = sl_frame_mesh(frame_, id, &desc);
     if (mesh.id == 0) {
@@ -363,7 +408,15 @@ bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, const sl_emu64_
 void Recorder::instance(const Replay& replay, const Instance& in) {
     if (scopes_.empty())
         return;
-    const uint64_t id = next_id(scope().instances);
+    uint64_t id = 0;
+    if (!id_of(scope(), take(scope().instances, count_end), count_end, id))
+        return;
+    // Its texture matrices' ordinals: 2 a section from the scope's count of them, which stops at 2^22, the end of
+    // their range, so it cannot wrap.
+    Scope& here = scope();
+    const uint32_t matrices = here.matrices;
+    const uint64_t reserved = uint64_t{matrices} + uint64_t{in.section_count} * 2;
+    here.matrices = static_cast<uint32_t>(reserved > instance_end - joint_end ? instance_end - joint_end : reserved);
     refresh_space(replay);
     if (!world_view(replay))
         return;
@@ -391,13 +444,17 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
         } else {
             const sl_mat34 world = concat(space_.inverse, c.position);
             const sl_mat34 normal = concat(space_.inverse3, c.normal);
-            const sl_xform x = sl_xform_set(frame_, next_id(s.transforms), &world, 0);
-            // A singular joint (scaled to 0, say) normalizes to a normal matrix that is not finite: none is set, so
-            // the transform's own matrix stands in, and it is no refusal.
-            if (x.id == 0)
-                ++counts_.refused;
-            else if (finite(normal) && sl_xform_set_normal(frame_, x, &normal) != SL_OK)
-                ++counts_.refused;
+            uint64_t joint_id = 0;
+            sl_xform x{};
+            if (id_of(s, take(s.transforms, joint_end), joint_end, joint_id)) {
+                x = sl_xform_set(frame_, joint_id, &world, 0);
+                // A singular joint (scaled to 0, say) normalizes to a normal matrix that is not finite: none is set,
+                // so the transform's own matrix stands in, and it is no refusal.
+                if (x.id == 0)
+                    ++counts_.refused;
+                else if (finite(normal) && sl_xform_set_normal(frame_, x, &normal) != SL_OK)
+                    ++counts_.refused;
+            }
             (void)s.joints.try_emplace(key, x);
             joints_[j] = x;
         }
@@ -415,7 +472,7 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
         bool skip = m.material.id == 0 || m.cull_all != 0 || !record_lights(replay);
         sl_xform* xforms = texture_xforms_.data() + size_t{i} * 2;
         uint32_t xform_count = 0;
-        skip = skip || !texture_xforms(m, id, i * 16, xforms, xform_count);
+        skip = skip || !texture_xforms(m, joint_end + matrices + uint64_t{i} * 2, instance_end, xforms, xform_count);
         if (skip) {
             out.flags = SL_SECTION_SKIP;
             continue;
@@ -447,7 +504,10 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
 void Recorder::cpu_draw(const Replay& replay, const CpuDraw& draw) {
     if (scopes_.empty())
         return;
-    const uint64_t id = next_id(scope().meshes);
+    const uint32_t ordinal = take(scope().meshes, count_end);
+    uint64_t id = 0;
+    if (!id_of(scope(), ordinal, count_end, id))
+        return;
     const sl_emu64_draw_material& m = *draw.material;
     if (m.material.id == 0) {
         ++counts_.refused;
@@ -481,13 +541,16 @@ void Recorder::cpu_draw(const Replay& replay, const CpuDraw& draw) {
     desc.primitive = SL_PRIMITIVE_TRIANGLES;
     desc.vertices = out;
     desc.debug_name = "emu64 CPU draw";
-    frame_draw(desc, id, m, replay.light_count() != 0, draw.gfx);
+    frame_draw(desc, id, ordinal, m, replay.light_count() != 0, draw.gfx);
 }
 
 void Recorder::rect(const Replay& replay, const Rect& rect) {
     if (scopes_.empty())
         return;
-    const uint64_t id = next_id(scope().meshes);
+    const uint32_t ordinal = take(scope().meshes, count_end);
+    uint64_t id = 0;
+    if (!id_of(scope(), ordinal, count_end, id))
+        return;
     const sl_emu64_gfx* c = rect.commands;
     const bool textured = (c[0].w0 >> 24) == G_TEXRECT;
     const uint32_t tile = static_cast<uint32_t>(c[0].w1 >> 24) & 7;
@@ -579,7 +642,7 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
         desc.vertices = positions;
     }
     desc.debug_name = textured ? "emu64 texture rectangle" : "emu64 fill rectangle";
-    frame_draw(desc, id, m, false, rect.commands);
+    frame_draw(desc, id, ordinal, m, false, rect.commands);
 }
 
 void Recorder::view(const Replay&) { dirty_ = true; }
@@ -587,29 +650,52 @@ void Recorder::view(const Replay&) { dirty_ = true; }
 void Recorder::owner(const Replay&, uint64_t owner) {
     if (scopes_.empty())
         return;
-    if (owner == 0) {
-        if (lost_ != 0) { // an open whose scope did not fit
-            --lost_;
-            return;
-        }
-        if (depth_ == 0) {
-            ++counts_.stray_closes;
-            return;
-        }
-        sl_owner_end(frame_);
-        --depth_;
-        ++serial_;
+    if (owner != 0) {
+        open(owner, false);
         return;
     }
+    Scope& s = scope();
+    if (s.skips != 0) { // a marker inside it that opened nothing
+        --s.skips;
+        return;
+    }
+    if (depth_ == 0) {
+        ++counts_.stray_closes;
+        return;
+    }
+    sl_owner_end(frame_);
+    --depth_;
+    if (!s.part)
+        ++serial_;
+}
+
+void Recorder::part(const Replay&, uint32_t part) {
+    if (scopes_.empty())
+        return;
+    // Outside every owner, or out of range, it opens nothing: what it holds keeps the enclosing ids.
+    if (depth_ == 0 || part >= part_end) {
+        ++counts_.stray_parts;
+        ++scope().skips;
+        return;
+    }
+    open(sl_emu64_part(scope().owner, part), true);
+}
+
+// Opens a scope of its own for an owner or a part, a part starting no stretch of lights. One whose scope does not
+// fit opens nothing, counted in refused, and the innermost scope skips its close.
+void Recorder::open(uint64_t owner, bool part) {
     if (depth_ + 1 >= scopes_.size() && !scopes_.emplace_back()) {
-        ++lost_;
+        ++counts_.refused;
+        ++scope().skips;
         return;
     }
     Scope& s = scopes_[++depth_];
     s.owner = owner;
-    s.instances = s.transforms = s.meshes = 0;
+    s.part = part;
+    s.instances = s.transforms = s.meshes = s.matrices = s.skips = 0;
     s.joints.clear();
-    ++serial_;
+    if (!part)
+        ++serial_;
     sl_owner_begin(frame_, owner);
 }
 

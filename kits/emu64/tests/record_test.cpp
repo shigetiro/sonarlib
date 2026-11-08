@@ -1,9 +1,10 @@
 // emu64's recorder (step 5) on the null sink: ids kept over two ticks, lighting, joints reused by their key, ids
 // outside owners, the counted cases, views, rectangles, an instance's textures section by section and the draws'
-// labels. Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX,
-// N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init, C_MTXOrtho, draw_rectangle and
-// fill_rectangle) and the step's rules; the frame hash is the one value taken from a run. The matrices hold small
-// integers and halves, so each product is exact.
+// labels, and step 9b's parts and texture matrices' ids. Each expected value is worked by hand from emu64.c in the
+// Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init,
+// C_MTXOrtho, draw_rectangle and fill_rectangle) and the step's rules; the frame hash is the one value taken from a
+// run. The matrices hold small integers and halves, so each product is exact.
+#include <sonar/emu64/emu64.h>
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
@@ -93,6 +94,8 @@ constexpr uint32_t mv_load = 0x03, proj_load = 0x06, proj_mul = 0x04;
 Gfx call(const std::vector<Gfx>& to) { return gfx(cmd(0xDE), addr(to.data())); }
 // An owner marker: a G_NOOP of tag SL_EMU64_TAG_OWNER, the owner in w1, 0 closing.
 Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
+// A part marker: a G_NOOP of tag SL_EMU64_TAG_PART, the part in w1; an owner marker of 0 closes it.
+Gfx part(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, id); }
 // G_MOVEWORD's G_MW_NUMLIGHT: the count times 24.
 Gfx numlight(uint32_t n) { return gfx(cmd(0xDB) | 0x02 << 16, n * 24); }
 // G_MOVEMEM's G_MV_LIGHT (10) for light n: offset (n + 1) * 3, so at = offset * 8 = (n + 1) * 24, idx = n and the
@@ -217,9 +220,10 @@ uint64_t problems() {
 }
 
 void check_counts(const emu64::RecordCounts& c, uint32_t stray_closes = 0, uint32_t open_owners = 0,
-                  uint32_t empty_tiles = 0) {
+                  uint32_t empty_tiles = 0, uint32_t stray_parts = 0) {
     CHECK_EQ(c.views_over, 0u);
     CHECK_EQ(c.stray_closes, stray_closes);
+    CHECK_EQ(c.stray_parts, stray_parts);
     CHECK_EQ(c.open_owners, open_owners);
     CHECK_EQ(c.singular_views, 0u);
     CHECK_EQ(c.empty_tiles, empty_tiles);
@@ -478,6 +482,182 @@ TEST_CASE("kit emu64 record: a joint's key is recorded once; ids outside owners 
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE(
+    "kit emu64 record: a part's ids are SL_ID(sl_emu64_part(owner, part), n), and forgetting the owner keeps them") {
+    Fixture f;
+    Scene scene(f);
+    const uint64_t p3 = sl_emu64_part(7, 3);
+    // Joints (7, 0), then part 3's (p3, 0) and (p3, 1), counted apart from its owner's, then (7, 1).
+    const std::vector<Gfx> parts = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        owner(7),
+        mtx(mv_load, scene.b),
+        call(scene.model), // (7, 0)
+        part(3),
+        mtx(mv_load, scene.a),
+        call(scene.model), // (p3, 0)
+        mtx(mv_load, scene.b),
+        call(scene.model), // (p3, 1): the part's own joints, so b anew
+        owner(0),
+        mtx(mv_load, scene.a),
+        call(scene.model), // (7, 1)
+        owner(0),
+        end_dl,
+    };
+    // The same joints with the part's owner opened directly: (7, 0), (7, 1), then (owner, 0) and (owner, 1).
+    const auto direct = [&](uint64_t part_owner) {
+        return std::vector<Gfx>{
+            mtx(proj_load, scene.pp),
+            mtx(proj_mul, scene.v),
+            owner(7),
+            mtx(mv_load, scene.b),
+            call(scene.model),
+            mtx(mv_load, scene.a),
+            call(scene.model),
+            owner(0),
+            owner(static_cast<uintptr_t>(part_owner)),
+            mtx(mv_load, scene.a),
+            call(scene.model),
+            mtx(mv_load, scene.b),
+            call(scene.model),
+            owner(0),
+            end_dl,
+        };
+    };
+    const std::vector<Gfx> same = direct(p3), other = direct(sl_emu64_part(7, 4));
+    f.add_static(parts);
+    f.add_static(same);
+    f.add_static(other);
+    sl_resolved_frame r;
+
+    // The part's ids are those of owner sl_emu64_part(7, 3): every transform matches.
+    check_counts(f.record(parts.data(), r));
+    check_counts(f.record(same.data(), r, 0.5f));
+    REQUIRE_EQ(r.xform_count, 4u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 4u);
+    // Part 4's are not: owner 7's two match, the other two are new.
+    check_counts(f.record(parts.data(), r));
+    check_counts(f.record(other.data(), r, 0.5f));
+    REQUIRE_EQ(r.xform_count, 4u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 2u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 2u);
+    CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_EQ(r.snaps[3], uint8_t{SL_SNAP_UNMATCHED});
+
+    // Forgetting owner 7 forgets its own transforms, 0 and 3, and not its part's; forgetting the part forgets 1 and 2.
+    check_counts(f.record(parts.data(), r));
+    REQUIRE_EQ(sl_xform_forget(7), SL_OK);
+    check_counts(f.record(parts.data(), r, 0.5f));
+    REQUIRE_EQ(r.xform_count, 4u);
+    const uint8_t owner_forgot[4] = {SL_SNAP_FORGET, SL_SNAP_NONE, SL_SNAP_NONE, SL_SNAP_FORGET};
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(r.snaps[i], owner_forgot[i]);
+    REQUIRE_EQ(sl_xform_forget(p3), SL_OK);
+    check_counts(f.record(parts.data(), r, 0.5f));
+    const uint8_t part_forgot[4] = {SL_SNAP_NONE, SL_SNAP_FORGET, SL_SNAP_FORGET, SL_SNAP_NONE};
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(r.snaps[i], part_forgot[i]);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: lights recorded in a part take its owner's ids, and a part marker records none again") {
+    Fixture f;
+    Scene scene(f);
+    // The lit CPU draw inside part 1 of owner 9: its frame mesh is the part's (sl_emu64_part(9, 1), 0), and the
+    // lights it records owner 9's (9, 0) and (9, 1).
+    const std::vector<Gfx> head = {
+        mtx(proj_load, scene.pp), mtx(proj_mul, scene.v), numlight(2), light(1, dir_light), light(2, scene.point.bytes),
+    };
+    std::vector<Gfx> in_part = head, in_owner = head, twice = head;
+    in_part.insert(in_part.end(), {owner(9), part(1), call(scene.transient), owner(0), owner(0), end_dl});
+    // The same draw in owner 9 itself: lights (9, 0) and (9, 1), frame mesh (9, 0).
+    in_owner.insert(in_owner.end(), {owner(9), call(scene.transient), owner(0), end_dl});
+    // The draw in owner 9, then again in its part 1: the lights are recorded once, for both.
+    twice.insert(twice.end(),
+                 {owner(9), call(scene.transient), part(1), call(scene.transient), owner(0), owner(0), end_dl});
+    f.add_static(in_part);
+    f.add_static(in_owner);
+    f.add_static(twice);
+    sl_resolved_frame r;
+
+    check_counts(f.record(in_part.data(), r));
+    check_counts(f.record(in_owner.data(), r, 0.5f));
+    REQUIRE_EQ(r.xform_count, 2u);
+    REQUIRE_EQ(r.light_count, 2u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 2u); // the lights matched
+    REQUIRE_EQ(r.frame_mesh_count, 1u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED}); // the frame mesh was the part's
+
+    check_counts(f.record(twice.data(), r));
+    REQUIRE_EQ(r.light_count, 2u);
+    REQUIRE_EQ(r.xform_count, 2u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    for (uint32_t d = 0; d < 2; ++d) {
+        REQUIRE_EQ(r.draws[d].desc.light_count, 2u);
+        CHECK_EQ(r.draws[d].desc.lights[0].id, 1u);
+        CHECK_EQ(r.draws[d].desc.lights[1].id, 2u);
+    }
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: stray, out-of-range and open parts and a stray close keep the enclosing ids") {
+    Fixture f;
+    Scene scene(f);
+    const uint64_t p2 = sl_emu64_part(8, 2);
+    const std::vector<Gfx> strays = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        part(5), // outside every owner: a stray part
+        mtx(mv_load, scene.b),
+        call(scene.model), // no id
+        owner(0),          // the stray part's close, which closes nothing
+        owner(7),
+        part(1u << 24), // out of range: a stray part
+        mtx(mv_load, scene.a),
+        call(scene.model), // (7, 0)
+        owner(0),          // its close, which closes nothing
+        mtx(mv_load, scene.b),
+        call(scene.model), // (7, 1)
+        owner(0),
+        owner(0), // a stray close
+        owner(8),
+        part(2),
+        mtx(mv_load, scene.a),
+        call(scene.model), // (p2, 0)
+        end_dl,            // part 2 and owner 8 left open
+    };
+    // The same draws without the strays.
+    const std::vector<Gfx> clean = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.b),
+        call(scene.model),
+        owner(7),
+        mtx(mv_load, scene.a),
+        call(scene.model),
+        mtx(mv_load, scene.b),
+        call(scene.model),
+        owner(0),
+        owner(static_cast<uintptr_t>(p2)),
+        mtx(mv_load, scene.a),
+        call(scene.model),
+        owner(0),
+        end_dl,
+    };
+    f.add_static(strays);
+    f.add_static(clean);
+    sl_resolved_frame r;
+    check_counts(f.record(strays.data(), r), 1, 2, 0, 2);
+    CHECK_EQ(problems(), 0u); // the owners core saw were balanced
+    check_counts(f.record(clean.data(), r, 0.5f));
+    REQUIRE_EQ(r.xform_count, 4u);
+    const uint8_t snaps[4] = {SL_SNAP_UNMATCHED, SL_SNAP_NONE, SL_SNAP_NONE, SL_SNAP_NONE};
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(r.snaps[i], snaps[i]);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit emu64 record: a joint scaled to 0 records its transform without a normal matrix, refusing nothing") {
     Fixture f;
     Scene scene(f);
@@ -730,6 +910,107 @@ TEST_CASE("kit emu64 record: each section of an instance draws with the textures
     CHECK(capture->draws[0].textures[0].hash != capture->draws[1].textures[0].hash);
     sl_capture_free(capture);
     CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: instances' and frame meshes' texture matrices take ids apart, in their owner's prefix") {
+    Fixture f;
+    // The textured model of the case above: two sections, each reading generator 0 through its texture matrix.
+    static const uint8_t wide[256] = {}, narrow[64] = {1};
+    const Gfx settilesize = gfx(cmd(0xF2) | 8 << 12 | 4, 0u << 24 | 132 << 12 | 32);
+    const Gfx modulate =
+        gfx(cmd(0xFC) | 1 << 20 | 4 << 15 | 7 << 12 | 7 << 9 | 1 << 5 | 4,
+            15u << 28 | 15u << 24 | 7u << 21 | 7u << 18 | 7u << 15 | 7u << 12 | 1u << 9 | 7u << 6 | 7u << 3 | 1u);
+    const std::vector<Gfx> model = {
+        modulate,
+        gfx(cmd(0xD7) | 1), // G_TEXTURE on, tile 0
+        gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 1 << 10 | 31, addr(wide)),
+        gfx(cmd(0xD2)),
+        settilesize,
+        vtx(0, 3, S),
+        tri1(0, 1, 2),
+        gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 0 << 10 | 15, addr(narrow)),
+        gfx(cmd(0xD2)),
+        settilesize,
+        tri1(0, 1, 2),
+        end_dl,
+    };
+    // A transient list: a CPU draw, textured by the image the model loaded last.
+    const std::vector<Gfx> transient = {vtx(0, 3, S), tri1(0, 1, 2), end_dl};
+    const N64Mtx pp = n64(pp_rows), b = n64(b_rows);
+    // Frame meshes at the same ordinals in owner 7 as its instances.
+    const std::vector<Gfx> list = {
+        mtx(proj_load, pp), //
+        mtx(mv_load, b),    //
+        owner(7),           //
+        call(model),        // instance (7, 0), two sections
+        call(model),        // instance (7, 1), two sections
+        call(transient),    // frame mesh (7, 0)
+        call(transient),    // frame mesh (7, 1)
+        owner(0),           //
+        owner(8),           //
+        call(model),        // instance (8, 0)
+        owner(0),           //
+        end_dl,
+    };
+    f.add_static(model);
+    f.add_static(S, 3);
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    check_counts(f.record(list.data(), r, 0.5f));
+    // Draws: instance (7, 0)'s two sections, (7, 1)'s two, the two CPU draws, then (8, 0)'s two. Transforms: owner
+    // 7's joint and its six texture matrices, then owner 8's joint and two; none shares an id.
+    REQUIRE_EQ(r.draw_count, 8u);
+    REQUIRE_EQ(r.frame_mesh_count, 2u);
+    REQUIRE_EQ(r.xform_count, 10u);
+    for (uint32_t d = 0; d < 8; ++d) {
+        REQUIRE_EQ(r.draws[d].desc.texture_xform_count, 1u);
+        CHECK(r.draws[d].desc.texture_xforms[0].id != 0u);
+    }
+    CHECK_EQ(r.snap_counts[SL_SNAP_DUPLICATE], 0u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 10u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_NONE});
+
+    // Forgetting owner 7 forgets its texture matrices, the frame meshes' with the instances', and not owner 8's.
+    REQUIRE_EQ(sl_xform_forget(7), SL_OK);
+    check_counts(f.record(list.data(), r, 0.5f));
+    REQUIRE_EQ(r.draw_count, 8u);
+    for (uint32_t d = 0; d < 8; ++d) {
+        REQUIRE_EQ(r.draws[d].desc.texture_xform_count, 1u);
+        CHECK_EQ(r.snaps[r.draws[d].desc.texture_xforms[0].id - 1],
+                 static_cast<uint8_t>(d < 6 ? SL_SNAP_FORGET : SL_SNAP_NONE));
+    }
+    CHECK_EQ(r.snap_counts[SL_SNAP_FORGET], 7u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 3u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: an ordinal past its range takes no id, refused, and a scope's count stops at its end") {
+    // A count takes ordinals up to its range's end and stays there, so it never wraps back into the range.
+    uint32_t count = (1u << 24) - 2;
+    CHECK_EQ(emu64::take(count, 1u << 24), (1u << 24) - 2);
+    CHECK_EQ(emu64::take(count, 1u << 24), (1u << 24) - 1);
+    CHECK_EQ(emu64::take(count, 1u << 24), 1u << 24);
+    CHECK_EQ(emu64::take(count, 1u << 24), 1u << 24);
+    CHECK_EQ(count, 1u << 24);
+    // Inside an owner an ordinal below its range's end takes SL_ID(owner, ordinal), and one from it none, refused:
+    // never an id of 0, for which core would take the owner's next ordinal. 2^24 would be SL_ID(owner, 0), sl_id_make
+    // keeping an ordinal's low 24 bits.
+    uint32_t refused = 0;
+    uint64_t id = 1;
+    CHECK(emu64::ordinal_id(true, 7, (1u << 23) - 1, 1u << 23, id, refused));
+    CHECK_EQ(id, SL_ID(7, (1u << 23) - 1));
+    CHECK(!emu64::ordinal_id(true, 7, 1u << 23, 1u << 23, id, refused));
+    CHECK_EQ(id, 0u);
+    CHECK(!emu64::ordinal_id(true, 7, 1u << 24, 1u << 24, id, refused));
+    CHECK_EQ(id, 0u);
+    CHECK_EQ(refused, 2u);
+    // Outside every owner nothing has an id, and nothing is refused.
+    id = 1;
+    CHECK(emu64::ordinal_id(false, 0, 1u << 24, 1u << 24, id, refused));
+    CHECK_EQ(id, 0u);
+    CHECK_EQ(refused, 2u);
 }
 
 TEST_CASE("kit emu64 record: the frame hash with integer owners is the same over two recordings, and pinned") {

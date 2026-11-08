@@ -195,7 +195,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 length(b.translation - a.translation) * (relative ? largest_scale(cur.trs[xb.root - 1].scale) : 1.0f);
             if (std::fabs(dot(a.rotation, b.rotation)) < max_turn_dot) {
                 xform_cause_[c.index] = SL_SNAP_ROTATION;
-            } else if (snap_distance_ > 0.0f &&
+            } else if (snap_distance_ > 0.0f && cur.places[c.index] &&
                        moved > snap_distance_ * std::max(1.0f, largest_scale(cur.trs[c.index].scale))) {
                 xform_cause_[c.index] = SL_SNAP_DISTANCE;
             } else {
@@ -295,8 +295,9 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         }
     // An instance's draw with an id matches by merge-join on (instance id, model, section), on the same terms, and
     // when its first transform blends. An id given to more than one instance in either frame, or whose owner was
-    // forgotten, matches nothing.
+    // forgotten or snapped, matches nothing.
     const uint64_t* forgets = cur.forgets.data();
+    const uint64_t* owner_snaps = cur.owner_snaps.data();
     for (uint32_t k = 0, j = 0; prev && k < cur.instance_sorted_count; ++k) {
         const InstanceKey& c = cur.instance_sorted[k];
         while (j < prev->instance_sorted_count && instance_before(prev->instance_sorted[j], c))
@@ -304,7 +305,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         if (j == prev->instance_sorted_count || instance_before(c, prev->instance_sorted[j]))
             continue;
         const InstanceKey& p = prev->instance_sorted[j];
-        if (c.repeated || p.repeated || std::binary_search(forgets, forgets + cur.forget_count, owner_prefix(c.id)))
+        if (c.repeated || p.repeated || std::binary_search(forgets, forgets + cur.forget_count, owner_prefix(c.id)) ||
+            std::binary_search(owner_snaps, owner_snaps + cur.owner_snap_count, owner_prefix(c.id)))
             continue;
         const sl_draw_desc& a = prev->draws[p.draw].desc;
         const sl_draw_desc& b = cur.draws[c.draw].desc;

@@ -1,7 +1,7 @@
 // emu64's recorder (rendering.md, Retained models): the replay's visitor, which records each task's events into a
 // frame as instances, transforms, normal matrices, lights, views and frame meshes. Everything is recorded in world
 // space under a view whose camera is emu64's position matrix, V, so that core's view-space values are GX's, and the
-// recorder gives every id itself, from the owner markers the frame's own lists hold. Game thread.
+// recorder gives every id itself, from the owner and part markers the frame's own lists hold. Game thread.
 #pragma once
 
 #include "replay.hpp"
@@ -21,7 +21,8 @@ namespace sonar::emu64 {
 struct RecordCounts {
     uint32_t views_over = 0;     // a view past max_views, whose draws are dropped
     uint32_t stray_closes = 0;   // an owner close with none open
-    uint32_t open_owners = 0;    // owners finish() closed
+    uint32_t stray_parts = 0;    // a part marker outside every owner, or with w1 from 2^24
+    uint32_t open_owners = 0;    // owners and parts finish() closed
     uint32_t singular_views = 0; // a V that cannot be inverted, replaced by the identity
     uint32_t empty_tiles = 0;    // a G_TEXRECT whose tile has a width or height of 0
     uint32_t refused = 0;        // a zero handle or a refusal from core
@@ -36,6 +37,13 @@ struct JointKey {
 
 bool operator==(const JointKey& a, const JointKey& b);
 
+// The next of a scope's count, which stops at end, so that it cannot wrap back into its range.
+uint32_t take(uint32_t& count, uint64_t end);
+// The id of a scope's ordinal below end: SL_ID(owner, ordinal) inside an owner (owned), 0 outside every owner.
+// Inside an owner an ordinal from end takes no id: false, counted in refused, for an id of 0 there would take the
+// next of the owner's own ordinals (sl_owner_begin), one the kit gives another transform.
+bool ordinal_id(bool owned, uint64_t owner, uint64_t ordinal, uint64_t end, uint64_t& id, uint32_t& refused);
+
 class Recorder final : public Visitor {
   public:
     // On a frame being recorded and the textures the replay's materials set up, which outlive it.
@@ -48,18 +56,23 @@ class Recorder final : public Visitor {
     void rect(const Replay& replay, const Rect& rect) override;
     void view(const Replay& replay) override;
     void owner(const Replay& replay, uint64_t owner) override;
+    void part(const Replay& replay, uint32_t part) override;
 
     // The copy clear (sl_emu64_set_clear): the first view this task adds clears colour and depth to these.
     void set_clear(const sl_vec4& color, float depth);
-    // Closes the owners left open, each counted in open_owners.
+    // Closes the owners and parts left open, each counted in open_owners.
     void finish();
     const RecordCounts& counts() const { return counts_; }
 
   private:
-    // The frame's scope, then one per open owner: its owner, its counts and its joints' transforms.
+    // The frame's scope, then one per open owner or part: its owner, its counts, its joints' transforms, and the
+    // markers inside it that opened nothing, whose closes it skips.
     struct Scope {
         uint64_t owner = 0;
+        bool part = false;
         uint32_t instances = 0, transforms = 0, meshes = 0;
+        uint32_t matrices = 0; // its instances' texture matrices so far, 2 a section
+        uint32_t skips = 0;
         HashMap<JointKey, sl_xform> joints;
     };
     // V, its inverse and its 3x3's inverse, for the V they were worked out from.
@@ -76,15 +89,17 @@ class Recorder final : public Visitor {
     };
 
     Scope& scope() { return scopes_[depth_]; }
-    uint64_t next_id(uint32_t& count);
+    Scope& owner_scope();
+    bool id_of(const Scope& s, uint64_t ordinal, uint64_t end, uint64_t& id);
+    void open(uint64_t owner, bool part);
     void refresh_space(const Replay& replay);
     bool world_view(const Replay& replay);
     bool ndc_view(const Replay& replay);
     bool append_view(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type, const Viewport& viewport,
                      const Scissor& scissor);
     bool record_lights(const Replay& replay);
-    bool texture_xforms(const sl_emu64_draw_material& m, uint64_t id, uint32_t base, sl_xform* out, uint32_t& count);
-    bool frame_draw(const sl_mesh_desc& mesh, uint64_t id, const sl_emu64_draw_material& m, bool lit,
+    bool texture_xforms(const sl_emu64_draw_material& m, uint64_t first, uint64_t end, sl_xform* out, uint32_t& count);
+    bool frame_draw(const sl_mesh_desc& mesh, uint64_t id, uint32_t ordinal, const sl_emu64_draw_material& m, bool lit,
                     const sl_emu64_gfx* gfx);
 
     sl_frame* frame_;
@@ -93,7 +108,6 @@ class Recorder final : public Visitor {
 
     Vector<Scope> scopes_;
     uint32_t depth_ = 0;
-    uint32_t lost_ = 0; // opens whose scope did not fit, whose closes are skipped
 
     Space space_{};
     bool space_set_ = false;
@@ -108,7 +122,7 @@ class Recorder final : public Visitor {
     float clear_depth_ = 1.0f;
 
     // The lights last recorded, and what they were recorded from: the stretch between owner markers (serial_), so
-    // an owner's lights take ids of its own.
+    // an owner's lights take ids of its own. Part markers start no stretch: a part's draws use its owner's lights.
     uint64_t serial_ = 0, light_serial_ = 0;
     uint32_t light_count_ = 0;
     Light light_from_[7]{};

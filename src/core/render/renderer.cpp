@@ -19,12 +19,13 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
            draws.resize(caps.draws) && combiner_params.resize(caps.draws) && draw_instances.resize(caps.draws) &&
            refs.resize(caps.xform_refs) && texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) &&
-           forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
-           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && sorted.resize(caps.xforms) &&
-           xform_draw.resize(caps.xforms) && next_draw.resize(caps.draws) && instance_sorted.resize(caps.draws) &&
-           order.resize(caps.draws) && batch.resize(caps.draws) && draw_keys.resize(caps.draws) &&
-           view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) && copies.resize(caps.copies) &&
-           copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
+           owner_snaps.resize(caps.snaps) && forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) &&
+           trs.resize(caps.xforms) && local.resize(caps.xforms) && snap_cause.resize(caps.xforms) &&
+           places.resize(caps.xforms) && sorted.resize(caps.xforms) && xform_draw.resize(caps.xforms) &&
+           next_draw.resize(caps.draws) && instance_sorted.resize(caps.draws) && order.resize(caps.draws) &&
+           batch.resize(caps.draws) && draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) &&
+           draw_ok.resize(caps.draws) && copies.resize(caps.copies) && copy_ok.resize(caps.copies) &&
+           mesh_descs.resize(caps.frame_meshes) &&
            mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
            mesh_ids.resize(caps.frame_meshes) && mesh_data.resize(caps.frame_mesh_bytes) &&
            mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes) &&
@@ -37,6 +38,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
+    owner_snap_count = 0;
     mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = normal_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
@@ -284,6 +286,10 @@ DrawState draw_state(const sl_draw_desc& d) {
     std::memcpy(s.color, &d.color, sizeof s.color);
     return s;
 }
+
+// A projection whose clip w does not depend on position, its last row (0, 0, 0, w): an orthographic view's, whose
+// units are its own (a screen's, a layout's or a font's), not the world's.
+bool orthographic(const sl_mat44& p) { return p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f; }
 
 bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
     const DrawState sa = draw_state(a), sb = draw_state(b);
@@ -1064,11 +1070,22 @@ sl_result Renderer::xform_snap(Frame* frame, uint64_t id) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (frame->snap_count == caps_.snaps) {
+    if (frame->snap_count + frame->owner_snap_count == caps_.snaps) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
     frame->snaps[frame->snap_count++] = id;
+    return SL_OK;
+}
+
+sl_result Renderer::owner_snap(Frame* frame, uint64_t owner) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (frame->snap_count + frame->owner_snap_count == caps_.snaps) {
+        count_overflow();
+        return SL_ERROR_BUSY;
+    }
+    frame->owner_snaps[frame->owner_snap_count++] = owner_prefix(sl_id_make(owner, 0));
     return SL_OK;
 }
 
@@ -1192,6 +1209,21 @@ void Renderer::prepare(Frame& f) {
         if (is_frame_mesh(draw.desc.mesh.id) && draw.desc.mesh.id <= f.mesh_count)
             mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
     }
+    // The transforms that place a draw in a perspective view: its own, and their roots. Only they snap by distance
+    // (match): the distance is the world's, and an orthographic view's units are its own.
+    uint8_t* places = f.places.data();
+    std::fill(places, places + f.xform_count, uint8_t{0});
+    for (uint32_t d = 0; d < f.draw_count; ++d) {
+        if (orthographic(f.views[f.draws[d].view.id - 1].camera.projection))
+            continue;
+        const sl_draw_desc& draw = f.draws[d].desc;
+        for (uint32_t r = 0; r < draw.xform_count; ++r) {
+            const uint32_t x = draw.xforms[r].id - 1;
+            places[x] = 1;
+            if (f.xforms[x].root)
+                places[f.xforms[x].root - 1] = 1;
+        }
+    }
     uint32_t* first_draw = f.xform_draw.data();
     std::fill(first_draw, first_draw + f.xform_count, UINT32_MAX);
     for (uint32_t d = f.draw_count; d-- > 0;) {
@@ -1223,12 +1255,17 @@ void Renderer::prepare(Frame& f) {
     }
     f.instance_sorted_count = k;
     const uint64_t* snaps = f.snaps.data();
+    const uint64_t* owner_snaps = f.owner_snaps.data();
     const uint64_t* forgets = f.forgets.data();
+    const auto snapped = [&](uint64_t id) {
+        return std::binary_search(snaps, snaps + f.snap_count, id) ||
+               std::binary_search(owner_snaps, owner_snaps + f.owner_snap_count, owner_prefix(id));
+    };
     for (uint32_t i = 0; i < f.xform_count; ++i) {
         const XformRecord& x = f.xforms[i];
         if (x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
             cause[i] = SL_SNAP_FORGET;
-        if ((x.flags & SL_XF_SNAP) || (x.id && std::binary_search(snaps, snaps + f.snap_count, x.id)))
+        if ((x.flags & SL_XF_SNAP) || (x.id && snapped(x.id)))
             cause[i] = SL_SNAP_EXPLICIT;
         if (f.snap_all)
             cause[i] = SL_SNAP_ALL;
@@ -1237,7 +1274,7 @@ void Renderer::prepare(Frame& f) {
         const uint64_t id = f.mesh_ids[i];
         if (id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(id)))
             mesh_cause[i] = SL_SNAP_FORGET;
-        if (id && std::binary_search(snaps, snaps + f.snap_count, id))
+        if (id && snapped(id))
             mesh_cause[i] = SL_SNAP_EXPLICIT;
         if (f.snap_all)
             mesh_cause[i] = SL_SNAP_ALL;
@@ -1271,8 +1308,9 @@ sl_result Renderer::submit(Frame* frame) {
     std::memcpy(frame->forgets.data(), forgets_.data(), sizeof(uint64_t) * forget_count_);
     frame->forget_count = forget_count_;
     forget_count_ = 0;
-    // The sink hashes snaps and forgets sorted, so the order they were given in does not count.
+    // The sink hashes snaps, owner snaps and forgets sorted, so the order they were given in does not count.
     std::sort(frame->snaps.data(), frame->snaps.data() + frame->snap_count);
+    std::sort(frame->owner_snaps.data(), frame->owner_snaps.data() + frame->owner_snap_count);
     std::sort(frame->forgets.data(), frame->forgets.data() + frame->forget_count);
     sink_->submitted(*frame, resources_);
     // The capture, after the sink's checks and before a worker derives the rest; the last one not taken is freed.

@@ -16,9 +16,11 @@
 //
 // The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws
 // with their texture bindings and combiner parameters, copies, frame meshes with their vertices' attribute values
-// and their indices, snaps and forgets. Each value is written little-endian
-// at its own size, floats by their bits (decisions.md D27), handles by their ids, and nothing else: no padding, no
-// pointers, no serials. The same frame hashes the same on every host.
+// and their indices, snaps and forgets; then, each only in a frame that has them, so that other frames hash as
+// before, the draws' instances, the normal matrices, and the owner snaps (sl_owner_snap), their count and their
+// sorted owners. Each value is written little-endian at its own size, floats by their bits (decisions.md D27),
+// handles by their ids, and nothing else: no padding, no pointers, no serials. The same frame hashes the same on
+// every host.
 #pragma once
 
 #include "render/sink.hpp"

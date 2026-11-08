@@ -138,7 +138,7 @@ SL_API void sl_clock_resume(void);
 SL_API int sl_clock_is_paused(void);
 /* Where an image presented at present_ns sits between the previous tick and the current one, from 0 (the previous
    tick's state) to 1 (the current tick's, reached at the next tick's deadline). It never extrapolates, and holds
-   still while paused. 1 when stopped and before the second tick. Any thread. */
+   still while paused. 1 when stopped and before the first tick. Any thread. */
 SL_API double sl_clock_alpha(uint64_t present_ns);
 /* When the next tick is due on the runtime's clock; UINT64_MAX while paused or stopped. Any thread. */
 SL_API uint64_t sl_tick_next_deadline_ns(void);

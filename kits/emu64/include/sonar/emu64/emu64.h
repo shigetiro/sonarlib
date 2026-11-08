@@ -15,6 +15,9 @@ SL_EXTERN_C_BEGIN
 
 typedef struct sl_emu64 sl_emu64;
 
+/* The owner of part `part` of an owner (gfx.h, SL_EMU64_TAG_PART), by which a port forgets or snaps the part. */
+static inline uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_id_make(owner, part); }
+
 #define SL_EMU64_VALIDATE 0x1u /* every use of a program hashes its ranges again (step 4a) */
 
 typedef struct sl_emu64_stats {
@@ -24,8 +27,11 @@ typedef struct sl_emu64_stats {
     uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them (step 4a) */
     uint64_t refused;                  /* step 4's other counts: aborts, bounds, stack overflows, loads past 127 */
     uint64_t view_overflows;           /* views past max_views */
-    uint32_t programs;                 /* alive */
-    uint32_t instances;                /* recorded by the last task */
+    /* closes with nothing open, part markers outside every owner or out of range, and owners and parts left open at
+       a task's end, which the recorder closes */
+    uint64_t strays;
+    uint32_t programs;  /* alive */
+    uint32_t instances; /* recorded by the last task */
 } sl_emu64_stats;
 
 /* Its own materials and textures objects, as emu64_init leaves them. NULL when out of memory. */
@@ -40,6 +46,11 @@ SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
 SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
 /* The owner is gone: sl_xform_forget(owner) before the next task. */
 SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);
+/* The owner jumped: sl_owner_snap(owner) in the next task's frame. A refusal, or a queue that cannot grow, counts
+   in refused. */
+SL_API void sl_emu64_snap(sl_emu64* emu, uint64_t owner);
+/* Nothing blends in the next task's frame: sl_frame_snap_all. */
+SL_API void sl_emu64_snap_all(sl_emu64* emu);
 /* GXSetCopyClear's colour (R in bits 24 to 31, then G, B, A) and depth (24 bits, 0xFFFFFF far): the first view
    each later task adds clears to them, colour and depth. Until it is called, no view clears. */
 SL_API void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z);

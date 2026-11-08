@@ -22,6 +22,13 @@ typedef struct sl_emu64_gfx {
    marker changes nothing it draws. */
 #define SL_EMU64_TAG_OWNER 0x53u
 
+/* A part marker: a G_NOOP of this tag whose w1 is from 0 to 2^24 - 1 opens part w1 of the innermost owner, as the
+   owner sl_emu64_part(owner, w1); an owner marker with w1 0 closes it. Parts nest, a part opened inside a part
+   being the enclosing part's: sl_emu64_part(sl_emu64_part(owner, outer), inner). A part marker outside every
+   owner, or with w1 from 2^24, opens nothing: what it holds keeps the enclosing owner's ids and counts, and its
+   close closes nothing; each counts in strays. emu64's dl_G_NOOP only logs an unknown tag. */
+#define SL_EMU64_TAG_PART 0x54u
+
 SL_EXTERN_C_END
 
 #endif

@@ -138,11 +138,12 @@ sl_mat34 world_of(const Body& b) {
     return {{{c, -s, 0.0f, b.x}, {s, c, 0.0f, b.y}, {0.0f, 0.0f, 1.0f, 0.0f}}};
 }
 
+// A perspective camera, so the transforms placing the views' draws snap by distance (an orthographic view's do not).
 sl_camera camera_at(float eye) {
     sl_camera c{};
     c.view = {{{1.0f, 0.0f, 0.0f, -eye}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, -10.0f}}};
     c.projection = {
-        {{0.05f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.05f, 0.0f, 0.0f}, {0.0f, 0.0f, -0.01f, 0.5f}, {0.0f, 0.0f, 0.0f, 1.0f}}};
+        {{0.75f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, -1.0f, -0.2f}, {0.0f, 0.0f, -1.0f, 0.0f}}};
     return c;
 }
 

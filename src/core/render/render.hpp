@@ -91,6 +91,7 @@ class Renderer {
     void owner_begin(Frame* frame, uint64_t owner);
     void owner_end(Frame* frame);
     sl_result xform_snap(Frame* frame, uint64_t id);
+    sl_result owner_snap(Frame* frame, uint64_t owner);
     sl_result camera_cut(Frame* frame, sl_view view);
     void snap_all(Frame* frame);
     sl_result forget(uint64_t owner);
@@ -150,8 +151,9 @@ class Renderer {
     void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
     // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids, each
-    // transform's own snap cause and the drawing order. Counts and logs ids set more than once as the frame's
-    // problems. On a worker, or on a thread waiting for it; never on two threads for one frame.
+    // transform's own snap cause, the transforms that place a draw and the drawing order. Counts and logs ids set more
+    // than once as the frame's problems. On a worker, or on a thread waiting for it; never on two threads for one
+    // frame.
     void prepare(Frame& frame);
     static void prepare_job(void* preparation);
     // Waits for the slot's preparation, counting a wait that was needed in waits and wait_ns.

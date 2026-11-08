@@ -1,7 +1,7 @@
 // emu64's replay (step 4b): compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX,
 // section materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX
-// lists and view changes, step 5's owner markers and joints' G_MTX addresses, and step 6j's G_SETCOMBINE as emu64's
-// rewrite of it. Each expected value is worked by
+// lists and view changes, step 5's owner markers and joints' G_MTX addresses, step 6j's G_SETCOMBINE as emu64's
+// rewrite of it, and step 9b's part markers. Each expected value is worked by
 // hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX,
 // set_position, setup_1tri_2tri_1quad, dl_G_CULLDL, guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL,
 // dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP, dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and
@@ -104,6 +104,8 @@ Gfx segment(uint32_t seg, uintptr_t base) { return gfx(cmd(0xDB) | 6u << 16 | se
 Gfx cull_dl(uint32_t first, uint32_t last) { return gfx(cmd(0x03) | first * 2, last * 2); }
 // An owner marker: a G_NOOP of tag SL_EMU64_TAG_OWNER, the owner in w1, 0 closing.
 Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
+// A part marker: a G_NOOP of tag SL_EMU64_TAG_PART, the part in w1.
+Gfx part(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, id); }
 
 const Gfx end_dl = gfx(cmd(0xDF));
 const Gfx fill_rect = gfx(cmd(0xF6));
@@ -192,6 +194,10 @@ class Recorder : public emu64::Visitor {
         owners.push_back(id);
         events.push_back('o');
     }
+    void part(const emu64::Replay&, uint32_t id) override {
+        parts.push_back(id);
+        events.push_back('p');
+    }
 
     std::vector<Instance> instances;
     std::vector<CpuDraw> draws;
@@ -199,6 +205,7 @@ class Recorder : public emu64::Visitor {
     std::vector<emu64::GxList> lists;
     std::vector<View> views;
     std::vector<uint64_t> owners;
+    std::vector<uint32_t> parts;
     std::vector<char> events;
 };
 
@@ -783,6 +790,34 @@ TEST_CASE("kit emu64 replay: owner markers reach the visitor in order and end mo
     CHECK_EQ(joint(r.instances[0], 0).address, uintptr_t{0});
     CHECK_EQ(joint(r.instances[1], 0).address, addr(&m1));
     CHECK_EQ(joint(r.instances[2], 0).address, addr(&m1));
+}
+
+TEST_CASE("kit emu64 replay: part markers reach the visitor with their w1 and end models") {
+    Fixture f;
+    const std::vector<Gfx> list = {
+        vtx(0, 3, S),             // 0
+        tri1(0, 1, 2),            // 1
+        part(3),                  // 2: ends the model
+        tri1(0, 1, 2),            // 3
+        part(0),                  // 4: part 0, not a close
+        tri1(0, 1, 2),            // 5
+        part(uintptr_t{1} << 24), // 6: out of range, but still a part marker
+        end_dl,
+    };
+    f.add_static(list);
+    f.add_static(S, 3);
+    const Recorder r = f.run(list.data());
+    CHECK_EQ(std::string(r.events.begin(), r.events.end()), std::string("ipipip"));
+    CHECK((r.parts == std::vector<uint32_t>{3, 0, 1u << 24}));
+    CHECK(r.owners.empty());
+    // A w1 past 2^32 - 1 reaches it as 2^32 - 1, so it stays out of range.
+    if constexpr (sizeof(uintptr_t) > 4) {
+        const std::vector<Gfx> wide = {part(static_cast<uintptr_t>(uint64_t{1} << 32)), end_dl};
+        f.add_static(wide);
+        const Recorder w = f.run(wide.data());
+        REQUIRE_EQ(w.parts.size(), size_t{1});
+        CHECK_EQ(w.parts[0], UINT32_MAX);
+    }
 }
 
 // G_SETCOMBINE's words for two modes, as gbi.h's gsDPSetCombineLERP lays them out. modulate: (TEXEL0 - 0) * SHADE + 0,

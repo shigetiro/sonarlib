@@ -104,6 +104,17 @@ sl_view_desc view_desc(uint64_t id = 0) {
     return desc;
 }
 
+// A perspective view's: its projection's last row (0, 0, -1, 0), clip w the depth. The transforms placing its draws
+// snap by distance; an orthographic view's, view_desc's identity among them, snap only by turn, marks and identity.
+sl_view_desc perspective_view_desc(uint64_t id = 0) {
+    sl_view_desc desc = view_desc(id);
+    desc.camera.projection.m[2][2] = -1.0f;
+    desc.camera.projection.m[2][3] = -0.2f;
+    desc.camera.projection.m[3][2] = -1.0f;
+    desc.camera.projection.m[3][3] = 0.0f;
+    return desc;
+}
+
 sl_draw_desc draw_desc(sl_mesh mesh, sl_material material, const sl_xform* xforms, uint32_t count) {
     sl_draw_desc desc{};
     desc.mesh = mesh;
@@ -1779,7 +1790,7 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
     auto record = [&](float step, bool cut, bool snap_everything, bool explicit_owner_ids) {
         sl_frame* f = sl_frame_begin();
         REQUIRE(f);
-        const sl_view_desc vd = view_desc();
+        const sl_view_desc vd = perspective_view_desc();
         const sl_view main_view = sl_frame_view(f, &vd);
         const sl_view other = sl_frame_view(f, &vd);
         sl_xform x[8];
@@ -2016,7 +2027,7 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
     auto frame = [&](float turn, uint64_t body_id) {
         sl_frame* f = sl_frame_begin();
         REQUIRE(f);
-        const sl_view_desc vd = view_desc();
+        const sl_view_desc vd = perspective_view_desc();
         const sl_view view = sl_frame_view(f, &vd);
         recorded[0] = place(0, 0, 0, turn);
         recorded[1] = recorded[0] * out_one;
@@ -3238,6 +3249,234 @@ TEST_CASE("an instance's id 0 is SL_ID(owner, n) with its own count, and outside
     CHECK_EQ(stats().problems, 0u);
 }
 
+TEST_CASE("sl_owner_snap snaps the owner's transforms, frame meshes and instances, set before or after it") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    // Joints SL_ID(1, n), then owner 9's two transforms, frame mesh and instance by its counts, then owner 10's
+    // transform. With `snap`, sl_owner_snap(9) comes between owner 9's two transforms.
+    const auto record = [&](float step, const sl_vec4& color, bool snap) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_xform j[3];
+        set_joints(f, j);
+        const Mat34 at = place(step, 0, 0);
+        sl_owner_begin(f, 9);
+        const sl_xform a = sl_xform_set(f, 0, &at, 0);
+        if (snap)
+            CHECK_EQ(sl_owner_snap(f, 9), SL_OK);
+        const sl_xform b = sl_xform_set(f, 0, &at, 0);
+        const sl_mesh_desc quad = quad_desc();
+        const sl_mesh quad_mesh = sl_frame_mesh(f, 0, &quad);
+        sl_instance_section s[3]{};
+        for (sl_instance_section& section : s)
+            section.color = &color;
+        sl_instance_desc id = instance_desc(model, j);
+        id.sections = s;
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        sl_owner_end(f);
+        const sl_xform c = sl_xform_set(f, SL_ID(10, 0), &at, 0);
+        const sl_draw_desc da = draw_desc(mesh, material, &a, 1);
+        const sl_draw_desc db = draw_desc(mesh, material, &b, 1);
+        const sl_draw_desc dq = draw_desc(quad_mesh, material, &a, 1);
+        const sl_draw_desc dc = draw_desc(mesh, material, &c, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &da), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &db), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &dq), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &dc), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    sl_resolved_frame r;
+
+    // Without the snap everything matches: the transforms and the frame mesh blend, and so do the instance's draws.
+    record(0, red, false);
+    record(1, white, false);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 6u);
+    REQUIRE_EQ(r.draw_count, 7u);
+    REQUIRE_EQ(r.frame_mesh_count, 1u);
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(r.snaps[i], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    for (uint32_t d = 0; d < 3; ++d)
+        CHECK_EQ(blended(r, d), 1);
+
+    // Owner 9 snapped after its first transform was set: all it has shows this frame, owner 10's still blends.
+    record(2, red, true);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(r.snaps[i], uint8_t{SL_SNAP_NONE}); // the instance's joints, owner 1's
+    CHECK_EQ(r.snaps[3], uint8_t{SL_SNAP_EXPLICIT});
+    CHECK_EQ(r.snaps[4], uint8_t{SL_SNAP_EXPLICIT});
+    CHECK_EQ(r.snaps[5], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.snap_counts[SL_SNAP_EXPLICIT], 2u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_EXPLICIT});
+    for (uint32_t d = 0; d < 3; ++d)
+        CHECK_EQ(blended(r, d), 0);
+    CHECK(same(r.xforms[3], place(2, 0, 0)));
+    CHECK_NEAR(r.xforms[5].m[0][3], 1.5, 1e-6);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("sl_owner_snap and sl_xform_snap share max_snaps") {
+    sl_render_desc desc = Library::hashing();
+    desc.max_snaps = 2;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // One call of each, then either is refused; the next frame starts again.
+    for (const bool owner_last : {false, true}) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        CHECK_EQ(sl_owner_snap(f, 3), SL_OK);
+        CHECK_EQ(sl_xform_snap(f, SL_ID(4, 0)), SL_OK);
+        const uint64_t overflows = stats().overflows;
+        CHECK_EQ(owner_last ? sl_owner_snap(f, 5) : sl_xform_snap(f, SL_ID(5, 0)), SL_ERROR_BUSY);
+        CHECK_EQ(stats().overflows, overflows + 1);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    CHECK_EQ(sl_owner_snap(nullptr, 3), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().overflows, 2u);
+}
+
+TEST_CASE("the snap distance applies only to transforms that place a draw") {
+    sl_render_desc desc = Library::hashing();
+    desc.snap_distance = 10.0f;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    // Each transform moves 50 a frame: a light's, a texture matrix, one no draw uses, one of a draw's, and the root
+    // of a joint a draw uses, which moves with it.
+    const auto record = [&](float step) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = perspective_view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 at = place(step * 50, 0, 0);
+        sl_light_desc ld{};
+        ld.xform = sl_xform_set(f, SL_ID(1, 0), &at, 0);
+        const sl_light light = sl_frame_light(f, &ld);
+        const sl_xform texture = sl_xform_set(f, SL_ID(1, 1), &at, 0);
+        sl_xform_set(f, SL_ID(1, 2), &at, 0);
+        const sl_xform placed = sl_xform_set(f, SL_ID(1, 3), &at, 0);
+        const sl_xform root = sl_xform_set(f, SL_ID(1, 4), &at, 0);
+        const Mat34 above = place(step * 50, 1, 0);
+        const sl_xform joint = sl_xform_set_joint(f, SL_ID(1, 5), &above, root, 0);
+        sl_draw_desc d = draw_desc(mesh, material, &placed, 1);
+        d.texture_xforms = &texture;
+        d.texture_xform_count = 1;
+        d.lights = &light;
+        d.light_count = 1;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        const sl_draw_desc by_joint = draw_desc(mesh, material, &joint, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &by_joint), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    record(0);
+    record(1);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 6u);
+    const uint8_t causes[6] = {SL_SNAP_NONE,     SL_SNAP_NONE,     SL_SNAP_NONE,
+                               SL_SNAP_DISTANCE, SL_SNAP_DISTANCE, SL_SNAP_NONE};
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(r.snaps[i], causes[i]);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_NEAR(r.xforms[i].m[0][3], 25.0, 1e-5);
+    CHECK_NEAR(r.xforms[3].m[0][3], 50.0, 1e-5);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("the snap distance applies only in perspective views") {
+    sl_render_desc desc = Library::hashing();
+    desc.snap_distance = 10.0f;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    // Each transform moves 50 a frame: one placing a draw in an orthographic view, one placing a draw in a
+    // perspective view, and one placing a draw in each.
+    const auto record = [&](float step) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc od = view_desc();
+        const sl_view ortho = sl_frame_view(f, &od);
+        const sl_view_desc pd = perspective_view_desc();
+        const sl_view perspective = sl_frame_view(f, &pd);
+        const Mat34 at = place(step * 50, 0, 0);
+        const sl_xform flat = sl_xform_set(f, SL_ID(1, 0), &at, 0);
+        const sl_xform deep = sl_xform_set(f, SL_ID(1, 1), &at, 0);
+        const sl_xform both = sl_xform_set(f, SL_ID(1, 2), &at, 0);
+        const sl_draw_desc a = draw_desc(mesh, material, &flat, 1);
+        CHECK_EQ(sl_frame_draw(f, ortho, &a), SL_OK);
+        const sl_draw_desc b = draw_desc(mesh, material, &deep, 1);
+        CHECK_EQ(sl_frame_draw(f, perspective, &b), SL_OK);
+        const sl_draw_desc c = draw_desc(mesh, material, &both, 1);
+        CHECK_EQ(sl_frame_draw(f, ortho, &c), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, perspective, &c), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    record(0);
+    record(1);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 3u);
+    CHECK_EQ(r.snaps[0], SL_SNAP_NONE);
+    CHECK_EQ(r.snaps[1], SL_SNAP_DISTANCE);
+    CHECK_EQ(r.snaps[2], SL_SNAP_DISTANCE);
+    CHECK_NEAR(r.xforms[0].m[0][3], 25.0, 1e-5);
+    CHECK_NEAR(r.xforms[1].m[0][3], 50.0, 1e-5);
+    CHECK_NEAR(r.xforms[2].m[0][3], 50.0, 1e-5);
+    CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("an orthographic view cuts by turns alone") {
+    sl_render_desc desc = Library::hashing();
+    desc.snap_distance = 10.0f;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    // Eight transforms, each placing a draw in an orthographic view, moving 50 a frame and turning by `turn`.
+    constexpr uint32_t count = 8;
+    const auto record = [&](float step, float turn) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        for (uint32_t i = 0; i < count; ++i) {
+            const Mat34 at = place(step * 50 + static_cast<float>(i), 0, 0, turn);
+            const sl_xform x = sl_xform_set(f, SL_ID(2, i), &at, 0);
+            const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        }
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    // All of them moving far in a frame: no cut, and each blends.
+    record(0, 0);
+    record(1, 0);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, count);
+    for (uint32_t i = 0; i < count; ++i) {
+        CHECK_EQ(r.snaps[i], SL_SNAP_NONE);
+        CHECK_NEAR(r.xforms[i].m[0][3], 25.0 + i, 1e-4);
+    }
+    // All of them turning past 90 degrees in a frame: a cut nobody marked.
+    record(1, 2.0f);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, count);
+    for (uint32_t i = 0; i < count; ++i)
+        CHECK_EQ(r.snaps[i], SL_SNAP_AUTO_CUT);
+    CHECK_EQ(stats().problems, 0u);
+}
+
 TEST_CASE("models refuse what they cannot draw, instances what sl_frame_draw refuses, and nothing is half recorded") {
     sl_model_section section{};
     section.material = sl_material{1};
@@ -3593,6 +3832,40 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         (void)record(1.0f, false);
         CHECK_EQ(sl_render_frame_hash(), 0u); // hashing is off
     }
+}
+
+TEST_CASE("the hash is unchanged without owner snaps, and covers them with") {
+    // One draw by owner 3's transform, with these owner snaps after it.
+    auto record = [](std::initializer_list<uint64_t> owners) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_owner_begin(f, 3);
+        const Mat34 at(0.6f, 0.0f, 0.8f, 1.0f, 0.0f, 1.0f, 0.0f, 2.0f, -0.8f, 0.0f, 0.6f, 3.0f);
+        const sl_xform x = sl_xform_set(f, 0, &at, 0);
+        sl_owner_end(f);
+        const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        for (const uint64_t owner : owners)
+            CHECK_EQ(sl_owner_snap(f, owner), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        CHECK_EQ(stats().problems, 0u);
+        return sl_render_frame_hash();
+    };
+    // Pinned from before sl_owner_snap: a frame without owner snaps hashes as it did.
+    constexpr uint64_t without = 0x3c5d8894d6270399ull;
+    const uint64_t three = record({3}), four = record({4}), both = record({3, 4});
+    CHECK_EQ(record({}), without);
+    CHECK(three != without);
+    CHECK(four != three);
+    CHECK(both != three);
+    CHECK(both != four);
+    CHECK_EQ(record({4, 3}), both); // owner snaps are a set
 }
 
 TEST_CASE("each view draws in turn, order-independent runs grouped by state and the rest in place") {

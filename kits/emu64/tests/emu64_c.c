@@ -1,6 +1,6 @@
 /* Compiled as C11: emu64/emu64.h must be valid C, because emu64's C glue calls it. With the render module running,
-   makes an emu64 that validates, records a task of one static G_ENDDL into a frame, marks the list written, which
-   drops its program, and reads the stats. */
+   makes an emu64 that validates, records a task of one static G_ENDDL into a frame after a forget and marks, marks
+   the list written, which drops its program, and reads the stats. */
 #include <sonar/emu64/emu64.h>
 
 int sl_test_emu64_c(void);
@@ -17,13 +17,16 @@ int sl_test_emu64_c(void) {
         return 1;
     }
     sl_emu64_forget(emu, 5);
+    sl_emu64_snap(emu, sl_emu64_part(5, 1));
+    sl_emu64_snap_all(emu);
     sl_emu64_task(emu, frame, list);
     int failed = sl_frame_submit(frame) != SL_OK;
     sl_emu64_written(emu, list, list + 1);
     sl_emu64_refresh(emu);
     sl_emu64_stats stats;
     sl_emu64_get_stats(emu, &stats);
-    failed = failed || stats.compiles != 1 || stats.programs != 0 || stats.instances != 0 || stats.refused != 0;
+    failed = failed || stats.compiles != 1 || stats.programs != 0 || stats.instances != 0 || stats.refused != 0 ||
+             stats.strays != 0;
     sl_emu64_destroy(emu);
     return failed;
 }

@@ -226,6 +226,11 @@ sl_result sl_xform_snap(sl_frame* frame, uint64_t id) {
     return r ? r->xform_snap(frame, id) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_owner_snap(sl_frame* frame, uint64_t owner) {
+    Use r;
+    return r ? r->owner_snap(frame, owner) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_camera_cut(sl_frame* frame, sl_view view) {
     Use r;
     return r ? r->camera_cut(frame, view) : SL_ERROR_NOT_INITIALIZED;

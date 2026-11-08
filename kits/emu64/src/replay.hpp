@@ -127,6 +127,7 @@ class Visitor {
     virtual void gx_list(const Replay& replay, const GxList& list);
     virtual void view(const Replay& replay); // after a projection G_MTX, G_MV_VIEWPORT and G_SETSCISSOR
     virtual void owner(const Replay& replay, uint64_t owner); // an owner marker: its w1, 0 closing
+    virtual void part(const Replay& replay, uint32_t part);   // a part marker: its w1, any past 2^32 - 1 as 2^32 - 1
 };
 
 class Replay {

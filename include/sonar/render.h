@@ -158,7 +158,8 @@ typedef struct sl_render_desc {
     uint32_t max_xforms;       /* per frame; 0: 4096 */
     uint32_t max_xform_refs;   /* per frame: the transforms all draws name together; 0: 2 * max_draws */
     uint32_t max_texture_refs; /* per frame: the texture bindings all draws make together; 0: max_draws */
-    uint32_t max_snaps;        /* per frame: sl_xform_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    /* per frame: sl_xform_snap and sl_owner_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    uint32_t max_snaps;
     uint32_t max_copies;       /* per frame: sl_frame_copy calls; 0: 64 */
     uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
     uint32_t max_frame_meshes; /* per frame: sl_frame_mesh calls; 0: 256 */
@@ -179,9 +180,11 @@ typedef struct sl_render_desc {
     /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
        most below it that it can (sl_render_get_samples). */
     uint32_t samples;
-    uint32_t flags;      /* SL_RENDER_* */
-    float snap_distance; /* a matched transform that moves further than this, times the larger of 1 and its largest
-                            scale, snaps; 0: never by distance */
+    uint32_t flags; /* SL_RENDER_* */
+    /* a matched transform that places a draw in a perspective view (one of its transforms, or such a joint's root)
+       and moves further than this, times the larger of 1 and its largest scale, snaps; orthographic views snap only
+       by turn, marks and identity; 0: never by distance */
+    float snap_distance;
     const char* pipeline_cache; /* the GPU sink's pipeline list, a host path (rendering.md, Pipelines); NULL:
                                    "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
     uint32_t max_models;        /* live and pending release at once; 0: 4096 */
@@ -1199,7 +1202,7 @@ typedef struct sl_instance_desc {
    With an id, each of its draws matches the previous frame's draw of the same instance id, model and section,
    whatever order the instances were recorded in, and blends when both draw the same range of the same mesh in the
    same material and its first transform blends. An id given to more than one instance in a frame matches nothing
-   in it or in the next frame. sl_xform_forget stops an owner's instances matching.
+   in it or in the next frame. sl_xform_forget and sl_owner_snap stop an owner's instances matching.
 
    SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view not of this frame, a zero, stale or released model, a
    joint_count other than the model's, a zero joint or one not of this frame, and an instance section's texture, texture
@@ -1213,10 +1216,10 @@ SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_insta
    invalid. The handle draws it in this frame only, as sl_draw_desc.mesh. `id` is its identity, as a transform's: 0
    inside an owner gives SL_ID(owner, n), n counting that owner's frame meshes from 0 apart from its transforms, and
    0 outside any owner gives none. The presenter matches it with the previous frame's mesh of the same id, vertex
-   count, stride and attributes (sl_resolved_frame.previous_frame_meshes). sl_xform_snap, sl_xform_forget,
-   sl_frame_snap_all and a cut of a view that draws it snap it as they snap a transform. The zero handle when the
-   frame is not the one being recorded or the desc is NULL or invalid, and, counted as an overflow, when the frame
-   has max_frame_meshes meshes or its data would pass max_frame_mesh_bytes. Game thread. */
+   count, stride and attributes (sl_resolved_frame.previous_frame_meshes). sl_xform_snap, sl_owner_snap,
+   sl_xform_forget, sl_frame_snap_all and a cut of a view that draws it snap it as they snap a transform. The zero
+   handle when the frame is not the one being recorded or the desc is NULL or invalid, and, counted as an overflow,
+   when the frame has max_frame_meshes meshes or its data would pass max_frame_mesh_bytes. Game thread. */
 SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
 
 /* One particle of a particle set (sl_frame_particles): a quad facing the camera, centered on its position. */
@@ -1313,6 +1316,11 @@ SL_API void sl_owner_end(sl_frame* frame);
    with it, this frame's vertices. Applies wherever the id is set in the frame, before or after this call.
    SL_ERROR_BUSY past max_snaps. Game thread. */
 SL_API sl_result sl_xform_snap(sl_frame* frame, uint64_t id);
+/* Every transform, frame mesh and instance of SL_ID(owner, n) in this frame shows this frame unblended, as
+   sl_xform_snap shows one: an owner that jumped. Applies wherever they are set in the frame, before or after this
+   call. Any owner, 0 included. SL_ERROR_BUSY past max_snaps calls of it and sl_xform_snap together in a frame;
+   SL_ERROR_INVALID_ARGUMENT for a frame not being recorded. Game thread. */
+SL_API sl_result sl_owner_snap(sl_frame* frame, uint64_t owner);
 /* The view's camera jumped: its camera, and every transform and frame mesh its draws use, show this frame
    unblended. Game thread. */
 SL_API sl_result sl_camera_cut(sl_frame* frame, sl_view view);
@@ -1334,7 +1342,7 @@ SL_API sl_result sl_frame_submit(sl_frame* frame);
 typedef enum sl_snap_cause {
     SL_SNAP_NONE = 0,      /* blended */
     SL_SNAP_UNMATCHED = 1, /* no id, or nothing with its id in the previous frame (a frame mesh: and its layout) */
-    SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap or SL_XF_SNAP */
+    SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap, sl_owner_snap or SL_XF_SNAP */
     SL_SNAP_FORGET = 3,    /* sl_xform_forget on its owner */
     SL_SNAP_CUT = 4,       /* a draw in a cut view uses it */
     SL_SNAP_ALL = 5,       /* sl_frame_snap_all */

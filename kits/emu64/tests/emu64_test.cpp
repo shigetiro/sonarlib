@@ -2,7 +2,7 @@
 // kept over tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the
 // counted cases and NULL arguments. Each expected value is worked by hand from emu64.c in the Animal Crossing
 // decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
-// run.
+// run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -19,10 +19,11 @@ namespace {
 
 using Gfx = sl_emu64_gfx;
 
-// sl_init and the null sink's render module for one test case, with max_views views a frame; sl_shutdown at its end.
+// sl_init and the null sink's render module for one test case, with max_views views and max_snaps snaps a frame;
+// sl_shutdown at its end.
 class Library {
   public:
-    explicit Library(uint32_t max_views = 0) {
+    explicit Library(uint32_t max_views = 0, uint32_t max_snaps = 0) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "kit-emu64-test";
@@ -31,6 +32,7 @@ class Library {
         REQUIRE_EQ(sl_init(&init), SL_OK);
         sl_render_desc desc{};
         desc.max_views = max_views;
+        desc.max_snaps = max_snaps;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -91,6 +93,8 @@ constexpr uint32_t mv_load = 0x03, proj_load = 0x06, proj_mul = 0x04;
 Gfx call(const std::vector<Gfx>& to) { return gfx(cmd(0xDE), addr(to.data())); }
 // An owner marker: a G_NOOP of tag SL_EMU64_TAG_OWNER, the owner in w1, 0 closing.
 Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
+// A part marker: a G_NOOP of tag SL_EMU64_TAG_PART, the part in w1; an owner marker of 0 closes it.
+Gfx part(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, id); }
 Gfx prim(uint32_t color) { return gfx(cmd(0xFA), color); } // G_SETPRIMCOLOR
 // gsDPFillRectangle(ulx, uly, lrx, lry): the lower right in w0, the upper left in w1.
 Gfx fill(uint32_t ulx, uint32_t uly, uint32_t lrx, uint32_t lry) {
@@ -326,6 +330,165 @@ TEST_CASE("kit emu64: a forgotten owner's instance does not match in the frame a
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit emu64: texture matrices snap with their owner after sl_emu64_forget, sl_emu64_snap and snap_all") {
+    Library library;
+    Emu e;
+    Scene scene;
+    // A model reading generator 0 through its texture matrix: gsDPSetCombineLERP(TEXEL0, 0, SHADE, 0, 0, 0, 0,
+    // TEXEL0) in both cycles, G_TEXTURE on for tile 0, and an I8 image of 16 x 4 loaded into it.
+    static const uint8_t image[64] = {1};
+    const std::vector<Gfx> model = {
+        gfx(cmd(0xFC) | 1 << 20 | 4 << 15 | 7 << 12 | 7 << 9 | 1 << 5 | 4,
+            15u << 28 | 15u << 24 | 7u << 21 | 7u << 18 | 7u << 15 | 7u << 12 | 1u << 9 | 7u << 6 | 7u << 3 | 1u),
+        gfx(cmd(0xD7) | 1),
+        gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 0 << 10 | 15, addr(image)),
+        gfx(cmd(0xD2)),
+        gfx(cmd(0xF2) | 8 << 12 | 4, 0u << 24 | 132 << 12 | 32),
+        vtx(0, 3, scene.verts.data()),
+        tri1(0, 1, 2),
+        end_dl,
+    };
+    // A list outside every range: a CPU draw, through the same texture matrix.
+    const std::vector<Gfx> transient = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    // Owner 1: its joint, then the instance's texture matrix and the frame mesh's; owner 2: its joint and the
+    // instance's. Transforms 0 to 2 are owner 1's, 3 and 4 owner 2's.
+    const std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        owner(1),
+        mtx(mv_load, scene.a),
+        call(model),
+        call(transient),
+        owner(0),
+        owner(2),
+        mtx(mv_load, scene.b),
+        call(model),
+        owner(0),
+        end_dl,
+    };
+    add_static(e.emu, list);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    const auto check = [&](uint8_t first) {
+        REQUIRE_EQ(r.xform_count, 5u);
+        REQUIRE_EQ(r.draw_count, 3u);
+        for (uint32_t d = 0; d < 3; ++d) {
+            REQUIRE_EQ(r.draws[d].desc.texture_xform_count, 1u);
+            CHECK_EQ(r.draws[d].desc.texture_xforms[0].id, d + (d == 2 ? 3u : 2u)); // 2, 3 and 5: handles
+        }
+        for (uint32_t i = 0; i < 5; ++i)
+            CHECK_EQ(r.snaps[i], i < 3 ? first : uint8_t{SL_SNAP_NONE});
+        REQUIRE_EQ(r.frame_mesh_count, 1u);
+        CHECK_EQ(r.frame_mesh_snaps[0], first);
+    };
+
+    task(e.emu, list.data(), r);
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_NONE);
+    sl_emu64_forget(e.emu, 1);
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_FORGET);
+    sl_emu64_snap(e.emu, 1);
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_EXPLICIT);
+    // A mark is for the next task alone.
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_NONE);
+    sl_emu64_snap_all(e.emu);
+    task(e.emu, list.data(), r, 0.5f);
+    REQUIRE_EQ(r.xform_count, 5u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ALL], 5u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_ALL});
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_NONE);
+    CHECK_EQ(stats(e.emu).refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: the marks apply to the next task in the order queued, a refusal counted in refused") {
+    Library library(0, 2);
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    // Owners 1 to 4, each one joint: transform i is owner i + 1's.
+    std::vector<Gfx> list = {mtx(proj_load, scene.pp), mtx(proj_mul, scene.v), mtx(mv_load, scene.a)};
+    for (uintptr_t o = 1; o <= 4; ++o)
+        list.insert(list.end(), {owner(o), call(model), owner(0)});
+    list.push_back(end_dl);
+    add_static(e.emu, list);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    const auto check = [&](const uint8_t (&causes)[4]) {
+        REQUIRE_EQ(r.xform_count, 4u);
+        for (uint32_t i = 0; i < 4; ++i)
+            CHECK_EQ(r.snaps[i], causes[i]);
+    };
+    task(e.emu, list.data(), r);
+
+    // max_snaps 2: the first two snaps queued are taken, the third refused.
+    sl_emu64_snap(e.emu, 3);
+    sl_emu64_snap(e.emu, 1);
+    sl_emu64_snap(e.emu, 2);
+    task(e.emu, list.data(), r, 0.5f);
+    check({SL_SNAP_EXPLICIT, SL_SNAP_NONE, SL_SNAP_EXPLICIT, SL_SNAP_NONE});
+    CHECK_EQ(stats(e.emu).refused, 1u);
+    CHECK_EQ(problems(), 1u); // core's overflow
+
+    // The forgets go first, within their own max_snaps, and leave the snaps theirs; the snap-all last.
+    sl_emu64_forget(e.emu, 4);
+    sl_emu64_forget(e.emu, 2);
+    sl_emu64_snap(e.emu, 1);
+    sl_emu64_snap(e.emu, 3);
+    task(e.emu, list.data(), r, 0.5f);
+    check({SL_SNAP_EXPLICIT, SL_SNAP_FORGET, SL_SNAP_EXPLICIT, SL_SNAP_FORGET});
+    sl_emu64_snap(e.emu, 1);
+    sl_emu64_snap_all(e.emu);
+    task(e.emu, list.data(), r, 0.5f);
+    check({SL_SNAP_ALL, SL_SNAP_ALL, SL_SNAP_ALL, SL_SNAP_ALL});
+    task(e.emu, list.data(), r, 0.5f);
+    check({SL_SNAP_NONE, SL_SNAP_NONE, SL_SNAP_NONE, SL_SNAP_NONE});
+    CHECK_EQ(stats(e.emu).refused, 1u);
+    CHECK_EQ(problems(), 1u);
+}
+
+TEST_CASE("kit emu64: a stray part, an out-of-range part, a stray close and a part left open count in strays") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),
+        part(1), // outside every owner: 1
+        owner(0),
+        owner(5),
+        part(1u << 24), // out of range: 2
+        call(model),
+        owner(0),
+        owner(0),
+        owner(0), // a stray close: 3
+        owner(6),
+        part(1),
+        call(model),
+        end_dl, // part 1 and owner 6 left open: 5
+    };
+    add_static(e.emu, list);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    task(e.emu, list.data(), r);
+    sl_emu64_stats s = stats(e.emu);
+    CHECK_EQ(s.strays, 5u);
+    CHECK_EQ(s.refused, 0u);
+    task(e.emu, list.data(), r);
+    s = stats(e.emu);
+    CHECK_EQ(s.strays, 10u);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit emu64: a vertex hole, a CPU draw, an abort and a view past max_views each count once") {
     Library library(1);
     Emu e;
@@ -465,6 +628,8 @@ TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
     sl_emu64_written(nullptr, list.data(), list.data() + list.size());
     sl_emu64_task(nullptr, frame, list.data());
     sl_emu64_forget(nullptr, 1);
+    sl_emu64_snap(nullptr, 1);
+    sl_emu64_snap_all(nullptr);
     sl_emu64_refresh(nullptr);
     sl_emu64_set_clear(nullptr, 0xFF000080u, 0xFFFFFFu);
     sl_emu64_get_stats(nullptr, nullptr);

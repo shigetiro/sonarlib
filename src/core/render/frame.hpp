@@ -106,6 +106,7 @@ struct sl_frame {
     uint32_t ref_count = 0;
     uint32_t texture_ref_count = 0;
     uint32_t snap_count = 0;
+    uint32_t owner_snap_count = 0;
     uint32_t forget_count = 0;
     uint32_t copy_count = 0;
     uint32_t light_count = 0;
@@ -135,8 +136,9 @@ struct sl_frame {
     sonar::Vector<sl_copy_desc> copies;
     sonar::Vector<sl_light_desc> lights;
     sonar::Vector<sl_light> light_refs;
-    sonar::Vector<uint64_t> snaps;   // ids, as sl_xform_snap gave them
-    sonar::Vector<uint64_t> forgets; // owner prefixes (the id >> 24), from sl_xform_forget before submit
+    sonar::Vector<uint64_t> snaps;       // ids, as sl_xform_snap gave them
+    sonar::Vector<uint64_t> owner_snaps; // owner prefixes (the id >> 24), from sl_owner_snap
+    sonar::Vector<uint64_t> forgets;     // owner prefixes, from sl_xform_forget before submit
     // The frame's own meshes (sl_frame_mesh), each with its id. mesh_descs[i].attributes points at
     // mesh_attributes[i * SL_MESH_MAX_ATTRIBUTES], its data into mesh_data; its debug_name is NULL.
     sonar::Vector<sl_mesh_desc> mesh_descs;
@@ -154,6 +156,7 @@ struct sl_frame {
     sonar::Vector<sonar::Trs> trs;                // each transform decomposed
     sonar::Vector<sonar::Trs> local;              // each joint's transform relative to its root, decomposed
     sonar::Vector<uint8_t> snap_cause;            // sl_snap_cause from this frame alone; SL_SNAP_NONE when it may blend
+    sonar::Vector<uint8_t> places;                // 1: places a draw in a perspective view, so may snap by distance
     sonar::Vector<sonar::render::IdIndex> sorted; // transforms with an id, by id then index
     uint32_t sorted_count = 0;
     sonar::Vector<uint8_t> mesh_snap_cause;            // per frame mesh, as snap_cause

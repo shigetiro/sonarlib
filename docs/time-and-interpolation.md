@@ -139,7 +139,7 @@ Identity is a 64-bit key made of an owner and an ordinal. It comes from three so
 
    Everything drawn inside a boundary takes the owner's identity plus its ordinal within that owner's draws: a transform, a frame mesh or an instance recorded there with id 0 gets `SL_ID(owner, n)`, each of the three counting its own n from 0. This covers game seam files and transitional GX front-end draws. Animal Crossing uses the Zelda64 engine's matrix stack and display-list macros (`Matrix_push`, `OPEN_DISP`), so this is the same scheme Ship of Harkinian and Zelda64Recomp use.
 
-   `kits/emu64` reads owner markers in the frame's display lists, and in M6 ([roadmap.md](roadmap.md), Step specs, step 6g) Animal Crossing's port writes them at `Actor_draw`. An owner is the actor's arena offset, so ids hold from run to run. Within it, instances count in recording order; transforms count by the order their joints' keys (the matrix address, the joint's matrices and the camera) first appear, with the lights' transforms in the same count; frame meshes, for draws emu64 works out on the CPU and for rectangles, count in recording order; texture matrices take ids made from their instance and section, or from their frame mesh. Draws outside every marker have no identity.
+   `kits/emu64` reads owner markers in the frame's display lists, and in M6 ([roadmap.md](roadmap.md), Step specs, step 6g) Animal Crossing's port writes them at `Actor_draw`. An owner is the actor's arena offset, so ids hold from run to run; an actor kept in one of the game's static tables, the NPCs' and the structures', outside main memory, is keyed by its table and slot instead (step 9b). Within it, instances count in recording order; transforms count by the order their joints' keys (the matrix address, the joint's matrices and the camera) first appear, with the lights' transforms in the same count; frame meshes, for draws emu64 works out on the CPU and for rectangles, count in recording order; texture matrices take ids in their owner's count too, past its joints and lights, by their instance's sections or their frame mesh, so an owner's forgets and snaps cover them. What one actor draws many of, such as the weather's particles, the effects, the field's blocks, the bg items and the logo's layers, takes parts: a part marker opens a part of the innermost owner or part, as the owner `sl_emu64_part(owner, part)`, with counts of its own, keyed by the game's own slot for it, so each keeps its ids whatever the others draw ([rendering.md](rendering.md), emu64). Draws outside every marker have no identity.
 3. **Heuristic matching**, off by default. Draws without identity are matched by material, mesh and nearby position. Automatic matching produces artifacts (RT64's documentation calls its version experimental), so it is a last resort, shown in the overlay.
 
 A draw with no identity is drawn at its current-tick state, without blending.
@@ -149,14 +149,15 @@ A draw with no identity is drawn at its current-tick state, without blending.
 | Cause | Rule |
 |---|---|
 | No match in the previous frame | Show the current state |
-| A tagged object jumps further than its threshold (relative to its scale), or rotates more than 90° in one tick | Snap that object |
+| A tagged object that places a draw in a perspective view jumps further than `snap_distance` (relative to its scale), or any tagged object rotates more than 90° in one tick | Snap that object. An orthographic view's units are its own, so the distance does not apply there. |
 | `sl_xform_snap(frame, id)` | Snap an object. Ports call it on teleports, respawns and warps. |
+| `sl_owner_snap(frame, owner)` | Snap everything of an owner: an object that jumped, its joints, frame meshes and instances. |
 | `sl_camera_cut(frame, view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
 | Scene load (`sl_frame_snap_all`), or a history gap longer than 250 ms of simulation time | Snap everything, cameras included |
 
 A snap is explained when something the game did gives it:
 
-- a mark: `SL_SNAP_EXPLICIT`, `SL_SNAP_FORGET`, `SL_SNAP_CUT` or `SL_SNAP_ALL`;
+- a mark: `SL_SNAP_EXPLICIT` (`SL_XF_SNAP`, `sl_xform_snap` or `sl_owner_snap`), `SL_SNAP_FORGET`, `SL_SNAP_CUT` or `SL_SNAP_ALL`;
 - nothing to blend from: `SL_SNAP_UNMATCHED`, a new object or one without an id;
 - a history gap: `SL_SNAP_GAP`.
 
@@ -164,7 +165,7 @@ It is unexplained when only the library's checks found it: `SL_SNAP_ROTATION`, `
 
 **Motion vectors.** A present also hands back what the last present showed for each transform and view, and whether that is the same object's history. A snap's first present has none, so temporal effects treat it as new content rather than smearing it ([rendering.md](rendering.md), Motion vectors).
 
-**Identity reuse.** Kits call `sl_xform_forget(owner)` when an object is destroyed, so a new object at a reused address is not blended with the old one: none of the owner's transforms, frame meshes or instances matches the frame before. Keys also carry a generation number when the kit has one.
+**Identity reuse.** Kits call `sl_xform_forget(owner)` when an object is destroyed, so a new object at a reused address is not blended with the old one: none of the owner's transforms, frame meshes or instances matches the frame before. Forgetting an owner does not forget its parts, which are owners of their own: a port forgets a part by `sl_emu64_part(owner, part)` when the game reuses its slot. Keys also carry a generation number when the kit has one.
 
 ### Hierarchies
 
@@ -192,6 +193,8 @@ pso-rewritten presents at 300 Hz and above while its simulation keeps the origin
 | Owner hook at the game's draw dispatcher | The port | One edit |
 | Snap calls at camera cuts, teleports, respawns and warps | The port, or the kit where the middleware owns the camera | Edits at the game's cut and warp sites. Automatic detection covers some, not all: Dusklight flags 40 sites in Twilight Princess by hand. The overlay reports every unexplained snap; until it does, a port's measured runs count them ([validation.md](validation.md), Measured runs). |
 | Blending, snapping rules, motion vectors, pacing | sonarlib | None |
+
+Animal Crossing's port shows it: its measured runs, at no rate, 144 Hz and 360 Hz, have zero unexplained snaps since M6 step 9b ([roadmap.md](roadmap.md), Step 9b).
 
 Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.
 

@@ -121,6 +121,7 @@ void Visitor::rect(const Replay&, const Rect&) {}
 void Visitor::gx_list(const Replay&, const GxList&) {}
 void Visitor::view(const Replay&) {}
 void Visitor::owner(const Replay&, uint64_t) {}
+void Visitor::part(const Replay&, uint32_t) {}
 
 Replay::Replay(sl_emu64_materials* materials, sl_emu64_textures* textures, ProgramCache& cache)
     : materials_(materials), textures_(textures), cache_(cache) {
@@ -315,6 +316,9 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
         case Op::end: return pop_or_end(at);
         case Op::abort: ++counts_.aborts; return Next::done;
         case Op::owner: visitor_->owner(*this, gfx.w1); break;
+        case Op::part: // a w1 past 32 bits stays out of a part's range
+            visitor_->part(*this, gfx.w1 > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(gfx.w1));
+            break;
         case Op::nothing: break;
         }
     }

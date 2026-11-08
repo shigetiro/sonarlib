@@ -326,6 +326,12 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         if (f.has_normal[i])
             w.floats(&f.normals[i].m[0][0], 12);
     }
+    // Only a frame with owner snaps has this, sorted at submit, so frames without them hash as before.
+    if (f.owner_snap_count) {
+        w.u32(f.owner_snap_count);
+        for (uint32_t i = 0; i < f.owner_snap_count; ++i)
+            w.u64(f.owner_snaps[i]);
+    }
     w.flush();
     return sl_hash_digest(&state);
 }

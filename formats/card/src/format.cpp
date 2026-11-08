@@ -1,10 +1,15 @@
 // GameCube memory card formats (format.h), written from the card's documented layout and checked against card
-// images and GCI files Dolphin wrote.
+// images and GCI files Dolphin wrote. sl_card_savefile_read is adapted from Dolphin
+// (https://github.com/dolphin-emu/dolphin, tag 2609, commit f84df020, GPL-2.0-or-later, copyright 2020 Dolphin
+// Emulator Project): ReadSavefile and its GCI, GCS and SAV readers in
+// Source/Core/Core/HW/GCMemcard/GCMemcardUtils.cpp.
 #include <sonar/card/format.h>
 
 #include <sonar/base/endian.h>
 
 #include <cstring>
+#include <initializer_list>
+#include <utility>
 
 namespace {
 
@@ -62,7 +67,69 @@ const uint8_t* entry_bytes(const sl_card_image& image, uint32_t slot) {
     return block(image.data, image.directory) + size_t{slot} * SL_CARD_DIR_ENTRY_SIZE;
 }
 
-bool name_char_is_safe(unsigned char c) { return c >= 0x20 && c != 0x7f && !std::strchr("/\\:*?\"<>|", c); }
+// CP1252's characters from 0x80 to 0x9F as code points, 0 for the five it leaves undefined. From 0xA0 a byte is
+// its own code point.
+constexpr uint16_t cp1252_80_9f[32] = {0x20ac, 0,      0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+                                       0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0,      0x017d, 0,
+                                       0,      0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+                                       0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0,      0x017e, 0x0178};
+
+// A GCI file name built as Dolphin's EscapeFileName escapes it, one decoded byte or escape at a time. A '_' waits
+// until the next byte shows whether it makes a "__", which becomes "__5f____5f__". Dolphin's other rule, a name of
+// only dots, never applies: the name holds two dashes.
+struct GciName {
+    char text[SL_CARD_GCI_NAME_MAX];
+    size_t n = 0;
+    bool underscore = false;
+
+    void flush() {
+        if (underscore)
+            text[n++] = '_';
+        underscore = false;
+    }
+    void escape(unsigned char c) {
+        static constexpr char hex[] = "0123456789abcdef";
+        flush();
+        const char e[6] = {'_', '_', hex[c >> 4], hex[c & 15], '_', '_'};
+        std::memcpy(text + n, e, sizeof e);
+        n += sizeof e;
+    }
+    void put(unsigned char c) {
+        if (c == '_') {
+            if (underscore) {
+                std::memcpy(text + n, "__5f____5f__", 12);
+                n += 12;
+            }
+            underscore = !underscore;
+        } else if (c <= 0x1f || c == 0x7f || std::strchr("\"*/:<>?\\|", c)) {
+            escape(c);
+        } else {
+            flush();
+            text[n++] = static_cast<char>(c);
+        }
+    }
+    void put_code_point(uint32_t c) {
+        if (c < 0x800) {
+            put(static_cast<unsigned char>(0xc0 | c >> 6));
+        } else {
+            put(static_cast<unsigned char>(0xe0 | c >> 12));
+            put(static_cast<unsigned char>(0x80 | (c >> 6 & 0x3f)));
+        }
+        put(static_cast<unsigned char>(0x80 | (c & 0x3f)));
+    }
+    // A code or the name, to its first NUL, decoded by the card's encoding.
+    void put_text(const uint8_t* bytes, size_t size, uint16_t encoding) {
+        for (size_t i = 0; i < size && bytes[i] != 0; ++i) {
+            const uint8_t c = bytes[i];
+            if (c < 0x80)
+                put(c);
+            else if (encoding != 0 || (c < 0xa0 && cp1252_80_9f[c - 0x80] == 0))
+                escape(c);
+            else
+                put_code_point(c < 0xa0 ? cp1252_80_9f[c - 0x80] : c);
+        }
+    }
+};
 
 // Copies the current directory and block table over the older copies, so a change goes to those as the card
 // writes it; the caller then updates their counters and sums with commit().
@@ -212,28 +279,65 @@ sl_card_result sl_card_gci_read(const void* data, size_t size, sl_card_dir_entry
     return SL_CARD_OK;
 }
 
-sl_card_result sl_card_gci_file_name(const sl_card_dir_entry* entry, char* buffer, size_t capacity, size_t* length) {
+sl_card_result sl_card_gci_file_name(const sl_card_dir_entry* entry, uint16_t encoding, char* buffer, size_t capacity,
+                                     size_t* length) {
     if (!entry)
         return SL_CARD_INVALID_ARGUMENT;
-    char name[2 + 1 + 4 + 1 + SL_CARD_NAME_MAX + 4 + 1];
-    size_t n = 0;
-    auto put = [&](unsigned char c) { name[n++] = name_char_is_safe(c) ? static_cast<char>(c) : '_'; };
-    for (unsigned char c : entry->maker_code)
-        put(c);
-    name[n++] = '-';
-    for (unsigned char c : entry->game_code)
-        put(c);
-    name[n++] = '-';
-    for (size_t i = 0; i < SL_CARD_NAME_MAX && entry->file_name[i] != 0; ++i)
-        put(entry->file_name[i]);
-    std::memcpy(name + n, ".gci", 4);
-    n += 4;
+    GciName name;
+    name.put_text(entry->maker_code, sizeof entry->maker_code, encoding);
+    name.put('-');
+    name.put_text(entry->game_code, sizeof entry->game_code, encoding);
+    name.put('-');
+    name.put_text(entry->file_name, SL_CARD_NAME_MAX, encoding);
+    for (char c : {'.', 'g', 'c', 'i'})
+        name.put(static_cast<unsigned char>(c));
+    const size_t n = name.n;
     if (length)
         *length = n;
     if (!buffer || capacity <= n)
         return SL_CARD_INVALID_ARGUMENT;
-    std::memcpy(buffer, name, n);
+    std::memcpy(buffer, name.text, n);
     buffer[n] = '\0';
+    return SL_CARD_OK;
+}
+
+sl_card_result sl_card_savefile_read(const void* data, size_t size, sl_card_dir_entry* entry, size_t* blocks_offset) {
+    static constexpr size_t gcs_header = 0x150, gcs_entry = 0x110, sav_header = 0xc0, sav_entry = 0x80;
+    if (!data || !entry || !blocks_offset)
+        return SL_CARD_INVALID_ARGUMENT;
+    const auto* d = static_cast<const uint8_t*>(data);
+    const size_t header = size % SL_CARD_BLOCK_SIZE;
+    if (header == SL_CARD_GCI_HEADER_SIZE) {
+        const sl_card_result r = sl_card_gci_read(data, size, entry);
+        if (r == SL_CARD_OK)
+            *blocks_offset = SL_CARD_GCI_HEADER_SIZE;
+        return r;
+    }
+    sl_card_dir_entry e;
+    if (header == gcs_header) {
+        if (std::memcmp(d, "GCSAVE", 6) != 0)
+            return SL_CARD_BAD_HEADER;
+        // The block count a GCS stores is its maker's (often 1); the file's size gives the real one.
+        sl_card_dir_entry_decode(d + gcs_entry, &e);
+        e.block_count = static_cast<uint16_t>((size - gcs_header) / SL_CARD_BLOCK_SIZE);
+    } else if (header == sav_header) {
+        if (std::memcmp(d, "DATELGC_SAVE", 12) != 0)
+            return SL_CARD_BAD_HEADER;
+        uint8_t bytes[SL_CARD_DIR_ENTRY_SIZE];
+        std::memcpy(bytes, d + sav_entry, sizeof bytes);
+        static constexpr size_t swapped[] = {0x06, 0x2c, 0x2e, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c, 0x3e};
+        for (size_t p : swapped)
+            std::swap(bytes[p], bytes[p + 1]);
+        sl_card_dir_entry_decode(bytes, &e);
+    } else {
+        return SL_CARD_BAD_FILE;
+    }
+    if (sl_card_dir_entry_is_free(&e) || e.block_count == 0)
+        return SL_CARD_BAD_FILE;
+    if (header == sav_header && size != sav_header + size_t{e.block_count} * SL_CARD_BLOCK_SIZE)
+        return SL_CARD_TRUNCATED;
+    *entry = e;
+    *blocks_offset = header;
     return SL_CARD_OK;
 }
 
@@ -382,6 +486,27 @@ sl_card_result sl_card_image_add_file(void* data, size_t size, const sl_card_dir
     }
     if (free_slot == SL_CARD_MAX_FILES)
         return SL_CARD_NO_ENTRY;
+    r = sl_card_image_add_file_at(data, size, entry, blocks, free_slot);
+    if (r == SL_CARD_OK && slot)
+        *slot = free_slot;
+    return r;
+}
+
+sl_card_result sl_card_image_add_file_at(void* data, size_t size, const sl_card_dir_entry* entry, const void* blocks,
+                                         uint32_t slot) {
+    if (!data || !entry || !blocks || sl_card_dir_entry_is_free(entry) || entry->block_count == 0 ||
+        slot >= SL_CARD_MAX_FILES)
+        return SL_CARD_INVALID_ARGUMENT;
+    sl_card_image image;
+    sl_card_result r = sl_card_image_open(data, size, &image);
+    if (r != SL_CARD_OK)
+        return r;
+    for (uint32_t s = 0; s < SL_CARD_MAX_FILES; ++s) {
+        sl_card_dir_entry e;
+        sl_card_dir_entry_decode(entry_bytes(image, s), &e);
+        if (!sl_card_dir_entry_is_free(&e) && (s == slot || sl_card_dir_entry_same_file(&e, entry)))
+            return SL_CARD_EXISTS;
+    }
     if (image.info.free_blocks < entry->block_count)
         return SL_CARD_NO_SPACE;
 
@@ -409,10 +534,8 @@ sl_card_result sl_card_image_add_file(void* data, size_t size, const sl_card_dir
     set_word(u.table, table_last, chosen[entry->block_count - 1]);
     sl_card_dir_entry placed = *entry;
     placed.first_block = chosen[0];
-    sl_card_dir_entry_encode(&placed, u.dir + size_t{free_slot} * SL_CARD_DIR_ENTRY_SIZE);
+    sl_card_dir_entry_encode(&placed, u.dir + size_t{slot} * SL_CARD_DIR_ENTRY_SIZE);
     commit(u);
-    if (slot)
-        *slot = free_slot;
     return SL_CARD_OK;
 }
 

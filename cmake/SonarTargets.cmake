@@ -1,6 +1,6 @@
 # Target defaults and test registration shared by every sonarlib module.
 
-set(SONAR_KNOWN_TIERS unit synthetic gpu corpus port)
+set(SONAR_KNOWN_TIERS unit synthetic gpu corpus port dolphin)
 
 # Warnings, language levels and per-compiler flags for one sonarlib target.
 function(sl_target_defaults target)

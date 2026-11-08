@@ -28,6 +28,10 @@ endif()
 add_executable(sl-package package/main.cpp)
 target_link_libraries(sl-package PRIVATE sonar_core_internal)
 sl_target_defaults(sl-package)
+# sl-card: the memory cards in a port's save store, moved to and from Dolphin's (sonar/card/store.h).
+add_executable(sl-card card/main.cpp)
+target_link_libraries(sl-card PRIVATE sonar_core_internal sonar::kit_card)
+sl_target_defaults(sl-card)
 # sonar::import: the generic half of a port's importer, a host program of the port's (sonar/import.h). Not installed.
 add_library(sonar_import STATIC import/import.cpp)
 add_library(sonar::import ALIAS sonar_import)

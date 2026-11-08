@@ -10,6 +10,7 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -1015,6 +1016,44 @@ TEST_CASE("an entry change converts the file again") {
     CHECK(read == host);
     CHECK_EQ(sl_memcard_set_permissions(0, file.file_no, 0, nullptr, nullptr), SL_MEMCARD_IO_ERROR);
     CHECK(data.console_in == console); // where the next conversion starts: the console bytes from before
+}
+
+TEST_CASE("a view's host copy is aligned") {
+    // Where each call's host bytes start, modulo SL_MEMCARD_HOST_ALIGN, kept per callback.
+    struct Seen {
+        std::vector<uintptr_t> to_host, to_console;
+    } seen;
+    const auto to_host = [](void* user, const sl_card_dir_entry*, const void* console, void* host, uint32_t length) {
+        static_cast<Seen*>(user)->to_host.push_back(reinterpret_cast<uintptr_t>(host) % SL_MEMCARD_HOST_ALIGN);
+        std::memcpy(host, console, length);
+    };
+    const auto to_console = [](void* user, const sl_card_dir_entry*, const void* host, void* console, uint32_t length) {
+        static_cast<Seen*>(user)->to_console.push_back(reinterpret_cast<uintptr_t>(host) % SL_MEMCARD_HOST_ALIGN);
+        std::memcpy(console, host, length);
+    };
+    const sl_memcard_view views[] = {{"aln", to_host, to_console, &seen}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    REQUIRE(boot.mount());
+    for (uint32_t blocks = 1; blocks <= 5; ++blocks) {
+        char name[8];
+        std::snprintf(name, sizeof name, "aln-%u", static_cast<unsigned>(blocks));
+        const uint32_t length = blocks * SL_CARD_BLOCK_SIZE;
+        sl_memcard_file file{};
+        REQUIRE_EQ(sl_memcard_create(0, name, length, &file, nullptr, nullptr), SL_MEMCARD_READY);
+        std::vector<uint8_t> bytes(length);
+        CHECK_EQ(sl_memcard_read(&file, bytes.data(), length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+        std::fill(bytes.begin(), bytes.end(), static_cast<uint8_t>(blocks));
+        CHECK_EQ(sl_memcard_write(&file, bytes.data(), length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+        CHECK_EQ(sl_memcard_set_permissions(0, file.file_no, SL_CARD_PERM_PUBLIC, nullptr, nullptr), SL_MEMCARD_READY);
+    }
+    // Each file's create converts nothing, its read makes the host copy (to_host), and its write and its entry change
+    // each convert that copy back (to_console).
+    CHECK_EQ(seen.to_host.size(), 5u);
+    CHECK_EQ(seen.to_console.size(), 10u);
+    CHECK(std::all_of(seen.to_host.begin(), seen.to_host.end(), [](uintptr_t at) { return at == 0; }));
+    CHECK(std::all_of(seen.to_console.begin(), seen.to_console.end(), [](uintptr_t at) { return at == 0; }));
 }
 
 TEST_CASE("a refused write leaves both copies") {

@@ -57,6 +57,8 @@ typedef enum sl_memcard_result {
 typedef void (*sl_memcard_callback)(void* user, uint32_t slot, int32_t result);
 
 #define SL_MEMCARD_MAX_VIEWS 16u
+/* A view's host copy starts on a multiple of this, as the card library's buffers did. */
+#define SL_MEMCARD_HOST_ALIGN 32u
 
 /* A view of the game's files whose names start with `prefix`: they stay in the console's bytes on the card, in the
    store and in what is exported, and the game reads and writes them in the host's layout, whole or a part at a time.
@@ -75,6 +77,8 @@ typedef void (*sl_memcard_callback)(void* user, uint32_t slot, int32_t result);
    The view's contract:
    - Both functions convert the whole file, `length` bytes: its blocks times SL_CARD_BLOCK_SIZE. They must not call
      the kit, and run under its lock on the caller's thread: a game thread, or interrupt context.
+   - `host` starts on a multiple of SL_MEMCARD_HOST_ALIGN, so a view may convert a structure of that alignment in
+     place.
    - `entry` is the file's directory entry as it is at the call, valid only during it: its name (file_name, 32 bytes,
      not NUL-terminated), and where its banner, icons and comment are. A game that keeps its data after its graphics
      finds it at sl_card_graphics_layout's `data`, as the card library's offsetData.

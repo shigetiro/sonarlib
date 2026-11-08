@@ -2,12 +2,16 @@
 // the save store, and a file a view covers in the host's layout too, once read or written. One lock guards the
 // slots; it is never held across a core os call or a callback, since raising the completion interrupt may deliver
 // it at once and its callback may call back in. On a game thread reading the time is a dispatch point too, so a call
-// that dates an entry or may format a card reads it before it takes the lock and passes it in.
-#include <sonar/base/endian.h>
+// that dates an entry or may format a card reads it before it takes the lock and passes it in. The store API
+// (store.cpp) takes the same lock while it changes a card, so no slot puts in a card it is writing.
+#include "card_store.hpp"
+
+#include <sonar/base/alloc.h>
 #include <sonar/base/log.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/card/memcard.h>
+#include <sonar/card/store.h>
 #include <sonar/os.h>
 #include <sonar/settings.h>
 
@@ -15,28 +19,67 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
+#include <utility>
 
 namespace {
 
-constexpr const char* log_module = "card";
-constexpr const char* gci_section = "card.gci";
-constexpr const char* header_section = "card.header";
-constexpr uint32_t section_version = 1;
-constexpr size_t header_bytes = 32 + 2 + 2 + 2; // serial, device ID, size in megabits, encoding
+using sonar::card::log_module;
+using sonar::card::valid_card_name;
+using sonar::card::valid_mbits;
+
 constexpr uint8_t settable_permissions = SL_CARD_PERM_PUBLIC | SL_CARD_PERM_NO_COPY | SL_CARD_PERM_NO_MOVE;
 constexpr uint32_t no_view = SL_MEMCARD_MAX_VIEWS;
-static_assert(SL_MEMCARD_CARD_NAME_MAX == SL_SAVE_MAX_NAME - 5, "a card's saves add \"-f<slot>\" to its name");
 
 // The slots' settings (sl_memcard_settings_bind), looked up by key on each use, as sl_shutdown forgets them.
 constexpr const char* slot_keys[SL_MEMCARD_SLOTS] = {"kit.card.slot_a", "kit.card.slot_b"};
 constexpr const char* slot_labels[SL_MEMCARD_SLOTS] = {"Memory card in slot A", "Memory card in slot B"};
 
-struct File {
-    bool used = false;
-    sl_card_dir_entry entry{};
-    sonar::Vector<uint8_t> gci;  // the entry's 64 bytes, kept encoded from `entry` when written, then the blocks
-    uint32_t view = no_view;     // the view covering the file, kept with `entry`, or no_view
-    sonar::Vector<uint8_t> host; // the blocks in the view's host layout, once read or written; empty before
+// A covered file's blocks in its view's host layout: zeroed when made, starting on a multiple of
+// SL_MEMCARD_HOST_ALIGN.
+class HostCopy {
+  public:
+    HostCopy() = default;
+    ~HostCopy() { reset(); }
+    HostCopy(HostCopy&& other) noexcept
+        : data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0)) {}
+    HostCopy& operator=(HostCopy&& other) noexcept {
+        if (this != &other) {
+            reset();
+            data_ = std::exchange(other.data_, nullptr);
+            size_ = std::exchange(other.size_, 0);
+        }
+        return *this;
+    }
+    HostCopy(const HostCopy&) = delete;
+    HostCopy& operator=(const HostCopy&) = delete;
+
+    bool empty() const { return data_ == nullptr; }
+    uint8_t* data() const { return data_; }
+
+    // Makes an empty copy `size` bytes, zeroed. False when they cannot be allocated.
+    [[nodiscard]] bool make(size_t size) {
+        data_ = static_cast<uint8_t*>(sl_mem_alloc(size, SL_MEMCARD_HOST_ALIGN));
+        if (!data_)
+            return false;
+        size_ = size;
+        std::memset(data_, 0, size);
+        return true;
+    }
+    void reset() {
+        if (data_)
+            sl_mem_free(data_, size_, SL_MEMCARD_HOST_ALIGN);
+        data_ = nullptr;
+        size_ = 0;
+    }
+
+  private:
+    uint8_t* data_ = nullptr;
+    size_t size_ = 0;
+};
+
+struct File : sonar::card::StoredFile {
+    uint32_t view = no_view; // the view covering the file, kept with `entry`, or no_view
+    HostCopy host;           // the blocks in the view's host layout, once read or written; empty before
 };
 
 struct Delivery {
@@ -52,10 +95,7 @@ struct Slot {
     bool broken = false; // the header save is damaged
     bool busy = false;
     char name[SL_MEMCARD_CARD_NAME_MAX + 1] = {};
-    uint8_t serial[32] = {};
-    uint16_t device_id = 0;
-    uint16_t size_mbits = 0;
-    uint16_t encoding = 0;
+    sonar::card::Header header;
     uint32_t used_blocks = 0;
     int32_t result = SL_MEMCARD_NO_CARD;
     sl_memcard_callback detach = nullptr;
@@ -87,35 +127,7 @@ bool has_store() { return kit().desc.store.id != 0; }
 // The time that dates an entry, in seconds from 2000, read before the lock.
 uint32_t now_seconds() { return static_cast<uint32_t>(sl_os_ticks() / sl_os_time_base_hz()); }
 
-uint32_t data_blocks(const Slot& s) {
-    return uint32_t{s.size_mbits} * (SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE) - SL_CARD_SYSTEM_BLOCKS;
-}
-
-bool is_digit(char c) { return c >= '0' && c <= '9'; }
-
-// A card's name: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-', not ending in "-f" and three
-// digits, which reads as a file save of the card its start names (file_save_name).
-bool valid_card_name(std::string_view name) {
-    const size_t n = name.size();
-    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX)
-        return false;
-    for (const char c : name) {
-        if (!((c >= 'a' && c <= 'z') || is_digit(c) || c == '_' || c == '-'))
-            return false;
-    }
-    if (n < 5)
-        return true;
-    const std::string_view end = name.substr(n - 5);
-    return !(end.substr(0, 2) == "-f" && is_digit(end[2]) && is_digit(end[3]) && is_digit(end[4]));
-}
-
-bool valid_mbits(uint32_t mbits) {
-    return mbits == 4 || mbits == 8 || mbits == 16 || mbits == 32 || mbits == 64 || mbits == 128;
-}
-
-void file_save_name(const Slot& s, uint32_t file_no, char (&out)[SL_SAVE_MAX_NAME + 1]) {
-    std::snprintf(out, sizeof out, "%s-f%03u", s.name, static_cast<unsigned>(file_no));
-}
+uint32_t data_blocks(const Slot& s) { return sonar::card::data_blocks(s.header.size_mbits); }
 
 // ---- Who may reach a file ----
 
@@ -163,22 +175,12 @@ uint32_t find_file(const Slot& s, const sl_card_dir_entry& key) {
     return SL_CARD_MAX_FILES;
 }
 
-// ---- The save store ----
+// ---- The save store (card_store.hpp) ----
 
 bool write_header(const Slot& s) {
     if (!has_store())
         return true;
-    uint8_t bytes[header_bytes];
-    std::memcpy(bytes, s.serial, 32);
-    sl_store_be16(bytes + 32, s.device_id);
-    sl_store_be16(bytes + 34, s.size_mbits);
-    sl_store_be16(bytes + 36, s.encoding);
-    const sl_save_section section{header_section, section_version, bytes, sizeof bytes};
-    sl_save_write_desc desc{};
-    desc.name = s.name;
-    desc.sections = &section;
-    desc.section_count = 1;
-    return sl_save_write(kit().desc.store, &desc) == SL_OK;
+    return sonar::card::write_header(kit().desc.store, s.name, s.header);
 }
 
 // Writes a file's save from its entry and blocks.
@@ -186,26 +188,13 @@ bool write_file(const Slot& s, uint32_t file_no, File& f) {
     sl_card_dir_entry_encode(&f.entry, f.gci.data());
     if (!has_store())
         return true;
-    char name[SL_SAVE_MAX_NAME + 1];
-    file_save_name(s, file_no, name);
-    sl_save_metadata metadata{};
-    metadata.saved_at_unix_ms = (int64_t{946684800} + f.entry.time) * 1000; // the card counts from 2000
-    const sl_save_section section{gci_section, section_version, f.gci.data(), f.gci.size()};
-    sl_save_write_desc desc{};
-    desc.name = name;
-    desc.metadata = metadata;
-    desc.sections = &section;
-    desc.section_count = 1;
-    return sl_save_write(kit().desc.store, &desc) == SL_OK;
+    return sonar::card::write_file(kit().desc.store, s.name, file_no, f.entry, f.gci.data(), f.gci.size());
 }
 
 bool remove_file_save(const Slot& s, uint32_t file_no) {
     if (!has_store())
         return true;
-    char name[SL_SAVE_MAX_NAME + 1];
-    file_save_name(s, file_no, name);
-    const sl_result r = sl_save_remove(kit().desc.store, name);
-    return r == SL_OK || r == SL_ERROR_NOT_FOUND;
+    return sonar::card::remove_file_save(kit().desc.store, s.name, file_no);
 }
 
 // Writes an entry change through, keeping the old entry when the store refuses it.
@@ -220,132 +209,46 @@ int32_t commit_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir
     return SL_MEMCARD_READY;
 }
 
-// The serial of a card formatted at `now`, in ticks, read before the lock.
-void new_serial(Slot& s, uint64_t now) {
-    // An FNV-1a hash of the card's name where the card keeps its flash ID, then the format time, as a card's are.
-    uint64_t hash = 0xcbf29ce484222325u;
-    for (const char* c = s.name; *c; ++c)
-        hash = (hash ^ static_cast<uint8_t>(*c)) * 0x100000001b3u;
-    std::memset(s.serial, 0, sizeof s.serial);
-    for (int i = 0; i < 8; ++i)
-        s.serial[i] = static_cast<uint8_t>(hash >> (56 - 8 * i));
-    sl_store_be32(s.serial + 12, static_cast<uint32_t>(now >> 32));
-    sl_store_be32(s.serial + 16, static_cast<uint32_t>(now));
-}
-
-struct NameList {
-    const char* prefix;
-    size_t prefix_length;
-    sonar::Vector<uint32_t> slots;
-    bool failed = false;
-};
-
-int collect_file_save(void* user, const char* name) {
-    auto* list = static_cast<NameList*>(user);
-    if (std::strncmp(name, list->prefix, list->prefix_length) != 0)
-        return 0;
-    const char* digits = name + list->prefix_length;
-    if (std::strlen(digits) != 3)
-        return 0;
-    uint32_t n = 0;
-    for (int i = 0; i < 3; ++i) {
-        if (digits[i] < '0' || digits[i] > '9')
-            return 0;
-        n = n * 10 + static_cast<uint32_t>(digits[i] - '0');
-    }
-    if (!list->slots.push_back(n))
-        list->failed = true;
-    return list->failed;
-}
-
-// The directory slots the store holds file saves for, in order.
-bool list_file_saves(const Slot& s, sonar::Vector<uint32_t>& out) {
-    char prefix[SL_SAVE_MAX_NAME + 1];
-    std::snprintf(prefix, sizeof prefix, "%s-f", s.name);
-    NameList list{prefix, std::strlen(prefix), {}};
-    if (sl_save_list(kit().desc.store, collect_file_save, &list) != SL_OK || list.failed)
-        return false;
-    out = std::move(list.slots);
-    return true;
-}
-
-void load_file(Slot& s, uint32_t file_no) {
-    char name[SL_SAVE_MAX_NAME + 1];
-    file_save_name(s, file_no, name);
-    if (file_no >= SL_CARD_MAX_FILES) {
-        SL_WARN(log_module, "%s: directory slot %u is past the card's last", name, static_cast<unsigned>(file_no));
-        return;
-    }
-    sl_save save;
-    if (sl_save_load(kit().desc.store, name, &save, nullptr) != SL_OK) {
-        SL_WARN(log_module, "%s: the save is damaged", name);
-        return;
-    }
-    sl_save_section section;
-    sl_card_dir_entry entry;
-    File& f = s.files[file_no];
-    if (sl_save_find_section(save, gci_section, &section) != SL_OK ||
-        sl_card_gci_read(section.data, section.size, &entry) != SL_CARD_OK) {
-        SL_WARN(log_module, "%s: not a card file", name);
-    } else if (find_file(s, entry) != SL_CARD_MAX_FILES) {
-        SL_WARN(log_module, "%s: the card has another file of its name", name);
-    } else if (s.used_blocks + entry.block_count > data_blocks(s)) {
-        SL_WARN(log_module, "%s: %u blocks do not fit the card", name, static_cast<unsigned>(entry.block_count));
-    } else if (!f.gci.resize(section.size)) {
-        SL_WARN(log_module, "%s: out of memory", name);
-    } else {
-        std::memcpy(f.gci.data(), section.data, section.size);
-        f.entry = entry;
-        f.view = view_of(entry);
-        f.used = true;
-        s.used_blocks += entry.block_count;
-    }
-    sl_save_release(save);
+// Gives the slot's card a new card's header: a serial of the format time `now`, in ticks, read before the lock.
+void format_header(Slot& s, uint64_t now) {
+    s.header.encoding = kit().desc.encoding;
+    sl_memcard_store_new_serial(s.name, now, s.header.serial);
 }
 
 // Reads the slot's card's header from the store, or formats a new card there at `now`. False when the store fails.
 bool load_header(Slot& s, uint16_t size_mbits, uint64_t now) {
-    sl_save save;
-    const sl_result r = has_store() ? sl_save_load(kit().desc.store, s.name, &save, nullptr) : SL_ERROR_NOT_FOUND;
-    if (r == SL_ERROR_NOT_FOUND) {
-        s.size_mbits = size_mbits;
-        s.encoding = kit().desc.encoding;
-        new_serial(s, now);
+    using sonar::card::HeaderRead;
+    const HeaderRead r =
+        has_store() ? sonar::card::read_header(kit().desc.store, s.name, &s.header) : HeaderRead::missing;
+    if (r == HeaderRead::missing) {
+        s.header.size_mbits = size_mbits;
+        format_header(s, now);
         return write_header(s);
     }
-    if (r != SL_OK && r != SL_ERROR_IO) // SL_ERROR_IO: every copy is damaged
+    if (r == HeaderRead::failed)
         return false;
-    sl_save_section section;
-    if (r != SL_OK || sl_save_find_section(save, header_section, &section) != SL_OK || section.size != header_bytes ||
-        !valid_mbits(sl_load_be16(static_cast<const uint8_t*>(section.data) + 34))) {
-        if (r == SL_OK)
-            sl_save_release(save);
-        SL_WARN(log_module, "%s: the card's header save is damaged", s.name);
-        s.size_mbits = size_mbits;
-        s.encoding = kit().desc.encoding;
+    if (r == HeaderRead::damaged) {
+        s.header.size_mbits = size_mbits;
+        s.header.encoding = kit().desc.encoding;
         s.broken = true;
-        return true;
     }
-    const auto* bytes = static_cast<const uint8_t*>(section.data);
-    std::memcpy(s.serial, bytes, 32);
-    s.device_id = sl_load_be16(bytes + 32);
-    s.size_mbits = sl_load_be16(bytes + 34);
-    s.encoding = sl_load_be16(bytes + 36);
-    sl_save_release(save);
     return true;
 }
 
-// Reads the slot's card from the store: its header, and the file saves under its name, which a new card shows too.
+// Reads the slot's card from the store: its header, and the file saves under its name, which a new card shows too,
+// each covered by its view.
 bool load_card(Slot& s, uint16_t size_mbits, uint64_t now) {
     if (!load_header(s, size_mbits, now))
         return false;
     if (!has_store() || s.broken)
         return true;
+    const sl_save_store store = kit().desc.store;
     sonar::Vector<uint32_t> file_slots;
-    if (!list_file_saves(s, file_slots))
+    if (!sonar::card::list_file_saves(store, s.name, file_slots))
         return false;
     for (uint32_t file_no : file_slots)
-        load_file(s, file_no);
+        if (sonar::card::load_file(store, s.name, file_no, data_blocks(s), s.files, s.used_blocks))
+            s.files[file_no].view = view_of(s.files[file_no].entry);
     return true;
 }
 
@@ -364,7 +267,7 @@ uint32_t file_bytes(const File& f) { return uint32_t{f.entry.block_count} * SL_C
 bool make_host(File& f) {
     if (!f.host.empty())
         return true;
-    if (!f.host.resize(file_bytes(f))) // value-initialized: zeroed
+    if (!f.host.make(file_bytes(f)))
         return false;
     const sl_memcard_view& v = kit().views[f.view];
     v.to_host(v.user, &f.entry, f.gci.data() + SL_CARD_GCI_HEADER_SIZE, f.host.data(), file_bytes(f));
@@ -395,7 +298,7 @@ int32_t change_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir
         const int32_t result = commit_entry(s, file_no, f, changed);
         if (result == SL_MEMCARD_READY) {
             f.view = view;
-            f.host = sonar::Vector<uint8_t>();
+            f.host.reset();
         }
         return result;
     }
@@ -404,7 +307,7 @@ int32_t change_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir
         return SL_MEMCARD_IO_ERROR;
     const int32_t result = commit_converted(s, file_no, f, changed);
     if (result != SL_MEMCARD_READY && made)
-        f.host = sonar::Vector<uint8_t>();
+        f.host.reset();
     return result;
 }
 
@@ -416,7 +319,7 @@ int32_t write_covered(const Slot& s, uint32_t file_no, File& f, const void* buff
     sonar::Vector<uint8_t> old;
     if (!make_host(f) || !old.assign(f.host.data() + offset, length)) {
         if (made)
-            f.host = sonar::Vector<uint8_t>();
+            f.host.reset();
         return SL_MEMCARD_IO_ERROR;
     }
     std::memcpy(f.host.data() + offset, buffer, length);
@@ -425,7 +328,7 @@ int32_t write_covered(const Slot& s, uint32_t file_no, File& f, const void* buff
     const int32_t result = commit_converted(s, file_no, f, changed);
     if (result != SL_MEMCARD_READY) {
         if (made)
-            f.host = sonar::Vector<uint8_t>();
+            f.host.reset();
         else
             std::memcpy(f.host.data() + offset, old.data(), length);
     }
@@ -679,6 +582,22 @@ bool valid_views(const sl_memcard_desc& desc) {
 
 } // namespace
 
+namespace sonar::card {
+
+std::unique_lock<std::mutex> memcard_lock() { return std::unique_lock<std::mutex>(kit().m); }
+
+bool memcard_holds(sl_save_store store, const char* card) {
+    const Kit& k = kit();
+    if (!k.started || k.desc.store.id != store.id)
+        return false;
+    for (const Slot& s : k.slots)
+        if (s.inserted && std::strcmp(s.name, card) == 0)
+            return true;
+    return false;
+}
+
+} // namespace sonar::card
+
 extern "C" {
 
 sl_result sl_memcard_init(const sl_memcard_desc* desc) {
@@ -829,7 +748,7 @@ int32_t sl_memcard_probe(uint32_t slot, uint32_t* size_mbits, uint32_t* sector_s
     if (!s.inserted)
         return SL_MEMCARD_NO_CARD;
     if (size_mbits)
-        *size_mbits = s.size_mbits;
+        *size_mbits = s.header.size_mbits;
     if (sector_size)
         *sector_size = SL_CARD_BLOCK_SIZE;
     return SL_MEMCARD_READY;
@@ -852,7 +771,9 @@ int32_t sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, void* detach
         s.mounted = true;
         s.detach = detach;
         s.detach_user = detach_user;
-        result = s.broken ? SL_MEMCARD_BROKEN : s.encoding != k.desc.encoding ? SL_MEMCARD_ENCODING : SL_MEMCARD_READY;
+        result = s.broken                               ? SL_MEMCARD_BROKEN
+                 : s.header.encoding != k.desc.encoding ? SL_MEMCARD_ENCODING
+                                                        : SL_MEMCARD_READY;
         result = finish(s, result, callback, user, &raise);
     }
     raise_completion(raise);
@@ -885,7 +806,7 @@ int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* use
     return run(slot, callback, user, [now](Slot& s, bool*) -> int32_t {
         if (has_store()) {
             sonar::Vector<uint32_t> file_slots;
-            if (!list_file_saves(s, file_slots))
+            if (!sonar::card::list_file_saves(kit().desc.store, s.name, file_slots))
                 return SL_MEMCARD_IO_ERROR;
             for (uint32_t file_no : file_slots) {
                 if (!remove_file_save(s, file_no))
@@ -897,8 +818,7 @@ int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* use
             }
         }
         clear_files(s);
-        s.encoding = kit().desc.encoding;
-        new_serial(s, now);
+        format_header(s, now);
         if (!write_header(s))
             return SL_MEMCARD_IO_ERROR;
         s.broken = false;

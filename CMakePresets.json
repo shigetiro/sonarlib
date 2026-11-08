@@ -62,6 +62,15 @@
       "cacheVariables": {"SONAR_TEST_TIERS": "unit;synthetic;gpu;corpus"}
     },
     {
+      "name": "dolphin",
+      "displayName": "Debug with the dolphin test tier, which needs SONAR_DOLPHIN_BUILD, a build of Dolphin's tag 2609",
+      "inherits": "dev",
+      "cacheVariables": {
+        "SONAR_TEST_TIERS": "unit;synthetic;dolphin",
+        "SONAR_DOLPHIN_BUILD": "$env{SONAR_DOLPHIN_BUILD}"
+      }
+    },
+    {
       "name": "ci-gcc",
       "displayName": "CI: GCC, warnings are errors",
       "inherits": "base",
@@ -104,6 +113,7 @@
     {"name": "asan-gpu", "configurePreset": "asan-gpu"},
     {"name": "gpu", "configurePreset": "gpu"},
     {"name": "corpus", "configurePreset": "corpus"},
+    {"name": "dolphin", "configurePreset": "dolphin"},
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
     {"name": "ci-msvc", "configurePreset": "ci-msvc"}
@@ -115,6 +125,7 @@
     {"name": "tsan", "configurePreset": "tsan", "output": {"outputOnFailure": true}},
     {"name": "asan-gpu", "configurePreset": "asan-gpu", "output": {"outputOnFailure": true}},
     {"name": "gpu", "configurePreset": "gpu", "output": {"outputOnFailure": true}},
-    {"name": "corpus", "configurePreset": "corpus", "output": {"outputOnFailure": true}}
+    {"name": "corpus", "configurePreset": "corpus", "output": {"outputOnFailure": true}},
+    {"name": "dolphin", "configurePreset": "dolphin", "output": {"outputOnFailure": true}}
   ]
 }

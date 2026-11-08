@@ -89,6 +89,18 @@ if(TARGET sl-schema)
             SL_TEST_SCHEMA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unit/tools")
     endif()
 endif()
+# sl-card's commands, refusals and usage errors, on cards made through sonar/card/store.h below the build directory.
+if(TARGET sl-card)
+    sl_add_test(tools_card TIER unit SOURCES unit/tools/card_test.cpp LIBRARIES sonar::kit_card)
+    if(TARGET tools_card)
+        target_include_directories(tools_card PRIVATE unit/core)
+        target_compile_definitions(tools_card PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_card"
+            SL_TEST_CARD_TOOL="$<TARGET_FILE:sl-card>")
+        add_dependencies(tools_card sl-card)
+    endif()
+    # The dolphin tier: sl-card's cards and files against Dolphin's own card code (dolphin/CMakeLists.txt).
+    add_subdirectory(dolphin)
+endif()
 # sl-seam-audit's scan, policy and report, on files written below the build directory.
 if(TARGET sl-seam-audit)
     sl_add_test(tools_seam_audit TIER unit SOURCES unit/tools/seam_audit_test.cpp

@@ -59,6 +59,15 @@ void reseal_table(std::vector<uint8_t>& card, uint32_t which) {
     sl_store_be16(table + 2, inverse);
 }
 
+// The name sl_card_gci_file_name gives an entry, or "(failed)".
+std::string gci_name(const sl_card_dir_entry& e, uint16_t encoding) {
+    char name[SL_CARD_GCI_NAME_MAX];
+    size_t length = 0;
+    if (sl_card_gci_file_name(&e, encoding, name, sizeof name, &length) != SL_CARD_OK || length != std::strlen(name))
+        return "(failed)";
+    return name;
+}
+
 } // namespace
 
 TEST_CASE("card checksums sum words and their complements, storing 0xFFFF as 0") {
@@ -192,31 +201,182 @@ TEST_CASE("GCI files are an entry and exactly its blocks") {
     CHECK(sl_card_gci_read(gci.data(), SL_CARD_GCI_HEADER_SIZE + 0xffff * block_size, &read) == SL_CARD_BAD_FILE);
 }
 
-TEST_CASE("GCI file names are Dolphin's, with unsafe bytes replaced") {
+TEST_CASE("GCI file names are Dolphin's GCI folder's, escaped as it escapes them") {
     sl_card_dir_entry e = make_entry("GAFE", "01", "DobutsunomoriP_MURA", 1);
-    char name[64];
-    size_t length = 0;
-    CHECK(sl_card_gci_file_name(&e, name, sizeof name, &length) == SL_CARD_OK);
-    CHECK_EQ(std::string(name), std::string("01-GAFE-DobutsunomoriP_MURA.gci"));
-    CHECK_EQ(length, std::strlen(name));
+    CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-DobutsunomoriP_MURA.gci"));
+    CHECK_EQ(gci_name(e, 1), std::string("01-GAFE-DobutsunomoriP_MURA.gci"));
 
+    // Every byte EscapeFileName escapes, in lowercase hexadecimal; a game code with a control byte.
+    e = make_entry("GAFE", "01",
+                   "a/b:c\"d\\e|f?g*h<i>j\x7f"
+                   "k\x01l",
+                   1);
+    CHECK_EQ(gci_name(e, 0),
+             std::string("01-GAFE-a__2f__b__3a__c__22__d__5c__e__7c__f__3f__g__2a__h__3c__i__3e__j__7f__k__01__l.gci"));
     e = make_entry("GP\x01"
                    "E",
-                   "8P", "a/b:c\\d*?\"<>|e", 1);
-    CHECK(sl_card_gci_file_name(&e, name, sizeof name, nullptr) == SL_CARD_OK);
-    CHECK_EQ(std::string(name), std::string("8P-GP_E-a_b_c_d______e.gci"));
+                   "8P", "a*?\"<>|e", 1);
+    CHECK_EQ(gci_name(e, 0), std::string("8P-GP__01__E-a__2a____3f____22____3c____3e____7c__e.gci"));
+
+    // "__" becomes "__5f____5f__", left to right; a third '_' stays.
+    e = make_entry("GAFE", "01", "a__b", 1);
+    CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-a__5f____5f__b.gci"));
+    e = make_entry("GAFE", "01", "a___b", 1);
+    CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-a__5f____5f___b.gci"));
+    e = make_entry("GAFE", "01", "a____b", 1);
+    CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-a__5f____5f____5f____5f__b.gci"));
+
+    // A name of all 32 bytes, and one cut at a NUL with bytes after it.
+    std::memset(e.file_name, 'z', SL_CARD_NAME_MAX);
+    CHECK_EQ(gci_name(e, 0), "01-GAFE-" + std::string(32, 'z') + ".gci");
+    std::memcpy(e.file_name, "ab\0cd", 5);
+    CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-ab.gci"));
+
+    // Codes cut at a NUL.
+    e = make_entry("GA\0E", "0\0", "save", 1);
+    CHECK_EQ(gci_name(e, 0), std::string("0-GA-save.gci"));
+
+    // Two files that take one name, as in Dolphin: a dash in the game code, and one in the name after a game code cut
+    // at a NUL.
+    const sl_card_dir_entry dashed = make_entry("CD-E", "01", "x", 1);
+    const sl_card_dir_entry cut = make_entry("CD\0\0", "01", "E-x", 1);
+    CHECK(!sl_card_dir_entry_same_file(&dashed, &cut));
+    CHECK_EQ(gci_name(dashed, 0), std::string("01-CD-E-x.gci"));
+    CHECK_EQ(gci_name(cut, 0), std::string("01-CD-E-x.gci"));
+
+    // CP1252 decoded to UTF-8: 0xE9 is U+00E9, 0x80 U+20AC; 0x81 is undefined. On a Shift JIS card all three are
+    // escaped.
+    e = make_entry("GAFE", "01", "caf\xe9\x80\x81", 1);
+    CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-caf\xc3\xa9\xe2\x82\xac__81__.gci"));
+    CHECK_EQ(gci_name(e, 1), std::string("01-GAFE-caf__e9____80____81__.gci"));
+
+    // The longest name: 38 bytes of 6 each, two dashes and ".gci", 234 bytes and the NUL.
+    std::memset(e.maker_code, 0x81, sizeof e.maker_code);
+    std::memset(e.game_code, 0x81, sizeof e.game_code);
+    std::memset(e.file_name, 0x81, SL_CARD_NAME_MAX);
+    char name[SL_CARD_GCI_NAME_MAX];
+    size_t length = 0;
+    CHECK(sl_card_gci_file_name(&e, 0, name, SL_CARD_GCI_NAME_MAX - 1, &length) == SL_CARD_INVALID_ARGUMENT);
+    CHECK_EQ(length, 234u);
+    length = 0;
+    REQUIRE(sl_card_gci_file_name(&e, 0, name, SL_CARD_GCI_NAME_MAX, &length) == SL_CARD_OK);
+    CHECK_EQ(length, 234u);
+    std::string longest = "__81____81__-";
+    for (int i = 0; i < 4; ++i)
+        longest += "__81__";
+    longest += "-";
+    for (int i = 0; i < 32; ++i)
+        longest += "__81__";
+    CHECK_EQ(std::string(name), longest + ".gci");
 
     // Too small: the length still comes back.
     e = make_entry("GAFE", "01", "save", 1);
     length = 0;
-    CHECK(sl_card_gci_file_name(&e, name, 16, &length) == SL_CARD_INVALID_ARGUMENT);
+    CHECK(sl_card_gci_file_name(&e, 0, name, 16, &length) == SL_CARD_INVALID_ARGUMENT);
     CHECK_EQ(length, 16u);
-    CHECK(sl_card_gci_file_name(&e, name, 17, &length) == SL_CARD_OK);
+    CHECK(sl_card_gci_file_name(&e, 0, name, 17, &length) == SL_CARD_OK);
+    CHECK(sl_card_gci_file_name(&e, 0, nullptr, 0, &length) == SL_CARD_INVALID_ARGUMENT);
+    CHECK_EQ(length, 16u);
+}
 
-    // A name of all 32 bytes.
-    std::memset(e.file_name, 'z', SL_CARD_NAME_MAX);
-    CHECK(sl_card_gci_file_name(&e, name, sizeof name, &length) == SL_CARD_OK);
-    CHECK_EQ(length, 8u + 32u + 4u);
+TEST_CASE("GCI, GCS and SAV files are read as Dolphin reads them") {
+    sl_card_dir_entry e = make_entry("GAFE", "01", "DobutsunomoriP_MURA", 2);
+    e.banner_format = 0x06;
+    e.icon_address = 0x00001234;
+    e.icon_formats = 0x0102;
+    e.icon_speeds = 0x0304;
+    e.permissions = SL_CARD_PERM_NO_COPY;
+    e.copy_count = 7;
+    e.first_block = 0x0105;
+    e.comment_address = 0x00005678;
+    const std::vector<uint8_t> blocks = file_blocks(2, 5);
+    uint8_t entry_bytes[SL_CARD_DIR_ENTRY_SIZE];
+    sl_card_dir_entry_encode(&e, entry_bytes);
+
+    sl_card_dir_entry read;
+    size_t offset = 0;
+    std::vector<uint8_t> gci(entry_bytes, entry_bytes + sizeof entry_bytes);
+    gci.insert(gci.end(), blocks.begin(), blocks.end());
+    REQUIRE(sl_card_savefile_read(gci.data(), gci.size(), &read, &offset) == SL_CARD_OK);
+    CHECK_EQ(offset, 64u);
+    CHECK(std::memcmp(&read, &e, sizeof e) == 0);
+    CHECK(std::memcmp(gci.data() + offset, blocks.data(), blocks.size()) == 0);
+
+    // A GCS: "GCSAVE", the entry at 0x110 with the block count 1 its makers store, the blocks at 0x150.
+    std::vector<uint8_t> gcs(0x150 + blocks.size());
+    std::memcpy(gcs.data(), "GCSAVE", 6);
+    std::memcpy(gcs.data() + 0x110, entry_bytes, sizeof entry_bytes);
+    gcs[0x110 + 0x38] = 0x00;
+    gcs[0x110 + 0x39] = 0x01;
+    std::memcpy(gcs.data() + 0x150, blocks.data(), blocks.size());
+    REQUIRE(sl_card_savefile_read(gcs.data(), gcs.size(), &read, &offset) == SL_CARD_OK);
+    CHECK_EQ(offset, 0x150u);
+    CHECK(std::memcmp(&read, &e, sizeof e) == 0);
+    CHECK(std::memcmp(gcs.data() + offset, blocks.data(), blocks.size()) == 0);
+
+    // A SAV: "DATELGC_SAVE", the entry at 0x80 with the bytes of each pair from 0x2C to 0x3E and at 0x06 swapped,
+    // the blocks at 0xC0.
+    std::vector<uint8_t> sav(0xc0 + blocks.size());
+    std::memcpy(sav.data(), "DATELGC_SAVE", 12);
+    std::memcpy(sav.data() + 0x80, entry_bytes, sizeof entry_bytes);
+    constexpr size_t swapped[] = {0x06, 0x2c, 0x2e, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c, 0x3e};
+    for (size_t p : swapped) {
+        sav[0x80 + p] = entry_bytes[p + 1];
+        sav[0x80 + p + 1] = entry_bytes[p];
+    }
+    CHECK_EQ(sav[0x80 + 0x38], 0x02); // the block count, little-end first
+    CHECK_EQ(sav[0x80 + 0x39], 0x00);
+    std::memcpy(sav.data() + 0xc0, blocks.data(), blocks.size());
+    REQUIRE(sl_card_savefile_read(sav.data(), sav.size(), &read, &offset) == SL_CARD_OK);
+    CHECK_EQ(offset, 0xc0u);
+    CHECK(std::memcmp(&read, &e, sizeof e) == 0);
+    CHECK(std::memcmp(sav.data() + offset, blocks.data(), blocks.size()) == 0);
+
+    // Refused: a wrong magic, a SAV a block short, a size no format has.
+    gcs[5] = 'F';
+    CHECK(sl_card_savefile_read(gcs.data(), gcs.size(), &read, &offset) == SL_CARD_BAD_HEADER);
+    CHECK(sl_card_savefile_read(sav.data(), sav.size() - block_size, &read, &offset) == SL_CARD_TRUNCATED);
+    std::vector<uint8_t> odd(block_size + 100);
+    CHECK(sl_card_savefile_read(odd.data(), odd.size(), &read, &offset) == SL_CARD_BAD_FILE);
+    CHECK(sl_card_savefile_read(gci.data(), gci.size() - block_size, &read, &offset) == SL_CARD_TRUNCATED);
+}
+
+TEST_CASE("a file goes onto a card at the slot given") {
+    std::vector<uint8_t> card = formatted(4);
+    const sl_card_dir_entry a = make_entry("GAFE", "01", "a", 3);
+    const sl_card_dir_entry b = make_entry("GAFE", "01", "b", 2);
+    const std::vector<uint8_t> a_data = file_blocks(3, 1);
+    const std::vector<uint8_t> b_data = file_blocks(2, 9);
+    REQUIRE(sl_card_image_add_file_at(card.data(), card.size(), &a, a_data.data(), 5) == SL_CARD_OK);
+    REQUIRE(sl_card_image_add_file_at(card.data(), card.size(), &b, b_data.data(), 2) == SL_CARD_OK);
+
+    // Blocks as sl_card_image_add_file allocates them: 5 to 7, then 8 and 9.
+    sl_card_image image;
+    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
+    CHECK_EQ(image.info.file_count, 2u);
+    CHECK_EQ(image.info.free_blocks, 54u);
+    sl_card_dir_entry e;
+    REQUIRE(sl_card_image_entry(&image, 5, &e) == SL_CARD_OK);
+    CHECK(sl_card_dir_entry_same_file(&e, &a));
+    CHECK_EQ(e.first_block, 5u);
+    REQUIRE(sl_card_image_entry(&image, 2, &e) == SL_CARD_OK);
+    CHECK(sl_card_dir_entry_same_file(&e, &b));
+    CHECK_EQ(e.first_block, 8u);
+    for (uint32_t slot : {0u, 1u, 3u, 4u, 6u})
+        CHECK(sl_card_image_entry(&image, slot, &e) == SL_CARD_NOT_FOUND);
+    std::vector<uint8_t> read(3 * block_size);
+    REQUIRE(sl_card_image_read_file(&image, 5, read.data(), read.size()) == SL_CARD_OK);
+    CHECK(read == a_data);
+    REQUIRE(sl_card_image_read_file(&image, 2, read.data(), 2 * block_size) == SL_CARD_OK);
+    CHECK(std::memcmp(read.data(), b_data.data(), b_data.size()) == 0);
+
+    // A taken slot, the same file at a free one, and a slot past the directory.
+    const sl_card_dir_entry c = make_entry("GAFE", "01", "c", 1);
+    CHECK(sl_card_image_add_file_at(card.data(), card.size(), &c, b_data.data(), 5) == SL_CARD_EXISTS);
+    CHECK(sl_card_image_add_file_at(card.data(), card.size(), &a, a_data.data(), 0) == SL_CARD_EXISTS);
+    CHECK(sl_card_image_add_file_at(card.data(), card.size(), &c, b_data.data(), 127) == SL_CARD_INVALID_ARGUMENT);
+    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
+    CHECK_EQ(image.info.file_count, 2u);
 }
 
 TEST_CASE("a formatted card opens empty, with every size's block count") {

@@ -15,7 +15,8 @@
    the copy whose checksum holds and whose counter is newer is the current one. Every number is big-endian.
 
    A GCI file is one card file: its 64-byte directory entry, then its blocks in order. Dolphin keeps a card as a
-   folder of them, named "<maker>-<game>-<file name>.gci".
+   folder of them, named "<maker>-<game>-<file name>.gci". GCS and SAV files, which older save tools and Dolphin's
+   card manager write, carry the same entry and blocks after a header of their own.
 
    Nothing here allocates. Card images are worked on in the caller's memory; the largest card is 16 MB. */
 #ifndef SONAR_CARD_FORMAT_H
@@ -121,12 +122,41 @@ SL_API void sl_card_checksum(const void* data, size_t size, uint16_t* sum, uint1
    SL_CARD_BAD_FILE for a free entry or one of no blocks. The file's data starts SL_CARD_GCI_HEADER_SIZE bytes in. */
 SL_API sl_card_result sl_card_gci_read(const void* data, size_t size, sl_card_dir_entry* entry);
 
-/* The name Dolphin gives a GCI file in a card folder, "<maker>-<game>-<file name>.gci", NUL-terminated in
-   `buffer`. Bytes of the name a host file system cannot hold ('/', '\\', ':', '*', '?', '"', '<', '>', '|' and
-   control characters) become '_'. Its length without the NUL goes to *length when length is not NULL, also when
-   the buffer is too small (SL_CARD_INVALID_ARGUMENT). */
-SL_API sl_card_result sl_card_gci_file_name(const sl_card_dir_entry* entry, char* buffer, size_t capacity,
-                                            size_t* length);
+/* The longest name sl_card_gci_file_name gives, its NUL included: 38 bytes of codes and name at 6 bytes each, two
+   dashes and ".gci". */
+#define SL_CARD_GCI_NAME_MAX 235u
+
+/* The name Dolphin's GCI folder gives a new file (GenerateDefaultGCIFilename), "<maker>-<game>-<file name>.gci" in
+   UTF-8, NUL-terminated in `buffer`. The codes and the name are each cut at their first NUL and decoded by the
+   card's encoding:
+
+   - on an ANSI card (0), from CP1252; the five bytes CP1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90 and 0x9D)
+     become "__xx__", where Dolphin on Linux and macOS drops them;
+   - on a Shift JIS card (any other encoding, as Dolphin reads it), every byte from 0x80 becomes "__xx__", where
+     Dolphin decodes it. The bytes below stay ASCII, so '\\' (0x5C) is escaped as on an ANSI card, and '~' (0x7E) is
+     kept, where Dolphin on Linux and macOS decodes them as U+00A5 and U+203E (iconv's "SJIS", StringUtil.cpp) and on
+     Windows keeps them (code page 932). A name of ASCII is Dolphin's name for it on an ANSI card, and on a Shift JIS
+     card only without those two.
+
+   Then the decoded text is escaped as Dolphin's EscapeFileName escapes it: each "__" becomes "__5f____5f__", taken
+   left to right, then each '"', '*', '/', ':', '<', '>', '?', '\\', '|', 0x7F and byte up to 0x1F becomes "__xx__".
+   xx is the byte in lowercase hexadecimal, and an escape is never escaped again. So a name never loses a byte. Two
+   files can still take one name, as in Dolphin: a code or name cut at a NUL leaves out the bytes after it, and a
+   dash can move between the codes and the name (game "CD-E" with name "x", and game "CD" cut at a NUL with name
+   "E-x", both give "<maker>-CD-E-x.gci"); sl-card's extract refuses the second. The length without the NUL goes to
+   *length when length is not NULL, also when the buffer is too small (SL_CARD_INVALID_ARGUMENT). */
+SL_API sl_card_result sl_card_gci_file_name(const sl_card_dir_entry* entry, uint16_t encoding, char* buffer,
+                                            size_t capacity, size_t* length);
+
+/* Reads a GCI, GCS or SAV file's entry as Dolphin's ReadSavefile reads it, telling them apart by `size` modulo
+   SL_CARD_BLOCK_SIZE: 64 for a GCI, 0x150 for a GCS (the magic "GCSAVE", the entry at 0x110) and 0xC0 for a SAV
+   (the magic "DATELGC_SAVE", the entry at 0x80 with the bytes of its 16-bit pairs at 0x06 and from 0x2C to 0x3E
+   swapped). A GCS stores no block count of its own, so the entry's comes from `size`; a SAV's pairs are swapped
+   back. The file's blocks start *blocks_offset bytes in. Any other size, a free entry or one of no blocks is
+   SL_CARD_BAD_FILE, a wrong magic SL_CARD_BAD_HEADER, and a GCI or SAV whose size is not its blocks'
+   SL_CARD_TRUNCATED. */
+SL_API sl_card_result sl_card_savefile_read(const void* data, size_t size, sl_card_dir_entry* entry,
+                                            size_t* blocks_offset);
 
 /* ---- Card images ---- */
 
@@ -174,9 +204,13 @@ SL_API sl_card_result sl_card_image_format(void* data, size_t size, const sl_car
 /* Writes a file onto a card image: its blocks from `blocks` (entry->block_count of them), and its entry with
    first_block set to where they went. The card's allocation starts after the last block it allocated, as the
    card library's did. The directory and the block table go to their older copies with newer counters, as the
-   card writes them. The slot it took goes to *slot when slot is not NULL. */
+   card writes them. It takes the first free directory slot, which goes to *slot when slot is not NULL. */
 SL_API sl_card_result sl_card_image_add_file(void* data, size_t size, const sl_card_dir_entry* entry,
                                              const void* blocks, uint32_t* slot);
+/* sl_card_image_add_file at the directory slot given, 0 to 126, which must be free (SL_CARD_EXISTS otherwise), so
+   a card's files keep their slots when copied to another card. */
+SL_API sl_card_result sl_card_image_add_file_at(void* data, size_t size, const sl_card_dir_entry* entry,
+                                                const void* blocks, uint32_t slot);
 
 /* Removes the file in a directory slot and frees its blocks, writing the older copies the same way. */
 SL_API sl_card_result sl_card_image_remove_file(void* data, size_t size, uint32_t slot);

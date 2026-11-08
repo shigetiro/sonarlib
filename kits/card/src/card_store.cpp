@@ -1,0 +1,170 @@
+// The save store code the kit and the store API share (card_store.hpp).
+#include "card_store.hpp"
+
+#include <sonar/base/endian.h>
+#include <sonar/card/memcard.h>
+
+#include <cstdio>
+#include <utility>
+
+namespace sonar::card {
+
+namespace {
+
+constexpr uint32_t section_version = 1;
+constexpr size_t header_bytes = 32 + 2 + 2 + 2; // serial, device ID, size in megabits, encoding
+static_assert(SL_MEMCARD_CARD_NAME_MAX == SL_SAVE_MAX_NAME - 5, "a card's saves add \"-f<slot>\" to its name");
+
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+struct NameList {
+    const char* prefix;
+    size_t prefix_length;
+    sonar::Vector<uint32_t> slots;
+    bool failed = false;
+};
+
+int collect_file_save(void* user, const char* name) {
+    auto* list = static_cast<NameList*>(user);
+    if (std::strncmp(name, list->prefix, list->prefix_length) != 0)
+        return 0;
+    const char* digits = name + list->prefix_length;
+    if (std::strlen(digits) != 3)
+        return 0;
+    uint32_t n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (digits[i] < '0' || digits[i] > '9')
+            return 0;
+        n = n * 10 + static_cast<uint32_t>(digits[i] - '0');
+    }
+    if (!list->slots.push_back(n))
+        list->failed = true;
+    return list->failed;
+}
+
+} // namespace
+
+bool valid_card_name(std::string_view name) {
+    const size_t n = name.size();
+    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX)
+        return false;
+    for (const char c : name) {
+        if (!((c >= 'a' && c <= 'z') || is_digit(c) || c == '_' || c == '-'))
+            return false;
+    }
+    if (n < 5)
+        return true;
+    const std::string_view end = name.substr(n - 5);
+    return !(end.substr(0, 2) == "-f" && is_digit(end[2]) && is_digit(end[3]) && is_digit(end[4]));
+}
+
+bool valid_mbits(uint32_t mbits) {
+    return mbits == 4 || mbits == 8 || mbits == 16 || mbits == 32 || mbits == 64 || mbits == 128;
+}
+
+uint32_t data_blocks(uint16_t size_mbits) {
+    return uint32_t{size_mbits} * (SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE) - SL_CARD_SYSTEM_BLOCKS;
+}
+
+void file_save_name(const char* card, uint32_t file_no, char (&out)[SL_SAVE_MAX_NAME + 1]) {
+    std::snprintf(out, sizeof out, "%s-f%03u", card, static_cast<unsigned>(file_no));
+}
+
+void new_serial(const char* card, uint64_t format_time, uint8_t serial[32]) {
+    // An FNV-1a hash of the card's name where the card keeps its flash ID, then the format time, as a card's are.
+    uint64_t hash = 0xcbf29ce484222325u;
+    for (const char* c = card; *c; ++c)
+        hash = (hash ^ static_cast<uint8_t>(*c)) * 0x100000001b3u;
+    std::memset(serial, 0, 32);
+    for (int i = 0; i < 8; ++i)
+        serial[i] = static_cast<uint8_t>(hash >> (56 - 8 * i));
+    sl_store_be32(serial + 12, static_cast<uint32_t>(format_time >> 32));
+    sl_store_be32(serial + 16, static_cast<uint32_t>(format_time));
+}
+
+bool write_header(sl_save_store store, const char* card, const Header& header) {
+    uint8_t bytes[header_bytes];
+    std::memcpy(bytes, header.serial, 32);
+    sl_store_be16(bytes + 32, header.device_id);
+    sl_store_be16(bytes + 34, header.size_mbits);
+    sl_store_be16(bytes + 36, header.encoding);
+    const sl_save_section section{header_section, section_version, bytes, sizeof bytes};
+    sl_save_write_desc desc{};
+    desc.name = card;
+    desc.sections = &section;
+    desc.section_count = 1;
+    return sl_save_write(store, &desc) == SL_OK;
+}
+
+HeaderRead read_header(sl_save_store store, const char* card, Header* out) {
+    sl_save save;
+    const sl_result r = sl_save_load(store, card, &save, nullptr);
+    if (r == SL_ERROR_NOT_FOUND)
+        return HeaderRead::missing;
+    if (r != SL_OK && r != SL_ERROR_IO) // SL_ERROR_IO: every copy is damaged
+        return HeaderRead::failed;
+    sl_save_section section;
+    if (r != SL_OK || sl_save_find_section(save, header_section, &section) != SL_OK || section.size != header_bytes ||
+        !valid_mbits(sl_load_be16(static_cast<const uint8_t*>(section.data) + 34))) {
+        if (r == SL_OK)
+            sl_save_release(save);
+        SL_WARN(log_module, "%s: the card's header save is damaged", card);
+        return HeaderRead::damaged;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(section.data);
+    std::memcpy(out->serial, bytes, 32);
+    out->device_id = sl_load_be16(bytes + 32);
+    out->size_mbits = sl_load_be16(bytes + 34);
+    out->encoding = sl_load_be16(bytes + 36);
+    sl_save_release(save);
+    return HeaderRead::ok;
+}
+
+bool write_file(sl_save_store store, const char* card, uint32_t file_no, const sl_card_dir_entry& entry,
+                const void* gci, size_t size) {
+    char name[SL_SAVE_MAX_NAME + 1];
+    file_save_name(card, file_no, name);
+    sl_save_metadata metadata{};
+    metadata.saved_at_unix_ms = (int64_t{946684800} + entry.time) * 1000; // the card counts from 2000
+    const sl_save_section section{gci_section, section_version, gci, size};
+    sl_save_write_desc desc{};
+    desc.name = name;
+    desc.metadata = metadata;
+    desc.sections = &section;
+    desc.section_count = 1;
+    return sl_save_write(store, &desc) == SL_OK;
+}
+
+bool remove_file_save(sl_save_store store, const char* card, uint32_t file_no) {
+    char name[SL_SAVE_MAX_NAME + 1];
+    file_save_name(card, file_no, name);
+    const sl_result r = sl_save_remove(store, name);
+    return r == SL_OK || r == SL_ERROR_NOT_FOUND;
+}
+
+bool list_file_saves(sl_save_store store, const char* card, sonar::Vector<uint32_t>& out) {
+    char prefix[SL_SAVE_MAX_NAME + 1];
+    std::snprintf(prefix, sizeof prefix, "%s-f", card);
+    NameList list{prefix, std::strlen(prefix), {}};
+    if (sl_save_list(store, collect_file_save, &list) != SL_OK || list.failed)
+        return false;
+    out = std::move(list.slots);
+    return true;
+}
+
+bool read_file_save(sl_save_store store, const char* name, sl_save* save, sl_save_section* section,
+                    sl_card_dir_entry* entry) {
+    if (sl_save_load(store, name, save, nullptr) != SL_OK) {
+        SL_WARN(log_module, "%s: the save is damaged", name);
+        return false;
+    }
+    if (sl_save_find_section(*save, gci_section, section) != SL_OK ||
+        sl_card_gci_read(section->data, section->size, entry) != SL_CARD_OK) {
+        SL_WARN(log_module, "%s: not a card file", name);
+        sl_save_release(*save);
+        return false;
+    }
+    return true;
+}
+
+} // namespace sonar::card

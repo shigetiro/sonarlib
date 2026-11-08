@@ -104,15 +104,40 @@ The game's data section can stay in the console's layout and byte order, convert
 
 | Format | Use |
 |---|---|
-| GameCube card files (GCI): one file's directory entry and its 8 KB blocks | Dolphin's GCI folders, and the save tools that move saves to and from a console |
+| GameCube card files: GCI, one file's directory entry and its 8 KB blocks; GCS and SAV, the same entry and blocks under another header, which `formats/card` reads | Dolphin's GCI folders, the GCI, GCS and SAV files its card manager exports, and the save tools that move saves to and from a console |
 | GameCube card images | Dolphin's card images and dumps of real cards: the card header, directory and block table, each with its backup copy and checksums |
 | Banners, icons and comments | Shown in the save manager, written on export |
 | Wii save files (later) | The plain files a Wii game keeps on its internal storage, in Dolphin's folder layout (`title/<high>/<low>/data`). The console's own export file is encrypted and signed with console keys. sonarlib ships no keys, so that export works only with keys the player supplies. |
 | Switch save data (later) | The plain directory tree of a game's save mount, as emulators and save managers such as JKSV and Checkpoint store it |
 
-The save manager in the overlay, and a command-line tool, import from and export to these formats. A save file dropped on the game window is imported.
+`sl-card`, a command-line tool, imports from and exports to these formats today ([Moving saves](#moving-saves)), and the save manager in the overlay will later. A save file dropped on the game window is imported.
 
-Some games bind a save to the card that holds it through the card's serial number, among them Phantasy Star Online and F-Zero GX. Importing such a save needs the game's rule for binding it again, which the port passes to `formats/card` with each import.
+Some games bind a save to the card that holds it through the card's serial number, among them Phantasy Star Online and F-Zero GX. Importing such a save needs the game's rule for binding it again, which the port passes to `formats/card` with each import. Until a port of such a game brings its rule, `sl-card` moves those files unchanged.
+
+### Moving saves
+
+`sl-card` (`tools/card`) reads and changes the cards in a port's save store, for any port on `kits/card`:
+
+```
+sl-card (--app <name> [--org <name>] | --user-dir <dir> | --saves <dir>) <command>
+  cards                                   the store's cards
+  files <card>                            a card's files
+  new <card> [--mbits <n>] [--encoding ansi|sjis]
+  import <card> <image | folder> [--replace] [--mbits <n>] [--encoding ansi|sjis]
+  add <card> <file | folder | image>... [--game <code>] [--replace]
+  export <card> <image> [--replace]
+  extract <card> <folder> [<slot>...] [--game <code>] [--replace]
+  remove <card> [<slot>...]
+```
+
+It finds the store as the port does: by `--app` and `--org` as the port names them, which each port's README gives, by the port's `--user-dir`, or by `--saves` and the store's directory. `add` reads GCI, GCS and SAV files. Nothing is replaced without `--replace`: a card, a file of the same game, maker and name, or a file on the host.
+
+Dolphin keeps a card one of two ways, and `sl-card` reads and writes both:
+
+- **A GCI folder,** one `.gci` file per card file, which slot A is unless the player picks an image: `GC/<USA|EUR|JAP>/Card A` in Dolphin's user folder. `import` makes a card from the folder, loading its files as Dolphin does, and `extract` writes a card's files into it, each over the file Dolphin loads with its game, maker and name.
+- **A card image,** `GC/MemoryCardA.<region>.raw`, or `GC/MemoryCardA.<region>.<blocks>.raw` for a card smaller than 2,043 blocks. `import` makes a card from the image, with its header and slots, and `export` writes a card as one.
+
+Quit the game first. A running port holds the cards its slots name, and nothing locks a card across processes: a card changed while the game runs is not seen by the game, which can write over the change, and a card read while the game saves can hold half a save.
 
 ### Two ways to port save code
 

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" int sl_test_card_memcard_c(void);
@@ -1371,6 +1372,39 @@ void exchange(int32_t deterministic) {
 TEST_CASE("one change exchanges the two cards") {
     exchange(1);
     exchange(0);
+}
+
+// Under the host clock, with the test's thread holding its CPU token as a port's game thread does, slot B's change
+// loaded on another thread, as a settings file loaded there is: its watch runs there, and the interrupt it raises
+// waits for the test thread's next dispatch point. A write on slot A reads the time before it takes the kit's lock,
+// and that read delivers the change; under the lock it would take the lock again in the interrupt and hang.
+TEST_CASE("a change pending at a card call is delivered before its lock") {
+    Slots slots("card-a", nullptr, 0);
+    REQUIRE(slots.ready);
+    REQUIRE_EQ(slots.start(), SL_OK);
+    REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "save", SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
+
+    sl_result loaded = SL_ERROR_INVALID_ARGUMENT;
+    std::thread loader([&loaded] {
+        const char* text = "kit.card.slot_b = \"card-b\"\n";
+        loaded = sl_settings_load_text(text, std::strlen(text), nullptr);
+    });
+    loader.join();
+    REQUIRE_EQ(loaded, SL_OK);
+    CHECK_EQ(slots.card(1), "");
+
+    const std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE, 0x5a);
+    CHECK_EQ(sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(slots.card(1), "card-b");
+    CHECK_EQ(sl_memcard_format(0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_open(0, "save", nullptr), SL_MEMCARD_NO_FILE);
+    uint32_t mbits = 0;
+    CHECK_EQ(sl_memcard_probe(1, &mbits, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(mbits, 16u);
+    CHECK(slots.has_save("card-b"));
+    CHECK(slots.warnings.empty());
 }
 
 TEST_CASE("a completion pending at a swap is delivered first") {

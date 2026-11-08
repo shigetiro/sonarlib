@@ -687,35 +687,42 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
-    const uint64_t now = sl_os_ticks(); // a card put in may be formatted
-    std::lock_guard<std::mutex> lock(k.m);
-    if (k.started)
-        return SL_ERROR_ALREADY_INITIALIZED;
-    // The slots' settings, read under the lock: a change applied meanwhile is read here, or its watch waits for the
-    // lock, finds the kit started and marks it. Nothing holds the settings' lock while it takes the kit's.
-    sonar::String names[SL_MEMCARD_SLOTS];
-    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
-        if (!read_setting(slot, names[slot]))
-            return SL_ERROR_OUT_OF_MEMORY;
-    sl_os_irq_desc irq{};
-    irq.fn = deliver;
-    irq.name = "memory card";
-    k.irq = sl_os_irq_create(&irq);
-    if (k.irq.id == 0)
+    // The time and the interrupt, before the lock: a card put in may be formatted.
+    const uint64_t now = sl_os_ticks();
+    sl_os_irq_desc irq_desc{};
+    irq_desc.fn = deliver;
+    irq_desc.name = "memory card";
+    const sl_os_irq irq = sl_os_irq_create(&irq_desc);
+    if (irq.id == 0)
         return SL_ERROR_OUT_OF_MEMORY;
-    k.desc = *desc;
-    for (uint32_t i = 0; i < desc->view_count; ++i) {
-        std::memcpy(k.prefixes[i], desc->views[i].prefix, std::strlen(desc->views[i].prefix) + 1);
-        k.views[i] = desc->views[i];
-        k.views[i].prefix = k.prefixes[i];
-    }
-    k.desc.views = k.views;
-    k.started = true;
-    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
-        k.slots[slot].taken.swap(names[slot]);
-        put_wanted(slot, k.slots[slot].taken, now);
-    }
-    return SL_OK;
+    const sl_result result = [&]() -> sl_result {
+        std::lock_guard<std::mutex> lock(k.m);
+        if (k.started)
+            return SL_ERROR_ALREADY_INITIALIZED;
+        // The slots' settings, read under the lock: a change applied meanwhile is read here, or its watch waits for
+        // the lock, finds the kit started and marks it. Nothing holds the settings' lock while it takes the kit's.
+        sonar::String names[SL_MEMCARD_SLOTS];
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+            if (!read_setting(slot, names[slot]))
+                return SL_ERROR_OUT_OF_MEMORY;
+        k.irq = irq;
+        k.desc = *desc;
+        for (uint32_t i = 0; i < desc->view_count; ++i) {
+            std::memcpy(k.prefixes[i], desc->views[i].prefix, std::strlen(desc->views[i].prefix) + 1);
+            k.views[i] = desc->views[i];
+            k.views[i].prefix = k.prefixes[i];
+        }
+        k.desc.views = k.views;
+        k.started = true;
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+            k.slots[slot].taken.swap(names[slot]);
+            put_wanted(slot, k.slots[slot].taken, now);
+        }
+        return SL_OK;
+    }();
+    if (result != SL_OK)
+        sl_os_irq_destroy(irq);
+    return result;
 }
 
 void sl_memcard_shutdown(void) {

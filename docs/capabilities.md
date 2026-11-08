@@ -57,7 +57,7 @@ A translation layer sees GX register writes and matrices already multiplied by t
 | Saves in a modern store that import and export original files | Shared | — | Conversion at the card buffer, or a replaced save seam | M1, M6, M7 |
 | Mods: data, scripts and native code, with services, events and function hooks | Shared | Liberty | Game services and events | M8 |
 | Mods that run on every port | Shared | Liberty | None | M8 |
-| Draw distance, level of detail, effect distance, fog | Shared | Presentation; Liberty for fog and draw-and-update | Culling and detail hooks | M8 |
+| Draw distance, level of detail, effect distance, distance fades and pop-in, fog | Shared | Presentation; Liberty for fog and draw-and-update | Culling and detail hooks | M8 |
 | Camera and field-of-view changes | Structural | Liberty | Fixes per game | Not scheduled |
 
 ## Performance
@@ -271,7 +271,7 @@ What it gives up is parity with the original for what it changed. Dolphin traces
 
 - **Logic tick rate.** Raising the game's own tick rate is never generic. Movement, physics and timers are tuned per tick.
 - **Culling.** Extra views, camera changes and draw distance need culling hooks (R19). Where one check gates both drawing and simulation, draw distance either draws objects the game does not update, or changes gameplay ([rendering.md](rendering.md)).
-- **Pop-in.** Objects the game has not created yet, or has deleted, cannot be drawn, whatever the draw distance.
+- **Pop-in.** Objects the game has not created yet, or has deleted, cannot be drawn, whatever the draw distance or fade setting.
 - **Gameplay readbacks.** `GXPeekZ` answers arrive a fixed number of ticks late (one by default), or synchronously at 1x.
 - **Discrete outputs** stay at tick rate: text, flipbook frames, animation and level-of-detail choices made by game code.
 - **Transitional front end.** Draws through the GX front end ([decisions.md](decisions.md) D20) carry camera-multiplied matrices and no kit class. They get analysis and rule-file classes only, and extra views skip them until the seam is converted.

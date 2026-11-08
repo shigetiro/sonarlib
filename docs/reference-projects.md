@@ -160,6 +160,7 @@ pso-rewritten showed that decoupled time, high-frame-rate presentation and moder
 - **Keep more than one backend and shader target from the start.** Code written for one backend and one shader format resists a second.
 - **Keep the renderer game-agnostic.** Its renderer was shaped by Ginja's material fields. sonarlib's materials are shaped by the hardware's capabilities, and middleware meaning lives in kits.
 - **Derive surface tags, do not place them.** Tagging surfaces for dynamic lighting, shadows and reflections worked, but every tag was placed by hand. sonarlib derives draw classes from the hardware model, kits, analysis and rule files ([decisions.md](decisions.md) D30).
+- **Make visual ranges a setting.** It replaced the game's short visual ranges (ground marks, indicators, lens flares, sunbeams and ambient particles) with the camera's far plane at every graphics preset, in each effect's own code, and kept their gameplay ranges. Distant ambient particles come from cosmetic emitters with a random stream of their own. sonarlib makes distance fades and pop-in one setting, with hooks in ports and kits ([rendering.md](rendering.md), Distance and detail).
 - **Make bindings and audio configurable.** Fixed input bindings and a game-shaped audio API become per-kit configuration.
 - **Keep documentation describing how things are.** Progress journals drift from the code.
 

@@ -178,11 +178,12 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 7e (done) | Presents in flight and GPU time: at most three presents the GPU has not finished, the preparation's copies in one submit, and measured runs timing each present's GPU work | As 7c, with each present's GPU time; the kit's preparation measured against 7c's and 7d's |
 | 7f (done) | The combiner's GPU cost: its fragment shader reads no array at an index known only when it runs, so the stages' values stay in registers | As 7c; the measured runs' GPU time falls |
 | 7g (done) | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
+| 7h | Uploads in the present's command buffer: new textures and meshes staged, and copied at the start of the next command buffer through one kept transfer buffer | As 7c; the kit's longest tick in the measured runs falls |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 7g are specified in [Step specs](#step-specs) below. Steps 8 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7h are specified in [Step specs](#step-specs) below. Steps 8 to 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2215,9 +2216,9 @@ The program's step, once one row, is four. Linking the game showed 144 undefined
   - porting-model.md: a port's goldens through `sonar/goldens.h` and `sl-capture`.
   - `port/README.md`: building Dolphin 2609 and `AC_DOLPHIN`. `port/NOTES.md`: the capture run, the keys, the edits.
 
-#### Steps 7a to 7g: merging in core
+#### Steps 7a to 7h: merging in core
 
-Step 7 was one row, "merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws", proved by `sl_render_stats` showing fewer batches and bindings and by the town replay measured against the GX front end drawing the original emu64. `sl_render_stats` counts no batches or bindings, and nothing measures the port's run, so neither the savings nor the comparison could be shown. The step is seven, in this order, each specified in a document change of its own before it starts: the counts, the port's measured run and its reference, two of the three parts of merging ([rendering.md](rendering.md), Retained models, Merging), two steps that the runs after the second part called for, then the third part, each proved against the steps before it. The runs after 7d found the kit's preparation slowed by presents queued on the GPU without a bound, and nearly all of a present's GPU time in the combiner's fragment shader, so the GPU's time is measured (7e) and that shader made cheaper (7f) before indirect draws (7g), which are measured with them.
+Step 7 was one row, "merging in core: shared mesh buffers, per-draw values in storage buffers, indirect draws", proved by `sl_render_stats` showing fewer batches and bindings and by the town replay measured against the GX front end drawing the original emu64. `sl_render_stats` counts no batches or bindings, and nothing measures the port's run, so neither the savings nor the comparison could be shown. The step is eight, in this order, each specified in a document change of its own before it starts: the counts, the port's measured run and its reference, two of the three parts of merging ([rendering.md](rendering.md), Retained models, Merging), two steps that the runs after the second part called for, then the third part, and a step the runs after it called for, each proved against the steps before it. The runs after 7d found the kit's preparation slowed by presents queued on the GPU without a bound, and nearly all of a present's GPU time in the combiner's fragment shader, so the GPU's time is measured (7e) and that shader made cheaper (7f) before indirect draws (7g), which are measured with them. The runs after 7g found the kit's longest ticks in the game thread's copies of new textures and meshes, each submitted on its own, so they move into the present's command buffer (7h).
 
 A prototype counted what the GPU sink encodes at each present of the port's title demo in play, headless on lavapipe, with the port's draws as step 6n leaves them. A present encodes 172 draws on average (87 to 199) in 172 draw calls, over 8.4 views: 19 pipeline bindings, 96 vertex and 81 index buffer bindings, 114 texture bindings, 5.7 storage buffer bindings, and 513 uniform pushes (426 vertex, 87 fragment). 157 of the draws are skinned, 168 lit and all combiner draws; none takes two passes or blends. The mesh changes 89 times a present and its stride about once, so shared buffers per stride (7c) would remove about 95% of the buffer bindings. The vertex pushes are per draw, which storage buffers (7d) remove. 52 draws a present (17 to 71, the longest run 44) have the same pipeline and textures as the draw before them, so indirect draws (7g) would take the calls from 172 to about 120. The texture bindings are what is left, and texture arrays stay a later option ([rendering.md](rendering.md), Merging). The 2D layer's views draw nothing in play; the title's and the logo's frames draw 1 or 2.
 
@@ -2225,7 +2226,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 
 **7b: the port's measured run.** The roadmap's town replay needs input replays, which no step has made; until one does, the run is the title demo's town, which needs no input. The GX front end drawing the original emu64 runs today only as `--diff`'s second capture; this step gives it a run of its own that draws every frame, in the same build as the kit's. Specified in full in [Step 7b](#step-7b-the-ports-measured-run) below.
 
-**7c: shared mesh buffers,** specified in full in [Step 7c](#step-7c-shared-mesh-buffers) below. **7d: per-draw values in storage buffers,** specified in full in [Step 7d](#step-7d-per-draw-values-in-storage-buffers) below. **7e: presents in flight and GPU time,** specified in full in [Step 7e](#step-7e-presents-in-flight-and-gpu-time) below. **7f: the combiner's GPU cost,** specified in full in [Step 7f](#step-7f-the-combiners-gpu-cost) below. **7g: indirect draws,** specified in full in [Step 7g](#step-7g-indirect-draws) below. Each is measured against the step before it and against 7b's reference run.
+**7c: shared mesh buffers,** specified in full in [Step 7c](#step-7c-shared-mesh-buffers) below. **7d: per-draw values in storage buffers,** specified in full in [Step 7d](#step-7d-per-draw-values-in-storage-buffers) below. **7e: presents in flight and GPU time,** specified in full in [Step 7e](#step-7e-presents-in-flight-and-gpu-time) below. **7f: the combiner's GPU cost,** specified in full in [Step 7f](#step-7f-the-combiners-gpu-cost) below. **7g: indirect draws,** specified in full in [Step 7g](#step-7g-indirect-draws) below. **7h: uploads in the present's command buffer,** specified in full in [Step 7h](#step-7h-uploads-in-the-presents-command-buffer) below. Each is measured against the step before it and against 7b's reference run.
 
 - **Decided (2026-11-07):**
   - Neighbors in recorded order merge too. The Vulkan specification's primitive order makes the draws of one indirect call, and the instances of each, run in the call's order, so draws whose order matters keep it in one call. SDL_GPU on Vulkan without `multiDrawIndirect` issues the call's draws one by one, in order. Metal draws them one by one; D3D12's order is for 7g's spec to show. With this, step 7 gives the port, whose draws are all in order, what it measures, and [rendering.md](rendering.md)'s Merging says so in 7g's change.
@@ -2771,6 +2772,80 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
   - validation.md, Performance budgets: `gpu_render_budget` checks 4 draw calls a present.
   - roadmap.md: the 7g paragraph points here; "Steps 2a to 7g are specified", "Steps 8 to 10"; row 7g done.
   - The port's notes, Measured runs: the runs after 7g, and the measured test's calls on lavapipe.
+
+#### Step 7h: uploads in the present's command buffer
+
+- **Does:** the GPU sink stops copying each new texture and retained mesh to the GPU as the game thread creates it, through a transfer buffer and a submit of its own. It stages their bytes in memory instead, and the next command buffer the main thread records, the present's or else a window's, copies them all first, through one transfer buffer it keeps.
+- **Why:** after 7g the kit's longest tick in the port's measured runs takes the game 21 to 23 ms, against a median of 0.4 ms, longer than a frame at 60 Hz. The ticks that load a scene create up to 142 textures and meshes. Today each makes a transfer buffer, maps it and submits its copy, and every submit on SDL_GPU's Vulkan backend checks the command buffers it has not cleaned up (7e). The reference's GX front end creates its meshes every frame, about 526 KB a frame, so the copies run on its game thread every tick.
+- **Found by a prototype** (the sink as settled below, over 7b's runs on the port's notes' host, an RTX 3090; never committed):
+  - **The copies.**
+    - In the kit's run, 126 of 3539 presents had copies to record: 678 in all, 1.79 MB. The largest, the town's load, was 142 copies of 643 KB.
+    - In the reference's run, every present had copies: 7,348 in all, 526 KB a present on average and at most 1.09 MB.
+  - **The kit's times.** In runs of the two builds taken in turn, three each:
+    - The longest tick took the game 3.1 to 3.9 ms, against 20.7 to 23.4 ms.
+    - The game's median was 0.38 to 0.47 ms, against 0.38 to 0.48 ms.
+    - The present's median was 0.095 to 0.107 ms, against 0.097 to 0.107 ms.
+    - The GPU's median was 0.180 to 0.188 ms, against 0.170 to 0.184 ms.
+  - **The reference's times.** In the same runs:
+    - The game's median fell from 2.06 to 2.16 ms to 1.76 to 1.80 ms, and its longest tick from 10.4 to 15.6 ms to 9.2 to 9.5 ms.
+    - The present's median rose from 0.179 to 0.195 ms to 0.204 to 0.222 ms, and the GPU's from 0.206 to 0.213 ms to 0.290 to 0.302 ms. The copies are now part of the present's command buffer and are timed with it.
+  - **What is left.** The kit's longest ticks still take 3 to 4 ms. That time is not broken down here. Creating each texture and shared buffer on the device stays on the game thread.
+- **Settled here:**
+  - **Staging.** `mesh_created` and `texture_created` write the resource's bytes into one array the sink keeps, under a mutex, instead of a transfer buffer of their own.
+    - Each resource starts at a multiple of 16 bytes (`level_alignment`). A texture's levels each start at such a multiple within it.
+    - A texture's levels are converted as today: RGB565 and BC1 to RGBA8 where the device cannot sample them. A copy target without data is zeros.
+    - A mesh's vertices and indices are followed by zeros to the end of their ranges, as today.
+    - Each copy is listed with its offset in the array and its resource's handle id. A texture level's copy names the texture, the level and its size; a buffer range's copy names the shared buffer, the offset and the size.
+    - The sink's own white texture is staged the same way when the sink starts, with id 0.
+  - **A resource that cannot be staged.** When the array cannot grow, past 4 GiB staged and not yet submitted or out of memory, the texture or mesh is reported as one that cannot be made is today: the texture's draws are drawn untextured, and the mesh's draw nothing.
+  - **Destroying.**
+    - `mesh_destroyed` and `texture_destroyed` drop the resource's staged copies. Their bytes go when the copies before or around them are recorded and submitted.
+    - A copy already recorded in a command buffer not yet submitted stays in it. SDL_GPU keeps the texture or buffer until the GPU has finished with it.
+    - A destroyed mesh's ranges are reused only after the presents that could draw it, as today (Meshes), so no copy recorded for the old mesh can land in a new mesh's range.
+  - **Recording.** At the start of its command buffer, before rescaled copy targets and the views, the present records every staged copy in one copy pass:
+    - It copies the array into the kept transfer buffer, mapped with cycling so it never waits for the GPU to finish copies recorded earlier.
+    - It then copies each texture level or buffer range from its offset, without cycling the textures or the shared buffers, as today.
+    - The kept transfer buffer is made at 1 MiB when copies are first recorded, and grows by powers of two up to 4 MiB as the copies need. Copies of more bytes go through a transfer buffer of their own, released once they are recorded.
+    - SDL_GPU's barriers after a copy pass come before any pass that reads what it copied, as for the records.
+  - **After the submit.**
+    - Once the present's command buffer is submitted, the copies it recorded leave the array. Those staged while it recorded move to the front, their bytes with them.
+    - When it is not submitted, every copy stays staged for the next command buffer.
+    - When the array is empty after it held more than 4 MiB, its memory is freed. A load's burst is not kept for the rest of the run.
+  - **Copies that cannot be recorded.** When the transfer buffer cannot be made or mapped, or the copy pass cannot begin, the present is not drawn, as one that cannot begin its frame, and is logged once. The copies stay staged for the next present. Before, only the resource whose own copy failed was reported, and its draws were drawn untextured or not drawn at all.
+  - **Windows.** A window's present draws the 2D layer of the last frame presented. If that present was not drawn, the layer's resources may still be staged.
+    - Before the layer's views, `draw_layer` records the staged copies in the window's command buffer the same way. If it cannot, the layer is not drawn.
+    - `SwapchainOverlay` gains `submitted(bool)`, which `SwapchainTarget` calls once it has submitted a command buffer it called `draw_over` with. The sink then does as after its own present's submit.
+  - **Threads.**
+    - The game thread stages and drops copies; the main thread records them and removes them after the submit.
+    - A frame is submitted after the textures and meshes it draws are created, and it is presented after its submit, so the present that draws a resource records its copies, or a present before it did.
+  - **Memory.** The kept transfer buffer is at most 4 MiB, and SDL_GPU, cycling it, keeps one more for each command buffer holding copies the GPU has not finished. The array holds what is made between two command buffers.
+  - **The counts.** Unchanged: the copies add no draw, binding or push.
+- **Files:** `src/core/render/gpu_sink.cpp`; `src/core/runtime/swapchain_target.hpp` and `swapchain_target.cpp`; `tests/gpu/render_test.cpp`; the docs below. The port's `port/NOTES.md`.
+- **Behavior kept:** every frame hash, pixel, readback and golden; every count; the null sink. A texture or mesh made before a frame's submit draws in that frame's present, as it does today. The port: every test, with its lines and hashes, unchanged.
+- **Leaves out:**
+  - Creating textures and shared buffers on the device, which stays on the game thread.
+  - Spreading a load's copies over several presents, or recording them in the preparation worker's command buffer.
+  - Shrinking the kept transfer buffer once it has grown.
+  - Drawing a present whose copies cannot be recorded. Presents are not drawn until the copies can be recorded.
+  - A test of copies that cannot be recorded, and of a window recording copies after a present that was not drawn: both need a device that fails on demand.
+  - The overlay's renderer's uploads, and the worker's copies of frame meshes and skin references, each in its own command buffer as today.
+- **Proof:**
+  - **`gpu_render`,** a new case, "gpu render: new textures and meshes are copied to the GPU by the next present". The 64 x 64 target and one view draw eight textured strips across it, each strip 8 pixels wide with texture coordinates 0 to 1 and an opaque material with no combiner, its texture a single color, RGBA8:
+    - (a) Eight strips and eight 2 x 2 textures of eight colors are made in turn. A texture and a mesh are made and released between the fourth and the fifth. After one present, each strip's center reads its color, and the area above the strips reads black.
+    - (b) Strips 0 and 1 get new textures: 1024 x 1024 texels, 4 MiB, more than the kept transfer buffer holds, and 2 x 2. The six other strips keep theirs. After one present, each strip reads its color.
+    - (c) 100 rounds of a texture made, drawn by strip 0 and released. Each round's present reads its own color.
+    - (d) A thread makes 400 textures of 2, 3 and 4 texels a side, keeping the last of each color, while the main thread presents. Textures staged while a present records must wait for the next. Then one present draws the eight kept, and each strip reads its color.
+  - **Every other `gpu` test** passes as it is, `gpu_window`'s windows and 2D layer among them, with every readback unchanged.
+  - **The port's goldens** written on lavapipe before this step and after it are the same, byte for byte. The port's `ctest` passes against the new library, with the disc, Dolphin and lavapipe, and none skipped.
+  - **Measured:** 7b's baseline runs again, the kit's and the reference's, three each, on the default device, in the port's notes beside 7g's. The kit's longest tick falls.
+  - **Gates:** dev `check-tests`; `gpu` and `asan-gpu` (the GPU sink changes); ci-clang with 0 warnings; clang-format.
+- **Docs:**
+  - rendering.md, GPU sink:
+    - Meshes and Textures: copied at the start of the next command buffer through one kept transfer buffer, and what happens when the copies cannot be recorded.
+    - Overlay: a window's present records copies left by a present that was not drawn.
+    - Frames, Cost: the game thread's copies moved to the present, and the measured times.
+  - roadmap.md: the 7h paragraph points here; "Steps 2a to 7h are specified"; row 7h done.
+  - The port's notes, Measured runs: the runs after 7h.
 
 ## M7: JSystem and Twilight Princess
 

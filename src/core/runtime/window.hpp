@@ -77,6 +77,10 @@ class WindowSystem {
     sl_result settings_bind(sl_window window);
     // A video setting changed in effect: applies it to the bound window. The settings watch's, on the main thread.
     void video_changed(sl_setting setting);
+    // The platform took `mode` for the bound window: the fullscreen keys go back to it, if a fullscreen mode, from
+    // windowed until the window system shuts down. Tests call it for a platform that takes exclusive, which SDL's
+    // dummy driver never does.
+    void fullscreen_taken(sl_window_mode mode);
 
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
     uint64_t frame_begin(sl_window window);
@@ -188,7 +192,8 @@ class WindowSystem {
     void follow_wants(uint64_t time_ns);
     // Tells input the difference between what it was told the device holds and `target`.
     void tell(Device& d, const Held& target, uint64_t time_ns);
-    // The fullscreen keys' action: sonar.video.mode to windowed or back to the last fullscreen mode.
+    // The fullscreen keys' action: sonar.video.mode to windowed or back to the last fullscreen mode the platform
+    // took, applied at once when the setting already holds it.
     void toggle_fullscreen();
     // Applies sonar.video.mode, or sonar.video.pacing with sonar.video.frame_limit, to the bound window.
     void apply_video_mode();
@@ -202,6 +207,7 @@ class WindowSystem {
     uint32_t wants_ = 0;    // the route's wants as last read
     uint32_t alt_ = 0;      // bits of the Alt keys held: 1 left, 2 right
     sl_window bound_ = {0}; // settings_bind's window
+    sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];

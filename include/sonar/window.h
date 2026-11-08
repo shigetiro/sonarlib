@@ -246,10 +246,12 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
 
    The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
    is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise
-   to the last fullscreen mode the setting held since it was registered, borderless until it has held one. The
-   press reaches neither the overlay nor input, so Alt+Return never presses what Return is bound to; its release
-   reaches input. The window system follows the Alt keys from the key events it sees and forgets them when a window
-   loses focus.
+   to the last fullscreen mode the platform took for the bound window since the window system started, borderless
+   until it has taken one, so a refused exclusive is not asked for again. When the setting already holds that
+   mode, which no watch sees as a change, the press applies it to the window at once: after a window manager's own
+   switch, or after the platform refused the mode the setting holds. The press reaches neither the overlay nor
+   input, so Alt+Return never presses what Return is bound to; its release reaches input. The window system follows
+   the Alt keys from the key events it sees and forgets them when a window loses focus.
 
    The pointer is hidden while the bound window is fullscreen and the overlay takes no input (it is hidden or not
    running), and shown otherwise, as each pump ends.

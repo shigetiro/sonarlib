@@ -343,13 +343,27 @@ TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     REQUIRE_EQ(backend.rumble_call_count(), 2u);
     CHECK_EQ(backend.rumble_calls()[1].intensity, 0.0f);
 
+    // A change on another thread sets the strengths there, while the main thread's updates read them: each port's
+    // strength is an atomic, so an update reads the old value or the new one. The next update after it takes 70.
+    sl_result changed = SL_ERROR_BUSY;
+    std::thread other([&] { changed = sl_settings_set_int(rumble, 70); });
+    for (int i = 0; i < 1000; ++i)
+        sl_input_update();
+    other.join();
+    CHECK_EQ(changed, SL_OK);
+    sl_input_update();
+    CHECK_EQ(sl_input_port_rumble_strength(0), 0.7f);
+    CHECK_EQ(sl_input_port_rumble_strength(1), 0.7f);
+    REQUIRE_EQ(backend.rumble_call_count(), 3u);
+    CHECK_EQ(backend.rumble_calls()[2].intensity, 0.7f);
+
     // A restarted input starts every port at full strength; binding again sets them from the setting.
     sl_input_shutdown();
     REQUIRE_EQ(sl_input_init(&desc), SL_OK);
     CHECK_EQ(sl_input_port_rumble_strength(0), 1.0f);
     REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
-    CHECK_EQ(sl_input_port_rumble_strength(0), 0.0f);
-    CHECK_EQ(sl_input_port_rumble_strength(1), 0.0f);
+    CHECK_EQ(sl_input_port_rumble_strength(0), 0.7f);
+    CHECK_EQ(sl_input_port_rumble_strength(1), 0.7f);
     sl_shutdown();
 }
 

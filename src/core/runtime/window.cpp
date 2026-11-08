@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <iterator>
 
 namespace sonar {
 namespace {
@@ -74,10 +75,9 @@ constexpr const char* mode_names[] = {"windowed", "borderless", "exclusive"};
 constexpr const char* pacing_names[] = {"vsync", "mailbox", "immediate", "limiter"};
 static_assert(SL_WINDOW_WINDOWED == 0 && SL_WINDOW_BORDERLESS == 1 && SL_WINDOW_EXCLUSIVE == 2);
 static_assert(SL_PACING_VSYNC == 0 && SL_PACING_MAILBOX == 1 && SL_PACING_IMMEDIATE == 2 && SL_PACING_LIMITER == 3);
+constexpr uint32_t mode_count = std::size(mode_names);
+constexpr uint32_t pacing_count = std::size(pacing_names);
 constexpr int64_t max_frame_limit = 1000;
-
-// The mode the fullscreen keys go back to: the last fullscreen mode sonar.video.mode held since its registration.
-sl_window_mode last_fullscreen = SL_WINDOW_BORDERLESS;
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -100,17 +100,8 @@ uint32_t wants_bit(sl_input_device_kind kind) {
 
 bool same(sl_setting a, sl_setting b) { return a.id != 0 && a.id == b.id; }
 
-// Records a fullscreen mode the setting holds, for the fullscreen keys.
-void note_fullscreen(sl_setting mode) {
-    const auto held = static_cast<sl_window_mode>(sl_settings_get_choice(mode));
-    if (held == SL_WINDOW_BORDERLESS || held == SL_WINDOW_EXCLUSIVE)
-        last_fullscreen = held;
-}
-
 // The settings watch. Video settings apply at a presented frame, or at a load, both on the main thread.
 void video_watch(void*, sl_setting setting) {
-    if (same(setting, sl_settings_find(video_key::mode)))
-        note_fullscreen(setting);
     if (WindowSystem* windows = window_system())
         windows->video_changed(setting);
 }
@@ -130,19 +121,17 @@ sl_result register_choice(const char* key, const char* label, const char* const*
 }
 
 // Registers each video setting not registered yet, so a bind after a failed one keeps what that one registered
-// and registers the rest. The fullscreen keys' last mode starts over when sonar.video.mode is registered.
+// and registers the rest.
 sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t frame_limit) {
     if (!sl_settings_find(video_key::mode).id) {
         const sl_result result =
-            register_choice(video_key::mode, "Window mode", mode_names, 3, static_cast<uint32_t>(mode));
+            register_choice(video_key::mode, "Window mode", mode_names, mode_count, static_cast<uint32_t>(mode));
         if (result != SL_OK)
             return result;
-        last_fullscreen = SL_WINDOW_BORDERLESS;
-        note_fullscreen(sl_settings_find(video_key::mode));
     }
     if (!sl_settings_find(video_key::pacing).id) {
-        const sl_result result =
-            register_choice(video_key::pacing, "Frame pacing", pacing_names, 4, static_cast<uint32_t>(pacing));
+        const sl_result result = register_choice(video_key::pacing, "Frame pacing", pacing_names, pacing_count,
+                                                 static_cast<uint32_t>(pacing));
         if (result != SL_OK)
             return result;
     }
@@ -258,6 +247,7 @@ void WindowSystem::shutdown() {
         platform::show_pointer(true);
     pointer_hidden_ = false;
     bound_ = sl_window{0};
+    last_fullscreen_ = SL_WINDOW_BORDERLESS;
     wants_ = 0;
     alt_ = 0;
     platform::shutdown();
@@ -395,7 +385,14 @@ sl_result WindowSystem::set_mode(sl_window window, sl_window_mode mode, sl_displ
         return SL_ERROR_NOT_FOUND;
     const sl_result result = platform::set_window_mode(w->id, to_platform(mode), display.id);
     refresh_display(*w, false);
+    if (result == SL_OK && window.id == bound_.id)
+        fullscreen_taken(mode);
     return result;
+}
+
+void WindowSystem::fullscreen_taken(sl_window_mode mode) {
+    if (mode == SL_WINDOW_BORDERLESS || mode == SL_WINDOW_EXCLUSIVE)
+        last_fullscreen_ = mode;
 }
 
 sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
@@ -765,8 +762,10 @@ void WindowSystem::apply_video_mode() {
         return;
     // A mode the window cannot take is logged once, and the window keeps its own: the platform logs its refusals,
     // with their reason, and this the rest, such as a virtual window's.
-    if (to_platform(mode) == state.mode)
+    if (to_platform(mode) == state.mode) {
+        fullscreen_taken(mode); // say, a window created in it
         return;
+    }
     const sl_result result = set_mode(bound_, mode, sl_display{0});
     if (result != SL_OK && (w->is_virtual || result != SL_ERROR_UNSUPPORTED))
         SL_WARN(log_module, "%s %u: cannot take sonar.video.mode %s: %s", w->is_virtual ? "virtual window" : "window",
@@ -788,8 +787,16 @@ void WindowSystem::toggle_fullscreen() {
     platform::WindowState state{};
     const bool fullscreen =
         w && !w->is_virtual && platform::window_state(w->id, &state) && state.mode != platform::WindowMode::windowed;
-    (void)sl_settings_set_choice(sl_settings_find(video_key::mode),
-                                 static_cast<uint32_t>(fullscreen ? SL_WINDOW_WINDOWED : last_fullscreen));
+    if (fullscreen)
+        fullscreen_taken(from_platform(state.mode)); // say, by the window manager's own switch
+    const sl_setting setting = sl_settings_find(video_key::mode);
+    const sl_window_mode target = fullscreen ? SL_WINDOW_WINDOWED : last_fullscreen_;
+    // A setting that already holds the target sees no change, so no watch would apply it: the window took another
+    // mode behind its back, or refused this one.
+    if (sl_settings_get_choice(setting) == static_cast<uint32_t>(target))
+        apply_video_mode();
+    else
+        (void)sl_settings_set_choice(setting, static_cast<uint32_t>(target));
 }
 
 // ---- Presentation ---------------------------------------------------------------------------------------------------

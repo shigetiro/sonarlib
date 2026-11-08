@@ -17,8 +17,8 @@
 // needs thousands of events between two retraces. The staging ring is the queue's size; when the retrace view
 // runs that far ahead of the tick view, it waits for the tick.
 //
-// Rumble: the game side stores each port's latest command in an atomic; update() reads them and tells the backend
-// about devices whose motor should change.
+// Rumble: the game side stores each port's latest command in an atomic, and any thread its strength in another;
+// update() reads them and tells the backend about devices whose motor should change.
 //
 // The methods are the C API's functions without the sl_input_ prefix, with the same arguments, results and thread
 // rules (input.h). init() comes first, once; nothing allocates after it. The library's one instance lives in
@@ -114,7 +114,7 @@ class Input {
         PortState sent;           // the state as of the last event sent
         bool pending = false;     // the queue was full: current and sent differ
         uint64_t pending_time = 0;
-        float rumble_strength = 1.0f;
+        std::atomic<float> rumble_strength{1.0f}; // set on any thread, read by update
     };
 
     // Main side.

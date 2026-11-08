@@ -289,7 +289,7 @@ void Input::update() {
         float strength = 0.0f;
         if (d.port != port_none) {
             command = rumble_command_[d.port].load(std::memory_order_acquire);
-            strength = ports_[d.port].rumble_strength;
+            strength = ports_[d.port].rumble_strength.load(std::memory_order_relaxed);
         }
         const float intensity = command == SL_INPUT_RUMBLE_START ? strength : 0.0f;
         const bool hard = command == SL_INPUT_RUMBLE_HARD_STOP;
@@ -432,13 +432,13 @@ sl_result Input::port_set_rumble_strength(uint32_t port, float strength) {
     MainPort* p = port_at(port);
     if (!p || std::isnan(strength))
         return SL_ERROR_INVALID_ARGUMENT;
-    p->rumble_strength = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength);
+    p->rumble_strength.store(strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength), std::memory_order_relaxed);
     return SL_OK;
 }
 
 float Input::port_rumble_strength(uint32_t port) const {
     const MainPort* p = port_at(port);
-    return p ? p->rumble_strength : 0.0f;
+    return p ? p->rumble_strength.load(std::memory_order_relaxed) : 0.0f;
 }
 
 // ---- Game side: partitions and reads ----------------------------------------------------------------------------

@@ -2,12 +2,12 @@
 // and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex formats,
 // textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
 // order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null
-// sink's, the pipeline list, a combiner's pipeline included, the render scale, at init and changed while running, and
-// a display wider than the logical size, with views, draws and copies placed by their anchors. Meshes with joints
-// read back as their vertices drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances,
-// lit, through a generator and by their anchors. Lighting and emboss take normals through a transform's normal
-// matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides the depth test
-// between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
+// sink's, the pipeline list, a combiner's pipeline included and written while the sink runs, the render scale, at init
+// and changed while running, and a display wider than the logical size, with views, draws and copies placed by their
+// anchors. Meshes with joints read back as their vertices drawn rigidly by each joint's transform: at alpha, with
+// motion vectors, as instances, lit, through a generator and by their anchors. Lighting and emboss take normals through
+// a transform's normal matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides
+// the depth test between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
 // sl_render_stats against counts worked by hand, retained meshes drawn from the buffers they share, and runs of draws
 // drawn by indirect calls. Needs a GPU.
 #include <sonar/base/math.hpp>
@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -971,6 +972,85 @@ TEST_CASE("gpu render: the pipeline list makes last run's pipelines at init") {
         CHECK_EQ(stats.pipelines, 0u);
     }
     CHECK(!std::filesystem::exists(dir));
+}
+
+TEST_CASE("gpu render: the pipeline list is written while the sink runs, 120 frames after the last new pipeline") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "pipeline_list_running";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "pipelines.slpc").string(), copy = (dir / "copy.slpc").string();
+    const auto written = [] {
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        return stats.pipeline_lists_written;
+    };
+    // Polls the lists written while the sink runs until they reach `count`, 10 s at most.
+    const auto wait_written = [&written](uint32_t count) {
+        for (int i = 0; i < 1000 && written() < count; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return written();
+    };
+    // The records a list holds, from its header.
+    const auto records = [](const std::string& file) {
+        std::ifstream in(file, std::ios::binary);
+        uint8_t header[20] = {};
+        in.read(reinterpret_cast<char*>(header), sizeof header);
+        return in ? uint32_t{header[16]} | uint32_t{header[17]} << 8 | uint32_t{header[18]} << 16 |
+                        uint32_t{header[19]} << 24
+                  : 0u;
+    };
+    // The pipelines a sink started from the list makes at init.
+    const auto warmed = [](const std::string& file) {
+        Library lib(SL_RENDER_SINK_GPU, file.c_str());
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        return stats.pipelines_warmed;
+    };
+    // Long enough for a write handed over too early to land, and for a write at shutdown to change the file's time.
+    const auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(100)); };
+
+    {
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        const sl_mesh m = fullscreen();
+        const sl_material opaque = material(), alpha = material(SL_BLEND_ALPHA);
+        // The frame that makes the pipeline, then 119 that make none: no list yet.
+        present(view(), {{m, opaque}});
+        for (int frame = 1; frame < 120; ++frame)
+            present(view(), {{m, opaque}});
+        settle();
+        CHECK_EQ(written(), 0u);
+        CHECK(!std::filesystem::exists(path));
+        // The 120th: written while the sink runs, naming the pipeline.
+        present(view(), {{m, opaque}});
+        REQUIRE_EQ(wait_written(1), 1u);
+        CHECK_EQ(records(path), 1u);
+        std::filesystem::copy_file(path, copy);
+        // Another pipeline makes the list stale again, and shutdown writes it.
+        present(view(), {{m, alpha}});
+        settle();
+        CHECK_EQ(written(), 1u);
+    }
+    CHECK_EQ(records(path), 2u);
+    CHECK_EQ(warmed(copy), 1u);
+    CHECK_EQ(warmed(path), 2u);
+
+    // A list the run's write left current is not written again at shutdown.
+    std::filesystem::file_time_type before;
+    {
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        const sl_mesh m = fullscreen();
+        const sl_material opaque = material();
+        const float line[] = {-1, 0, 0, 1, 0, 0};
+        present(view(), {{m, opaque}, {mesh(line, 2, SL_PRIMITIVE_LINES), opaque}});
+        for (int frame = 0; frame < 120; ++frame)
+            present(view(), {{m, opaque}});
+        REQUIRE_EQ(wait_written(1), 1u);
+        before = std::filesystem::last_write_time(path);
+        settle();
+    }
+    CHECK(std::filesystem::last_write_time(path) == before);
+    CHECK_EQ(records(path), 3u);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("gpu render: a combiner's pipeline goes in the pipeline list, and its frames hash as on the null sink") {

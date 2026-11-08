@@ -69,6 +69,10 @@ constexpr uint32_t level_alignment = 16;
 // Pipelines are made on these many workers besides the calling thread: drivers compile in parallel, and more would
 // take cores from the game.
 constexpr unsigned max_pipeline_workers = 4;
+// The pipeline list is written while the sink runs once this many frames in a row were submitted without claiming a
+// pipeline: a scene's first frames make its pipelines, so it is written about once a scene, after them. A count of
+// frames, not time, so a deterministic run writes at the same frame each time.
+constexpr uint32_t list_quiet_frames = 120;
 
 // Texture coordinate sets past the first, which a combiner alone reads.
 constexpr uint32_t extra_uvs = 7;
@@ -1165,6 +1169,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
+        out.pipeline_lists_written = lists_written_.load(std::memory_order_relaxed);
         out.draws = draws_.load(std::memory_order_relaxed);
         out.draw_calls = draw_calls_.load(std::memory_order_relaxed);
         out.pipeline_binds = pipeline_binds_.load(std::memory_order_relaxed);
@@ -1305,8 +1310,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void release(const Targets& t);
     // Makes the pipelines the list at list_path_ names, at init.
     void warm_pipelines();
-    // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read.
+    // Writes the keys of every pipeline made to list_path_, when they differ from what warm_pipelines() read or
+    // the last write wrote. At shutdown, the writer stopped.
     void save_pipelines();
+    // The inserting thread: copies the key of every pipeline made into list_records_ and counts the list current.
+    // Returns how many.
+    uint32_t copy_list();
+    // Writes `count` records of list_records_ to list_path_, counting the write or warning of the run's first that
+    // fails. The writer's worker during the run, the destroying thread at shutdown.
+    void write_list(uint32_t count);
+    static void write_list_job(void* sink);
     // A clear of `kind`, into a color target of `format`, with the main target's depth or none.
     gpu::GraphicsPipeline* create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth);
     // Main thread: the 2D layer's color clear into a window image of the format, made when first needed. Null when
@@ -1672,8 +1685,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     JobSystem jobs_;           // makes pipelines
     fs::PathBuf list_path_;    // the pipeline list; empty: none
     bool list_stale_ = false;  // the list lacks a pipeline made, or names one that failed or is invalid
+    // Writes the list during the run, on one worker of its own that nothing else uses or waits on: a thread waiting
+    // on jobs_ runs any job queued, and jobs_ runs jobs inline when no worker started. Not running: the list is
+    // written at shutdown only.
+    JobSystem list_writer_;
+    JobGroup list_write_;          // the write list_writer_ runs; the inserting thread polls it, never waits
+    Vector<uint8_t> list_records_; // pipeline_slots records, the keys a write writes; empty without a list
+    uint32_t list_count_ = 0;      // records a write running writes
+    uint32_t quiet_frames_ = 0;    // the inserting thread's: frames since one claimed a pipeline, at most
+                                   // list_quiet_frames
     std::atomic<uint32_t> made_{0};
     std::atomic<uint32_t> warmed_{0};
+    std::atomic<uint32_t> lists_written_{0};
+    std::atomic<bool> list_warned_{false}; // a write failed this run, and was logged
     // What draw_view() encoded for the frames' draws (sl_render_stats), each view's added at its end.
     std::atomic<uint64_t> draws_{0};
     std::atomic<uint64_t> draw_calls_{0};
@@ -1692,6 +1716,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
 };
 
 GpuSink::~GpuSink() {
+    // The writer finishes a write it runs, so the list written at the end is the last.
+    list_writer_.stop();
     jobs_.stop();
     if (!device_)
         return;
@@ -1786,6 +1812,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
             !(list_path_.assign(dir, size) && list_path_.append_raw("/pipelines.slpc", 15)))
             (void)list_path_.assign(""); // too long: none
     }
+    if (!list_path_.empty() && !list_records_.resize(size_t{pipeline_slots} * list_header.record_size))
+        return SL_ERROR_OUT_OF_MEMORY;
 
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
@@ -1871,6 +1899,9 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     // Without workers, pipelines are made on the calling thread.
     (void)jobs_.start(std::min(JobSystem::default_worker_count(), max_pipeline_workers));
     warm_pipelines();
+    // Its queue holds the one write that runs at a time.
+    if (!list_path_.empty())
+        (void)list_writer_.start(1, 1);
 
     // Without it windows show the target bilinear, as they do when its parts cannot be made.
     post_ = mem_new<PostChain>(*device_);
@@ -2424,17 +2455,32 @@ void GpuSink::warm_pipelines() {
 void GpuSink::save_pipelines() {
     if (list_path_.empty() || !list_stale_)
         return;
-    uint8_t records[pipeline_slots * sizeof(PipelineKey)];
+    write_list(copy_list());
+}
+
+uint32_t GpuSink::copy_list() {
     uint32_t count = 0;
     for (const PipelineSlot& slot : pipelines_)
         if (slot.claimed && slot.pipeline)
-            encode_key(slot.key, records + size_t{count++} * list_header.record_size);
-    const sl_result result = write_pipeline_list(list_path_.c_str(), list_header, records, count);
-    if (result != SL_OK)
+            encode_key(slot.key, list_records_.data() + size_t{count++} * list_header.record_size);
+    list_stale_ = false;
+    return count;
+}
+
+void GpuSink::write_list(uint32_t count) {
+    const sl_result result = write_pipeline_list(list_path_.c_str(), list_header, list_records_.data(), count);
+    if (result == SL_OK)
+        lists_written_.fetch_add(1, std::memory_order_relaxed);
+    else if (!list_warned_.exchange(true, std::memory_order_relaxed))
         SL_WARN("render",
                 "the pipeline list %s could not be written (%s): the next start makes pipelines as they "
                 "are needed",
                 list_path_.c_str(), sl_result_string(result));
+}
+
+void GpuSink::write_list_job(void* sink) {
+    auto* self = static_cast<GpuSink*>(sink);
+    self->write_list(self->list_count_);
 }
 
 gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
@@ -2762,8 +2808,19 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             }
         }
     }
-    if (!claimed_.empty() && make_claimed() != 0)
-        list_stale_ = true;
+    if (!claimed_.empty()) {
+        quiet_frames_ = 0;
+        if (make_claimed() != 0)
+            list_stale_ = true;
+    } else if (quiet_frames_ < list_quiet_frames) {
+        ++quiet_frames_;
+    }
+    // The list is written once the scene's pipelines are made, never on this thread: the write syncs the file. A
+    // write still running waits for a later frame. A failed write leaves the list current until a pipeline is made.
+    if (list_stale_ && quiet_frames_ == list_quiet_frames && list_writer_.running() && list_write_.done()) {
+        list_count_ = copy_list();
+        list_writer_.submit(list_write_, &write_list_job, this);
+    }
 }
 
 // The frame's own meshes, mirrored at the places their data has in the slot's buffer, which grows to hold them.

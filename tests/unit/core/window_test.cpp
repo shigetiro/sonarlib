@@ -1,7 +1,10 @@
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
 // with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
-// gets, and the overlay itself; the video settings, the fullscreen keys and the pointer. Needs no display server.
+// gets, and the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the
+// window system's back, and the pointer. Needs no display server.
 #include "runtime/window.hpp"
+
+#include <platform/platform.hpp>
 
 #include <sonar/input.h>
 #include <sonar/runtime.h>
@@ -1003,6 +1006,90 @@ TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
     CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
     sl_window_destroy(window);
+    sl_shutdown();
+}
+
+TEST_CASE("window: F11 acts when the setting already holds its mode") {
+    const sl_window window = start_with_window();
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    REQUIRE(mode.id != 0);
+    const uint32_t id = SDL_GetWindowID(sdl_window());
+    REQUIRE(id != 0);
+    const auto press_f11 = [] {
+        push_key(SDL_SCANCODE_F11, true);
+        push_key(SDL_SCANCODE_F11, false);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+    };
+
+    // The platform leaves fullscreen on its own while the setting holds borderless: F11 enters it again, at once.
+    REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_BORDERLESS), SL_OK);
+    present_frame(window);
+    REQUIRE_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+    REQUIRE_EQ(sonar::platform::set_window_mode(id, sonar::platform::WindowMode::windowed, 0), SL_OK);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    press_f11();
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+    CHECK_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_BORDERLESS});
+
+    // The platform enters fullscreen on its own while the setting holds windowed: F11 leaves it, at once.
+    press_f11();
+    present_frame(window);
+    REQUIRE_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    REQUIRE_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_WINDOWED});
+    REQUIRE_EQ(sonar::platform::set_window_mode(id, sonar::platform::WindowMode::borderless, 0), SL_OK);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+    press_f11();
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    CHECK_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_WINDOWED});
+
+    // Exclusive, refused by the platform from windowed: F11 enters borderless, which the platform took last, and
+    // the setting holds borderless.
+    {
+        Refusals refusals;
+        REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_EXCLUSIVE), SL_OK);
+        present_frame(window);
+        CHECK_EQ(refusals.count(), 1);
+    }
+    REQUIRE_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    press_f11();
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_BORDERLESS});
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+    CHECK_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_BORDERLESS});
+
+    // A platform that took exclusive, which the dummy driver never does: from windowed, F11 asks for exclusive.
+    press_f11();
+    present_frame(window);
+    REQUIRE_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    REQUIRE(sonar::window_system() != nullptr);
+    sonar::window_system()->fullscreen_taken(SL_WINDOW_EXCLUSIVE);
+    press_f11();
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_EXCLUSIVE});
+    {
+        Refusals refusals;
+        present_frame(window);
+        CHECK_EQ(refusals.count(), 1);
+    }
+    REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_WINDOWED), SL_OK);
+    present_frame(window);
+
+    // After the window system shuts down and starts again, F11 from windowed enters borderless: the last run's
+    // exclusive is forgotten.
+    sl_window_shutdown();
+    sl_window_init_desc desc{};
+    desc.video_driver = "dummy";
+    REQUIRE_EQ(sl_window_init(&desc), SL_OK);
+    sl_window_desc window_desc{};
+    window_desc.width = 320;
+    const sl_window again = sl_window_create(&window_desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    REQUIRE_EQ(window_info(again).mode, SL_WINDOW_WINDOWED);
+    press_f11();
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_BORDERLESS});
+    present_frame(again);
+    CHECK_EQ(window_info(again).mode, SL_WINDOW_BORDERLESS);
     sl_shutdown();
 }
 

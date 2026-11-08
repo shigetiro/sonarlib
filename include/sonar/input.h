@@ -20,14 +20,16 @@
    beginning a partition does nothing.
 
    Threads. Two sides meet in this module:
-     main side    the main thread: the backend's calls, ports and settings, sl_input_update.
+     main side    the main thread: the backend's calls, ports and settings (but a port's rumble strength, set on
+                  any thread), sl_input_update.
      game side    begins partitions, reads states, records and replays. Once the runtime runs, it begins the
                   partitions itself, under its lock, before the game's retrace callbacks: at each tick boundary the
                   retraces the previous tick still held, then the tick (its wall_ns), then the new tick's first
                   retrace; every later retrace as it fires, on whichever thread fires it. Otherwise the caller
                   begins them with sl_input_begin_tick and sl_input_begin_retrace.
    Profile events go from the main side to the game side through a lock-free single-producer single-consumer
-   queue; rumble commands go back through per-port atomics. Nothing allocates per event, tick or retrace.
+   queue; rumble commands go back through per-port atomics, and rumble strengths sit in others. Nothing allocates
+   per event, tick or retrace.
 
    Game-side calls may overlap only as follows. Beginning a retrace changes the retrace view and nothing a tick
    view read sees; beginning a tick changes both views.
@@ -387,7 +389,8 @@ SL_API sl_result sl_input_port_set_trigger(uint32_t port, uint32_t trigger, cons
                                            uint64_t time_ns);
 SL_API sl_result sl_input_port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out);
 
-/* Scales the port's rumble: 0 turns it off, 1 (the default) is full strength. Main thread. */
+/* Scales the port's rumble: 0 turns it off, 1 (the default) is full strength. A running rumble takes the new
+   strength at the next sl_input_update. Any thread. */
 SL_API sl_result sl_input_port_set_rumble_strength(uint32_t port, float strength);
 SL_API float sl_input_port_rumble_strength(uint32_t port);
 
@@ -398,8 +401,8 @@ SL_API float sl_input_port_rumble_strength(uint32_t port);
    port at full strength, so bind again after each sl_input_init; the setting stays registered until sl_shutdown.
    A call after one that failed finishes what it left, and the watch is never installed twice.
    SL_ERROR_NOT_INITIALIZED before sl_init or while input is stopped, or the registration's or the watch's error
-   (sl_settings_add_watch). Main thread, and so is a change to the setting, which sets the strengths on the thread
-   that makes it. */
+   (sl_settings_add_watch). Main thread. A change to the setting may come from any thread, which sets the
+   strengths. */
 SL_API sl_result sl_input_settings_bind(void);
 
 /* ---- Game side: partitions and reads ----------------------------------------------------------------------- */

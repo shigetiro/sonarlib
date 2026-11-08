@@ -134,9 +134,9 @@ endif()
 if(SONAR_WITH_SDL3)
     # SDL's dummy video driver and a virtual gamepad: no display server or pads needed. Real pads are hidden from
     # the test, and pads send events without window focus. Core's internals let a fake route stand in for the
-    # overlay (runtime/window.hpp).
+    # overlay (runtime/window.hpp), and the platform layer changes a window's mode behind the window system's back.
     sl_add_test(core_window TIER unit SOURCES unit/core/window_test.cpp
-                LIBRARIES sonar_core_internal ${SONAR_SDL3_TARGET})
+                LIBRARIES sonar_core_internal sonar_platform ${SONAR_SDL3_TARGET})
     if(TEST core_window)
         set_tests_properties(core_window PROPERTIES ENVIRONMENT
             "SDL_VIDEO_DRIVER=dummy;SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x5678;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")

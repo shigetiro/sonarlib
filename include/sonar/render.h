@@ -1451,6 +1451,9 @@ typedef struct sl_render_stats {
        how long they waited. 0 on the null sink. */
     uint64_t gpu_waits;
     uint64_t gpu_wait_ns;
+    /* Pipeline lists the GPU sink wrote, during the run and at a shutdown, counted as each write succeeds
+       (rendering.md, Pipelines). 0 on the null sink. */
+    uint32_t pipeline_lists_written;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

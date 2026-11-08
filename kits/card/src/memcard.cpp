@@ -7,6 +7,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/card/memcard.h>
 #include <sonar/os.h>
+#include <sonar/settings.h>
 
 #include <cstdio>
 #include <cstring>
@@ -18,10 +19,14 @@ constexpr const char* log_module = "card";
 constexpr const char* gci_section = "card.gci";
 constexpr const char* header_section = "card.header";
 constexpr uint32_t section_version = 1;
-constexpr size_t header_bytes = 32 + 2 + 2 + 2;        // serial, device ID, size in megabits, encoding
-constexpr size_t max_card_name = SL_SAVE_MAX_NAME - 5; // room for "-f<slot>"
+constexpr size_t header_bytes = 32 + 2 + 2 + 2; // serial, device ID, size in megabits, encoding
 constexpr uint8_t settable_permissions = SL_CARD_PERM_PUBLIC | SL_CARD_PERM_NO_COPY | SL_CARD_PERM_NO_MOVE;
 constexpr uint32_t no_view = SL_MEMCARD_MAX_VIEWS;
+static_assert(SL_MEMCARD_CARD_NAME_MAX == SL_SAVE_MAX_NAME - 5, "a card's saves add \"-f<slot>\" to its name");
+
+// The slots' settings (sl_memcard_settings_bind), looked up by key on each use, as sl_shutdown forgets them.
+constexpr const char* slot_keys[SL_MEMCARD_SLOTS] = {"kit.card.slot_a", "kit.card.slot_b"};
+constexpr const char* slot_labels[SL_MEMCARD_SLOTS] = {"Memory card in slot A", "Memory card in slot B"};
 
 struct File {
     bool used = false;
@@ -38,12 +43,18 @@ struct Delivery {
     int32_t result = SL_MEMCARD_READY;
 };
 
+// A slot's setting as the kit read it: a name that does not fit is not a card name.
+struct Wanted {
+    char name[SL_MEMCARD_CARD_NAME_MAX + 1] = {};
+    bool fits = true;
+};
+
 struct Slot {
     bool inserted = false;
     bool mounted = false;
     bool broken = false; // the header save is damaged
     bool busy = false;
-    char name[max_card_name + 1] = {};
+    char name[SL_MEMCARD_CARD_NAME_MAX + 1] = {};
     uint8_t serial[32] = {};
     uint16_t device_id = 0;
     uint16_t size_mbits = 0;
@@ -55,6 +66,8 @@ struct Slot {
     File files[SL_CARD_MAX_FILES];
     Delivery op;
     Delivery detached;
+    bool marked = false; // the slot's setting changed: the interrupt puts in `wanted`
+    Wanted wanted;
 };
 
 struct Kit {
@@ -82,7 +95,7 @@ uint32_t data_blocks(const Slot& s) {
 
 bool valid_card_name(const char* name) {
     const size_t n = name ? std::strlen(name) : 0;
-    if (n == 0 || n > max_card_name)
+    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX)
         return false;
     for (size_t i = 0; i < n; ++i) {
         const char c = name[i];
@@ -479,7 +492,100 @@ int32_t run(uint32_t slot, sl_memcard_callback callback, void* user, Work work) 
     return result;
 }
 
-// The completion interrupt: each slot's operation, then its detach callback.
+// ---- Inserting and ejecting ----
+
+// Takes the slot's card out, under the lock: the detach callback a mounted card was given is returned, to be called
+// once the lock is released.
+Delivery take_out(Slot& s) {
+    Delivery detached;
+    if (s.mounted && s.detach)
+        detached = Delivery{true, s.detach, s.detach_user, SL_MEMCARD_NO_CARD};
+    clear_files(s);
+    s.inserted = s.mounted = s.broken = false;
+    s.detach = nullptr;
+    s.detach_user = nullptr;
+    if (!s.busy)
+        s.result = SL_MEMCARD_NO_CARD;
+    return detached;
+}
+
+// Puts a card in the empty slot, under the lock. SL_ERROR_BUSY when the other slot holds it, SL_ERROR_IO when the
+// store cannot be read or written.
+sl_result put_in(Slot& s, const char* name, uint16_t mbits) {
+    for (const Slot& other : kit().slots)
+        if (other.inserted && std::strcmp(other.name, name) == 0)
+            return SL_ERROR_BUSY; // one card cannot be in both slots
+    std::memcpy(s.name, name, std::strlen(name) + 1);
+    s.broken = false;
+    if (!load_card(s, mbits)) {
+        clear_files(s);
+        return SL_ERROR_IO;
+    }
+    s.inserted = true;
+    s.mounted = false;
+    if (!s.busy)
+        s.result = SL_MEMCARD_READY;
+    return SL_OK;
+}
+
+// ---- The slots' settings ----
+
+// Reads the slot's setting into a card name's buffer. Without the setting the slot wants no card.
+Wanted read_wanted(uint32_t slot) {
+    Wanted w;
+    const sl_setting setting = sl_settings_find(slot_keys[slot]);
+    if (setting.id != 0 && sl_settings_get_string(setting, w.name, sizeof w.name, nullptr) != SL_OK) {
+        w.name[0] = '\0';
+        w.fits = false;
+    }
+    return w;
+}
+
+// Puts in the empty slot the card its setting names, under the lock. A name that is not a card name, that the other
+// slot holds, or whose card cannot be read leaves the slot empty, logged. An empty name is no card.
+void put_wanted(uint32_t slot, const Wanted& w) {
+    if (w.fits && w.name[0] == '\0')
+        return;
+    char why[64];
+    if (!w.fits || !valid_card_name(w.name)) {
+        std::snprintf(why, sizeof why, "is not a card name");
+    } else if (const sl_result r = put_in(kit().slots[slot], w.name, 16); r == SL_ERROR_BUSY) {
+        std::snprintf(why, sizeof why, "is in the other slot");
+    } else if (r != SL_OK) {
+        std::snprintf(why, sizeof why, "cannot be read: %s", sl_result_string(r));
+    } else {
+        return;
+    }
+    // A name that did not fit the buffer is not here to show: only its cut's "...".
+    SL_WARN(log_module, "slot %c: \"%s%s\" %s; the slot is left empty", 'A' + static_cast<int>(slot), w.name,
+            w.fits ? "" : "...", why);
+}
+
+// A change of a slot's setting marks the slot with the name, for the interrupt to put in. While the kit is stopped,
+// the change only sets the value.
+void slot_watch(void*, sl_setting setting) {
+    Kit& k = kit();
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+        const sl_setting own = sl_settings_find(slot_keys[slot]);
+        if (own.id == 0 || own.id != setting.id)
+            continue;
+        const Wanted w = read_wanted(slot);
+        sl_os_irq irq{};
+        {
+            std::lock_guard<std::mutex> lock(k.m);
+            if (!k.started)
+                return;
+            k.slots[slot].marked = true;
+            k.slots[slot].wanted = w;
+            irq = k.irq;
+        }
+        sl_os_irq_raise(irq);
+    }
+}
+
+// The completion interrupt: each slot's operation, then its detach callback. Then the slots whose settings changed
+// take the cards they name: every marked card out before any goes in, so one change may exchange the two, and the
+// detach callbacks the ejects call for, in slot order.
 void deliver(void*) {
     Kit& k = kit();
     for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
@@ -501,6 +607,24 @@ void deliver(void*) {
         if (detached.pending)
             detached.fn(detached.user, slot, detached.result);
     }
+    bool marked[SL_MEMCARD_SLOTS] = {};
+    Delivery detached[SL_MEMCARD_SLOTS];
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+            Slot& s = k.slots[slot];
+            marked[slot] = s.marked;
+            s.marked = false;
+            if (marked[slot] && s.inserted)
+                detached[slot] = take_out(s);
+        }
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+            if (marked[slot])
+                put_wanted(slot, k.slots[slot].wanted);
+    }
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+        if (detached[slot].pending)
+            detached[slot].fn(detached[slot].user, slot, detached[slot].result);
 }
 
 // Whether init takes a desc's views: at most SL_MEMCARD_MAX_VIEWS, each with both functions and a prefix of 1 to 32
@@ -551,6 +675,8 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     }
     k.desc.views = k.views;
     k.started = true;
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+        put_wanted(slot, read_wanted(slot));
     return SL_OK;
 }
 
@@ -585,20 +711,7 @@ sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
     Slot& s = k.slots[slot];
     if (s.inserted)
         return SL_ERROR_BUSY;
-    for (const Slot& other : k.slots)
-        if (other.inserted && std::strcmp(other.name, desc->name) == 0)
-            return SL_ERROR_BUSY; // one card cannot be in both slots
-    std::memcpy(s.name, desc->name, std::strlen(desc->name) + 1);
-    s.broken = false;
-    if (!load_card(s, mbits)) {
-        clear_files(s);
-        return SL_ERROR_IO;
-    }
-    s.inserted = true;
-    s.mounted = false;
-    if (!s.busy)
-        s.result = SL_MEMCARD_READY;
-    return SL_OK;
+    return put_in(s, desc->name, mbits);
 }
 
 void sl_memcard_eject(uint32_t slot) {
@@ -609,18 +722,45 @@ void sl_memcard_eject(uint32_t slot) {
         if (!k.started || slot >= SL_MEMCARD_SLOTS || !k.slots[slot].inserted)
             return;
         Slot& s = k.slots[slot];
-        if (s.mounted && s.detach) {
-            s.detached = Delivery{true, s.detach, s.detach_user, SL_MEMCARD_NO_CARD};
+        if (const Delivery detached = take_out(s); detached.pending) {
+            s.detached = detached;
             raise = true;
         }
-        clear_files(s);
-        s.inserted = s.mounted = s.broken = false;
-        s.detach = nullptr;
-        s.detach_user = nullptr;
-        if (!s.busy)
-            s.result = SL_MEMCARD_NO_CARD;
     }
     raise_completion(raise);
+}
+
+int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX + 1]) {
+    Kit& k = kit();
+    std::lock_guard<std::mutex> lock(k.m);
+    if (!k.started || slot >= SL_MEMCARD_SLOTS || !k.slots[slot].inserted) {
+        name[0] = '\0';
+        return SL_MEMCARD_NO_CARD;
+    }
+    std::memcpy(name, k.slots[slot].name, std::strlen(k.slots[slot].name) + 1);
+    return SL_MEMCARD_READY;
+}
+
+sl_result sl_memcard_settings_bind(const char* default_a, const char* default_b) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    const char* defaults[SL_MEMCARD_SLOTS] = {default_a, default_b};
+    for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
+        if (sl_settings_find(slot_keys[slot]).id)
+            continue;
+        sl_setting_desc desc{};
+        desc.key = slot_keys[slot];
+        desc.type = SL_SETTING_STRING;
+        desc.apply = SL_SETTING_APPLY_TICK;
+        desc.label = slot_labels[slot];
+        desc.default_string = defaults[slot];
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    // Taken out and put back, the watch is installed once, though an earlier bind failed before installing it.
+    (void)sl_settings_remove_watch(slot_watch, nullptr);
+    return sl_settings_add_watch(slot_watch, nullptr);
 }
 
 int32_t sl_memcard_get_result(uint32_t slot) {

@@ -24,6 +24,7 @@ struct Field;
 
 // One case of a union: the values it is for, and its lines.
 struct Case {
+    int line = 0;
     std::vector<uint64_t> values; // as int64_t when the union's `by` is signed
     std::vector<Field> fields;
 };
@@ -45,6 +46,7 @@ struct Field {
     bool by_signed = false;
     std::vector<Case> cases;      // a union's cases
     bool has_else = false;        // without one, a value no case names copies the union's bytes whole
+    int else_line = 0;            // the else's line
     std::vector<Field> otherwise; // the else's lines
 };
 
@@ -79,6 +81,9 @@ struct Output {
 // is a C identifier.
 Output generate(const Schema& schema, const std::string& prefix, const std::string& header_name,
                 const std::vector<std::string>& includes);
+
+// The schema as the parser read it, for tools/schema/dwarf_check.py: the format is in sl-schema's usage text.
+std::string describe(const Schema& schema);
 
 bool valid_identifier(std::string_view text);
 

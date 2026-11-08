@@ -67,6 +67,27 @@ if(TARGET sl-schema)
         target_include_directories(tools_schema_nested PRIVATE unit/tools)
         target_link_libraries(tools_schema_nested PRIVATE sonar::base)
     endif()
+    # The coverage check (sonar_add_schema_check's), run on this test's own DWARF: schema_check.schema's converters
+    # are built into it with -g, so its structures are there. Added only where gdb runs Python.
+    _sonar_find_gdb_python(gdb missing)
+    if(MSVC)
+        message(STATUS "tools_schema_check: no test, since MSVC writes no DWARF")
+    elseif(missing)
+        message(STATUS "tools_schema_check: no test, since ${missing} is not found")
+    else()
+        sl_add_test(tools_schema_check TIER unit SOURCES unit/tools/schema_check_test.cpp)
+    endif()
+    if(TARGET tools_schema_check)
+        sonar_add_schema(tools_schema_check unit/tools/schema_check.schema PREFIX check INCLUDES schema_check.h)
+        target_include_directories(tools_schema_check PRIVATE unit/tools unit/core)
+        target_link_libraries(tools_schema_check PRIVATE sonar::base)
+        target_compile_options(tools_schema_check PRIVATE -g)
+        target_compile_definitions(tools_schema_check PRIVATE
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_schema_check" SL_TEST_GDB="${gdb}"
+            SL_TEST_DWARF_CHECK="${PROJECT_SOURCE_DIR}/tools/schema/dwarf_check.py"
+            SL_TEST_SCHEMA_TOOL="$<TARGET_FILE:sl-schema>" SL_TEST_SELF="$<TARGET_FILE:tools_schema_check>"
+            SL_TEST_SCHEMA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unit/tools")
+    endif()
 endif()
 # sl-seam-audit's scan, policy and report, on files written below the build directory.
 if(TARGET sl-seam-audit)

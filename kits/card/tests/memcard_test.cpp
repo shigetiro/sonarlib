@@ -4,6 +4,9 @@
 #include <sonar/base/endian.h>
 #include <sonar/card/memcard.h>
 #include <sonar/os.h>
+#include <sonar/runtime.h>
+#include <sonar/settings.h>
+#include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 
@@ -1092,6 +1095,259 @@ TEST_CASE("views are checked at init") {
     uint8_t part[SL_MEMCARD_READ_SIZE];
     CHECK_EQ(sl_memcard_read(&file, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
     CHECK_EQ(toy.to_host, 1);
+}
+
+// ---- The slots' settings ----
+
+namespace {
+
+// The kit's warnings, in the order logged.
+void capture_card(void* user, const sl_log_record* record) {
+    if (record->module && std::strcmp(record->module, "card") == 0)
+        static_cast<std::vector<std::string>*>(user)->push_back(record->message);
+}
+
+// The library with the slots' settings bound to the defaults given, core os and the runtime deterministic with the
+// test's thread the tick thread, and a memory store, for one case. The kit starts at start().
+struct Slots {
+    Slots(const char* default_a, const char* default_b) {
+        sink = sl_log_add_sink(capture_card, &warnings);
+        sl_log_console(0);
+        sl_init_desc init{};
+        init.log_level = SL_LOG_OFF;
+        initialized = sl_init(&init) == SL_OK;
+        sl_log_set_level("card", SL_LOG_WARN);
+        bound = initialized && sl_memcard_settings_bind(default_a, default_b) == SL_OK;
+        sl_os_desc os{};
+        os.deterministic = 1;
+        started = initialized && sl_os_start(&os) == SL_OK;
+        sl_os_thread_desc thread{};
+        thread.name = "test-main";
+        attached = started && sl_os_thread_attach(&thread, &self) == SL_OK;
+        sl_runtime_desc runtime{};
+        runtime.deterministic = 1;
+        running = attached && sl_runtime_start(&runtime) == SL_OK;
+        sl_save_store_desc store_desc{};
+        store_desc.flags = SL_SAVE_STORE_MEMORY | SL_SAVE_STORE_NO_BACKUPS;
+        ready = running && bound && sl_save_store_open(&store_desc, &store) == SL_OK;
+    }
+    ~Slots() {
+        sl_memcard_shutdown();
+        if (store.id)
+            sl_save_store_close(store);
+        if (running)
+            sl_runtime_stop();
+        if (attached)
+            sl_os_thread_exit(nullptr);
+        if (started)
+            sl_os_stop();
+        sl_shutdown();
+        sl_log_set_level("card", SL_LOG_DEFAULT);
+        sl_log_remove_sink(sink);
+        sl_log_console(1);
+    }
+    Slots(const Slots&) = delete;
+    Slots& operator=(const Slots&) = delete;
+
+    sl_result start() {
+        sl_memcard_desc desc{};
+        desc.store = store;
+        std::memcpy(desc.game_code, game, 4);
+        std::memcpy(desc.maker_code, maker, 2);
+        return sl_memcard_init(&desc);
+    }
+
+    // Changes a slot's setting, which applies at the next tick boundary.
+    sl_result set(uint32_t slot, const char* name) {
+        return sl_settings_set_string(sl_settings_find(slot == 0 ? "kit.card.slot_a" : "kit.card.slot_b"), name);
+    }
+    // Waits for the next tick, whose boundary applies the changes, and delivers the interrupt the watch raised.
+    bool tick() {
+        if (sl_tick_wait(nullptr) != SL_OK)
+            return false;
+        sl_os_irq_dispatch();
+        return true;
+    }
+
+    // The slot's card, or "" for none.
+    std::string card(uint32_t slot) {
+        char name[SL_MEMCARD_CARD_NAME_MAX + 1];
+        const int32_t result = sl_memcard_get_card(slot, name);
+        CHECK_EQ(result, name[0] ? SL_MEMCARD_READY : SL_MEMCARD_NO_CARD);
+        return name;
+    }
+
+    bool has_save(const char* name) {
+        sl_save save;
+        if (sl_save_load(store, name, &save, nullptr) != SL_OK)
+            return false;
+        sl_save_release(save);
+        return true;
+    }
+
+    // Creates a file of one block on the mounted card in the slot and writes `fill` over it.
+    bool put_file(uint32_t slot, const char* name, uint8_t fill) {
+        sl_memcard_file file{};
+        const std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE, fill);
+        return sl_memcard_create(slot, name, SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr) == SL_MEMCARD_READY &&
+               sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr) == SL_MEMCARD_READY;
+    }
+    // Whether the mounted card in the slot holds the file, every byte `fill`.
+    bool has_file(uint32_t slot, const char* name, uint8_t fill) {
+        sl_memcard_file file{};
+        std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE);
+        return sl_memcard_open(slot, name, &file) == SL_MEMCARD_READY &&
+               sl_memcard_read(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr) == SL_MEMCARD_READY &&
+               block == std::vector<uint8_t>(SL_CARD_BLOCK_SIZE, fill);
+    }
+
+    std::vector<std::string> warnings;
+    int sink = 0;
+    sl_os_thread self{};
+    sl_save_store store{0};
+    bool initialized = false;
+    bool bound = false;
+    bool started = false;
+    bool attached = false;
+    bool running = false;
+    bool ready = false;
+    std::vector<Completion> done;
+};
+
+} // namespace
+
+TEST_CASE("the slots follow their settings") {
+    Slots slots("card-a", nullptr);
+    REQUIRE(slots.ready);
+    CHECK_EQ(slots.card(0), ""); // before init
+    REQUIRE_EQ(slots.start(), SL_OK);
+    CHECK_EQ(slots.card(0), "card-a");
+    CHECK_EQ(slots.card(1), "");
+    CHECK_EQ(slots.card(SL_MEMCARD_SLOTS), "");
+    CHECK(slots.has_save("card-a"));
+
+    // A change reaches its slot at the tick boundary that applies it, at 16 Mbit for a new card.
+    REQUIRE_EQ(slots.set(1, "card-b"), SL_OK);
+    CHECK_EQ(slots.card(1), "");
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.card(1), "card-b");
+    uint32_t mbits = 0, sector = 0;
+    CHECK_EQ(sl_memcard_probe(1, &mbits, &sector), SL_MEMCARD_READY);
+    CHECK_EQ(mbits, 16u);
+    CHECK(slots.has_save("card-b"));
+
+    // The other slot's card is refused, and the setting keeps the player's text.
+    REQUIRE_EQ(slots.set(0, "card-b"), SL_OK);
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.card(0), "");
+    CHECK_EQ(slots.card(1), "card-b");
+    REQUIRE_EQ(slots.warnings.size(), 1u);
+    CHECK_EQ(slots.warnings[0], "slot A: \"card-b\" is in the other slot; the slot is left empty");
+    char text[64];
+    CHECK_EQ(sl_settings_get_string(sl_settings_find("kit.card.slot_a"), text, sizeof text, nullptr), SL_OK);
+    CHECK_EQ(std::string(text), "card-b");
+
+    // Emptied, a mounted card's slot calls its detach callback in interrupt context.
+    REQUIRE_EQ(slots.set(0, "card-a"), SL_OK);
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.card(0), "card-a");
+    REQUIRE_EQ(sl_memcard_mount(0, record, &slots.done, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(slots.set(0, ""), SL_OK);
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.card(0), "");
+    REQUIRE_EQ(slots.done.size(), 1u);
+    CHECK_EQ(slots.done[0].slot, 0u);
+    CHECK_EQ(slots.done[0].result, SL_MEMCARD_NO_CARD);
+    CHECK(slots.done[0].in_interrupt);
+    CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_NO_CARD);
+    CHECK_EQ(slots.warnings.size(), 1u); // an empty name is no card
+}
+
+TEST_CASE("a refused name leaves the slot empty") {
+    Slots slots("card-a", nullptr);
+    REQUIRE(slots.ready);
+    REQUIRE_EQ(slots.start(), SL_OK);
+    const std::string sixty(60, 'a');
+    const char* refused[] = {"Card A", sixty.c_str(), ""};
+    for (const char* name : refused) {
+        REQUIRE_EQ(slots.set(0, name), SL_OK);
+        REQUIRE(slots.tick());
+        CHECK_EQ(slots.card(0), "");
+        // Only a change marks the slot: a tick without one tries the name again nowhere.
+        const size_t logged = slots.warnings.size();
+        REQUIRE(slots.tick());
+        CHECK_EQ(slots.warnings.size(), logged);
+        CHECK_EQ(slots.card(0), "");
+        REQUIRE_EQ(slots.set(0, "card-a"), SL_OK);
+        REQUIRE(slots.tick());
+        CHECK_EQ(slots.card(0), "card-a");
+    }
+    REQUIRE_EQ(slots.warnings.size(), 2u);
+    CHECK_EQ(slots.warnings[0], "slot A: \"Card A\" is not a card name; the slot is left empty");
+    const std::string tail = "...\" is not a card name; the slot is left empty";
+    CHECK_EQ(slots.warnings[1].rfind("slot A: \"", 0), 0u);
+    REQUIRE(slots.warnings[1].size() >= tail.size());
+    CHECK_EQ(slots.warnings[1].substr(slots.warnings[1].size() - tail.size()), tail);
+}
+
+TEST_CASE("one change exchanges the two cards") {
+    Slots slots("card-a", "card-b");
+    REQUIRE(slots.ready);
+    REQUIRE_EQ(slots.start(), SL_OK);
+    REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_mount(1, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE(slots.put_file(0, "a-file", 0xa1));
+    REQUIRE(slots.put_file(1, "b-file", 0xb2));
+
+    // Both settings change at one tick boundary: every marked card comes out before any goes in.
+    REQUIRE_EQ(slots.set(0, "card-b"), SL_OK);
+    REQUIRE_EQ(slots.set(1, "card-a"), SL_OK);
+    REQUIRE(slots.tick());
+    CHECK_EQ(slots.card(0), "card-b");
+    CHECK_EQ(slots.card(1), "card-a");
+    CHECK(slots.warnings.empty());
+    REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_mount(1, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(slots.has_file(0, "b-file", 0xb2));
+    CHECK(slots.has_file(1, "a-file", 0xa1));
+    CHECK_EQ(sl_memcard_open(0, "a-file", nullptr), SL_MEMCARD_NO_FILE);
+    CHECK_EQ(sl_memcard_open(1, "b-file", nullptr), SL_MEMCARD_NO_FILE);
+}
+
+TEST_CASE("a completion pending at a swap is delivered first") {
+    Slots slots("card-a", nullptr);
+    REQUIRE(slots.ready);
+    REQUIRE_EQ(slots.start(), SL_OK);
+    REQUIRE_EQ(sl_memcard_mount(0, record, &slots.done, nullptr, nullptr), SL_MEMCARD_READY);
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "save", SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    const std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE, 0x5a);
+    REQUIRE_EQ(sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, record, &slots.done), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_BUSY);
+
+    // Loading the settings runs the watch at once; the interrupt it raises waits for the next dispatch.
+    const char* text = "kit.card.slot_a = \"card-b\"\n";
+    REQUIRE_EQ(sl_settings_load_text(text, std::strlen(text), nullptr), SL_OK);
+    CHECK(slots.done.empty());
+    sl_os_irq_dispatch();
+    REQUIRE_EQ(slots.done.size(), 2u);
+    CHECK_EQ(slots.done[0].slot, 0u);
+    CHECK_EQ(slots.done[0].result, SL_MEMCARD_READY); // the write's, as a transfer finished before the card came out
+    CHECK(slots.done[0].in_interrupt);
+    CHECK_EQ(slots.done[1].slot, 0u);
+    CHECK_EQ(slots.done[1].result, SL_MEMCARD_NO_CARD);
+    CHECK(slots.done[1].in_interrupt);
+    CHECK_EQ(slots.card(0), "card-b");
+
+    // The old card in the store holds the write.
+    sl_save save;
+    REQUIRE_EQ(sl_save_load(slots.store, "card-a-f000", &save, nullptr), SL_OK);
+    sl_save_section section;
+    REQUIRE_EQ(sl_save_find_section(save, "card.gci", &section), SL_OK);
+    REQUIRE_EQ(section.size, SL_CARD_GCI_HEADER_SIZE + SL_CARD_BLOCK_SIZE);
+    CHECK(std::memcmp(static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE, block.data(),
+                      SL_CARD_BLOCK_SIZE) == 0);
+    sl_save_release(save);
 }
 
 TEST_CASE("the kit starts once, after core os") {

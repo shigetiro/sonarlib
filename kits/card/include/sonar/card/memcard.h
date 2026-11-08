@@ -105,15 +105,21 @@ typedef struct sl_memcard_desc {
     uint32_t view_count;
 } sl_memcard_desc;
 
-/* Starts the virtual card library, with both slots empty. Requires core os started. SL_ERROR_INVALID_ARGUMENT for
-   more than SL_MEMCARD_MAX_VIEWS views, or a view whose prefix is empty, longer than 32 bytes or another view's, or
-   that lacks a function. Game thread. */
+/* Starts the virtual card library, with the cards the slots' settings name as they are in effect
+   (sl_memcard_settings_bind), and both slots empty without them. A name the kit refuses leaves its slot empty and
+   is logged, and init still succeeds. Requires core os started. SL_ERROR_INVALID_ARGUMENT for more than
+   SL_MEMCARD_MAX_VIEWS views, or a view whose prefix is empty, longer than 32 bytes or another view's, or that lacks
+   a function. Game thread. */
 SL_API sl_result sl_memcard_init(const sl_memcard_desc* desc);
-/* Ejects both cards, dropping callbacks not yet delivered, and stops. Game thread. */
+/* Ejects both cards, dropping callbacks not yet delivered and setting changes not yet taken, and stops. Game
+   thread. */
 SL_API void sl_memcard_shutdown(void);
 
+/* The longest card name: a card's saves add "-f<slot>" to it within SL_SAVE_MAX_NAME. */
+#define SL_MEMCARD_CARD_NAME_MAX 59u
+
 typedef struct sl_memcard_card_desc {
-    /* The card's save name in the store: 1 to 59 characters of a-z, 0-9, '_' and '-'. */
+    /* The card's save name in the store: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-'. */
     const char* name;
     /* For a card the store does not hold yet, which is formatted: 4, 8, 16, 32, 64 or 128; 0 means 16. */
     uint16_t size_mbits;
@@ -127,6 +133,34 @@ SL_API sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* de
 /* Ejects the slot's card. When it was mounted, its detach callback runs with SL_MEMCARD_NO_CARD in interrupt
    context; a callback of an operation not yet delivered still runs, with the operation's result. Game thread. */
 SL_API void sl_memcard_eject(uint32_t slot);
+
+/* The name of the card in the slot, mounted or not, copied to `name`: SL_MEMCARD_READY. With no card, for a slot past
+   the last and before init, it writes "" and returns SL_MEMCARD_NO_CARD. Any thread. */
+SL_API int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX + 1]);
+
+/* Registers the card in each slot as a library setting (settings.h), on the first call, so a player picks it, keeps
+   it across runs and changes it in the overlay:
+     kit.card.slot_a  string "Memory card in slot A", default default_a, applied at the tick boundary
+     kit.card.slot_b  string "Memory card in slot B", default default_b, applied at the tick boundary
+   A value is a card's name in the store, and empty, as a NULL default is, for no card. Bind before
+   sl_memcard_init, which puts in the cards the settings name. While the kit is stopped a change only sets the value,
+   and a bind while it runs changes no slot.
+
+   While the kit runs, a change pulls the slot's card and puts in the one named, as a hand at the console did. The
+   setting's watch, on the thread that applies the change, raises the kit's interrupt: under a virtual clock it runs
+   at the CPU's next dispatch, and under a host clock it may run inside the watch. There, after the completions it
+   delivers, every changed slot's card is ejected as sl_memcard_eject does before any goes in as sl_memcard_insert
+   does, a new card at 16 Mbit, so one change may exchange the two cards. Each detach callback the ejects call for
+   then runs with SL_MEMCARD_NO_CARD, in slot order, in the same interrupt.
+
+   A name that is not a card name (sl_memcard_card_desc), that the other slot holds, or whose card cannot be read
+   leaves its slot empty and is logged as a warning, and the setting keeps it; it is not tried again until it
+   changes. A card whose header save is damaged goes in broken, as sl_memcard_insert puts it in.
+
+   The settings stay registered until sl_shutdown. A call after one that failed finishes what it left, and the
+   watch is never installed twice. SL_ERROR_NOT_INITIALIZED before sl_init, or the registration's or the watch's
+   error (sl_settings_add_watch). Main thread. */
+SL_API sl_result sl_memcard_settings_bind(const char* default_a, const char* default_b);
 
 /* The slot's last result: SL_MEMCARD_BUSY while an operation's callback is pending, SL_MEMCARD_NO_CARD with no
    card. */

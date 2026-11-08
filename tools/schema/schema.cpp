@@ -459,6 +459,7 @@ class Parser {
         if (u.has_else)
             return fail("case after union " + u.member + "'s else");
         Case c;
+        c.line = line_;
         std::string_view list = tokens_[1];
         for (;;) {
             const size_t comma = list.find(',');
@@ -501,6 +502,7 @@ class Parser {
         if (u.has_else)
             return fail("union " + u.member + " has a second else");
         u.has_else = true;
+        u.else_line = line_;
         case_ranges_.clear();
         in_case_ = true;
         return true;
@@ -1054,7 +1056,81 @@ class Writer {
     std::string out_;
 };
 
+// ---- The description ----
+
+const char* builtin_name(Type type) {
+    for (const Builtin& builtin : builtins) {
+        if (builtin.type == type)
+            return builtin.name;
+    }
+    return "";
+}
+
+const char* policy_name(Policy policy) {
+    switch (policy) {
+    case Policy::bytes: return "bytes";
+    case Policy::offset: return "offset";
+    case Policy::null: return "null";
+    default: return "";
+    }
+}
+
+// A union's case value, signed when its `by` is.
+std::string case_value(uint64_t value, bool is_signed) {
+    return is_signed ? std::to_string(static_cast<int64_t>(value)) : std::to_string(value);
+}
+
+void describe_fields(const Schema& schema, const std::vector<Field>& fields, const std::string& indent,
+                     std::string& out) {
+    for (const Field& f : fields) {
+        out += indent + std::to_string(f.line);
+        if (f.kind == Kind::union_) {
+            out += " union " + f.member + " at " + std::to_string(f.offset) + " size " + std::to_string(f.size) +
+                   " by " + f.by + "\n";
+            for (const Case& c : f.cases) {
+                out += indent + "    " + std::to_string(c.line) + " case ";
+                for (size_t i = 0; i < c.values.size(); ++i)
+                    out += (i ? "," : "") + case_value(c.values[i], f.by_signed);
+                out += "\n";
+                describe_fields(schema, c.fields, indent + "        ", out);
+            }
+            if (f.has_else) {
+                out += indent + "    " + std::to_string(f.else_line) + " else\n";
+                describe_fields(schema, f.otherwise, indent + "        ", out);
+            }
+            continue;
+        }
+        if (f.kind == Kind::bits) {
+            out += " bits " + std::string(builtin_name(f.type)) + " at " + std::to_string(f.offset) + " size " +
+                   std::to_string(builtin_size(f.type));
+            for (const Bits& b : f.bits)
+                out += " " + b.member + ":" + std::to_string(b.width) + (b.is_signed ? "s" : "");
+            out += "\n";
+            continue;
+        }
+        const bool structure = f.type == Type::structure;
+        const Struct* s = structure ? &schema.structs[f.structure] : nullptr;
+        out += " field " + f.member + " at " + std::to_string(f.offset) + " size " +
+               std::to_string(s ? s->size : builtin_size(f.type)) + " " + (s ? s->name : builtin_name(f.type));
+        for (size_t i = 0; i < f.counts.size(); ++i)
+            out += (i ? "," : " counts ") + std::to_string(f.counts[i]);
+        if (f.policy != Policy::none)
+            out += " policy " + std::string(policy_name(f.policy));
+        out += "\n";
+    }
+}
+
 } // namespace
+
+std::string describe(const Schema& schema) {
+    std::string out;
+    for (const Struct& s : schema.structs) {
+        out += "struct " + s.name + " line " + std::to_string(s.line) + " size " + std::to_string(s.size) + " type \"" +
+               s.type + "\"" + (s.same ? " same" : "") + "\n";
+        describe_fields(schema, s.fields, "    ", out);
+    }
+    return out;
+}
 
 bool valid_identifier(std::string_view text) {
     if (text.empty() || (text[0] >= '0' && text[0] <= '9'))

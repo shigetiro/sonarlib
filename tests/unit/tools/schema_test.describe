@@ -1,0 +1,109 @@
+struct Scalars line 4 size 56 type "test_scalars"
+    5 field a_u8 at 0 size 1 u8
+    6 field a_s8 at 1 size 1 s8
+    7 field a_u16 at 2 size 2 u16
+    8 field a_s16 at 4 size 2 s16
+    9 field a_u32 at 8 size 4 u32
+    10 field a_s32 at 12 size 4 s32
+    11 field a_u64 at 16 size 8 u64
+    12 field a_s64 at 24 size 8 s64
+    13 field a_f32 at 32 size 4 f32
+    14 field a_f64 at 40 size 8 f64
+    15 field kind at 48 size 2 u16
+    16 field widened at 50 size 1 u8
+struct Point line 19 size 4 type "test_point"
+    20 field x at 0 size 2 s16
+    21 field y at 2 size 2 s16
+struct Arrays line 24 size 52 type "test_arrays"
+    25 field values at 0 size 2 u16 counts 3
+    26 field grid at 6 size 1 s8 counts 2,3
+    27 field points at 12 size 4 Point counts 2
+    28 field lines at 20 size 4 Point counts 2,2
+    29 field name at 36 size 1 u8 counts 8 policy bytes
+    30 field tag at 44 size 1 s8 counts 4 policy bytes
+struct Bits line 33 size 16 type "test_bits"
+    34 bits u32 at 0 size 4 kind:4 count:12 index:16
+    35 bits u8 at 4 size 1 high:3 low:2
+    36 bits u64 at 8 size 8 top:1 rest:63
+struct Pointers line 39 size 16 type "test_pointers"
+    40 field data at 0 size 4 ptr policy offset
+    41 field table at 4 size 4 ptr policy offset
+    42 field owner at 8 size 4 ptr policy null
+    43 field count at 12 size 4 u32
+struct Node line 46 size 48 type "test_node"
+    47 field origin at 0 size 4 Point
+    48 field links at 8 size 16 Pointers
+    49 field flags at 24 size 16 Bits
+    50 field id at 40 size 2 u16
+struct Paths line 53 size 16 type "test_paths"
+    54 field id at 0 size 2 u16
+    55 field inner.a at 2 size 1 u8
+    56 field inner.b at 4 size 2 s16
+    57 field info.chain.used at 8 size 4 u32
+    58 field info.chain.count at 12 size 2 u16
+struct TownMemory line 62 size 8 type "test_memory"
+    63 field kind at 0 size 1 u8
+    64 field place.land.land_id at 2 size 2 u16
+    65 field place.land.name at 4 size 1 u8 counts 4 policy bytes
+struct IslandMemory line 67 size 8 type "test_memory"
+    68 field kind at 0 size 1 u8
+    69 field place.island.furniture at 4 size 4 u32
+struct Choice line 73 size 16 type "test_choice"
+    74 field kind at 0 size 1 u8
+    75 union u at 4 size 8 by kind
+        76 case 1
+            77 field u.point.x at 4 size 2 u16
+            78 field u.point.y at 6 size 2 u16
+        79 case 2,16
+            80 field u.word at 4 size 4 u32
+    82 field tail at 12 size 2 u16
+struct SignedChoice line 86 size 8 type "test_signed_choice"
+    87 bits u8 at 0 size 1 mode:4s flag:4
+    88 union u at 4 size 4 by mode
+        89 case -1
+            90 field u.value at 6 size 2 s16
+        91 case -8,7
+            92 field u.bytes at 4 size 1 u8 counts 4 policy bytes
+        93 else
+            94 field u.halves at 4 size 2 u16 counts 2
+struct QuestBase line 98 size 2 type "test_quest_base"
+    99 field kind at 0 size 1 u8
+    100 field level at 1 size 1 u8
+struct Quest line 104 size 12 type "test_quest"
+    105 field base at 0 size 2 QuestBase
+    106 union info at 4 size 8 by base.kind
+        107 case 0
+            108 field info.deliver.item at 10 size 2 u16
+        109 case 1
+            110 field info.find.target at 4 size 4 u32
+        111 case 2
+            112 field info.nested at 4 size 8 SignedChoice
+        113 else
+struct SignedBits line 118 size 24 type "test_signed_bits"
+    119 bits u8 at 0 size 1 s3:3s s5:5s
+    120 bits u16 at 2 size 2 s1:1s s12:12s
+    121 bits u32 at 4 size 4 s32:32s
+    122 bits u64 at 8 size 8 s63:63s
+    123 bits u64 at 16 size 8 s64:64s
+struct Packed line 127 size 8 type "test_packed"
+    128 bits u8 at 0 size 1 high:3 delta:5s
+    129 bits u16 at 2 size 2 flag:1 shape:3 wide:12s
+    130 bits u32 at 4 size 4 index:16
+struct MonthDay line 134 size 2 type "test_month_day"
+    135 field md.month at 0 size 1 u8
+    136 field md.day at 1 size 1 u8
+struct Calendar line 138 size 8 type "test_calendar"
+    139 field days at 0 size 2 MonthDay counts 3
+    140 field year at 6 size 2 u16
+struct Same line 144 size 16 type "test_same" same
+    145 field id at 0 size 2 u16
+    146 field kind at 2 size 1 u8
+    147 field level at 3 size 1 u8
+    148 field origin at 4 size 4 Point
+    149 union u at 8 size 4 by kind
+        150 case 1
+            151 field u.pair.a at 8 size 2 u16
+            152 field u.pair.b at 10 size 2 u16
+        153 case 2
+            154 field u.word at 8 size 4 u32
+    156 field name at 12 size 1 u8 counts 4 policy bytes

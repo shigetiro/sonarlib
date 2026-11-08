@@ -1,0 +1,33 @@
+# schema_check.schema with one fault: wide, a signed bit-field, is named unsigned.
+struct Point size 4 type "check_point" same
+    s16  x          0x00
+    s16  y          0x02
+end
+
+struct Pair size 4 type "check_pair" same
+    u16  a          0x00
+    u16  b          0x02
+end
+
+struct Record size 0x24 type "check_record" same
+    u16    id               0x00
+    u8     kind             0x02
+    u8     level            0x03
+    Point  origin           0x04
+    union u 0x08 4 by kind
+    case 1
+        Pair pair       0
+    case 2
+        u32  word       0
+    end
+    u8     name[4]          0x0C bytes
+    u16    count            0x10    # an unnamed structure's members
+    s16    delta            0x12
+    u16    info.halves.lo   0x14    # one arm of a union: whole is never converted
+    u16    info.halves.hi   0x16
+    bits u8  0x18 { high:3 low:5 }
+    u8     mark             0x19
+    bits u16 0x1A { flag:1 shape:3 wide:12 }
+    s16    values[2]        0x1C
+    u16    tail             0x20    # 0x22 to 0x23 are padding
+end

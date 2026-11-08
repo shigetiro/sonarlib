@@ -187,8 +187,12 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9e | Upscaling: every upscaler and anti-aliasing mode, switched at runtime from the settings menus | A golden at each tier |
 | 9f | Input replays and the town replay, the frame-rate sweep's requirement 1 through state dumps at each rate, and the identity and marks 9b leaves to the replay: view ids, camera cuts and turns past 90° in a tick, the other pools, texture-scroll wraps, lights kept apart where the game's light list changes, and a per-view snap distance when a port needs one | The sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
+| 11a | The player's platform: the window system routes the overlay's input, settings that persist for the window's mode and pacing, the volume and rumble strength, F11 and Alt+Return, and `--window` with the player's directories, a settings file, `--set` and the overlay on F1 | `core_window`, `core_audio_device` and input's cases on the dummy drivers; `ac_port_window`'s settings round trip and broken file; the goldens unchanged |
+| 11b | Card files in the console's bytes: `kits/card`'s views, which give the game a file in the host's layout, and the sl-schema converters they are written with | `kit_card` on a view worked by hand; `tools_schema` against bytes worked by hand; the port unchanged |
+| 11c | Animal Crossing's saves: its card code kept, cards in both slots in the player's saves, views of its files that carry their checksums, and its banners | Each of its files converted both ways equals the console's bytes field by field, its checksums valid in both; a town saved in `--window` loads after a restart; headless runs and the goldens unchanged |
+| 11d | Moving saves between the port and Dolphin: `sl-card` and a store API in `kits/card`, for GCI files and card images | A Dolphin card image and GCI folder imported and exported byte for byte; a file exported from the port reads in Dolphin's formats |
 
-Steps 2a to 7h, 9a and 9b are specified in [Step specs](#step-specs) below. Steps 9c to 9f and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7h, 9a, 9b and 11a are specified in [Step specs](#step-specs) below. Steps 9c to 9f, 10 and 11b to 11d are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)). Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -3342,6 +3346,160 @@ So a frame's time moves to its submit, in core, and the measured runs present at
     - every new edit in the edits list;
     - the play lines as they now read;
     - Measured runs after 9b.
+
+#### Steps 11a to 11d: playing and saving
+
+Steps 11a to 11d are not on the rendering path. They make `ac_port --window` something a player can play and save in:
+
+- 11a: settings that persist, the overlay, fullscreen, volume and rumble strength, specified in full in [Step 11a](#step-11a-the-players-platform) below;
+- 11b: sonarlib's half of saves that stay in the console's formats, which is views of card files and the converters they are written with;
+- 11c: Animal Crossing's saves on its two cards;
+- 11d: moving saves between the port and Dolphin.
+
+They are built after 9b and before 9c, so the steps after them are tried in a game that keeps its towns. Steps 11b to 11d are specified here, each in a document change of its own, before they start; until then their rows in M6's table say only what they must prove.
+
+#### Step 11a: the player's platform
+
+- **Does:** gives a windowed port what a player expects of a PC game, in sonarlib, for any port, and uses it in Animal Crossing's `--window`:
+  - **The overlay's input.** `sl_window_pump` hands the overlay its events itself: keys, text, the pointer, the wheel, mouse buttons, gamepads and focus. What the overlay takes never reaches input. Today no port can route them, since the pump gives every event straight to input.
+  - **Video settings.** `sl_window_settings_bind` binds a window to `sonar.video.mode`, `sonar.video.pacing` and `sonar.video.frame_limit`. F11 and Alt+Return switch it between windowed and fullscreen, and the pointer hides over it while it is fullscreen.
+  - **Volume.** `sl_audio_set_output_gain` and `sonar.audio.volume`, applied by the audio device after the mix statistics, so the mix's hash stays the game's.
+  - **Rumble strength.** `sonar.input.rumble`, over input's per-port strength.
+  - **The port.** `--window` keeps its settings in the player's config directory, binds them with os's system settings, shows the overlay on F1 with a page of its own, and takes `--user-dir` and `--set`.
+- **Why:**
+  - The user plays Animal Crossing in `--window`. Today every run starts at the same window, mode and volume, and nothing the player sets survives the run.
+  - The overlay exists (`sonar/ui.h`), but nothing reaches it: ui.h asks the port to route events, and the port never sees them.
+  - Step 11c's saves need the player's user directories, which `--window` does not mount today (`SL_FS_INIT_NO_USER_MOUNT`).
+  - The system settings (`sl_os_settings_bind`) are what the console kept in its SRAM: the sound mode the game's options set should last, as on the console.
+- **Found by a prototype** (SDL 3.4.18, the `dummy` and `offscreen` video drivers, the `dummy` audio driver):
+  - Borderless fullscreen switches on and off on both video drivers, with `SDL_EVENT_WINDOW_ENTER_FULLSCREEN` and `SDL_EVENT_WINDOW_LEAVE_FULLSCREEN`. Exclusive fullscreen is refused on both: they list no display modes, so `SDL_GetClosestFullscreenDisplayMode` fails, and `sl_window_set_mode` returns `SL_ERROR_UNSUPPORTED`. Tests switch to borderless, and test the refusal with exclusive.
+  - `SDL_SetAudioStreamGain` and `SDL_GetAudioStreamGain` read back 0.5, 0 and 2 on the dummy audio driver's stream.
+  - Pushed `SDL_EVENT_TEXT_INPUT` (UTF-8 `"hé"`), `SDL_EVENT_MOUSE_MOTION` (12.5, 7), `SDL_EVENT_MOUSE_WHEEL` (0, 1) and `SDL_EVENT_WINDOW_FOCUS_LOST` come back from `SDL_PollEvent` unchanged, so the window tests can push every event the overlay takes. `SDL_StartTextInput` and `SDL_StopTextInput` turn `SDL_TextInputActive` on and off on the dummy driver.
+  - SDL3's text event points at memory SDL frees at a later poll, so the platform layer copies the text.
+  - A pushed `SDL_EVENT_KEY_DOWN` never reaches SDL's keyboard state (`SDL_GetKeyboardState`), which `platform::device_snapshot` reads. So what a device holds when the overlay opens or closes comes from the events the window system saw, not from a snapshot, and tests can push keys.
+  - `SDL_HideCursor` and `SDL_ShowCursor` read back through `SDL_CursorVisible` on both video drivers, and `SDL_SetWindowFullscreen` sets `SDL_WINDOW_FULLSCREEN` at once there.
+- **Settled here:**
+  - **The overlay's events.**
+    - **Who routes.** The window system, inside `sl_window_pump`. The runtime links no ui code: `sl_ui_init` installs a route, two functions, in the window system, and `sl_ui_shutdown` clears it. The route outlives a stopped window system and a restarted one, as the overlay may start first. A port with its own platform layer still calls `sl_ui_handle_event`; ui.h's Input paragraph now says the window system routes for ports on it.
+    - **Order, for each input event (keyboard, mouse button, gamepad):**
+      1. The fullscreen keys (below), when a window is bound. A press they take goes nowhere else.
+      2. The overlay, as an `sl_ui_event`. A press or a gamepad axis it takes goes no further.
+      3. Input, as today.
+
+      A release always reaches input, whatever the overlay did with it, as ui.h's rule asks. Releasing a key input never saw pressed is harmless: it reads as released.
+    - **Events for the overlay alone.** New platform event kinds, which go only to the route and are dropped when no route is installed:
+      - `pointer`: a window and a position in its screen coordinates, from `SDL_EVENT_MOUSE_MOTION`;
+      - `wheel`: steps, positive right and up as SDL gives them; the overlay's x is positive left, so the pump negates x;
+      - `text`: UTF-8 from `SDL_EVENT_TEXT_INPUT`, copied into the event, at most 63 bytes, cut at the last whole character;
+      - `window_focus`: a window, and whether it gained or lost focus.
+    - **Translation.** Keys are HID usages in both. Mouse buttons: SDL's 1 (left), 2 (middle), 3 (right), 4 and 5 become the overlay's 0, 2, 1, 3 and 4. Gamepad buttons are the same numbers. Gamepad axes: the value over 32767, clamped to -1 to 1; triggers 0 to 1. Pointer positions are in the window's screen coordinates, the units `sl_ui_frame`'s width and height take with `sl_window_info`'s `width`, `height` and `pixel_density`.
+    - **What each device holds.** The window system keeps, for each keyboard and gamepad, two states: what the device holds as its events said (keys and buttons down, each axis's last value, starting from the snapshot it joined input with), and what input was told. They differ only while the overlay takes the device's input. Fixed-size bit sets and six axes a device: nothing allocates.
+    - **When the overlay starts or stops taking a device's input.** At the start of each pump and after each event the overlay takes, the pump reads the route's `wants` bits (`sl_ui_wants_input`), and at a change, at the pump's time:
+      - It starts wanting the keyboard: text input starts on every window, and input gets a release for each key it was told a keyboard holds, so a key held as the overlay opened stops acting in the game.
+      - It starts wanting gamepads: input gets, for every gamepad, a release for each button it was told is held, and each axis it was told is away from rest at rest (0).
+      - It stops wanting either: text input stops (keyboard), and input gets each difference between what the device holds and what input was told, so a key or stick still held as the overlay closes acts again at once.
+      - Windows created while the overlay wants the keyboard start with text input on.
+    - **Mice** are left as today: the overlay takes mouse events over its own windows, and a mouse button's release always reaches input.
+  - **Video settings,** `sl_window_settings_bind(sl_window window)`:
+    - **The first call** registers, with `SL_SETTING_APPLY_FRAME`:
+      - `sonar.video.mode`: choice `windowed`, `borderless`, `exclusive`;
+      - `sonar.video.pacing`: choice `vsync`, `mailbox`, `immediate`, `limiter`;
+      - `sonar.video.frame_limit`: int 0 to 1000, the limiter's rate in Hz, 0 meaning the display's refresh rate.
+
+      Their defaults are the window's mode and pacing when first bound, and its limiter's rate rounded to whole Hz. Values the settings file or the command line hold are adopted at registration, as for any setting.
+    - **Every call** binds the window, replacing any other, and applies the three settings' values in effect to it at once: `sl_window_set_mode` on its display, when the mode differs from the one the platform reports; `sl_window_set_pacing` with `{frame_limit, 1}`, or `{0, 0}` for 0. Later changes apply at the next presented frame, through a watch.
+    - **Refusals.** A mode the platform refuses is logged by the platform layer, and the window keeps its mode. The setting keeps the player's choice, so the next run tries it again.
+    - **Results:** `SL_ERROR_NOT_INITIALIZED` without the window system, `SL_ERROR_INVALID_ARGUMENT` for a stale window, a registration's error as it comes. A window destroyed while bound is unbound.
+    - **The fullscreen keys.** While a window is bound, a press of F11 (HID 68), or of Return (HID 40) or keypad Enter (HID 88) while either Alt (226, 230) is held, sets `sonar.video.mode`:
+      - to `windowed` when the bound window is fullscreen as the platform reports it now (`sl_window_info.mode`, which follows a window manager's own switch);
+      - otherwise to the last fullscreen mode the setting held this session, `borderless` until it has held one.
+
+      It applies at the next presented frame, like any change, and is stored, so the next run opens the same way. The press goes nowhere else: not to the overlay, not to input, so Alt+Return never presses Start. The window system follows the Alt keys from the key events it sees and forgets them when a window loses focus.
+    - **The pointer** hides while the bound window is fullscreen and the route wants nothing (the overlay is hidden, or no route is installed), and shows otherwise, decided at the end of each pump (`platform::show_pointer`, called only at a change).
+  - **Volume.**
+    - `sl_audio_set_output_gain(float gain)`, 0 to 1, and `sl_audio_output_gain()`: the device sink's gain, `SDL_SetAudioStreamGain` on its stream (`platform::audio_set_gain`). It is applied after the mix statistics and the capture callback, so `sl_audio_get_mix_stats` and the hash are the game's at any volume. It is kept across `sl_audio_init` and `sl_audio_shutdown`, 1 until set, and set on each device as it opens. The null sink ignores it. Any thread.
+    - `sl_audio_settings_bind()` registers `sonar.audio.volume`, int 0 to 100, default 100, `SL_SETTING_APPLY_NOW`. The gain is (volume / 100)²: half the slider is about a quarter of the amplitude, -12 dB, which sounds about half as loud. Binding again re-applies it.
+  - **Rumble strength.** `sl_input_settings_bind()` registers `sonar.input.rumble`, int 0 to 100, default 100, `SL_SETTING_APPLY_NOW`, and sets every port's strength to it over 100 now and at each change (`sl_input_port_set_rumble_strength`). It needs input running. A restarted input starts every port at full strength, so binding again re-applies it.
+  - **Binding.** All three binds need `sl_init`, and register on their first call; settings are never unregistered before `sl_shutdown`. Each is for the main thread.
+  - **The port, under `--window`:**
+    - **User directories.** `sl_fs_init` mounts `user:` and `config:` with org `sonarlib` and app `animal-crossing`: on Linux `~/.local/share/sonarlib/animal-crossing` and `~/.config/sonarlib/animal-crossing`. `--user-dir <dir>` puts them all under one directory instead (`sl_fs_desc.user_root`), for portable installs and tests. Headless runs keep `SL_FS_INIT_NO_USER_MOUNT`, so they never read or write the player's files.
+    - **The settings file.** After `sl_fs_init`, `sl_settings_load_file(NULL)` reads `config:settings.toml`. No file is a first run. A file that does not parse prints `ac_port: <host path>:<line>:<column>: <message>; it is left as it is` to stderr. The run goes on at the defaults and never saves the file, so the player's text is never overwritten. The port prints `ac_port: settings <host path>` at start, so the player can find it.
+    - **`--set <key>=<value>`,** any number of times, after the file: `sl_settings_override`, for the session, never saved. A malformed one is a usage error.
+    - **Binds, in order:**
+      1. `sl_os_settings_bind`, after the overrides and before `sl_os_start`, so the game boots with the stored system settings;
+      2. once the window is created, `sl_window_settings_bind`, `sl_audio_settings_bind` and `sl_input_settings_bind`.
+    - **The overlay.** `sl_ui_init(NULL)` after the binds, F1 its toggle, and an `Animal Crossing` page: a Controls section with the keys and gamepads as step 6k gives them, a line each for F1 and for F11 or Alt+Enter, and a Files section with the settings file's and the user directory's host paths.
+    - **Each present.** After `sl_render_present` and before `sl_window_present`, `sl_ui_frame` with:
+      - the window's `width`, `height` and `pixel_density`, from the `sl_window_get_info` the loop already reads;
+      - the time since the last frame;
+      - the window;
+      - the frame `sl_render_present` resolved, when it returned `SL_OK`.
+
+      The loop's own `sl_input_update` goes: `sl_window_pump` calls it.
+    - **Saving.** A watch marks the settings changed, from whichever thread applied the change. The main loop saves the file (`sl_settings_save_file(NULL)`) when they changed and the overlay is not shown, and at the end of the run before the window line, unless the file did not parse. A failed save prints `ac_port: cannot save settings: <result>` and the run goes on.
+    - **The window line** gains `pacing <vsync|mailbox|immediate|limiter> limit <Hz> gain <gain>`: the pacing and limiter rate from `sl_window_info` at the end, the limiter's rate in whole Hz, 0 for none, and `sl_audio_output_gain` with three decimals.
+- **Files:**
+  - sonarlib:
+    - `src/platform/include/platform/platform.hpp`, `src/platform/sdl3/sdl3_platform.cpp`, `src/platform/null_platform.cpp`: the `pointer`, `wheel`, `text` and `window_focus` events; `text_input(window, on)`; `show_pointer(on)`; `audio_set_gain(gain)`;
+    - `include/sonar/window.h`, `src/core/runtime/window.hpp`, `window.cpp`, `window_api.cpp`: the route, the bind, the fullscreen keys and the pointer;
+    - `include/sonar/ui.h` (Input), `src/core/ui/ui_api.cpp`: installing and clearing the route;
+    - `include/sonar/audio.h`, `src/core/audio/audio_api.cpp`: the output gain and its bind;
+    - `include/sonar/input.h`, `src/core/input/input_api.cpp`: the rumble bind;
+    - `tests/unit/core/window_test.cpp`, `tests/unit/core/audio_device_test.cpp`, `tests/unit/core/input_test.cpp` (or the file input's settings cases sit in);
+    - the docs below.
+  - The port (a branch from step 9b's):
+    - `port/adapter/main.c`;
+    - `port/tests/window_test.cmake`, `port/CMakeLists.txt` (the test's arguments);
+    - `port/README.md`, `port/NOTES.md`.
+- **Internal interfaces** (C++, not public):
+  - `struct sonar::EventRoute { int (*handle)(const sl_ui_event&); uint32_t (*wants)(); }` and `void sonar::set_event_route(const EventRoute*)` (`window.hpp`), null to clear. Main thread.
+  - `platform::Event` gains `float x, y` (pointer, wheel), `char text[64]` (text) and `bool focused` (window_focus). It stays a fixed size, so nothing allocates per event.
+  - `void platform::text_input(uint32_t window, bool on)`, `void platform::show_pointer(bool on)`, `void platform::audio_set_gain(float gain)`; the null platform's do nothing.
+- **Behavior kept:**
+  - Without a route, and with the overlay hidden, every keyboard, mouse and gamepad event reaches input as before, except the fullscreen keys' presses while a window is bound.
+  - No setting is registered until a port binds, so a port that binds nothing sees no change.
+  - The mix's statistics and hash, at any volume.
+  - Headless runs of the port: `ac_port_play`'s, `ac_port_diff`'s, `ac_port_measure`'s and the goldens' lines are 9b's. They mount no user directory, read no settings file and register no setting.
+- **Leaves out:**
+  - Rebinding the controls in the overlay, and moving a device to another port there.
+  - Choosing the fullscreen display, as display ids do not last across runs: fullscreen is on the display the window is on.
+  - Muting when the window loses focus, and pausing.
+  - The settings of 9c to 9e: resolution, scale, upscalers.
+  - Reset (`sl_os_reset`) from the overlay.
+  - The Saves page's store: 11c.
+- **Proof:**
+  - **`core_window`,** new cases, on the dummy driver. The test links `sonar_core_internal`, as `core_ui` does, so a fake route (`set_event_route`) can record what it gets and take what the case says. Input's side is read through `sl_input_gc_read` on port 0 and its device queries.
+    - "the route gets every event, translated". A route that takes nothing records, in order: a key (HID 26, W, down and up); text `"hé"`; the pointer at (12.5, 7); the wheel at SDL's (1, 1) as (-1, 1); SDL's mouse buttons 1, 2 and 3 as 0, 2 and 1; a virtual gamepad's A and its left stick at 16384 as about 0.5. The key, the buttons and the stick also reach input, as before.
+    - "what the route takes goes no further, except releases". A route that takes everything: W's press, a mouse button's press and the stick's motion do not reach input; W's release and the button's release do.
+    - "input lets go while the route wants a device, and catches up after". W pressed with no route wanting the keyboard: input holds W. The route's wants turn to the keyboard: at that pump input releases W, and text input is on (`SDL_TextInputActive`). D pressed and W released meanwhile, both taken. The wants turn off: at that pump input holds D and not W, and text input is off. The same with the gamepad bit: the stick held right reads at rest in input while wanted, and right again after.
+    - "the overlay itself". With `sl_ui_init`: F1's press shows the overlay, and neither it nor a following W press reaches input; F1 again hides it; W's next press reaches input. After `sl_ui_shutdown`, F1's press reaches input.
+    - "without a route, every event reaches input". The existing key and gamepad cases, unchanged.
+    - "F11 and Alt+Return switch a bound window". Bound: F11's press sets `sonar.video.mode` to `borderless`, `sl_window_info.mode` reads borderless after the next `sl_window_frame_begin`, and the press does not reach input; nor does it reach a route that takes everything. F11 again: windowed. Alt held and Return pressed: borderless, and input sees Alt but not Return; Return's release reaches input. An unbound window: F11 reaches input, and the mode is unchanged.
+    - "the video settings apply at the next presented frame". `sonar.video.pacing` set to `limiter` and `frame_limit` to 90: `sl_window_info` still reads VSync until `sl_window_frame_begin`, then limiter at 90/1. `sonar.video.mode` set to `exclusive` on the dummy driver: refused, logged, and the window stays as it was; the setting reads `exclusive`.
+    - "the bind adopts stored values". `sl_settings_load_text` with `sonar.video.pacing = "immediate"`, then the bind: the window reads immediate at once.
+    - "the pointer hides over a fullscreen bound window", read back through `SDL_CursorVisible` after each pump: fullscreen with a route that wants nothing, hidden; the route wanting the mouse or the keyboard, shown; windowed, shown.
+  - **`core_audio_device`,** new cases, on the dummy audio driver:
+    - "the output gain reaches the device and not the mix". `sl_audio_set_output_gain(0.25f)` before init: the stream's gain reads 0.25 after init (through a test-only `platform::audio_gain`). A render at gain 0.25 and at 1 gives the same mix statistics.
+    - "the volume setting's curve". `sonar.audio.volume` 50: gain 0.25; 0: 0; 100: 1. Out of range: refused, as any int setting.
+  - **Input's tests,** a new case: `sl_input_settings_bind` with `sonar.input.rumble` 40 sets every port's strength to 0.4; a change to 0 stops a running rumble at the next update; bound before `sl_input_init`, `SL_ERROR_NOT_INITIALIZED`.
+  - **`ac_port_window`** (port), now two runs under `OUT_DIR/user`, offscreen on lavapipe with the dummy audio driver as before:
+    - **Settings round trip.** `config/settings.toml` written first with `sonar.video.pacing = "limiter"`, `sonar.video.frame_limit = 120`, `sonar.audio.volume = 50`, and `port.later.kept = 1`, a key no code registers. The run, `--window --ticks 1800 --user-dir OUT_DIR/user --set sonar.video.frame_limit=90`, keeps step 6k's checks, and its window line reads `pacing limiter limit 90 gain 0.250`. Afterwards the file holds `frame_limit = 120` (an override is never saved), `volume = 50`, and `port.later.kept = 1` unchanged.
+    - **A broken file.** `config/settings.toml` replaced by a line that does not parse, and a run of `--ticks 120`: stderr names the file with line 1, the window line reads `gain 1.000`, and the file is byte for byte as written. Its exit status is not checked: 120 ticks reach no play.
+    - The builder reports every line.
+  - **Gates:**
+    - dev `check-tests`, ci-clang with 0 warnings (`-Werror -Wsign-conversion`), clang-format;
+    - `gpu`, for `gpu_ui` and `gpu_window` unchanged; no asan-gpu run, as the GPU sink is unchanged;
+    - the port's `ctest` against the new library, with the disc, Dolphin and lavapipe, none skipped; the goldens unchanged.
+- **Docs:**
+  - **platform.md:**
+    - Windows and displays: Events (the pump routes to the overlay first, and the overlay's own events), and a Fullscreen keys bullet.
+    - Input, Rumble: the strength setting.
+    - Settings: the overlay's input paragraph, as the window system now routes; a list of the `sonar.video`, `sonar.audio` and `sonar.input` keys bound so far, and where each is bound.
+  - **audio.md:** the output gain, after the mix.
+  - **The headers:** window.h (Events, the bind), ui.h (Input), audio.h, input.h.
+  - **roadmap.md:** row 11a done; "Steps 2a to 7h, 9a, 9b and 11a are specified".
+  - **The port's README:** `--user-dir`, `--set`, where the files are, F1, F11 and Alt+Enter, the settings that matter to a player, and what a broken settings file does.
+  - **The port's notes:** the program's setup order under `--window`, and the window line as it now reads.
 
 ## M7: JSystem and Twilight Princess
 

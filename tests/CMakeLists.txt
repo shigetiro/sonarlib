@@ -163,7 +163,8 @@ if(SONAR_WITH_SDL3)
     if(TARGET gpu_goldens)
         target_compile_definitions(gpu_goldens PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_goldens")
     endif()
-    # Measured runs (measure.h): each frame of a game thread presented once and timed on the main thread, no window.
+    # Measured runs (measure.h): each frame of a game thread presented once, or at a display's times in its tick, and
+    # timed on the main thread, no window.
     sl_add_test(gpu_measure TIER gpu SOURCES gpu/measure_test.cpp LIBRARIES sonar::core)
     # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
     # The GX scenes come through the front end, which sonarlib's tests may link (architecture.md rule 5).

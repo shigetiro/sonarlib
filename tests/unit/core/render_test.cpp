@@ -142,9 +142,9 @@ sl_texture_binding binding(sl_texture texture) {
 bool same(const sl_mat34& a, const sl_mat34& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 bool same(const sl_camera& a, const sl_camera& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
-// Records one frame of the given transforms, one draw each, in one view, and submits it.
-void submit_frame(sl_mesh mesh, sl_material material, const uint64_t* ids, const Mat34* worlds, uint32_t count) {
-    sl_frame* f = sl_frame_begin();
+// Records the given transforms, one draw each, in one view, into a frame begun, and submits it.
+void record_and_submit(sl_frame* f, sl_mesh mesh, sl_material material, const uint64_t* ids, const Mat34* worlds,
+                       uint32_t count) {
     REQUIRE(f);
     const sl_view_desc vd = view_desc();
     const sl_view view = sl_frame_view(f, &vd);
@@ -154,6 +154,11 @@ void submit_frame(sl_mesh mesh, sl_material material, const uint64_t* ids, const
         CHECK_EQ(sl_frame_draw(f, view, &dd), SL_OK);
     }
     CHECK_EQ(sl_frame_submit(f), SL_OK);
+}
+
+// Records one frame of the given transforms, one draw each, in one view, and submits it.
+void submit_frame(sl_mesh mesh, sl_material material, const uint64_t* ids, const Mat34* worlds, uint32_t count) {
+    record_and_submit(sl_frame_begin(), mesh, material, ids, worlds, count);
 }
 
 } // namespace
@@ -1947,6 +1952,53 @@ TEST_CASE("a tick that submits no frame holds the latest one at alpha 1") {
     REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
     CHECK_EQ(r.alpha, 0.5f);
     CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
+}
+
+TEST_CASE("a frame begun in one tick and submitted in the next is that tick's, and blends") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(42, 0);
+    const Mat34 at[2] = {place(0, 0, 0), place(1, 0, 0)};
+    sl_resolved_frame r;
+    sonar::render_tick_boundary(0);
+    submit_frame(mesh, material, &id, &at[0], 1);
+    sonar::render_tick_boundary(33'000'000);
+    sl_frame* f = sl_frame_begin();
+    // The game waits for the retrace with its frame begun, as Animal Crossing's does, and submits it in the next tick.
+    sonar::render_tick_boundary(66'000'000);
+    record_and_submit(f, mesh, material, &id, &at[1], 1);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 0.5f);
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
+
+    // A tick since its submit with no frame holds it.
+    sonar::render_tick_boundary(99'000'000);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 1.0f);
+    CHECK(same(r.xforms[0], at[1]));
+}
+
+TEST_CASE("a frame begun before a load and submitted after it gaps from the frame before") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t ids[3] = {SL_ID(43, 0), SL_ID(43, 1), SL_ID(43, 2)};
+    const Mat34 at[3] = {place(0, 0, 0), place(1, 0, 0), place(2, 0, 0)};
+    sl_resolved_frame r;
+    sonar::render_tick_boundary(1'000'000'000);
+    submit_frame(mesh, material, ids, at, 3);
+    sl_frame* f = sl_frame_begin();
+    sonar::render_tick_boundary(1'100'000'000);
+    sonar::render_tick_boundary(1'200'000'000);
+    sonar::render_tick_boundary(1'300'000'000);
+    record_and_submit(f, mesh, material, ids, at, 3);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_GAP], 3u);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 0u);
 }
 
 TEST_CASE("a joint blends relative to its root, so a fast turn swings it with the body") {

@@ -117,7 +117,9 @@ A transform's normal matrix (`sl_xform_set_normal`, [rendering.md](rendering.md)
 
 At alpha = 1 the presented frame is bit-identical to the frame rendered without interpolation. The `sweep_scene` test checks this at every rate.
 
-The two latest frames are the previous tick's and the current tick's only while each tick submits one. When a tick begins without a frame, such as during a load or a stall, the presenter holds the latest frame at alpha 1 until the next one arrives. Blending would show the last tick's step again on every tick of the wait, moving everything backward and forward.
+A frame's time is the latest tick's simulation time at its submit, not at its begin: a frame belongs to the tick in progress when it reaches the presenter. A frame begun in one tick and submitted in the next, as a game that begins its frame before waiting for the retrace submits it, is the next tick's, and blends.
+
+The two latest frames are the previous tick's and the current tick's only while each tick submits one. Once a tick has begun since the latest frame's submit, such as during a load or a stall, the presenter holds that frame at alpha 1 until the next one arrives. Blending would show the last tick's step again on every tick of the wait, moving everything backward and forward.
 
 ### Identity
 
@@ -152,6 +154,14 @@ A draw with no identity is drawn at its current-tick state, without blending.
 | `sl_camera_cut(frame, view)`, or detection when most of a view's transforms snap at once | Snap the whole view |
 | Scene load (`sl_frame_snap_all`), or a history gap longer than 250 ms of simulation time | Snap everything, cameras included |
 
+A snap is explained when something the game did gives it:
+
+- a mark: `SL_SNAP_EXPLICIT`, `SL_SNAP_FORGET`, `SL_SNAP_CUT` or `SL_SNAP_ALL`;
+- nothing to blend from: `SL_SNAP_UNMATCHED`, a new object or one without an id;
+- a history gap: `SL_SNAP_GAP`.
+
+It is unexplained when only the library's checks found it: `SL_SNAP_ROTATION`, `SL_SNAP_DISTANCE`, `SL_SNAP_DUPLICATE` or `SL_SNAP_AUTO_CUT`. Each says a mark is missing or that identity paired two objects. A port marks a real turn past 90° in one tick with `SL_XF_SNAP`.
+
 **Motion vectors.** A present also hands back what the last present showed for each transform and view, and whether that is the same object's history. A snap's first present has none, so temporal effects treat it as new content rather than smearing it ([rendering.md](rendering.md), Motion vectors).
 
 **Identity reuse.** Kits call `sl_xform_forget(owner)` when an object is destroyed, so a new object at a reused address is not blended with the old one: none of the owner's transforms, frame meshes or instances matches the frame before. Keys also carry a generation number when the kit has one.
@@ -180,7 +190,7 @@ pso-rewritten presents at 300 Hz and above while its simulation keeps the origin
 | Identity for middleware-drawn objects | The kit | None. Shared by every game on that middleware. |
 | Hierarchy tags | The kit | None |
 | Owner hook at the game's draw dispatcher | The port | One edit |
-| Snap calls at camera cuts, teleports, respawns and warps | The port, or the kit where the middleware owns the camera | Edits at the game's cut and warp sites. Automatic detection covers some, not all: Dusklight flags 40 sites in Twilight Princess by hand. The overlay reports every unexplained snap. |
+| Snap calls at camera cuts, teleports, respawns and warps | The port, or the kit where the middleware owns the camera | Edits at the game's cut and warp sites. Automatic detection covers some, not all: Dusklight flags 40 sites in Twilight Princess by hand. The overlay reports every unexplained snap; until it does, a port's measured runs count them ([validation.md](validation.md), Measured runs). |
 | Blending, snapping rules, motion vectors, pacing | sonarlib | None |
 
 Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.

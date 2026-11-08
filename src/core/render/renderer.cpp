@@ -768,7 +768,6 @@ Frame* Renderer::frame_begin() {
     wait_prepared(slot, begin_waits_, begin_wait_ns_);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
-    recording_->sim_ns = tick_sim_ns_.load(std::memory_order_acquire);
     collect();
     return recording_;
 }
@@ -1266,6 +1265,9 @@ void Renderer::wait_prepared(uint32_t slot, std::atomic<uint64_t>& waits, std::a
 sl_result Renderer::submit(Frame* frame) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
+    // Its time is the tick's it is submitted in, not begun in: a game that begins its frame before waiting for the
+    // retrace submits it in the next tick, which it then belongs to.
+    frame->sim_ns = tick_sim_ns_.load(std::memory_order_acquire);
     std::memcpy(frame->forgets.data(), forgets_.data(), sizeof(uint64_t) * forget_count_);
     frame->forget_count = forget_count_;
     forget_count_ = 0;

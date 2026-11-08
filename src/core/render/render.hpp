@@ -120,7 +120,7 @@ class Renderer {
     }
 
     // ---- Any thread ----
-    // A tick began at sim_ns of simulation time: frames begun from now on are stamped with it. With latch, as in
+    // A tick began at sim_ns of simulation time: frames submitted from now on are stamped with it. With latch, as in
     // deterministic mode, the presenter's pair moves up to the two latest frames, and the older of them counts as in
     // use until the next latch, so when a released resource goes, and which handle the next create gets, never
     // depends on when presents ran. Any thread; with latch, while the game records nothing.
@@ -281,7 +281,7 @@ namespace sonar {
 
 // The library's renderer, for sl_shutdown: shuts it down before the window system.
 void render_shutdown();
-// The runtime's tick boundary: stamps the frames begun from now on with the tick's simulation time, which the
+// The runtime's tick boundary: stamps the frames submitted from now on with the tick's simulation time, which the
 // history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.
 void render_tick_boundary(uint64_t sim_ns, bool latch = false);
 

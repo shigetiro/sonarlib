@@ -138,6 +138,15 @@ Two synthetic tests run the sweep in deterministic mode, in virtual time:
 - `sweep_tick30` runs the tick30 example's scripted input, live and replayed, and checks requirement 1 and that presented images never step back in simulation time. One run of 20 ticks is uncapped, in real time.
 - `sweep_scene` checks all four requirements on an animated scene of two views, 13 transforms and a particle set of 5 particles, recorded in a different order every other tick. Over 150 ticks the scene spawns, despawns and teleports objects, marked and unmarked. It also turns one past 90°, forgets an owner and reuses its ids, cuts a camera with and without marking the cut, loads a scene, stops submitting frames for 11 ticks as a load does, and changes the tick rate twice. For each tick's frame it works out which transforms must snap and why, and at each present it checks four things. Each snap must carry its planned cause and nothing else may snap. Snapped values and every value at alpha 1 must be bit-identical to the recorded frame. Other values must be the blend of their two frames; for each particle, the blend of its own two records, as the GPU sink's vertex shader computes it. Nothing may move backward between presents except where it snaps. It also presents at alpha 1 after every submit, so requirement 2 is checked at every rate and not only with interpolation off. One more run of the scene is uncapped, in real time.
 
+Until input replays ([roadmap.md](roadmap.md), M6 step 9f), a port runs the sweep as measured runs (Performance budgets, Measured runs) at each display rate, its game playing itself as in any measured run. Each requirement is checked there as follows:
+
+1. The run's `measured` line, the same at each rate, until state dumps at each rate replace it.
+2. Core's, which `sweep_scene` checks at every rate.
+3. No present going backward by frame and alpha, which the run counts. Each transform's own monotonicity is `sweep_scene`'s.
+4. The snaps the run counts by cause, with the unexplained ones ([time-and-interpolation.md](time-and-interpolation.md), Snapping) apart.
+
+Animal Crossing's port runs it at 144 Hz and 360 Hz (`ac_port --measure --present-hz`).
+
 ## Determinism
 
 A port that claims Exact-tier simulation ([decisions.md](decisions.md) D26) passes two levels of test:
@@ -193,12 +202,24 @@ The budget tests measure in every build and print their medians, but fail on tim
 
 Paced runs follow, in order and order-independent. The game thread ticks at 60 Hz on a thread of its own while the test presents at 240 Hz, as a game would, with classic materials. Each prints how many presents and begins waited for the worker, and how long, and on the GPU sink how many presents waited for the GPU. It holds the runs only to no begin ever waiting, since a begin's slot holds a frame submitted at least two ticks before. Its times are not held to the budgets: every thread sleeps between bursts, and a host that clocks idle cores down runs each burst slower. On a desktop with the powersave governor, recording takes 3 to 4 times as long paced as back to back, and back down to the back-to-back time when the game thread spins between ticks instead of sleeping.
 
-**Measured runs** (`sonar/measure.h`, M6 step 7b) time a port's own frames. The port runs headless and deterministic on the GPU sink with no window. After each frame it submits, the game thread hands the frame to the main thread and waits while the main thread presents it once, at alpha 1, so every frame is presented once and `sl_render_stats` counts the same draws, calls, bindings and pushes run after run. The main thread then waits for the GPU to finish the frame (`sl_render_wait_gpu`, M6 step 7e) while the game makes the next, so each present begins with the GPU idle and none waits for it. Four times are kept for each frame, on the host's monotonic clock, which the game never sees:
+**Measured runs** (`sonar/measure.h`, M6 steps 7b and 9a) time a port's own frames. The port runs headless and deterministic on the GPU sink with no window. After each frame it submits, the game thread hands the frame to the main thread and waits while the main thread presents it, so no later frame is submitted meanwhile and `sl_render_stats` counts the same draws, calls, bindings and pushes run after run.
 
-- **game:** from one hand-over's return to the next, what the game did for the next frame, its recording and submit included;
-- **prepare:** the render worker's preparation of the frame (`prepare_ns`);
-- **present:** the present's own work, less its wait for the worker (`present_wait_ns`) and for the GPU (`gpu_wait_ns`);
-- **gpu:** from the present's submit to the end of the wait for the GPU after it, the GPU's work for the frame: the present's, and what was left of the copies the worker submitted for it.
+- **No present rate.** Each frame is presented once, at alpha 1.
+- **A display's rate** (`sl_measure_desc.present_rate`). The display's times are the runtime's time at the first hand-over plus the rate's times. A frame is presented at each display time from its hand-over to the next tick's start, in order, at the clock's alpha for that time, and a time once presented is never presented again. The presents are made one after another, never waiting for their times, since the game's time stands still while its frame waits.
+  - **Late:** a display time passed before a hand-over with no present, as in a tick that submits no frame.
+  - **Held:** a present the presenter shows at alpha 1 when asked for less: a frame from a tick before, once a tick has begun since its submit.
+  - **Dropped:** a frame left no display time, such as the second of two frames in one tick. It is not presented, and the next frame blends from it.
+  - **Backward:** a present of an earlier frame than the present before, or of the same one at a lower alpha.
+  - **Snaps:** counted by cause at each pair's first present, a pair being a frame presented with one before it to blend from, since every present of a pair snaps the same transforms. The unexplained ones ([time-and-interpolation.md](time-and-interpolation.md), Snapping) are counted apart too.
+
+After each present the main thread waits for the GPU to finish it (`sl_render_wait_gpu`, M6 step 7e); after a frame's last present, it waits while the game makes the next. So each present begins with the GPU idle and none waits for it. Four times are kept for each frame, on the host's monotonic clock, which the game never sees:
+
+- **game:** from one hand-over's return to the next, what the game did for the next frame, its recording and submit included; a dropped frame has one too;
+- **prepare:** the render worker's preparation of the frame (`prepare_ns`), and of any frame dropped since;
+- **present:** the present's own work over the frame's presents, less its waits for the worker (`present_wait_ns`) and for the GPU (`gpu_wait_ns`);
+- **gpu:** from each present's submit to the end of the wait for the GPU after it, over the frame's presents: the GPU's work for them, and what was left of the copies the worker submitted for the frame.
+
+A dropped frame has no prepare, present or gpu time.
 
 The module gives each time's count, total, maximum and median, the median over the first frames up to the limit given at open, allocated then. Tests hold a measured run's counts, which are the same every run, and never its times. A port prints its numbers, and keeps those of a stated host as its baseline in its notes; they are not held to a budget yet, but each merging step is measured against them and against the port's reference run, which draws through the original middleware in the same build (Animal Crossing's `ac_port --measure --reference`).
 

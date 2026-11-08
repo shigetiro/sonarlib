@@ -180,10 +180,15 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 7g (done) | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
 | 7h (done) | Uploads in the present's command buffer: new textures and meshes staged, and copied at the start of the next command buffer through one kept transfer buffer | As 7c; the kit's longest tick in the measured runs falls |
 | 8 (dropped) | Compiling at import: the static lists compiled into the imported data | Dropped after 7h: the lists compile at first use (below) |
-| 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
+| 9a | A frame's time at its submit, and measured runs at a display's rate: each frame presented at each of the display's times in its tick, at the clock's alpha, with the presents, holds, late and dropped frames and the snaps by cause counted | `core_render` and `gpu_measure`; `ac_port_measure` at 144 Hz and 360 Hz with no present held or backward and the simulation unchanged; the snaps' first numbers, the baseline for 9b, in the port's notes |
+| 9b | Animal Crossing's identity and marks: owners by slot for the weather's and effects' particles, ids for the moving transforms drawn outside the markers, view ids, camera cuts, scene changes and turns marked, a snap distance, and `--window` at the clock's alpha | Zero unexplained snaps in the measured runs at 144 Hz and 360 Hz; the goldens unchanged |
+| 9c | Resolution and widescreen: the window's aspect, the 3D views widened to it, the culling hook (D40), render scale, dynamic resolution and their settings | Widescreen goldens; the 1x goldens and the simulation's lines unchanged |
+| 9d | Menu and HUD scaling: the 2D layer's anchors at any resolution and aspect, with pso-rewritten as the reference | Goldens at 16:9 and 21:9 |
+| 9e | Upscaling: every upscaler and anti-aliasing mode, switched at runtime from the settings menus | A golden at each tier |
+| 9f | Input replays and the town replay, and the frame-rate sweep's requirement 1 through state dumps at each rate | The sweep at 144 Hz and 360 Hz on the town replay; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 
-Steps 2a to 7h are specified in [Step specs](#step-specs) below. Steps 9 and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7h and 9a are specified in [Step specs](#step-specs) below. Steps 9b to 9f and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2238,7 +2243,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 
 - **Does:** `sl_render_stats` counts what the GPU sink encodes for a frame's draws at each present: the draws, the draw commands, and the pipeline, buffer, texture and storage buffer bindings and uniform pushes that draw them.
 - **Why:** merging's steps are proved by these counts falling while every hash and pixel stays ([validation.md](validation.md), Port goldens, Retained models), and 7b reads them for the port's baseline. Today `sl_render_stats` counts no batches or bindings.
-- **Found by a prototype** (the counters below added to the GPU sink, printed by the port and by `gpu_render_budget`; never committed): the port's counts above ([Steps 7a to 7g](#steps-7a-to-7g-merging-in-core)), which 7b measures again with the counters as built. The counting only tallies what `draw_view` encodes, so no frame's hash or pixels can change with it.
+- **Found by a prototype** (the counters below added to the GPU sink, printed by the port and by `gpu_render_budget`; never committed): the port's counts above ([Steps 7a to 7h](#steps-7a-to-7h-merging-in-core)), which 7b measures again with the counters as built. The counting only tallies what `draw_view` encodes, so no frame's hash or pixels can change with it.
 - **Settled here:**
   - **`sl_render_stats`** gains, after `models`:
     ```c
@@ -2476,7 +2481,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
   - **The kit's meshes are few and stay.** 182 retained meshes were created and 96 destroyed, with at most 86 alive. 178 were of stride 40 with 16-bit indices, holding at most 103,560 vertex and 10,272 index bytes; 4 were of stride 84 with 32-bit indices, 1,344 and 96 bytes, all destroyed. Each creation took 81 µs on lavapipe, its upload included. So creating meshes costs the port nothing worth merging, and one buffer per stride and per index size holds them all.
   - **The bindings.** Counting what `draw_view` would bind with one buffer per stride and per index size, the first 600 presents took 12,607 buffer bindings, 21.0 a present, against 199 as built (127,981 over 643 presents), 89% fewer. 9.8 a present are frame meshes' (`sl_frame_mesh`), which this step leaves as they are (Leaves out). The rest are each view's first retained mesh and the first after each frame mesh.
 - **Settled here:**
-  - **Pools.** A pool per stride holds the retained meshes' vertices, and one per index size (16 and 32 bits) their indices: one buffer each while it holds them, as decided ([Steps 7a to 7g](#steps-7a-to-7g-merging-in-core)). A pool's first buffer is 1 MiB for vertices and 256 KiB for indices, or the mesh's size when larger. When a mesh fits in none of a pool's buffers, the pool gains a buffer twice the size of its newest, or the mesh's size when larger, at most 256 MiB unless the mesh needs more. A buffer is never moved or made again: the presenter binds the buffers of the meshes the frames it draws hold while the game thread creates meshes, so a buffer a mesh is in stays until the mesh is destroyed. A buffer left with no mesh is released, unless it is its pool's only one. Meshes the sink cannot draw take no range.
+  - **Pools.** A pool per stride holds the retained meshes' vertices, and one per index size (16 and 32 bits) their indices: one buffer each while it holds them, as decided ([Steps 7a to 7h](#steps-7a-to-7h-merging-in-core)). A pool's first buffer is 1 MiB for vertices and 256 KiB for indices, or the mesh's size when larger. When a mesh fits in none of a pool's buffers, the pool gains a buffer twice the size of its newest, or the mesh's size when larger, at most 256 MiB unless the mesh needs more. A buffer is never moved or made again: the presenter binds the buffers of the meshes the frames it draws hold while the game thread creates meshes, so a buffer a mesh is in stays until the mesh is destroyed. A buffer left with no mesh is released, unless it is its pool's only one. Meshes the sink cannot draw take no range.
   - **Ranges.** A mesh's vertices start at an offset that is a multiple of both its stride and 4 bytes, and its indices at a multiple of 4 bytes, each range rounded up to 4 bytes, since copies on some backends (Metal) work in multiples of 4. A range is the first that fits, from the lowest offset of the oldest buffer. `MeshMirror` gains the mesh's first vertex (its offset over its stride) and first index (its offset over its index size), and its buffers' offsets are 0.
   - **Drawing.** `draw_view` binds vertex and index buffers by what it binds, not by which mesh: it binds the vertex buffer when the buffer, offset or, for a frame mesh, the previous frame's binding differs from what it bound last, and the index buffer when the buffer, offset or index size differs. The frame meshes' blend is pushed with their vertex binding, as today. `draw_indexed` takes the mesh's first index plus the range's first, with the mesh's first vertex as its vertex offset; an unindexed draw starts at the mesh's first vertex plus the range's first. 16-bit indices reach past vertex 65,535 this way, since the vertex offset is added after the index is read. Frame meshes and particle sets keep their first vertex and first index at 0, so they draw as today.
   - **When a range is free again.** A mesh is destroyed (`mesh_destroyed`, on the game thread) only once no frame the presenter holds can draw it (`Renderer::collect`), so every present that drew it has been submitted. The sink numbers its presents: each `present` adds one to an atomic count after its submit. A destroyed mesh's ranges are tagged with that count plus one, and become free once a present of that number or later has finished on the GPU. The present's submit carries a fence when none is outstanding; each present first checks the outstanding fence and, once it has signaled, stores its present's number as the count completed (an atomic) and releases it at the next present. (Corrected when built: released at once, the fence went back to SDL_GPU's pool before SDL had cleaned up its command buffer, which it does at a later submit; the next submit reset the fence for itself, so that command buffer stayed in flight until the new one finished, its uniform buffers out of the pool, and `gpu_render_budget`'s presents took up to 0.6 ms longer.) Nothing waits on a fence, so presents keep today's pacing. A window's present, which draws the 2D layer outside the sink's present, is covered as well: SDL_GPU submits all work to one queue, and a fence signals once all work submitted before it has finished (the Vulkan specification's fence signal operation covers every command earlier in submission order). Freed ranges are taken back when the game thread next allocates, joined with their free neighbors.
@@ -2543,7 +2548,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 #### Step 7d: per-draw values in storage buffers
 
 - **Does:** the GPU sink writes each present's per-draw values, the values it pushes as uniforms today, as 16-byte rows into one storage buffer, uploaded once before the main pass. A draw's shaders find its rows through a per-instance table, an instance-rate vertex attribute read from the call's first instance. The values are computed on the CPU exactly as today, and the shaders read the same bytes they read from their uniform blocks today. A one-pass batch's instances are drawn in one call however many there are, and no draw pushes uniforms but a particle draw's one.
-- **Why:** the row asks for `uniform_pushes` to fall with every hash and pixel kept ([rendering.md](rendering.md), Merging). Today a draw call pushes its vertex block, and its fragment, generate and light blocks when they change: 357,806 pushes in the port's measured kit run after 7c, 556 a present, and 177,862 in the reference's, each copied by SDL_GPU into a uniform buffer and bound to a descriptor. The push sizes cap a call at 64 instances, 31 with motion vectors, 51 or 28 skinned and 32 lit. And 7g's indirect calls cannot push between their draws, so their values must already be on the GPU, read by each draw's first instance ([Steps 7a to 7g](#steps-7a-to-7g-merging-in-core)).
+- **Why:** the row asks for `uniform_pushes` to fall with every hash and pixel kept ([rendering.md](rendering.md), Merging). Today a draw call pushes its vertex block, and its fragment, generate and light blocks when they change: 357,806 pushes in the port's measured kit run after 7c, 556 a present, and 177,862 in the reference's, each copied by SDL_GPU into a uniform buffer and bound to a descriptor. The push sizes cap a call at 64 instances, 31 with motion vectors, 51 or 28 skinned and 32 lit. And 7g's indirect calls cannot push between their draws, so their values must already be on the GPU, read by each draw's first instance ([Steps 7a to 7h](#steps-7a-to-7h-merging-in-core)).
 - **Found by a prototype** (counters in the GPU sink sizing the rows each present would write, over 600 presents of the kit's `--measure --ticks 1200` run on lavapipe; never committed):
   - **The rows.** The 600 presents drew 3,752 views and 110,142 instances, with no particle draws, and would write 1,309,447 instance rows, 2,521,772 fragment rows, 2,808,264 generate rows and 4,581,654 light rows, each block written when it differs from the last one written in its view, as pushes are today. The most in one present was 20,816 rows, 333 KB.
   - **Light blocks repeat.** Of the 109,087 light blocks the instances need, only 3,395 differ from the one written before them: the lights and colors stay while the instance's eye rows, which today share the light block, change. With the eye rows in the instance's record and a light block written only when its contents differ, a present writes about 11,300 rows, 181 KB, on average.
@@ -2846,6 +2851,237 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
     - Frames, Cost: the game thread's copies moved to the present, and the measured times.
   - roadmap.md: the 7h paragraph points here; "Steps 2a to 7h are specified"; row 7h done.
   - The port's notes, Measured runs: the runs after 7h.
+
+#### Steps 9a to 9f: presentation
+
+Step 9 was one row, "presentation on: interpolation, resolution and widescreen, menu scaling, upscaling", proved by the frame-rate sweep at 144 Hz and 360 Hz, zero unexplained snaps, goldens at each feature's tier, and window resizes from 4:3 to 16:9 and 21:9 during a replay. Nothing presents a port's frames at a display's rate without a window, and nothing counts its snaps, so neither the sweep nor the snaps could be shown. No step has made input replays, which the sweep and the resizes run on. Each feature has a proof of its own. The step is six, in this order, each specified in a document change of its own before it starts: measuring presents at a display's rate (9a), the identity and marks that the measurement calls for (9b), resolution and widescreen (9c), menu and HUD scaling (9d), upscaling (9e), and input replays (9f).
+
+A prototype presented each frame of the port's measured run (7b's, ticks 557 to 4100, 3539 frames) four times, at alphas 0.25, 0.5, 0.75 and 1, and counted what each present resolved. It found:
+
+- **Nearly every frame was held.** 14,144 of the 14,156 presents showed alpha 1. A frame's time was stamped at its begin. The presenter holds the latest frame at alpha 1 once a tick has begun since that time. Animal Crossing begins each frame in one tick and submits it in the next: `JW_BeginFrame` begins the port's frame (`ac_frame_begin`) and then waits for the retrace in `JFWDisplay::beginRender`, which begins the next tick, before the game draws. So by its submit a tick had begun since every frame's time. The 12 presents not held were in the 3 ticks that submitted two frames. With the time stamped at submit, no present was held. A window presenting at the clock's alpha would have shown the game at 60 Hz at any display rate, and so would any game that begins its frame before its retrace wait.
+- **The snaps.** The 3539 pairs resolved 1,034,338 transforms. 210,943 of them, 20.4%, had no id and matched nothing. Of those with ids:
+
+  | Cause | Transforms |
+  |---|---|
+  | none (blended) | 807,889 |
+  | unmatched (new) | 1,735 |
+  | rotation | 3,672 |
+  | auto-cut | 10,006 |
+  | gap (the first pair) | 93 |
+
+  Nothing was marked, no id was used twice, and the snap distance is off, so no transform snapped by distance. Only the library's checks found 13,678 of the snaps.
+- **The weather.** 99.5% of the rotation snaps were the weather's (`mAc_PROFILE_WEATHER`, actor 55). Its particles, drawn from its translucent list, take about 55 ordinals in draw order, so as particles come and go each ordinal moves to another particle. The weather also made all 215 detected cuts, 10,006 snaps, in view 4, its own perspective view with the main camera. None of the run's detected cuts was a real camera cut.
+- **Blends between two objects.** Moved ordinals also blend two objects without a snap. Some transforms moved more than 20 units in a tick, with a median of 123. The cherry item (`BGCHERRYITEM`, actor 79) moved up to 2,443 units in its list 4, at ordinals 0 to 40, and actor 171 up to 720 in its list 6. Ordinals 1 to 3 of the player, the field's draw and the cherry item moved together in 177 frames, for a reason not found.
+- **The cost.** On lavapipe a 1200-tick run took 8.8 s presenting once a frame and 45.2 s presenting six times. On the port's notes' host, an RTX 3090, over 4100 ticks, presenting six times a frame instead of once:
+  - the game's median rose from 0.39 to 0.40 ms to 0.52 to 0.53 ms;
+  - a frame's presents took 0.522 ms against 0.112 ms, about 0.087 ms a present;
+  - the GPU's time a frame rose from 0.18 to 0.33 ms, its six presents back to back and one wait for the GPU after them;
+  - the draws rose from 571,399 to 3,428,394.
+
+So a frame's time moves to its submit, in core, and the measured runs present at a display's rate and count the snaps. Most of the snaps, and the blends between two objects, are Animal Crossing's identity, which 9b fixes, measured by 9a's counts.
+
+**9a: a frame's time at its submit, and measured runs at a display's rate,** specified in full in [Step 9a](#step-9a-a-frames-time-at-its-submit-and-measured-runs-at-a-displays-rate) below.
+
+**9b: Animal Crossing's identity and marks.** What 9a's runs find: owners by slot for the weather's and the effects' particles, so that a particle keeps its id as others come and go; ids for the transforms that move but are drawn outside the owner markers; view ids; the game's camera cuts, scene changes and turns past 90° in a tick marked (`sl_camera_cut`, `sl_frame_snap_all`, `SL_XF_SNAP`); a snap distance; and `--window` presenting at the clock's alpha once the blends are right. Proved by zero unexplained snaps in the measured runs at 144 Hz and 360 Hz, with the goldens unchanged.
+
+**9c: resolution and widescreen.** The window's aspect, the 3D views widened to it with their vertical field of view kept, the culling hook ([decisions.md](decisions.md) D40) so widescreen leaves simulation unchanged, render scale, dynamic resolution, and their settings. Proved by widescreen goldens, the 1x goldens and the simulation's lines unchanged.
+
+**9d: menu and HUD scaling.** The 2D layer's anchors at any resolution and aspect, with pso-rewritten as the reference. Proved by goldens at 16:9 and 21:9.
+
+**9e: upscaling.** Every upscaler and anti-aliasing mode sonarlib has, switched at runtime from the settings menus. Proved by a golden at each tier.
+
+**9f: input replays.** Input replays and the town replay the M6 exit measures, and the frame-rate sweep's requirement 1 through state dumps ([decisions.md](decisions.md) D31) at each rate, uncapped and with interpolation off. Proved by the sweep at 144 Hz and 360 Hz on the town replay, and windows resized from 4:3 to 16:9 and 21:9 during a replay.
+
+- **Decided (2026-11-07):**
+  - A frame's time is the latest tick's at its submit, in core, for every port: a frame belongs to the tick in progress when it reaches the presenter. Moving the port's `ac_frame_begin` after the retrace wait would fix Animal Crossing alone.
+  - Until input replays (9f), a port's measured run at a display's rate is how the frame-rate sweep runs on a port. Requirement 1 is checked by the `measured` line, the same at each rate, until 9f's state dumps. Requirement 2 stays core's, which `sweep_scene` checks at every rate. Requirement 3 is presents never going backward by frame and alpha, and 4 is the snaps by cause.
+  - **Unexplained snaps.** A snap is explained when something the game did gives it:
+    - a mark: `SL_SNAP_EXPLICIT`, `SL_SNAP_FORGET`, `SL_SNAP_CUT` or `SL_SNAP_ALL`;
+    - nothing to blend from: `SL_SNAP_UNMATCHED`, a new object or one without an id;
+    - a history gap: `SL_SNAP_GAP`.
+
+    It is unexplained when only the library's checks found it: `SL_SNAP_ROTATION`, `SL_SNAP_DISTANCE`, `SL_SNAP_DUPLICATE` or `SL_SNAP_AUTO_CUT`. Each says a mark is missing or that identity paired two objects. A port marks a real turn past 90° in one tick with `SL_XF_SNAP`. The sweep's requirement 4 is unchanged, since every snap still has its cause recorded. Zero unexplained is the M6 exit's stronger measure.
+  - 9a measures only. Zero unexplained snaps is 9b's.
+
+#### Step 9a: a frame's time at its submit, and measured runs at a display's rate
+
+- **Does:** two changes in core, and their use in the port.
+  - A frame's simulation time is stamped at its submit, not at its begin. A frame begun in one tick and submitted in the next is the next tick's, and blends.
+  - `sonar/measure.h` presents each frame at a display's rate: at each of the display's times in the frame's tick, at the clock's alpha for that time. It counts the presents, the presents held, the display times late, the frames dropped, any present going backward, and the snaps by cause, once a pair.
+  - Animal Crossing's port gains `--present-hz`, and a presents line after the measure line.
+- **Why:**
+  - The row's proof asks for the frame-rate sweep at 144 Hz and 360 Hz and for zero unexplained snaps. A measured run presents each frame once, at alpha 1, where nothing blends (7b), and nothing counts a port's snaps.
+  - The prototype (above) found every frame of the port held at alpha 1, because its time was stamped at its begin. Any game that begins its frame before its retrace wait holds every frame the same way, so the fix is in core.
+  - 9b is measured by the counts this step gives.
+- **Found by a prototype** (the stamp at submit, and four presents a frame at fixed alphas in the measure module; never committed): the findings above, in [Steps 9a to 9f](#steps-9a-to-9f-presentation).
+- **Settled here:**
+  - **The stamp.** `Renderer::submit` sets `sim_ns` from the latest tick's simulation time, where `frame_begin` set it. frame.hpp's comment reads "the latest tick's simulation time at submit", and render.hpp's `tick` and `render_tick_boundary` say the frames submitted from then on are stamped with it. So:
+    - **The hold.** The presenter holds the latest frame at alpha 1 once a tick has begun since that frame's submit.
+    - **The gap.** Two frames' times are their submits'. A frame begun before a load and submitted after it gaps from the frame before the load.
+    - **Unchanged.** A frame submitted before any runtime ticked still has no time, and never gaps or holds. The frame hash does not hold the time.
+  - **`sonar/measure.h`,** its header comment and these declarations changed, the rest as 7b and 7e left them:
+    ```c
+    /* Measured runs (validation.md, Performance budgets, Measured runs): a run timed frame by frame on the GPU sink, its
+       presents the same run after run, so that what the render module counts at them (sl_render_stats) is too.
+
+       Frames. The game thread calls sl_measure_frame after each sl_frame_submit it measures, and waits there while the
+       main thread, in sl_measure_serve, presents the frame (sl_render_present: the main target, with no window). No
+       later frame can be submitted meanwhile. After each present the main thread waits for the GPU to finish it
+       (sl_render_wait_gpu), so each present begins with the GPU idle.
+
+       Presents. With no present rate, each frame is presented once, at alpha 1. With one, the display's times are
+       base + sl_rate_time_ns(present_rate, j) for j from 0, base being the runtime's time (sl_runtime_time_ns) at the
+       first hand-over. A frame handed over at time h, the next tick due at d (sl_tick_next_deadline_ns), is presented
+       at each display time t from h with t < d, in order, at alpha sl_clock_alpha(t); a time once presented is never
+       presented again. A display time before h with no present is late. A frame left no display time is dropped: it is
+       not presented, and the next frame blends from it. While no tick is due (d is UINT64_MAX), the frame is presented
+       once at alpha 1. The presents are made at once, one after another: the module never waits for a display time,
+       so the game's time must stand still while the frame waits, as it does under os (os.h) or when the waiting thread
+       is the one that begins ticks (runtime.h).
+
+       Times, on the host's monotonic clock, in nanoseconds:
+       - game: from one sl_measure_frame's return to the next call: what the game did for the next frame, its recording
+         and submit included. Under os the game threads run one at a time, under its one CPU token. Every frame handed
+         over has one, a dropped frame's included.
+       - prepare: sl_render_stats' prepare_ns from the end of the previous frame's last present to the end of this
+         frame's: the render worker's preparation of the frame, and of any dropped since.
+       - present: sl_render_present's own work, its time less the present_wait_ns and gpu_wait_ns it adds, over the
+         frame's presents.
+       - gpu: sl_render_wait_gpu's gpu_ns after each of the frame's presents, summed: the GPU's work for them, and what
+         was left of the copies the render worker submitted for the frame.
+       A dropped frame has no prepare, present or gpu time. The first frame has no game or prepare time: its game time
+       has no start, and its prepare holds the frames submitted before it. Each time's median is of the first
+       max_frames frames timed, its count, total and maximum of every one. */
+
+    #include <sonar/base/rate.h>
+    #include <sonar/render.h>
+    #include <sonar/sonar.h>
+
+    typedef struct sl_measure_desc {
+        uint32_t max_frames;  /* the frames each time's median covers, allocated at open; above 0 */
+        sl_rate present_rate; /* the display's rate (rate.h); {0, 0}: each frame presented once at alpha 1 */
+    } sl_measure_desc;
+
+    typedef struct sl_measure_stats {
+        uint64_t frames; /* frames presented */
+        sl_measure_time game;
+        sl_measure_time prepare;
+        sl_measure_time present;
+        sl_measure_time gpu;
+        uint64_t presents; /* sl_render_present calls */
+        uint64_t held;     /* presents shown at alpha 1 (sl_resolved_frame.alpha) when asked for less */
+        uint64_t late;     /* display times passed with no present */
+        uint64_t dropped;  /* frames handed over with no display time left, so not presented */
+        uint64_t backward; /* presents of an earlier frame than the present before, or of the same one at a lower alpha */
+        uint64_t pairs;    /* frames presented with a previous frame to blend from (previous_serial not 0) */
+        /* Transforms by cause (sl_resolved_frame.snap_counts) at each pair's first present: every present of a pair
+           snaps the same transforms. */
+        uint64_t snaps[SL_SNAP_CAUSE_COUNT];
+        /* Snaps only the library's checks found: ROTATION, DISTANCE, DUPLICATE and AUTO_CUT (time-and-interpolation.md,
+           Snapping). */
+        uint64_t unexplained;
+    } sl_measure_stats;
+
+    /* Starts measuring, keeping up to max_frames of each time for the medians, allocated now: nothing allocates after.
+       SL_ERROR_NOT_INITIALIZED while render is stopped, SL_ERROR_ALREADY_INITIALIZED while open, SL_ERROR_UNSUPPORTED on
+       the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL desc, a max_frames of 0 or a present rate neither {0, 0} nor
+       valid, SL_ERROR_OUT_OF_MEMORY. Main thread, after sl_render_init. */
+    SL_API sl_result sl_measure_open(const sl_measure_desc* desc);
+
+    /* Presents each frame sl_measure_frame hands over, as the present rate says, each present followed by a wait for
+       the GPU, until sl_measure_stop: SL_OK then; a frame whose presents have begun has the rest first, timed, their
+       waits included. A failed present's or wait's error, after which it measures nothing. SL_ERROR_NOT_INITIALIZED
+       while not open. Main thread. */
+    SL_API sl_result sl_measure_serve(void);
+    ```
+    `sl_measure_frame`, `sl_measure_stop`, `sl_measure_get_stats` and `sl_measure_close` keep their declarations and comments.
+  - **The module as built** (`src/core/measure.cpp`):
+    - **The hand-over.** `sl_measure_frame` reads h and d on the game thread, after the game time's end and before the lock, and posts them with the frame.
+    - **The display times.** The main thread keeps the next display index, from 0. For each frame it skips the indices before h, counting them late, then presents at each index before d, from the first at or after h.
+    - **Each present.** It calls `sl_render_present` with the time's alpha and a resolved frame of its own, then `sl_render_wait_gpu`. From the resolved frame it counts the hold, the pair and, at a pair's first present, the snaps, and it compares the serial and the alpha with the present before for `backward`.
+    - **A stop.** A frame whose presents have begun gets the rest before `sl_measure_serve` returns, as a present begun was finished before.
+    - **At no present rate,** each frame is presented once at alpha 1, as today.
+    - **Allocation.** The resolved frame's arrays belong to the renderer, so nothing allocates after open.
+  - **Known approximation.** When one tick hands over two frames, the first takes every display time left in the tick, and the second is dropped, though a display would show the second for the rest of the tick. The port's runs had 3 such ticks in 3542.
+  - **`ac_port --present-hz <n>`:**
+    - It takes a whole number from 1 to 1000 and gives `present_rate` `{n, 1}`. Without it the rate is `{0, 0}`, as today.
+    - It needs `--measure`, and with `--reference` it is refused. Either refusal exits 2 with the usage.
+    - The main thread opens the module with the tick limit as `max_frames`, as today, and the rate.
+  - **The presents line.** At the limit, after the measure line and before the `measured` line, on the game thread, with `--reference` too:
+    ```
+    ac_port: presents <hz> count <n> held <n> late <n> dropped <n> backward <n> pairs <n> unexplained <n> none <n>
+        unmatched <n> explicit <n> forget <n> cut <n> all <n> duplicate <n> rotation <n> distance <n> gap <n> auto-cut <n>
+    ```
+    on one line. `<hz>` is the flag's value, or 0 without it. The causes are `snaps`, in `sl_snap_cause`'s order.
+  - **The baseline** in the port's notes: `--measure` with `--ticks 4100` at no rate, at 144 Hz and at 360 Hz, three runs of each on the default device, given as 7b's baseline gives its figures, with the presents line's counts. Zero unexplained snaps is not asked for here.
+- **Files:**
+  - sonarlib: `include/sonar/measure.h` and `include/sonar/render.h` (comments); `src/core/measure.cpp`; `src/core/render/renderer.cpp`, `frame.hpp` and `render.hpp`; `tests/unit/core/render_test.cpp`; `tests/gpu/measure_test.cpp`; the docs below.
+  - The port: `port/adapter/main.c`, `port/tests/measure_test.cmake`, `port/README.md` and `port/NOTES.md`.
+- **Behavior kept:**
+  - In sonarlib, every frame hash, pixel, readback, golden and count. `sweep_scene`, `sweep_tick30` and the hold's test ("a tick that submits no frame holds the latest one at alpha 1") pass as they are: their frames are begun and submitted in one tick.
+  - A measured run at no present rate presents as today, each frame once at alpha 1.
+  - In the port, the play line, `ac_port_play`, `ac_port_diff`, `ac_port_window`, which presents at alpha 1, the goldens, which capture at alpha 1, and `ac_seam_audit`'s counts. The measure and `measured` lines of a run without `--present-hz` are unchanged.
+- **Leaves out:**
+  - Animal Crossing's identity and marks, and zero unexplained snaps: 9b.
+  - `--window` presenting at the clock's alpha, which would show the blends between two objects until 9b.
+  - The sweep's other rates, uncapped and with interpolation off, and state dumps at each rate: 9f, with input replays.
+  - Each transform's monotonicity across presents in the port. The presents line counts a present going backward by frame and alpha. `sweep_scene` checks each transform.
+  - The overlay showing the snaps.
+  - The reference at a display's rate.
+  - Medians a present, and spreading a frame's presents over real time.
+- **Proof:**
+  - **`core_render`,** two new cases:
+    - "a frame begun in one tick and submitted in the next is that tick's, and blends". A tick at 0 and a frame at x = 0. A tick at 33 ms, a frame begun. A tick at 66 ms, then that frame records x = 1 and is submitted. A present at 0.5 shows alpha 0.5 and x = 0.5, unsnapped. Then a tick at 99 ms without a frame, and a present at 0.5 holds it: alpha 1, x = 1.
+    - "a frame begun before a load and submitted after it gaps from the frame before". A tick at 1 s and a frame. A frame begun, then ticks at 1.1, 1.2 and 1.3 s, then it is submitted. A present at 0.5 snaps every transform with `SL_SNAP_GAP`.
+
+    Before the change, the first case holds at alpha 1, and the second neither gaps nor blends.
+  - **`gpu_measure`,** new cases. A game thread starts a deterministic runtime, tick rate and video rate `{60, 1}`, submits frames, waits with `sl_tick_wait`, and stops the runtime after `sl_measure_stop`. The present rate is `{144, 1}`: 2.4 display times a tick, display time j in tick k while 2.4k <= j < 2.4(k + 1), and j = 12 at exactly the start of tick 5 (83,333,333 ns). Each frame draws, three times, a strip 8 pixels wide and the target's height by one transform with an id, at x = 4k pixels in tick k:
+    - (a) "gpu measure: frames presented at the display's times in their ticks, at the clock's alpha". 10 frames, one a tick, ticks 0 to 9, giving 3, 2, 3, 2, 2, 3, 2, 3, 2 and 2 presents. Checks:
+      - `frames` 10, `presents` 24;
+      - `held`, `late`, `dropped` and `backward` 0;
+      - `pairs` 9, `snaps[SL_SNAP_NONE]` 9, `unexplained` 0;
+      - `game.count` 9, `present.count` and `gpu.count` 10;
+      - `sl_render_stats` with `frames_presented` 24 and `draws` 72.
+
+      The last present, j = 23, is at alpha 7/12: the strip's left edge at 34.33. Read back, pixel 33 of its row is black, 34 and 41 lit, and 42 black. That holds only for alphas from 0.375 to 0.625, so neither a hold (alpha 1) nor alpha 0 passes.
+    - (b) "gpu measure: display times passed are late, a frame from a tick before is held, and a frame left no time is dropped". Ticks 0 to 3 submit a frame each, and tick 4 none. Tick 5 submits one, then waits for tick 6 before handing it over. Tick 6 submits nothing more. Tick 7 submits two, and tick 8 one. Checks:
+      - `presents` 17;
+      - `late` 5, the times of ticks 4 and 5;
+      - `held` 2, both of tick 5's frame's presents in tick 6;
+      - `dropped` 1, tick 7's second frame;
+      - `frames` 7, `pairs` 6, `backward` 0, `game.count` 7.
+    - (c) "gpu measure: snaps are counted once a pair, unexplained apart from marked". Five frames, one a tick. Frame 3 turns the transform half a turn from frame 2, and frame 5 moves it by `SL_XF_SNAP`. Checks:
+      - `snaps[SL_SNAP_ROTATION]` 1 and `snaps[SL_SNAP_EXPLICIT]` 1, though their frames are presented two or three times;
+      - `unexplained` 1;
+      - at `{0, 0}`, the same counts.
+    - (d) The refusals case gains these: a NULL desc, and present rates `{144, 0}` and `{0, 1}`, give `SL_ERROR_INVALID_ARGUMENT`.
+    - The existing cases open with a desc at `{0, 0}`, with their checks unchanged, and check `presents` equal to `frames` and `held`, `late`, `dropped` and `backward` 0.
+  - **`ac_port_measure`:**
+    - The measured runs at no rate print the presents line between the other two. Its hz is 0, its count the measure line's frames, and its `held`, `late`, `dropped` and `backward` are 0. The two runs' presents lines are the same.
+    - `--present-hz 144` without `--measure`, and with `--measure --reference`, exit 2.
+    - New runs: `--measure --ticks 1200 --present-hz 144` and `--present-hz 360`, the kit's, once each, about 65 s more on lavapipe. Each:
+      - exits 0 with its three lines;
+      - has the `measured` line of the kit's runs at no rate;
+      - has their ticks, and its frames plus its dropped equal their frames;
+      - has a count above its frames, and 360's above 144's;
+      - has `held` and `backward` 0.
+
+      The two runs' `dropped`, `pairs`, `unexplained` and eleven causes are the same.
+  - **The baseline:** the port's notes give the numbers above (Settled here), from runs of the step as built.
+  - **Gates:** dev `check-tests`; `gpu`; ci-clang with 0 warnings; clang-format. The port's `ctest` against the new library, with the disc, Dolphin and lavapipe, and none skipped.
+- **Docs:**
+  - time-and-interpolation.md:
+    - Model: a frame's time is its submit's, so a frame begun in one tick and submitted in the next blends; the hold is from a tick begun since the latest frame's submit.
+    - Snapping: which causes are explained and which unexplained.
+    - Any rate, for any game: the measured runs count the unexplained snaps until the overlay shows them.
+  - validation.md:
+    - Frame-rate sweep: until input replays, a port runs it as measured runs at each rate, and how each requirement is checked there.
+    - Performance budgets, Measured runs: the present rate, the display's times, late, held and dropped, the snaps once a pair, and the times over a frame's presents.
+  - porting-model.md, "A port's measured run": a display's rate, the presents line, and the reference at no rate.
+  - architecture.md, Threads: a measured run's game thread waits until its frame is presented, once or at each of the display's times in its tick.
+  - render.h: `sl_render_present`'s hold and `sl_resolved_frame.alpha`, from a tick begun since the latest frame's submit.
+  - roadmap.md: the 9a paragraph points here; "Steps 2a to 7h and 9a are specified"; row 9a done.
+  - The port's README, `--present-hz` and the presents line; its notes, Measured runs: the runs after 9a.
 
 ## M7: JSystem and Twilight Princess
 

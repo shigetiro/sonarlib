@@ -3966,7 +3966,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
 - **Read in Dolphin's source** (tag 2609):
   - **GCI names:**
     - A GCI folder names a new file with `GenerateDefaultGCIFilename` (GCMemcardDirectory.cpp). It decodes the maker code, game code and name from CP1252, or from Shift JIS on a Shift JIS card, cuts each at its first NUL, joins them as `<maker>-<game>-<name>.gci`, and applies `EscapeFileName`.
-    - `GenerateFilename` (GCMemcardUtils.cpp) names the files of a card image Dolphin moves into a new folder, and the card manager's exports. It does the same with the bytes undecoded, and ".gci" added after the escape. Both give the same name to an ASCII name.
+    - `GenerateFilename` (GCMemcardUtils.cpp) names the files of a card image Dolphin moves into a new folder, and the card manager's exports. It does the same with the bytes undecoded, and ".gci" added after the escape. Both give the same name to an ASCII name on an ANSI card. On a Shift JIS card they differ also for `\` (0x5C) and `~` (0x7E), which `GenerateDefaultGCIFilename` decodes as `¥` and `‾` on Linux and macOS (iconv's `SJIS`, StringUtil.cpp) and keeps on Windows (code page 932).
     - **`EscapeFileName`** (NandPaths.cpp):
       - a name of only dots becomes `__2e__` for each dot;
       - each `__` becomes `__5f____5f__`, taken left to right;
@@ -3990,15 +3990,17 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
 - **Settled here:**
   - **`formats/card`** (`format.h`):
     - **GCI names.** The signature becomes `sl_card_gci_file_name(const sl_card_dir_entry* entry, uint16_t encoding, char* buffer, size_t capacity, size_t* length)`, giving `GenerateDefaultGCIFilename`'s name in UTF-8.
-      - On an ANSI card (0), CP1252 is decoded to UTF-8. The five bytes CP1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) are escaped `__xx__`, where Dolphin on Linux and macOS drops them. A name never loses a byte, and two files never take one name.
-      - On a Shift JIS card (1), every byte from 0x80 is escaped `__xx__`, where Dolphin decodes it. A Shift JIS table is not worth its size for a name, which only matters for a file no folder has yet (`extract`, below).
+      - On an ANSI card (0), CP1252 is decoded to UTF-8. The five bytes CP1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) are escaped `__xx__`, where Dolphin on Linux and macOS drops them. A name never loses a byte.
+      - Two files can take one name, as in Dolphin: a code or name cut at a NUL leaves out the bytes after it, and a dash can move between the codes and the name (game `CD-E` with name `x`, and game `CD` cut at a NUL with name `E-x`, both give `<maker>-CD-E-x.gci`). `extract` refuses the second in a run (below).
+      - On a Shift JIS card (1), every byte from 0x80 is escaped `__xx__`, where Dolphin decodes it. `\` and `~` stay ASCII, so `\` is escaped as on an ANSI card, where Dolphin on Linux and macOS gives `¥` and `‾`. A Shift JIS table is not worth its size for a name, which only matters for a file no folder has yet (`extract`, below).
       - `SL_CARD_GCI_NAME_MAX` (235) is the longest name, its NUL included: 38 bytes of codes and name at 6 each, two dashes and ".gci". Too small a buffer is `SL_CARD_INVALID_ARGUMENT`, with the length still given, as today.
     - **Save files.** `sl_card_savefile_read(const void* data, size_t size, sl_card_dir_entry* entry, size_t* blocks_offset)` reads a GCI, GCS or SAV file as `ReadSavefile` does, by its size modulo 8192 and its magic. It gives the entry, with a GCS's block count from its size and a SAV's swapped pairs swapped back, and where the blocks start. Any other size is `SL_CARD_BAD_FILE`, a wrong magic `SL_CARD_BAD_HEADER`, a GCI or SAV whose size is not its block count's `SL_CARD_TRUNCATED`. The code is adapted from Dolphin's GCMemcardUtils.cpp, with its GPL-2.0-or-later notice.
     - **A file at a slot.** `sl_card_image_add_file_at(void* data, size_t size, const sl_card_dir_entry* entry, const void* blocks, uint32_t slot)` adds a file as `sl_card_image_add_file` does, at the slot given, which must be free (`SL_CARD_EXISTS` otherwise). `sl_card_image_add_file` becomes it at the first free slot.
   - **Host copies** (`memcard.h`):
 
     ```c
-    #define SL_MEMCARD_HOST_ALIGN 32u /* a view's host copy starts on a multiple of this, as the card library's buffers did */
+    /* A view's host copy starts on a multiple of this, as the card library's buffers did. */
+    #define SL_MEMCARD_HOST_ALIGN 32u
     ```
 
     - The view's contract gains a line: `host` starts on a multiple of `SL_MEMCARD_HOST_ALIGN`, so a view may convert a structure of that alignment in place.
@@ -4012,6 +4014,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     ```c
     #define SL_MEMCARD_STORE_REPLACE 0x1u /* the card, or the file of the same game, maker and name, is replaced */
 
+    SL_API int sl_memcard_store_valid_name(const char* card);
     SL_API void sl_memcard_store_new_serial(const char* card, uint64_t format_time, uint8_t serial[32]);
     SL_API int32_t sl_memcard_store_cards(sl_save_store store, int (*fn)(void* user, const char* card), void* user);
     SL_API int32_t sl_memcard_store_info(sl_save_store store, const char* card, sl_card_image_info* out);
@@ -4023,6 +4026,9 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
                                            uint32_t flags);
     SL_API int32_t sl_memcard_store_import_image(sl_save_store store, const char* card, const void* image,
                                                  size_t size, uint32_t flags);
+    SL_API int32_t sl_memcard_store_import_gcis(sl_save_store store, const char* card, const sl_card_format_desc* format,
+                                                const void* const* gcis, const size_t* sizes, uint32_t count,
+                                                uint32_t flags);
     SL_API int32_t sl_memcard_store_export_image(sl_save_store store, const char* card, void* buffer,
                                                  size_t capacity, size_t* size);
     SL_API int32_t sl_memcard_store_add_gci(sl_save_store store, const char* card, const void* gci, size_t size,
@@ -4049,14 +4055,18 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
       - `SL_MEMCARD_FATAL_ERROR`: a bad argument.
 
       Changing a card while another process holds it is the player's to avoid, and the docs say so. No lock reaches across processes: the save store serializes calls on one store with a mutex of its own (fs.h:319-320, save_store.hpp:107), and nothing in sonarlib locks a file. A port that binds the slot settings holds its slot A card for the whole run (`card-a` by default in Animal Crossing's `--window`, roadmap.md 11c, Proof), and a game's save is many writes, each its own save (memcard.h:15-17), so a card read while the game saves can hold half of one. A lock across processes is left out (below).
-    - **Card names** are memcard.h's: 1 to `SL_MEMCARD_CARD_NAME_MAX` (59) characters of a-z, 0-9, `_` and `-` (memcard.h:118-123), checked by `valid_card_name` (memcard.cpp:98), which refuses a name ending in `-f` and three digits, since it would read as another card's file save (step 11c). The API gives `SL_MEMCARD_FATAL_ERROR` for a name it refuses.
+    - **Card names** are memcard.h's: 1 to `SL_MEMCARD_CARD_NAME_MAX` (59) characters of a-z, 0-9, `_` and `-` (memcard.h:118-123), checked by `valid_card_name` (memcard.cpp:98), which refuses a name ending in `-f` and three digits, since it would read as another card's file save (step 11c). The API gives `SL_MEMCARD_FATAL_ERROR` for a name it refuses. `sl_memcard_store_valid_name` is that check, 1 for a name the kit and the API take and 0 otherwise, so a tool can refuse a name before it makes anything.
     - **Checks first.** Each call checks everything before its first write: the image or GCI, the names, the space, the slots. Each write is one save, written atomically. A store failure part way through returns `SL_MEMCARD_IO_ERROR` and leaves every save whole:
       - creating or importing writes the header save first, then the files;
       - replacing writes the new saves over the old ones, which keeps the store's backups, then removes every other file save of the card, shown or not, as formatting does;
       - removing removes the files first, then the header save.
-    - **Creating** writes a header from the format (`sl_card_format_desc`: size, encoding, device ID, serial). It first removes file saves that a cut-short remove left under the name, so a new card holds no files.
+    - **Creating** writes a header from the format (`sl_card_format_desc`: size, encoding, device ID, serial). It first removes file saves that a cut-short remove left under the name, so a new card holds no files. A size of 0 is the kit's 16 Mbit. Any other size than 4, 8, 16, 32, 64 or 128 Mbit, or an encoding other than 0 (ANSI) or 1 (Shift JIS), is `SL_MEMCARD_FATAL_ERROR`.
     - **Serials.** `sl_memcard_store_new_serial` is the kit's serial for a newly formatted card: the name's FNV-1a hash where a card keeps its flash ID, then the format time in console ticks (`new_serial`, memcard.cpp:224-234). The kit uses it, with `sl_os_ticks`, wherever it formats: at the insert of a card the store lacks, a slot setting's included (`load_header`, memcard.cpp:307-315), and in `sl_memcard_format` (:883-907).
     - **Importing an image** makes the card from an image of 4 to 128 Mbit, its header and its files at their slots, each entry as the image has it. A damaged file in the image refuses the import (`SL_MEMCARD_BROKEN`).
+    - **Importing GCIs** (`sl_memcard_store_import_gcis`) makes the card from a format, as creating does, and `count` GCI files, put at slots 0 up in the order given, each entry as its GCI has it.
+      - A damaged GCI is `SL_MEMCARD_BROKEN`, two of one game, maker and name `SL_MEMCARD_EXIST`, more than 127 `SL_MEMCARD_NO_ENTRY`, and more blocks than the card's `SL_MEMCARD_INSUFFICIENT_SPACE`, each before any write.
+      - With `SL_MEMCARD_STORE_REPLACE` it replaces a card of the name as importing an image does: its saves go over the old ones, so the old card's backups are kept.
+      - `sl-card import` makes a card from a GCI folder with it. Creating and then adding each file would remove the old card's file saves, their backups with them, before the new ones were written.
     - **Exporting an image:**
       - `formats/card` formats an image with the card's header, then adds each file at its slot, in slot order, with `sl_card_image_add_file_at`.
       - Its size is the card's, which a NULL buffer asks for.
@@ -4075,6 +4085,10 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
       export <card> <image> [--replace]
       extract <card> <folder> [<slot>...] [--game <code>] [--replace]
       remove <card> [<slot>...]
+
+    The store is a port's: --app and --org as the port names them, the port's --user-dir, or with
+    --saves the store's directory. Quit the game first: a running port holds the cards its slots name.
+    Exits 0 when done, 1 when refused or failed, 2 for a usage error.
     ```
 
     - **The store:**
@@ -4082,8 +4096,8 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
       - `--user-dir` is the port's `--user-dir`.
       - `--saves` is a store's directory itself.
 
-      Exactly one is given, and the tool prints the store's host path.
-    - **`cards`:** one line per card, giving its name, its blocks as the console counts them (59, 123, 251, 507, 1019 or 2043), its encoding, its files and its free blocks.
+      Exactly one is given, and the tool prints the store's host path. `new` and `import` check their input and the card's name (`sl_memcard_store_valid_name`) before they make a missing store directory, so a refused run leaves none. Every other command refuses a missing store.
+    - **`cards`:** one line per card, giving its name, its blocks as the console counts them (59, 123, 251, 507, 1019 or 2043), its encoding, its files and its free blocks. A card that cannot be read gives its name and the reason on its line, and the listing goes on, exiting 0.
     - **`files`:** one line per file, giving:
       - its slot, game and maker codes, and blocks;
       - the time its entry was last written, as the console's clock read it, counting from 2000, with no time zone: the kit sets it from `sl_os_ticks` (`now_seconds`, memcard.cpp:88), which counts local time (os.h:367-369);
@@ -4093,23 +4107,26 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - **`new`:** a card of `--mbits` (default 16, the kit's) and `--encoding` (default `ansi`), with a new serial at the host's clock: its local time in console ticks through `sl_os_calendar_to_ticks`, which without a running os counts at the GameCube's rate (os.h:384-386, time.cpp:39-42), since `sl_os_ticks` is 0 before core os starts (cpu.cpp:939-942).
     - **`import`:** a card made from one of these:
       - an image, which keeps the image's header and slots;
-      - a GCI folder, which gives a new card of `--mbits` (default 128, Dolphin's) and `--encoding` (default `ansi`, `sjis` for a Japanese game). Its files are loaded as Dolphin loads the folder: ".gci" in any case, in byte order of their names. A later file of the same game, maker and name is named in a warning and left out, as Dolphin leaves it out. `MC_SYSTEM_AREA` is not read.
+      - a GCI folder, which gives a new card of `--mbits` (default 128, Dolphin's) and `--encoding` (default `sjis` when the folder has files and each one kept has a game code ending in `J`, Japan's; `ansi` otherwise, an empty folder's included). Its files are loaded as Dolphin loads the folder: ".gci" in any case, in byte order of their names. A file that cannot be read or is not a GCI, and a later file of the same game, maker and name, is named in a warning and left out, as Dolphin leaves it out. `MC_SYSTEM_AREA` is not read. The card is written with `sl_memcard_store_import_gcis`, the files in that order.
+
+      `--mbits` and `--encoding` with an image are refused (exit 1): an image keeps its own size and encoding.
 
       The card may not exist unless `--replace` is given. A port that binds the slot settings writes the card its slot A setting names at its first run (memcard.cpp:307-315; `card-a.slsave` in roadmap.md 11c, Proof), so importing under that name needs `--replace`, or another name and the slot's setting. The port's README says so.
     - **`add`:** files added to a card that exists:
       - GCI, GCS and SAV files, by their size and magic;
-      - a folder's GCI files;
+      - a folder's GCI files, loaded as `import` loads a folder;
       - an image's files.
 
-      `--game` keeps only one game code's files, four characters. A file of the same game, maker and name as one on the card is refused unless `--replace` is given. Every file is read and checked, and the card's space with them, before the first is added.
+      `--game` keeps only one game code's files, four characters. Two inputs of one game, maker and name are refused. A file of the same game, maker and name as one on the card is refused unless `--replace` is given. Every file is read and checked, and the card's space with them, before the first is added.
     - **`export`:** the card's image, written atomically. A file already at the path is refused unless `--replace` is given.
     - **`extract`:** the card's files, all or the slots named, as GCIs in the folder, each written atomically.
       - A file goes over the first `.gci` file by name in the folder with its game, maker and name, which is the one Dolphin loads, whatever that file's name. Any others with the same game, maker and name are named in a warning.
-      - With none, it gets `sl_card_gci_file_name`'s name. A file of that name with another game, maker or name is refused.
+      - With none, it gets `sl_card_gci_file_name`'s name. A file of that name with another game, maker or name is refused, and so is a name an earlier file of the run took, its ASCII letters compared in either case, as the file systems of Windows and macOS compare them.
       - Going over a file at all needs `--replace`.
-      - The folder is created when missing.
+      - Every target is chosen and checked before the first write.
+      - The folder is created when missing, also when no file is extracted.
     - **`remove`:** the files named, or with no slot the card.
-    - **Exit status** is 0 when done, 1 when refused or failed (stderr names the card, the file and the reason), and 2 for a usage error with the usage on stderr. Nothing is changed by a run that exits 1 before its first write. One that fails part way says what it wrote.
+    - **Exit status** is 0 when done, 1 when refused or failed (stderr names the card, the file and the reason), and 2 for a usage error with the usage on stderr. An option given twice is a usage error. Nothing is changed by a run that exits 1 before its first write. One that fails part way says what it wrote.
   - **The Dolphin checker,** for the proof only:
     - `tests/dolphin/card_checker.cpp` is a program on Dolphin's own card code, built when `SONAR_DOLPHIN_BUILD` names a build tree of Dolphin's tag 2609.
     - The configure step reads the source tree and fmt from the build tree's `CMakeCache.txt` (`dolphin-emu_SOURCE_DIR`, and the fmt Dolphin's build found). It checks `Source/Core/Common/scmrev.h` for `SCM_DESC_STR "2609"`, and fails otherwise. It links `GCMemcard.cpp.o`, `GCMemcardUtils.cpp.o`, `libcommon.a` and fmt.
@@ -4136,7 +4153,8 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **Tests:**
     - `tests/unit/tools/card_test.cpp`, which runs `sl-card`;
     - `tests/dolphin/card_checker.cpp`, `tests/dolphin/card_fixtures.cpp`, `tests/dolphin/card_dolphin.cmake` and `tests/dolphin/CMakeLists.txt`;
-    - `tests/CMakeLists.txt`, `cmake/SonarTargets.cmake` (the tier) and `CMakePresets.json`.
+    - `tests/CMakeLists.txt`, `cmake/SonarTargets.cmake` (the tier) and `CMakePresets.json`;
+    - the root `CMakeLists.txt`, whose `SONAR_BUILD_TOOLS` and `SONAR_TEST_TIERS` docstrings name `sl-card` and the tier.
   - **Docs:** `docs/platform.md`, `docs/validation.md`, `docs/reference-projects.md` and `docs/roadmap.md`.
   - **The port:**
     - `port/adapter/ac_saves.c` and `port/tests/save_views_test.c`;
@@ -4171,6 +4189,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **`fmt_card`,** new cases, against bytes worked by hand:
     - `sl_card_gci_file_name`:
       - a plain ASCII name;
+      - two files that take one name, one by a NUL in its game code and one by a dash;
       - a name with `/`, `:`, `"`, `\`, `|`, `?`, `*`, `<`, `>`, 0x7F and 0x01;
       - `__`, `___` and `____`;
       - a name of 32 bytes with no NUL, and one cut at a NUL with bytes after it;
@@ -4185,13 +4204,18 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - create, info and files:
       - a new card's header;
       - a cut-short remove's file saves removed by create;
-      - a name ending `-f001` refused.
+      - a name ending `-f001` refused, and an encoding of 2.
+    - `sl_memcard_store_valid_name`: 1 for `card-a` and a name of 59 characters; 0 for `Card A`, `card-f001`, an empty name and one of 60 characters.
     - import and export:
       - an image made by `formats/card` with files at slots 0, 3 and 7, fragmented by a remove, imports with its slots and entries;
       - its export, imported and exported again, is the same bytes;
       - the export's files read equal to the image's.
+    - import GCIs:
+      - three GCIs land at slots 0, 1 and 2 with their entries and bytes;
+      - a duplicate, a damaged GCI, 128 GCIs and more blocks than the card's are each refused before any write;
+      - with `SL_MEMCARD_STORE_REPLACE` over a card of five files, the card holds the three, the backups of the old file saves at slots 0 to 2 are kept, and the old file saves at 3 and 4 are gone.
     - add and get: a GCI added at the first free slot, and read back byte for byte. One of the same name is refused without `SL_MEMCARD_STORE_REPLACE`, and goes into the first's slot with it. A GCI too large for the space, and the 128th file, are refused before any write.
-    - **What insert would show.** The damaged, duplicate, oversized and past-slot-126 file saves that memcard_test's "a damaged header save breaks the card until it is formatted; damaged file saves are skipped" puts in the store (memcard_test.cpp:676) are left out of files and export, and logged. After the store API writes a card, the kit's insert shows the same files.
+    - **What insert would show.** The damaged, duplicate, oversized and past-slot-126 file saves that memcard_test's "a damaged header save breaks the card until it is formatted; damaged file saves are skipped" puts in the store (memcard_test.cpp:676) are left out of files and export, and logged. After the store API writes a card, the kit's insert shows the same files, entries and bytes.
     - **Busy.** A card in slot 0, put in by `sl_memcard_insert` and again by its slot setting, gives `SL_MEMCARD_BUSY` to every changing call, through the same store, and none through another store id. After eject, and after the setting is emptied and the change delivered, it works.
     - **Order of writes.** On a file store where one save cannot be written (a directory where the third file save's temporary file goes), an import fails at that file with `SL_MEMCARD_IO_ERROR`. Every save left is whole, and the kit's insert shows the header and the files before it. A replace keeps the old files' backups. A closed store refuses every call before any write.
     - `store_c.c` calls every function from C.
@@ -4206,7 +4230,14 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
       - `export` over a file;
       - `extract` over a file;
       - `extract` onto a name taken by another file;
-    - usage errors with status 2: no store, two stores, an unknown command, a bad `--mbits`, a `--game` that is not four characters.
+      - `extract` of two files that take one name, neither written;
+      - `add` of two inputs of one game, maker and name;
+      - `import` of an image with `--mbits`;
+      - `new` with a refused card name, and `import` of a damaged image, on a missing store: no directory made;
+    - a folder `import` with `--replace` over a card: the card holds the folder's files, and the store keeps the old file saves' backups;
+    - a folder with a file that is not a GCI and a duplicate: each named in a warning and left out;
+    - `cards` with a card whose header save is damaged: its name and the reason, status 0;
+    - usage errors with status 2: no store, two stores, an unknown command, a bad `--mbits`, a `--game` that is not four characters, an option given twice.
   - **`card_dolphin`,** in the `dolphin` tier: a CMake script that runs `card_fixtures` (`formats/card` and `kits/card`, writing the inputs), `sl-card` and `card_checker`, and compares their files byte for byte:
     1. **Dolphin's own files.** `card_fixtures` writes GCIs of 1, 3 and 9 blocks. Their names have `/`, `:`, `__` and 0x01, and none is a file Dolphin rebinds. Their comments, icons and permissions vary. `card_checker convert` gives the GCS and SAV of one.
     2. **Dolphin's image.** `card_checker make` builds a 16 Mbit image: import the three, remove the first, import it again. That fragments the card and raises the copy counters.
@@ -4236,7 +4267,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - the paragraph on rebinding says `sl-card` moves those files unchanged until a port brings its game's rule.
 
     A short section, "Moving saves", gives `sl-card`'s commands, the two Dolphin layouts, and the rule to quit the game first, since a running port holds the cards its slots name and nothing locks them across processes. It names no port; each port's README gives its `--app` and `--org`.
-  - **format.h:** the comment on names, and on the two calls added.
+  - **format.h:** the comment on names, which says two files can take one name, and on the two calls added.
   - **validation.md:**
     - the tiers table gains `dolphin`;
     - a paragraph on the card checker: Dolphin's own card code, linked from the player's Dolphin build, checks sonarlib's images and files.

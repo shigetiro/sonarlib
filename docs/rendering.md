@@ -335,7 +335,7 @@ Each kit compiles its middleware's own model data:
 
 | Middleware | Compiled from | When | Joints |
 |---|---|---|---|
-| emu64 (Animal Crossing) | Static F3DEX2 display lists | Import, or first use for a list found only at runtime | The matrix each vertex was loaded under |
+| emu64 (Animal Crossing) | Static F3DEX2 display lists | First use: the lists are the executable's own data, which the importer does not read | The matrix each vertex was loaded under |
 | J3D (Twilight Princess, other JSystem games) | BMD and BDL shapes, their GX display lists through `formats/gx` | Import | Joints and weighted envelopes |
 | HSD (Melee, a test platform) | JObj, DObj and PObj trees | Import | JObjs and envelopes |
 | Ninja and Ginja (Phantasy Star Online) | Ninja's model trees | Import | The trees' objects |

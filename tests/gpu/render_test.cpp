@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <initializer_list>
 #include <limits>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -3455,4 +3457,142 @@ TEST_CASE("gpu render: at most three presents in flight, and waiting for the GPU
     CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_OK);
     CHECK(gpu_ns > 0);
     CHECK_PIXEL(Pixels(8), 32, 32, 0, 255, 0, 255);
+}
+
+TEST_CASE("gpu render: new textures and meshes are copied to the GPU by the next present") {
+    // roadmap.md, Step 7h: each one made since the last present is staged, and that present's command buffer copies
+    // them all before its draws.
+    Library lib;
+    const sl_material opaque = material();
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    // Strip s of eight across the target, with texture coordinates 0 to 1: pixels 8s to 8s + 7, its center at 8s + 4.
+    const auto strip = [&](uint32_t s) {
+        const float x0 = -1.0f + 0.25f * static_cast<float>(s), x1 = x0 + 0.25f;
+        const float vertices[] = {x0, -0.5f, 0.5f, 0, 1, x1, -0.5f, 0.5f, 1, 1, x1, 0.5f, 0.5f, 1, 0,
+                                  x0, -0.5f, 0.5f, 0, 1, x1, 0.5f,  0.5f, 1, 0, x0, 0.5f, 0.5f, 0, 0};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 6;
+        desc.vertex_stride = 20;
+        desc.attributes = attributes;
+        desc.attribute_count = 2;
+        desc.vertices = vertices;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    // An RGBA8 texture of side x side texels of one color, or none.
+    const auto make_solid = [](uint32_t side, Rgba c) {
+        std::vector<uint8_t> texels(size_t{side} * side * 4);
+        const uint8_t texel[4] = {static_cast<uint8_t>(c.r), static_cast<uint8_t>(c.g), static_cast<uint8_t>(c.b),
+                                  static_cast<uint8_t>(c.a)};
+        for (size_t i = 0; i < texels.size(); i += 4)
+            std::memcpy(&texels[i], texel, 4);
+        sl_texture_desc desc{};
+        desc.width = desc.height = side;
+        desc.format = SL_TEXTURE_RGBA8;
+        desc.data = texels.data();
+        return sl_texture_create(&desc);
+    };
+    const auto solid = [&](uint32_t side, Rgba c) {
+        const sl_texture t = make_solid(side, c);
+        REQUIRE(t.id != 0);
+        return t;
+    };
+    const auto present_strips = [&](const std::vector<std::pair<sl_mesh, sl_texture>>& draws) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = view();
+        const sl_view v = sl_frame_view(frame, &desc);
+        for (const auto& [m, t] : draws) {
+            sl_texture_binding binding{};
+            binding.texture = t;
+            sl_draw_desc d{};
+            d.mesh = m;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.textures = &binding;
+            d.texture_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    const Rgba colors[8] = {{255, 0, 0, 255},   {0, 255, 0, 255},   {0, 0, 255, 255},     {255, 255, 0, 255},
+                            {255, 0, 255, 255}, {0, 255, 255, 255}, {255, 255, 255, 255}, {128, 128, 128, 255}};
+
+    // (a) Eight strips and eight textures made in turn, a texture and a mesh made and released between the fourth and
+    // the fifth: one present copies them all, each strip reading its texture's color.
+    std::vector<std::pair<sl_mesh, sl_texture>> draws;
+    for (uint32_t s = 0; s < 8; ++s) {
+        if (s == 4) {
+            sl_texture_release(solid(2, {255, 128, 0, 255}));
+            sl_mesh_release(strip(0));
+        }
+        const sl_mesh m = strip(s);
+        draws.emplace_back(m, solid(2, colors[s]));
+    }
+    present_strips(draws);
+    {
+        Pixels px;
+        for (uint32_t s = 0; s < 8; ++s)
+            CHECK(near(px.at(8 * s + 4, 32), colors[s]));
+        CHECK(near(px.at(32, 8), black));
+    }
+
+    // (b) Strips 0 and 1 get new textures, 1024 x 1024 texels, 4 MiB, past the transfer buffer the sink keeps, and
+    // 2 x 2; strips 2 to 7 keep theirs.
+    sl_texture_release(draws[0].second);
+    sl_texture_release(draws[1].second);
+    draws[0].second = solid(1024, colors[7]);
+    draws[1].second = solid(2, colors[6]);
+    present_strips(draws);
+    {
+        Pixels px;
+        CHECK(near(px.at(4, 32), colors[7]));
+        CHECK(near(px.at(12, 32), colors[6]));
+        for (uint32_t s = 2; s < 8; ++s)
+            CHECK(near(px.at(8 * s + 4, 32), colors[s]));
+    }
+
+    // (c) 100 rounds of a texture made, drawn by strip 0, read back and released: each round reads its own color.
+    for (uint32_t n = 0; n < 100; ++n) {
+        sl_texture_release(draws[0].second);
+        draws[0].second = solid(2, colors[n % 8]);
+        present_strips({draws[0]});
+        CHECK(near(Pixels().at(4, 32), colors[n % 8]));
+    }
+
+    // (d) A thread makes 400 textures of 2, 3 and 4 texels a side, keeping the last of each color, while presents
+    // run: those staged while a present records wait for the next. Then one present draws the eight kept.
+    sl_texture kept[8] = {};
+    bool made = true;
+    std::atomic<bool> done{false};
+    std::thread game([&] {
+        for (uint32_t n = 0; n < 400; ++n) {
+            sl_texture_release(kept[n % 8]);
+            kept[n % 8] = make_solid(2 + n % 3, colors[n % 8]);
+            made = made && kept[n % 8].id != 0;
+        }
+        done.store(true);
+    });
+    while (!done.load())
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    game.join();
+    REQUIRE(made);
+    for (uint32_t s = 0; s < 8; ++s) {
+        sl_texture_release(draws[s].second);
+        draws[s].second = kept[s];
+    }
+    present_strips(draws);
+    {
+        Pixels px;
+        for (uint32_t s = 0; s < 8; ++s)
+            CHECK(near(px.at(8 * s + 4, 32), colors[s]));
+    }
+
+    for (const auto& [m, t] : draws) {
+        sl_mesh_release(m);
+        sl_texture_release(t);
+    }
 }

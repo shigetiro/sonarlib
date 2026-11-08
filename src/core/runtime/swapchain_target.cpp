@@ -107,7 +107,10 @@ bool SwapchainTarget::present() {
     if (offscreen_) {
         const gpu::TextureDesc& desc = device_->texture_desc(offscreen_);
         draw(cmd, offscreen_, desc.width, desc.height);
-        if (!device_->submit(cmd))
+        const bool ok = device_->submit(cmd);
+        if (overlay_)
+            overlay_->submitted(ok);
+        if (!ok)
             return false;
         drawn_ = true;
         return true;
@@ -120,7 +123,10 @@ bool SwapchainTarget::present() {
     }
     if (image)
         draw(cmd, image, width, height);
-    return device_->submit(cmd);
+    const bool ok = device_->submit(cmd);
+    if (image && overlay_)
+        overlay_->submitted(ok);
+    return ok;
 }
 
 bool SwapchainTarget::read_pixels(void* out, uint32_t row_bytes) {

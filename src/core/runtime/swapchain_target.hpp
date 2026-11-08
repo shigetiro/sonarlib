@@ -49,6 +49,8 @@ class SwapchainOverlay {
     // Records drawing into target, a swapchain image of width x height pixels that holds the letterboxed image,
     // in cmd, which presents it. Draws nothing to leave the image as it is.
     virtual void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) = 0;
+    // After the present's draw_over: whether its cmd was submitted.
+    virtual void submitted(bool ok) { (void)ok; }
 
   protected:
     ~SwapchainOverlay() = default;

@@ -1153,6 +1153,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
     void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
+    // The window's command buffer, holding any copies draw_layer recorded, was submitted or not. Main thread.
+    void submitted(bool ok) override { staged_done(ok); }
     bool target_size(uint32_t& width, uint32_t& height) const override {
         const uint64_t size = target_size_.load(std::memory_order_acquire);
         width = static_cast<uint32_t>(size);
@@ -1354,20 +1356,30 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const auto* vertices = static_cast<const uint8_t*>(r.previous_frame_meshes[i].vertices);
         return {s.data, static_cast<uint32_t>(vertices - layer_previous_->mesh_data.data())};
     }
-    // Copies a retained mesh's vertices and indices to their ranges through one transfer buffer, and submits the
-    // copy. Game thread.
-    bool upload(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
-                uint32_t index_bytes);
+    // Stages a retained mesh's vertices and indices for the copies to its ranges, zeros after them. Game thread.
+    bool stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
+                    uint32_t index_bytes);
     // A range of size bytes at a multiple of align in one of the pool's shared buffers, adding one when none has
     // room. Null when no buffer can be made. Game thread.
     SharedBuffer* place(bool index, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset);
     // Gives back a range placed in block, free once the presents that could draw it have completed, and releases the
     // block when it is left with no mesh and is not its pool's only one. Game thread.
     void give_back(SharedBuffer* block, uint32_t offset, uint32_t size);
-    // Fills a new texture's levels from a texture's data, converted to format, or zeros where data is null, through
-    // a transfer buffer of total bytes, and submits the copy. Game thread.
-    bool upload_texture(gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
-                        const void* data);
+    // Stages a new texture's levels, total bytes, from a texture's data, converted to format, or zeros where data is
+    // null, for the copies to made. id: the texture's handle id, or 0 for the sink's own. Game thread, or init.
+    bool stage_texture(uint32_t id, gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
+                       const void* data);
+    // Grows the staged bytes by bytes rounded up to level_alignment, where the next resource's start. False past
+    // 4 GiB or out of memory. Holding staged_.mutex.
+    bool grow_staged(uint64_t bytes);
+    // Drops the staged copies of the texture or mesh id, which is being destroyed. Game thread.
+    void drop_staged(uint32_t id, bool texture);
+    // Records the staged copies in a copy pass at cmd's start, through the kept transfer buffer or, past its most, one
+    // of their own. False when they cannot be, the pass possibly part recorded: the copies stay staged. Main thread.
+    bool record_staged(gpu::CommandBuffer* cmd);
+    // After record_staged: once its command buffer is submitted, the copies it recorded are removed and those staged
+    // since move to the front; when it is not, they stay for the next. Main thread.
+    void staged_done(bool submitted);
     // Clears the main target to black and far depth.
     bool clear_target();
     // Draws a clear with a clear pipeline over the pass's viewport and scissor.
@@ -1519,6 +1531,29 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Vector<gpu::Texture*> retired_;        // replaced by rescaling, released after the frame's submit
     std::mutex destroyed_mutex_;           // guards destroyed_copies_
     Vector<uint32_t> destroyed_copies_;    // copy targets destroyed since the last present, once rescaled_
+    // The copies of new textures' levels and meshes' ranges to the GPU: staged by the game thread as each is made,
+    // their bytes at multiples of level_alignment, and recorded by the main thread at the start of the next command
+    // buffer it records, the present's or a window's, through one transfer buffer.
+    struct StagedCopy {
+        uint32_t id = 0;                 // the texture's or mesh's handle id, whose destroy drops the copy
+        uint32_t from = 0;               // the copy's offset in the staged bytes
+        gpu::Texture* texture = nullptr; // a texture level's copy, or else a buffer range's
+        gpu::Buffer* buffer = nullptr;
+        uint32_t level = 0, width = 0, height = 0; // a texture level's
+        uint32_t to = 0, size = 0;                 // a buffer range's
+    };
+    struct Staged {
+        std::mutex mutex; // guards bytes, copies and the recorded counts
+        Vector<uint8_t> bytes;
+        Vector<StagedCopy> copies;
+        uint32_t recorded = 0; // the first copies, recorded in a command buffer not yet submitted
+        uint32_t recorded_bytes = 0;
+        gpu::TransferBuffer* transfer = nullptr; // kept for the copies; main thread
+        uint32_t capacity = 0;
+    };
+    static constexpr uint32_t staged_least = 1u << 20; // the kept transfer buffer's smallest size
+    static constexpr uint32_t staged_most = 4u << 20;  // and largest: more bytes go through one of their own
+    Staged staged_;
     gpu::Shader* shaders_[shader_count] = {};
     gpu::Texture* white_ = nullptr;
     gpu::Sampler* white_sampler_ = nullptr;
@@ -1698,6 +1733,7 @@ GpuSink::~GpuSink() {
     device_->release(skin_transforms_.transfer);
     device_->release(records_.data);
     device_->release(records_.transfer);
+    device_->release(staged_.transfer);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_)
@@ -1902,7 +1938,7 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         made.first_index = index_offset / index_size;
     }
     if (!made.vertex_block || (index_bytes && !made.index_block) ||
-        !upload(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes))) {
+        !stage_mesh(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes))) {
         SL_WARN("render", "mesh \"%s\" could not be copied to the GPU: it is not drawn", mesh.name);
         give_back(made.vertex_block, vertex_offset, made.vertex_bytes);
         give_back(made.index_block, index_offset, made.index_bytes);
@@ -1915,6 +1951,7 @@ void GpuSink::mesh_destroyed(uint32_t id) {
     MeshMirror& m = meshes_[handle_index(id)];
     const MeshMirror gone = m;
     m = {};
+    drop_staged(id, false);
     give_back(gone.vertex_block, gone.base_vertex * gone.layout.stride, gone.vertex_bytes);
     give_back(gone.index_block, gone.first_index * (gone.index_size == gpu::IndexSize::u32 ? 4u : 2u),
               gone.index_bytes);
@@ -2140,7 +2177,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     desc.mip_levels = texture.mip_count;
     desc.debug_name = texture.name[0] ? texture.name : "texture";
     gpu::Texture* made = device_->create_texture(desc);
-    if (!made || !upload_texture(made, texture, format, static_cast<uint32_t>(total), data)) {
+    if (!made || !stage_texture(id, made, texture, format, static_cast<uint32_t>(total), data)) {
         SL_WARN("render", "texture \"%s\" could not be made on the GPU: draws that bind it are drawn untextured",
                 texture.name);
         device_->release(made);
@@ -2151,6 +2188,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
 
 void GpuSink::texture_destroyed(uint32_t id) {
     TextureMirror& t = textures_[handle_index(id)];
+    drop_staged(id, true);
     device_->release(t.texture);
     // The main thread may hold a rescaled copy of it, which it releases at the next present.
     if (t.copy_target && rescaled_.load(std::memory_order_acquire)) {
@@ -2161,85 +2199,146 @@ void GpuSink::texture_destroyed(uint32_t id) {
     t = {};
 }
 
-bool GpuSink::upload_texture(gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
-                             const void* data) {
-    gpu::TransferBuffer* transfer =
-        device_->create_transfer_buffer({gpu::TransferUsage::upload, total, "texture upload"});
-    if (!transfer)
-        return false;
-    bool ok = false;
-    if (auto* bytes = static_cast<uint8_t*>(device_->map(transfer, false))) {
-        const auto* in = static_cast<const uint8_t*>(data);
-        uint32_t offset = 0;
-        for (uint32_t level = 0; level < texture.mip_count; ++level) {
-            const uint32_t w = texture_level_side(texture.width, level), h = texture_level_side(texture.height, level);
-            const size_t in_bytes = static_cast<size_t>(texture_level_bytes(texture.format, w, h));
-            offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
-            if (!in)
-                std::memset(bytes + offset, 0, in_bytes); // a copy target without data
-            else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB565)
+bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
+                            const void* data) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
+    if (!grow_staged(total))
+        return false; // the staged bytes grow as zeros, which a copy target without data starts as
+    uint8_t* bytes = staged_.bytes.data() + start;
+    const auto* in = static_cast<const uint8_t*>(data);
+    uint32_t offset = 0;
+    for (uint32_t level = 0; level < texture.mip_count; ++level) {
+        const uint32_t w = texture_level_side(texture.width, level), h = texture_level_side(texture.height, level);
+        const size_t in_bytes = static_cast<size_t>(texture_level_bytes(texture.format, w, h));
+        offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
+        if (in) {
+            if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB565)
                 rgb565_to_rgba8(in, w, h, bytes + offset);
             else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_BC1)
                 bc1_to_rgba8(in, w, h, bytes + offset);
             else
                 std::memcpy(bytes + offset, in, in_bytes);
-            if (in)
-                in += in_bytes;
-            offset += gpu::format_bytes(format, w, h);
+            in += in_bytes;
         }
-        device_->unmap(transfer);
-        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
-            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
-            ok = pass != nullptr;
-            if (pass) {
-                offset = 0;
-                for (uint32_t level = 0; ok && level < texture.mip_count; ++level) {
-                    const uint32_t w = texture_level_side(texture.width, level);
-                    const uint32_t h = texture_level_side(texture.height, level);
-                    offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
-                    ok = device_->upload(pass, {transfer, offset, 0, 0}, {made, level, 0, 0, 0, 0, w, h, 1}, false);
-                    offset += gpu::format_bytes(format, w, h);
-                }
-                device_->end_copy_pass(pass);
-            }
-            ok = device_->submit(cmd) && ok;
+        if (!staged_.copies.push_back({id, static_cast<uint32_t>(start) + offset, made, nullptr, level, w, h, 0, 0})) {
+            (void)staged_.copies.resize(copies);
+            (void)staged_.bytes.resize(start);
+            return false;
+        }
+        offset += gpu::format_bytes(format, w, h);
+    }
+    return true;
+}
+
+bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
+                         uint32_t index_bytes) {
+    // Into the ranges as they are, without cycling: a new buffer would leave the other meshes behind.
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
+    if (!grow_staged(uint64_t{m.vertex_bytes} + m.index_bytes))
+        return false;
+    uint8_t* bytes = staged_.bytes.data() + start;
+    if (vertex_data)
+        std::memcpy(bytes, vertex_data, vertex_bytes);
+    if (index_data && m.indices)
+        std::memcpy(bytes + m.vertex_bytes, index_data, index_bytes);
+    const auto from = static_cast<uint32_t>(start);
+    const uint32_t index_size = m.index_size == gpu::IndexSize::u32 ? 4 : 2;
+    if (!staged_.copies.push_back(
+            {m.id, from, nullptr, m.vertices, 0, 0, 0, m.base_vertex * m.layout.stride, m.vertex_bytes}) ||
+        (m.indices && !staged_.copies.push_back({m.id, from + m.vertex_bytes, nullptr, m.indices, 0, 0, 0,
+                                                 m.first_index * index_size, m.index_bytes}))) {
+        (void)staged_.copies.resize(copies);
+        (void)staged_.bytes.resize(start);
+        return false;
+    }
+    return true;
+}
+
+bool GpuSink::grow_staged(uint64_t bytes) {
+    const uint64_t size = staged_.bytes.size() + ((bytes + level_alignment - 1) & ~uint64_t{level_alignment - 1});
+    return size <= UINT32_MAX && staged_.bytes.resize(static_cast<size_t>(size));
+}
+
+void GpuSink::drop_staged(uint32_t id, bool texture) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    for (size_t i = staged_.copies.size(); i-- > 0;) {
+        const StagedCopy& c = staged_.copies[i];
+        if (c.id != id || (c.texture != nullptr) != texture)
+            continue;
+        staged_.copies.erase(i);
+        if (i < staged_.recorded)
+            --staged_.recorded; // its object stays alive while the command buffer holds it
+    }
+}
+
+bool GpuSink::record_staged(gpu::CommandBuffer* cmd) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const auto bytes = static_cast<uint32_t>(staged_.bytes.size());
+    staged_.recorded = staged_.recorded_bytes = 0;
+    if (staged_.copies.empty()) {
+        staged_.recorded_bytes = bytes; // the bytes of copies dropped go once it is submitted
+        return true;
+    }
+    gpu::TransferBuffer* transfer = staged_.transfer;
+    bool own = false;
+    if (bytes > staged_.capacity) {
+        const uint64_t capacity = std::bit_ceil(uint64_t{std::max(bytes, staged_least)});
+        own = capacity > staged_most;
+        transfer = device_->create_transfer_buffer(
+            {gpu::TransferUsage::upload, own ? bytes : static_cast<uint32_t>(capacity), "uploads"});
+        if (!transfer)
+            return false;
+        if (!own) {
+            device_->release(staged_.transfer);
+            staged_.transfer = transfer;
+            staged_.capacity = static_cast<uint32_t>(capacity);
         }
     }
-    device_->release(transfer); // freed once the copy finished
+    auto* to = static_cast<uint8_t*>(device_->map(transfer, true));
+    bool ok = to != nullptr;
+    if (to) {
+        std::memcpy(to, staged_.bytes.data(), bytes);
+        device_->unmap(transfer);
+        gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
+        ok = pass != nullptr;
+        for (uint32_t i = 0; ok && i < staged_.copies.size(); ++i) {
+            const StagedCopy& c = staged_.copies[i];
+            ok = c.texture ? device_->upload(pass, {transfer, c.from, 0, 0},
+                                             {c.texture, c.level, 0, 0, 0, 0, c.width, c.height, 1}, false)
+                           : device_->upload(pass, transfer, c.from, {c.buffer, c.to, c.size}, false);
+        }
+        if (pass)
+            device_->end_copy_pass(pass);
+    }
+    if (own)
+        device_->release(transfer); // freed once the copies finished
+    if (ok) {
+        staged_.recorded = static_cast<uint32_t>(staged_.copies.size());
+        staged_.recorded_bytes = bytes;
+    }
     return ok;
 }
 
-bool GpuSink::upload(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
-                     uint32_t index_bytes) {
-    // Into the ranges as they are, without cycling: a new buffer would leave the other meshes behind.
-    const uint32_t total = m.vertex_bytes + m.index_bytes;
-    gpu::TransferBuffer* transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, total, "mesh upload"});
-    if (!transfer)
-        return false;
-    bool ok = false;
-    if (auto* bytes = static_cast<uint8_t*>(device_->map(transfer, false))) {
-        std::memset(bytes, 0, total);
-        if (vertex_data)
-            std::memcpy(bytes, vertex_data, vertex_bytes);
-        if (index_data && m.indices)
-            std::memcpy(bytes + m.vertex_bytes, index_data, index_bytes);
-        device_->unmap(transfer);
-        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer()) {
-            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
-            ok = pass != nullptr;
-            if (pass) {
-                const uint32_t index_size = m.index_size == gpu::IndexSize::u32 ? 4 : 2;
-                ok = device_->upload(pass, transfer, 0, {m.vertices, m.base_vertex * m.layout.stride, m.vertex_bytes},
-                                     false) &&
-                     (!m.indices || device_->upload(pass, transfer, m.vertex_bytes,
-                                                    {m.indices, m.first_index * index_size, m.index_bytes}, false));
-                device_->end_copy_pass(pass);
-            }
-            ok = device_->submit(cmd) && ok;
-        }
+void GpuSink::staged_done(bool submitted) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const uint32_t recorded = staged_.recorded, recorded_bytes = staged_.recorded_bytes;
+    staged_.recorded = staged_.recorded_bytes = 0;
+    if (!submitted)
+        return;
+    const size_t left = staged_.copies.size() - recorded;
+    for (size_t i = 0; i < left; ++i) {
+        staged_.copies[i] = staged_.copies[recorded + i];
+        staged_.copies[i].from -= recorded_bytes;
     }
-    device_->release(transfer); // freed once the copy finished
-    return ok;
+    (void)staged_.copies.resize(left);
+    const size_t bytes = staged_.bytes.size() - recorded_bytes;
+    if (bytes)
+        std::memmove(staged_.bytes.data(), staged_.bytes.data() + recorded_bytes, bytes);
+    (void)staged_.bytes.resize(bytes);
+    if (bytes == 0 && staged_.bytes.capacity() > staged_most)
+        staged_.bytes.reset(); // after a load's burst, back to growing from none
 }
 
 // ---- Pipelines ------------------------------------------------------------------------------------------------
@@ -2523,7 +2622,7 @@ bool GpuSink::create_white() {
     texture.format = SL_TEXTURE_RGBA8;
     texture.mip_count = 1;
     const uint8_t white[4] = {255, 255, 255, 255};
-    if (!white_ || !upload_texture(white_, texture, gpu::Format::rgba8_unorm, 4, white))
+    if (!white_ || !stage_texture(0, white_, texture, gpu::Format::rgba8_unorm, 4, white))
         return false;
     gpu::SamplerDesc s{};
     s.min_filter = gpu::Filter::nearest;
@@ -3411,6 +3510,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     const bool is_ready = ready.serial == current.serial;
     const PreparedDraws& prepared = is_ready ? ready : view_draws_;
     bool recorded = false; // the views' records are on the GPU
+    // The copies of the resources made since the last command buffer go first, before anything reads them.
+    if (cmd && !record_staged(cmd)) {
+        device_->cancel(cmd);
+        cmd = nullptr;
+    }
     if (cmd) {
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
@@ -3437,6 +3541,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         if (!present_failed_logged_)
             SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
         present_failed_logged_ = true;
+        staged_done(false);
         release_retired();
         return;
     }
@@ -3489,6 +3594,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     const uint64_t number = presents_.load(std::memory_order_relaxed) + 1;
     gpu::Fence* fence = device_->submit_with_fence(cmd);
     in_flight_[number % presents_in_flight] = {fence, number};
+    staged_done(fence != nullptr);
     if (fence) {
         submitted_ns_ = sl_time_now_ns();
         presents_.store(number, std::memory_order_release);
@@ -4173,6 +4279,10 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
     layer_formats_.fetch_or(uint64_t{1} << f, std::memory_order_relaxed);
     const Letterbox box = letterbox(target_width_, target_height_, width, height);
     if (!box.width || !box.height)
+        return;
+    // After a present that was not drawn, the layer's resources may still be staged; done once the window submits
+    // cmd (submitted).
+    if (!record_staged(cmd))
         return;
     // The letterbox holds display_width_ x height_ logical pixels. The layer's views write their own records, which
     // the window's command buffer copies before its pass.

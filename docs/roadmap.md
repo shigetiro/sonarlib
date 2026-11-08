@@ -178,7 +178,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 7e (done) | Presents in flight and GPU time: at most three presents the GPU has not finished, the preparation's copies in one submit, and measured runs timing each present's GPU work | As 7c, with each present's GPU time; the kit's preparation measured against 7c's and 7d's |
 | 7f (done) | The combiner's GPU cost: its fragment shader reads no array at an index known only when it runs, so the stages' values stay in registers | As 7c; the measured runs' GPU time falls |
 | 7g (done) | Indirect draws: neighbors with one pipeline and textures, in recorded order or batched, drawn by one indirect call | As 7c; `draw_calls` fall |
-| 7h | Uploads in the present's command buffer: new textures and meshes staged, and copied at the start of the next command buffer through one kept transfer buffer | As 7c; the kit's longest tick in the measured runs falls |
+| 7h (done) | Uploads in the present's command buffer: new textures and meshes staged, and copied at the start of the next command buffer through one kept transfer buffer | As 7c; the kit's longest tick in the measured runs falls |
 | 8 | Compiling at import: the static lists compiled into the imported data | A replay compiles no list after load, and its frames hash as step 7's |
 | 9 | Presentation on: interpolation, resolution and widescreen, menu scaling, upscaling | The frame-rate sweep at 144 Hz and 360 Hz; zero unexplained snaps; goldens at each feature's tier; window resizes from 4:3 to 16:9 and 21:9 during a replay |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
@@ -2842,7 +2842,7 @@ A prototype counted what the GPU sink encodes at each present of the port's titl
 - **Docs:**
   - rendering.md, GPU sink:
     - Meshes and Textures: copied at the start of the next command buffer through one kept transfer buffer, and what happens when the copies cannot be recorded.
-    - Overlay: a window's present records copies left by a present that was not drawn.
+    - 2D layer: a window's present records copies left by a present that was not drawn. (Corrected when built: the 2D layer's entry, not the overlay's, says what a window's present draws first.)
     - Frames, Cost: the game thread's copies moved to the present, and the measured times.
   - roadmap.md: the 7h paragraph points here; "Steps 2a to 7h are specified"; row 7h done.
   - The port's notes, Measured runs: the runs after 7h.

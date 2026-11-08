@@ -986,6 +986,10 @@ TEST_CASE("kit emu64 record: instances' and frame meshes' texture matrices take 
     CHECK_EQ(problems(), 0u);
 }
 
+// This tests emu64::take and emu64::ordinal_id at their ranges' ends. Every recording path takes its ordinals and ids
+// through them: the joints and lights below 2^23, the instances' texture matrices to 2^23 + 2^22, the frame meshes'
+// to 2^24, and the instances and frame meshes themselves below 2^24 (record.cpp). So the paths are not each driven
+// to 2^22, 2^23 and 2^24 here.
 TEST_CASE("kit emu64 record: an ordinal past its range takes no id, refused, and a scope's count stops at its end") {
     // A count takes ordinals up to its range's end and stays there, so it never wraps back into the range.
     uint32_t count = (1u << 24) - 2;

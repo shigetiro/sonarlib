@@ -15,12 +15,14 @@
    simulation (SL_SETTING_APPLY_TICK) are marked, and a pending change shows its target value until it applies.
    Every change goes through the settings API, so it applies when the setting's apply mode says.
 
-   Input. The port routes keyboard, mouse, text and gamepad input to the overlay through sl_ui_handle_event
-   before the game sees it. While the overlay is shown it takes every keyboard and gamepad event and the mouse
-   events over its windows; hidden, it takes only its toggle key. An event the overlay takes must not reach the
-   game: not sl_input, its recording or a replay. Releases are the exception: pass every release to the game too,
-   so a key held when the overlay opened is let go; and when the overlay starts taking gamepad input, give the
-   game centered axes.
+   Input. While the overlay is shown it takes every keyboard and gamepad event and the mouse events over its
+   windows; hidden, it takes only its toggle key. An event the overlay takes must not reach the game: not sl_input,
+   its recording or a replay. Releases are the exception: every release reaches the game too, so a key held when
+   the overlay opened is let go; and when the overlay starts taking gamepad input, the game gets centered axes.
+   On the window system (window.h) this is done for the port: sl_ui_init installs the overlay in sl_window_pump,
+   which hands it keys, text, the pointer, the wheel, mouse buttons, gamepads and focus before input, by these
+   rules (window.h, Events), and sl_ui_shutdown takes it out. A port with a platform layer of its own routes its
+   events through sl_ui_handle_event before the game sees them, by the same rules.
 
    Threads. Every function here is for the main thread. */
 #ifndef SONAR_UI_H

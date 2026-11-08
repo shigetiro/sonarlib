@@ -1,9 +1,15 @@
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
-// with a virtual gamepad for buttons and rumble. Needs no display server.
+// with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
+// gets, and the overlay itself; the video settings, the fullscreen keys and the pointer. Needs no display server.
+#include "runtime/window.hpp"
+
 #include <sonar/input.h>
 #include <sonar/runtime.h>
+#include <sonar/settings.h>
+#include <sonar/ui.h>
 #include <sonar/window.h>
 
+#include <sonar/base/log.h>
 #include <sonar/base/time.h>
 
 #include "sl_test.hpp"
@@ -11,6 +17,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace {
@@ -404,5 +411,786 @@ TEST_CASE("window: a virtual gamepad's buttons and rumble") {
     REQUIRE(SDL_DetachVirtualJoystick(id));
     CHECK_EQ(sl_window_pump(), SL_OK);
     CHECK_EQ(sl_input_port_device_count(0), 2u); // the keyboard and mouse remain
+    sl_shutdown();
+}
+
+// ---- The route to the overlay ---------------------------------------------------------------------------------------
+
+namespace {
+
+// An event the route was handed.
+struct Routed {
+    sl_ui_event_type type;
+    uint32_t code;
+    int32_t down;
+    float x, y;
+    char text[16];
+};
+
+// A fake overlay in the pump (sonar::set_event_route): it records what it is handed, takes it while `take` says,
+// and wants the devices `wants` names.
+struct FakeRoute {
+    static constexpr uint32_t capacity = 64;
+    Routed events[capacity] = {};
+    uint32_t count = 0;
+    bool take = false;
+    uint32_t wants = 0;
+};
+
+FakeRoute g_fake;
+
+int fake_handle(const sl_ui_event& event) {
+    if (g_fake.count < FakeRoute::capacity) {
+        Routed& r = g_fake.events[g_fake.count++];
+        r = Routed{event.type, event.code, event.down, event.x, event.y, {}};
+        if (event.text)
+            std::snprintf(r.text, sizeof r.text, "%s", event.text);
+    }
+    return g_fake.take ? 1 : 0;
+}
+
+uint32_t fake_wants() { return g_fake.wants; }
+
+constexpr sonar::EventRoute fake_route{fake_handle, fake_wants};
+
+// Installs the fake route, empty, taking nothing and wanting nothing, for a scope. The route outlives the window
+// system, so the scope takes it out again.
+class Route {
+  public:
+    Route() {
+        g_fake = FakeRoute{};
+        sonar::set_event_route(&fake_route);
+    }
+    ~Route() { sonar::set_event_route(nullptr); }
+    Route(const Route&) = delete;
+    Route& operator=(const Route&) = delete;
+};
+
+// Checks the route's event at `index`.
+void check_routed(uint32_t index, sl_ui_event_type type, uint32_t code, int32_t down) {
+    REQUIRE(index < g_fake.count);
+    CHECK_EQ(g_fake.events[index].type, type);
+    CHECK_EQ(g_fake.events[index].code, code);
+    CHECK_EQ(g_fake.events[index].down, down);
+}
+
+// Port 0 as a GameCube pad, after a tick that takes every event so far.
+sl_input_gc_pad gc_pad() {
+    sl_input_begin_tick(sl_time_now_ns() + 1);
+    sl_input_gc_pad pad{};
+    CHECK_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    return pad;
+}
+
+// Drives a GameCube button from a key or a mouse button on port 0 too, besides the default bindings, so input
+// shows whether it saw a key they leave out, and a press and release within one pump show as the tick's edges.
+void bind_button(sl_input_source_kind kind, uint32_t code, uint32_t bit) {
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
+    const uint32_t count = sl_input_port_bindings(0, bindings, SL_INPUT_MAX_BINDINGS);
+    REQUIRE(count < SL_INPUT_MAX_BINDINGS);
+    bindings[count] = sl_input_binding{};
+    bindings[count].control = SL_INPUT_CONTROL_BUTTON(bit);
+    bindings[count].sources[0] = sl_input_source{static_cast<uint8_t>(kind), 0, static_cast<uint16_t>(code)};
+    REQUIRE_EQ(sl_input_port_set_bindings(0, bindings, count + 1, sl_time_now_ns()), SL_OK);
+}
+
+// The first platform window, as SDL knows it.
+SDL_Window* sdl_window() {
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    SDL_Window* first = windows && count > 0 ? windows[0] : nullptr;
+    SDL_free(windows);
+    return first;
+}
+
+void push_text(SDL_WindowID window, const char* text) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_TEXT_INPUT;
+    e.text.windowID = window;
+    e.text.text = text;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void push_motion(SDL_WindowID window, float x, float y) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = window;
+    e.motion.x = x;
+    e.motion.y = y;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void push_wheel(SDL_WindowID window, float x, float y) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.windowID = window;
+    e.wheel.x = x;
+    e.wheel.y = y;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void push_button(uint8_t button, bool down) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.button = button;
+    e.button.down = down;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void push_focus_lost(SDL_WindowID window) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    e.window.windowID = window;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+// A virtual gamepad, as the gamepad case's.
+struct Pad {
+    SDL_JoystickID id = 0;
+    SDL_Joystick* joystick = nullptr;
+};
+
+Pad attach_pad() {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = test_vendor;
+    desc.product_id = test_product;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "sonarlib test pad";
+    Pad pad;
+    pad.id = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE(pad.id != 0);
+    pad.joystick = SDL_OpenJoystick(pad.id);
+    REQUIRE(pad.joystick != nullptr);
+    return pad;
+}
+
+void detach_pad(const Pad& pad) {
+    SDL_CloseJoystick(pad.joystick);
+    CHECK(SDL_DetachVirtualJoystick(pad.id));
+}
+
+// A window on the dummy driver, with input started and every device joined.
+sl_window start_with_window() {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    return window;
+}
+
+} // namespace
+
+TEST_CASE("window: the route gets every event, translated") {
+    const sl_window window = start_with_window();
+    const Pad pad = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_W, SL_GC_BIT_Z);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_GC_BIT_X);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 2, SL_GC_BIT_Y);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 3, SL_GC_BIT_LEFT);
+    (void)gc_pad(); // the edges so far
+    const SDL_WindowID id = SDL_GetWindowID(sdl_window());
+    REQUIRE(id != 0);
+    Route route;
+
+    push_key(SDL_SCANCODE_W, true);
+    push_key(SDL_SCANCODE_W, false);
+    push_text(id, "h\xc3\xa9");
+    push_motion(id, 12.5f, 7.0f);
+    push_wheel(id, 1.0f, 1.0f);
+    for (uint8_t button = 1; button <= 3; ++button) {
+        push_button(button, true);
+        push_button(button, false);
+    }
+    push_focus_lost(id);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE_EQ(g_fake.count, 12u);
+    check_routed(0, SL_UI_EVENT_KEY, 26, 1);
+    check_routed(1, SL_UI_EVENT_KEY, 26, 0);
+    check_routed(2, SL_UI_EVENT_TEXT, 0, 0);
+    CHECK(std::strcmp(g_fake.events[2].text, "h\xc3\xa9") == 0);
+    check_routed(3, SL_UI_EVENT_MOUSE_MOVE, 0, 0);
+    CHECK_EQ(g_fake.events[3].x, 12.5f);
+    CHECK_EQ(g_fake.events[3].y, 7.0f);
+    // The overlay's wheel is positive left.
+    check_routed(4, SL_UI_EVENT_MOUSE_WHEEL, 0, 0);
+    CHECK_EQ(g_fake.events[4].x, -1.0f);
+    CHECK_EQ(g_fake.events[4].y, 1.0f);
+    // SDL's left, middle and right are the overlay's 0, 2 and 1.
+    const uint32_t ui_buttons[] = {0, 2, 1};
+    for (uint32_t i = 0; i < 3; ++i) {
+        check_routed(5 + i * 2, SL_UI_EVENT_MOUSE_BUTTON, ui_buttons[i], 1);
+        check_routed(6 + i * 2, SL_UI_EVENT_MOUSE_BUTTON, ui_buttons[i], 0);
+    }
+    check_routed(11, SL_UI_EVENT_FOCUS, 0, 0);
+    // The key and the buttons reached input too: each was pressed and released within the tick.
+    constexpr uint16_t bound = SL_GC_BUTTON_Z | SL_GC_BUTTON_X | SL_GC_BUTTON_Y | SL_GC_BUTTON_LEFT;
+    sl_input_gc_pad state = gc_pad();
+    CHECK_EQ(state.pressed, bound);
+    CHECK_EQ(state.released, bound);
+    CHECK_EQ(state.buttons, 0u);
+
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE_EQ(g_fake.count, 13u);
+    check_routed(12, SL_UI_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, 1);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_A});
+    // At a virtual pad's first axis change, SDL reports each of its axes, some more than once: the route gets
+    // them all, the stick among them.
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, 16384));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE(g_fake.count > 13u);
+    bool stick = false;
+    for (uint32_t i = 13; i < g_fake.count; ++i) {
+        CHECK_EQ(g_fake.events[i].type, SL_UI_EVENT_GAMEPAD_AXIS);
+        if (g_fake.events[i].code == SL_INPUT_GAMEPAD_LEFT_X) {
+            CHECK_NEAR(g_fake.events[i].x, 0.5f, 0.001f);
+            stick = true;
+        }
+    }
+    CHECK(stick);
+    state = gc_pad();
+    CHECK(state.stick_x > 0);
+    CHECK_EQ(state.buttons, uint16_t{SL_GC_BUTTON_A});
+
+    detach_pad(pad);
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+TEST_CASE("window: what the route takes goes no further, except releases") {
+    const sl_window window = start_with_window();
+    const Pad pad = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_GC_BIT_X);
+    Route route; // wanting nothing: what it takes is all that changes
+
+    // Pressed before the route takes anything: input holds them.
+    push_key(SDL_SCANCODE_W, true);
+    push_button(1, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    sl_input_gc_pad state = gc_pad();
+    CHECK(state.stick_y > 0);
+    CHECK_EQ(state.buttons, uint16_t{SL_GC_BUTTON_X});
+
+    // A route that takes everything still lets the releases through.
+    g_fake.take = true;
+    push_key(SDL_SCANCODE_W, false);
+    push_button(1, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    state = gc_pad();
+    CHECK_EQ(state.stick_y, 0);
+    CHECK_EQ(state.buttons, 0u);
+    CHECK_EQ(state.released, uint16_t{SL_GC_BUTTON_X});
+
+    // The presses and the stick's motion it takes go no further.
+    push_key(SDL_SCANCODE_W, true);
+    push_button(1, true);
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, 32767));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    state = gc_pad();
+    CHECK_EQ(state.stick_y, 0);
+    CHECK_EQ(state.stick_x, 0);
+    CHECK_EQ(state.buttons, 0u);
+    CHECK_EQ(state.pressed, 0u);
+    bool saw_stick = false;
+    for (uint32_t i = 0; i < g_fake.count; ++i)
+        saw_stick = saw_stick || (g_fake.events[i].type == SL_UI_EVENT_GAMEPAD_AXIS &&
+                                  g_fake.events[i].code == SL_INPUT_GAMEPAD_LEFT_X);
+    CHECK(saw_stick);
+    // Their releases are harmless: input reads them released.
+    push_key(SDL_SCANCODE_W, false);
+    push_button(1, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    state = gc_pad();
+    CHECK_EQ(state.buttons, 0u);
+    CHECK_EQ(state.released, 0u);
+
+    // Taking nothing again, a press reaches input.
+    g_fake.take = false;
+    push_button(1, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_X});
+
+    detach_pad(pad);
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+TEST_CASE("window: input lets go while the route wants a device, and catches up after") {
+    const sl_window window = start_with_window();
+    const Pad pad = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    SDL_Window* sdl = sdl_window();
+    REQUIRE(sdl != nullptr);
+    Route route;
+
+    push_key(SDL_SCANCODE_W, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(gc_pad().stick_y > 0);
+    CHECK(!SDL_TextInputActive(sdl));
+
+    // The route wants the keyboard: at that pump input lets go of W, and text input starts.
+    g_fake.wants = SL_UI_WANTS_KEYBOARD;
+    g_fake.take = true;
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    sl_input_gc_pad state = gc_pad();
+    CHECK_EQ(state.stick_y, 0);
+    CHECK(SDL_TextInputActive(sdl));
+    // A window opened meanwhile takes text from the start.
+    sl_window_desc desc{};
+    desc.width = 64;
+    const sl_window other = sl_window_create(&desc);
+    REQUIRE(other.id != 0);
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    REQUIRE_EQ(count, 2);
+    CHECK(SDL_TextInputActive(windows[0]));
+    CHECK(SDL_TextInputActive(windows[1]));
+    SDL_free(windows);
+    sl_window_destroy(other);
+
+    // D pressed and W released meanwhile, both taken.
+    push_key(SDL_SCANCODE_D, true);
+    push_key(SDL_SCANCODE_W, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    state = gc_pad();
+    CHECK_EQ(state.stick_x, 0);
+    CHECK_EQ(state.stick_y, 0);
+
+    // The route lets the keyboard go: at that pump input holds D and not W, and text input stops.
+    g_fake.wants = 0;
+    g_fake.take = false;
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    state = gc_pad();
+    CHECK(state.stick_x > 0);
+    CHECK_EQ(state.stick_y, 0);
+    CHECK(!SDL_TextInputActive(sdl));
+    push_key(SDL_SCANCODE_D, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().stick_x, 0);
+
+    // The same with the gamepads: the stick held right reads at rest while the route wants them, though it moves
+    // meanwhile, and right again after.
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, 32767));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(gc_pad().stick_x > 0);
+    g_fake.wants = SL_UI_WANTS_GAMEPAD;
+    g_fake.take = true;
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().stick_x, 0);
+    CHECK(!SDL_TextInputActive(sdl));
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, 20000));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().stick_x, 0);
+    g_fake.wants = 0;
+    g_fake.take = false;
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(gc_pad().stick_x > 0);
+
+    detach_pad(pad);
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+#if SONAR_WITH_UI
+TEST_CASE("window: the overlay itself") {
+    const sl_window window = start_with_window();
+    // F1, the overlay's toggle, also drives Y, so input shows whether it saw it.
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F1, SL_GC_BIT_Y);
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+
+    // F1 shows the overlay; neither its press nor W's after it reaches input.
+    push_key(SDL_SCANCODE_F1, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(sl_ui_is_visible());
+    CHECK_EQ(gc_pad().pressed, 0u);
+    push_key(SDL_SCANCODE_F1, false);
+    push_key(SDL_SCANCODE_W, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    sl_input_gc_pad state = gc_pad();
+    CHECK_EQ(state.pressed, 0u);
+    CHECK_EQ(state.stick_y, 0);
+
+    // F1 again hides it, and its press stays the overlay's; W's next press reaches input.
+    push_key(SDL_SCANCODE_W, false);
+    push_key(SDL_SCANCODE_F1, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(!sl_ui_is_visible());
+    state = gc_pad();
+    CHECK_EQ(state.pressed, 0u);
+    CHECK_EQ(state.buttons, 0u);
+    push_key(SDL_SCANCODE_F1, false);
+    push_key(SDL_SCANCODE_W, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(gc_pad().stick_y > 0);
+    push_key(SDL_SCANCODE_W, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // Without the overlay, F1 is a key like any other.
+    sl_ui_shutdown();
+    push_key(SDL_SCANCODE_F1, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
+
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+#endif
+
+// ---- Video settings -------------------------------------------------------------------------------------------------
+
+namespace {
+
+// The value a setting holds once its pending change applies.
+int64_t target(sl_setting setting) {
+    sl_setting_info info{};
+    CHECK_EQ(sl_settings_get_info(setting, &info), SL_OK);
+    return info.target_int;
+}
+
+sl_window_info window_info(sl_window window) {
+    sl_window_info info{};
+    CHECK_EQ(sl_window_get_info(window, &info), SL_OK);
+    return info;
+}
+
+// One presented frame, which applies the video settings changed since the last.
+void present_frame(sl_window window) {
+    CHECK(sl_window_frame_begin(window) != 0);
+    CHECK_EQ(sl_window_present(window, 1.0f), SL_OK);
+}
+
+// Counts a module's warnings that hold some text, by default the platform's that a window cannot go fullscreen,
+// and every warning of any module, with the console quiet meanwhile.
+class Refusals {
+  public:
+    explicit Refusals(const char* module = "platform", const char* text = "cannot go fullscreen")
+        : filter_{module, text, 0, 0}, sink_(sl_log_add_sink(on_record, &filter_)) {
+        sl_log_console(0);
+    }
+    ~Refusals() {
+        sl_log_console(1);
+        sl_log_remove_sink(sink_);
+    }
+    Refusals(const Refusals&) = delete;
+    Refusals& operator=(const Refusals&) = delete;
+    int count() const { return filter_.count; }
+    int warnings() const { return filter_.warnings; }
+
+  private:
+    struct Filter {
+        const char* module;
+        const char* text;
+        int count;
+        int warnings;
+    };
+    static void on_record(void* user, const sl_log_record* record) {
+        Filter& filter = *static_cast<Filter*>(user);
+        if (record->level != SL_LOG_WARN)
+            return;
+        ++filter.warnings;
+        if (std::strcmp(record->module, filter.module) == 0 && std::strstr(record->message, filter.text))
+            ++filter.count;
+    }
+    Filter filter_;
+    int sink_;
+};
+
+// A watch that does nothing, to take a watch slot.
+void ignore_change(void*, sl_setting) {}
+
+} // namespace
+
+TEST_CASE("window: F11 and Alt+Return switch a bound window") {
+    sl_window window = start_with_window();
+    // F11 and the left Alt also drive Y and X, so input shows whether it saw them; Return is Start.
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F11, SL_GC_BIT_Y);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_LALT, SL_GC_BIT_X);
+
+    // Unbound, F11 is a key like any other, and no setting is registered.
+    push_key(SDL_SCANCODE_F11, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
+    push_key(SDL_SCANCODE_F11, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    CHECK_EQ(sl_settings_find("sonar.video.mode").id, 0u);
+
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    REQUIRE(mode.id != 0);
+    CHECK_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_WINDOWED});
+
+    // Bound, F11 asks for borderless, which the next presented frame applies. Its press reaches neither input nor
+    // a route that takes everything.
+    {
+        Route route;
+        g_fake.take = true;
+        push_key(SDL_SCANCODE_F11, true);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK_EQ(target(mode), int64_t{SL_WINDOW_BORDERLESS});
+        CHECK_EQ(gc_pad().pressed, 0u);
+        CHECK_EQ(g_fake.count, 0u);
+        push_key(SDL_SCANCODE_F11, false);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+    }
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+    CHECK_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_BORDERLESS});
+
+    // F11 again: windowed.
+    push_key(SDL_SCANCODE_F11, true);
+    push_key(SDL_SCANCODE_F11, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+
+    // Alt held and Return pressed: borderless again. Input sees Alt, and not Return.
+    push_key(SDL_SCANCODE_LALT, true);
+    push_key(SDL_SCANCODE_RETURN, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    sl_input_gc_pad state = gc_pad();
+    CHECK_EQ(state.buttons, uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(state.pressed, uint16_t{SL_GC_BUTTON_X});
+    // Return's release reaches input, which reads Return released, as before the press.
+    push_key(SDL_SCANCODE_RETURN, false);
+    push_key(SDL_SCANCODE_LALT, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, 0u);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+    // The right Alt and keypad Enter do the same; Return alone is Start.
+    push_key(SDL_SCANCODE_RALT, true);
+    push_key(SDL_SCANCODE_KP_ENTER, true);
+    push_key(SDL_SCANCODE_KP_ENTER, false);
+    push_key(SDL_SCANCODE_RALT, false);
+    push_key(SDL_SCANCODE_RETURN, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_START});
+    push_key(SDL_SCANCODE_RETURN, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+
+    // The window system forgets Alt when a window loses focus: Return after that is Start, and the mode stays.
+    push_key(SDL_SCANCODE_LALT, true);
+    push_focus_lost(SDL_GetWindowID(sdl_window()));
+    push_key(SDL_SCANCODE_RETURN, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_X | SL_GC_BUTTON_START});
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
+    push_key(SDL_SCANCODE_RETURN, false);
+    push_key(SDL_SCANCODE_LALT, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // A window destroyed while bound is unbound: F11 reaches input again.
+    sl_window_destroy(window);
+    sl_window_desc desc{};
+    desc.width = 320;
+    window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    push_key(SDL_SCANCODE_F11, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+TEST_CASE("window: the video settings apply at the next presented frame") {
+    start();
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    const sl_setting pacing = sl_settings_find("sonar.video.pacing");
+    const sl_setting limit = sl_settings_find("sonar.video.frame_limit");
+    REQUIRE(mode.id != 0);
+    REQUIRE(pacing.id != 0);
+    REQUIRE(limit.id != 0);
+    // The defaults are the window's: VSync, with no limiter rate asked.
+    CHECK_EQ(sl_settings_get_choice(pacing), uint32_t{SL_PACING_VSYNC});
+    CHECK_EQ(sl_settings_get_int(limit), int64_t{0});
+    CHECK_EQ(sl_settings_set_int(limit, 1001), SL_ERROR_INVALID_ARGUMENT);
+
+    REQUIRE_EQ(sl_settings_set_choice(pacing, SL_PACING_LIMITER), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(limit, 90), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(window_info(window).pacing, SL_PACING_VSYNC);
+    CHECK(sl_window_frame_begin(window) != 0);
+    sl_window_info info = window_info(window);
+    CHECK_EQ(info.pacing, SL_PACING_LIMITER);
+    CHECK_EQ(info.frame_limit.num, 90u);
+    CHECK_EQ(info.frame_limit.den, 1u);
+    CHECK_EQ(sl_window_present(window, 1.0f), SL_OK);
+
+    // Exclusive fullscreen: the dummy driver lists no display modes, so the platform refuses it and says so, once:
+    // it is the only warning. The window stays as it was, and the setting keeps the choice.
+    {
+        Refusals refusals;
+        REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_EXCLUSIVE), SL_OK);
+        present_frame(window);
+        CHECK_EQ(refusals.count(), 1);
+        CHECK_EQ(refusals.warnings(), 1);
+    }
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+
+    // So is a window created exclusive: one warning, and it opens windowed.
+    {
+        Refusals refusals;
+        sl_window_desc exclusive_desc{};
+        exclusive_desc.width = 320;
+        exclusive_desc.mode = SL_WINDOW_EXCLUSIVE;
+        const sl_window exclusive = sl_window_create(&exclusive_desc);
+        REQUIRE(exclusive.id != 0);
+        CHECK_EQ(refusals.count(), 1);
+        CHECK_EQ(refusals.warnings(), 1);
+        CHECK_EQ(window_info(exclusive).mode, SL_WINDOW_WINDOWED);
+        sl_window_destroy(exclusive);
+    }
+    CHECK_EQ(sl_settings_get_choice(mode), uint32_t{SL_WINDOW_EXCLUSIVE});
+
+    // A virtual window takes no fullscreen mode: bound, the window system refuses it and says so, and it stays
+    // windowed.
+    sl_window_desc virtual_desc{};
+    virtual_desc.flags = SL_WINDOW_VIRTUAL;
+    virtual_desc.width = 16;
+    virtual_desc.height = 9;
+    const sl_window virtual_window = sl_window_create(&virtual_desc);
+    REQUIRE(virtual_window.id != 0);
+    {
+        Refusals refusals("window", "cannot take sonar.video.mode exclusive");
+        REQUIRE_EQ(sl_window_settings_bind(virtual_window), SL_OK);
+        CHECK_EQ(refusals.count(), 1);
+        CHECK_EQ(refusals.warnings(), 1);
+    }
+    CHECK_EQ(window_info(virtual_window).mode, SL_WINDOW_WINDOWED);
+    sl_shutdown();
+}
+
+TEST_CASE("window: the bind adopts stored values") {
+    start();
+    const char text[] = "sonar.video.pacing = \"immediate\"\n";
+    REQUIRE_EQ(sl_settings_load_text(text, sizeof text - 1, nullptr), SL_OK);
+    sl_window_desc desc{};
+    desc.width = 320;
+    desc.frame_limit = {120000, 1001}; // asked, not in use: the window paces by VSync
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(window_info(window).pacing, SL_PACING_VSYNC);
+
+    // The stored pacing applies at once; the limiter's default is the window's asked rate in whole Hz.
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    CHECK_EQ(window_info(window).pacing, SL_PACING_IMMEDIATE);
+    CHECK_EQ(sl_settings_get_choice(sl_settings_find("sonar.video.pacing")), uint32_t{SL_PACING_IMMEDIATE});
+    CHECK_EQ(sl_settings_get_int(sl_settings_find("sonar.video.frame_limit")), int64_t{120});
+
+    sl_window_destroy(window);
+    CHECK_EQ(sl_window_settings_bind(window), SL_ERROR_INVALID_ARGUMENT);
+    sl_window_shutdown();
+    CHECK_EQ(sl_window_settings_bind(window), SL_ERROR_NOT_INITIALIZED);
+    sl_shutdown();
+}
+
+TEST_CASE("window: a bind after a failed one finishes it, with one watch") {
+    // The watch cannot be installed, as every slot is taken; the settings are registered meanwhile.
+    start();
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    int slots[SL_SETTINGS_MAX_WATCHES] = {};
+    uint32_t taken = 0;
+    while (taken < SL_SETTINGS_MAX_WATCHES && sl_settings_add_watch(ignore_change, &slots[taken]) == SL_OK)
+        ++taken;
+    REQUIRE(taken > 0);
+    REQUIRE_EQ(sl_settings_add_watch(ignore_change, nullptr), SL_ERROR_BUSY);
+    CHECK_EQ(sl_window_settings_bind(window), SL_ERROR_BUSY);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    REQUIRE(mode.id != 0);
+    CHECK(sl_settings_find("sonar.video.pacing").id != 0);
+    CHECK(sl_settings_find("sonar.video.frame_limit").id != 0);
+
+    // With a slot free, the next bind installs the watch, and a bind after it leaves that watch the only one: the
+    // slots are full again, and a change applies once, so the refused mode is tried and logged once.
+    REQUIRE_EQ(sl_settings_remove_watch(ignore_change, &slots[0]), SL_OK);
+    CHECK_EQ(sl_window_settings_bind(window), SL_OK);
+    CHECK_EQ(sl_window_settings_bind(window), SL_OK);
+    CHECK_EQ(sl_settings_add_watch(ignore_change, nullptr), SL_ERROR_BUSY);
+    {
+        Refusals refusals;
+        REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_EXCLUSIVE), SL_OK);
+        present_frame(window);
+        CHECK_EQ(refusals.count(), 1);
+        CHECK_EQ(refusals.warnings(), 1);
+    }
+    sl_shutdown();
+
+    // A setting cannot be registered, as a key under sonar.video.pacing leaves it no leaf. Settings are never
+    // unregistered, so the next bind fails the same way; it keeps the mode the first registered, registers
+    // nothing twice, and does not report the bind done without the rest.
+    start();
+    const sl_window second = sl_window_create(&desc);
+    REQUIRE(second.id != 0);
+    sl_setting_desc blocker{};
+    blocker.key = "sonar.video.pacing.blocked";
+    blocker.type = SL_SETTING_BOOL;
+    sl_setting blocked;
+    REQUIRE_EQ(sl_settings_register(&blocker, &blocked), SL_OK);
+    CHECK_EQ(sl_window_settings_bind(second), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(sl_settings_find("sonar.video.mode").id != 0);
+    CHECK_EQ(sl_settings_find("sonar.video.pacing").id, 0u);
+    const uint32_t count = sl_settings_count();
+    CHECK_EQ(sl_window_settings_bind(second), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_count(), count);
+    sl_shutdown();
+}
+
+TEST_CASE("window: the pointer hides over a fullscreen bound window") {
+    start();
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(SDL_CursorVisible());
+
+    REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_BORDERLESS), SL_OK);
+    present_frame(window);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(!SDL_CursorVisible());
+    {
+        // A route that wants nothing leaves it hidden; one that wants the mouse or the keyboard shows it.
+        Route route;
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK(!SDL_CursorVisible());
+        g_fake.wants = SL_UI_WANTS_MOUSE;
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK(SDL_CursorVisible());
+        g_fake.wants = SL_UI_WANTS_KEYBOARD;
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK(SDL_CursorVisible());
+        g_fake.wants = 0;
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK(!SDL_CursorVisible());
+    }
+    // Windowed, it shows.
+    REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_WINDOWED), SL_OK);
+    present_frame(window);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(SDL_CursorVisible());
     sl_shutdown();
 }

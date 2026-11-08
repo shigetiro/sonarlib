@@ -19,7 +19,9 @@
 
    Sinks. The null sink (SL_AUDIO_SINK_NULL) has no device: the mix goes only to the capture callback, so a render
    is deterministic and lands in memory. The device sink (SL_AUDIO_SINK_DEVICE) plays the mix on the platform's
-   default audio device, and hands it to the capture callback too.
+   default audio device, and hands it to the capture callback too. The device plays it at the output gain, the
+   player's volume, applied after the mix's statistics and the capture callback, so those are the game's at any
+   volume.
 
    Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step runs frames on the caller. With
    SL_AUDIO_PACE_DEVICE the library's audio thread runs them as the sink plays, keeping latency_frames frames queued
@@ -143,6 +145,28 @@ typedef struct sl_audio_mix_stats {
 
 /* Fills *stats, all zero when stopped; does nothing for no stats. Any thread. */
 SL_API void sl_audio_get_mix_stats(sl_audio_mix_stats* stats);
+
+/* ---- Volume ---------------------------------------------------------------------------------------------- */
+
+/* Sets the device sink's gain, the player's volume: 0 is silent, 1 (the default) plays the mix as it is. Values
+   outside 0 to 1 are clamped; NaN is SL_ERROR_INVALID_ARGUMENT. The device applies it as it plays, after the mix's
+   statistics and the capture callback, so sl_audio_get_mix_stats and what the capture callback gets never change
+   with it; the null sink ignores it. Kept across sl_audio_init and sl_audio_shutdown, and set on each device as
+   it opens. Any thread. */
+SL_API sl_result sl_audio_set_output_gain(float gain);
+/* The gain last set, 1 until one is. Any thread. */
+SL_API float sl_audio_output_gain(void);
+
+/* Registers the volume as a library setting (settings.h), so the settings file keeps it and the overlay shows it,
+   on the first call, and sets the output gain from it now and at each change:
+     sonar.audio.volume  int 0 to 100, default 100, applied at once
+   The gain is (volume / 100) squared: half the slider is a quarter of the amplitude, -12 dB, which sounds about
+   half as loud. A value the settings file or the command line holds is adopted at registration. Binding again
+   sets the gain from the setting again, and after a call that failed finishes what it left; the watch is never
+   installed twice. Needs sl_init, not audio; the setting stays registered until sl_shutdown.
+   SL_ERROR_NOT_INITIALIZED before sl_init, or the registration's or the watch's error (sl_settings_add_watch).
+   Main thread. */
+SL_API sl_result sl_audio_settings_bind(void);
 
 /* ---- Voices ---------------------------------------------------------------------------------------------- */
 

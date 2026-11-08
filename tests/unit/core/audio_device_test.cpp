@@ -1,12 +1,17 @@
 // The device sink (audio.h, Sinks) on SDL's dummy audio driver, which plays nothing but takes audio in real time
-// like a device: no sound card or sound server needed, and nothing is heard.
+// like a device: no sound card or sound server needed, and nothing is heard. The output gain is read back from the
+// device's stream through the platform layer.
+#include "platform/platform.hpp"
+
 #include <sonar/audio.h>
 #include <sonar/base/time.h>
+#include <sonar/settings.h>
 
 #include "sl_test.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <thread>
 
 namespace {
@@ -55,6 +60,47 @@ class Library {
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
 };
+
+// Ten frames of a looping square wave at half of full scale, both sides, on a device stepped by hand at 48 kHz,
+// with the output gain set to `gain` before the device opens; returns the mix's statistics.
+sl_audio_mix_stats render_square(float gain) {
+    static uint8_t square[64]; // 32 samples, big-endian PCM16
+    for (uint32_t i = 0; i < 32; ++i) {
+        square[i * 2] = static_cast<uint8_t>(i < 16 ? 0x40 : 0xc0); // +16384, then -16384
+        square[i * 2 + 1] = 0;
+    }
+    REQUIRE_EQ(sl_audio_set_output_gain(gain), SL_OK);
+    Played played;
+    sl_audio_desc desc = device(played, SL_AUDIO_PACE_MANUAL);
+    desc.output_rate = 48000;
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    CHECK_EQ(sonar::platform::audio_gain(), gain);
+
+    sl_voice_source source{};
+    source.format = SL_SAMPLE_PCM16_BE;
+    source.data = square;
+    source.size = sizeof square;
+    source.loop = 0;
+    source.end = 31;
+    source.looping = 1;
+    sl_voice_params params{};
+    params.pitch = 1.0f;
+    params.interpolation = SL_VOICE_INTERPOLATION_NONE;
+    params.volume.value = 1.0f;
+    params.sends[SL_VOICE_SEND_MAIN_L].value = 1.0f;
+    params.sends[SL_VOICE_SEND_MAIN_R].value = 1.0f;
+    const sl_voice voice = sl_voice_create();
+    REQUIRE(voice.id != 0);
+    REQUIRE_EQ(sl_voice_set_source(voice, &source), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params(voice, &params), SL_OK);
+    REQUIRE_EQ(sl_voice_start(voice), SL_OK);
+    CHECK_EQ(sl_audio_step(10), SL_OK);
+    sl_audio_mix_stats stats{};
+    sl_audio_get_mix_stats(&stats);
+    sl_voice_destroy(voice);
+    sl_audio_shutdown();
+    return stats;
+}
 
 } // namespace
 
@@ -111,4 +157,63 @@ TEST_CASE("a driver that does not exist fails cleanly") {
     desc.audio_driver = "dummy";
     REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
     sl_audio_shutdown();
+}
+
+TEST_CASE("the output gain reaches the device and not the mix") {
+    Library library;
+    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    // Set before init, it reaches the stream as the device opens; the mix is the same at any gain.
+    const sl_audio_mix_stats quiet = render_square(0.25f);
+    CHECK_EQ(sl_audio_output_gain(), 0.25f); // kept across shutdown
+    const sl_audio_mix_stats full = render_square(1.0f);
+    CHECK(quiet.loud_frames > 0);
+    CHECK_EQ(quiet.frames, full.frames);
+    CHECK_EQ(quiet.loud_frames, full.loud_frames);
+    CHECK_EQ(quiet.hash, full.hash);
+
+    // Set while the device is open, it reaches the stream at once. NaN is refused; the rest is clamped to 0 to 1.
+    Played played;
+    const sl_audio_desc desc = device(played, SL_AUDIO_PACE_MANUAL);
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    CHECK_EQ(sonar::platform::audio_gain(), 1.0f);
+    CHECK_EQ(sl_audio_set_output_gain(0.5f), SL_OK);
+    CHECK_EQ(sonar::platform::audio_gain(), 0.5f);
+    CHECK_EQ(sl_audio_set_output_gain(std::nanf("")), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_audio_output_gain(), 0.5f);
+    CHECK_EQ(sl_audio_set_output_gain(2.0f), SL_OK);
+    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_audio_set_output_gain(-1.0f), SL_OK);
+    CHECK_EQ(sl_audio_output_gain(), 0.0f);
+    CHECK_EQ(sonar::platform::audio_gain(), 0.0f);
+    sl_audio_shutdown();
+    REQUIRE_EQ(sl_audio_set_output_gain(1.0f), SL_OK);
+}
+
+TEST_CASE("the volume setting's curve") {
+    CHECK_EQ(sl_audio_settings_bind(), SL_ERROR_NOT_INITIALIZED);
+    Library library;
+    CHECK_EQ(sl_settings_find("sonar.audio.volume").id, 0u);
+    // Audio need not run.
+    REQUIRE_EQ(sl_audio_settings_bind(), SL_OK);
+    const sl_setting volume = sl_settings_find("sonar.audio.volume");
+    REQUIRE(volume.id != 0);
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
+    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    // The gain is the volume's square.
+    REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
+    CHECK_EQ(sl_audio_output_gain(), 0.25f);
+    REQUIRE_EQ(sl_settings_set_int(volume, 0), SL_OK);
+    CHECK_EQ(sl_audio_output_gain(), 0.0f);
+    REQUIRE_EQ(sl_settings_set_int(volume, 100), SL_OK);
+    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_settings_set_int(volume, 101), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_int(volume, -1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+
+    // Binding again sets the gain from the setting again, over one set by hand.
+    REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
+    REQUIRE_EQ(sl_audio_set_output_gain(1.0f), SL_OK);
+    REQUIRE_EQ(sl_audio_settings_bind(), SL_OK);
+    CHECK_EQ(sl_audio_output_gain(), 0.25f);
+    REQUIRE_EQ(sl_audio_set_output_gain(1.0f), SL_OK);
 }

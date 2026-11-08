@@ -1,6 +1,6 @@
 # platform: the SDL3 backend for windows, displays, events and gamepads (architecture.md, Layers). Private to
-# core: its header names no SDL type, and only core links it. Without SDL3 it builds as the null platform, and
-# core runs headless.
+# core: its header names no SDL type, and only core links it, and tests that read the platform back
+# (core_audio_device). Without SDL3 it builds as the null platform, and core runs headless.
 if(SONAR_WITH_SDL3)
     add_library(sonar_platform STATIC sdl3/sdl3_platform.cpp)
     target_link_libraries(sonar_platform PRIVATE ${SONAR_SDL3_TARGET})

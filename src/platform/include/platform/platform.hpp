@@ -73,7 +73,8 @@ struct WindowState {
 // Opens and shows a window; 0 on failure, logged.
 uint32_t create_window(const WindowDesc& desc);
 void destroy_window(uint32_t window);
-// Fullscreen on another display moves the window there first. SL_ERROR_UNSUPPORTED when the platform refuses.
+// Fullscreen on another display moves the window there first. SL_ERROR_UNSUPPORTED when the platform refuses,
+// logged here with its reason, so callers do not log it again.
 sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display);
 bool window_state(uint32_t window, WindowState* out);
 // The window's native handle for the GPU layer (src/gpu), opaque above the platform; null for no such window.
@@ -88,7 +89,12 @@ enum class EventKind : uint8_t {
     window_close,     // window: the player asked to close it
     window_display,   // window: it moved to another display, or its display's scale changed
     displays_changed, // a display was added, removed, or changed its mode
-    quit              // the application was asked to quit
+    quit,             // the application was asked to quit
+    // For the overlay alone: input.h takes none of these.
+    pointer,     // window, x and y: the mouse moved, to a position in the window's screen coordinates
+    wheel,       // window, x and y: steps, positive right and up as SDL gives them
+    text,        // window, text: UTF-8 the player typed
+    window_focus // window, focused: it gained or lost the keyboard focus
 };
 
 struct Event {
@@ -99,6 +105,9 @@ struct Event {
     uint32_t caps;
     uint64_t persistent_id;
     sl_input_event input; // time_ns on the host clock
+    float x, y;           // pointer, wheel
+    char text[64];        // text: at most 63 bytes, cut at the last whole character, and terminated
+    bool focused;         // window_focus
 };
 
 // Gathers the platform's pending events and writes up to cap of them, in order; call again while it returns cap.
@@ -112,6 +121,11 @@ uint32_t device_snapshot(uint64_t device, uint64_t time_ns, sl_input_event* out,
 // Runs both of a gamepad's motors at intensity, 0 to 1; 0 stops them. Keeps them running until changed: SDL's
 // longest rumble is about a minute, so poll renews it.
 void rumble(uint64_t device, float intensity);
+// Starts or stops text input on a window, so the platform sends text events for it. A window no longer open is
+// ignored.
+void text_input(uint32_t window, bool on);
+// Shows or hides the mouse pointer, over every window.
+void show_pointer(bool on);
 
 // ---- The window surface -------------------------------------------------------------------------------------------
 
@@ -151,5 +165,10 @@ void audio_close();
 bool audio_put(const float* samples, uint32_t frames);
 // Frames queued and not yet taken by the device. Any thread.
 uint64_t audio_queued();
+// The device's gain, applied as the device takes frames from the queue: after audio_put, so what was put stays as
+// it was. 1 at each audio_open; ignored with no device open. Any thread, while no audio_open or audio_close runs.
+void audio_set_gain(float gain);
+// The device's gain as the platform reads it back; 0 with no device open. For tests.
+float audio_gain();
 
 } // namespace sonar::platform

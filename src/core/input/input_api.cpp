@@ -8,6 +8,7 @@
 #include "runtime/window.hpp"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/settings.h>
 
 #include <atomic>
 #include <mutex>
@@ -47,6 +48,25 @@ class Use {
   private:
     Input* input_ = nullptr;
 };
+
+// The rumble strength setting (sl_input_settings_bind), looked up by key on each use, as sl_shutdown forgets it.
+constexpr const char* rumble_key = "sonar.input.rumble";
+
+// Sets every port's strength to the setting over 100.
+void apply_rumble(sl_setting rumble) {
+    const float strength = static_cast<float>(sl_settings_get_int(rumble)) / 100.0f;
+    Use input;
+    if (!input)
+        return;
+    for (uint32_t port = 0; port < input->port_count(); ++port)
+        (void)input->port_set_rumble_strength(port, strength);
+}
+
+void rumble_watch(void*, sl_setting setting) {
+    const sl_setting rumble = sl_settings_find(rumble_key);
+    if (rumble.id != 0 && rumble.id == setting.id)
+        apply_rumble(rumble);
+}
 
 } // namespace
 
@@ -213,6 +233,30 @@ sl_result sl_input_port_set_rumble_strength(uint32_t port, float strength) {
 float sl_input_port_rumble_strength(uint32_t port) {
     Use input;
     return input ? input->port_rumble_strength(port) : 0.0f;
+}
+
+sl_result sl_input_settings_bind(void) {
+    if (!sl_is_initialized() || !sl_input_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!sl_settings_find(rumble_key).id) {
+        sl_setting_desc desc{};
+        desc.key = rumble_key;
+        desc.type = SL_SETTING_INT;
+        desc.apply = SL_SETTING_APPLY_NOW;
+        desc.label = "Rumble strength";
+        desc.default_int = 100;
+        desc.min_int = 0;
+        desc.max_int = 100;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    // Taken out and put back, the watch is installed once, though an earlier bind failed before installing it.
+    (void)sl_settings_remove_watch(rumble_watch, nullptr);
+    if (const sl_result result = sl_settings_add_watch(rumble_watch, nullptr); result != SL_OK)
+        return result;
+    apply_rumble(sl_settings_find(rumble_key));
+    return SL_OK;
 }
 
 // ---- Game side --------------------------------------------------------------------------------------------------

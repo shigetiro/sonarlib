@@ -15,6 +15,16 @@
    the platform's clock to the runtime's (sl_runtime_time_ns, or the host clock while the runtime is stopped): an
    event keeps its age, measured at the pump, so the time the platform stamped it with survives the conversion.
 
+   Each keyboard, mouse button and gamepad event goes first to the fullscreen keys, while a window is bound to the
+   video settings (sl_window_settings_bind), then to the overlay (ui.h) while it runs, then to input. A press the
+   overlay takes, and a gamepad axis it takes, go no further; a release always reaches input. While the overlay
+   takes a keyboard's or the gamepads' input (sl_ui_wants_input), input sees them let go: as it starts taking
+   them, input gets a release for each key and button it was told is held and each axis at rest, and as it stops,
+   what each device holds then, without the press that made it stop. The pointer, the wheel, typed text and
+   window focus go to the overlay alone, and text input is on while the overlay wants the keyboard. Without the
+   overlay, or while it is hidden, every keyboard, mouse and gamepad event reaches input as before, except the
+   presses of the fullscreen keys and of the overlay's toggle key.
+
    Presentation. Each window has a presenter: sl_window_frame_begin waits as the window's pacing requires and
    picks the frame's presentation time, and sl_window_present presents and records the frame. Until the render
    module exists (M2) a present shows the window's black software surface, which is enough to drive the pacing.
@@ -123,14 +133,14 @@ typedef enum sl_pacing {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_window_desc {
-    const char* title;   /* UTF-8; NULL: "sonarlib" */
-    uint32_t width;      /* the windowed size, in screen coordinates; 0: 1280 by 960 */
-    uint32_t height;     /* 0: 960 when width is 0, else width * 3 / 4 */
-    sl_window_mode mode; /* default windowed */
-    sl_display display;  /* where it opens; 0: the primary display */
-    uint32_t flags;      /* SL_WINDOW_* */
-    sl_pacing pacing;    /* default VSync */
-    sl_rate frame_limit; /* the limiter's target rate; {0, 0}: the display's refresh rate */
+    const char* title;    /* UTF-8; NULL: "sonarlib" */
+    uint32_t width;       /* the windowed size, in screen coordinates; 0: 1280 by 960 */
+    uint32_t height;      /* 0: 960 when width is 0, else width * 3 / 4 */
+    sl_window_mode mode;  /* default windowed */
+    sl_display display;   /* where it opens; 0: the primary display */
+    uint32_t flags;       /* SL_WINDOW_* */
+    sl_pacing pacing;     /* default VSync */
+    sl_rate frame_limit;  /* the limiter's target rate; {0, 0}: the display's refresh rate */
     sl_rate refresh_rate; /* SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
 } sl_window_desc;
 
@@ -171,9 +181,10 @@ SL_API sl_result sl_window_get_info(sl_window window, sl_window_info* out);
    command. Main thread. */
 SL_API int sl_window_quit_requested(void);
 
-/* Drains the platform's events: updates windows and displays, reports devices and their events to input, then
-   calls sl_input_update. Once per main loop iteration, before the runtime waits for the next tick, so every event
-   the platform delivered by then reaches its partition (input.h, Delivery). Never allocates. Main thread. */
+/* Drains the platform's events: updates windows and displays, reports devices to input, hands their events to
+   the fullscreen keys, the overlay and input (Events, above), shows or hides the pointer, then calls
+   sl_input_update. Once per main loop iteration, before the runtime waits for the next tick, so every event the
+   platform delivered by then reaches its partition (input.h, Delivery). Never allocates. Main thread. */
 SL_API sl_result sl_window_pump(void);
 
 /* ---- Presentation ------------------------------------------------------------------------------------------ */
@@ -214,6 +225,40 @@ SL_API sl_result sl_window_read_pixels(sl_window window, void* out, uint32_t row
 /* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
    returns how many it wrote. Main thread. */
 SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, uint32_t capacity);
+
+/* ---- Video settings ---------------------------------------------------------------------------------------- */
+
+/* Binds a window to the library's video settings (settings.h), so the settings file keeps its mode and pacing
+   and the overlay shows them. The first call registers:
+     sonar.video.mode         choice: windowed, borderless, exclusive (sl_window_mode)
+     sonar.video.pacing       choice: vsync, mailbox, immediate, limiter (sl_pacing)
+     sonar.video.frame_limit  int, 0 to 1000: the limiter's rate in Hz, 0 the display's refresh rate
+   applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
+   mode as the platform reports it, its pacing, and its limiter's rate as asked rounded to whole Hz; values the
+   settings file or the command line hold are adopted.
+
+   Every call binds the window, replacing any window bound before, and applies the three settings' values in
+   effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode, and
+   sl_window_set_pacing at {frame_limit, 1}, or {0, 0} for 0. Later changes apply at sl_window_frame_begin. A mode
+   the window cannot take, as the platform refuses it or for a virtual window, is logged once, and the window keeps
+   its own; the setting keeps the choice, so the next run tries it again. A window destroyed while bound is unbound,
+   and so is any window when the window system stops; the settings stay registered until sl_shutdown.
+
+   The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
+   is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise
+   to the last fullscreen mode the setting held since it was registered, borderless until it has held one. The
+   press reaches neither the overlay nor input, so Alt+Return never presses what Return is bound to; its release
+   reaches input. The window system follows the Alt keys from the key events it sees and forgets them when a window
+   loses focus.
+
+   The pointer is hidden while the bound window is fullscreen and the overlay takes no input (it is hidden or not
+   running), and shown otherwise, as each pump ends.
+
+   SL_ERROR_NOT_INITIALIZED while the window system is stopped, SL_ERROR_INVALID_ARGUMENT for a stale window, and
+   a registration's error (sl_settings_register) or the watch's (sl_settings_add_watch) as it comes. A call after
+   one that failed keeps the settings that one registered, registers the rest and installs the watch, which is
+   never installed twice. Main thread. */
+SL_API sl_result sl_window_settings_bind(sl_window window);
 
 SL_EXTERN_C_END
 

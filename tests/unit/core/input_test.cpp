@@ -9,6 +9,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/input.h>
 #include <sonar/runtime.h>
+#include <sonar/settings.h>
 
 #include "sl_test.hpp"
 
@@ -301,6 +302,54 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     sl_input_shutdown();
     sl_input_shutdown();
     CHECK(!sl_input_is_initialized());
+    sl_shutdown();
+}
+
+TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
+    CHECK_EQ(sl_input_settings_bind(), SL_ERROR_NOT_INITIALIZED);
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    // Bound before sl_input_init: refused, and nothing registered.
+    CHECK_EQ(sl_input_settings_bind(), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_settings_find("sonar.input.rumble").id, 0u);
+
+    SyntheticBackend backend;
+    sl_input_desc desc{};
+    desc.port_count = 2;
+    desc.backend = backend.backend();
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    const sl_setting rumble = sl_settings_find("sonar.input.rumble");
+    REQUIRE(rumble.id != 0);
+    CHECK_EQ(sl_settings_get_int(rumble), int64_t{100});
+    CHECK_EQ(sl_input_port_rumble_strength(0), 1.0f);
+    REQUIRE_EQ(sl_settings_set_int(rumble, 40), SL_OK);
+    CHECK_EQ(sl_input_port_rumble_strength(0), 0.4f);
+    CHECK_EQ(sl_input_port_rumble_strength(1), 0.4f);
+    CHECK_EQ(sl_settings_set_int(rumble, 101), SL_ERROR_INVALID_ARGUMENT);
+
+    // The game's rumble runs at 40; a change to 0 stops it at the next update.
+    REQUIRE(backend.add(1, 0, SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 5));
+    CHECK_EQ(backend.pump(2), 1u);
+    CHECK_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
+    sl_input_update();
+    REQUIRE_EQ(backend.rumble_call_count(), 1u);
+    CHECK_EQ(backend.rumble_calls()[0].intensity, 0.4f);
+    REQUIRE_EQ(sl_settings_set_int(rumble, 0), SL_OK);
+    CHECK_EQ(backend.rumble_call_count(), 1u);
+    sl_input_update();
+    REQUIRE_EQ(backend.rumble_call_count(), 2u);
+    CHECK_EQ(backend.rumble_calls()[1].intensity, 0.0f);
+
+    // A restarted input starts every port at full strength; binding again sets them from the setting.
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    CHECK_EQ(sl_input_port_rumble_strength(0), 1.0f);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    CHECK_EQ(sl_input_port_rumble_strength(0), 0.0f);
+    CHECK_EQ(sl_input_port_rumble_strength(1), 0.0f);
     sl_shutdown();
 }
 

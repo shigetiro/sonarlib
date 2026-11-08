@@ -10,6 +10,7 @@
 #include <sonar/runtime.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace sonar {
@@ -57,6 +58,143 @@ bool valid_pacing(sl_pacing pacing) {
 // A limit is a rate or {0, 0}.
 bool valid_limit(sl_rate rate) { return sl_rate_is_valid(rate) || (rate.num == 0 && rate.den == 0); }
 
+// The route sl_ui_init installs; outside the WindowSystem, so it outlives one.
+const EventRoute* g_route = nullptr;
+
+// The video settings (sl_window_settings_bind). Handles are looked up by key on each use rather than kept, since
+// sl_shutdown forgets every registration and its watches; a key that is not registered means unbound.
+namespace video_key {
+constexpr const char* mode = "sonar.video.mode";
+constexpr const char* pacing = "sonar.video.pacing";
+constexpr const char* frame_limit = "sonar.video.frame_limit";
+} // namespace video_key
+
+// Choices are the enums' values in order.
+constexpr const char* mode_names[] = {"windowed", "borderless", "exclusive"};
+constexpr const char* pacing_names[] = {"vsync", "mailbox", "immediate", "limiter"};
+static_assert(SL_WINDOW_WINDOWED == 0 && SL_WINDOW_BORDERLESS == 1 && SL_WINDOW_EXCLUSIVE == 2);
+static_assert(SL_PACING_VSYNC == 0 && SL_PACING_MAILBOX == 1 && SL_PACING_IMMEDIATE == 2 && SL_PACING_LIMITER == 3);
+constexpr int64_t max_frame_limit = 1000;
+
+// The mode the fullscreen keys go back to: the last fullscreen mode sonar.video.mode held since its registration.
+sl_window_mode last_fullscreen = SL_WINDOW_BORDERLESS;
+
+// The fullscreen keys and the Alt keys, as HID usages.
+constexpr uint32_t key_return = 40;
+constexpr uint32_t key_f11 = 68;
+constexpr uint32_t key_keypad_enter = 88;
+constexpr uint32_t key_left_alt = 226;
+constexpr uint32_t key_right_alt = 230;
+
+// SDL's mouse buttons 1 (left), 2 (middle), 3 (right), 4 and 5, as the overlay numbers them.
+constexpr uint32_t ui_mouse_buttons[] = {0, 2, 1, 3, 4};
+
+// The route's wants bit for a kind of device.
+uint32_t wants_bit(sl_input_device_kind kind) {
+    switch (kind) {
+    case SL_INPUT_DEVICE_KEYBOARD: return SL_UI_WANTS_KEYBOARD;
+    case SL_INPUT_DEVICE_MOUSE: return SL_UI_WANTS_MOUSE;
+    default: return SL_UI_WANTS_GAMEPAD;
+    }
+}
+
+bool same(sl_setting a, sl_setting b) { return a.id != 0 && a.id == b.id; }
+
+// Records a fullscreen mode the setting holds, for the fullscreen keys.
+void note_fullscreen(sl_setting mode) {
+    const auto held = static_cast<sl_window_mode>(sl_settings_get_choice(mode));
+    if (held == SL_WINDOW_BORDERLESS || held == SL_WINDOW_EXCLUSIVE)
+        last_fullscreen = held;
+}
+
+// The settings watch. Video settings apply at a presented frame, or at a load, both on the main thread.
+void video_watch(void*, sl_setting setting) {
+    if (same(setting, sl_settings_find(video_key::mode)))
+        note_fullscreen(setting);
+    if (WindowSystem* windows = window_system())
+        windows->video_changed(setting);
+}
+
+sl_result register_choice(const char* key, const char* label, const char* const* names, uint32_t count,
+                          uint32_t default_index) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_CHOICE;
+    desc.apply = SL_SETTING_APPLY_FRAME;
+    desc.label = label;
+    desc.choices = names;
+    desc.choice_count = count;
+    desc.default_int = default_index;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+// Registers each video setting not registered yet, so a bind after a failed one keeps what that one registered
+// and registers the rest. The fullscreen keys' last mode starts over when sonar.video.mode is registered.
+sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t frame_limit) {
+    if (!sl_settings_find(video_key::mode).id) {
+        const sl_result result =
+            register_choice(video_key::mode, "Window mode", mode_names, 3, static_cast<uint32_t>(mode));
+        if (result != SL_OK)
+            return result;
+        last_fullscreen = SL_WINDOW_BORDERLESS;
+        note_fullscreen(sl_settings_find(video_key::mode));
+    }
+    if (!sl_settings_find(video_key::pacing).id) {
+        const sl_result result =
+            register_choice(video_key::pacing, "Frame pacing", pacing_names, 4, static_cast<uint32_t>(pacing));
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::frame_limit).id)
+        return SL_OK;
+    sl_setting_desc desc{};
+    desc.key = video_key::frame_limit;
+    desc.type = SL_SETTING_INT;
+    desc.apply = SL_SETTING_APPLY_FRAME;
+    desc.label = "Frame limit";
+    desc.help = "The limiter's rate in Hz; 0 follows the display's refresh rate";
+    desc.default_int = frame_limit;
+    desc.min_int = 0;
+    desc.max_int = max_frame_limit;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+// A limiter's rate in whole Hz, rounded, at most max_frame_limit; 0 for none.
+int64_t whole_hz(sl_rate rate) {
+    if (!sl_rate_is_valid(rate))
+        return 0;
+    const uint64_t hz = (uint64_t{rate.num} + rate.den / 2) / rate.den;
+    return static_cast<int64_t>(std::min<uint64_t>(hz, max_frame_limit));
+}
+
+// An input event as the overlay takes it; false for one it has no event for.
+bool to_ui(const sl_input_event& event, sl_ui_event& out) {
+    out = sl_ui_event{};
+    out.code = event.code;
+    out.down = event.value != 0 ? 1 : 0;
+    switch (event.type) {
+    case SL_INPUT_EVENT_KEY: out.type = SL_UI_EVENT_KEY; return true;
+    case SL_INPUT_EVENT_MOUSE_BUTTON:
+        if (event.code < 1 || event.code > 5)
+            return false;
+        out.type = SL_UI_EVENT_MOUSE_BUTTON;
+        out.code = ui_mouse_buttons[static_cast<uint32_t>(event.code) - 1u];
+        return true;
+    case SL_INPUT_EVENT_GAMEPAD_BUTTON: out.type = SL_UI_EVENT_GAMEPAD_BUTTON; return true;
+    case SL_INPUT_EVENT_GAMEPAD_AXIS: {
+        const bool trigger =
+            event.code == SL_INPUT_GAMEPAD_LEFT_TRIGGER || event.code == SL_INPUT_GAMEPAD_RIGHT_TRIGGER;
+        out.type = SL_UI_EVENT_GAMEPAD_AXIS;
+        out.down = 0;
+        out.x = std::clamp(static_cast<float>(event.value) / 32767.0f, trigger ? 0.0f : -1.0f, 1.0f);
+        return true;
+    }
+    default: return false;
+    }
+}
+
 // Host clock times become the runtime's: each keeps its age as of host_now, measured back from rt_now.
 struct TimeMap {
     uint64_t host_now;
@@ -73,6 +211,8 @@ struct TimeMap {
 };
 
 } // namespace
+
+void set_event_route(const EventRoute* route) { g_route = route; }
 
 // ---- The surface target ---------------------------------------------------------------------------------------------
 
@@ -114,6 +254,12 @@ void WindowSystem::shutdown() {
             platform::destroy_window(w.id);
     });
     windows_.clear();
+    if (pointer_hidden_)
+        platform::show_pointer(true);
+    pointer_hidden_ = false;
+    bound_ = sl_window{0};
+    wants_ = 0;
+    alt_ = 0;
     platform::shutdown();
     default_gpu_ = image_device_ = nullptr;
     image_ = nullptr;
@@ -221,6 +367,9 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     w->pacing = desc.pacing;
     w->frame_limit = desc.frame_limit;
     refresh_display(*w, true);
+    // A window opened while the route wants the keyboard takes text from the start.
+    if (!is_virtual && (wants_ & SL_UI_WANTS_KEYBOARD))
+        platform::text_input(platform_id, true);
     return {id};
 }
 
@@ -230,6 +379,8 @@ void WindowSystem::destroy(sl_window window) {
         if (!w->is_virtual)
             platform::destroy_window(w->id);
         windows_.destroy(window);
+        if (bound_.id == window.id)
+            bound_ = sl_window{0};
     }
 }
 
@@ -330,19 +481,141 @@ WindowSystem::Device* WindowSystem::find_device(uint64_t backend_id) {
     return nullptr;
 }
 
+bool WindowSystem::Held::record(const sl_input_event& event) {
+    const uint32_t code = event.code;
+    switch (event.type) {
+    case SL_INPUT_EVENT_KEY: {
+        if (code >= SL_INPUT_KEY_COUNT)
+            return false;
+        const uint64_t bit = uint64_t{1} << (code % 64);
+        keys[code / 64] = event.value ? keys[code / 64] | bit : keys[code / 64] & ~bit;
+        return true;
+    }
+    case SL_INPUT_EVENT_GAMEPAD_BUTTON: {
+        if (code >= SL_INPUT_GAMEPAD_BUTTON_COUNT)
+            return false;
+        const uint32_t bit = 1u << code;
+        buttons = event.value ? buttons | bit : buttons & ~bit;
+        return true;
+    }
+    case SL_INPUT_EVENT_GAMEPAD_AXIS:
+        if (code >= axis_count)
+            return false;
+        axes[code] = event.value;
+        return true;
+    default: return false;
+    }
+}
+
 void WindowSystem::attach(Device& d, uint64_t time_ns) {
     sl_input_device_desc desc{};
     desc.kind = d.kind;
     desc.caps = d.caps;
     desc.backend_id = d.backend_id;
     desc.persistent_id = d.persistent_id;
+    // What the device holds starts again from what it joins input with.
+    d.held = d.told = Held{};
     d.input = sl_input_device_add(&desc, time_ns);
     if (!d.input.id)
         return;
     sl_input_event held[max_snapshot];
     const uint32_t count = platform::device_snapshot(d.backend_id, time_ns, held, max_snapshot);
-    for (uint32_t i = 0; i < count; ++i)
+    for (uint32_t i = 0; i < count; ++i) {
         sl_input_device_event(d.input, &held[i]);
+        (void)d.held.record(held[i]);
+        (void)d.told.record(held[i]);
+    }
+}
+
+void WindowSystem::route_input(Device& d, const sl_input_event& event, uint64_t pump_ns) {
+    const bool pressed = event.value != 0;
+    if (event.type == SL_INPUT_EVENT_KEY) {
+        const uint32_t alt = event.code == key_left_alt ? 1u : event.code == key_right_alt ? 2u : 0u;
+        alt_ = pressed ? alt_ | alt : alt_ & ~alt;
+        const bool fullscreen_key =
+            event.code == key_f11 || (alt_ && (event.code == key_return || event.code == key_keypad_enter));
+        // The press goes nowhere else, and the device is not counted as holding it: its release is harmless.
+        if (pressed && fullscreen_key && windows_.get(bound_)) {
+            toggle_fullscreen();
+            return;
+        }
+    }
+    sl_ui_event ui;
+    const bool taken = to_ui(event, ui) && route(ui);
+    // A release always reaches input, whatever the route did with it.
+    const bool release = event.type != SL_INPUT_EVENT_GAMEPAD_AXIS && !pressed;
+    if (d.input.id && (!taken || release)) {
+        sl_input_device_event(d.input, &event);
+        (void)d.told.record(event);
+    }
+    if (taken)
+        follow_wants(pump_ns);
+    // A press or motion the route took counts as held only while the route takes the device's input, so catching
+    // up never hands input what the route took: the toggle key's press that hides the overlay stays the overlay's.
+    if (!taken || release || (wants_ & wants_bit(d.kind)))
+        (void)d.held.record(event);
+}
+
+bool WindowSystem::route(const sl_ui_event& event) { return g_route && g_route->handle(event) != 0; }
+
+void WindowSystem::follow_wants(uint64_t time_ns) {
+    const uint32_t wants = g_route ? g_route->wants() : 0;
+    const uint32_t changed = wants ^ wants_;
+    wants_ = wants;
+    // Starting to take a device's input, input lets go of what it was told the device holds; stopping, it is told
+    // what the device holds now.
+    const auto follow = [&](sl_input_device_kind kind) {
+        const uint32_t bit = wants_bit(kind);
+        if (!(changed & bit))
+            return;
+        const bool taken = (wants & bit) != 0;
+        for (Device& d : devices_)
+            if (d.backend_id && d.kind == kind)
+                tell(d, taken ? Held{} : d.held, time_ns);
+    };
+    if (changed & SL_UI_WANTS_KEYBOARD) {
+        const bool on = (wants & SL_UI_WANTS_KEYBOARD) != 0;
+        windows_.for_each([on](uint32_t, Window& w) {
+            if (!w.is_virtual)
+                platform::text_input(w.id, on);
+        });
+    }
+    follow(SL_INPUT_DEVICE_KEYBOARD);
+    follow(SL_INPUT_DEVICE_GAMEPAD);
+}
+
+void WindowSystem::tell(Device& d, const Held& target, uint64_t time_ns) {
+    if (!d.input.id)
+        return;
+    const auto send = [&](sl_input_event_type type, uint32_t code, int32_t value) {
+        const sl_input_event event{time_ns, static_cast<uint16_t>(type), static_cast<uint16_t>(code), value};
+        sl_input_device_event(d.input, &event);
+    };
+    for (uint32_t word = 0; word < SL_INPUT_KEY_COUNT / 64; ++word)
+        for (uint64_t diff = d.told.keys[word] ^ target.keys[word]; diff; diff &= diff - 1) {
+            const uint32_t bit = static_cast<uint32_t>(std::countr_zero(diff));
+            send(SL_INPUT_EVENT_KEY, word * 64 + bit, (target.keys[word] >> bit) & 1 ? 1 : 0);
+        }
+    for (uint32_t diff = d.told.buttons ^ target.buttons; diff; diff &= diff - 1) {
+        const uint32_t button = static_cast<uint32_t>(std::countr_zero(diff));
+        send(SL_INPUT_EVENT_GAMEPAD_BUTTON, button, (target.buttons >> button) & 1 ? 1 : 0);
+    }
+    for (uint32_t axis = 0; axis < Held::axis_count; ++axis)
+        if (d.told.axes[axis] != target.axes[axis])
+            send(SL_INPUT_EVENT_GAMEPAD_AXIS, axis, target.axes[axis]);
+    d.told = target;
+}
+
+void WindowSystem::update_pointer() {
+    bool hide = false;
+    if (const Window* w = windows_.get(bound_); w && !w->is_virtual && wants_ == 0) {
+        platform::WindowState state;
+        hide = platform::window_state(w->id, &state) && state.mode != platform::WindowMode::windowed;
+    }
+    if (hide != pointer_hidden_) {
+        pointer_hidden_ = hide;
+        platform::show_pointer(!hide);
+    }
 }
 
 sl_result WindowSystem::pump() {
@@ -357,6 +630,8 @@ sl_result WindowSystem::pump() {
                     attach(d, now);
         }
     }
+
+    follow_wants(TimeMap::now().rt_now);
 
     platform::Event events[poll_batch];
     for (uint32_t poll = 0; poll < max_polls; ++poll) {
@@ -388,12 +663,39 @@ sl_result WindowSystem::pump() {
                 }
                 break;
             case platform::EventKind::input:
-                if (const Device* d = find_device(e.device); d && d->input.id) {
+                if (Device* d = find_device(e.device)) {
                     sl_input_event event = e.input;
                     event.time_ns = map(event.time_ns);
-                    sl_input_device_event(d->input, &event);
+                    route_input(*d, event, map.rt_now);
                 }
                 break;
+            case platform::EventKind::pointer:
+            case platform::EventKind::wheel:
+            case platform::EventKind::text:
+            case platform::EventKind::window_focus: {
+                // The window system forgets the Alt keys when a window loses focus, as the overlay does its own.
+                if (e.kind == platform::EventKind::window_focus && !e.focused)
+                    alt_ = 0;
+                sl_ui_event ui{};
+                if (e.kind == platform::EventKind::pointer) {
+                    ui.type = SL_UI_EVENT_MOUSE_MOVE;
+                    ui.x = e.x;
+                    ui.y = e.y;
+                } else if (e.kind == platform::EventKind::wheel) {
+                    ui.type = SL_UI_EVENT_MOUSE_WHEEL;
+                    ui.x = -e.x; // the overlay's x is positive left
+                    ui.y = e.y;
+                } else if (e.kind == platform::EventKind::text) {
+                    ui.type = SL_UI_EVENT_TEXT;
+                    ui.text = e.text;
+                } else {
+                    ui.type = SL_UI_EVENT_FOCUS;
+                    ui.down = e.focused ? 1 : 0;
+                }
+                if (route(ui))
+                    follow_wants(map.rt_now);
+                break;
+            }
             case platform::EventKind::window_close:
                 if (Window* w = find_platform_window(e.window))
                     w->close_requested = true;
@@ -411,6 +713,7 @@ sl_result WindowSystem::pump() {
         if (count < poll_batch)
             break;
     }
+    update_pointer();
     sl_input_update();
     return SL_OK;
 }
@@ -419,6 +722,74 @@ void WindowSystem::rumble(sl_input_device device, uint64_t backend_id, float int
     const Device* d = find_device(backend_id);
     if (backend_id && d && d->input.id == device.id)
         platform::rumble(backend_id, intensity);
+}
+
+// ---- Video settings -------------------------------------------------------------------------------------------------
+
+sl_result WindowSystem::settings_bind(sl_window window) {
+    Window* w = windows_.get(window);
+    if (!w)
+        return SL_ERROR_INVALID_ARGUMENT;
+    // The defaults are the window's mode, pacing and limiter's rate as asked, when each setting is registered.
+    sl_window_info now{};
+    (void)info(window, &now);
+    if (const sl_result result = register_video_settings(now.mode, w->pacing, whole_hz(w->frame_limit));
+        result != SL_OK)
+        return result;
+    // Taken out and put back, the watch is installed once, though an earlier bind failed before installing it.
+    (void)sl_settings_remove_watch(video_watch, nullptr);
+    if (const sl_result result = sl_settings_add_watch(video_watch, nullptr); result != SL_OK)
+        return result;
+    bound_ = window;
+    apply_video_mode();
+    apply_video_pacing();
+    return SL_OK;
+}
+
+void WindowSystem::video_changed(sl_setting setting) {
+    if (same(setting, sl_settings_find(video_key::mode)))
+        apply_video_mode();
+    else if (same(setting, sl_settings_find(video_key::pacing)) ||
+             same(setting, sl_settings_find(video_key::frame_limit)))
+        apply_video_pacing();
+}
+
+void WindowSystem::apply_video_mode() {
+    const Window* w = windows_.get(bound_);
+    const sl_setting setting = sl_settings_find(video_key::mode);
+    if (!w || !setting.id)
+        return;
+    const auto mode = static_cast<sl_window_mode>(sl_settings_get_choice(setting));
+    platform::WindowState state{};
+    if (!w->is_virtual && !platform::window_state(w->id, &state))
+        return;
+    // A mode the window cannot take is logged once, and the window keeps its own: the platform logs its refusals,
+    // with their reason, and this the rest, such as a virtual window's.
+    if (to_platform(mode) == state.mode)
+        return;
+    const sl_result result = set_mode(bound_, mode, sl_display{0});
+    if (result != SL_OK && (w->is_virtual || result != SL_ERROR_UNSUPPORTED))
+        SL_WARN(log_module, "%s %u: cannot take sonar.video.mode %s: %s", w->is_virtual ? "virtual window" : "window",
+                w->is_virtual ? bound_.id : w->id, mode_names[static_cast<uint32_t>(mode)], sl_result_string(result));
+}
+
+void WindowSystem::apply_video_pacing() {
+    const sl_setting pacing = sl_settings_find(video_key::pacing);
+    const sl_setting limit = sl_settings_find(video_key::frame_limit);
+    if (!windows_.get(bound_) || !pacing.id || !limit.id)
+        return;
+    const int64_t hz = sl_settings_get_int(limit);
+    const sl_rate rate = hz > 0 ? sl_rate{static_cast<uint32_t>(hz), 1} : sl_rate{0, 0};
+    (void)set_pacing(bound_, static_cast<sl_pacing>(sl_settings_get_choice(pacing)), rate);
+}
+
+void WindowSystem::toggle_fullscreen() {
+    const Window* w = windows_.get(bound_);
+    platform::WindowState state{};
+    const bool fullscreen =
+        w && !w->is_virtual && platform::window_state(w->id, &state) && state.mode != platform::WindowMode::windowed;
+    (void)sl_settings_set_choice(sl_settings_find(video_key::mode),
+                                 static_cast<uint32_t>(fullscreen ? SL_WINDOW_WINDOWED : last_fullscreen));
 }
 
 // ---- Presentation ---------------------------------------------------------------------------------------------------

@@ -158,6 +158,41 @@ bool translate(const SDL_Event& e, uint64_t host_now, uint64_t sdl_now, Event& o
         out.device = mouse_device;
         out.input = input_event(time, SL_INPUT_EVENT_MOUSE_BUTTON, e.button.button, e.button.down ? 1 : 0);
         return true;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (e.motion.which == SDL_TOUCH_MOUSEID)
+            return false;
+        out.kind = EventKind::pointer;
+        out.window = e.motion.windowID;
+        out.x = e.motion.x;
+        out.y = e.motion.y;
+        return true;
+    case SDL_EVENT_MOUSE_WHEEL:
+        out.kind = EventKind::wheel;
+        out.window = e.wheel.windowID;
+        out.x = e.wheel.x;
+        out.y = e.wheel.y;
+        return true;
+    case SDL_EVENT_TEXT_INPUT: {
+        // SDL frees the text at a later poll: the event keeps a copy, cut before a character it cannot hold whole.
+        const char* text = e.text.text ? e.text.text : "";
+        size_t cut = std::min(std::strlen(text), sizeof(out.text) - 1);
+        if (text[cut] != '\0')
+            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+                --cut;
+        if (cut == 0)
+            return false;
+        out.kind = EventKind::text;
+        out.window = e.text.windowID;
+        std::memcpy(out.text, text, cut);
+        out.text[cut] = '\0';
+        return true;
+    }
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        out.kind = EventKind::window_focus;
+        out.window = e.window.windowID;
+        out.focused = e.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (!find_pad(e.gbutton.which) || e.gbutton.button >= SL_INPUT_GAMEPAD_BUTTON_COUNT)
@@ -311,8 +346,8 @@ uint32_t create_window(const WindowDesc& desc) {
         return 0;
     }
     const uint32_t id = SDL_GetWindowID(window);
-    if (desc.mode != WindowMode::windowed && set_window_mode(id, desc.mode, desc.display) != SL_OK)
-        SL_WARN(log_module, "window %u stays windowed", id);
+    if (desc.mode != WindowMode::windowed)
+        (void)set_window_mode(id, desc.mode, desc.display); // a refusal is logged there, and the window stays windowed
     SDL_ShowWindow(window);
     return id;
 }
@@ -328,8 +363,12 @@ sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display) {
     SDL_Window* w = window_of(window);
     if (!w)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (mode == WindowMode::windowed)
-        return SDL_SetWindowFullscreen(w, false) ? SL_OK : SL_ERROR_UNSUPPORTED;
+    if (mode == WindowMode::windowed) {
+        if (SDL_SetWindowFullscreen(w, false))
+            return SL_OK;
+        SL_WARN(log_module, "window %u: cannot leave fullscreen: %s", window, SDL_GetError());
+        return SL_ERROR_UNSUPPORTED;
+    }
     if (!display)
         display = SDL_GetDisplayForWindow(w);
     // A fullscreen window fills the display it is on.
@@ -456,6 +495,24 @@ void rumble(uint64_t device, float intensity) {
     pad->motor = motor;
     pad->rumble_sdl_ns = SDL_GetTicksNS();
     SDL_RumbleGamepad(pad->pad, motor, motor, motor ? rumble_duration_ms : 0);
+}
+
+void text_input(uint32_t window, bool on) {
+    if (SDL_Window* w = window_of(window)) {
+        if (on)
+            SDL_StartTextInput(w);
+        else
+            SDL_StopTextInput(w);
+    }
+}
+
+void show_pointer(bool on) {
+    if (!g_state.video)
+        return;
+    if (on)
+        SDL_ShowCursor();
+    else
+        SDL_HideCursor();
 }
 
 // ---- The window surface ---------------------------------------------------------------------------------------------
@@ -591,5 +648,12 @@ uint64_t audio_queued() {
     const int bytes = SDL_GetAudioStreamQueued(g_audio.stream);
     return bytes > 0 ? static_cast<uint64_t>(bytes) / g_audio.frame_bytes : 0;
 }
+
+void audio_set_gain(float gain) {
+    if (g_audio.stream)
+        SDL_SetAudioStreamGain(g_audio.stream, gain);
+}
+
+float audio_gain() { return g_audio.stream ? SDL_GetAudioStreamGain(g_audio.stream) : 0.0f; }
 
 } // namespace sonar::platform

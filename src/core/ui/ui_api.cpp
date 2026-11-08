@@ -3,6 +3,7 @@
 // Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a
 // shutdown clears the pointer before it waits for `users` to reach zero, so a call either sees no instance or
 // finishes with it before it is freed.
+#include "runtime/window.hpp"
 #include "ui/overlay.hpp"
 #include "ui/ui.hpp"
 
@@ -49,11 +50,25 @@ class Use {
     Overlay* overlay_ = nullptr;
 };
 
+// The window system's way to the overlay (runtime/window.hpp), installed while the overlay runs.
+int route_event(const sl_ui_event& event) {
+    Use u;
+    return u ? u->handle_event(event) : 0;
+}
+
+uint32_t route_wants() {
+    Use u;
+    return u ? u->wants_input() : 0;
+}
+
+constexpr EventRoute event_route{route_event, route_wants};
+
 } // namespace
 
 void ui_shutdown() {
     State& s = state();
     std::lock_guard lock(s.lifetime);
+    set_event_route(nullptr);
     Overlay* overlay = s.instance.exchange(nullptr);
     if (!overlay)
         return;
@@ -126,6 +141,7 @@ sl_result sl_ui_init(const sl_ui_desc* desc) {
     }
     overlay->set_renderer(s.default_renderer);
     s.instance.store(overlay);
+    set_event_route(&event_route);
     return SL_OK;
 }
 

@@ -391,6 +391,17 @@ SL_API sl_result sl_input_port_trigger(uint32_t port, uint32_t trigger, sl_input
 SL_API sl_result sl_input_port_set_rumble_strength(uint32_t port, float strength);
 SL_API float sl_input_port_rumble_strength(uint32_t port);
 
+/* Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay
+   shows it, on the first call, and sets every port's strength to it over 100 now and at each change:
+     sonar.input.rumble  int 0 to 100, default 100, applied at once
+   A value the settings file or the command line holds is adopted at registration. A restarted input starts every
+   port at full strength, so bind again after each sl_input_init; the setting stays registered until sl_shutdown.
+   A call after one that failed finishes what it left, and the watch is never installed twice.
+   SL_ERROR_NOT_INITIALIZED before sl_init or while input is stopped, or the registration's or the watch's error
+   (sl_settings_add_watch). Main thread, and so is a change to the setting, which sets the strengths on the thread
+   that makes it. */
+SL_API sl_result sl_input_settings_bind(void);
+
 /* ---- Game side: partitions and reads ----------------------------------------------------------------------- */
 
 /* Begins a tick whose deadline is deadline_ns (TickClock's wall_ns): every event at or before it now belongs to

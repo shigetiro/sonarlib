@@ -14,6 +14,7 @@
 #include <sonar/base/log.h>
 #include <sonar/base/rate.h>
 #include <sonar/base/time.h>
+#include <sonar/settings.h>
 
 #include <algorithm>
 #include <chrono>
@@ -58,12 +59,45 @@ class AuxScope {
     AuxScope& operator=(const AuxScope&) = delete;
 };
 
+// The device sink's gain (sl_audio_set_output_gain), kept across engines. `open` is set while a device is, so the
+// gain reaches the platform only between audio_open and audio_close.
+struct OutputGain {
+    std::mutex mutex;
+    float gain = 1.0f;
+    bool open = false;
+};
+
+OutputGain& output_gain() {
+    static OutputGain instance;
+    return instance;
+}
+
+void set_output_gain(float gain) {
+    OutputGain& out = output_gain();
+    std::lock_guard lock(out.mutex);
+    out.gain = gain;
+    if (out.open)
+        platform::audio_set_gain(gain);
+}
+
+float get_output_gain() {
+    OutputGain& out = output_gain();
+    std::lock_guard lock(out.mutex);
+    return out.gain;
+}
+
 } // namespace
 
 Engine::~Engine() {
     stop();
-    if (device_)
+    if (device_) {
+        {
+            OutputGain& out = output_gain();
+            std::lock_guard lock(out.mutex);
+            out.open = false;
+        }
         platform::audio_close();
+    }
 }
 
 sl_result Engine::init(const sl_audio_desc& desc) {
@@ -76,6 +110,13 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             result != SL_OK)
             return result;
         device_ = true;
+        {
+            // Before the device is given a frame.
+            OutputGain& out = output_gain();
+            std::lock_guard lock(out.mutex);
+            out.open = true;
+            platform::audio_set_gain(out.gain);
+        }
         desc_.output_rate = device.rate;
         device_frames_ = device.buffer_frames;
     }
@@ -730,6 +771,21 @@ sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
     return SL_OK;
 }
 
+// The volume setting (sl_audio_settings_bind), looked up by key on each use, as sl_shutdown forgets it.
+constexpr const char* volume_key = "sonar.audio.volume";
+
+// The gain is the volume's square: half the slider is a quarter of the amplitude, which sounds about half as loud.
+void apply_volume(sl_setting volume) {
+    const float level = static_cast<float>(sl_settings_get_int(volume)) / 100.0f;
+    audio::set_output_gain(level * level);
+}
+
+void volume_watch(void*, sl_setting setting) {
+    const sl_setting volume = sl_settings_find(volume_key);
+    if (volume.id != 0 && volume.id == setting.id)
+        apply_volume(volume);
+}
+
 } // namespace
 
 void audio_shutdown() {
@@ -791,6 +847,39 @@ void sl_audio_get_mix_stats(sl_audio_mix_stats* stats) {
         return;
     Use a;
     *stats = a ? a->mix_stats() : sl_audio_mix_stats{};
+}
+
+sl_result sl_audio_set_output_gain(float gain) {
+    if (std::isnan(gain))
+        return SL_ERROR_INVALID_ARGUMENT;
+    audio::set_output_gain(std::clamp(gain, 0.0f, 1.0f));
+    return SL_OK;
+}
+
+float sl_audio_output_gain(void) { return audio::get_output_gain(); }
+
+sl_result sl_audio_settings_bind(void) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!sl_settings_find(volume_key).id) {
+        sl_setting_desc desc{};
+        desc.key = volume_key;
+        desc.type = SL_SETTING_INT;
+        desc.apply = SL_SETTING_APPLY_NOW;
+        desc.label = "Volume";
+        desc.default_int = 100;
+        desc.min_int = 0;
+        desc.max_int = 100;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    // Taken out and put back, the watch is installed once, though an earlier bind failed before installing it.
+    (void)sl_settings_remove_watch(volume_watch, nullptr);
+    if (const sl_result result = sl_settings_add_watch(volume_watch, nullptr); result != SL_OK)
+        return result;
+    apply_volume(sl_settings_find(volume_key));
+    return SL_OK;
 }
 
 sl_voice sl_voice_create(void) {

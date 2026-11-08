@@ -8,7 +8,8 @@ SDL3 provides windows and display information through `include/sonar/window.h`. 
 - **High-DPI.** On unless a window opts out. Rendering uses the drawable size (`pixel_width`, `pixel_height`). Logical-to-output mapping is described in [rendering.md](rendering.md).
 - **Refresh rate.** Read per display as an exact rate, and re-read when the window moves to another display or the displays change. Variable refresh rate is reported as unknown: SDL 3.4 does not report it.
 - **Present-mode fallback.** Covered in [time-and-interpolation.md](time-and-interpolation.md).
-- **Events.** `sl_window_pump`, on the main thread, takes SDL's events: the keyboard, mouse and gamepads go to input, and window close and quit requests to the port. Input that starts after the devices appeared, or starts again, gets every device at the next pump, with the keys and buttons held at that moment.
+- **Events.** `sl_window_pump`, on the main thread, takes SDL's events: the keyboard, mouse and gamepads go to the overlay first while it runs, then to input, and window close and quit requests to the port. A press or a gamepad axis the overlay takes goes no further; every release reaches input. While the overlay wants the keyboard or the gamepads, input sees them let go, and when it stops wanting them, input gets what each device holds then, so a key still held as the overlay closes acts at once. The pointer, the wheel, typed text and window focus go to the overlay alone, and text input is on while it wants the keyboard. Input that starts after the devices appeared, or starts again, gets every device at the next pump, with the keys and buttons held at that moment.
+- **Fullscreen keys.** While a window is bound to the video settings (`sl_window_settings_bind`), F11, or Return or keypad Enter with either Alt held, switches it between windowed and the last fullscreen mode, borderless at first, through `sonar.video.mode`: the change applies at the next presented frame. The press reaches neither the overlay nor input, so Alt+Return never presses what Return is bound to. The pointer is hidden over the bound window while it is fullscreen and the overlay takes no input.
 - **Event times.** SDL stamps events on its own clock. The pump keeps each event's age as of the pump and measures it back from the runtime's clock, or from the host clock while the runtime is stopped. The error is the time between two clock reads, well under a millisecond.
 - **Virtual displays.** A window created with `SL_WINDOW_VIRTUAL` has no platform window: it is an image of a fixed size in pixels, on a display of its own with the refresh rate its descriptor gives (60 Hz by default). Each present draws into the image as into a swapchain, and `sl_window_read_pixels` reads the latest one back. It opens nothing on the desktop, even with a real video driver, so tests and port goldens use it ([validation.md](validation.md)). It presents immediately, so VSync paces with the limiter at its refresh rate, on the host clock; a deterministic run that needs no real-time pacing picks `SL_PACING_IMMEDIATE`. A present without `sl_window_frame_begin` is recorded as beginning when it was submitted.
 - **No SDL.** A build without SDL3 (`SONAR_WITH_SDL3=OFF`) keeps the API, whose initialization returns `SL_ERROR_UNSUPPORTED`; the rest of core builds and tests headless.
@@ -22,6 +23,7 @@ SDL3 gamepads, keyboard, mouse and touch. Devices can be plugged in and removed 
 - **Removal.** A controller removed during play is reported to the game as disconnected, as the console reported a pulled cable, so the game's own handling runs. Reconnecting restores it to the same port.
 - **Identity.** A gamepad's persistent id hashes its SDL GUID with its serial number, or its device path when it has none, so the same pad finds its port again after reconnecting.
 - **Rumble.** The game's motor commands (start, stop, hard stop) drive the device's rumble, scaled by a strength setting that can be zero. Devices without rumble ignore them. SDL caps one rumble request at about 65 seconds, so the backend renews a running rumble every 30 seconds.
+- **Rumble strength.** `sl_input_settings_bind` makes the strength a setting, `sonar.input.rumble`, 0 to 100, which sets every port's strength at once; 0 stops a running rumble at the next update. A restarted input starts at full strength, so the port binds again after each `sl_input_init`.
 
 ### Virtual controllers
 
@@ -297,7 +299,17 @@ The overlay (`sonar/ui.h`) starts with `sl_ui_init` after `sl_init`. It shows a 
 
 Either way, changes go through the settings API, so each applies when its apply mode says. Settings with `SL_SETTING_APPLY_TICK` show `[sim]` after their label. Hidden settings never show.
 
-Each presented frame, the port hands its input events to `sl_ui_handle_event` before the game sees them. Events the overlay takes go no further: not to `sl_input`, its recording or a replay. Then the port calls `sl_ui_frame`, after `sl_render_present` and before `sl_window_present`. With the GPU sink, each window's present draws the overlay over the game's letterboxed frame at the window's own resolution, so its text stays sharp whatever the game's resolution; a window on its software surface shows no overlay. F1 toggles the overlay unless the port names another key or none.
+The overlay sees input before the game. On the window system, `sl_ui_init` installs it in `sl_window_pump`, which routes each event to it before input ([Windows and displays](#windows-and-displays), Events); a port with a platform layer of its own hands its events to `sl_ui_handle_event` before the game sees them. Events the overlay takes go no further: not to `sl_input`, its recording or a replay. Each presented frame, the port calls `sl_ui_frame`, after `sl_render_present` and before `sl_window_present`. With the GPU sink, each window's present draws the overlay over the game's letterboxed frame at the window's own resolution, so its text stays sharp whatever the game's resolution; a window on its software surface shows no overlay. F1 toggles the overlay unless the port names another key or none.
+
+The library's settings so far, each registered by the call that binds it, which the port makes after the module it needs has started:
+
+| Key | Values | Applies | Bound by |
+|---|---|---|---|
+| `sonar.video.mode` | windowed, borderless, exclusive | next presented frame | `sl_window_settings_bind`, with the window |
+| `sonar.video.pacing` | vsync, mailbox, immediate, limiter | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.frame_limit` | 0 to 1000 Hz, 0 the display's rate | next presented frame | `sl_window_settings_bind` |
+| `sonar.audio.volume` | 0 to 100; the output gain is its square | at once | `sl_audio_settings_bind`, after `sl_init` |
+| `sonar.input.rumble` | 0 to 100, every port's rumble strength | at once | `sl_input_settings_bind`, after `sl_input_init` |
 
 Command-line flags override any setting. Changes that need resources rebuilt, such as render scale or MSAA, apply as one transaction at the start of the next presented frame.
 

@@ -89,6 +89,10 @@ int sl_window_quit_requested(void) { return g_windows && g_windows->quit_request
 
 sl_result sl_window_pump(void) { return g_windows ? g_windows->pump() : SL_ERROR_NOT_INITIALIZED; }
 
+sl_result sl_window_settings_bind(sl_window window) {
+    return g_windows ? g_windows->settings_bind(window) : SL_ERROR_NOT_INITIALIZED;
+}
+
 // ---- Presentation ---------------------------------------------------------------------------------------------------
 
 sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit) {

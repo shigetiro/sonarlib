@@ -20,6 +20,8 @@ void* native_window(uint32_t) { return nullptr; }
 uint32_t poll(Event*, uint32_t) { return 0; }
 uint32_t device_snapshot(uint64_t, uint64_t, sl_input_event*, uint32_t) { return 0; }
 void rumble(uint64_t, float) {}
+void text_input(uint32_t, bool) {}
+void show_pointer(bool) {}
 
 uint32_t surface_swap_modes(uint32_t) { return 0; }
 bool surface_set_swap(uint32_t, uint32_t) { return false; }
@@ -30,5 +32,7 @@ sl_result audio_open(const char*, uint32_t, uint32_t, AudioDevice*) { return SL_
 void audio_close() {}
 bool audio_put(const float*, uint32_t) { return false; }
 uint64_t audio_queued() { return 0; }
+void audio_set_gain(float) {}
+float audio_gain() { return 0.0f; }
 
 } // namespace sonar::platform

@@ -23,6 +23,7 @@ game ──▶ middleware sequencer (JAudio, MusyX, HSD sound, AX users)   uncha
 ## Device and threads
 
 - **Device.** SDL3 audio stream, float32, at the device rate (normally 48 kHz). Stereo first; 5.1 output later.
+- **Output gain.** The player's volume (`sl_audio_set_output_gain`, or the `sonar.audio.volume` setting through `sl_audio_settings_bind`, whose gain is the volume's square) is the stream's gain, applied after the mix. The mix statistics, their hash and the capture callback are the game's at any volume, so a volume change never changes a run's proof. The gain is kept across restarts and set on each device as it opens; the null sink ignores it.
 - **Device thread.** Pulls mixed audio. It never waits on game threads.
 - **Audio frame thread.** Calls the middleware's frame callback at the console's audio frame cadence. On the GameCube that was the audio DMA interrupt: 5 ms, or 160 samples at 32 kHz, for most games. The callback runs in interrupt context under the console CPU model ([platform.md](platform.md)), so the middleware keeps the atomicity its code assumes. It runs a few frames ahead of the device, within a latency target of 10 to 20 ms.
 - **The mix is time-based, not tick-based.** Display rate and interpolation never change it.

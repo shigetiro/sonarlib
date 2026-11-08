@@ -6,6 +6,15 @@
 // moved onto the runtime's clock, and turns input's rumble requests back into platform calls. When input starts
 // after the devices appeared, or starts again, the next pump adds every device anew (input_generation()).
 //
+// Routing. Each keyboard, mouse button and gamepad event meets the fullscreen keys first, while a window is bound
+// to the video settings (settings_bind), then the overlay through the event route (set_event_route), then input;
+// a release always reaches input. For each keyboard and gamepad the system keeps what it holds, as its events
+// said, and what input was told. The two differ only while the route takes that device's input: when the route's
+// wants turn to a device, input is told it lets go, and when they turn away, input is told the difference. A press
+// the route took counts as held only if the route still takes the device's input after it, so the difference never
+// carries one, such as the toggle key's press that hides the overlay. The pointer, the wheel, text and focus go to
+// the route alone.
+//
 // Presentation. Each window has a Pacer and a PresentTarget: the window's software surface by default, or a GPU
 // swapchain when the window has a GPU device (set_default_gpu_device, set_gpu_device). Its plan is rebuilt whenever
 // the pacing, the target, the window's display or that display's refresh rate changes.
@@ -23,11 +32,24 @@
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/input.h>
+#include <sonar/settings.h>
+#include <sonar/ui.h>
 #include <sonar/window.h>
 
 #include <cstdint>
 
 namespace sonar {
+
+// How the pump hands input to the overlay, which the runtime does not link: sl_ui_init installs one and
+// sl_ui_shutdown clears it.
+struct EventRoute {
+    int (*handle)(const sl_ui_event& event); // nonzero when the overlay took the event
+    uint32_t (*wants)();                     // SL_UI_WANTS_* bits: the devices whose input the overlay takes
+};
+
+// Installs the route every pump uses, or clears it with null. It outlives a stopped window system and a restarted
+// one. Main thread.
+void set_event_route(const EventRoute* route);
 
 class WindowSystem {
   public:
@@ -50,6 +72,11 @@ class WindowSystem {
     bool quit_requested() const { return quit_; }
 
     sl_result pump();
+
+    // sl_window_settings_bind.
+    sl_result settings_bind(sl_window window);
+    // A video setting changed in effect: applies it to the bound window. The settings watch's, on the main thread.
+    void video_changed(sl_setting setting);
 
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
     uint64_t frame_begin(sl_window window);
@@ -121,12 +148,26 @@ class WindowSystem {
         bool close_requested = false;
     };
 
+    // What a keyboard or a gamepad holds: keys and buttons down, and the first six axes' values.
+    struct Held {
+        static constexpr uint32_t axis_count = 6;
+        uint64_t keys[SL_INPUT_KEY_COUNT / 64] = {};
+        uint32_t buttons = 0;
+        int32_t axes[axis_count] = {};
+
+        // Takes in a key, gamepad button or axis event; false for one it keeps no state of.
+        bool record(const sl_input_event& event);
+    };
+    static_assert(SL_INPUT_GAMEPAD_BUTTON_COUNT <= 32, "Held::buttons holds every button");
+
     struct Device {
         uint64_t backend_id = 0; // 0: a free entry
         sl_input_device_kind kind = SL_INPUT_DEVICE_GAMEPAD;
         uint32_t caps = 0;
         uint64_t persistent_id = 0;
         sl_input_device input = {0}; // 0 while input is not running
+        Held held = {};              // as its events said; kept for keyboards and gamepads
+        Held told = {};              // as input was told
     };
 
     static constexpr uint32_t max_devices = 64;
@@ -139,10 +180,29 @@ class WindowSystem {
     void replan(Window& w);
     // Adds the device to input with what it holds now, at time_ns on the runtime's clock.
     void attach(Device& d, uint64_t time_ns);
+    // One input event, its time on the runtime's clock: through the fullscreen keys, the route and input.
+    void route_input(Device& d, const sl_input_event& event, uint64_t pump_ns);
+    // Hands the route an event of its own; true when it took it.
+    bool route(const sl_ui_event& event);
+    // Reads the route's wants, and at a change starts or stops text input and lets input let go or catch up.
+    void follow_wants(uint64_t time_ns);
+    // Tells input the difference between what it was told the device holds and `target`.
+    void tell(Device& d, const Held& target, uint64_t time_ns);
+    // The fullscreen keys' action: sonar.video.mode to windowed or back to the last fullscreen mode.
+    void toggle_fullscreen();
+    // Applies sonar.video.mode, or sonar.video.pacing with sonar.video.frame_limit, to the bound window.
+    void apply_video_mode();
+    void apply_video_pacing();
+    // Hides the pointer over the fullscreen bound window while the route wants nothing; shows it otherwise.
+    void update_pointer();
 
     bool initialized_ = false;
     bool quit_ = false;
     uint64_t input_generation_ = 0;
+    uint32_t wants_ = 0;    // the route's wants as last read
+    uint32_t alt_ = 0;      // bits of the Alt keys held: 1 left, 2 right
+    sl_window bound_ = {0}; // settings_bind's window
+    bool pointer_hidden_ = false;
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
     // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.

@@ -1,7 +1,8 @@
 // The virtual memory card (memcard.h): each slot's card in memory, every file as its GCI bytes, written through to
 // the save store, and a file a view covers in the host's layout too, once read or written. One lock guards the
 // slots; it is never held across a core os call or a callback, since raising the completion interrupt may deliver
-// it at once and its callback may call back in.
+// it at once and its callback may call back in. On a game thread reading the time is a dispatch point too, so a call
+// that dates an entry or may format a card reads it before it takes the lock and passes it in.
 #include <sonar/base/endian.h>
 #include <sonar/base/log.h>
 #include <sonar/base/string.hpp>
@@ -83,20 +84,29 @@ Kit& kit() {
 
 bool has_store() { return kit().desc.store.id != 0; }
 
+// The time that dates an entry, in seconds from 2000, read before the lock.
 uint32_t now_seconds() { return static_cast<uint32_t>(sl_os_ticks() / sl_os_time_base_hz()); }
 
 uint32_t data_blocks(const Slot& s) {
     return uint32_t{s.size_mbits} * (SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE) - SL_CARD_SYSTEM_BLOCKS;
 }
 
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+// A card's name: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-', not ending in "-f" and three
+// digits, which reads as a file save of the card its start names (file_save_name).
 bool valid_card_name(std::string_view name) {
-    if (name.empty() || name.size() > SL_MEMCARD_CARD_NAME_MAX)
+    const size_t n = name.size();
+    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX)
         return false;
     for (const char c : name) {
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+        if (!((c >= 'a' && c <= 'z') || is_digit(c) || c == '_' || c == '-'))
             return false;
     }
-    return true;
+    if (n < 5)
+        return true;
+    const std::string_view end = name.substr(n - 5);
+    return !(end.substr(0, 2) == "-f" && is_digit(end[2]) && is_digit(end[3]) && is_digit(end[4]));
 }
 
 bool valid_mbits(uint32_t mbits) {
@@ -210,7 +220,8 @@ int32_t commit_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir
     return SL_MEMCARD_READY;
 }
 
-void new_serial(Slot& s) {
+// The serial of a card formatted at `now`, in ticks, read before the lock.
+void new_serial(Slot& s, uint64_t now) {
     // An FNV-1a hash of the card's name where the card keeps its flash ID, then the format time, as a card's are.
     uint64_t hash = 0xcbf29ce484222325u;
     for (const char* c = s.name; *c; ++c)
@@ -218,9 +229,8 @@ void new_serial(Slot& s) {
     std::memset(s.serial, 0, sizeof s.serial);
     for (int i = 0; i < 8; ++i)
         s.serial[i] = static_cast<uint8_t>(hash >> (56 - 8 * i));
-    const uint64_t ticks = sl_os_ticks();
-    sl_store_be32(s.serial + 12, static_cast<uint32_t>(ticks >> 32));
-    sl_store_be32(s.serial + 16, static_cast<uint32_t>(ticks));
+    sl_store_be32(s.serial + 12, static_cast<uint32_t>(now >> 32));
+    sl_store_be32(s.serial + 16, static_cast<uint32_t>(now));
 }
 
 struct NameList {
@@ -293,14 +303,14 @@ void load_file(Slot& s, uint32_t file_no) {
     sl_save_release(save);
 }
 
-// Reads the slot's card's header from the store, or formats a new card there. False when the store fails.
-bool load_header(Slot& s, uint16_t size_mbits) {
+// Reads the slot's card's header from the store, or formats a new card there at `now`. False when the store fails.
+bool load_header(Slot& s, uint16_t size_mbits, uint64_t now) {
     sl_save save;
     const sl_result r = has_store() ? sl_save_load(kit().desc.store, s.name, &save, nullptr) : SL_ERROR_NOT_FOUND;
     if (r == SL_ERROR_NOT_FOUND) {
         s.size_mbits = size_mbits;
         s.encoding = kit().desc.encoding;
-        new_serial(s);
+        new_serial(s, now);
         return write_header(s);
     }
     if (r != SL_OK && r != SL_ERROR_IO) // SL_ERROR_IO: every copy is damaged
@@ -326,8 +336,8 @@ bool load_header(Slot& s, uint16_t size_mbits) {
 }
 
 // Reads the slot's card from the store: its header, and the file saves under its name, which a new card shows too.
-bool load_card(Slot& s, uint16_t size_mbits) {
-    if (!load_header(s, size_mbits))
+bool load_card(Slot& s, uint16_t size_mbits, uint64_t now) {
+    if (!load_header(s, size_mbits, now))
         return false;
     if (!has_store() || s.broken)
         return true;
@@ -398,9 +408,10 @@ int32_t change_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir
     return result;
 }
 
-// Writes a covered file: the bytes into its host copy, then the whole copy converted over its console bytes, as one
-// change. A refusal leaves the host copy and the console bytes as they were.
-int32_t write_covered(const Slot& s, uint32_t file_no, File& f, const void* buffer, uint32_t length, uint32_t offset) {
+// Writes a covered file, dated `time`: the bytes into its host copy, then the whole copy converted over its console
+// bytes, as one change. A refusal leaves the host copy and the console bytes as they were.
+int32_t write_covered(const Slot& s, uint32_t file_no, File& f, const void* buffer, uint32_t length, uint32_t offset,
+                      uint32_t time) {
     const bool made = f.host.empty();
     sonar::Vector<uint8_t> old;
     if (!make_host(f) || !old.assign(f.host.data() + offset, length)) {
@@ -410,7 +421,7 @@ int32_t write_covered(const Slot& s, uint32_t file_no, File& f, const void* buff
     }
     std::memcpy(f.host.data() + offset, buffer, length);
     sl_card_dir_entry changed = f.entry;
-    changed.time = now_seconds();
+    changed.time = time;
     const int32_t result = commit_converted(s, file_no, f, changed);
     if (result != SL_MEMCARD_READY) {
         if (made)
@@ -503,15 +514,15 @@ Delivery take_out(Slot& s) {
     return detached;
 }
 
-// Puts a card in the empty slot, under the lock. SL_ERROR_BUSY when the other slot holds it, SL_ERROR_IO when the
-// store cannot be read or written.
-sl_result put_in(Slot& s, const char* name, uint16_t mbits) {
+// Puts a card in the empty slot, under the lock, formatting at `now` one the store does not hold. SL_ERROR_BUSY when
+// the other slot holds it, SL_ERROR_IO when the store cannot be read or written.
+sl_result put_in(Slot& s, const char* name, uint16_t mbits, uint64_t now) {
     for (const Slot& other : kit().slots)
         if (other.inserted && std::strcmp(other.name, name) == 0)
             return SL_ERROR_BUSY; // one card cannot be in both slots
     std::memcpy(s.name, name, std::strlen(name) + 1);
     s.broken = false;
-    if (!load_card(s, mbits)) {
+    if (!load_card(s, mbits, now)) {
         clear_files(s);
         return SL_ERROR_IO;
     }
@@ -542,16 +553,16 @@ bool read_setting(uint32_t slot, sonar::String& value) {
     return true;
 }
 
-// Puts in the empty slot the card its setting names, under the lock. A name that is not a card name, that the other
-// slot holds, or whose card cannot be read leaves the slot empty, logged; a name longer than a card's is logged by its
-// first SL_MEMCARD_CARD_NAME_MAX characters. An empty name is no card.
-void put_wanted(uint32_t slot, const sonar::String& name) {
+// Puts in the empty slot the card its setting names, under the lock, as put_in. A name that is not a card name, that
+// the other slot holds, or whose card cannot be read leaves the slot empty, logged; a name longer than a card's is
+// logged by its first SL_MEMCARD_CARD_NAME_MAX characters. An empty name is no card.
+void put_wanted(uint32_t slot, const sonar::String& name, uint64_t now) {
     if (name.empty())
         return;
     char why[64];
     if (!valid_card_name(name.view())) {
         std::snprintf(why, sizeof why, "is not a card name");
-    } else if (const sl_result r = put_in(kit().slots[slot], name.c_str(), 16); r == SL_ERROR_BUSY) {
+    } else if (const sl_result r = put_in(kit().slots[slot], name.c_str(), 16, now); r == SL_ERROR_BUSY) {
         std::snprintf(why, sizeof why, "is in the other slot");
     } else if (r != SL_OK) {
         std::snprintf(why, sizeof why, "cannot be read: %s", sl_result_string(r));
@@ -626,6 +637,7 @@ void deliver(void*) {
     }
     bool marked[SL_MEMCARD_SLOTS] = {};
     Delivery detached[SL_MEMCARD_SLOTS];
+    const uint64_t now = sl_os_ticks(); // a card put in may be formatted
     {
         std::lock_guard<std::mutex> lock(k.m);
         for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
@@ -637,7 +649,7 @@ void deliver(void*) {
         }
         for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
             if (marked[slot])
-                put_wanted(slot, k.slots[slot].taken);
+                put_wanted(slot, k.slots[slot].taken, now);
     }
     for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
         if (detached[slot].pending)
@@ -675,6 +687,7 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
+    const uint64_t now = sl_os_ticks(); // a card put in may be formatted
     std::lock_guard<std::mutex> lock(k.m);
     if (k.started)
         return SL_ERROR_ALREADY_INITIALIZED;
@@ -700,7 +713,7 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     k.started = true;
     for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
         k.slots[slot].taken.swap(names[slot]);
-        put_wanted(slot, k.slots[slot].taken);
+        put_wanted(slot, k.slots[slot].taken, now);
     }
     return SL_OK;
 }
@@ -730,13 +743,14 @@ sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
     const uint16_t mbits = desc->size_mbits == 0 ? 16 : desc->size_mbits;
     if (!valid_mbits(mbits))
         return SL_ERROR_INVALID_ARGUMENT;
+    const uint64_t now = sl_os_ticks(); // the card may be formatted
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started)
         return SL_ERROR_NOT_INITIALIZED;
     Slot& s = k.slots[slot];
     if (s.inserted)
         return SL_ERROR_BUSY;
-    return put_in(s, desc->name, mbits);
+    return put_in(s, desc->name, mbits, now);
 }
 
 void sl_memcard_eject(uint32_t slot) {
@@ -860,7 +874,8 @@ int32_t sl_memcard_check(uint32_t slot, sl_memcard_callback callback, void* user
 }
 
 int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user) {
-    return run(slot, callback, user, [](Slot& s, bool*) -> int32_t {
+    const uint64_t now = sl_os_ticks();
+    return run(slot, callback, user, [now](Slot& s, bool*) -> int32_t {
         if (has_store()) {
             sonar::Vector<uint32_t> file_slots;
             if (!list_file_saves(s, file_slots))
@@ -876,7 +891,7 @@ int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* use
         }
         clear_files(s);
         s.encoding = kit().desc.encoding;
-        new_serial(s);
+        new_serial(s, now);
         if (!write_header(s))
             return SL_MEMCARD_IO_ERROR;
         s.broken = false;
@@ -926,6 +941,7 @@ int32_t sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memcard_file* o
 
 int32_t sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_memcard_file* out,
                           sl_memcard_callback callback, void* user) {
+    const uint32_t time = now_seconds();
     return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
         *started = false;
         sl_card_dir_entry entry;
@@ -950,7 +966,7 @@ int32_t sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_mem
         *started = true;
         std::memset(f.gci.data() + SL_CARD_GCI_HEADER_SIZE, 0xff, size);
         entry.reserved0 = 0xff;
-        entry.time = now_seconds();
+        entry.time = time;
         entry.icon_address = SL_CARD_ADDRESS_NONE;
         entry.comment_address = SL_CARD_ADDRESS_NONE;
         entry.permissions = SL_CARD_PERM_PUBLIC; // as the card library creates a file
@@ -1019,6 +1035,7 @@ int32_t sl_memcard_delete_slot(uint32_t slot, uint32_t file_no, sl_memcard_callb
 
 int32_t sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_name, sl_memcard_callback callback,
                           void* user) {
+    const uint32_t time = now_seconds();
     return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
         *started = false;
         sl_card_dir_entry old_key, new_key;
@@ -1034,7 +1051,7 @@ int32_t sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_n
         File& f = s.files[file_no];
         sl_card_dir_entry changed = f.entry;
         std::memcpy(changed.file_name, new_key.file_name, SL_CARD_NAME_MAX);
-        changed.time = now_seconds();
+        changed.time = time;
         return change_entry(s, file_no, f, changed);
     });
 }
@@ -1089,6 +1106,7 @@ int32_t sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32
                          sl_memcard_callback callback, void* user) {
     if (!file || (!buffer && length != 0))
         return SL_MEMCARD_FATAL_ERROR;
+    const uint32_t time = now_seconds();
     return run(file->slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
         File* f = nullptr;
         const int32_t r = transfer_file(s, *file, length, offset, SL_CARD_BLOCK_SIZE, true, &f);
@@ -1099,7 +1117,7 @@ int32_t sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32
         if (length == 0)
             return SL_MEMCARD_READY;
         if (f->view != no_view)
-            return write_covered(s, file->file_no, *f, buffer, length, offset);
+            return write_covered(s, file->file_no, *f, buffer, length, offset, time);
         // Keep the bytes the write replaces, to put them back if the store refuses it.
         sonar::Vector<uint8_t> old;
         if (!old.resize(length)) {
@@ -1110,7 +1128,7 @@ int32_t sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32
         std::memcpy(old.data(), at, length);
         std::memcpy(at, buffer, length);
         sl_card_dir_entry changed = f->entry;
-        changed.time = now_seconds();
+        changed.time = time;
         const int32_t result = commit_entry(s, file->file_no, *f, changed);
         if (result != SL_MEMCARD_READY)
             std::memcpy(at, old.data(), length);
@@ -1135,6 +1153,7 @@ int32_t sl_memcard_get_entry(uint32_t slot, uint32_t file_no, sl_card_dir_entry*
 
 int32_t sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* graphics,
                                 sl_memcard_callback callback, void* user) {
+    const uint32_t time = now_seconds();
     return run(slot, callback, user, [&](Slot& s, bool* started) -> int32_t {
         *started = false;
         if (!graphics)
@@ -1154,7 +1173,7 @@ int32_t sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_d
         changed.icon_formats = graphics->icon_formats;
         changed.icon_speeds = graphics->icon_speeds;
         changed.comment_address = graphics->comment_address;
-        changed.time = now_seconds();
+        changed.time = time;
         return change_entry(s, file_no, f, changed);
     });
 }

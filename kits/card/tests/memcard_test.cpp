@@ -1269,7 +1269,7 @@ TEST_CASE("a refused name leaves the slot empty") {
     REQUIRE(slots.ready);
     REQUIRE_EQ(slots.start(), SL_OK);
     const std::string sixty(60, 'a');
-    const char* refused[] = {"Card A", sixty.c_str(), ""};
+    const char* refused[] = {"Card A", sixty.c_str(), "card-f001", ""};
     for (const char* name : refused) {
         REQUIRE_EQ(slots.set(0, name), SL_OK);
         REQUIRE(slots.tick());
@@ -1283,10 +1283,22 @@ TEST_CASE("a refused name leaves the slot empty") {
         REQUIRE(slots.tick());
         CHECK_EQ(slots.card(0), "card-a");
     }
-    REQUIRE_EQ(slots.warnings.size(), 2u);
+    REQUIRE_EQ(slots.warnings.size(), 3u);
     CHECK_EQ(slots.warnings[0], "slot A: \"Card A\" is not a card name; the slot is left empty");
     CHECK_EQ(slots.warnings[1],
              "slot A: \"" + std::string(59, 'a') + "...\" is not a card name; the slot is left empty");
+    CHECK_EQ(slots.warnings[2], "slot A: \"card-f001\" is not a card name; the slot is left empty");
+
+    // A name ending in "-f" and three digits reads as a file save of the card its start names.
+    const sl_memcard_card_desc file_save{"card-f001", 0};
+    CHECK_EQ(sl_memcard_insert(1, &file_save), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(slots.card(1), "");
+    for (const char* name : {"card-f01", "card-fun", "card-f0001"}) {
+        const sl_memcard_card_desc card{name, 0};
+        CHECK_EQ(sl_memcard_insert(1, &card), SL_OK);
+        CHECK_EQ(slots.card(1), name);
+        sl_memcard_eject(1);
+    }
 }
 
 TEST_CASE("a long name is logged by its start") {

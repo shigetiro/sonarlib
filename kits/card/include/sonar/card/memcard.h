@@ -119,7 +119,8 @@ SL_API void sl_memcard_shutdown(void);
 #define SL_MEMCARD_CARD_NAME_MAX 59u
 
 typedef struct sl_memcard_card_desc {
-    /* The card's save name in the store: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-'. */
+    /* The card's save name in the store: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-', not
+       ending in "-f" and three digits, which name a card's file saves. */
     const char* name;
     /* For a card the store does not hold yet, which is formatted: 4, 8, 16, 32, 64 or 128; 0 means 16. */
     uint16_t size_mbits;

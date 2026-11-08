@@ -56,6 +56,42 @@ typedef enum sl_memcard_result {
 /* An operation's completion, in interrupt context. */
 typedef void (*sl_memcard_callback)(void* user, uint32_t slot, int32_t result);
 
+#define SL_MEMCARD_MAX_VIEWS 16u
+
+/* A view of the game's files whose names start with `prefix`: they stay in the console's bytes on the card, in the
+   store and in what is exported, and the game reads and writes them in the host's layout, whole or a part at a time.
+   Where two views' prefixes start a name, the longer one covers it. Another game's file, and a file no view covers,
+   is read and written as its bytes.
+
+   The kit keeps a copy of each covered file in the host's layout, made at its first read or write: zeroed, then
+   to_host from the file's console bytes. A read copies from it. A write copies into it, then to_console converts the
+   whole host copy over the file's console bytes from before the write, and the result is committed as one change. A
+   change to the file's entry that keeps it in its view (set_graphics, set_entry, set_permissions, rename) calls
+   to_console again with the new entry and commits the entry and the bytes together. The copy is dropped when the
+   file is deleted, the card formatted or ejected, the kit shut down, or a rename (set_entry changing the name or the
+   codes) moves the file to another view or to none. A refused change leaves the entry, the console bytes and the
+   host copy as they were; a host copy that cannot be allocated fails the call with SL_MEMCARD_IO_ERROR.
+
+   The view's contract:
+   - Both functions convert the whole file, `length` bytes: its blocks times SL_CARD_BLOCK_SIZE. They must not call
+     the kit, and run under its lock on the caller's thread: a game thread, or interrupt context.
+   - `entry` is the file's directory entry as it is at the call, valid only during it: its name (file_name, 32 bytes,
+     not NUL-terminated), and where its banner, icons and comment are. A game that keeps its data after its graphics
+     finds it at sl_card_graphics_layout's `data`, as the card library's offsetData.
+   - to_console keeps every console byte it does not convert, so the bytes no field names stay as the console wrote
+     them.
+   - Converting a file to the host and back gives its console bytes again, so a file read and never written exports
+     as it came.
+   - A checksum the game keeps over the file is the view's to carry: valid in the console's bytes exactly when it is
+     valid in the host's.
+   - A view converts any bytes, damaged ones included: a value it does not know stays as it is. */
+typedef struct sl_memcard_view {
+    const char* prefix; /* the game's files whose names start with this: 1 to 32 bytes */
+    void (*to_host)(void* user, const sl_card_dir_entry* entry, const void* console, void* host, uint32_t length);
+    void (*to_console)(void* user, const sl_card_dir_entry* entry, const void* host, void* console, uint32_t length);
+    void* user;
+} sl_memcard_view;
+
 typedef struct sl_memcard_desc {
     /* Where cards persist; an id of 0 keeps them in memory only, lost at shutdown or eject. */
     sl_save_store store;
@@ -64,9 +100,14 @@ typedef struct sl_memcard_desc {
     uint8_t maker_code[2];
     /* The console's character encoding, 0 ANSI or 1 Shift JIS: what format writes and mount expects. */
     uint16_t encoding;
+    /* The views of the game's files, at most SL_MEMCARD_MAX_VIEWS, copied with their prefixes at init. */
+    const sl_memcard_view* views;
+    uint32_t view_count;
 } sl_memcard_desc;
 
-/* Starts the virtual card library, with both slots empty. Requires core os started. Game thread. */
+/* Starts the virtual card library, with both slots empty. Requires core os started. SL_ERROR_INVALID_ARGUMENT for
+   more than SL_MEMCARD_MAX_VIEWS views, or a view whose prefix is empty, longer than 32 bytes or another view's, or
+   that lacks a function. Game thread. */
 SL_API sl_result sl_memcard_init(const sl_memcard_desc* desc);
 /* Ejects both cards, dropping callbacks not yet delivered, and stops. Game thread. */
 SL_API void sl_memcard_shutdown(void);

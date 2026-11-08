@@ -11,29 +11,50 @@ namespace sonar::schema {
 
 enum class Type : uint8_t { u8, s8, u16, s16, u32, s32, u64, s64, f32, f64, ptr, structure };
 enum class Policy : uint8_t { none, bytes, offset, null };
+// What a line converts: a field, a bits field's members, or a union one of its members decides.
+enum class Kind : uint8_t { field, bits, union_ };
 
 struct Bits {
     std::string member;
     uint32_t width;
+    bool is_signed; // sign-extended from its top bit
 };
 
+struct Field;
+
+// One case of a union: the values it is for, and its lines.
+struct Case {
+    std::vector<uint64_t> values; // as int64_t when the union's `by` is signed
+    std::vector<Field> fields;
+};
+
+// Every member is a path, identifiers joined by '.'. A line in a union's case is kept with its offset from the
+// structure's start and its member from the structure's type, as it is converted.
 struct Field {
-    int line;
-    Type type;
-    size_t structure;             // with Type::structure: the index of a structure declared before
+    int line = 0;
+    Kind kind = Kind::field;
+    Type type = Type::u8;         // a bits field's container; u8 for a union
+    size_t structure = 0;         // with Type::structure: the index of a structure declared before
     std::string member;           // empty for a bits field
     std::vector<uint64_t> counts; // array counts, outermost first
-    uint64_t offset;
-    Policy policy;          // offset for ptr unless null; bytes or none otherwise
-    std::vector<Bits> bits; // a bits field's members, from the most significant bit
+    uint64_t offset = 0;
+    Policy policy = Policy::none; // offset for ptr unless null; bytes or none otherwise
+    std::vector<Bits> bits;       // a bits field's members, from the most significant bit
+    uint64_t size = 0;            // a union's bytes
+    std::string by;               // a union's member that picks its case, converted by a line above it
+    bool by_signed = false;
+    std::vector<Case> cases;      // a union's cases
+    bool has_else = false;        // without one, a value no case names copies the union's bytes whole
+    std::vector<Field> otherwise; // the else's lines
 };
 
 struct Struct {
     int line;
     std::string name; // the console name
     uint64_t size;    // the console size in bytes
-    std::string type; // the port's C type
+    std::string type; // the port's C type: a structure, or a union whose member is always the same
     std::vector<Field> fields;
+    bool same; // the port's type has the console's layout, which the generated source asserts
 };
 
 struct Schema {
@@ -53,8 +74,9 @@ struct Output {
     std::string header;
 };
 
-// The converters' C source and header. The source includes the header as `header_name`; the header includes each
-// of `includes`, then sonar/base/endian.h. The prefix is a C identifier.
+// The converters' C source and header: from_console, to_console and update_console for each structure. The source
+// includes the header as `header_name`; the header includes each of `includes`, then sonar/base/endian.h. The prefix
+// is a C identifier.
 Output generate(const Schema& schema, const std::string& prefix, const std::string& header_name,
                 const std::vector<std::string>& includes);
 

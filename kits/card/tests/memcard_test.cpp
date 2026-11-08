@@ -1,6 +1,7 @@
 // The virtual memory card: the card library's results and their order, callbacks in interrupt context at the next
 // dispatch, files reached by owner and permission, and every change in the save store, where a card read back is the
 // card written.
+#include <sonar/base/endian.h>
 #include <sonar/card/memcard.h>
 #include <sonar/os.h>
 
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 extern "C" int sl_test_card_memcard_c(void);
@@ -70,12 +72,20 @@ struct Boot {
         std::memcpy(desc.game_code, game, 4);
         std::memcpy(desc.maker_code, maker, 2);
         desc.encoding = encoding;
+        desc.views = views;
+        desc.view_count = view_count;
         return sl_memcard_init(&desc);
     }
     // Restarts the kit on the same store, as the next run of the game.
     sl_result restart(uint16_t encoding = 0) {
         sl_memcard_shutdown();
         return start_kit(encoding);
+    }
+    // Restarts it with views of the game's files.
+    sl_result start_views(const sl_memcard_view* v, uint32_t count) {
+        views = v;
+        view_count = count;
+        return restart();
     }
 
     // Inserts and mounts a card, without callbacks.
@@ -105,6 +115,21 @@ struct Boot {
         REQUIRE_EQ(sl_save_write(store, &write), SL_OK);
     }
 
+    // A file save's GCI as the store holds it: what export copies. Empty when there is none.
+    std::vector<uint8_t> gci(const char* name) {
+        std::vector<uint8_t> out;
+        sl_save save;
+        if (sl_save_load(store, name, &save, nullptr) != SL_OK)
+            return out;
+        sl_save_section section;
+        if (sl_save_find_section(save, "card.gci", &section) == SL_OK) {
+            const auto* bytes = static_cast<const uint8_t*>(section.data);
+            out.assign(bytes, bytes + section.size);
+        }
+        sl_save_release(save);
+        return out;
+    }
+
     std::atomic<uint64_t> ns{0};
     sl_os_thread self{};
     sl_save_store store{0};
@@ -114,6 +139,8 @@ struct Boot {
     bool kit_ok = false;
     std::vector<Completion> done;
     std::vector<Completion> detached;
+    const sl_memcard_view* views = nullptr;
+    uint32_t view_count = 0;
 };
 
 // A GCI of another game's file of `blocks` blocks, each block's bytes its index.
@@ -134,6 +161,146 @@ std::vector<uint8_t> foreign_gci(const char* name, uint8_t permissions, uint16_t
     for (uint16_t b = 0; b < blocks; ++b)
         std::memset(gci.data() + SL_CARD_GCI_HEADER_SIZE + size_t{b} * SL_CARD_BLOCK_SIZE, b, SL_CARD_BLOCK_SIZE);
     return gci;
+}
+
+// ---- Views ----
+
+// A toy view's calls, and the console bytes its last to_console started from: the kit's console bytes, which no
+// call reads while the file is covered.
+struct ToyView {
+    int to_host = 0;
+    int to_console = 0;
+    std::vector<uint8_t> console_in;
+};
+
+// The toy layout: a file of two blocks holding a big-endian u32 at 0, a 16-bit checksum at 4 that makes the file's
+// 16-bit words sum to 0, a big-endian u16 at the second block's start, and holes the view leaves as they are.
+constexpr uint32_t toy_length = 2 * SL_CARD_BLOCK_SIZE;
+constexpr uint32_t toy_sum_at = 4;
+constexpr uint32_t toy_u16_at = SL_CARD_BLOCK_SIZE;
+
+uint16_t host16(const uint8_t* p) {
+    uint16_t v;
+    std::memcpy(&v, p, 2);
+    return v;
+}
+uint32_t host32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+void put_host16(uint8_t* p, uint16_t v) { std::memcpy(p, &v, 2); }
+void put_host32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
+
+// What a file's 16-bit words sum to: big-endian words in the console's bytes, native ones in the host's.
+uint16_t console_sum(const uint8_t* bytes, size_t length) {
+    uint16_t sum = 0;
+    for (size_t i = 0; i < length; i += 2)
+        sum = static_cast<uint16_t>(sum + sl_load_be16(bytes + i));
+    return sum;
+}
+uint16_t host_sum(const uint8_t* bytes, size_t length) {
+    uint16_t sum = 0;
+    for (size_t i = 0; i < length; i += 2)
+        sum = static_cast<uint16_t>(sum + host16(bytes + i));
+    return sum;
+}
+
+// The toy view, by hand. Its checksum carries what the words sum to, so it is valid in one layout exactly when it is
+// valid in the other.
+void toy_to_host(void* user, const sl_card_dir_entry*, const void* console, void* host, uint32_t length) {
+    ++static_cast<ToyView*>(user)->to_host;
+    const auto* c = static_cast<const uint8_t*>(console);
+    auto* h = static_cast<uint8_t*>(host);
+    put_host32(h, sl_load_be32(c));
+    put_host16(h + toy_u16_at, sl_load_be16(c + toy_u16_at));
+    put_host16(h + toy_sum_at, 0);
+    put_host16(h + toy_sum_at, static_cast<uint16_t>(console_sum(c, length) - host_sum(h, length)));
+}
+
+void toy_to_console(void* user, const sl_card_dir_entry*, const void* host, void* console, uint32_t length) {
+    auto* view = static_cast<ToyView*>(user);
+    const auto* h = static_cast<const uint8_t*>(host);
+    auto* c = static_cast<uint8_t*>(console);
+    ++view->to_console;
+    view->console_in.assign(c, c + length);
+    sl_store_be32(c, host32(h));
+    sl_store_be16(c + toy_u16_at, host16(h + toy_u16_at));
+    sl_store_be16(c + toy_sum_at, 0);
+    sl_store_be16(c + toy_sum_at, static_cast<uint16_t>(host_sum(h, length) - console_sum(c, length)));
+}
+
+// A file's host bytes in the toy layout: its holes `hole`, the fields given, and a valid checksum.
+std::vector<uint8_t> toy_host(uint32_t u32, uint16_t u16, uint8_t hole = 0) {
+    std::vector<uint8_t> host(toy_length, hole);
+    put_host32(host.data(), u32);
+    put_host16(&host[toy_u16_at], u16);
+    put_host16(&host[toy_sum_at], 0);
+    put_host16(&host[toy_sum_at], static_cast<uint16_t>(0 - host_sum(host.data(), toy_length)));
+    return host;
+}
+
+// A GCI of the game's file in the toy layout, made by hand: the u32 0x12345678, the u16 0xBEEF, a valid checksum,
+// and holes of 0xA5.
+std::vector<uint8_t> toy_gci(const char* name) {
+    sl_card_dir_entry entry{};
+    std::memcpy(entry.game_code, game, 4);
+    std::memcpy(entry.maker_code, maker, 2);
+    entry.reserved0 = 0xff;
+    std::memcpy(entry.file_name, name, std::strlen(name));
+    entry.icon_address = SL_CARD_ADDRESS_NONE;
+    entry.comment_address = SL_CARD_ADDRESS_NONE;
+    entry.permissions = SL_CARD_PERM_PUBLIC;
+    entry.block_count = 2;
+    entry.reserved1 = 0xffff;
+    std::vector<uint8_t> gci(SL_CARD_GCI_HEADER_SIZE + toy_length, 0xa5);
+    sl_card_dir_entry_encode(&entry, gci.data());
+    uint8_t* blocks = gci.data() + SL_CARD_GCI_HEADER_SIZE;
+    sl_store_be32(blocks, 0x12345678);
+    sl_store_be16(blocks + toy_u16_at, 0xbeef);
+    sl_store_be16(blocks + toy_sum_at, 0);
+    sl_store_be16(blocks + toy_sum_at, static_cast<uint16_t>(0 - console_sum(blocks, toy_length)));
+    return gci;
+}
+
+// Whether every byte of the toy layout's holes is `hole`.
+bool toy_holes(const uint8_t* bytes, uint8_t hole) {
+    for (uint32_t i = toy_sum_at + 2; i < toy_length; ++i)
+        if ((i < toy_u16_at || i >= toy_u16_at + 2) && bytes[i] != hole)
+            return false;
+    return true;
+}
+
+// The second toy view: the file's bytes as they are, but for a big-endian u16 where its data starts, after its
+// banner and icons (sl_card_graphics_layout).
+uint32_t data_at(const sl_card_dir_entry* entry) {
+    sl_card_graphics graphics;
+    sl_card_graphics_layout(entry, &graphics);
+    return graphics.data;
+}
+
+void data_to_host(void* user, const sl_card_dir_entry* entry, const void* console, void* host, uint32_t length) {
+    ++static_cast<ToyView*>(user)->to_host;
+    const uint32_t at = data_at(entry);
+    std::memcpy(host, console, length);
+    put_host16(static_cast<uint8_t*>(host) + at, sl_load_be16(static_cast<const uint8_t*>(console) + at));
+}
+
+void data_to_console(void* user, const sl_card_dir_entry* entry, const void* host, void* console, uint32_t length) {
+    auto* view = static_cast<ToyView*>(user);
+    auto* c = static_cast<uint8_t*>(console);
+    const uint32_t at = data_at(entry);
+    ++view->to_console;
+    view->console_in.assign(c, c + length);
+    std::memcpy(console, host, length);
+    sl_store_be16(c + at, host16(static_cast<const uint8_t*>(host) + at));
+}
+
+// The blocks of a GCI, or none.
+std::vector<uint8_t> blocks_of(const std::vector<uint8_t>& gci) {
+    if (gci.size() < SL_CARD_GCI_HEADER_SIZE)
+        return {};
+    return std::vector<uint8_t>(gci.begin() + SL_CARD_GCI_HEADER_SIZE, gci.end());
 }
 
 } // namespace
@@ -601,6 +768,330 @@ TEST_CASE("without a store the cards live in memory") {
     sl_memcard_eject(0);
     REQUIRE(boot.mount());
     CHECK_EQ(sl_memcard_open(0, "save", nullptr), SL_MEMCARD_NO_FILE);
+}
+
+TEST_CASE("a view's file reads in the host's layout, a part at a time") {
+    ToyView toy;
+    const sl_memcard_view views[] = {{"toy", toy_to_host, toy_to_console, &toy}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    const std::vector<uint8_t> gci = toy_gci("toy-save");
+    boot.put_section("card-a-f000", "card.gci", gci.data(), gci.size());
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_open(0, "toy-save", &file), SL_MEMCARD_READY);
+
+    // The second block's u16 first, without a read of the first block.
+    uint8_t part[SL_MEMCARD_READ_SIZE];
+    CHECK_EQ(sl_memcard_read(&file, part, sizeof part, toy_u16_at, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(host16(part), 0xbeef);
+    CHECK_EQ(part[2], 0); // a hole, as to_host leaves it
+    CHECK_EQ(sl_memcard_read(&file, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(host32(part), 0x12345678u);
+    CHECK_EQ(part[toy_sum_at + 2], 0);
+    std::vector<uint8_t> host(toy_length);
+    CHECK_EQ(sl_memcard_read(&file, host.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(host_sum(host.data(), toy_length), 0); // the checksum valid in the host's layout too
+    CHECK(toy_holes(host.data(), 0));
+    CHECK_EQ(toy.to_host, 1); // one host copy serves every read
+    CHECK_EQ(toy.to_console, 0);
+}
+
+TEST_CASE("a write converts the whole file and keeps the console bytes no field covers") {
+    ToyView toy;
+    const sl_memcard_view views[] = {{"toy", toy_to_host, toy_to_console, &toy}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    const std::vector<uint8_t> gci = toy_gci("toy-save");
+    boot.put_section("card-a-f000", "card.gci", gci.data(), gci.size());
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_open(0, "toy-save", &file), SL_MEMCARD_READY);
+    std::vector<uint8_t> host(toy_length);
+    REQUIRE_EQ(sl_memcard_read(&file, host.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+
+    // Block 1 alone, with a new u16; the game keeps its words' sum with a word of its own beside it.
+    put_host16(&host[toy_u16_at], 0x1234);
+    put_host16(&host[toy_u16_at + 2], static_cast<uint16_t>(0xbeef - 0x1234));
+    REQUIRE_EQ(host_sum(host.data(), toy_length), 0);
+    CHECK_EQ(
+        sl_memcard_write(&file, &host[SL_CARD_BLOCK_SIZE], SL_CARD_BLOCK_SIZE, SL_CARD_BLOCK_SIZE, nullptr, nullptr),
+        SL_MEMCARD_READY);
+    std::vector<uint8_t> console = blocks_of(boot.gci("card-a-f000"));
+    REQUIRE_EQ(console.size(), toy_length);
+    CHECK_EQ(sl_load_be16(&console[toy_u16_at]), 0x1234);
+    CHECK_EQ(sl_load_be32(console.data()), 0x12345678u);
+    CHECK(toy_holes(console.data(), 0xa5)); // both blocks' holes as the console wrote them
+    CHECK_EQ(console_sum(console.data(), toy_length), 0);
+
+    // Written again with a wrong checksum: the console's is wrong by as much.
+    put_host16(&host[toy_sum_at], static_cast<uint16_t>(host16(&host[toy_sum_at]) + 1));
+    CHECK_EQ(sl_memcard_write(&file, host.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    console = blocks_of(boot.gci("card-a-f000"));
+    REQUIRE_EQ(console.size(), toy_length);
+    CHECK_EQ(console_sum(console.data(), toy_length), 1);
+    CHECK(toy_holes(console.data(), 0xa5));
+    CHECK_EQ(toy.to_host, 1);
+    CHECK_EQ(toy.to_console, 2);
+}
+
+TEST_CASE("a file read and never written exports as it came") {
+    ToyView toy;
+    const sl_memcard_view views[] = {{"toy", toy_to_host, toy_to_console, &toy}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    const std::vector<uint8_t> gci = toy_gci("toy-save");
+    boot.put_section("card-a-f000", "card.gci", gci.data(), gci.size());
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_open(0, "toy-save", &file), SL_MEMCARD_READY);
+    std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE);
+    CHECK_EQ(sl_memcard_read(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_read(&file, block.data(), SL_CARD_BLOCK_SIZE, SL_CARD_BLOCK_SIZE, nullptr, nullptr),
+             SL_MEMCARD_READY);
+    CHECK_EQ(toy.to_host, 1);
+    sl_memcard_eject(0);
+    CHECK(boot.gci("card-a-f000") == gci);
+}
+
+TEST_CASE("a file comes back the same after a write, an eject and an insert") {
+    ToyView toy;
+    const sl_memcard_view views[] = {{"toy", toy_to_host, toy_to_console, &toy}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "toy-save", toy_length, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    const std::vector<uint8_t> written = toy_host(0xcafef00d, 0x0102, 0x77);
+    CHECK_EQ(sl_memcard_write(&file, written.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+
+    sl_memcard_eject(0);
+    REQUIRE(boot.mount());
+    REQUIRE_EQ(sl_memcard_open(0, "toy-save", &file), SL_MEMCARD_READY);
+    std::vector<uint8_t> host(toy_length);
+    CHECK_EQ(sl_memcard_read(&file, host.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(host32(host.data()), 0xcafef00du);
+    CHECK_EQ(host16(&host[toy_u16_at]), 0x0102);
+    CHECK_EQ(host_sum(host.data(), toy_length), 0);
+    CHECK(toy_holes(host.data(), 0)); // the game's 0x77 never reached the console
+    CHECK_EQ(toy.to_host, 2);         // the write's copy, and the one after the insert
+}
+
+TEST_CASE("which view covers a file") {
+    ToyView toy, longer;
+    const sl_memcard_view views[] = {{"toy", toy_to_host, toy_to_console, &toy},
+                                     {"toy-long", toy_to_host, toy_to_console, &longer}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 2), SL_OK);
+    const std::vector<uint8_t> party = foreign_gci("toy-party", SL_CARD_PERM_PUBLIC, 2);
+    boot.put_section("card-a-f009", "card.gci", party.data(), party.size());
+    REQUIRE(boot.mount());
+    sl_memcard_file one{}, two{}, plain{}, foreign{};
+    REQUIRE_EQ(sl_memcard_create(0, "toy-1", toy_length, &one, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_create(0, "toy-long-1", toy_length, &two, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_create(0, "plain", toy_length, &plain, nullptr, nullptr), SL_MEMCARD_READY);
+    uint8_t part[SL_MEMCARD_READ_SIZE];
+
+    // The longer prefix wins.
+    CHECK_EQ(sl_memcard_read(&two, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(longer.to_host, 1);
+    CHECK_EQ(toy.to_host, 0);
+    CHECK_EQ(sl_memcard_read(&one, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(toy.to_host, 1);
+    CHECK_EQ(longer.to_host, 1);
+
+    // A file no view covers, and another game's public file under a view's prefix, read as their bytes.
+    CHECK_EQ(sl_memcard_read(&plain, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(part[toy_sum_at + 2], 0xff);
+    REQUIRE_EQ(sl_memcard_open_slot(0, 9, &foreign), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_read(&foreign, part, sizeof part, SL_CARD_BLOCK_SIZE, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(part[0], 1);
+    CHECK_EQ(toy.to_host + longer.to_host, 2);
+
+    // A rename within one prefix keeps the host copy, and converts again.
+    const std::vector<uint8_t> written = toy_host(0xcafef00d, 0x0102);
+    CHECK_EQ(sl_memcard_write(&one, written.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_rename(0, "toy-1", "toy-2", nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(toy.to_console, 2);
+    std::vector<uint8_t> host(toy_length);
+    CHECK_EQ(sl_memcard_read(&one, host.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(host == written);
+    CHECK_EQ(toy.to_host, 1);
+
+    // A rename to another view's prefix, then to a name no view covers.
+    CHECK_EQ(sl_memcard_rename(0, "toy-2", "toy-long-2", nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_read(&one, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(host32(part), 0xcafef00du);
+    CHECK_EQ(longer.to_host, 2);
+    CHECK_EQ(toy.to_console, 2);
+    CHECK_EQ(sl_memcard_rename(0, "toy-long-2", "plain-2", nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_read(&one, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_load_be32(part), 0xcafef00du);
+    CHECK_EQ(longer.to_console, 0);
+
+    // Another game's codes take the file out of every view.
+    CHECK_EQ(sl_memcard_write(&two, written.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    sl_card_dir_entry entry{};
+    REQUIRE_EQ(sl_memcard_get_entry(0, two.file_no, &entry), SL_MEMCARD_READY);
+    std::memcpy(entry.game_code, "GMPE", 4);
+    CHECK_EQ(sl_memcard_set_entry(0, two.file_no, &entry, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_open_slot(0, two.file_no, &foreign), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_read(&foreign, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_load_be32(part), 0xcafef00du);
+    CHECK_EQ(longer.to_host, 2);
+    CHECK_EQ(longer.to_console, 1);
+}
+
+TEST_CASE("an entry change converts the file again") {
+    ToyView data;
+    const sl_memcard_view views[] = {{"dat", data_to_host, data_to_console, &data}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "dat-save", toy_length, &file, nullptr, nullptr), SL_MEMCARD_READY);
+
+    // The file's data will start after a C8 banner and one C8 icon at 0, with their palettes; it is written first.
+    sl_card_dir_entry graphics{};
+    graphics.banner_format = SL_CARD_GRAPHIC_C8;
+    graphics.icon_address = 0;
+    graphics.icon_formats = SL_CARD_GRAPHIC_C8;
+    graphics.comment_address = SL_CARD_ADDRESS_NONE;
+    const uint32_t at = data_at(&graphics);
+    REQUIRE_EQ(at, 96u * 32 + 512 + 32 * 32 + 512);
+    std::vector<uint8_t> host(toy_length);
+    for (size_t i = 0; i < host.size(); ++i)
+        host[i] = static_cast<uint8_t>(i * 7 + 1);
+    put_host16(&host[at], 0x1234);
+    CHECK_EQ(sl_memcard_write(&file, host.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    std::vector<uint8_t> console = blocks_of(boot.gci("card-a-f000"));
+    REQUIRE_EQ(console.size(), toy_length);
+    CHECK_EQ(sl_load_be16(console.data()), host16(host.data())); // no graphics yet: the data starts at 0
+    CHECK(std::memcmp(&console[2], &host[2], toy_length - 2) == 0);
+
+    CHECK_EQ(sl_memcard_set_graphics(0, file.file_no, &graphics, nullptr, nullptr), SL_MEMCARD_READY);
+    console = blocks_of(boot.gci("card-a-f000"));
+    REQUIRE_EQ(console.size(), toy_length);
+    CHECK_EQ(sl_load_be16(&console[at]), 0x1234);
+    CHECK(std::memcmp(console.data(), host.data(), at) == 0); // the first two bytes the written ones again
+    CHECK(std::memcmp(&console[at + 2], &host[at + 2], toy_length - at - 2) == 0);
+    std::vector<uint8_t> read(toy_length);
+    CHECK_EQ(sl_memcard_read(&file, read.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(read == host);
+    CHECK_EQ(data.to_host, 1);
+    CHECK_EQ(data.to_console, 2);
+
+    // A file with no host copy gets one first, from the entry before the change; the same layout gives the same
+    // bytes again.
+    sl_memcard_eject(0);
+    REQUIRE(boot.mount());
+    CHECK_EQ(sl_memcard_set_permissions(0, file.file_no, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(data.to_host, 2);
+    CHECK_EQ(data.to_console, 3);
+    CHECK(blocks_of(boot.gci("card-a-f000")) == console);
+
+    // Refused, the change leaves the entry and both copies as they were.
+    sl_card_dir_entry before{}, after{};
+    REQUIRE_EQ(sl_memcard_get_entry(0, file.file_no, &before), SL_MEMCARD_READY);
+    sl_save_store_close(boot.store);
+    boot.store = sl_save_store{0};
+    sl_card_dir_entry none = graphics;
+    none.icon_address = SL_CARD_ADDRESS_NONE;
+    boot.set_seconds(500);
+    CHECK_EQ(sl_memcard_set_graphics(0, file.file_no, &none, nullptr, nullptr), SL_MEMCARD_IO_ERROR);
+    REQUIRE_EQ(sl_memcard_get_entry(0, file.file_no, &after), SL_MEMCARD_READY);
+    CHECK(std::memcmp(&before, &after, sizeof before) == 0);
+    CHECK_EQ(sl_memcard_read(&file, read.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(read == host);
+    CHECK_EQ(sl_memcard_set_permissions(0, file.file_no, 0, nullptr, nullptr), SL_MEMCARD_IO_ERROR);
+    CHECK(data.console_in == console); // where the next conversion starts: the console bytes from before
+}
+
+TEST_CASE("a refused write leaves both copies") {
+    ToyView toy;
+    const sl_memcard_view views[] = {{"toy", toy_to_host, toy_to_console, &toy}};
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE_EQ(boot.start_views(views, 1), SL_OK);
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "toy-save", toy_length, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    const std::vector<uint8_t> written = toy_host(0x11111111, 0x2222);
+    CHECK_EQ(sl_memcard_write(&file, written.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    const std::vector<uint8_t> console = blocks_of(boot.gci("card-a-f000"));
+    REQUIRE_EQ(console.size(), toy_length);
+    sl_save_store_close(boot.store);
+    boot.store = sl_save_store{0};
+
+    const std::vector<uint8_t> changed = toy_host(0x33333333, 0x4444, 0x55);
+    CHECK_EQ(
+        sl_memcard_write(&file, &changed[SL_CARD_BLOCK_SIZE], SL_CARD_BLOCK_SIZE, SL_CARD_BLOCK_SIZE, nullptr, nullptr),
+        SL_MEMCARD_IO_ERROR);
+    std::vector<uint8_t> host(toy_length);
+    CHECK_EQ(sl_memcard_read(&file, host.data(), toy_length, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(host == written);
+    CHECK_EQ(sl_memcard_write(&file, changed.data(), toy_length, 0, record, &boot.done), SL_MEMCARD_READY);
+    boot.dispatch();
+    REQUIRE_EQ(boot.done.size(), 1u);
+    CHECK_EQ(boot.done[0].result, SL_MEMCARD_IO_ERROR);
+    CHECK(toy.console_in == console); // where the next conversion starts: the console bytes from before
+}
+
+TEST_CASE("views are checked at init") {
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    ToyView toy;
+    const sl_memcard_view view{"toy", toy_to_host, toy_to_console, &toy};
+    const std::string longest(SL_CARD_NAME_MAX, 'a');
+    const std::string too_long(SL_CARD_NAME_MAX + 1, 'a');
+    sl_memcard_view bad = view;
+    bad.prefix = "";
+    CHECK_EQ(boot.start_views(&bad, 1), SL_ERROR_INVALID_ARGUMENT);
+    bad.prefix = nullptr;
+    CHECK_EQ(boot.start_views(&bad, 1), SL_ERROR_INVALID_ARGUMENT);
+    bad.prefix = too_long.c_str();
+    CHECK_EQ(boot.start_views(&bad, 1), SL_ERROR_INVALID_ARGUMENT);
+    bad.prefix = longest.c_str();
+    CHECK_EQ(boot.start_views(&bad, 1), SL_OK);
+    bad = view;
+    bad.to_host = nullptr;
+    CHECK_EQ(boot.start_views(&bad, 1), SL_ERROR_INVALID_ARGUMENT);
+    bad = view;
+    bad.to_console = nullptr;
+    CHECK_EQ(boot.start_views(&bad, 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(boot.start_views(nullptr, 1), SL_ERROR_INVALID_ARGUMENT);
+
+    // A prefix twice, by its bytes.
+    const std::string again = "toy";
+    sl_memcard_view twice[2] = {view, view};
+    twice[1].prefix = again.c_str();
+    CHECK_EQ(boot.start_views(twice, 2), SL_ERROR_INVALID_ARGUMENT);
+    twice[1].prefix = "toy-";
+    CHECK_EQ(boot.start_views(twice, 2), SL_OK);
+
+    std::vector<std::string> prefixes;
+    for (uint32_t i = 0; i <= SL_MEMCARD_MAX_VIEWS; ++i)
+        prefixes.push_back("toy" + std::to_string(i));
+    std::vector<sl_memcard_view> many(SL_MEMCARD_MAX_VIEWS + 1, view);
+    for (size_t i = 0; i < many.size(); ++i)
+        many[i].prefix = prefixes[i].c_str();
+    CHECK_EQ(boot.start_views(many.data(), SL_MEMCARD_MAX_VIEWS + 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(boot.start_views(many.data(), SL_MEMCARD_MAX_VIEWS), SL_OK);
+
+    // The views are copied: their prefixes need not outlive init.
+    prefixes.assign(prefixes.size(), std::string(SL_CARD_NAME_MAX, 'z'));
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "toy15", toy_length, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    uint8_t part[SL_MEMCARD_READ_SIZE];
+    CHECK_EQ(sl_memcard_read(&file, part, sizeof part, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(toy.to_host, 1);
 }
 
 TEST_CASE("the kit starts once, after core os") {

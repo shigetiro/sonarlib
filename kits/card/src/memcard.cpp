@@ -1,6 +1,7 @@
 // The virtual memory card (memcard.h): each slot's card in memory, every file as its GCI bytes, written through to
-// the save store. One lock guards the slots; it is never held across a core os call or a callback, since raising the
-// completion interrupt may deliver it at once and its callback may call back in.
+// the save store, and a file a view covers in the host's layout too, once read or written. One lock guards the
+// slots; it is never held across a core os call or a callback, since raising the completion interrupt may deliver
+// it at once and its callback may call back in.
 #include <sonar/base/endian.h>
 #include <sonar/base/log.h>
 #include <sonar/base/vector.hpp>
@@ -20,11 +21,14 @@ constexpr uint32_t section_version = 1;
 constexpr size_t header_bytes = 32 + 2 + 2 + 2;        // serial, device ID, size in megabits, encoding
 constexpr size_t max_card_name = SL_SAVE_MAX_NAME - 5; // room for "-f<slot>"
 constexpr uint8_t settable_permissions = SL_CARD_PERM_PUBLIC | SL_CARD_PERM_NO_COPY | SL_CARD_PERM_NO_MOVE;
+constexpr uint32_t no_view = SL_MEMCARD_MAX_VIEWS;
 
 struct File {
     bool used = false;
     sl_card_dir_entry entry{};
-    sonar::Vector<uint8_t> gci; // the entry's 64 bytes, kept encoded from `entry` when written, then the blocks
+    sonar::Vector<uint8_t> gci;  // the entry's 64 bytes, kept encoded from `entry` when written, then the blocks
+    uint32_t view = no_view;     // the view covering the file, kept with `entry`, or no_view
+    sonar::Vector<uint8_t> host; // the blocks in the view's host layout, once read or written; empty before
 };
 
 struct Delivery {
@@ -56,8 +60,10 @@ struct Slot {
 struct Kit {
     std::mutex m;
     bool started = false;
-    sl_memcard_desc desc{};
+    sl_memcard_desc desc{}; // its views are `views`
     sl_os_irq irq{};
+    sl_memcard_view views[SL_MEMCARD_MAX_VIEWS] = {}; // each prefix is its `prefixes` entry
+    char prefixes[SL_MEMCARD_MAX_VIEWS][SL_CARD_NAME_MAX + 1] = {};
     Slot slots[SL_MEMCARD_SLOTS];
 };
 
@@ -102,6 +108,24 @@ bool owns(const sl_card_dir_entry& e) {
 }
 
 bool readable(const sl_card_dir_entry& e) { return owns(e) || (e.permissions & SL_CARD_PERM_PUBLIC) != 0; }
+
+// The view covering a file: the game's, its name starting with the longest of the views' prefixes. no_view when no
+// view does. Prefixes differ, so two of one length never both start a name.
+uint32_t view_of(const sl_card_dir_entry& e) {
+    const Kit& k = kit();
+    if (!owns(e))
+        return no_view;
+    uint32_t view = no_view;
+    size_t longest = 0;
+    for (uint32_t i = 0; i < k.desc.view_count; ++i) {
+        const size_t n = std::strlen(k.prefixes[i]);
+        if (n > longest && std::memcmp(e.file_name, k.prefixes[i], n) == 0) {
+            view = i;
+            longest = n;
+        }
+    }
+    return view;
+}
 
 // The entry naming the game's file `name`, for comparing; false when the name is longer than a card's.
 bool name_entry(const char* name, sl_card_dir_entry* out) {
@@ -255,6 +279,7 @@ void load_file(Slot& s, uint32_t file_no) {
     } else {
         std::memcpy(f.gci.data(), section.data, section.size);
         f.entry = entry;
+        f.view = view_of(entry);
         f.used = true;
         s.used_blocks += entry.block_count;
     }
@@ -308,11 +333,85 @@ bool load_card(Slot& s, uint16_t size_mbits) {
 }
 
 void clear_files(Slot& s) {
-    for (File& f : s.files) {
-        f.used = false;
-        f.gci = sonar::Vector<uint8_t>();
-    }
+    for (File& f : s.files)
+        f = File{};
     s.used_blocks = 0;
+}
+
+// ---- Views ----
+
+uint32_t file_bytes(const File& f) { return uint32_t{f.entry.block_count} * SL_CARD_BLOCK_SIZE; }
+
+// Makes a covered file's host copy, unless it has one: zeroed, then converted from its console bytes with its entry.
+// False when it cannot be allocated.
+bool make_host(File& f) {
+    if (!f.host.empty())
+        return true;
+    if (!f.host.resize(file_bytes(f))) // value-initialized: zeroed
+        return false;
+    const sl_memcard_view& v = kit().views[f.view];
+    v.to_host(v.user, &f.entry, f.gci.data() + SL_CARD_GCI_HEADER_SIZE, f.host.data(), file_bytes(f));
+    return true;
+}
+
+// Commits an entry change to a covered file with its console bytes converted again, over a copy of them, from its
+// host copy and the changed entry: one change, which leaves the entry and the bytes as they were when refused.
+int32_t commit_converted(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
+    sonar::Vector<uint8_t> gci;
+    if (!gci.assign(f.gci.data(), f.gci.size()))
+        return SL_MEMCARD_IO_ERROR;
+    const sl_memcard_view& v = kit().views[f.view];
+    v.to_console(v.user, &changed, f.host.data(), gci.data() + SL_CARD_GCI_HEADER_SIZE, file_bytes(f));
+    gci.swap(f.gci);
+    const int32_t result = commit_entry(s, file_no, f, changed);
+    if (result != SL_MEMCARD_READY)
+        gci.swap(f.gci); // the old bytes, their entry still encoded
+    return result;
+}
+
+// Commits a change to the game's file's entry. A covered file the change keeps in its view is converted again with
+// the new entry, from a host copy made first from the old one when it has none. A file the change moves to another
+// view or to none drops its host copy. A refusal leaves the entry, the bytes and the host copy as they were.
+int32_t change_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
+    const uint32_t view = view_of(changed);
+    if (view == no_view || view != f.view) {
+        const int32_t result = commit_entry(s, file_no, f, changed);
+        if (result == SL_MEMCARD_READY) {
+            f.view = view;
+            f.host = sonar::Vector<uint8_t>();
+        }
+        return result;
+    }
+    const bool made = f.host.empty();
+    if (!make_host(f))
+        return SL_MEMCARD_IO_ERROR;
+    const int32_t result = commit_converted(s, file_no, f, changed);
+    if (result != SL_MEMCARD_READY && made)
+        f.host = sonar::Vector<uint8_t>();
+    return result;
+}
+
+// Writes a covered file: the bytes into its host copy, then the whole copy converted over its console bytes, as one
+// change. A refusal leaves the host copy and the console bytes as they were.
+int32_t write_covered(const Slot& s, uint32_t file_no, File& f, const void* buffer, uint32_t length, uint32_t offset) {
+    const bool made = f.host.empty();
+    sonar::Vector<uint8_t> old;
+    if (!make_host(f) || !old.assign(f.host.data() + offset, length)) {
+        if (made)
+            f.host = sonar::Vector<uint8_t>();
+        return SL_MEMCARD_IO_ERROR;
+    }
+    std::memcpy(f.host.data() + offset, buffer, length);
+    sl_card_dir_entry changed = f.entry;
+    changed.time = now_seconds();
+    const int32_t result = commit_converted(s, file_no, f, changed);
+    if (result != SL_MEMCARD_READY) {
+        if (made)
+            f.host = sonar::Vector<uint8_t>();
+        else
+            std::memcpy(f.host.data() + offset, old.data(), length);
+    }
+    return result;
 }
 
 // ---- Operations ----
@@ -404,13 +503,34 @@ void deliver(void*) {
     }
 }
 
+// Whether init takes a desc's views: at most SL_MEMCARD_MAX_VIEWS, each with both functions and a prefix of 1 to 32
+// bytes that no other view has.
+bool valid_views(const sl_memcard_desc& desc) {
+    if (desc.view_count > SL_MEMCARD_MAX_VIEWS || (desc.view_count != 0 && !desc.views))
+        return false;
+    for (uint32_t i = 0; i < desc.view_count; ++i) {
+        const sl_memcard_view& v = desc.views[i];
+        if (!v.prefix || !v.to_host || !v.to_console)
+            return false;
+        size_t n = 0;
+        while (n <= SL_CARD_NAME_MAX && v.prefix[n] != '\0')
+            ++n;
+        if (n == 0 || n > SL_CARD_NAME_MAX)
+            return false;
+        for (uint32_t j = 0; j < i; ++j)
+            if (std::strcmp(desc.views[j].prefix, v.prefix) == 0)
+                return false;
+    }
+    return true;
+}
+
 } // namespace
 
 extern "C" {
 
 sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     Kit& k = kit();
-    if (!desc)
+    if (!desc || !valid_views(*desc))
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
@@ -424,6 +544,12 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     if (k.irq.id == 0)
         return SL_ERROR_OUT_OF_MEMORY;
     k.desc = *desc;
+    for (uint32_t i = 0; i < desc->view_count; ++i) {
+        std::memcpy(k.prefixes[i], desc->views[i].prefix, std::strlen(desc->views[i].prefix) + 1);
+        k.views[i] = desc->views[i];
+        k.views[i].prefix = k.prefixes[i];
+    }
+    k.desc.views = k.views;
     k.started = true;
     return SL_OK;
 }
@@ -666,6 +792,7 @@ int32_t sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_mem
         entry.block_count = static_cast<uint16_t>(blocks);
         entry.reserved1 = 0xffff;
         f.entry = entry;
+        f.view = view_of(entry);
         if (!write_file(s, file_no, f)) {
             f.gci = sonar::Vector<uint8_t>();
             return SL_MEMCARD_IO_ERROR;
@@ -743,7 +870,7 @@ int32_t sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_n
         sl_card_dir_entry changed = f.entry;
         std::memcpy(changed.file_name, new_key.file_name, SL_CARD_NAME_MAX);
         changed.time = now_seconds();
-        return commit_entry(s, file_no, f, changed);
+        return change_entry(s, file_no, f, changed);
     });
 }
 
@@ -782,7 +909,13 @@ int32_t sl_memcard_read(const sl_memcard_file* file, void* buffer, uint32_t leng
         }
         if (length == 0)
             return SL_MEMCARD_READY;
-        std::memcpy(buffer, f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset, length);
+        if (f->view != no_view) {
+            if (!make_host(*f))
+                return SL_MEMCARD_IO_ERROR;
+            std::memcpy(buffer, f->host.data() + offset, length);
+        } else {
+            std::memcpy(buffer, f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset, length);
+        }
         return SL_MEMCARD_READY;
     });
 }
@@ -800,6 +933,8 @@ int32_t sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32
         }
         if (length == 0)
             return SL_MEMCARD_READY;
+        if (f->view != no_view)
+            return write_covered(s, file->file_no, *f, buffer, length, offset);
         // Keep the bytes the write replaces, to put them back if the store refuses it.
         sonar::Vector<uint8_t> old;
         if (!old.resize(length)) {
@@ -855,7 +990,7 @@ int32_t sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_d
         changed.icon_speeds = graphics->icon_speeds;
         changed.comment_address = graphics->comment_address;
         changed.time = now_seconds();
-        return commit_entry(s, file_no, f, changed);
+        return change_entry(s, file_no, f, changed);
     });
 }
 
@@ -876,7 +1011,7 @@ int32_t sl_memcard_set_entry(uint32_t slot, uint32_t file_no, const sl_card_dir_
         sl_card_dir_entry changed = *entry;
         changed.first_block = f.entry.first_block;
         changed.block_count = f.entry.block_count;
-        return commit_entry(s, file_no, f, changed);
+        return change_entry(s, file_no, f, changed);
     });
 }
 
@@ -893,7 +1028,7 @@ int32_t sl_memcard_set_permissions(uint32_t slot, uint32_t file_no, uint8_t perm
         File& f = s.files[file_no];
         sl_card_dir_entry changed = f.entry;
         changed.permissions = static_cast<uint8_t>((f.entry.permissions & ~settable_permissions) | permissions);
-        return commit_entry(s, file_no, f, changed);
+        return change_entry(s, file_no, f, changed);
     });
 }
 

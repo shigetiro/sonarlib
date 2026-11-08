@@ -1,5 +1,6 @@
 # The console layouts tools_schema converts (schema_test.cpp) into schema_test.h's structures: every type, arrays,
-# structures inside structures, bytes, bits and pointers, with padding between fields.
+# structures inside structures, bytes, bits and pointers, with padding between fields; member paths, unions a member
+# decides, signed bits, C bit-fields and a structure whose port type has the console's layout.
 struct Scalars size 0x38 type "test_scalars"
     u8   a_u8       0x00
     s8   a_s8       0x01
@@ -47,4 +48,110 @@ struct Node size 0x30 type "test_node"
     Pointers  links     0x08        # 0x04 to 0x07 are padding
     Bits      flags     0x18
     u16       id        0x28        # 0x2A to 0x2F are padding
+end
+
+struct Paths size 0x10 type "test_paths"
+    u16  id                 0x00
+    u8   inner.a            0x02    # an unnamed structure's member
+    s16  inner.b            0x04
+    u32  info.chain.used    0x08    # an unnamed structure inside one member of a union
+    u16  info.chain.count   0x0C
+end
+
+# One C type, two schemas: each converts its own member of the type's union.
+struct TownMemory size 8 type "test_memory"
+    u8   kind                   0x00
+    u16  place.land.land_id     0x02
+    u8   place.land.name[4]     0x04 bytes
+end
+struct IslandMemory size 8 type "test_memory"
+    u8   kind                   0x00
+    u32  place.island.furniture 0x04
+end
+
+# A union a u8 field decides, with no else: a value no case names copies its 8 bytes.
+struct Choice size 0x10 type "test_choice"
+    u8   kind       0x00
+    union u 0x04 8 by kind
+    case 1
+        u16  point.x    0       # bytes 4 to 7 of the union are not named
+        u16  point.y    2
+    case 2,0x10
+        u32  word       0       # over point.x and point.y, in another case
+    end
+    u16  tail       0x0C
+end
+
+# A union a signed bits member decides, with an else.
+struct SignedChoice size 8 type "test_signed_choice"
+    bits u8 0x00 { mode:4s flag:4 }
+    union u 0x04 4 by mode
+    case -1
+        s16  value      2
+    case -8,7
+        u8   bytes[4]   0 bytes
+    else
+        u16  halves[2]  0
+    end
+end
+
+struct QuestBase size 2 type "test_quest_base"
+    u8   kind       0x00
+    u8   level      0x01
+end
+
+# A union a member of a structure field decides, one case a structure with a union of its own, and an empty else.
+struct Quest size 0x0C type "test_quest"
+    QuestBase base  0x00
+    union info 0x04 8 by base.kind
+    case 0
+        u16  deliver.item   6
+    case 1
+        u32  find.target    0
+    case 2
+        SignedChoice nested 0
+    else
+    end
+end
+
+# Signed bits of each width from 1 to 64 in each container, padding bits in the u16 and the first u64.
+struct SignedBits size 0x18 type "test_signed_bits"
+    bits u8  0x00 { s3:3s s5:5s }
+    bits u16 0x02 { s1:1s s12:12s }
+    bits u32 0x04 { s32:32s }
+    bits u64 0x08 { s63:63s }
+    bits u64 0x10 { s64:64s }
+end
+
+# Bits members that are C bit-fields, signed and unsigned, and an enum member.
+struct Packed size 8 type "test_packed"
+    bits u8  0x00 { high:3 delta:5s }
+    bits u16 0x02 { flag:1 shape:3 wide:12s }
+    bits u32 0x04 { index:16 }              # the low 16 bits are padding
+end
+
+# A union type whose member is always the same, in an array of structure fields.
+struct MonthDay size 2 type "test_month_day"
+    u8   md.month   0
+    u8   md.day     1
+end
+struct Calendar size 8 type "test_calendar"
+    MonthDay days[3]    0x00
+    u16      year       0x06
+end
+
+# The port's type has the console's layout, which the generated source asserts.
+struct Same size 0x10 type "test_same" same
+    u16    id       0x00
+    u8     kind     0x02
+    u8     level    0x03
+    Point  origin   0x04
+    union u 0x08 4 by kind
+    case 1
+        u16  pair.a     0
+        u16  pair.b     2
+    case 2
+        u32  word       0
+    end
+    u8     name[4]  0x0C bytes
 end

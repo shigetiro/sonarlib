@@ -180,7 +180,25 @@ struct Node size 0x24 type "SNode"
 end
 ```
 
-The types are the integer widths, signed and unsigned, `f32`, `f64`, a structure declared earlier, and `ptr`, 4 bytes. `[n]` makes an array, outermost first. `bytes` copies a `u8` or `s8` array as it is; a `ptr` keeps its value, widened, in a pointer-wide member, or with `null` leaves it 0. `bits` gives an unsigned field's bits to members from the most significant bit, as the console's compiler allocated bitfields. For each structure `sl-schema` writes `<prefix>_<Name>_from_console`, which zeroes the port structure and assigns each field converted to its member's type, and `<prefix>_<Name>_to_console`, which writes the console bytes back and fails on an offset past 32 bits. The port's compiler lays out the host side, so a member the schema names wrongly fails the build, and static assertions check each array's count and each pointer's width. The output builds as C and as C++. `sonar_add_schema` (`cmake/SonarTools.cmake`) runs `sl-schema` in the importer's build and compiles the converters as C, or with `LANGUAGE CXX` as C++ for structure types only a C++ compiler reads, such as a class's nested structure. Unions, variable-length data and signed bitfield members are left to the port's convert code, and schemas made from DWARF wait for a game with DWARF to read.
+The types are the integer widths, signed and unsigned, `f32`, `f64`, a structure declared earlier, and `ptr`, 4 bytes. `[n]` makes an array, outermost first. `bytes` copies a `u8` or `s8` array as it is; a `ptr` keeps its value, widened, in a pointer-wide member, or with `null` leaves it 0. `bits` gives an unsigned field's bits to members from the most significant bit, as the console's compiler allocated bitfields. For each structure `sl-schema` writes `<prefix>_<Name>_from_console`, which zeroes the port structure and assigns each field converted to its member's type, `<prefix>_<Name>_update_console`, which writes the fields the schema names into console bytes already there and keeps every other byte, and `<prefix>_<Name>_to_console`, which zeroes the console bytes and then updates them. Both fail on an offset past 32 bits. The port's compiler lays out the host side, so a member the schema names wrongly fails the build, and static assertions check each array's count and each pointer's width. The output builds as C and as C++. `sonar_add_schema` (`cmake/SonarTools.cmake`) runs `sl-schema` in the importer's build and compiles the converters as C, or with `LANGUAGE CXX` as C++ for structure types only a C++ compiler reads, such as a class's nested structure.
+
+A port member may be a path, `a.b.c`, with array counts only after the last part, so an unnamed structure's members and one member of a union are reached without a C type of their own. Two lines may not name the same path. Two structures of a schema may name the same port type, so a structure that holds one union member in one place and another elsewhere is two schemas, and a schema's type may be a union type, its lines paths into one member, for a union whose member is always the same. A union whose member another member decides is written:
+
+```
+struct Quest size 0x0C type "SQuest"
+    QuestBase base      0x00
+    union info 0x04 8 by base.kind      # base.kind, converted above, picks the case both ways
+    case 0
+        u16 deliver.item    0           # offsets from the union's start
+    case 1,2
+        u32 find.target     0
+    else
+        u8  raw[8]          0 bytes
+    end
+end
+```
+
+`by` names an integer member that a line above the union converts, a field, a bits member or a member of a structure field, and both directions read it from the port's structure. Without `else`, a value no case names copies the union's bytes as they are, both ways; an `else` with no lines converts nothing. Unions do not nest, but a case may hold a structure field whose schema has a union of its own. `bits` reads an unsigned field, as before, and a member written `name:<width>s` is signed, sign-extended from its top bit. Bits members may be C bit-fields, in C and in C++: each is assigned a value already in its range, and the generated source turns off the conversion warnings around its functions. `struct <Name> size <n> type "<ctype>" same` asserts at build time that the port's type has the console's layout: its size, each named member's offset and each field's element size, for a port whose structures are the card's bytes on the host. Unions decided otherwise and variable-length data are left to the port's convert code, and schemas made from DWARF wait for a game with DWARF to read.
 
 The seam audit lists the remaining patterns per unit: casts between pointers and 32-bit integers, `long` in edited code, size assertions, and byte views of integers. The zkit source-port variant (D24) would report the same per function in `zkit port-plan`, which marks only readiness and the call tree. The 64-bit work is then visible before the port boots.
 

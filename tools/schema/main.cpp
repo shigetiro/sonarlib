@@ -12,10 +12,10 @@ namespace {
 void usage() {
     std::fputs("usage: sl-schema SCHEMA -o SOURCE -H HEADER --prefix PREFIX [--include HEADER]...\n"
                "\n"
-               "Writes C converters for each structure in SCHEMA: PREFIX_<Name>_from_console and\n"
-               "PREFIX_<Name>_to_console in SOURCE, declared in HEADER, which includes each --include header for\n"
-               "the port's structures. SOURCE includes HEADER by its file name. Exits 1 with the line of the first\n"
-               "error in SCHEMA, writing nothing.\n",
+               "Writes C converters for each structure in SCHEMA: PREFIX_<Name>_from_console,\n"
+               "PREFIX_<Name>_to_console and PREFIX_<Name>_update_console in SOURCE, declared in HEADER, which\n"
+               "includes each --include header for the port's structures. SOURCE includes HEADER by its file name.\n"
+               "Exits 1 with the line of the first error in SCHEMA, writing nothing.\n",
                stderr);
 }
 

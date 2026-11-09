@@ -29,6 +29,7 @@ add_library(sonar_core STATIC
     input/input_api.cpp
     input/profile.cpp
     input/replay.cpp
+    input/script.cpp
     input/synthetic_backend.cpp
     log/crash.cpp
     log/log_api.cpp

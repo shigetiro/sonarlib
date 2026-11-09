@@ -202,6 +202,15 @@ void log_shutdown() {
     s.crash_installed = false;
 }
 
+void log_program(ProgramNames& out) {
+    static_assert(ProgramNames::size == CrashInfo::name_size);
+    LogState& s = state();
+    std::lock_guard lock(s.mutex);
+    std::memcpy(out.app, s.crash.app, sizeof out.app);
+    std::memcpy(out.port_version, s.crash.port_version, sizeof out.port_version);
+    std::memcpy(out.package_version, s.crash.package_version, sizeof out.package_version);
+}
+
 } // namespace sonar
 
 using namespace sonar;

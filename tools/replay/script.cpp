@@ -6,6 +6,7 @@
 #include "input/stream.hpp"
 
 #include <cstdio>
+#include <span>
 #include <string_view>
 
 namespace sonar::replay_script {
@@ -15,11 +16,14 @@ using input::Event;
 using input::ProfileDesc;
 
 constexpr std::string_view usage = "usage: sl-replay build SCRIPT RECORDING\n"
+                                   "       sl-replay show RECORDING\n"
                                    "\n"
-                                   "Builds an input recording, SLIR version 1, from SCRIPT: a text file of a\n"
-                                   "controller's connections, presses and moves, each at a retrace (platform.md,\n"
-                                   "Replay scripts). Exits 0 when RECORDING is written, 1 when the script is\n"
-                                   "refused or a file cannot be read or written, 2 on wrong arguments.\n";
+                                   "build writes an input recording, SLIR version 2, from SCRIPT: a text file of\n"
+                                   "a controller's connections, presses and moves, each at a retrace (platform.md,\n"
+                                   "Replay scripts). show prints a recording: its counts, its start block, and\n"
+                                   "its events and settings with the tick and retrace each landed in. Exits 0 on\n"
+                                   "success, 1 when the script or the recording is refused or a file cannot be\n"
+                                   "read or written, 2 on wrong arguments.\n";
 
 // ticks times retraces-per-tick stays below it.
 constexpr uint64_t retrace_limit = uint64_t{1} << 32;
@@ -244,7 +248,7 @@ class Builder {
         view.reset(port_count_, profiles);
         if (!writer_.init())
             return fail("out of memory");
-        writer_.start({&append, &out_.bytes}, port_count_, view, view, 0);
+        writer_.start({&append, &out_.bytes, nullptr, 0}, port_count_, view, view, 0);
         return true;
     }
 
@@ -449,7 +453,156 @@ class Builder {
     input::RecordWriter writer_;
 };
 
+std::string hex(std::span<const uint8_t> bytes) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    for (const uint8_t b : bytes) {
+        out += digits[b >> 4];
+        out += digits[b & 15u];
+    }
+    return out;
+}
+
+// The partition of event n among markers' counts: the first marker whose count passes it, or "-" for none.
+std::string partition(const std::vector<uint64_t>& counts, uint64_t n) {
+    for (size_t i = 0; i < counts.size(); ++i)
+        if (counts[i] > n)
+            return std::to_string(i);
+    return "-";
+}
+
+// An event's control and what it did, named by its port's profile.
+std::string control(const ProfileDesc* profile, const Event& e) {
+    if (e.kind == input::event_connection) {
+        if (e.index == 0)
+            return "disconnected";
+        const ProfileDesc* connected = input::find_profile(static_cast<uint32_t>(e.value));
+        std::string name = connected ? connected->name : std::to_string(e.value);
+        for (char& c : name)
+            c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        return "connected " + name;
+    }
+    if (e.kind == input::event_axis) {
+        const std::string name =
+            profile && e.index < profile->axis_count ? profile->axis_names[e.index] : "axis-" + std::to_string(e.index);
+        return name + " " + std::to_string(e.value);
+    }
+    std::string name = "button-" + std::to_string(e.index);
+    for (uint32_t i = 0; profile && i < profile->button_name_count; ++i)
+        if (profile->button_names[i].bit == e.index)
+            name = profile->button_names[i].name;
+    return name + (e.value != 0 ? " down" : " up");
+}
+
+void show_pairs(std::span<const uint8_t> bytes, uint64_t count, const std::string& prefix, std::string& out) {
+    struct Lines {
+        const std::string* prefix;
+        std::string* out;
+    } lines{&prefix, &out};
+    input::read_pairs(
+        bytes, count,
+        [](void* user, std::string_view key, std::string_view value) {
+            auto& l = *static_cast<Lines*>(user);
+            *l.out += *l.prefix + std::string(key) + "=" + std::string(value) + "\n";
+        },
+        &lines);
+}
+
+// A start block's string or bytes as one word: - for none.
+std::string word(std::string_view s) { return s.empty() ? "-" : std::string(s); }
+
+void show_start(const input::RecordStart& start, std::string& out) {
+    if (start.has_program)
+        out += "program api " + std::to_string(start.api_version) + " app " + word(start.app) + " port-version " +
+               word(start.port_version) + " package-version " + word(start.package_version) + " build-id " +
+               word(hex(start.build_id)) + "\n";
+    if (start.has_packages) {
+        out += "packages " + std::to_string(start.package_count) + "\n";
+        input::read_packages(
+            start.packages, start.package_count,
+            [](void* user, const input::RecordedPackage& p) {
+                char hash[17];
+                std::snprintf(hash, sizeof hash, "%016llx", static_cast<unsigned long long>(p.tables_hash));
+                *static_cast<std::string*>(user) += "package " + std::string(p.name) + " importer " +
+                                                    std::string(p.importer) + " " + std::to_string(p.importer_version) +
+                                                    " hash " + hash + "\n";
+                return true;
+            },
+            &out);
+    }
+    if (start.has_calendar) {
+        const sl_os_calendar& c = start.calendar;
+        out += "calendar year " + std::to_string(c.year) + " month " + std::to_string(c.month) + " day " +
+               std::to_string(c.day) + " hour " + std::to_string(c.hour) + " minute " + std::to_string(c.minute) +
+               " second " + std::to_string(c.second) + " millisecond " + std::to_string(c.millisecond) +
+               " microsecond " + std::to_string(c.microsecond) + " weekday " + std::to_string(c.weekday) +
+               " year-day " + std::to_string(c.year_day) + "\n";
+    }
+    if (start.has_settings) {
+        out += "sets " + std::to_string(start.setting_count) + "\n";
+        show_pairs(start.settings, start.setting_count, "set ", out);
+    }
+    if (start.has_port)
+        out += "port-data " + std::to_string(start.port.size()) + " " + word(hex(start.port)) + "\n";
+}
+
 } // namespace
+
+bool show(const std::vector<uint8_t>& bytes, std::string& out, std::string& reason) {
+    input::RecordHead head;
+    if (const sl_result result = input::read_head(bytes.data(), bytes.size(), head); result != SL_OK) {
+        reason =
+            result == SL_ERROR_UNSUPPORTED ? "not a recording version this sl-replay reads" : "not a valid recording";
+        return false;
+    }
+    input::Player player; // checks what read_head leaves to it: every record and their counts
+    if (player.start(bytes.data(), bytes.size(), head.port_count) != SL_OK) {
+        reason = "not a valid recording";
+        return false;
+    }
+    player.stop();
+
+    // The markers' counts first: an event's tick and retrace are the markers after it.
+    std::vector<uint64_t> ticks, retraces;
+    uint64_t events = 0;
+    input::Record rec;
+    for (size_t pos = head.records; input::next_record(bytes, pos, head, rec) && rec.type != input::Record::rec_end;) {
+        if (rec.type == input::Record::rec_event)
+            ++events;
+        else if (rec.type == input::Record::rec_tick)
+            ticks.push_back((ticks.empty() ? 0 : ticks.back()) + rec.delta);
+        else if (rec.type == input::Record::rec_retrace)
+            retraces.push_back((retraces.empty() ? 0 : retraces.back()) + rec.delta);
+    }
+    out += "version " + std::to_string(head.version) + "\n";
+    out += "ports " + std::to_string(head.port_count) + "\n";
+    out += "ticks " + std::to_string(ticks.size()) + " retraces " + std::to_string(retraces.size()) + " events " +
+           std::to_string(events) + "\n";
+    show_start(head.start, out);
+
+    const ProfileDesc* profiles[SL_INPUT_MAX_PORTS] = {};
+    for (uint32_t p = 0; p < head.port_count; ++p)
+        profiles[p] = input::find_profile(head.tick.ports[p].profile);
+    uint64_t n = 0;
+    size_t tick = 0; // TICKs read so far
+    for (size_t pos = head.records; input::next_record(bytes, pos, head, rec) && rec.type != input::Record::rec_end;) {
+        if (rec.type == input::Record::rec_tick) {
+            ++tick;
+        } else if (rec.type == input::Record::rec_settings) {
+            show_pairs(rec.pairs, rec.delta,
+                       "settings tick " + (tick == 0 ? std::string("-") : std::to_string(tick - 1)) + " ", out);
+        } else if (rec.type == input::Record::rec_event) {
+            const Event& e = rec.event;
+            out += "event " + std::to_string(n) + " tick " + partition(ticks, n) + " retrace " +
+                   (n < head.lead ? std::string("-") : partition(retraces, n)) + " port " + std::to_string(e.port) +
+                   " " + control(profiles[e.port], e) + "\n";
+            if (e.kind == input::event_connection)
+                profiles[e.port] = input::find_profile(static_cast<uint32_t>(e.value));
+            ++n;
+        }
+    }
+    return true;
+}
 
 bool build(const std::string& script, Recording& out, Refusal& refusal) {
     out = Recording{};
@@ -470,6 +623,20 @@ bool build(const std::string& script, Recording& out, Refusal& refusal) {
 }
 
 int run(int argc, const char* const* argv, std::string& out, std::string& err) {
+    if (argc == 2 && std::string_view(argv[0]) == "show") {
+        const std::string recording_path = argv[1];
+        std::string text;
+        if (!read_text(recording_path, text)) {
+            err += "sl-replay: " + recording_path + ": cannot be read\n";
+            return 1;
+        }
+        std::string reason;
+        if (!show(std::vector<uint8_t>(text.begin(), text.end()), out, reason)) {
+            err += "sl-replay: " + recording_path + ": " + reason + "\n";
+            return 1;
+        }
+        return 0;
+    }
     if (argc != 3 || std::string_view(argv[0]) != "build") {
         err += usage;
         return 2;

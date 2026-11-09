@@ -441,11 +441,16 @@ SL_API sl_result sl_os_settings_set(const sl_os_settings* settings);
      sonar.system.pal60             bool
      sonar.system.clock_offset      int, hidden: the clock offset the game set
    From then until sl_shutdown the two stay in step. A change to a library setting reaches sl_os_settings_get when
-   it takes effect: at the next tick boundary, since games read these as part of the simulation, and at once for
-   the clock offset. sl_os_settings_set and sl_os_set_ticks store their values in the library settings, a zero
-   field resetting its setting to the default. The font encoding is the port's to set and has no setting. Call it
-   after sl_init and after loading the settings file, before the game boots. SL_ERROR_ALREADY_INITIALIZED when
-   bound; SL_ERROR_NOT_INITIALIZED before sl_init. Main thread. */
+   it takes effect: at the next tick boundary, since games read these as part of the simulation, the clock offset
+   too, so a recording holds each change with its tick (input.h). sl_os_settings_set and sl_os_set_ticks act at
+   once and store their values in the library settings, a zero field resetting its setting to the default; the
+   next boundary applies the stored value, which is the one already in effect. sl_os_settings_set stores only the
+   fields it changes, so writing back a field as it is in effect, as a read-modify-write of another field does,
+   leaves a command-line override (settings.h) unstored. During a replay (input.h) they act
+   at once and store nothing: the recording gives the same change at that boundary, and a replayed game leaves the
+   player's settings as they were. The font encoding is the port's to
+   set and has no setting. Call it after sl_init and after loading the settings file, before the game boots.
+   SL_ERROR_ALREADY_INITIALIZED when bound; SL_ERROR_NOT_INITIALIZED before sl_init. Main thread. */
 SL_API sl_result sl_os_settings_bind(void);
 
 /* ---- Reset ----------------------------------------------------------------------------------------------- */

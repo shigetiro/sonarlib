@@ -20,8 +20,18 @@
 // Rumble: the game side stores each port's latest command in an atomic, and any thread its strength in another;
 // update() reads them and tells the backend about devices whose motor should change.
 //
+// Settings. A recording holds the TICK settings (settings.h) with the tick boundary each change applied at, and a
+// replay hands them back there; a device script's set steps fall due at their tick's boundary. The runtime calls
+// the boundary hooks (input_boundary_before and _after), and input_api.cpp moves the values between this class
+// and the settings store, outside it.
+//
+// Locking. The game side's recording, replay and script state is under one mutex: in real time a tick boundary
+// runs outside the runtime's lock, so a retrace may begin on another thread meanwhile. Lock order: the runtime's,
+// then this one, then the settings store's.
+//
 // The methods are the C API's functions without the sl_input_ prefix, with the same arguments, results and thread
-// rules (input.h). init() comes first, once; nothing allocates after it. The library's one instance lives in
+// rules (input.h). init() comes first, once; after it, only loading a script, starting a recording or a replay,
+// and a boundary that writes a recording's SETTINGS record allocate. The library's one instance lives in
 // input_api.cpp; tests may make their own.
 #pragma once
 
@@ -29,13 +39,20 @@
 #include "input/replay.hpp"
 #include "input/stream.hpp"
 
+#include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/base/rate.h>
 #include <sonar/base/ring_buffer.hpp>
+#include <sonar/base/string.hpp>
+#include <sonar/base/vector.hpp>
 #include <sonar/input.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <span>
+#include <string_view>
 
 namespace sonar::input {
 
@@ -72,6 +89,10 @@ class Input {
     sl_result port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out) const;
     sl_result port_set_rumble_strength(uint32_t port, float strength);
     float port_rumble_strength(uint32_t port) const;
+    // Devices added and not removed.
+    uint32_t device_count() const { return devices_.size(); }
+    // Room left in the queue to the game side, for a script's events.
+    size_t queue_free() const { return queue_.capacity() - queue_.size_approx(); }
 
     // ---- Game side ------------------------------------------------------------------------------------------
     void begin_tick(uint64_t deadline_ns);
@@ -81,11 +102,52 @@ class Input {
     bool port_connected(uint32_t port, sl_input_view view) const;
     sl_result rumble(uint32_t port, sl_input_rumble_command command);
 
-    sl_result record_start(const sl_input_record_desc* desc);
-    sl_result record_stop();
-    sl_result replay_start(const void* data, size_t size);
-    void replay_stop() { player_.stop(); }
-    bool replay_active() const { return player_.active(); }
+    // Recording. record_start also takes the start block's bytes from its chunk count on, and the settings index
+    // its SETS reached (settings_tick_values), from which record_boundary goes on.
+    sl_result record_start(const sl_input_record_desc* desc, std::span<const uint8_t> start_block = {},
+                           uint32_t settings_since = 0);
+    // Ends the recording now, or with `at_boundary` at the next record_boundary.
+    sl_result record_stop(bool at_boundary = false);
+    // sl_input_record_status. Any thread.
+    sl_result record_status() const;
+    // At a tick boundary, after settings_apply(TICK): while recording, writes the SETTINGS record `collect` fills,
+    // then END when a stop waits. `collect` appends key and value strings to `out` and counts the pairs, from the
+    // settings index it is given, which it moves on; false when out of memory, which fails the recording. It runs
+    // under this class's lock and must not call input.
+    using CollectFn = bool (*)(void* user, uint32_t& since, ByteWriter& out, uint64_t& count);
+    void record_boundary(CollectFn collect, void* user);
+    // When the runtime stops: a stop waiting for a boundary that won't come ends the recording now.
+    void record_end_waiting();
+
+    // Replay. `begin`, when given, runs under this class's lock once the player has started, and turns the replay
+    // layer on: a result other than SL_OK stops the replay, and replay_start returns it.
+    using ReplayBegin = sl_result (*)(void* user, Player& player);
+    sl_result replay_start(const void* data, size_t size, ReplayBegin begin = nullptr, void* user = nullptr);
+    // Stops the replay; the layer, if on, ends at the next replay_boundary. replay_close stops it and turns the
+    // layer off at once: true when the layer was on.
+    void replay_stop();
+    bool replay_close();
+    bool replay_active() const;
+    // At a tick boundary, before settings_apply(TICK). `keep` while the layer is on and the replay runs, having
+    // given `fn` the settings of the tick it published last (Player::boundary_settings); `end` once the replay has
+    // ended, turning the layer off; `none` without the layer.
+    enum class Layer : uint8_t { none, keep, end };
+    Layer replay_boundary(PairFn fn, void* user);
+
+    // Device scripts. script_set loads the set steps, each with the virtual time of its retrace, and marks the
+    // script loaded; the device steps reach the main side through the C API. The steps are kept until the module
+    // stops. script_due gives the set steps that fall due at a tick boundary, those up to the tick's deadline, as
+    // a range of indexes into script_step; they stay valid while the module lives.
+    struct SetStep {
+        uint64_t time_ns = 0;
+        String key;
+        String value;
+    };
+    void script_set(Vector<SetStep>&& steps, sl_rate video_rate);
+    bool script_loaded() const { return script_loaded_.load(std::memory_order_acquire); }
+    sl_rate script_rate() const;
+    void script_due(size_t& begin, size_t& end);
+    const SetStep& script_step(size_t index) const { return set_steps_[index]; }
 
   private:
     static constexpr uint32_t max_devices = 64;
@@ -155,9 +217,21 @@ class Input {
     uint64_t tick_deadline_ = 0;
     View tick_view_;
     View retrace_view_;
+    // Recording, replay and scripts, under game_mutex_ but for the atomics.
+    mutable std::mutex game_mutex_;
     RecordWriter recorder_;
     uint64_t record_base_ = 0; // tick_events_ when recording started
+    enum RecordStatus : uint8_t { record_none, record_running, record_ending, record_ok, record_failed };
+    std::atomic<uint8_t> record_status_{record_none};
+    bool record_stop_pending_ = false;
+    uint32_t record_settings_since_ = 0;
+    ByteBuffer record_settings_; // a SETTINGS record's pairs
     Player player_;
+    bool replay_layer_ = false;
+    std::atomic<bool> script_loaded_{false};
+    sl_rate script_rate_ = {};
+    Vector<SetStep> set_steps_;
+    size_t set_next_ = 0;
 };
 
 } // namespace sonar::input
@@ -175,5 +249,15 @@ uint64_t input_generation();
 // begin_retrace for the new tick's first retrace.
 void input_begin_tick(uint64_t deadline_ns);
 void input_begin_retrace(uint64_t deadline_ns);
+// The runtime's tick boundary hooks, around settings_apply(TICK), outside the runtime's lock (runtime_api.cpp):
+// before, the replay's settings of the tick and the script's set steps due; after, the recording's SETTINGS
+// record, then its END when a stop waits.
+void input_boundary_before();
+void input_boundary_after();
+// The runtime's stop, once no boundary runs: a recording's stop that waits ends without a last SETTINGS record, and a
+// replay that ended closes its settings layer, as the next boundary would have.
+void input_runtime_stopped();
+// sl_input_script_loaded and its video rate, for sl_runtime_start. False, leaving `rate` alone, without a script.
+bool input_script_rate(sl_rate& rate);
 
 } // namespace sonar

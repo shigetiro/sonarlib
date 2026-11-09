@@ -52,6 +52,8 @@
 #ifndef SONAR_INPUT_H
 #define SONAR_INPUT_H
 
+#include <sonar/base/rate.h>
+#include <sonar/os.h>
 #include <sonar/sonar.h>
 
 SL_EXTERN_C_BEGIN
@@ -440,29 +442,127 @@ SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command)
 
 /* ---- Game side: recording and replay ----------------------------------------------------------------------- */
 
+/* A recording holds the profile events and partitions the game side saw, and a start block: how the run started.
+   The block holds the program (sl_init_desc's app name, port version and package version, sl_api_version and the
+   build id), the packages fs has mounted, the calendar os started at, every registered TICK setting's value in
+   effect (settings.h), and the port's own bytes. At each tick boundary the recording also holds the TICK settings
+   whose value in effect that boundary changed, and those registered since the boundary before. A replay publishes
+   the same partitions and gives the settings back at the same boundaries, whatever the devices and deadlines then.
+   The format is SLIR version 2 (src/core/input/replay.hpp); `sl-replay show` prints a recording. */
+
 typedef struct sl_input_record_desc {
-    /* Receives the recording's bytes in order; returns nonzero on success. Called on the game side. Required. */
+    /* Receives the recording's bytes in order; returns nonzero on success. Called on the game side, and from the
+       runtime's tick boundary, which holds input's lock: it must not call input. Required. */
     int (*write)(void* user, const void* data, size_t size);
     void* user;
+    /* The port's own bytes for the start block, copied at the start: what the port needs to start a replay as
+       the record run started, such as a random seed (sl_input_replay_info). Optional. */
+    const void* port_data;
+    size_t port_data_size;
 } sl_input_record_desc;
 
-/* Starts recording the partitions begun from now on. SL_ERROR_BUSY while recording or replaying. Game side. */
+/* Starts recording the partitions begun from now on, after the start block. SL_ERROR_BUSY while recording or
+   replaying, SL_ERROR_OUT_OF_MEMORY. Game side. */
 SL_API sl_result sl_input_record_start(const sl_input_record_desc* desc);
-/* Ends the recording and flushes it. SL_ERROR_IO when a write failed; SL_ERROR_NOT_FOUND when not recording.
-   Game side. */
+/* Ends the recording. While the runtime runs, returns SL_OK and ends it at the next tick boundary, after that
+   boundary's settings, as a stop in a retrace callback needs (sl_input_record_status says when it has ended);
+   when the runtime stops first, it ends there, with no boundary's settings after the last. Otherwise ends it at
+   once and flushes it: SL_ERROR_IO when a write failed. SL_ERROR_NOT_FOUND when not recording. Game side. */
 SL_API sl_result sl_input_record_stop(void);
+/* SL_ERROR_NOT_FOUND when nothing has been recorded since sl_input_init, SL_ERROR_BUSY while recording or ending,
+   SL_OK when the last recording ended with every write done, SL_ERROR_IO when one failed. SL_ERROR_NOT_INITIALIZED
+   while input is stopped. Any thread. */
+SL_API sl_result sl_input_record_status(void);
+
+#define SL_INPUT_REPLAY_NAME_SIZE 64
+#define SL_INPUT_REPLAY_BUILD_ID_SIZE 32
+
+/* What a recording says about its start, from its bytes alone. */
+typedef struct sl_input_replay_info {
+    uint32_t version;
+    uint32_t port_count;
+    int has_program; /* the fields to build_id_size are zero without */
+    uint32_t api_version;
+    char app[SL_INPUT_REPLAY_NAME_SIZE]; /* NUL-terminated */
+    char port_version[SL_INPUT_REPLAY_NAME_SIZE];
+    char package_version[SL_INPUT_REPLAY_NAME_SIZE];
+    uint8_t build_id[SL_INPUT_REPLAY_BUILD_ID_SIZE];
+    uint32_t build_id_size; /* 0 when the build had none */
+    int has_calendar;
+    sl_os_calendar calendar; /* the calendar os started at */
+    const void* port_data;   /* into the recording's bytes, NULL without */
+    size_t port_data_size;
+} sl_input_replay_info;
+
+/* Reads a recording's header and start block into *out, for a port to start a replay as the record run started:
+   os at the recorded calendar, and the port's own data. SL_ERROR_INVALID_ARGUMENT for a NULL out or bytes that are
+   not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read. Its records are checked by
+   sl_input_replay_start. Any thread, with or without sl_input_init. */
+SL_API sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out);
 
 /* Replays a recording: from now on, each tick and each retrace begun publishes the next recorded partition of
    its kind, whatever the deadline, and live input waits behind it. The data must stay valid until the replay
-   ends. Ends by itself at the first tick begun after the last recorded tick,
-   which reads live input again. SL_ERROR_INVALID_ARGUMENT for data that is not a recording,
-   SL_ERROR_UNSUPPORTED for another version or port count, SL_ERROR_BUSY while recording or replaying. Game
-   side. */
+   ends. Ends by itself at the first tick begun after the last recorded tick, which reads live input again.
+
+   Settings. The recorded settings go to the settings store's replay layer (settings.h): those of the start at
+   once before the runtime starts, else at the next tick boundary, and each tick's at its boundary, before
+   settings_apply. While the replay runs, a TICK setting the recording doesn't name holds its default, and the
+   player's own changes to TICK settings are stored but wait. The layer ends at the first boundary after the
+   replay's end, or at once when the replay is stopped with the runtime stopped.
+
+   SL_ERROR_INVALID_ARGUMENT for data that is not a recording, SL_ERROR_UNSUPPORTED for another version or port
+   count, SL_ERROR_VERSION_MISMATCH when a recorded package is not mounted under its name with the same importer,
+   version and tables hash, SL_ERROR_BUSY while recording or replaying or with a script loaded. Logs a warning when
+   the recording names another program. Game side, or the main thread before the runtime starts. */
 SL_API sl_result sl_input_replay_start(const void* data, size_t size);
-/* Ends a replay early. Game side. */
+/* Ends a replay early. Game side, or the main thread while the runtime is stopped. */
 SL_API void sl_input_replay_stop(void);
 /* Nonzero while replaying. Game side. */
 SL_API int sl_input_replay_active(void);
+
+/* ---- Device scripts ---------------------------------------------------------------------------------------- */
+
+/* A device script: the devices a test plugs in and works, and the settings it changes, at given retraces of a
+   deterministic run, as a player's would. A step a line:
+
+     <retrace> <device> add gamepad        <retrace> <device> add keyboard        <retrace> <device> remove
+     <retrace> <device> press <control>    <retrace> <device> release <control>
+     <retrace> <device> axis <axis> <value>
+     <retrace> set <key>=<value>
+
+   A device is 0 to 15, the script's own number. A control is a gamepad button's or key's name above after its
+   prefix, lowercase with hyphens: south, start, dpad-up for a gamepad, a, return, space for a keyboard. An axis is
+   left-x, left-y, right-x or right-y, from -32768 to 32767, or left-trigger or right-trigger, from 0 to 32767. A
+   set step's value is read as by sl_settings_set_text. `#` starts a comment, CR LF ends a line as LF does, and a
+   blank line is skipped. Retraces never decrease from one line to the next.
+
+   Each device step goes through the bindings, profiles and ports as a backend's event does, stamped at its
+   retrace's virtual time (sl_rate_time_ns of the video rate and the retrace), so it lands in its retrace's
+   partition and its tick's, paced or not; retrace 0 too. A set step is made on the game side at the boundary of
+   the first tick whose partition takes its retrace, before settings_apply: tick r, at a retrace a tick. While a
+   script is loaded, a window adds no host device to input, and sl_runtime_start runs only deterministic at the
+   script's video rate. A script stays loaded until input stops. */
+typedef struct sl_input_script_desc {
+    const char* text; /* need not be NUL-terminated; copied */
+    size_t size;
+    sl_rate video_rate; /* the run's (sl_runtime_desc); zero: 60000/1001 */
+} sl_input_script_desc;
+
+typedef struct sl_input_script_error {
+    uint32_t line;       /* from 1 */
+    const char* message; /* static text */
+} sl_input_script_error;
+
+/* Checks a whole script, then delivers every device step at once and keeps the set steps. SL_ERROR_INVALID_ARGUMENT
+   with *error set (when not NULL) for a malformed line, an unknown control, axis or setting, a value out of range,
+   a step on a device not added or an add of one already there, a retrace before the line before's or past what
+   the clock reaches, or an invalid rate; SL_ERROR_BUSY while the runtime runs, a script is loaded, a device is
+   added or a replay is active; SL_ERROR_OUT_OF_MEMORY, with nothing delivered, when the script could send more
+   events than input's queue has free: its device steps times one more than the largest profile's buttons and
+   axes. SL_ERROR_NOT_INITIALIZED before sl_input_init. Main thread, before the runtime starts. */
+SL_API sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script_error* error);
+/* Nonzero while a script is loaded. Any thread. */
+SL_API int sl_input_script_loaded(void);
 
 SL_EXTERN_C_END
 

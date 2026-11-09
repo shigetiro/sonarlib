@@ -84,6 +84,9 @@ struct ProfileDesc {
 const ProfileDesc* find_profile(uint32_t id) noexcept;
 // Axes in use by a profile; 0 for none.
 uint8_t profile_axis_count(uint32_t id) noexcept;
+// The most events one device change can send a port: a connection, then one for each button and axis of the
+// largest profile.
+uint32_t max_profile_events() noexcept;
 
 // Halves round away from zero. Values outside int32 saturate.
 int32_t round_half_away(double v) noexcept;

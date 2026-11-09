@@ -13,14 +13,21 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace sonar;
 using namespace sonar::input;
+
+// CHECK with what the case was doing, for checks in loops.
+#define CHECK_AT(expr, context)                                                                                        \
+    ((expr) ? (void)0 : ::sonar::test::fail(__FILE__, __LINE__, (std::string(#expr) + ": " + (context)).c_str()))
 
 extern "C" int sl_test_input_c(void);
 
@@ -448,6 +455,195 @@ TEST_CASE("the runtime begins input's partitions at its ticks and retraces") {
     CHECK_EQ(pad.pressed, uint16_t{SL_GC_BUTTON_A});
     CHECK_EQ(seen.held_from, uint64_t{1});
     CHECK_EQ(seen.wrong, 0);
+    sl_runtime_stop();
+    sl_shutdown();
+}
+
+// ---- Device scripts --------------------------------------------------------------------------------------------
+
+namespace {
+
+// Port 0's and port 1's pads in each partition of one kind, by its index.
+struct PadViews {
+    Vector<sl_input_gc_pad> port0, port1;
+    int wrong = 0;
+    void take(sl_input_view view) {
+        sl_input_gc_pad a{}, b{};
+        if (sl_input_gc_read(0, view, &a) != SL_OK || sl_input_gc_read(1, view, &b) != SL_OK)
+            ++wrong;
+        if (!port0.push_back(a) || !port1.push_back(b))
+            ++wrong;
+    }
+};
+
+void take_retrace(void* user, uint64_t retrace) {
+    auto* views = static_cast<PadViews*>(user);
+    if (retrace != views->port0.size())
+        ++views->wrong;
+    views->take(SL_INPUT_VIEW_RETRACE);
+}
+
+// The script's steps, as `landing` places each retrace in the views: a gamepad on port 0 and a keyboard on port 1.
+void check_script_views(const PadViews& views, uint64_t (*landing)(uint64_t retrace, uint64_t per_tick),
+                        uint64_t per_tick, const char* kind) {
+    const auto at = [&](uint64_t retrace) { return landing(retrace, per_tick); };
+    CHECK_EQ(views.wrong, 0);
+    REQUIRE(views.port0.size() > at(8));
+    for (uint64_t i = 0; i < views.port0.size(); ++i) {
+        const sl_input_gc_pad& pad = views.port0[i];
+        const sl_input_gc_pad& kb = views.port1[i];
+        const std::string where =
+            std::string(kind) + " " + std::to_string(i) + " at " + std::to_string(per_tick) + " retraces a tick";
+        CHECK_AT((pad.connected != 0) == (i >= at(0) && i < at(8)), where);
+        CHECK_AT(((pad.buttons & SL_GC_BUTTON_A) != 0) == (i >= at(0) && i < at(4)), where);
+        CHECK_AT(((pad.pressed & SL_GC_BUTTON_A) != 0) == (i == at(0)), where);
+        CHECK_AT(((pad.released & SL_GC_BUTTON_A) != 0) == (i == at(4)), where);
+        CHECK_AT((pad.stick_x > 0) == (i >= at(3) && i < at(8)), where);
+        CHECK_AT((kb.connected != 0) == (i >= at(2) && i < at(8)), where);
+        CHECK_AT(((kb.buttons & SL_GC_BUTTON_A) != 0) == (i >= at(2) && i < at(5)), where);
+        CHECK_AT(((kb.pressed & SL_GC_BUTTON_A) != 0) == (i == at(2)), where);
+        CHECK_AT(((kb.released & SL_GC_BUTTON_A) != 0) == (i == at(5)), where);
+    }
+}
+
+constexpr char partition_script[] = "0 0 add gamepad\n"
+                                    "0 0 press south\n"
+                                    "2 1 add keyboard\n"
+                                    "2 1 press space\n"
+                                    "3 0 axis left-x 32767\n"
+                                    "4 0 release south\n"
+                                    "5 1 release space\n"
+                                    "8 0 remove\n"
+                                    "8 1 remove\n";
+
+} // namespace
+
+TEST_CASE("a script's steps land in their retraces' partitions") {
+    for (const uint64_t per_tick : {uint64_t{1}, uint64_t{2}}) {
+        sl_init_desc init{};
+        init.log_level = SL_LOG_WARN;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_input_desc desc{};
+        desc.keyboard_port = 1;
+        REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+        const sl_input_script_desc script{partition_script, sizeof partition_script - 1, {}};
+        sl_input_script_error error{};
+        REQUIRE_EQ(sl_input_script_load(&script, &error), SL_OK);
+        CHECK_EQ(sl_input_script_loaded(), 1);
+        // Delivered at once, but nothing before its partition.
+        CHECK_EQ(sl_input_port_device_count(0), 0u);
+
+        sl_runtime_desc rd{};
+        rd.deterministic = 1;
+        rd.tick_rate = sl_rate_divide(sl_rate{60000, 1001}, static_cast<uint32_t>(per_tick));
+        REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+        PadViews ticks, retraces;
+        ticks.take(SL_INPUT_VIEW_TICK); // tick 0 and retrace 0 began inside sl_runtime_start
+        retraces.take(SL_INPUT_VIEW_RETRACE);
+        REQUIRE_EQ(sl_retrace_add_callback(take_retrace, &retraces), SL_OK);
+        while (ticks.port0.size() < 10) {
+            sl_tick_info info{};
+            REQUIRE_EQ(sl_tick_wait(&info), SL_OK);
+            CHECK_EQ(info.index, uint64_t{ticks.port0.size()});
+            ticks.take(SL_INPUT_VIEW_TICK);
+        }
+        sl_runtime_stop();
+        CHECK_EQ(sl_input_script_loaded(), 1); // until input stops
+        sl_shutdown();
+        CHECK_EQ(sl_input_script_loaded(), 0);
+
+        // A retrace's step lands in that retrace's partition, and in the tick whose partition takes the retrace:
+        // tick r at a retrace a tick, the next whole tick at two.
+        check_script_views(retraces, [](uint64_t r, uint64_t) { return r; }, per_tick, "retrace");
+        check_script_views(ticks, [](uint64_t r, uint64_t n) { return (r + n - 1) / n; }, per_tick, "tick");
+    }
+}
+
+TEST_CASE("a script refuses what it can't place") {
+    const auto load = [](const char* text, sl_input_script_error* error = nullptr, sl_rate rate = {}) {
+        const sl_input_script_desc script{text, std::strlen(text), rate};
+        return sl_input_script_load(&script, error);
+    };
+    CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_input_script_loaded(), 0);
+    sl_init_desc init{};
+    init.log_level = SL_LOG_ERROR;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_NOT_INITIALIZED);
+    sl_input_desc desc{};
+    desc.event_capacity = 64;
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+
+    struct Refusal {
+        const char* text;
+        uint32_t line;
+        const char* message;
+    };
+    const Refusal refusals[] = {
+        {"x 0 add gamepad", 1, "the retrace is not a number"},
+        {"-1 0 add gamepad", 1, "the retrace is not a number"},
+        {"0 16 add gamepad", 1, "the device is not 0 to 15"},
+        {"0 0 add mouse", 1, "add takes gamepad or keyboard"},
+        {"0 0 add gamepad\n0 0 add keyboard", 2, "the device is already added"},
+        {"0 0 press south", 1, "the device is not added"},
+        {"0 0 add gamepad\n0 0 remove\n1 0 release south", 3, "the device is not added"},
+        {"0 0 add gamepad\n1 0 jump", 2, "unknown step"},
+        {"0 0 add gamepad\n1 0 press x", 2, "unknown control"},
+        {"0 0 add keyboard\n1 0 press south", 2, "unknown control"},
+        {"0 0 add keyboard\n1 0 axis left-x 0", 2, "a keyboard has no axes"},
+        {"0 0 add gamepad\n1 0 axis left-z 0", 2, "unknown axis"},
+        {"0 0 add gamepad\n1 0 axis left-x far", 2, "the axis value is not a number"},
+        {"0 0 add gamepad\n1 0 axis left-x 32768", 2, "the axis value is out of range"},
+        {"0 0 add gamepad\n1 0 axis right-y -32769", 2, "the axis value is out of range"},
+        {"0 0 add gamepad\n1 0 axis left-trigger -1", 2, "the axis value is out of range"},
+        {"0 0 add gamepad\n1 0 press south twice", 2, "the line goes on past its step"},
+        {"# a comment\r\n\n2 0 add gamepad\n1 0 remove", 4, "the retrace is before the line before's"},
+        {"0 set flag", 1, "set takes key=value"},
+        {"0 set =1", 1, "set takes key=value"},
+        {"0 set a key=1", 1, "set takes key=value"},
+        {"0 set sonar.no.such.key=1", 1, "not a registered setting"},
+        {"18446744073709551615 0 add gamepad", 1, "the retrace is past what the clock reaches"},
+    };
+    for (const Refusal& r : refusals) {
+        sl_input_script_error error{};
+        CHECK_AT(load(r.text, &error) == SL_ERROR_INVALID_ARGUMENT, r.text);
+        CHECK_AT(error.line == r.line, r.text);
+        CHECK_AT(error.message && std::strcmp(error.message, r.message) == 0,
+                 std::string(r.text) + ": " + (error.message ? error.message : "no message"));
+    }
+    sl_input_script_error error{};
+    CHECK_EQ(load("", &error, sl_rate{1, 0}), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(error.line, 0u);
+    CHECK(error.message && std::strcmp(error.message, "the video rate is not valid") == 0);
+    const sl_input_script_desc no_text{nullptr, 3, {}};
+    CHECK_EQ(sl_input_script_load(&no_text, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_script_load(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_script_loaded(), 0);
+
+    // More device steps than the queue can take, at the largest profile's events each: nothing is delivered, so a
+    // script that fits loads after it.
+    std::string many;
+    for (int i = 0; i < 8; ++i)
+        many += std::to_string(i) + " 0 " + (i == 0 ? "add gamepad" : i % 2 ? "press south" : "release south") + "\n";
+    CHECK_EQ(load(many.c_str()), SL_ERROR_OUT_OF_MEMORY);
+    CHECK_EQ(sl_input_script_loaded(), 0);
+    CHECK_EQ(load("0 0 add gamepad\n"), SL_OK);
+    CHECK_EQ(sl_input_script_loaded(), 1);
+
+    // One script; none while a device is added, a replay plays or the runtime runs.
+    CHECK_EQ(load("0 1 add gamepad\n"), SL_ERROR_BUSY);
+    sl_shutdown();
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const sl_input_device_desc pad_desc{SL_INPUT_DEVICE_GAMEPAD, 0, 1, 0};
+    const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
+    REQUIRE(pad.id != 0);
+    CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_BUSY);
+    REQUIRE_EQ(sl_input_device_remove(pad, 0), SL_OK);
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_BUSY);
     sl_runtime_stop();
     sl_shutdown();
 }
@@ -907,7 +1103,7 @@ struct Sink {
                 return 0;
         return 1;
     }
-    sl_input_record_desc desc() { return {&Sink::write, this}; }
+    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0}; }
 };
 
 } // namespace
@@ -928,11 +1124,12 @@ TEST_CASE("a recording's bytes follow the documented format") {
     CHECK_EQ(rig.in.record_stop(), SL_ERROR_NOT_FOUND);
 
     const uint8_t expected[] = {
-        'S',  'L', 'I',  'R',  1, 0, 1, 0,       // magic, version 1, one port, reserved
+        'S',  'L', 'I',  'R',  2, 0, 1, 0,       // magic, version 2, one port, reserved
         0,    1,   6,    0,    0, 0, 0, 0, 0, 0, // tick view port 0: disconnected GameCube, 6 axes at rest
         0,    1,   6,    0,    0, 0, 0, 0, 0, 0, // retrace view port 0
         0,    0,                                 // retrace edges pending
         0,                                       // lead
+        0,                                       // start block: no chunks
         0xC8, 1,                                 // CONNECTION port 0 connected, GameCube
         0x48, 8,                                 // BUTTON port 0 down, bit 8 (A)
         0x80, 0,   0xC9, 0x01,                   // AXIS port 0, axis 0, zigzag(-101) = 201
@@ -941,6 +1138,172 @@ TEST_CASE("a recording's bytes follow the documented format") {
     };
     REQUIRE_EQ(sink.bytes.size(), sizeof expected);
     CHECK(std::memcmp(sink.bytes.data(), expected, sizeof expected) == 0);
+}
+
+namespace {
+
+// A SETTINGS record's pairs for Input::record_boundary: one t.a pair with `value`, or none for an empty value.
+struct Collect {
+    const char* value = "";
+    static bool fill(void* user, uint32_t&, ByteWriter& out, uint64_t& count) {
+        const char* value = static_cast<Collect*>(user)->value;
+        count = *value ? 1 : 0;
+        if (count) {
+            out.string("t.a");
+            out.string(value);
+        }
+        return true;
+    }
+};
+
+} // namespace
+
+TEST_CASE("version 2's bytes") {
+    sl_input_desc desc{};
+    desc.port_count = 1;
+    Rig rig(desc);
+    Sink sink;
+    const sl_input_record_desc record = sink.desc();
+    const uint8_t block[] = {2, 'S', 'E', 'T', 'S', 7, 1, 3, 't', '.', 'a', 1, '1', 'P', 'O', 'R', 'T', 1, 7};
+    REQUIRE_EQ(rig.in.record_start(&record, block), SL_OK);
+    const sl_input_device pad = rig.add(10);
+    rig.button(pad, 20, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.in.begin_tick(100);
+    Collect collect{"2"};
+    rig.in.record_boundary(&Collect::fill, &collect);
+    rig.in.begin_tick(200);
+    collect.value = "";
+    rig.in.record_boundary(&Collect::fill, &collect); // nothing changed: no record
+    rig.in.begin_tick(300);
+    REQUIRE_EQ(rig.in.record_stop(true), SL_OK);
+    CHECK_EQ(rig.in.record_status(), SL_ERROR_BUSY);
+    collect.value = "3";
+    rig.in.record_boundary(&Collect::fill, &collect); // the waiting stop's boundary: its settings, then END
+    CHECK_EQ(rig.in.record_status(), SL_OK);
+
+    const uint8_t expected[] = {
+        'S',  'L', 'I', 'R', 2,   0,   1, 0,            // magic, version 2, one port, reserved
+        0,    1,   6,   0,   0,   0,   0, 0,   0,    0, // tick view port 0
+        0,    1,   6,   0,   0,   0,   0, 0,   0,    0, // retrace view port 0
+        0,    0,                                        // retrace edges pending
+        0,                                              // lead
+        2,                                              // start block: two chunks, as given
+        'S',  'E', 'T', 'S', 7,   1,   3, 't', '.',  'a',
+        1,    '1', 'P', 'O', 'R', 'T', 1, 7,   0xC8, 1, // CONNECTION port 0 connected, GameCube
+        0x48, 8,                                        // BUTTON port 0 down, A
+        0x01, 2,                                        // TICK after 2 events
+        0x03, 1,   3,   't', '.', 'a', 1, '2',          // SETTINGS of that tick: t.a=2
+        0x01, 0,                                        // TICK, no new events; no SETTINGS
+        0x01, 0,                                        // TICK
+        0x03, 1,   3,   't', '.', 'a', 1, '3',          // the last tick's SETTINGS
+        0x00,                                           // END
+    };
+    REQUIRE_EQ(sink.bytes.size(), sizeof expected);
+    CHECK(std::memcmp(sink.bytes.data(), expected, sizeof expected) == 0);
+    CHECK_EQ(rig.in.replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
+    rig.in.replay_stop();
+}
+
+TEST_CASE("a recording's info") {
+    std::vector<uint8_t>
+        bytes =
+            {
+                'S',  'L',  'I', 'R',  2,   0,  1,   0,   0,   1, 6,    0,    0,    0,    0,   0,
+                0,    0,    0,   1,    6,   0,  0,   0,   0,   0, 0,    0,    0,    0,    0,
+                4,                         // chunks
+                'P',  'R',  'O', 'G',  14, // API 5, app, port version, package version, build id
+                5,    3,    'a', 'p',  'p', 3,  '2', '.', '0', 2, 'p',  '1',  0xAA, 0xBB, 'X', 'T',
+                'R',  'A',  2,   9,    9,  // a chunk this library doesn't know
+                'C',  'L',  'O', 'K',  12, // 2001-12-14 12:30:05.006007, weekday 5, year day 347
+                0xA2, 0x1F, 12,  14,   12,  30, 5,   6,   7,   5, 0xDB, 0x02, 'P',  'O',  'R', 'T',
+                3,    1,    1,   0x2A, // the port's bytes
+                0x00,                  // END
+    };
+    sl_input_replay_info info{};
+    REQUIRE_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), &info), SL_OK);
+    CHECK_EQ(info.version, 2u);
+    CHECK_EQ(info.port_count, 1u);
+    CHECK_EQ(info.has_program, 1);
+    CHECK_EQ(info.api_version, 5u);
+    CHECK(std::strcmp(info.app, "app") == 0);
+    CHECK(std::strcmp(info.port_version, "2.0") == 0);
+    CHECK(std::strcmp(info.package_version, "p1") == 0);
+    CHECK_EQ(info.build_id_size, 2u);
+    CHECK_EQ(info.build_id[0], uint8_t{0xAA});
+    CHECK_EQ(info.build_id[1], uint8_t{0xBB});
+    CHECK_EQ(info.has_calendar, 1);
+    CHECK_EQ(info.calendar.year, 2001);
+    CHECK_EQ(info.calendar.month, 12);
+    CHECK_EQ(info.calendar.day, 14);
+    CHECK_EQ(info.calendar.hour, 12);
+    CHECK_EQ(info.calendar.minute, 30);
+    CHECK_EQ(info.calendar.second, 5);
+    CHECK_EQ(info.calendar.millisecond, 6);
+    CHECK_EQ(info.calendar.microsecond, 7);
+    CHECK_EQ(info.calendar.weekday, 5);
+    CHECK_EQ(info.calendar.year_day, 347);
+    REQUIRE_EQ(info.port_data_size, size_t{3});
+    CHECK(info.port_data == bytes.data() + bytes.size() - 4); // into the recording
+    CHECK_EQ(static_cast<const uint8_t*>(info.port_data)[2], uint8_t{0x2A});
+
+    // Without chunks, nothing is there.
+    const std::vector<uint8_t> bare = {'S', 'L', 'I', 'R', 1, 0, 1, 0, 0, 1, 6, 0, 0, 0, 0, 0,
+                                       0,   0,   0,   1,   6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00};
+    REQUIRE_EQ(sl_input_replay_read_info(bare.data(), bare.size(), &info), SL_OK);
+    CHECK_EQ(info.version, 1u);
+    CHECK_EQ(info.has_program, 0);
+    CHECK_EQ(info.has_calendar, 0);
+    CHECK(info.port_data == nullptr);
+    CHECK_EQ(info.port_data_size, size_t{0});
+
+    // Refused: a chunk running past the bytes, a known chunk twice, a calendar with a byte past its fields,
+    // another version, and no place to write.
+    const size_t port_length = bytes.size() - 5;
+    std::vector<uint8_t> bad = bytes;
+    bad[port_length] = 40;
+    CHECK_EQ(sl_input_replay_read_info(bad.data(), bad.size(), &info), SL_ERROR_INVALID_ARGUMENT);
+    const auto clok = std::search(bytes.begin(), bytes.end(), std::begin(chunk_calendar), std::end(chunk_calendar));
+    REQUIRE(clok != bytes.end());
+    const auto clok_at = clok - bytes.begin();
+    bad = bytes;
+    std::copy(std::begin(chunk_port), std::end(chunk_port), bad.begin() + clok_at); // CLOK becomes a second PORT
+    CHECK_EQ(sl_input_replay_read_info(bad.data(), bad.size(), &info), SL_ERROR_INVALID_ARGUMENT);
+    bad = bytes;
+    bad[static_cast<size_t>(clok_at) + 4] = 13;
+    bad.insert(bad.begin() + clok_at + 4 + 13, 0);
+    CHECK_EQ(sl_input_replay_read_info(bad.data(), bad.size(), &info), SL_ERROR_INVALID_ARGUMENT);
+    bad = bytes;
+    bad[4] = 3;
+    CHECK_EQ(sl_input_replay_read_info(bad.data(), bad.size(), &info), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_replay_read_info(nullptr, 0, &info), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("a version 1 recording still plays") {
+    const uint8_t v1[] = {
+        'S',  'L', 'I',  'R',  1, 0, 1, 0,       // magic, version 1, one port, reserved
+        0,    1,   6,    0,    0, 0, 0, 0, 0, 0, // tick view port 0: disconnected GameCube, 6 axes at rest
+        0,    1,   6,    0,    0, 0, 0, 0, 0, 0, // retrace view port 0
+        0,    0,                                 // retrace edges pending
+        0,                                       // lead; version 1 has no start block
+        0xC8, 1,                                 // CONNECTION port 0 connected, GameCube
+        0x48, 8,                                 // BUTTON port 0 down, bit 8 (A)
+        0x80, 0,   0xC9, 0x01,                   // AXIS port 0, axis 0, zigzag(-101) = 201
+        0x01, 3,                                 // TICK after 3 events
+        0x00,                                    // END
+    };
+    sl_input_desc desc{};
+    desc.port_count = 1;
+    Rig rig(desc);
+    REQUIRE_EQ(rig.in.replay_start(v1, sizeof v1), SL_OK);
+    rig.in.begin_tick(0);
+    const sl_input_state s = rig.tick();
+    CHECK_EQ(s.connected, uint8_t{1});
+    CHECK_EQ(s.buttons, uint64_t{1} << SL_GC_BIT_A);
+    CHECK_EQ(s.axes[0], -101);
+    CHECK(rig.in.replay_active());
+    rig.in.begin_tick(0);
+    CHECK(!rig.in.replay_active());
 }
 
 TEST_CASE("replay reproduces every recorded snapshot") {
@@ -1030,9 +1393,9 @@ TEST_CASE("replay refuses data that is not a valid recording") {
     copy[0] = 'X';
     CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_INVALID_ARGUMENT);
     copy[0] = 'S';
-    copy[4] = 2;
+    copy[4] = 3;
     CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_UNSUPPORTED);
-    copy[4] = 1;
+    copy[4] = 2;
     copy[6] = 3;
     CHECK_EQ(rig.in.replay_start(copy.data(), size), SL_ERROR_UNSUPPORTED);
     copy[6] = 2;
@@ -1137,7 +1500,7 @@ TEST_CASE("steady state does not allocate") {
                                           used += size;
                                           return 1;
                                       },
-                                      nullptr};
+                                      nullptr, nullptr, 0};
     sl_mem_thread_reset();
     REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
     for (uint64_t i = 0; i < 2000; ++i) {

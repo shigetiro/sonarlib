@@ -6,8 +6,12 @@
 
 #include "sl_test.hpp"
 
+#include <sonar/input.h>
+
+#include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -43,6 +47,21 @@ uint64_t fnv1a(const uint8_t* data, size_t size) {
     for (size_t i = 0; i < size; ++i)
         h = (h ^ data[i]) * 0x100000001b3ull;
     return h;
+}
+
+// A recording's hash with its build id zeroed: the id names the test's own build, and nothing else in a
+// deterministic run's recording depends on the host.
+uint64_t recording_hash(const tick30_result& r) {
+    std::vector<uint8_t> bytes(r.recording, r.recording + r.recording_size);
+    sl_input_replay_info info;
+    CHECK_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), &info), SL_OK);
+    if (info.build_id_size != 0) {
+        const auto at = std::search(bytes.begin(), bytes.end(), info.build_id, info.build_id + info.build_id_size);
+        CHECK(at != bytes.end());
+        if (at != bytes.end())
+            std::fill_n(at, info.build_id_size, 0);
+    }
+    return fnv1a(bytes.data(), bytes.size());
 }
 
 // The first tick whose state hash differs, or count when none does.
@@ -141,15 +160,16 @@ TEST_CASE("uncapped presentation in real time simulates the same ticks") {
 
 TEST_CASE("the reference run is the same on every host") {
     // Deterministic mode takes nothing from the host, and contraction is off (decisions.md D27), so every host and
-    // compiler gives these values. A change to the scene, the input script or the recording format changes them
-    // on purpose: update them in the same commit. The frame hash changes with the scene's frame too, and with the
-    // null render sink's encoding (rendering.md, Null render sink).
+    // compiler gives these values, the recording's apart from its build id. A change to the scene, the input
+    // script, the recording format or the library's API version changes them on purpose: update them in the same
+    // commit. The frame hash changes with the scene's frame too, and with the null render sink's encoding
+    // (rendering.md, Null render sink).
     constexpr uint64_t final_state = 0xd0e9706a62baa6f3ull;
     constexpr uint64_t final_frame = 0x80b743cb1630ef3full;
-    constexpr uint64_t recording = 0xd44ad4d79c80d1a5ull;
+    constexpr uint64_t recording = 0xa5d96e2d75bcbd8cull;
     const auto reference = run(rates[1].rate, nullptr, 1);
     REQUIRE_EQ(reference->tick_count, ticks + 1);
     CHECK_EQ(reference->hashes[ticks], final_state);
     CHECK_EQ(reference->frame_hashes[ticks], final_frame);
-    CHECK_EQ(fnv1a(reference->recording, reference->recording_size), recording);
+    CHECK_EQ(recording_hash(*reference), recording);
 }

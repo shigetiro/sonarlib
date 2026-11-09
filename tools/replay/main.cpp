@@ -1,4 +1,4 @@
-// sl-replay: an input recording built from a script (script.hpp).
+// sl-replay: an input recording built from a script, or shown as text (script.hpp).
 #include "script.hpp"
 
 #include <cstdio>

@@ -87,6 +87,14 @@ const char* check_desc(const sl_setting_desc& desc) {
 
 } // namespace
 
+const Settings::Scalar& Settings::target(const Slot& slot) const {
+    if (slot.has_replay)
+        return slot.replayed;
+    if (replaying_ && slot.apply == SL_SETTING_APPLY_TICK)
+        return slot.fallback;
+    return slot.player_target();
+}
+
 Settings::Slot* Settings::registered_slot(uint32_t id) {
     Slot* slot = slots_.get(id);
     return slot && slot->registered() ? slot : nullptr;
@@ -143,7 +151,8 @@ bool Settings::info(uint32_t id, sl_setting_info& out) const {
     const Slot* slot = registered_slot(id);
     if (!slot)
         return false;
-    const Scalar& target = slot->target();
+    // The player's target, so the overlay shows a change the replay layer holds back as pending.
+    const Scalar& target = slot->player_target();
     out = {};
     out.key = slot->key.c_str();
     out.label = slot->label.c_str();
@@ -158,7 +167,7 @@ bool Settings::info(uint32_t id, sl_setting_info& out) const {
     out.max_float = slot->max_f;
     out.target_int = target.i;
     out.target_float = target.f;
-    out.pending = slot->pending ? 1 : 0;
+    out.pending = slot->pending || !(slot->current == target) ? 1 : 0;
     out.overridden = slot->has_override ? 1 : 0;
     return true;
 }
@@ -229,16 +238,17 @@ sl_result Settings::declare(const sl_setting_desc& desc, uint32_t& id) {
 
     // Values for keys that this one now holds as a table can never be read.
     slots_.for_each([&](uint32_t, Slot& other) {
-        if (!other.registered() && (other.has_file || other.has_override) && collide(other.key, key)) {
+        if (!other.registered() && (other.has_file || other.has_override || other.has_replay_text) &&
+            collide(other.key, key)) {
             SL_WARN(log_module, "dropping \"%.*s\", which collides with the new setting \"%.*s\"", length(other.key),
                     other.key.c_str(), length(key), key.data());
-            other.has_file = other.has_override = false;
+            other.has_file = other.has_override = other.has_replay_text = false;
         }
     });
     adopt(slot);
-    if (!slot.current.assign(slot.target())) {
+    if (!slot.current.assign(target(slot))) {
         SL_WARN(log_module, "out of memory adopting \"%.*s\", keeping its default", length(key), key.data());
-        slot.has_stored = slot.has_override = false;
+        slot.has_stored = slot.has_override = slot.has_replay = false;
         const bool fits = slot.current.assign(slot.fallback); // reserved above
         SL_ASSERT(fits);
         (void)fits;
@@ -272,6 +282,26 @@ void Settings::adopt(Slot& slot) {
         }
         slot.override_text.reset();
     }
+    if (slot.has_replay_text) {
+        if (const char* why = take_replay(slot, slot.replay_text))
+            SL_WARN(log_module, "ignoring the replayed value of \"%s\": %s", slot.key.c_str(), why);
+        slot.has_replay_text = false;
+        slot.replay_text.reset();
+    }
+}
+
+const char* Settings::take_replay(Slot& slot, std::string_view text) {
+    slot.has_replay = false;
+    if (slot.apply != SL_SETTING_APPLY_TICK)
+        return "only a setting that applies at a tick boundary is replayed";
+    Value value;
+    toml::Entry scratch;
+    if (const char* why = convert_text(slot, text, value, scratch))
+        return why;
+    if (!store(slot.replayed, value))
+        return "out of memory";
+    slot.has_replay = true;
+    return nullptr;
 }
 
 const char* Settings::check(const Slot& slot, const Value& value) const {
@@ -349,7 +379,7 @@ bool Settings::store(Scalar& to, const Value& value) {
 
 void Settings::retarget(uint32_t id, Slot& slot, bool& changed) {
     changed = false;
-    const Scalar& target = slot.target();
+    const Scalar& target = this->target(slot);
     if (slot.current == target)
         return;
     if (slot.apply == SL_SETTING_APPLY_NOW) {
@@ -543,9 +573,9 @@ sl_result Settings::load(std::string_view text, toml::Error& error) {
         if (!slot.registered())
             return;
         slot.pending = false;
-        if (slot.current == slot.target())
+        if (slot.current == target(slot))
             return;
-        if (!slot.current.assign(slot.target())) {
+        if (!slot.current.assign(target(slot))) {
             SL_ERROR(log_module, "out of memory applying \"%s\"", slot.key.c_str());
             return;
         }
@@ -567,9 +597,9 @@ size_t Settings::apply(sl_setting_apply mode) {
     for (const uint32_t id : pending_[mode]) {
         Slot& slot = *slots_.get(id);
         slot.pending = false;
-        if (slot.current == slot.target())
+        if (slot.current == target(slot))
             continue;
-        if (!slot.current.assign(slot.target())) {
+        if (!slot.current.assign(target(slot))) {
             SL_ERROR(log_module, "out of memory applying \"%s\"", slot.key.c_str());
             continue;
         }
@@ -585,6 +615,99 @@ std::span<const uint32_t> Settings::changed(sl_setting_apply mode) const {
     if (mode < SL_SETTING_APPLY_NOW || mode > SL_SETTING_APPLY_FRAME)
         return {};
     return {changed_[mode].data(), changed_[mode].size()};
+}
+
+void Settings::retarget_tick() {
+    for (const uint32_t id : order_) {
+        Slot& slot = *slots_.get(id);
+        bool changed;
+        if (slot.apply == SL_SETTING_APPLY_TICK)
+            retarget(id, slot, changed);
+    }
+}
+
+void Settings::replay_begin() {
+    slots_.for_each([](uint32_t, Slot& slot) {
+        slot.has_replay = slot.has_replay_text = false;
+        slot.replay_text.reset();
+    });
+    replaying_ = true;
+    retarget_tick();
+}
+
+void Settings::replay_end() {
+    slots_.for_each([](uint32_t, Slot& slot) {
+        slot.has_replay = slot.has_replay_text = false;
+        slot.replay_text.reset();
+    });
+    replaying_ = false;
+    retarget_tick();
+}
+
+void Settings::replay_set(std::string_view key, std::string_view text) {
+    if (const uint32_t id = find(key)) {
+        Slot& slot = *slots_.get(id);
+        if (const char* why = take_replay(slot, text))
+            SL_WARN(log_module, "ignoring the replayed value of \"%.*s\": %s", length(key), key.data(), why);
+        bool changed;
+        retarget(id, slot, changed);
+        return;
+    }
+    const char* why = check_key(key);
+    if (!why) {
+        slots_.for_each([&](uint32_t, const Slot& other) {
+            if (other.registered() && collide(other.key, key))
+                why = "it collides with a registered key";
+        });
+    }
+    const uint32_t id = why ? 0 : find_or_add(key);
+    if (!why && (!id || !reserve_lists() || !slots_.get(id)->replay_text.assign(text)))
+        why = "out of memory";
+    if (why) {
+        SL_WARN(log_module, "ignoring the replayed value of \"%.*s\": %s", length(key), key.data(), why);
+        return;
+    }
+    slots_.get(id)->has_replay_text = true;
+}
+
+const char* Settings::check_text(std::string_view key, std::string_view text) const {
+    const uint32_t id = find(key);
+    if (!id)
+        return "not a registered setting";
+    Value value;
+    toml::Entry scratch;
+    return convert_text(*slots_.get(id), text, value, scratch);
+}
+
+bool Settings::current_text(uint32_t id, String& out) const {
+    const Slot* slot = registered_slot(id);
+    if (!slot)
+        return false;
+    out.clear();
+    if (slot->type == SL_SETTING_CHOICE)
+        return out.assign(slot->choices[static_cast<size_t>(slot->current.i)]);
+    toml::Value value;
+    switch (slot->type) {
+    case SL_SETTING_BOOL:
+        value.type = toml::Type::boolean;
+        value.boolean = slot->current.i != 0;
+        break;
+    case SL_SETTING_INT:
+        value.type = toml::Type::integer;
+        value.integer = slot->current.i;
+        break;
+    case SL_SETTING_FLOAT:
+        value.type = toml::Type::real;
+        value.real = slot->current.f;
+        break;
+    default:
+        value.type = toml::Type::string;
+        value.string = slot->current.s;
+        break;
+    }
+    toml::Writer writer(out);
+    writer.scalar(value);
+    return writer.ok();
 }
 
 sl_result Settings::save(String& out) const {

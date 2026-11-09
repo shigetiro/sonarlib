@@ -1,5 +1,6 @@
 // The time base's public face, the calendar and the system settings.
 #include "os/cpu.hpp"
+#include "runtime/settings.hpp"
 
 #include <sonar/base/log.h>
 #include <sonar/base/rate.h>
@@ -119,22 +120,23 @@ void adopt_setting(void*, sl_setting setting) {
 }
 
 // Stores a field in its library setting when bound; zero resets the setting. Call with no lock held: the store
-// may run adopt_setting at once.
+// may run adopt_setting at once. Stores nothing during a replay: the game's change already acts in os, and the
+// recording gives the same change at the tick boundary, so a replayed game never changes the player's settings.
 void store_choice(const char* key, uint32_t value) {
     const sl_setting setting = sl_settings_find(key);
-    if (setting.id)
+    if (setting.id && !settings_replaying())
         (void)(value ? sl_settings_set_choice(setting, value - 1) : sl_settings_reset(setting));
 }
 
 void store_toggle(const char* key, sl_os_toggle value) {
     const sl_setting setting = sl_settings_find(key);
-    if (setting.id)
+    if (setting.id && !settings_replaying())
         (void)(value ? sl_settings_set_bool(setting, value == SL_OS_TOGGLE_ON) : sl_settings_reset(setting));
 }
 
 void store_clock_offset(int64_t offset) {
     const sl_setting setting = sl_settings_find(system_key::clock_offset);
-    if (setting.id)
+    if (setting.id && !settings_replaying())
         (void)sl_settings_set_int(setting, offset);
 }
 
@@ -179,6 +181,7 @@ sl_result register_system_settings() {
         sl_setting_desc desc{};
         desc.key = system_key::clock_offset;
         desc.type = SL_SETTING_INT;
+        desc.apply = SL_SETTING_APPLY_TICK;
         desc.flags = SL_SETTING_HIDDEN;
         sl_setting setting;
         result = sl_settings_register(&desc, &setting);
@@ -196,6 +199,14 @@ int64_t clock_offset() {
 void set_clock_offset(int64_t offset) {
     std::lock_guard<std::mutex> guard(settings_lock);
     settings_value.clock_offset_ticks = offset;
+}
+
+bool start_calendar(sl_os_calendar& out) {
+    const Cpu* c = cpu();
+    if (!c)
+        return false;
+    sl_os_ticks_to_calendar(c->start_ticks, &out);
+    return true;
 }
 
 uint64_t calendar_start_ticks(const sl_os_calendar* calendar, uint32_t hz) {
@@ -332,16 +343,26 @@ sl_result sl_os_settings_set(const sl_os_settings* settings) {
         !enum_in_range(&settings->pal60, SL_OS_TOGGLE_ON) ||
         !enum_in_range(&settings->font_encoding, SL_OS_FONT_SHIFT_JIS))
         return SL_ERROR_INVALID_ARGUMENT;
+    sl_os_settings old;
     {
         std::lock_guard<std::mutex> guard(settings_lock);
+        old = settings_value;
         settings_value = *settings;
     }
-    store_choice(system_key::language, static_cast<uint32_t>(settings->language));
-    store_choice(system_key::sound_mode, static_cast<uint32_t>(settings->sound_mode));
-    store_toggle(system_key::progressive_scan, settings->progressive_scan);
-    store_toggle(system_key::component_cable, settings->component_cable);
-    store_toggle(system_key::pal60, settings->pal60);
-    store_clock_offset(settings->clock_offset_ticks);
+    // Only the fields it changes are stored. A kit's read-modify-write for an SDK call that sets one field writes the
+    // rest back as they are in effect, and storing those would store a command-line override as the player's value.
+    if (settings->language != old.language)
+        store_choice(system_key::language, static_cast<uint32_t>(settings->language));
+    if (settings->sound_mode != old.sound_mode)
+        store_choice(system_key::sound_mode, static_cast<uint32_t>(settings->sound_mode));
+    if (settings->progressive_scan != old.progressive_scan)
+        store_toggle(system_key::progressive_scan, settings->progressive_scan);
+    if (settings->component_cable != old.component_cable)
+        store_toggle(system_key::component_cable, settings->component_cable);
+    if (settings->pal60 != old.pal60)
+        store_toggle(system_key::pal60, settings->pal60);
+    if (settings->clock_offset_ticks != old.clock_offset_ticks)
+        store_clock_offset(settings->clock_offset_ticks);
     return SL_OK;
 }
 

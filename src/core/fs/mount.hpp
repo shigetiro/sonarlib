@@ -21,6 +21,13 @@ class BackendFile {
 
 using BackendListFn = bool (*)(void* user, const char* name, bool is_directory);
 
+// A package's identity (package_format.hpp), which recordings check (input.h).
+struct PackageInfo {
+    const char* importer; // NUL-terminated; lives as long as the backend
+    uint32_t importer_version;
+    uint64_t tables_hash;
+};
+
 class MountBackend {
   public:
     virtual ~MountBackend() = default;
@@ -34,6 +41,8 @@ class MountBackend {
     // The host path of `path`, for code that needs the host's own operations (the save store's renames).
     // SL_ERROR_UNSUPPORTED for backends that are not host directories.
     virtual sl_result host_path(const char* path, PathBuf& out) = 0;
+    // A package's identity; false for any other backend.
+    virtual bool package_info(PackageInfo&) const { return false; }
     // Frees the backend.
     virtual void destroy() = 0;
 };

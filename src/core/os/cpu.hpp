@@ -232,6 +232,9 @@ int64_t clock_offset();
 void set_clock_offset(int64_t offset);
 // The system time base at start: `calendar` or the host's local time, at `hz`.
 uint64_t calendar_start_ticks(const sl_os_calendar* calendar, uint32_t hz);
+// The calendar the running CPU model started at, as sl_os_start resolved it, for recordings (input.h). False when
+// os is not started. Any thread.
+bool start_calendar(sl_os_calendar& out);
 void arm(Cpu& c, AlarmNode* node, uint64_t due, uint64_t period);
 void disarm(Cpu& c, AlarmNode* node);
 

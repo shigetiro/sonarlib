@@ -472,6 +472,65 @@ TEST_CASE("window: a virtual gamepad's buttons and rumble") {
     sl_shutdown();
 }
 
+TEST_CASE("window: no host devices while a script is loaded") {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const char script[] = "# no device of its own\n";
+    const sl_input_script_desc desc{script, sizeof script - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&desc, nullptr), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    SDL_VirtualJoystickDesc pad;
+    SDL_INIT_INTERFACE(&pad);
+    pad.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    pad.vendor_id = test_vendor;
+    pad.product_id = test_product;
+    pad.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    pad.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    pad.name = "sonarlib test pad";
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&pad);
+    REQUIRE(id != 0);
+    SDL_Joystick* joystick = SDL_OpenJoystick(id);
+    REQUIRE(joystick != nullptr);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    push_key(SDL_SCANCODE_SPACE, true);
+    REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_EAST, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), 0u);
+    for (uint32_t port = 0; port < 4; ++port)
+        CHECK_EQ(sl_input_port_device_count(port), 0u);
+
+    // Without the script, the host's keyboard, mouse and pad join at the next pump, the pad with East held.
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(sl_input_port_device_count(0), 3u);
+    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_X});
+    push_key(SDL_SCANCODE_RETURN, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_X | SL_GC_BUTTON_START});
+    SDL_CloseJoystick(joystick);
+    REQUIRE(SDL_DetachVirtualJoystick(id));
+    sl_shutdown();
+}
+
+TEST_CASE("window: events before the runtime are stamped 0") {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    push_key(SDL_SCANCODE_SPACE, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    // A deterministic run's time starts at 0, and its tick 0 takes events up to 0: the key pressed before it.
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    sl_input_gc_pad pad{};
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.pressed, uint16_t{SL_GC_BUTTON_A});
+    sl_runtime_stop();
+    sl_shutdown();
+}
+
 // ---- The route to the overlay ---------------------------------------------------------------------------------------
 
 namespace {

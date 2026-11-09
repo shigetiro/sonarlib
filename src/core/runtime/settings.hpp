@@ -72,6 +72,22 @@ class Settings {
     // list, so a caller that drops a lock in between reads it again by index.
     std::span<const uint32_t> changed(sl_setting_apply mode) const;
 
+    // The replay layer (settings.h). While it is on, a TICK setting's target is its replayed value, else its
+    // default; the player's own changes are stored and wait. Beginning or ending it, and each replayed value,
+    // leave the TICK settings it moves pending until apply(TICK). Ending it forgets every replayed value.
+    void replay_begin();
+    void replay_end();
+    bool replaying() const { return replaying_; }
+    // A replayed value, as set_text reads it. A key not registered yet is kept and taken at its registration. A
+    // setting that does not apply at TICK, or a value it cannot take, is logged and left alone.
+    void replay_set(std::string_view key, std::string_view text);
+    // Why `text` cannot be set on the registered setting `key` with set_text, or nullptr.
+    const char* check_text(std::string_view key, std::string_view text) const;
+    // The value in effect as set_text reads it back: a bool as true or false, an INT or FLOAT as TOML spells it,
+    // a STRING as a TOML string, a CHOICE as its bare name. False for an id that names no registered setting, or
+    // out of memory.
+    [[nodiscard]] bool current_text(uint32_t id, String& out) const;
+
   private:
     struct Scalar {
         int64_t i = 0;
@@ -101,21 +117,28 @@ class Settings {
         Scalar fallback; // the default
         Scalar stored;
         Scalar forced; // the command-line override
+        Scalar replayed;
         Scalar current;
         bool has_stored = false;
         bool has_override = false;
+        bool has_replay = false;
         bool pending = false;
-        // Before registration: the file's value, written back as it was, and the override's text.
+        // Before registration: the file's value, written back as it was, and the override's and the replay's
+        // text.
         toml::Entry file;
         bool has_file = false;
         String override_text;
+        String replay_text;
+        bool has_replay_text = false;
 
         bool registered() const { return type != 0; }
-        const Scalar& target() const { return has_override ? forced : has_stored ? stored : fallback; }
+        // The target the player chose, which the replay layer may set aside.
+        const Scalar& player_target() const { return has_override ? forced : has_stored ? stored : fallback; }
     };
 
     static constexpr size_t mode_count = 3;
 
+    const Scalar& target(const Slot& slot) const;
     Slot* registered_slot(uint32_t id);
     const Slot* registered_slot(uint32_t id) const;
     uint32_t find_any(std::string_view key) const;
@@ -129,8 +152,12 @@ class Settings {
     [[nodiscard]] bool store(Scalar& to, const Value& value);
     // Moves the slot toward its target after any change, per its apply mode.
     void retarget(uint32_t id, Slot& slot, bool& changed);
-    // Adopts the file value and the override text an unregistered slot held.
+    // Adopts the file value, the override text and the replayed text an unregistered slot held.
     void adopt(Slot& slot);
+    // Takes a replayed value for a registered slot, or says why not.
+    const char* take_replay(Slot& slot, std::string_view text);
+    // Moves every registered TICK slot toward its target, for a change of the replay layer.
+    void retarget_tick();
     [[nodiscard]] bool reserve_lists();
 
     HandlePool<Slot> slots_;
@@ -138,6 +165,7 @@ class Settings {
     Vector<uint32_t> order_;                    // registered ids in registration order
     Vector<uint32_t> pending_[mode_count];      // by apply mode; NOW is never pending
     Vector<uint32_t> changed_[mode_count];      // apply()'s result by mode; NOW holds load()'s
+    bool replaying_ = false;
 };
 
 // Hooks for the runtime, implemented by the C API (settings_api.cpp), which owns the library's one store.
@@ -149,5 +177,22 @@ void settings_shutdown();
 // The settings in effect as describe() writes them, rewritten after every change, for crash reports. Reads one
 // atomic and returns a published buffer, so a signal handler may call it. Empty before the first change.
 std::string_view settings_snapshot();
+
+// Input's replays and recordings (input.h). The replay calls take only the settings lock and run no watches, so
+// the runtime may make them at a tick boundary, under its own lock; what they move applies at the next
+// settings_apply(TICK).
+void settings_replay_begin();
+void settings_replay_set(std::string_view key, std::string_view text);
+void settings_replay_end();
+// Whether a replay's settings are in effect, between settings_replay_begin and settings_replay_end.
+bool settings_replaying();
+// Settings::check_text on the library's store; "not a registered setting" for a key no one registered.
+const char* settings_check_text(std::string_view key, std::string_view text);
+// Calls `fn` with the key and value text (Settings::current_text) of TICK settings, under the settings lock: with
+// `all`, every registered one; otherwise those the last apply(TICK) changed and those registered at index `since`
+// or later. Then sets `since` to the registered count, for the next call. `fn` must not call into settings. False
+// when out of memory.
+using SettingsValueFn = void (*)(void* user, std::string_view key, std::string_view value);
+[[nodiscard]] bool settings_tick_values(bool all, uint32_t& since, SettingsValueFn fn, void* user);
 
 } // namespace sonar

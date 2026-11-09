@@ -185,14 +185,15 @@ bool to_ui(const sl_input_event& event, sl_ui_event& out) {
     }
 }
 
-// Host clock times become the runtime's: each keeps its age as of host_now, measured back from rt_now.
+// Host clock times become the runtime's: each keeps its age as of host_now, measured back from rt_now. Before the
+// runtime runs every time is 0, its start, so an event then holds back no later one (input's times only grow).
 struct TimeMap {
     uint64_t host_now;
     uint64_t rt_now;
 
     static TimeMap now() {
         const uint64_t host = sl_time_now_ns();
-        return {host, sl_runtime_is_running() ? sl_runtime_time_ns() : host};
+        return {host, sl_runtime_is_running() ? sl_runtime_time_ns() : 0};
     }
     uint64_t operator()(uint64_t host_ns) const {
         const uint64_t age = host_now - std::min(host_ns, host_now);
@@ -506,6 +507,11 @@ bool WindowSystem::Held::record(const sl_input_event& event) {
 }
 
 void WindowSystem::attach(Device& d, uint64_t time_ns) {
+    // A device script's devices are the only ones (input.h): the host's take no port.
+    if (sl_input_script_loaded()) {
+        d.input = sl_input_device{0};
+        return;
+    }
     sl_input_device_desc desc{};
     desc.kind = d.kind;
     desc.caps = d.caps;

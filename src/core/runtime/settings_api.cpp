@@ -145,6 +145,63 @@ std::string_view settings_snapshot() {
     return {snapshot.text[index], snapshot.size[index]};
 }
 
+void settings_replay_begin() {
+    std::lock_guard lock(state().mutex);
+    state().settings.replay_begin();
+}
+
+void settings_replay_set(std::string_view key, std::string_view text) {
+    std::lock_guard lock(state().mutex);
+    state().settings.replay_set(key, text);
+}
+
+void settings_replay_end() {
+    std::lock_guard lock(state().mutex);
+    state().settings.replay_end();
+}
+
+bool settings_replaying() {
+    std::lock_guard lock(state().mutex);
+    return state().settings.replaying();
+}
+
+const char* settings_check_text(std::string_view key, std::string_view text) {
+    std::lock_guard lock(state().mutex);
+    return state().settings.check_text(key, text);
+}
+
+bool settings_tick_values(bool all, uint32_t& since, SettingsValueFn fn, void* user) {
+    std::lock_guard lock(state().mutex);
+    const Settings& settings = state().settings;
+    String text;
+    bool ok = true;
+    const auto put = [&](uint32_t id) {
+        sl_setting_info info;
+        if (!settings.info(id, info) || info.apply != SL_SETTING_APPLY_TICK)
+            return;
+        if (!settings.current_text(id, text)) {
+            ok = false;
+            return;
+        }
+        fn(user, info.key, text.view());
+    };
+    const uint32_t count = settings.count();
+    if (!all) {
+        // Changed and not new: a new setting is listed below with the value it has now.
+        for (const uint32_t id : settings.changed(SL_SETTING_APPLY_TICK)) {
+            bool registered_since = false;
+            for (uint32_t i = since; i < count && !registered_since; ++i)
+                registered_since = settings.at(i) == id;
+            if (!registered_since)
+                put(id);
+        }
+    }
+    for (uint32_t i = all ? 0 : since; i < count; ++i)
+        put(settings.at(i));
+    since = count;
+    return ok;
+}
+
 } // namespace sonar
 
 using namespace sonar;

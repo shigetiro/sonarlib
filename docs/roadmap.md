@@ -4759,7 +4759,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **Recording:**
     - `sl_input_record_desc` gains `const void* port_data` and `size_t port_data_size`, copied at the start.
     - `sl_input_record_start` writes the start block from what the library knows: the program from `sl_init_desc` and the build, the packages fs has mounted, the calendar os started at, and the TICK settings in effect.
-    - `sl_input_record_stop`, while the runtime runs, returns `SL_OK` and ends the recording at the next tick boundary, after that boundary's SETTINGS record. With no runtime running it ends at once, as today.
+    - `sl_input_record_stop`, while the runtime runs, returns `SL_OK` and ends the recording at the next tick boundary, after that boundary's SETTINGS record. With no runtime running it ends at once, as today. When `sl_runtime_stop` comes first, the recording ends there, with no SETTINGS record after the last boundary (settled in the build: otherwise a stop pending at the runtime's stop left an empty recording).
     - New `sl_input_record_status()`, any thread: `SL_ERROR_NOT_FOUND` when nothing has been recorded, `SL_ERROR_BUSY` while recording or ending, `SL_OK` when it ended with every write done, `SL_ERROR_IO` when one failed.
   - **Replay:**
     - New `sl_input_replay_read_info(data, size, sl_input_replay_info*)`, any thread, reading only the bytes. The info holds the version and the port count; `has_program`, with the API version, the app, port and package versions (64 bytes each) and the build id; `has_calendar`, with an `sl_os_calendar`, so input.h includes os.h; and `port_data`, a pointer into the bytes, with its size.
@@ -4771,7 +4771,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - At boundary n, the player sets the layer from tick n's SETTINGS record, with a cursor of its own, before `settings_apply(TICK)`.
     - The player's own changes while replaying are stored but not applied. The overlay shows them as it shows any pending change.
     - The replay's end drops the layer, and the targets apply at the next boundary.
-  - **The clock offset applies at TICK.** `sl_os_set_ticks` and `sl_os_settings_set` still act at once and store the value, which the next boundary applies unchanged. os keeps the start calendar it resolved, and fs a list of the packages mounted, both internal.
+  - **The clock offset applies at TICK.** `sl_os_set_ticks` and `sl_os_settings_set` still act at once and store the value, which the next boundary applies unchanged. `sl_os_settings_set` stores only the fields it changes, and during a replay neither stores anything, since the recording gives the same change at that boundary (settled in the build: the dolphin_os kit's read-modify-write for an SDK call that sets one field writes every field back, which stored a `--set` override in play and a record run, and the replayed values in a window replay, as the player's, and the port saved them to the settings file). os keeps the start calendar it resolved, and fs a list of the packages mounted, both internal.
   - **The boundary** (`run_tick_boundary`):
     1. the dump, render;
     2. input before: the replay's settings and the script's `set` steps;
@@ -4800,13 +4800,18 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - `include/sonar/input.h`: the script, `port_data`, `sl_input_record_status`, `sl_input_replay_read_info`, and the replay's start on the main thread;
     - `include/sonar/settings.h`, `os.h`, `runtime.h`: the replay layer, the clock offset at TICK, and the refusal of a script;
     - `src/core/input/input.hpp`, `input.cpp`, `input_api.cpp`: the script, the start block, the SETTINGS record, the stop at a boundary, the status;
+    - `src/core/input/profile.hpp`, `profile.cpp`: the most events a device change can send, for the script's check of the queue;
     - `src/core/input/replay.hpp`, `replay.cpp`: version 2 and the info;
     - `src/core/input/script.hpp`, `script.cpp`, new: the script's parser;
     - `src/core/runtime/settings.hpp`, `settings.cpp`, `settings_api.cpp`: the replay layer, and a check of a key and value;
+    - `src/core/runtime/toml.hpp`, `toml.cpp`: a value written alone, for a setting's value as text;
     - `src/core/runtime/runtime_api.cpp`: the boundary and the refusal;
     - `src/core/runtime/window.cpp`: no host devices while scripted, and stamps before the start;
-    - `src/core/os/time.cpp`, `cpu.cpp`: the clock offset and the start calendar;
-    - `src/core/fs/fs_api.cpp`, `package_mount.cpp`: the packages mounted;
+    - `src/core/os/time.cpp`, `cpu.hpp`: the clock offset and the start calendar;
+    - `src/core/fs/file_system.hpp`, `file_system.cpp`, `mount.hpp`, `package_mount.cpp`: the packages mounted;
+    - `src/core/log/log.hpp`, `log_api.cpp`: the program's names from `sl_init_desc`;
+    - `src/core/CMakeLists.txt`: the script's parser;
+    - `examples/tick30/scene.c`, `tests/synthetic/sweep_tick30_test.cpp`: the record descriptor's new fields, and the recording's hash with the build id left out;
     - `tools/replay/main.cpp`, `script.cpp`, `script.hpp`: `show` and version 2;
     - `tests/unit/core/input_test.cpp`, `settings_test.cpp`, `os_time_test.cpp`, `window_test.cpp`, `record_test.cpp` (new), `tests/unit/tools/replay_test.cpp`, `tests/CMakeLists.txt`;
     - `docs/platform.md`, `docs/validation.md`, `docs/architecture.md`, `docs/roadmap.md`.
@@ -4828,7 +4833,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - "version 1 still plays": 9f1's recordings worked by hand replay as before;
     - "a recording's info": `sl_input_replay_read_info` gives back each chunk; an unknown chunk is skipped; a truncated chunk, a known chunk twice and a bad version are refused.
   - **`core_settings`:** "the replay layer": a replayed value wins over an override and a stored value; one for a setting not yet registered is taken at registration; a TICK setting not named holds its default; a change while replaying is stored and not applied; the layer's end applies the targets at the next boundary.
-  - **`core_os_time`:** "the clock offset applies at the boundary": set from the main thread mid-tick, it reaches os's time at the next `settings_apply(TICK)`, and `sl_os_set_ticks` still acts at once. "the start calendar": the internal accessor gives the calendar `sl_os_start` resolved.
+  - **`core_os_time`:** "the clock offset applies at the boundary": set from the main thread mid-tick, it reaches os's time at the next `settings_apply(TICK)`, and `sl_os_set_ticks` still acts at once. "a read-modify-write stores only the field it changes": an override written back as it is in effect stays an override and is not saved, and a change to its field replaces it. "the start calendar": the internal accessor gives the calendar `sl_os_start` resolved.
   - **`core_window`:** "no host devices while a script is loaded": a pumped gamepad and keyboard take no input device; "events before the runtime are stamped 0".
   - **`core_record`,** new, with the runtime, input, settings and os:
     - "a scripted recording replays to the same partitions and settings": a script with presses and a `set` step, recorded, then replayed to the same tick and retrace views at each tick, and the same settings at each boundary;
@@ -4837,6 +4842,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - "the runtime refuses a script": not deterministic, or another video rate;
     - "`sl_input_record_status`": `NOT_FOUND`, `BUSY`, `OK`, and `IO` after a failed write;
     - "a replay holds settings and lets them go": the recorded values hold while the player's change waits, and the player's apply after the end;
+    - "a replayed game's system settings change os and store nothing": a game's read-modify-write of os's settings during a replay acts in os at once, and after the end the player's values return unchanged;
     - "a package mismatch is refused": `SL_ERROR_VERSION_MISMATCH` for a package of another tables hash, and a warning for another program.
   - **`tools_replay`:** `show` against a recording worked by hand; `build` writes version 2 with an empty start block.
   - **`ac_port_record`,** new, skipped without the disc or lavapipe, as `ac_port_window_replay` is. It runs offscreen, on the dummy audio driver:
@@ -4850,7 +4856,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
 - **Gates:** sonarlib's dev, ci-clang and clang-format; tsan on `core_input`, `core_record`, `core_window` and `core_runtime`; the port's `ctest` against sonarlib's master, with the disc, Dolphin and lavapipe, none skipped and the goldens unchanged; the decomp matching.
 - **Docs:**
   - **input.h:** the script; `port_data`; the stop at a boundary and `sl_input_record_status`; `sl_input_replay_read_info`; the replay's start on the main thread, its check of the packages and its settings.
-  - **settings.h:** the replay layer. **os.h:** the clock offset at a tick. **runtime.h:** the refusal of a script.
+  - **settings.h:** the replay layer. **os.h:** the clock offset at a tick; only changed fields stored, and nothing during a replay. **runtime.h:** the refusal of a script.
   - **replay.hpp:** version 2's format, and settings in it.
   - **platform.md:**
     - the input recording bullet: the start block and settings with their tick;

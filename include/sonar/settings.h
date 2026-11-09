@@ -17,6 +17,12 @@
    boundary, or at the start of the next presented frame, by the setting's apply mode; until then the getters
    return the value in effect. The runtime applies pending changes at those points.
 
+   Replays. While input replays a recording (input.h), a replay layer sits over the TICK settings: a setting's
+   target is its replayed value, else, for one the recording doesn't name, its default. The player's own changes
+   are stored and wait, and the overlay shows them pending. A replayed value for a key not registered yet is kept
+   and taken at its registration. The replay's end drops the layer, and the player's targets apply at the next
+   boundary.
+
    Settings that the file holds before the code registering them runs, such as a disabled mod's, are kept as
    they are and written back unchanged; registering the key later adopts the value.
 

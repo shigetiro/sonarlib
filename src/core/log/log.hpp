@@ -4,6 +4,8 @@
 
 #include <sonar/sonar.h>
 
+#include <cstddef>
+
 namespace sonar {
 
 // sl_init calls it first: starts the tail, installs the crash handler and opens the log file when the user
@@ -15,5 +17,15 @@ void log_user_dirs(const char* data_dir);
 // sl_shutdown calls it last, after its final record: closes the log file and removes the crash handler. Main
 // thread.
 void log_shutdown();
+
+// The program sl_init named (sl_init_desc), for recordings (input.h): the app name, "sonarlib" when it gave none,
+// the port version and the package version, each NUL-terminated and cut to 63 bytes. Any thread.
+struct ProgramNames {
+    static constexpr size_t size = 64;
+    char app[size];
+    char port_version[size];
+    char package_version[size];
+};
+void log_program(ProgramNames& out);
 
 } // namespace sonar

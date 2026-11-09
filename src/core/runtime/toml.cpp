@@ -585,6 +585,11 @@ void Writer::table(std::string_view name) {
 void Writer::value(std::string_view key, const Value& value) {
     append(key);
     append(" = ");
+    scalar(value);
+    append("\n");
+}
+
+void Writer::scalar(const Value& value) {
     switch (value.type) {
     case Type::boolean: append(value.boolean ? "true" : "false"); break;
     case Type::integer: {
@@ -600,7 +605,6 @@ void Writer::value(std::string_view key, const Value& value) {
     }
     case Type::string: append_string(value.string); break;
     }
-    append("\n");
 }
 
 void Writer::comment(std::string_view text) {

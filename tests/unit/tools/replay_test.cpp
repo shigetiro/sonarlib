@@ -1,6 +1,6 @@
 // sl-replay (tools/replay/script.hpp): a script's recording byte for byte, its replay through an input module of the
-// test's own at each partition, the order of events at one retrace, every refusal with its line, and the binary's
-// exit statuses. Files are written below the build directory.
+// test's own at each partition, the order of events at one retrace, every refusal with its line, a recording shown,
+// and the binary's exit statuses. Files are written below the build directory.
 #include "input/input.hpp"
 #include "script.hpp"
 
@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -40,15 +41,17 @@ replay_script::Recording build_ok(const std::string& script) {
     return r;
 }
 
-// The header of a recording whose ports are all disconnected GameCube controllers at rest.
+// The header of a recording whose ports are all disconnected GameCube controllers at rest, version 2, and its empty
+// start block.
 std::vector<uint8_t> rest_header(uint8_t ports) {
-    std::vector<uint8_t> h = {'S', 'L', 'I', 'R', 1, 0, ports, 0};
+    std::vector<uint8_t> h = {'S', 'L', 'I', 'R', 2, 0, ports, 0};
     for (int view = 0; view < 2; ++view)
         for (uint8_t p = 0; p < ports; ++p)
             h.insert(h.end(), {0, 1, 6, 0, 0, 0, 0, 0, 0, 0}); // disconnected, GameCube, 6 axes, no buttons
     for (uint8_t p = 0; p < ports; ++p)
         h.insert(h.end(), {0, 0}); // no retrace edges pending
     h.push_back(0);                // lead
+    h.push_back(0);                // no start chunks
     return h;
 }
 
@@ -361,6 +364,76 @@ TEST_CASE("each refusal names its line") {
     build_ok("ticks 4\n0 0 connect\n1 0 press a 2\n3 0 disconnect\n");
 }
 
+TEST_CASE("show prints a recording worked by hand") {
+    std::vector<uint8_t> bytes;
+    const auto put = [&bytes](std::initializer_list<uint8_t> part) { bytes.insert(bytes.end(), part); };
+    put({'S', 'L', 'I', 'R', 2, 0, 1, 0}); // version 2, one port
+    put({0, 1, 6, 0, 0, 0, 0, 0, 0, 0});   // the tick view: disconnected, GameCube, at rest
+    put({1, 1, 6, 0, 0, 0, 0, 0, 0, 0});   // the retrace view: the lead's connection applied
+    put({0, 0, 1, 5});                     // no retrace edges pending, a lead of one event, five start chunks
+    // API 4096, app "app", port "1.0", package "", build id ab cd
+    put({'P', 'R', 'O', 'G', 13, 0x80, 0x20, 3, 'a', 'p', 'p', 3, '1', '.', '0', 0, 0xAB, 0xCD});
+    // one package: game, importer acgc 3, its tables hash
+    put({'P', 'K', 'G', 'S', 20, 1, 4, 'g', 'a', 'm', 'e', 4, 'a', 'c', 'g', 'c', 3});
+    put({0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01});
+    // 2001-12-14 12:00, weekday 5, year day 347
+    put({'C', 'L', 'O', 'K', 12, 0xA2, 0x1F, 12, 14, 12, 0, 0, 0, 0, 5, 0xDB, 0x02});
+    put({'S', 'E', 'T', 'S', 7, 1, 3, 'a', '.', 'b', 1, '1'}); // a.b=1
+    put({'P', 'O', 'R', 'T', 2, 1, 0});                        // the port's bytes
+    put({0x03, 1, 3, 'a', '.', 'b', 1, '2'});                  // SETTINGS before the first TICK
+    put({0xC8, 1});                           // event 0, the lead: CONNECTION port 0 connected, GameCube
+    put({0x01, 1, 0x02, 1});                  // TICK 0, RETRACE 0
+    put({0x03, 1, 3, 'a', '.', 'b', 1, '3'}); // SETTINGS of tick 0
+    put({0x48, 8});                           // event 1: A down
+    put({0x80, 0, 9});                        // event 2: stick-x -5
+    put({0x01, 2, 0x02, 2});                  // TICK 1, RETRACE 1
+    put({0x40, 8});                           // event 3: A up, after the last markers
+    put({0x00});                              // END
+    std::string out, reason;
+    REQUIRE(replay_script::show(bytes, out, reason));
+    CHECK_AT(out == "version 2\n"
+                    "ports 1\n"
+                    "ticks 2 retraces 2 events 4\n"
+                    "program api 4096 app app port-version 1.0 package-version - build-id abcd\n"
+                    "packages 1\n"
+                    "package game importer acgc 3 hash 0123456789abcdef\n"
+                    "calendar year 2001 month 12 day 14 hour 12 minute 0 second 0 millisecond 0 microsecond 0 "
+                    "weekday 5 year-day 347\n"
+                    "sets 1\n"
+                    "set a.b=1\n"
+                    "port-data 2 0100\n"
+                    "settings tick - a.b=2\n"
+                    "event 0 tick 0 retrace - port 0 connected gamecube\n"
+                    "settings tick 0 a.b=3\n"
+                    "event 1 tick 1 retrace 1 port 0 a down\n"
+                    "event 2 tick 1 retrace 1 port 0 stick-x -5\n"
+                    "event 3 tick - retrace - port 0 a up\n",
+             out);
+
+    // A version 1 recording has no start block.
+    const replay_script::Recording r = build_ok("ticks 1\n0 0 connect\n");
+    std::vector<uint8_t> v1 = r.bytes;
+    v1[4] = 1;
+    v1.erase(v1.begin() + static_cast<ptrdiff_t>(rest_header(4).size()) - 1); // the start block's chunk count
+    out.clear();
+    REQUIRE(replay_script::show(v1, out, reason));
+    CHECK_AT(out == "version 1\n"
+                    "ports 4\n"
+                    "ticks 1 retraces 1 events 1\n"
+                    "event 0 tick 0 retrace 0 port 0 connected gamecube\n",
+             out);
+
+    // Bytes that are no recording, a record past what the header allows, and another version.
+    std::vector<uint8_t> bad = bytes;
+    bad.back() = 0x07;
+    CHECK(!replay_script::show(bad, out, reason));
+    CHECK_AT(reason == "not a valid recording", reason);
+    bad = bytes;
+    bad[4] = 3;
+    CHECK(!replay_script::show(bad, out, reason));
+    CHECK_AT(reason == "not a recording version this sl-replay reads", reason);
+}
+
 TEST_CASE("sl-replay builds, refuses and reports usage") {
     const TempDir tmp("replay_tool");
     const std::string script = tmp / "town.txt";
@@ -391,9 +464,28 @@ TEST_CASE("sl-replay builds, refuses and reports usage") {
     CHECK_EQ(r.status, 1);
     CHECK_AT(r.err == "sl-replay: " + (tmp / "no/such/dir/x.slir") + ": cannot be written\n", r.err);
 
+    r = run_tool(tmp, "show " + quoted(recording));
+    CHECK_EQ(r.status, 0);
+    CHECK_AT(r.out == "version 2\nports 4\nticks 3 retraces 3 events 3\n"
+                      "event 0 tick 0 retrace 0 port 0 connected gamecube\n"
+                      "event 1 tick 1 retrace 1 port 0 start down\n"
+                      "event 2 tick 2 retrace 2 port 0 start up\n",
+             r.out);
+    CHECK_AT(r.err.empty(), r.err);
+    r = run_tool(tmp, "show " + quoted(script));
+    CHECK_EQ(r.status, 1);
+    CHECK_AT(r.err == "sl-replay: " + script + ": not a valid recording\n", r.err);
+    r = run_tool(tmp, "show " + quoted(tmp / "missing.slir"));
+    CHECK_EQ(r.status, 1);
+    CHECK_AT(r.err == "sl-replay: " + (tmp / "missing.slir") + ": cannot be read\n", r.err);
+
     r = run_tool(tmp, "");
     CHECK_EQ(r.status, 2);
     CHECK_AT(r.err.find("usage: sl-replay build SCRIPT RECORDING") == 0, r.err);
     r = run_tool(tmp, "make " + quoted(script) + " " + quoted(recording));
+    CHECK_EQ(r.status, 2);
+    r = run_tool(tmp, "show");
+    CHECK_EQ(r.status, 2);
+    r = run_tool(tmp, "show " + quoted(recording) + " " + quoted(recording));
     CHECK_EQ(r.status, 2);
 }

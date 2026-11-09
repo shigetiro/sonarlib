@@ -127,6 +127,10 @@ class PackageBackend final : public MountBackend {
     sl_result create_directory(const char*) override { return SL_ERROR_UNSUPPORTED; }
     sl_result write_atomic(const char*, const void*, size_t) override { return SL_ERROR_UNSUPPORTED; }
     sl_result host_path(const char*, PathBuf&) override { return SL_ERROR_UNSUPPORTED; }
+    bool package_info(PackageInfo& out) const override {
+        out = {index_.header.importer, index_.header.importer_version, index_.header.tables_hash};
+        return true;
+    }
 
     void destroy() override { mem_delete(this); }
 

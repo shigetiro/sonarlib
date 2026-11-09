@@ -10,7 +10,8 @@ SDL3 provides windows and display information through `include/sonar/window.h`. 
 - **Present-mode fallback.** Covered in [time-and-interpolation.md](time-and-interpolation.md).
 - **Events.** `sl_window_pump`, on the main thread, takes SDL's events: the keyboard, mouse and gamepads go to the overlay first while it runs, then to input, and window close and quit requests to the port. A press or a gamepad axis the overlay takes goes no further; every release reaches input. While the overlay wants the keyboard or the gamepads, input sees them let go, and when it stops wanting them, input gets what each device holds then, so a key still held as the overlay closes acts at once. The pointer, the wheel, typed text and window focus go to the overlay alone, and text input is on while it wants the keyboard. Input that starts after the devices appeared, or starts again, gets every device at the next pump, with the keys and buttons held at that moment.
 - **Fullscreen keys.** While a window is bound to the video settings (`sl_window_settings_bind`), F11, or Return or keypad Enter with either Alt held, switches it between windowed and the last fullscreen mode the platform took since the window system started, borderless at first, through `sonar.video.mode`: the change applies at the next presented frame. When the setting already holds the mode a press sets, as after a window manager's own switch or a refused `exclusive`, the press applies it at once. The press reaches neither the overlay nor input, so Alt+Return never presses what Return is bound to. The pointer is hidden over the bound window while it is fullscreen and the overlay takes no input.
-- **Event times.** SDL stamps events on its own clock. The pump keeps each event's age as of the pump and measures it back from the runtime's clock, or from the host clock while the runtime is stopped. The error is the time between two clock reads, well under a millisecond.
+- **Event times.** SDL stamps events on its own clock. The pump keeps each event's age as of the pump and measures it back from the runtime's clock. The error is the time between two clock reads, well under a millisecond. Before the runtime runs, every event is stamped 0, the runtime's start, so it holds back no later event: input's times only grow.
+- **Scripted runs.** While a [device script](#device-scripts) is loaded, the pump adds no host keyboard or gamepad to input, so the script's devices take the ports a player's would.
 - **Virtual displays.** A window created with `SL_WINDOW_VIRTUAL` has no platform window: it is an image of a fixed size in pixels, on a display of its own with the refresh rate its descriptor gives (60 Hz by default). Each present draws into the image as into a swapchain, and `sl_window_read_pixels` reads the latest one back. It opens nothing on the desktop, even with a real video driver, so tests and port goldens use it ([validation.md](validation.md)). It presents immediately, so VSync paces with the limiter at its refresh rate, on the host clock; a deterministic run that needs no real-time pacing picks `SL_PACING_IMMEDIATE`. A present without `sl_window_frame_begin` is recorded as beginning when it was submitted.
 - **No SDL.** A build without SDL3 (`SONAR_WITH_SDL3=OFF`) keeps the API, whose initialization returns `SL_ERROR_UNSUPPORTED`; the rest of core builds and tests headless.
 
@@ -42,7 +43,7 @@ Competitive and timing-sensitive play depends on how stick values reach the game
 ### Timing, recording and text
 
 - **Timing.** Events carry timestamps and are partitioned per tick and per retrace, as described in [time-and-interpolation.md](time-and-interpolation.md).
-- **Recording and replay.** The input stream per tick can be recorded and replayed. Tests use this for goldens and determinism checks, and players can use it for replays where the game is deterministic. A recording holds partitions, not times: what the game saw at each tick and each retrace (`src/core/input/replay.hpp`). Tests write their input as [replay scripts](#replay-scripts), which `sl-replay` builds into recordings.
+- **Recording and replay.** The input stream per tick can be recorded and replayed. Tests use this for goldens and determinism checks, and players can use it for replays where the game is deterministic. A recording holds partitions, not times: what the game saw at each tick and each retrace (`src/core/input/replay.hpp`). It also holds its start: the program, the packages mounted, the calendar os started at, every TICK setting in effect and the port's own bytes, such as a random seed. Each change to a TICK setting is held with the tick boundary it applied at, and a replay gives it back there; while a replay runs, the player's own changes to those settings wait ([settings.h](../include/sonar/settings.h)). A replay is refused when a recorded package is not mounted as it was, and warns when another program recorded it. Tests write their input as [replay scripts](#replay-scripts), which `sl-replay` builds into recordings, or record a run that a [device script](#device-scripts) drives.
 - **Text input.** Uses SDL3's text input and on-screen keyboard where available, for games with name entry.
 - **Accessibility.** Any profile input can be bound to any device input or combination, and a hold can become a toggle. The post-processing chain has color-vision filters ([rendering.md](rendering.md)). Changes that need game code, such as subtitles or slower timing windows, are port Changes.
 
@@ -52,7 +53,7 @@ Kits map profiles to the SDK's pad reads (`kits/pad`, [decisions.md](decisions.m
 
 ### Replay scripts
 
-A replay script is a text file of a controller's connections, presses and moves, each at a retrace. `sl-replay build <script> <recording>` builds it into a recording, SLIR version 1, as `sl_input_replay_start` plays it. The tool is generic: any port's tests write their input as text, in any profile. A recording built from a script needs no device, clock or window, and replays the same headless at any rate.
+A replay script is a text file of a controller's connections, presses and moves, each at a retrace. `sl-replay build <script> <recording>` builds it into a recording, SLIR version 2 with an empty start block, as `sl_input_replay_start` plays it. The tool is generic: any port's tests write their input as text, in any profile. A recording built from a script needs no device, clock or window, and replays the same headless at any rate.
 
 ```
 # Start at the title, then A.
@@ -85,7 +86,26 @@ ticks 2000
   - a value outside its axis's range.
 - **Exits.** 0 when the recording is written, with `sl-replay: <recording>: <ticks> ticks, <retraces> retraces, <events> events`. 1 when the script is refused, or a file cannot be read or written, with `sl-replay: <file>: <reason>`; no recording is then left. 2 on wrong arguments. The recording's bytes are the input module's own writer's, written once the whole script is read.
 
-A replay plays in a window as it does headless, paced ([roadmap.md](roadmap.md), step 9f2a). Recording live input, a recording's start (the program, the calendar, the port's data and settings) and settings changed with their tick come in step 9f2b; saves in replays in step 9f2c.
+`sl-replay show <recording>` prints a recording of version 1 or 2 as text: the version, the port count and the counts of ticks, retraces and events; then each start chunk (`program`, `packages` and a `package` line each, `calendar`, `sets` and a `set` line each, `port-data`); then a line an event, `event <n> tick <t> retrace <r> port <p> <control> down|up`, an axis with its value and a connection with its profile, and `settings tick <t> <key>=<value>` for each setting changed at a boundary. An event's tick and retrace are the first that published it. It exits 1 for bytes that are not a recording or a version it doesn't read.
+
+A replay plays in a window as it does headless, paced ([roadmap.md](roadmap.md), step 9f2a). A window run's input is recorded live from step 9f2b, which a [device script](#device-scripts) drives in tests; saves in replays come in step 9f2c.
+
+### Device scripts
+
+A device script drives a run as a player would, where a replay script writes a recording past the devices: `sl_input_script_load` ([input.h](../include/sonar/input.h)) adds and removes gamepads and keyboards, and presses, releases and moves their controls, at given retraces of a deterministic run. Each step goes through the bindings, the profiles and the ports as a device's event does, so a test of recording records what a player's run would. A script also sets settings at given retraces.
+
+```
+# A gamepad, the clock 12 hours on, then Start at the title.
+0 0 add gamepad
+300 set sonar.system.clock_offset=1749600000000
+1000 0 press start
+1006 0 release start
+```
+
+- **Lines,** a step each: `<retrace> <device> add gamepad|keyboard`, `<retrace> <device> remove`, `<retrace> <device> press|release <control>`, `<retrace> <device> axis <axis> <value>`, and `<retrace> set <key>=<value>`. A device is 0 to 15, the script's own number. Controls and axes are input.h's device names after their prefix, lowercase with hyphens: `south`, `start`, `dpad-up`, `left-x`; `a`, `return`, `space`. `#` starts a comment, CR LF ends a line as LF does, and retraces never decrease from one line to the next.
+- **Placement.** The load delivers every device step at once, each stamped at its retrace's virtual time, so it lands in its retrace's partition and its tick's, paced or not, retrace 0 included. A `set` step is made at the boundary of the first tick whose partition takes its retrace, before the TICK settings apply: after that tick's retrace callbacks, and before the game's code for it.
+- **The run.** A script loads on the main thread after `sl_input_init` and before the runtime starts, and stays loaded until input stops. The runtime then runs only deterministic, at the script's video rate. No host device takes a port meanwhile.
+- **Refused,** with the line and why: a malformed line, an unknown control, axis or setting, a value out of range, a step on a device not added or an add of one already there, and a retrace before the line before's. A script whose device steps could fill input's queue is refused whole.
 
 ## Files
 

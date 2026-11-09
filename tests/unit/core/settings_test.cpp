@@ -412,6 +412,65 @@ TEST_CASE("tick and frame settings change only when applied") {
     CHECK_EQ(sl_settings_remove_watch(&Recorder::record, &recorder), SL_ERROR_NOT_FOUND);
 }
 
+TEST_CASE("the replay layer") {
+    Library library;
+    const sl_setting mode = add_int("port.game.difficulty", 1, 0, 3, SL_SETTING_APPLY_TICK);
+    const sl_setting speed = add_int("port.game.speed", 5, 0, 9, SL_SETTING_APPLY_TICK);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+    REQUIRE_EQ(load("port.game.difficulty = 2\nport.game.speed = 6\n"), SL_OK);
+    REQUIRE_EQ(sl_settings_override("port.game.difficulty=3"), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    REQUIRE_EQ(sl_settings_get_int(mode), int64_t{3});
+    REQUIRE_EQ(sl_settings_get_int(speed), int64_t{6});
+
+    // A replayed value wins over an override and a stored value, at the next boundary; a TICK setting the
+    // recording doesn't name holds its default; a setting of another mode is left alone.
+    sonar::settings_replay_begin();
+    sonar::settings_replay_set("port.game.difficulty", "0");
+    sonar::settings_replay_set("sonar.audio.volume", "10");
+    sonar::settings_replay_set("port.later.level", "4");
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{3});
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{0});
+    CHECK_EQ(sl_settings_get_int(speed), int64_t{5});
+    CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
+
+    // One for a setting not yet registered is taken at registration.
+    const sl_setting level = add_int("port.later.level", 1, 0, 9, SL_SETTING_APPLY_TICK);
+    CHECK_EQ(sl_settings_get_int(level), int64_t{4});
+
+    // A change while replaying is stored and not applied; the overlay sees it pending.
+    REQUIRE_EQ(sl_settings_set_int(speed, 8), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(mode, 2), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK_EQ(sl_settings_get_int(speed), int64_t{5});
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{0});
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(speed, &info), SL_OK);
+    CHECK_EQ(info.target_int, int64_t{8});
+    CHECK(info.pending);
+    char text[512];
+    CHECK(saved(text, sizeof text) == "# sonarlib settings. Removing a line restores that setting's default.\n"
+                                      "\n[port.game]\ndifficulty = 2\nspeed = 8\n");
+
+    // A later replayed value moves the setting at the next boundary.
+    sonar::settings_replay_set("port.game.difficulty", "1");
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{0});
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{1});
+
+    // The layer's end applies the player's targets at the next boundary.
+    sonar::settings_replay_end();
+    CHECK_EQ(sl_settings_get_int(speed), int64_t{5});
+    CHECK_EQ(sl_settings_get_int(level), int64_t{4});
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK_EQ(sl_settings_get_int(mode), int64_t{2});
+    CHECK_EQ(sl_settings_get_int(speed), int64_t{8});
+    CHECK_EQ(sl_settings_get_int(level), int64_t{1});
+    REQUIRE_EQ(sl_settings_get_info(speed, &info), SL_OK);
+    CHECK(!info.pending);
+}
+
 TEST_CASE("a watch may read and change settings") {
     Library library;
     const sl_setting a = add_int("port.a", 0, 0, 0);

@@ -1,5 +1,6 @@
 #include "input/profile.hpp"
 
+#include <bit>
 #include <cmath>
 
 namespace sonar::input {
@@ -123,6 +124,16 @@ const ProfileDesc* find_profile(uint32_t id) noexcept {
 uint8_t profile_axis_count(uint32_t id) noexcept {
     const ProfileDesc* profile = find_profile(id);
     return profile ? profile->axis_count : 0;
+}
+
+uint32_t max_profile_events() noexcept {
+    constexpr const ProfileDesc* profiles[] = {&gamecube};
+    uint32_t most = 0;
+    for (const ProfileDesc* profile : profiles) {
+        const auto events = static_cast<uint32_t>(1 + std::popcount(profile->buttons) + profile->axis_count);
+        most = events > most ? events : most;
+    }
+    return most;
 }
 
 int32_t round_half_away(double v) noexcept {

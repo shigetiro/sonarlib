@@ -17,6 +17,7 @@
 #pragma once
 
 #include "fs/mount.hpp"
+#include "fs/package_format.hpp"
 #include "fs/user_dirs.hpp"
 #include "os/time_source.hpp"
 
@@ -103,6 +104,16 @@ class FileSystem {
     // The host path of `path` in its newest writable layer. SL_ERROR_UNSUPPORTED when that layer is not a host
     // directory or there is no writable layer.
     sl_result host_path(const char* path, PathBuf& out);
+
+    // A mounted package, for recordings (input.h).
+    struct MountedPackage {
+        char name[max_mount_name + 1];
+        char importer[package::importer_field_size];
+        uint32_t importer_version;
+        uint64_t tables_hash;
+    };
+    // Every mounted package, oldest mount first. SL_ERROR_OUT_OF_MEMORY. Any thread.
+    sl_result mounted_packages(Vector<MountedPackage>& out);
 
   private:
     struct Mount {

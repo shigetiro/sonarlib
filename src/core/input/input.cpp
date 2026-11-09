@@ -471,6 +471,7 @@ const View& Input::view(sl_input_view v) const {
 void Input::begin_tick(uint64_t deadline_ns) {
     if (port_count_ == 0)
         return;
+    std::lock_guard lock(game_mutex_);
     if (deadline_ns < tick_deadline_)
         deadline_ns = tick_deadline_;
     tick_deadline_ = deadline_ns;
@@ -493,6 +494,7 @@ void Input::begin_tick(uint64_t deadline_ns) {
 void Input::begin_retrace(uint64_t deadline_ns) {
     if (port_count_ == 0)
         return;
+    std::lock_guard lock(game_mutex_);
     while (const Event* e = staged(retrace_events_ - tick_events_)) {
         if (e->time_ns > deadline_ns)
             break;
@@ -553,31 +555,142 @@ sl_result Input::rumble(uint32_t port, sl_input_rumble_command command) {
 
 // ---- Game side: recording and replay ----------------------------------------------------------------------------
 
-sl_result Input::record_start(const sl_input_record_desc* desc) {
+sl_result Input::record_start(const sl_input_record_desc* desc, std::span<const uint8_t> start_block,
+                              uint32_t settings_since) {
     if (!desc || !desc->write || port_count_ == 0)
         return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard lock(game_mutex_);
     if (recorder_.active() || player_.active())
         return SL_ERROR_BUSY;
     const uint64_t lead = retrace_events_ - tick_events_;
     record_base_ = tick_events_;
-    recorder_.start(*desc, port_count_, tick_view_, retrace_view_, lead);
+    record_stop_pending_ = false;
+    record_settings_since_ = settings_since;
+    recorder_.start(*desc, port_count_, tick_view_, retrace_view_, lead, start_block);
     for (uint64_t i = 0; i < lead; ++i)
         recorder_.event(staging_[static_cast<size_t>(i)]);
+    record_status_.store(record_running, std::memory_order_release);
     return SL_OK;
 }
 
-sl_result Input::record_stop() {
+sl_result Input::record_stop(bool at_boundary) {
+    std::lock_guard lock(game_mutex_);
     if (!recorder_.active())
         return SL_ERROR_NOT_FOUND;
-    return recorder_.finish() ? SL_OK : SL_ERROR_IO;
+    if (at_boundary) {
+        record_stop_pending_ = true;
+        record_status_.store(record_ending, std::memory_order_release);
+        return SL_OK;
+    }
+    const bool ok = recorder_.finish();
+    record_status_.store(ok ? record_ok : record_failed, std::memory_order_release);
+    return ok ? SL_OK : SL_ERROR_IO;
 }
 
-sl_result Input::replay_start(const void* data, size_t size) {
+sl_result Input::record_status() const {
+    switch (record_status_.load(std::memory_order_acquire)) {
+    case record_running:
+    case record_ending: return SL_ERROR_BUSY;
+    case record_ok: return SL_OK;
+    case record_failed: return SL_ERROR_IO;
+    default: return SL_ERROR_NOT_FOUND;
+    }
+}
+
+void Input::record_boundary(CollectFn collect, void* user) {
+    std::lock_guard lock(game_mutex_);
+    if (!recorder_.active())
+        return;
+    record_settings_.clear();
+    ByteWriter out(record_settings_);
+    uint64_t count = 0;
+    if (!collect(user, record_settings_since_, out, count) || !out.ok())
+        recorder_.fail();
+    else if (count != 0)
+        recorder_.settings(count, {record_settings_.data(), record_settings_.size()});
+    if (record_stop_pending_) {
+        record_stop_pending_ = false;
+        record_status_.store(recorder_.finish() ? record_ok : record_failed, std::memory_order_release);
+    }
+}
+
+void Input::record_end_waiting() {
+    std::lock_guard lock(game_mutex_);
+    if (!record_stop_pending_)
+        return;
+    record_stop_pending_ = false;
+    record_status_.store(recorder_.finish() ? record_ok : record_failed, std::memory_order_release);
+}
+
+sl_result Input::replay_start(const void* data, size_t size, ReplayBegin begin, void* user) {
     if (port_count_ == 0)
         return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard lock(game_mutex_);
     if (recorder_.active() || player_.active())
         return SL_ERROR_BUSY;
-    return player_.start(data, size, port_count_);
+    if (const sl_result result = player_.start(data, size, port_count_); result != SL_OK)
+        return result;
+    if (begin) {
+        if (const sl_result result = begin(user, player_); result != SL_OK) {
+            player_.stop();
+            return result;
+        }
+        replay_layer_ = true;
+    }
+    return SL_OK;
+}
+
+void Input::replay_stop() {
+    std::lock_guard lock(game_mutex_);
+    player_.stop();
+}
+
+bool Input::replay_close() {
+    std::lock_guard lock(game_mutex_);
+    player_.stop();
+    const bool layer = replay_layer_;
+    replay_layer_ = false;
+    return layer;
+}
+
+bool Input::replay_active() const {
+    std::lock_guard lock(game_mutex_);
+    return player_.active();
+}
+
+Input::Layer Input::replay_boundary(PairFn fn, void* user) {
+    std::lock_guard lock(game_mutex_);
+    if (!replay_layer_)
+        return Layer::none;
+    if (!player_.active()) {
+        replay_layer_ = false;
+        return Layer::end;
+    }
+    (void)player_.boundary_settings(fn, user);
+    return Layer::keep;
+}
+
+// ---- Game side: device scripts ----------------------------------------------------------------------------------
+
+void Input::script_set(Vector<SetStep>&& steps, sl_rate video_rate) {
+    std::lock_guard lock(game_mutex_);
+    set_steps_ = std::move(steps);
+    set_next_ = 0;
+    script_rate_ = video_rate;
+    script_loaded_.store(true, std::memory_order_release);
+}
+
+sl_rate Input::script_rate() const {
+    std::lock_guard lock(game_mutex_);
+    return script_rate_;
+}
+
+void Input::script_due(size_t& begin, size_t& end) {
+    std::lock_guard lock(game_mutex_);
+    begin = set_next_;
+    while (set_next_ < set_steps_.size() && set_steps_[set_next_].time_ns <= tick_deadline_)
+        ++set_next_;
+    end = set_next_;
 }
 
 } // namespace sonar::input

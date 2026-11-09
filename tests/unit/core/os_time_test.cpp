@@ -1,4 +1,5 @@
 // The time base's conversions, the calendar, system settings and reset state.
+#include "os/cpu.hpp"
 #include "os/time_source.hpp"
 #include "os_test_util.hpp"
 #include "runtime/settings.hpp"
@@ -228,6 +229,8 @@ TEST_CASE("bound system settings follow the settings file and store the game's c
     CHECK(std::strstr(text, "language") == nullptr);
     CHECK(std::strstr(text, "component_cable = false") != nullptr);
     CHECK(std::strstr(text, "clock_offset = 405000") == nullptr);
+    // The stored offset takes effect as a setting at the next tick boundary; os already runs at it.
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
     CHECK_EQ(sl_settings_get_int(sl_settings_find("sonar.system.clock_offset")), settings.clock_offset_ticks);
 
     sl_shutdown();
@@ -237,6 +240,134 @@ TEST_CASE("bound system settings follow the settings file and store the game's c
     CHECK_EQ(sl_os_settings_bind(), SL_ERROR_NOT_INITIALIZED);
     const sl_os_settings defaults{};
     CHECK_EQ(sl_os_settings_set(&defaults), SL_OK);
+}
+
+TEST_CASE("a read-modify-write stores only the field it changes") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_settings_override("sonar.system.progressive_scan=true"), SL_OK);
+    REQUIRE_EQ(sl_os_settings_bind(), SL_OK);
+    const sl_setting progressive = sl_settings_find("sonar.system.progressive_scan");
+    REQUIRE(sl_settings_is_overridden(progressive));
+    sl_os_settings settings{};
+    sl_os_settings_get(&settings);
+    CHECK_EQ(settings.progressive_scan, SL_OS_TOGGLE_ON);
+
+    // A kit setting the sound mode for the game writes the override's value back as it is in effect.
+    settings.sound_mode = SL_OS_SOUND_MONO;
+    CHECK_EQ(sl_os_settings_set(&settings), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_TICK);
+    CHECK(sl_settings_is_overridden(progressive));
+    char text[1024];
+    REQUIRE_EQ(sl_settings_save_text(text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strstr(text, "sound_mode = \"mono\"") != nullptr);
+    CHECK(std::strstr(text, "progressive_scan") == nullptr);
+    CHECK(std::strstr(text, "language") == nullptr);
+    CHECK(std::strstr(text, "clock_offset") == nullptr);
+
+    // Changing the field itself stores it, in place of the override.
+    settings.progressive_scan = SL_OS_TOGGLE_OFF;
+    CHECK_EQ(sl_os_settings_set(&settings), SL_OK);
+    CHECK(!sl_settings_is_overridden(progressive));
+    REQUIRE_EQ(sl_settings_save_text(text, sizeof text, nullptr), SL_OK);
+    CHECK(std::strstr(text, "progressive_scan = false") != nullptr);
+    sl_shutdown();
+    const sl_os_settings defaults{};
+    CHECK_EQ(sl_os_settings_set(&defaults), SL_OK);
+}
+
+TEST_CASE("the clock offset applies at the boundary") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_os_settings_bind(), SL_OK);
+    {
+        sonar::ManualTime time(0);
+        const sonar::TimeSource source = time.source();
+        sl_os_desc desc{};
+        desc.deterministic = 1;
+        desc.time_fn = source.now_ns;
+        desc.time_user = source.user;
+        Os os(&desc);
+        REQUIRE(os.started);
+        Attach attach;
+        const uint64_t at = sl_os_ticks();
+
+        // A change from the main thread mid-tick: os's time moves at the next tick boundary, not before.
+        const sl_setting offset = sl_settings_find("sonar.system.clock_offset");
+        REQUIRE(offset.id != 0);
+        REQUIRE_EQ(sl_settings_set_int(offset, 405000), SL_OK);
+        CHECK_EQ(sl_os_ticks(), at);
+        sl_os_settings settings{};
+        sl_os_settings_get(&settings);
+        CHECK_EQ(settings.clock_offset_ticks, int64_t{0});
+        sonar::settings_apply(SL_SETTING_APPLY_TICK);
+        CHECK_EQ(sl_os_ticks(), at + 405000);
+
+        // The game's own change acts at once, and the boundary after it leaves it alone.
+        REQUIRE_EQ(sl_os_set_ticks(at + 1000), SL_OK);
+        CHECK_EQ(sl_os_ticks(), at + 1000);
+        sonar::settings_apply(SL_SETTING_APPLY_TICK);
+        CHECK_EQ(sl_os_ticks(), at + 1000);
+        CHECK_EQ(sl_settings_get_int(offset), int64_t{1000});
+    }
+    sl_shutdown();
+    const sl_os_settings defaults{};
+    CHECK_EQ(sl_os_settings_set(&defaults), SL_OK);
+}
+
+TEST_CASE("the start calendar") {
+    sl_os_calendar got{};
+    CHECK(!sonar::os::start_calendar(got)); // os not started
+    sl_os_calendar start{};
+    start.year = 2001;
+    start.month = 12;
+    start.day = 14;
+    start.hour = 12;
+    start.minute = 30;
+    start.second = 5;
+    start.millisecond = 6;
+    start.microsecond = 7;
+    sl_os_desc desc{};
+    desc.deterministic = 1;
+    desc.start_calendar = &start;
+    {
+        Os os(&desc);
+        REQUIRE(os.started);
+        REQUIRE(sonar::os::start_calendar(got));
+        CHECK_EQ(got.year, 2001);
+        CHECK_EQ(got.month, 12);
+        CHECK_EQ(got.day, 14);
+        CHECK_EQ(got.hour, 12);
+        CHECK_EQ(got.minute, 30);
+        CHECK_EQ(got.second, 5);
+        CHECK_EQ(got.millisecond, 6);
+        CHECK_EQ(got.microsecond, 7);
+        CHECK_EQ(got.weekday, 5); // a Friday
+        CHECK_EQ(got.year_day, 347);
+    }
+    // A date before 2000 resolves to 2000-01-01, and the accessor gives what os started at.
+    start.year = 1999;
+    {
+        Os os(&desc);
+        REQUIRE(os.started);
+        REQUIRE(sonar::os::start_calendar(got));
+        CHECK_EQ(got.year, 2000);
+        CHECK_EQ(got.month, 1);
+        CHECK_EQ(got.day, 1);
+        CHECK_EQ(got.hour, 0);
+    }
+    // The host's local time when none is given: a date os can name.
+    desc.start_calendar = nullptr;
+    {
+        Os os(&desc);
+        REQUIRE(os.started);
+        REQUIRE(sonar::os::start_calendar(got));
+        uint64_t ticks = 0;
+        CHECK_EQ(sl_os_calendar_to_ticks(&got, &ticks), SL_OK);
+    }
+    CHECK(!sonar::os::start_calendar(got));
 }
 
 namespace {

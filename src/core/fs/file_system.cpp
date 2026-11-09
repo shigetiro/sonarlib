@@ -6,6 +6,8 @@
 #include <sonar/base/log.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <system_error>
 
 namespace sonar::fs {
@@ -252,6 +254,26 @@ sl_result FileSystem::mount_backend(const char* name, MountBackend* backend, uin
         return SL_ERROR_OUT_OF_MEMORY;
     }
     out->id = id;
+    return SL_OK;
+}
+
+sl_result FileSystem::mounted_packages(Vector<MountedPackage>& out) {
+    out.clear();
+    std::lock_guard lock(mutex_);
+    for (const uint32_t id : mount_order_) {
+        const Mount* m = mounts_.get(id);
+        PackageInfo info;
+        if (!m || !m->backend->package_info(info))
+            continue;
+        MountedPackage* package = out.emplace_back();
+        if (!package)
+            return SL_ERROR_OUT_OF_MEMORY;
+        *package = {};
+        std::memcpy(package->name, m->name, sizeof package->name);
+        std::snprintf(package->importer, sizeof package->importer, "%s", info.importer);
+        package->importer_version = info.importer_version;
+        package->tables_hash = info.tables_hash;
+    }
     return SL_OK;
 }
 

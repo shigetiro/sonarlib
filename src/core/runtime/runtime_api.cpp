@@ -162,11 +162,14 @@ void retrace_interrupt(void* user) {
     sl_os_cond_broadcast(s.wait_cond);
 }
 
-// A dump comes first, so it holds the state the game left at the end of the tick before.
+// A dump comes first, so it holds the state the game left at the end of the tick before. Input's settings go
+// around the TICK settings' apply: a replay's and a script's before it, a recording's of what it changed after.
 void run_tick_boundary(void* user, const Runtime::Tick& tick) {
     dump_tick_boundary(tick.index);
     render_tick_boundary(tick.sim_ns, static_cast<State*>(user)->deterministic);
+    input_boundary_before();
     settings_apply(SL_SETTING_APPLY_TICK);
+    input_boundary_after();
     (void)sl_fs_dispatch();
 }
 
@@ -373,6 +376,7 @@ sl_result run_loop(State& s, const sl_loop_desc& desc) {
 void stop(State& s) {
     stop_driver(s);
     s.runtime.stop();
+    input_runtime_stopped();
     if (s.deterministic)
         fs::global_file_system().set_time({}, false);
     if (s.os.load(std::memory_order_acquire)) {
@@ -413,6 +417,13 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
     // Pacing schedules virtual time on the host, and real time is the host's already.
     if (desc->paced && !deterministic)
         return SL_ERROR_INVALID_ARGUMENT;
+    // A device script's steps are stamped at its retraces' virtual times.
+    if (sl_rate script_rate; input_script_rate(script_rate)) {
+        const sl_rate video =
+            desc->video_rate.num == 0 && desc->video_rate.den == 0 ? sl_rate{60000, 1001} : desc->video_rate;
+        if (!deterministic || !sl_rate_equal(script_rate, video))
+            return SL_ERROR_INVALID_ARGUMENT;
+    }
     Runtime::Desc rd;
     rd.tick.rate = desc->tick_rate;
     rd.tick.mode = desc->tick_mode == SL_TICK_VARIABLE ? TickClock::Mode::variable : TickClock::Mode::fixed;

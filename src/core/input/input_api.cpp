@@ -4,13 +4,24 @@
 // shutdown clears the pointer before it waits for `users` to reach zero, so a call on another thread either sees
 // no instance or finishes with it before it is freed. sl_shutdown may therefore shut input down while a game
 // thread is still inside a call, such as a retrace firing in a wait.
+#include "dump/image.hpp"
+#include "fs/file_system.hpp"
 #include "input/input.hpp"
+#include "input/profile.hpp"
+#include "input/script.hpp"
+#include "input/synthetic_backend.hpp"
+#include "log/log.hpp"
+#include "os/cpu.hpp"
+#include "runtime/settings.hpp"
 #include "runtime/window.hpp"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/runtime.h>
 #include <sonar/settings.h>
 
 #include <atomic>
+#include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <thread>
 
@@ -44,6 +55,7 @@ class Use {
 
     explicit operator bool() const { return input_ != nullptr; }
     Input* operator->() const { return input_; }
+    Input& operator*() const { return *input_; }
 
   private:
     Input* input_ = nullptr;
@@ -68,6 +80,192 @@ void rumble_watch(void*, sl_setting setting) {
         apply_rumble(rumble);
 }
 
+constexpr const char* log_module = "input";
+
+// ---- Recording: the start block and the settings ----------------------------------------------------------------
+
+// Key and value strings appended to a writer, counted.
+struct PairWriter {
+    input::ByteWriter* out;
+    uint64_t count = 0;
+};
+
+void write_pair(void* user, std::string_view key, std::string_view value) {
+    PairWriter& pairs = *static_cast<PairWriter*>(user);
+    pairs.out->string(key);
+    pairs.out->string(value);
+    ++pairs.count;
+}
+
+// The TICK settings a boundary changed, for Input::record_boundary.
+bool collect_settings(void*, uint32_t& since, input::ByteWriter& out, uint64_t& count) {
+    PairWriter pairs{&out};
+    const bool ok = settings_tick_values(false, since, write_pair, &pairs);
+    count = pairs.count;
+    return ok;
+}
+
+// The start block (replay.hpp) from what the library knows, and the settings index its SETS reached. False when
+// out of memory.
+bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint32_t& since) {
+    ByteBuffer program;
+    {
+        ProgramNames names;
+        log_program(names);
+        input::ByteWriter w(program);
+        w.varint(sl_api_version());
+        w.string(names.app);
+        w.string(names.port_version);
+        w.string(names.package_version);
+        dump::ImageLayout layout;
+        if (dump::image_layout(layout))
+            w.bytes({layout.build_id, layout.build_id_size});
+        if (!w.ok())
+            return false;
+    }
+    ByteBuffer packages;
+    {
+        Vector<fs::FileSystem::MountedPackage> mounted;
+        if (fs::global_file_system().mounted_packages(mounted) != SL_OK)
+            return false;
+        input::ByteWriter w(packages);
+        w.varint(mounted.size());
+        for (const fs::FileSystem::MountedPackage& package : mounted) {
+            w.string(package.name);
+            w.string(package.importer);
+            w.varint(package.importer_version);
+            w.u64(package.tables_hash);
+        }
+        if (!w.ok())
+            return false;
+    }
+    ByteBuffer calendar;
+    sl_os_calendar start;
+    const bool has_calendar = os::start_calendar(start);
+    if (has_calendar) {
+        input::ByteWriter w(calendar);
+        w.zigzag(start.year);
+        for (const int32_t field : {start.month, start.day, start.hour, start.minute, start.second, start.millisecond,
+                                    start.microsecond, start.weekday, start.year_day})
+            w.varint(static_cast<uint32_t>(field));
+        if (!w.ok())
+            return false;
+    }
+    ByteBuffer settings;
+    {
+        ByteBuffer pair_bytes;
+        input::ByteWriter pairs_out(pair_bytes);
+        PairWriter pairs{&pairs_out};
+        if (!settings_tick_values(true, since, write_pair, &pairs) || !pairs_out.ok())
+            return false;
+        input::ByteWriter w(settings);
+        w.varint(pairs.count);
+        w.bytes({pair_bytes.data(), pair_bytes.size()});
+        if (!w.ok())
+            return false;
+    }
+    ByteBuffer port;
+    if (desc.port_data_size != 0) {
+        input::ByteWriter w(port);
+        w.bytes({static_cast<const uint8_t*>(desc.port_data), desc.port_data_size});
+        if (!w.ok())
+            return false;
+    }
+
+    input::ByteWriter w(block);
+    w.varint(3u + (has_calendar ? 1u : 0u) + (desc.port_data_size != 0 ? 1u : 0u));
+    w.chunk(input::chunk_program, program);
+    w.chunk(input::chunk_packages, packages);
+    if (has_calendar)
+        w.chunk(input::chunk_calendar, calendar);
+    w.chunk(input::chunk_settings, settings);
+    if (desc.port_data_size != 0)
+        w.chunk(input::chunk_port, port);
+    return w.ok();
+}
+
+// ---- Replay: the start and the settings layer --------------------------------------------------------------------
+
+void replay_pair(void*, std::string_view key, std::string_view value) { settings_replay_set(key, value); }
+
+// Whether a recorded package is mounted under its name as it was recorded.
+bool package_mounted(void* user, const input::RecordedPackage& package) {
+    const auto& mounted = *static_cast<const Vector<fs::FileSystem::MountedPackage>*>(user);
+    for (const fs::FileSystem::MountedPackage& m : mounted) {
+        if (package.name != m.name)
+            continue;
+        if (package.importer == m.importer && package.importer_version == m.importer_version &&
+            package.tables_hash == m.tables_hash)
+            return true;
+        SL_ERROR(log_module,
+                 "replay: package \"%s\" is %s %u, tables %016llx; the recording's was %.*s %u, tables %016llx", m.name,
+                 m.importer, m.importer_version, static_cast<unsigned long long>(m.tables_hash),
+                 static_cast<int>(package.importer.size()), package.importer.data(), package.importer_version,
+                 static_cast<unsigned long long>(package.tables_hash));
+        return false;
+    }
+    SL_ERROR(log_module, "replay: package \"%.*s\" is not mounted", static_cast<int>(package.name.size()),
+             package.name.data());
+    return false;
+}
+
+void warn_other_program(const input::RecordStart& start) {
+    ProgramNames names;
+    log_program(names);
+    dump::ImageLayout layout;
+    const std::span<const uint8_t> build = dump::image_layout(layout)
+                                               ? std::span<const uint8_t>{layout.build_id, layout.build_id_size}
+                                               : std::span<const uint8_t>{};
+    const bool same_build = build.size() == start.build_id.size() &&
+                            (build.empty() || std::memcmp(build.data(), start.build_id.data(), build.size()) == 0);
+    if (start.api_version == sl_api_version() && start.app == names.app && start.port_version == names.port_version &&
+        start.package_version == names.package_version && same_build)
+        return;
+    SL_WARN(log_module,
+            "replay: recorded by %.*s %.*s (package %.*s, API %u%s); this is %s %s (package %s, API %u): it may play "
+            "differently",
+            static_cast<int>(start.app.size()), start.app.data(), static_cast<int>(start.port_version.size()),
+            start.port_version.data(), static_cast<int>(start.package_version.size()), start.package_version.data(),
+            start.api_version, same_build ? "" : ", another build", names.app, names.port_version,
+            names.package_version, sl_api_version());
+}
+
+// Input::replay_start's begin: checks the packages and the program, then turns the settings layer on with the
+// start's settings, and before the runtime runs those of the tick the recording started in. `user` is a bool,
+// true while the runtime runs.
+sl_result begin_replay(void* user, input::Player& player) {
+    const input::RecordStart& start = player.start_block();
+    if (start.has_packages) {
+        Vector<fs::FileSystem::MountedPackage> mounted;
+        if (fs::global_file_system().mounted_packages(mounted) != SL_OK)
+            return SL_ERROR_OUT_OF_MEMORY;
+        if (!input::read_packages(start.packages, start.package_count, package_mounted, &mounted))
+            return SL_ERROR_VERSION_MISMATCH;
+    }
+    if (start.has_program)
+        warn_other_program(start);
+    settings_replay_begin();
+    if (start.has_settings)
+        input::read_pairs(start.settings, start.setting_count, replay_pair, nullptr);
+    if (!*static_cast<const bool*>(user))
+        (void)player.boundary_settings(replay_pair, nullptr);
+    return SL_OK;
+}
+
+// Turns a replay's settings layer off at once, with the runtime stopped, or at its next boundary.
+void close_replay(Input& input) {
+    if (!input.replay_close())
+        return;
+    settings_replay_end();
+    if (!sl_runtime_is_running())
+        settings_apply(SL_SETTING_APPLY_TICK);
+}
+
+void copy_name(char (&out)[SL_INPUT_REPLAY_NAME_SIZE], std::string_view name) {
+    std::memcpy(out, name.data(), name.size());
+    out[name.size()] = '\0';
+}
+
 } // namespace
 
 void input_shutdown() {
@@ -79,6 +277,7 @@ void input_shutdown() {
     while (s.users.load() != 0)
         std::this_thread::yield();
     input->stop_rumble();
+    close_replay(*input);
     mem_delete(input);
 }
 
@@ -94,6 +293,46 @@ void input_begin_retrace(uint64_t deadline_ns) {
     Use input;
     if (input)
         input->begin_retrace(deadline_ns);
+}
+
+void input_boundary_before() {
+    Use input;
+    if (!input)
+        return;
+    if (input->replay_boundary(replay_pair, nullptr) == Input::Layer::end)
+        settings_replay_end();
+    size_t begin = 0;
+    size_t end = 0;
+    input->script_due(begin, end);
+    for (size_t i = begin; i < end; ++i) {
+        const Input::SetStep& step = input->script_step(i);
+        if (const sl_result result = sl_settings_set_text(sl_settings_find(step.key.c_str()), step.value.c_str());
+            result != SL_OK)
+            SL_WARN(log_module, "script: set %s=%s failed (%d)", step.key.c_str(), step.value.c_str(), result);
+    }
+}
+
+void input_boundary_after() {
+    Use input;
+    if (input)
+        input->record_boundary(collect_settings, nullptr);
+}
+
+void input_runtime_stopped() {
+    Use input;
+    if (!input)
+        return;
+    input->record_end_waiting();
+    if (!input->replay_active())
+        close_replay(*input);
+}
+
+bool input_script_rate(sl_rate& rate) {
+    Use input;
+    if (!input || !input->script_loaded())
+        return false;
+    rate = input->script_rate();
+    return true;
 }
 
 } // namespace sonar
@@ -295,28 +534,168 @@ sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command) {
 
 sl_result sl_input_record_start(const sl_input_record_desc* desc) {
     Use input;
-    return input ? input->record_start(desc) : SL_ERROR_NOT_INITIALIZED;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!desc || !desc->write || (desc->port_data_size != 0 && !desc->port_data))
+        return SL_ERROR_INVALID_ARGUMENT;
+    ByteBuffer block;
+    uint32_t since = 0;
+    if (!write_start_block(*desc, block, since))
+        return SL_ERROR_OUT_OF_MEMORY;
+    return input->record_start(desc, {block.data(), block.size()}, since);
 }
 
 sl_result sl_input_record_stop(void) {
     Use input;
-    return input ? input->record_stop() : SL_ERROR_NOT_INITIALIZED;
+    return input ? input->record_stop(sl_runtime_is_running() != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_input_record_status(void) {
+    Use input;
+    return input ? input->record_status() : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out) {
+    if (!out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    *out = sl_input_replay_info{};
+    input::RecordHead head;
+    if (const sl_result result = input::read_head(data, size, head); result != SL_OK)
+        return result;
+    const input::RecordStart& start = head.start;
+    out->version = head.version;
+    out->port_count = head.port_count;
+    if (start.has_program) {
+        out->has_program = 1;
+        out->api_version = start.api_version;
+        copy_name(out->app, start.app);
+        copy_name(out->port_version, start.port_version);
+        copy_name(out->package_version, start.package_version);
+        std::memcpy(out->build_id, start.build_id.data(), start.build_id.size());
+        out->build_id_size = static_cast<uint32_t>(start.build_id.size());
+    }
+    if (start.has_calendar) {
+        out->has_calendar = 1;
+        out->calendar = start.calendar;
+    }
+    if (start.has_port) {
+        out->port_data = start.port.data();
+        out->port_data_size = start.port.size();
+    }
+    return SL_OK;
 }
 
 sl_result sl_input_replay_start(const void* data, size_t size) {
     Use input;
-    return input ? input->replay_start(data, size) : SL_ERROR_NOT_INITIALIZED;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (input->script_loaded())
+        return SL_ERROR_BUSY;
+    bool running = sl_runtime_is_running() != 0;
+    const sl_result result = input->replay_start(data, size, begin_replay, &running);
+    // Before the runtime runs, the start's settings take effect at once.
+    if (result == SL_OK && !running)
+        settings_apply(SL_SETTING_APPLY_TICK);
+    return result;
 }
 
 void sl_input_replay_stop(void) {
     Use input;
-    if (input)
+    if (!input)
+        return;
+    if (sl_runtime_is_running())
         input->replay_stop();
+    else
+        close_replay(*input);
 }
 
 int sl_input_replay_active(void) {
     Use input;
     return input && input->replay_active() ? 1 : 0;
+}
+
+// ---- Device scripts ---------------------------------------------------------------------------------------------
+
+sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script_error* error) {
+    sl_input_script_error ignored;
+    sl_input_script_error& refused = error ? *error : ignored;
+    refused = {};
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!desc || (!desc->text && desc->size != 0))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_rate rate =
+        desc->video_rate.num == 0 && desc->video_rate.den == 0 ? sl_rate{60000, 1001} : desc->video_rate;
+    if (!sl_rate_is_valid(rate)) {
+        refused.message = "the video rate is not valid";
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (sl_runtime_is_running() || input->script_loaded() || input->device_count() != 0 || input->replay_active())
+        return SL_ERROR_BUSY;
+
+    Vector<input::ScriptStep> steps;
+    input::ScriptError parse_error;
+    if (const sl_result result = input::parse_script({desc->text ? desc->text : "", desc->size}, steps, parse_error);
+        result != SL_OK) {
+        refused = {parse_error.line, parse_error.message};
+        return result;
+    }
+    // Checked whole before anything is delivered.
+    auto* backend = mem_new<input::SyntheticBackend>();
+    if (!backend)
+        return SL_ERROR_OUT_OF_MEMORY;
+    Vector<Input::SetStep> sets;
+    uint64_t device_steps = 0;
+    sl_result result = SL_OK;
+    for (const input::ScriptStep& step : steps) {
+        const uint64_t time = sl_rate_time_ns(rate, step.retrace);
+        if (time == UINT64_MAX) {
+            refused = {step.line, "the retrace is past what the clock reaches"};
+            result = SL_ERROR_INVALID_ARGUMENT;
+            break;
+        }
+        bool ok = true;
+        switch (step.kind) {
+        case input::ScriptStep::set: {
+            if (const char* why = settings_check_text(step.key, step.text)) {
+                refused = {step.line, why};
+                result = SL_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            Input::SetStep set;
+            set.time_ns = time;
+            ok = set.key.assign(step.key) && set.value.assign(step.text) && sets.push_back(std::move(set));
+            break;
+        }
+        case input::ScriptStep::add: ok = backend->add(time, step.device, step.device_kind); break;
+        case input::ScriptStep::remove: ok = backend->remove(time, step.device); break;
+        case input::ScriptStep::event:
+            ok = backend->raw(time, step.device, step.event_type, step.code, step.value);
+            break;
+        }
+        if (result != SL_OK)
+            break;
+        if (!ok) {
+            result = SL_ERROR_OUT_OF_MEMORY;
+            break;
+        }
+        if (step.kind != input::ScriptStep::set)
+            ++device_steps;
+    }
+    if (result == SL_OK && device_steps > input->queue_free() / input::max_profile_events())
+        result = SL_ERROR_OUT_OF_MEMORY;
+    if (result == SL_OK) {
+        input->script_set(std::move(sets), rate);
+        (void)backend->pump(UINT64_MAX);
+    }
+    mem_delete(backend);
+    return result;
+}
+
+int sl_input_script_loaded(void) {
+    Use input;
+    return input && input->script_loaded() ? 1 : 0;
 }
 
 } // extern "C"

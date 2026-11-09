@@ -65,6 +65,8 @@ class Writer {
     void table(std::string_view name);
     // key = value, with `key` relative to the current table.
     void value(std::string_view key, const Value& value);
+    // The value alone, as it follows "key = ", with no line break: what parse_value reads back.
+    void scalar(const Value& value);
     // A "# text" line.
     void comment(std::string_view text);
 

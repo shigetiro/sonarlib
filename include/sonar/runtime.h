@@ -91,8 +91,9 @@ typedef struct sl_tick_info {
 
 /* Starts the clocks and begins tick 0 on the calling thread, which becomes the tick thread. NULL means every
    default. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when running,
-   SL_ERROR_INVALID_ARGUMENT for an invalid rate or mode, a deterministic setting that differs from os's, or paced
-   without deterministic.
+   SL_ERROR_INVALID_ARGUMENT for an invalid rate or mode, a deterministic setting that differs from os's, paced
+   without deterministic, or with a device script loaded (input.h), a run that is not deterministic at the
+   script's video rate.
    The thread that owns the ticks: the main thread, or in game-thread mode the game thread that runs the game's
    main, which leaves the main thread to present. */
 SL_API sl_result sl_runtime_start(const sl_runtime_desc* desc);

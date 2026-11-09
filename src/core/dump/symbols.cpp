@@ -76,10 +76,14 @@ bool SymbolTable::writable(uint64_t address, uint64_t size) const {
     return false;
 }
 
-bool glob_match(std::string_view pattern, std::string_view text) {
+namespace {
+
+// A text of `size` characters, `at` giving each, so FILE:NAME is matched without joining its parts.
+template <class At>
+bool glob(std::string_view pattern, size_t size, At at) {
     size_t p = 0, t = 0, star = std::string_view::npos, resume = 0;
-    while (t < text.size()) {
-        if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
+    while (t < size) {
+        if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == at(t))) {
             ++p;
             ++t;
         } else if (p < pattern.size() && pattern[p] == '*') {
@@ -95,6 +99,18 @@ bool glob_match(std::string_view pattern, std::string_view text) {
     while (p < pattern.size() && pattern[p] == '*')
         ++p;
     return p == pattern.size();
+}
+
+bool glob_file(std::string_view pattern, std::string_view file, std::string_view name) {
+    return glob(pattern, file.size() + 1 + name.size(), [&](size_t i) {
+        return i < file.size() ? file[i] : i == file.size() ? ':' : name[i - file.size() - 1];
+    });
+}
+
+} // namespace
+
+bool glob_match(std::string_view pattern, std::string_view text) {
+    return glob(pattern, text.size(), [&](size_t i) { return text[i]; });
 }
 
 namespace {
@@ -142,6 +158,8 @@ bool runtime_symbol(std::string_view name) {
 }
 
 void apply_filter(SymbolTable& table, const SymbolFilter& filter) {
+    for (SharedFile& shared : table.shared_files)
+        shared.matched = false;
     for (Symbol& s : table.symbols) {
         s.flags = static_cast<uint8_t>(s.flags & ~symbol_compare);
         if (s.kind != SymbolKind::data || s.size == 0 || !table.writable(s.address, s.size))
@@ -151,15 +169,31 @@ void apply_filter(SymbolTable& table, const SymbolFilter& filter) {
         // A file-local C++ variable is mangled (_ZL16sl_test_case_12), so its sl_ prefix shows only once demangled.
         if (!filter.runtime_symbols && (runtime_symbol(name) || starts_with(display, "sl_")))
             continue;
-        auto matches = [&](const char* const* patterns, uint32_t count) {
-            for (uint32_t i = 0; i < count; ++i)
-                if (glob_match(patterns[i], name) || glob_match(patterns[i], display))
-                    return true;
-            return false;
+        // A file-local variable also matches as FILE:NAME; a global has no file. Only a pattern with a ':' is
+        // tried so, as a '*' would otherwise reach across the ':' and a name pattern match a file's name.
+        const std::string_view file = table.file(s);
+        auto note_shared = [&] {
+            for (SharedFile& f : table.shared_files)
+                if (table.string(f.name) == file)
+                    f.matched = true;
         };
-        if (filter.include_count && !matches(filter.include, filter.include_count))
-            continue;
-        if (matches(filter.exclude, filter.exclude_count))
+        // Every pattern is tried, so each one that matches by a shared file is noted.
+        auto matches = [&](const char* const* patterns, uint32_t count) {
+            bool matched = false;
+            for (uint32_t i = 0; i < count; ++i) {
+                const std::string_view pattern = patterns[i];
+                if (glob_match(pattern, name) || glob_match(pattern, display)) {
+                    matched = true;
+                } else if (!file.empty() && pattern.find(':') != std::string_view::npos &&
+                           (glob_file(pattern, file, name) || glob_file(pattern, file, display))) {
+                    matched = true;
+                    note_shared();
+                }
+            }
+            return matched;
+        };
+        const bool included = !filter.include_count || matches(filter.include, filter.include_count);
+        if (matches(filter.exclude, filter.exclude_count) || !included)
             continue;
         s.flags = static_cast<uint8_t>(s.flags | symbol_compare);
     }

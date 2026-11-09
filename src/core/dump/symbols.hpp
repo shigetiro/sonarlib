@@ -41,6 +41,13 @@ struct Symbol {
 
 enum class ImageFormat : uint8_t { unknown = 0, elf = 1 };
 
+// A file name that more than one object in the executable gives its source, so a pattern that names the file
+// matches the variables of each.
+struct SharedFile {
+    uint32_t name;        // offset into the table's strings
+    bool matched = false; // apply_filter matched a variable of it by the file
+};
+
 class SymbolTable {
   public:
     SymbolTable();
@@ -64,6 +71,7 @@ class SymbolTable {
 
     Vector<Symbol> symbols;
     Vector<AddressRange> writable_ranges;
+    Vector<SharedFile> shared_files; // read from an executable; a manifest does not keep them
     uint64_t image_start = 0;
     uint64_t image_end = 0;
     uint8_t build_id[max_build_id] = {};
@@ -75,12 +83,13 @@ class SymbolTable {
     ByteBuffer strings_;
 };
 
-// Shell-style patterns, '*' and '?', matched against a symbol's name and its demangled name.
+// Shell-style patterns, '*' and '?', matched against a symbol's name and its demangled name, and a pattern with a
+// ':' also against a file-local symbol's FILE:NAME and FILE:DISPLAY, FILE as the symbol table names it.
 bool glob_match(std::string_view pattern, std::string_view text);
 
 // Which data symbols a comparison checks: by default every object in the image's writable data except the C and
 // C++ runtimes', the sanitizers' and sonarlib's own; with includes, only those matching one; never those matching
-// an exclude.
+// an exclude. A pattern that matches a variable of a shared file by the file marks that file matched.
 struct SymbolFilter {
     const char* const* include = nullptr;
     uint32_t include_count = 0;

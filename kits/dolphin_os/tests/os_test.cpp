@@ -1,11 +1,14 @@
 // The Dolphin SDK's OS objects on core os: queues keep the SDK's fields and order, wake blocked threads and rebind
-// in place; interrupt state and time read as the SDK's.
+// in place; a queue and a mutex initialized write every byte; interrupt state and time read as the SDK's.
 #include <sonar/dolphin_os/os.h>
 
 #include "boot.hpp"
 #include "sl_test.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
 
 extern "C" int sl_test_dolphin_os_c(void);
 
@@ -29,6 +32,48 @@ void* receive_blocking(void* arg) {
         r->received = as_int(message);
     r->used_after = r->queue->used_count;
     return nullptr;
+}
+
+// A field of a struct: where it starts and how long it is, on this host.
+struct Field {
+    size_t offset;
+    size_t size;
+};
+#define FIELD(type, member) (Field{offsetof(type, member), sizeof(type::member)})
+
+// The bytes of `object` that none of `fields` covers, and how many of them are not zero.
+struct Uncovered {
+    size_t bytes = 0;
+    size_t nonzero = 0;
+};
+
+template <class T>
+Uncovered uncovered(const T& object, std::initializer_list<Field> fields) {
+    unsigned char bytes[sizeof(T)];
+    std::memcpy(bytes, &object, sizeof bytes);
+    bool covered[sizeof(T)] = {};
+    for (const Field& f : fields)
+        for (size_t i = f.offset; i < f.offset + f.size; ++i)
+            covered[i] = true;
+    Uncovered u;
+    for (size_t i = 0; i < sizeof(T); ++i)
+        if (!covered[i]) {
+            ++u.bytes;
+            if (bytes[i] != 0)
+                ++u.nonzero;
+        }
+    return u;
+}
+
+Uncovered uncovered(const sl_dolphin_os_message_queue& queue) {
+    using Q = sl_dolphin_os_message_queue;
+    return uncovered(queue, {FIELD(Q, queue_send), FIELD(Q, queue_receive), FIELD(Q, msg_array), FIELD(Q, msg_count),
+                             FIELD(Q, first_index), FIELD(Q, used_count)});
+}
+
+Uncovered uncovered(const sl_dolphin_os_mutex& mutex) {
+    using M = sl_dolphin_os_mutex;
+    return uncovered(mutex, {FIELD(M, queue), FIELD(M, thread), FIELD(M, count), FIELD(M, link)});
 }
 
 } // namespace
@@ -132,6 +177,59 @@ TEST_CASE("initializing a queue again at the same address replaces its binding")
     CHECK_EQ(sl_dolphin_os_queue_handle(&queue).id, 0u);
     CHECK_EQ(sl_os_queue_capacity(second), 0u);
     CHECK_EQ(sl_dolphin_os_queue_send(&queue, as_message(1), SL_DOLPHIN_OS_MESSAGE_NOBLOCK), 0);
+}
+
+TEST_CASE("a queue and a mutex initialized over used memory hold zero in every byte their fields do not") {
+    Boot boot;
+    REQUIRE(boot.attached);
+    // The host's layout pads both after a 32-bit field where the console's had none.
+    if (sizeof(void*) == 8) {
+        CHECK(uncovered(sl_dolphin_os_message_queue{}).bytes > 0);
+        CHECK(uncovered(sl_dolphin_os_mutex{}).bytes > 0);
+    }
+
+    void* messages[2] = {};
+    sl_dolphin_os_message_queue queue;
+    std::memset(&queue, 0xff, sizeof queue);
+    sl_dolphin_os_queue_init(&queue, messages, 2);
+    CHECK(sl_dolphin_os_queue_handle(&queue).id != 0);
+    CHECK(queue.queue_send.head == nullptr);
+    CHECK(queue.queue_send.tail == nullptr);
+    CHECK(queue.queue_receive.head == nullptr);
+    CHECK(queue.queue_receive.tail == nullptr);
+    CHECK(queue.msg_array == messages);
+    CHECK_EQ(queue.msg_count, 2);
+    CHECK_EQ(queue.first_index, 0);
+    CHECK_EQ(queue.used_count, 0);
+    CHECK_EQ(uncovered(queue).nonzero, 0u);
+    CHECK_EQ(sl_dolphin_os_queue_send(&queue, as_message(1), SL_DOLPHIN_OS_MESSAGE_NOBLOCK), 1);
+    CHECK_EQ(queue.used_count, 1);
+
+    // A queue with no room for messages is set the same, and stays unbound.
+    std::memset(&queue, 0xff, sizeof queue);
+    sl_dolphin_os_queue_init(&queue, messages, 0);
+    CHECK_EQ(sl_dolphin_os_queue_handle(&queue).id, 0u);
+    CHECK(queue.queue_send.head == nullptr);
+    CHECK(queue.queue_receive.tail == nullptr);
+    CHECK(queue.msg_array == messages);
+    CHECK_EQ(queue.msg_count, 0);
+    CHECK_EQ(queue.first_index, 0);
+    CHECK_EQ(queue.used_count, 0);
+    CHECK_EQ(uncovered(queue).nonzero, 0u);
+
+    sl_dolphin_os_mutex mutex;
+    std::memset(&mutex, 0xff, sizeof mutex);
+    sl_dolphin_os_mutex_init(&mutex);
+    CHECK(mutex.queue.head == nullptr);
+    CHECK(mutex.queue.tail == nullptr);
+    CHECK(mutex.thread == nullptr);
+    CHECK_EQ(mutex.count, 0);
+    CHECK(mutex.link.next == nullptr);
+    CHECK(mutex.link.prev == nullptr);
+    CHECK_EQ(uncovered(mutex).nonzero, 0u);
+    CHECK_EQ(sl_dolphin_os_mutex_try_lock(&mutex), 1);
+    CHECK_EQ(mutex.count, 1);
+    sl_dolphin_os_mutex_unlock(&mutex);
 }
 
 TEST_CASE("interrupt state reads as the SDK's: nonzero when enabled") {

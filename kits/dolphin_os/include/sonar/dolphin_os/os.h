@@ -8,8 +8,9 @@
    (sl_dolphin_os_message_queue for OSMessageQueue), and a port checks that its SDK headers declare the same, field
    for field, so the glue passes the game's pointer straight through. Threads are the exception (Threads, below).
    The kit binds each object to a core handle, keyed by its address: initializing an object binds it, and
-   initializing again at the same address replaces the binding, as the SDK reinitializes an object in place. The
-   fields game code reads are kept as the SDK kept them.
+   initializing again at the same address replaces the binding, as the SDK reinitializes an object in place.
+   Initializing an object writes all of its bytes, the padding the host's layout adds among them, so none keeps what
+   the memory held before, as none did on the console. The fields game code reads are kept as the SDK kept them.
 
    Callers are as in sonar/os.h: an SDK function that core os lets only game threads call is the same here, and the
    non-blocking forms are also for interrupt context. */

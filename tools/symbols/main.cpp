@@ -18,7 +18,11 @@ void usage() {
                "Writes the executable's symbols, and which variables state dumps compare, to OUTPUT.\n"
                "By default every object in the image's writable data is compared except those of the C and\n"
                "C++ runtimes, the sanitizers and sonarlib. Patterns use * and ? and match a symbol's name or\n"
-               "its demangled name.\n"
+               "its demangled name. A pattern with a ':' also matches a file-local variable as FILE:NAME,\n"
+               "FILE being the source file the symbol table names: main.c:* matches every file-local variable\n"
+               "of main.c. A global has no file. When more than one object's source has the file name a\n"
+               "pattern matches by, a warning names it, as the pattern matches the variables of each, and the\n"
+               "manifest is still written.\n"
                "\n"
                "  --include PATTERN  compare only variables matching one of these\n"
                "  --exclude PATTERN  never compare variables matching this\n"
@@ -78,6 +82,15 @@ int main(int argc, char** argv) {
     if (table.build_id_size == 0)
         std::fprintf(stderr, "sl-symbols: warning: %s has no build ID, so dumps are matched to it by layout only\n",
                      input);
+    for (const SharedFile& shared : table.shared_files) {
+        if (!shared.matched)
+            continue;
+        const std::string_view file = table.string(shared.name);
+        std::fprintf(stderr,
+                     "sl-symbols: warning: more than one object's source is named %.*s, so a pattern that names it "
+                     "matches the variables of each\n",
+                     static_cast<int>(file.size()), file.data());
+    }
 
     size_t compared = 0;
     for (const Symbol& s : table.symbols) {

@@ -337,12 +337,10 @@ extern "C" void sl_dolphin_os_reset(void) {
 
 extern "C" void sl_dolphin_os_queue_init(sl_dolphin_os_message_queue* queue, void** messages, int32_t count) {
     unbind<sl_os_queue>(queue);
-    queue->queue_send = {};
-    queue->queue_receive = {};
+    // Every byte, the padding the host's layout adds among them, which assigning the fields would leave as it was.
+    std::memset(queue, 0, sizeof *queue);
     queue->msg_array = messages;
     queue->msg_count = count;
-    queue->first_index = 0;
-    queue->used_count = 0;
     if (count < 1 || !messages) {
         SL_ERROR("dolphin_os", "OSInitMessageQueue with %d messages at %p", static_cast<int>(count),
                  static_cast<void*>(messages));
@@ -637,7 +635,7 @@ extern "C" void sl_dolphin_os_thread_wakeup(sl_dolphin_os_thread_queue* queue) {
 
 extern "C" void sl_dolphin_os_mutex_init(sl_dolphin_os_mutex* mutex) {
     unbind<sl_os_mutex>(mutex);
-    *mutex = {};
+    std::memset(mutex, 0, sizeof *mutex); // every byte, as a queue's
     if (const sl_os_mutex handle = make_mutex(); handle.id)
         bind(mutex, handle, "OSInitMutex");
     else

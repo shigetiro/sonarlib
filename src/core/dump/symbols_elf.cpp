@@ -4,6 +4,7 @@
 
 #include <sonar/base/endian.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace sonar::dump {
@@ -181,6 +182,7 @@ bool read_elf_symbols(const uint8_t* data, size_t size, SymbolTable& out, Error&
 
     String demangled;
     std::string_view file;
+    Vector<std::string_view> files; // each object's, to find the names two share
     const uint64_t count = symtab.size / symtab.entry_size;
     for (uint64_t i = 1; i < count; ++i) {
         const uint64_t at = symtab.offset + i * symtab.entry_size;
@@ -194,6 +196,10 @@ bool read_elf_symbols(const uint8_t* data, size_t size, SymbolTable& out, Error&
         const std::string_view name = string_at(r, strings, name_offset);
         if (type == stt_file) {
             file = name;
+            if (!name.empty() && !files.push_back(name)) {
+                error.set("out of memory");
+                return false;
+            }
             continue;
         }
         if ((type != stt_object && type != stt_func && type != stt_gnu_ifunc) || name.empty())
@@ -228,6 +234,16 @@ bool read_elf_symbols(const uint8_t* data, size_t size, SymbolTable& out, Error&
                 return false;
             }
             out.symbols.back().display = display;
+        }
+    }
+    std::sort(files.begin(), files.end());
+    for (size_t i = 1; i < files.size(); ++i) {
+        if (files[i] != files[i - 1] || (i >= 2 && files[i - 1] == files[i - 2]))
+            continue;
+        const uint32_t name = out.add_string(files[i]);
+        if (name == UINT32_MAX || !out.shared_files.push_back(SharedFile{name, false})) {
+            error.set("out of memory");
+            return false;
         }
     }
     out.finish();

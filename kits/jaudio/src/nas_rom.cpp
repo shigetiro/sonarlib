@@ -152,38 +152,42 @@ class Bank {
                 break;
             case Kind::effects:
                 for (uint32_t i = 0; i < effects; i++) {
-                    sl_jaudio_nas_sound_effect effect{};
-                    effect.tuned_sample =
-                        tuned_sample(offset + console_tuned * i, be32(offset + console_tuned * i) != 0);
+                    sl_jaudio_nas_sound_effect effect;
+                    std::memset(&effect, 0, sizeof effect); // every byte, the host's padding among them
+                    tuned_sample(effect.tuned_sample, offset + console_tuned * i,
+                                 be32(offset + console_tuned * i) != 0);
                     std::memcpy(d + sizeof effect * i, &effect, sizeof effect);
                 }
                 break;
             case Kind::instrument: {
-                sl_jaudio_nas_instrument inst{};
+                sl_jaudio_nas_instrument inst;
+                std::memset(&inst, 0, sizeof inst);
                 inst.is_relocated = s[0];
                 inst.normal_range_low = s[1];
                 inst.normal_range_high = s[2];
                 inst.adsr_decay_idx = s[3];
                 inst.envelope = map(be32(offset + 4));
-                inst.low_pitch_tuned_sample = tuned_sample(offset + 0x08, inst.normal_range_low != 0);
-                inst.normal_pitch_tuned_sample = tuned_sample(offset + 0x10, true);
-                inst.high_pitch_tuned_sample = tuned_sample(offset + 0x18, inst.normal_range_high != 0x7F);
+                tuned_sample(inst.low_pitch_tuned_sample, offset + 0x08, inst.normal_range_low != 0);
+                tuned_sample(inst.normal_pitch_tuned_sample, offset + 0x10, true);
+                tuned_sample(inst.high_pitch_tuned_sample, offset + 0x18, inst.normal_range_high != 0x7F);
                 std::memcpy(d, &inst, sizeof inst);
                 break;
             }
             case Kind::drum: {
-                sl_jaudio_nas_drum drum{};
+                sl_jaudio_nas_drum drum;
+                std::memset(&drum, 0, sizeof drum);
                 drum.adsr_decay_idx = s[0];
                 drum.pan = s[1];
                 drum.is_relocated = s[2];
-                drum.tuned_sample = tuned_sample(offset + 4, true);
+                tuned_sample(drum.tuned_sample, offset + 4, true);
                 drum.envelope = map(be32(offset + 0xC));
                 std::memcpy(d, &drum, sizeof drum);
                 break;
             }
             case Kind::wave: {
                 const uint32_t bits = be32(offset);
-                sl_jaudio_nas_wavetable wave{};
+                sl_jaudio_nas_wavetable wave;
+                std::memset(&wave, 0, sizeof wave);
                 wave.bit31 = (bits & 0x80000000u) != 0;
                 wave.codec = (bits >> 28) & 7;
                 wave.medium = (bits >> 26) & 3;
@@ -325,12 +329,11 @@ class Bank {
         return found->second.host_offset;
     }
 
-    sl_jaudio_nas_tuned_sample tuned_sample(uint32_t at, bool relocated) {
-        sl_jaudio_nas_tuned_sample tuned{};
+    // Sets the fields in place, in a structure already cleared, as a copy need not keep its padding zero.
+    void tuned_sample(sl_jaudio_nas_tuned_sample& tuned, uint32_t at, bool relocated) {
         tuned.wavetable = relocated ? map(be32(at)) : 0;
         const uint32_t tuning = be32(at + 4);
         std::memcpy(&tuned.tuning, &tuning, sizeof tuning);
-        return tuned;
     }
 
     static void put(uint8_t* d, uint32_t index, uintptr_t value) {

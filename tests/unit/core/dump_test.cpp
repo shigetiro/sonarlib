@@ -1,6 +1,6 @@
 // State dumps (dump.h): this executable dumps its own globals, an arena and a game thread's stack, reads them back
 // with its own symbol table, and compares them; synthetic dumps check pointer translation across load addresses
-// and builds.
+// and builds, and a synthetic table the patterns that name a file.
 #include "dump/compare.hpp"
 #include "dump/format.hpp"
 #include "dump/image.hpp"
@@ -231,6 +231,85 @@ TEST_CASE("the default filter compares the game's variables, not the runtimes' o
     CHECK(glob_match("g?ame*", "gGameState"));
     CHECK(!glob_match("dumptest::*", "other::counter"));
     CHECK(glob_match("*", ""));
+}
+
+namespace {
+
+// Two files' statics of the same names, a global of one of those names, a C++ static, and a static of a file name
+// two objects share.
+void file_symbols(SymbolTable& table) {
+    table.image_end = 0x10000;
+    REQUIRE(table.writable_ranges.push_back(AddressRange{0x2000, 0x100}));
+    REQUIRE(table.add("frame", "adapter.c", 0x2000, 4, SymbolKind::data, symbol_local));
+    REQUIRE(table.add("names.0", "adapter.c", 0x2004, 4, SymbolKind::data, symbol_local));
+    REQUIRE(table.add("frame", "graph.c", 0x2008, 4, SymbolKind::data, symbol_local));
+    REQUIRE(table.add("names.0", "graph.c", 0x200c, 4, SymbolKind::data, symbol_local));
+    REQUIRE(table.add("frame", "", 0x2010, 4, SymbolKind::data, 0));
+    REQUIRE(table.add("_ZL5depth", "math.cpp", 0x2014, 4, SymbolKind::data, symbol_local));
+    table.symbols.back().display = table.add_string("depth");
+    REQUIRE(table.add("l_serialMsgQ", "main.c", 0x2018, 4, SymbolKind::data, symbol_local));
+    REQUIRE(table.shared_files.push_back(SharedFile{table.add_string("main.c"), false}));
+    table.finish();
+}
+
+// The variables the patterns compare, a file-local one as FILE:DISPLAY, in address order.
+std::string compared(SymbolTable& table, std::initializer_list<const char*> include,
+                     std::initializer_list<const char*> exclude) {
+    SymbolFilter filter;
+    filter.include = include.begin();
+    filter.include_count = static_cast<uint32_t>(include.size());
+    filter.exclude = exclude.begin();
+    filter.exclude_count = static_cast<uint32_t>(exclude.size());
+    apply_filter(table, filter);
+    std::string out;
+    for (const Symbol& s : table.symbols) {
+        if (!(s.flags & symbol_compare))
+            continue;
+        if (!out.empty())
+            out += ' ';
+        if (!table.file(s).empty())
+            out.append(table.file(s)).append(":");
+        out.append(table.display(s));
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("a pattern that names a file matches its variables, not another file's of the same name or a global") {
+    SymbolTable table;
+    file_symbols(table);
+    const std::string all =
+        "adapter.c:frame adapter.c:names.0 graph.c:frame graph.c:names.0 frame math.cpp:depth main.c:l_serialMsgQ";
+    CHECK_EQ(compared(table, {}, {}).c_str(), all.c_str());
+
+    // FILE:* and FILE:NAME, by the name or the demangled name.
+    CHECK_EQ(compared(table, {}, {"adapter.c:*"}).c_str(),
+             "graph.c:frame graph.c:names.0 frame math.cpp:depth main.c:l_serialMsgQ");
+    CHECK_EQ(compared(table, {}, {"adapter.c:frame"}).c_str(),
+             "adapter.c:names.0 graph.c:frame graph.c:names.0 frame math.cpp:depth main.c:l_serialMsgQ");
+    CHECK_EQ(compared(table, {"graph.c:names.?"}, {}).c_str(), "graph.c:names.0");
+    CHECK_EQ(compared(table, {"math.cpp:depth"}, {}).c_str(), "math.cpp:depth");
+    CHECK_EQ(compared(table, {"math.cpp:_ZL5depth"}, {}).c_str(), "math.cpp:depth");
+
+    // A global has no file.
+    CHECK_EQ(compared(table, {"*:frame"}, {}).c_str(), "adapter.c:frame graph.c:frame");
+    CHECK_EQ(compared(table, {}, {"*:*"}).c_str(), "frame");
+
+    // A name pattern matches the name alone, as before: never across the ':' into a file.
+    CHECK_EQ(compared(table, {"frame"}, {}).c_str(), "adapter.c:frame graph.c:frame frame");
+    CHECK_EQ(compared(table, {}, {"g*"}).c_str(), all.c_str());
+    CHECK_EQ(compared(table, {"*depth"}, {}).c_str(), "math.cpp:depth");
+
+    // A match by a file two objects share marks it; a match by name, or by another file, does not.
+    REQUIRE_EQ(table.shared_files.size(), size_t{1});
+    CHECK_EQ(compared(table, {}, {"main.c:*"}).c_str(),
+             "adapter.c:frame adapter.c:names.0 graph.c:frame graph.c:names.0 frame math.cpp:depth");
+    CHECK(table.shared_files[0].matched);
+    CHECK_EQ(compared(table, {"main.c:l_serialMsgQ"}, {}).c_str(), "main.c:l_serialMsgQ");
+    CHECK(table.shared_files[0].matched);
+    CHECK_EQ(compared(table, {"l_serialMsgQ"}, {"adapter.c:*"}).c_str(), "main.c:l_serialMsgQ");
+    CHECK(!table.shared_files[0].matched);
 }
 
 TEST_CASE("two dumps of the same state compare equal, even after the arena moves") {

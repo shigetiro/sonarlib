@@ -1,7 +1,7 @@
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
 // with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
 // gets, and the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the
-// window system's back, and the pointer. Needs no display server.
+// window system's back, the pointer, and a device script's close. Needs no display server.
 #include "runtime/window.hpp"
 
 #include <platform/platform.hpp>
@@ -510,6 +510,29 @@ TEST_CASE("window: no host devices while a script is loaded") {
     CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_X | SL_GC_BUTTON_START});
     SDL_CloseJoystick(joystick);
     REQUIRE(SDL_DetachVirtualJoystick(id));
+    sl_shutdown();
+}
+
+TEST_CASE("window: a script's close is a quit") {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const char script[] = "0 0 add gamepad\n3 close\n";
+    const sl_input_script_desc desc{script, sizeof script - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&desc, nullptr), SL_OK);
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    rd.tick_rate = {60000, 1001};
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    // The close is made at tick 3's boundary, and the first pump after it takes it.
+    sl_tick_info info{};
+    for (uint64_t tick = 1; tick <= 4; ++tick) {
+        REQUIRE_EQ(sl_tick_wait(&info), SL_OK);
+        REQUIRE_EQ(info.index, tick);
+        CHECK_EQ(sl_window_quit_requested() != 0, tick > 3);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK_EQ(sl_window_quit_requested() != 0, tick >= 3);
+    }
+    sl_runtime_stop();
     sl_shutdown();
 }
 

@@ -39,6 +39,9 @@
 //     SETS      varint count, then each string key and string value, as sl_settings_set_text reads it: every
 //               registered TICK setting's value in effect at the start
 //     PORT      the port's own bytes (sl_input_record_desc.port_data)
+//     SAVE      varint count, then each save of the store the recording started with (sl_input_record_desc.saves),
+//               in sl_save_list's order: string name (1 to SL_SAVE_MAX_NAME bytes), then varint length and the
+//               save's container bytes, as sl_save_export gives them. No SAVE chunk means no store.
 //   records, until END
 //     0x00                       END: the last byte of the recording
 //     0x01 varint delta          TICK: a tick was published once the tick view had applied (the previous TICK's
@@ -101,6 +104,7 @@ inline constexpr char chunk_packages[4] = {'P', 'K', 'G', 'S'};
 inline constexpr char chunk_calendar[4] = {'C', 'L', 'O', 'K'};
 inline constexpr char chunk_settings[4] = {'S', 'E', 'T', 'S'};
 inline constexpr char chunk_port[4] = {'P', 'O', 'R', 'T'};
+inline constexpr char chunk_saves[4] = {'S', 'A', 'V', 'E'};
 
 // The limits of PROG's and PKGS's strings, terminator included.
 inline constexpr size_t record_name_size = 64;
@@ -146,6 +150,14 @@ struct RecordStart {
     std::span<const uint8_t> settings; // read_pairs
     bool has_port = false;
     std::span<const uint8_t> port;
+    bool has_saves = false;
+    uint64_t save_count = 0;
+    std::span<const uint8_t> saves; // read_saves
+};
+
+struct RecordedSave {
+    std::string_view name;
+    std::span<const uint8_t> container;
 };
 
 struct RecordedPackage {
@@ -178,6 +190,9 @@ void read_pairs(std::span<const uint8_t> bytes, uint64_t count, PairFn fn, void*
 // did.
 using PackageFn = bool (*)(void* user, const RecordedPackage& package);
 bool read_packages(std::span<const uint8_t> bytes, uint64_t count, PackageFn fn, void* user);
+// Calls fn with each of a SAVE chunk's saves, which read_head checked, until it returns false. False when it did.
+using SaveFn = bool (*)(void* user, const RecordedSave& save);
+bool read_saves(std::span<const uint8_t> bytes, uint64_t count, SaveFn fn, void* user);
 
 // One record, as next_record reads it.
 struct Record {

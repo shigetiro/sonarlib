@@ -7,6 +7,7 @@
 #include "runtime/tick_clock.hpp"
 
 #include <sonar/base/vector.hpp>
+#include <sonar/fs.h>
 #include <sonar/input.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -1103,7 +1104,7 @@ struct Sink {
                 return 0;
         return 1;
     }
-    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0}; }
+    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0, {}}; }
 };
 
 } // namespace
@@ -1428,6 +1429,216 @@ TEST_CASE("a failed write fails the recording") {
     CHECK_EQ(rig.in.record_start(&none), SL_ERROR_INVALID_ARGUMENT);
 }
 
+// ---- Saves in a recording ---------------------------------------------------------------------------------------
+
+namespace {
+
+// The library with input, and memory stores closed at the end, so the next case starts clean.
+struct Library {
+    Vector<sl_save_store> stores;
+    Library() {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.log_level = SL_LOG_WARN;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    }
+    ~Library() {
+        for (const sl_save_store store : stores)
+            sl_save_store_close(store);
+        sl_shutdown();
+    }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+
+    sl_save_store memory_store() {
+        sl_save_store_desc desc{};
+        desc.flags = SL_SAVE_STORE_MEMORY;
+        sl_save_store store{};
+        REQUIRE_EQ(sl_save_store_open(&desc, &store), SL_OK);
+        REQUIRE(stores.push_back(store));
+        return store;
+    }
+};
+
+void write_save(sl_save_store store, const char* name, const char* data) {
+    const sl_save_section section{"game", 1, data, std::strlen(data)};
+    sl_save_write_desc desc{};
+    desc.name = name;
+    desc.sections = &section;
+    desc.section_count = 1;
+    REQUIRE_EQ(sl_save_write(store, &desc), SL_OK);
+}
+
+std::vector<uint8_t> exported(sl_save_store store, const char* name) {
+    size_t size = 0;
+    REQUIRE_EQ(sl_save_export(store, name, nullptr, 0, &size), SL_OK);
+    std::vector<uint8_t> bytes(size);
+    REQUIRE_EQ(sl_save_export(store, name, bytes.data(), bytes.size(), &size), SL_OK);
+    return bytes;
+}
+
+std::vector<std::string> names(sl_save_store store) {
+    std::vector<std::string> out;
+    REQUIRE_EQ(sl_save_list(
+                   store,
+                   [](void* user, const char* name) {
+                       static_cast<std::vector<std::string>*>(user)->push_back(name);
+                       return 0;
+                   },
+                   &out),
+               SL_OK);
+    return out;
+}
+
+// A recording of no ticks with `store`'s saves, zero for none.
+std::vector<uint8_t> record_saves(sl_save_store store) {
+    Sink sink;
+    sl_input_record_desc record = sink.desc();
+    record.saves = store;
+    REQUIRE_EQ(sl_input_record_start(&record), SL_OK);
+    REQUIRE_EQ(sl_input_record_stop(), SL_OK); // no runtime: it ends at once
+    return {sink.bytes.begin(), sink.bytes.end()};
+}
+
+void put_varint(std::vector<uint8_t>& out, uint64_t v) {
+    for (; v >= 0x80; v >>= 7)
+        out.push_back(static_cast<uint8_t>(v | 0x80));
+    out.push_back(static_cast<uint8_t>(v));
+}
+
+// Where a recording's SAVE chunk starts, at its id, or the bytes' size when it has none.
+size_t saves_chunk(const std::vector<uint8_t>& bytes) {
+    return static_cast<size_t>(std::search(bytes.begin(), bytes.end(), std::begin(chunk_saves), std::end(chunk_saves)) -
+                               bytes.begin());
+}
+
+} // namespace
+
+TEST_CASE("the saves chunk's bytes") {
+    Library library;
+    const sl_save_store store = library.memory_store();
+    write_save(store, "beta", "second");
+    write_save(store, "alpha", "first");
+    const std::vector<uint8_t> alpha = exported(store, "alpha");
+    const std::vector<uint8_t> beta = exported(store, "beta");
+
+    // SAVE: the count, then each save in sl_save_list's byte order, its name and its container bytes as strings.
+    std::vector<uint8_t> body;
+    put_varint(body, 2);
+    const std::pair<std::string_view, const std::vector<uint8_t>*> saves[] = {{"alpha", &alpha}, {"beta", &beta}};
+    for (const auto& [name, container] : saves) {
+        put_varint(body, name.size());
+        body.insert(body.end(), name.begin(), name.end());
+        put_varint(body, container->size());
+        body.insert(body.end(), container->begin(), container->end());
+    }
+    std::vector<uint8_t> expected(std::begin(chunk_saves), std::end(chunk_saves));
+    put_varint(expected, body.size());
+    expected.insert(expected.end(), body.begin(), body.end());
+
+    const std::vector<uint8_t> bytes = record_saves(store);
+    const size_t at = saves_chunk(bytes);
+    REQUIRE(at + expected.size() < bytes.size());
+    CHECK(std::equal(expected.begin(), expected.end(), bytes.begin() + static_cast<ptrdiff_t>(at)));
+    CHECK_EQ(bytes[at + expected.size()], uint8_t{0x00}); // the last chunk, then END
+    sl_input_replay_info info{};
+    REQUIRE_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), &info), SL_OK);
+    CHECK_EQ(info.has_saves, 1);
+    CHECK_EQ(info.save_count, 2u);
+
+    // An empty store: a count of 0. No store: no chunk.
+    const std::vector<uint8_t> empty = record_saves(library.memory_store());
+    const uint8_t none[] = {'S', 'A', 'V', 'E', 1, 0, 0x00};
+    REQUIRE(empty.size() > sizeof none);
+    CHECK(std::memcmp(empty.data() + empty.size() - sizeof none, none, sizeof none) == 0);
+    REQUIRE_EQ(sl_input_replay_read_info(empty.data(), empty.size(), &info), SL_OK);
+    CHECK_EQ(info.has_saves, 1);
+    CHECK_EQ(info.save_count, 0u);
+    const std::vector<uint8_t> storeless = record_saves({});
+    CHECK_EQ(saves_chunk(storeless), storeless.size());
+    REQUIRE_EQ(sl_input_replay_read_info(storeless.data(), storeless.size(), &info), SL_OK);
+    CHECK_EQ(info.has_saves, 0);
+    CHECK_EQ(info.save_count, 0u);
+
+    // A store the list refuses fails the start, with nothing written and no recording.
+    const sl_save_store closed = library.memory_store();
+    sl_save_store_close(closed);
+    library.stores.pop_back();
+    Sink sink;
+    sl_input_record_desc record = sink.desc();
+    record.saves = closed;
+    CHECK(sl_input_record_start(&record) != SL_OK);
+    CHECK(sink.bytes.empty());
+    CHECK_EQ(sl_input_record_stop(), SL_ERROR_NOT_FOUND); // none is running
+}
+
+TEST_CASE("a recording's saves import") {
+    Library library;
+    const sl_save_store store = library.memory_store();
+    write_save(store, "alpha", "first");
+    write_save(store, "beta", "second");
+    write_save(store, "beta", "second, again"); // the newest copy is recorded
+    const std::vector<uint8_t> bytes = record_saves(store);
+
+    const sl_save_store seeded = library.memory_store();
+    REQUIRE_EQ(sl_input_replay_import_saves(bytes.data(), bytes.size(), seeded), SL_OK);
+    CHECK(names(seeded) == names(store));
+    CHECK(exported(seeded, "alpha") == exported(store, "alpha"));
+    CHECK(exported(seeded, "beta") == exported(store, "beta"));
+    sl_save save{};
+    REQUIRE_EQ(sl_save_load(seeded, "beta", &save, nullptr), SL_OK);
+    sl_save_release(save);
+
+    // No SAVE chunk; not a recording.
+    const std::vector<uint8_t> storeless = record_saves({});
+    CHECK_EQ(sl_input_replay_import_saves(storeless.data(), storeless.size(), seeded), SL_ERROR_NOT_FOUND);
+    const uint8_t junk[] = {'S', 'L', 'I', 'X', 2, 0, 1, 0};
+    CHECK_EQ(sl_input_replay_import_saves(junk, sizeof junk, seeded), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_replay_import_saves(nullptr, 0, seeded), SL_ERROR_INVALID_ARGUMENT);
+
+    // A chunk whose saves run past it, by a count of 3, is refused by the reader and the import.
+    const size_t at = saves_chunk(bytes);
+    REQUIRE(at < bytes.size());
+    size_t count_at = at + 4;
+    while (bytes[count_at] & 0x80)
+        ++count_at;
+    ++count_at;
+    REQUIRE_EQ(bytes[count_at], uint8_t{2});
+    std::vector<uint8_t> bad = bytes;
+    bad[count_at] = 3;
+    sl_input_replay_info info{};
+    CHECK_EQ(sl_input_replay_read_info(bad.data(), bad.size(), &info), SL_ERROR_INVALID_ARGUMENT);
+    const sl_save_store untouched = library.memory_store();
+    CHECK_EQ(sl_input_replay_import_saves(bad.data(), bad.size(), untouched), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(names(untouched).empty());
+
+    // A container the store refuses: the saves before it are imported, and the store's error returned.
+    bad = bytes;
+    bad[bad.size() - 2] ^= 0xFF; // in beta's container, the last save's, before END
+    const sl_save_store partial = library.memory_store();
+    const sl_result refused = sl_input_replay_import_saves(bad.data(), bad.size(), partial);
+    CHECK(refused != SL_OK);
+    CHECK(refused != SL_ERROR_NOT_FOUND);
+    CHECK(names(partial) == std::vector<std::string>{"alpha"});
+}
+
+TEST_CASE("a script's close") {
+    Library library;
+    sl_input_script_error error{};
+    const char refused[] = "0 0 add gamepad\n4 close now\n";
+    const sl_input_script_desc bad{refused, sizeof refused - 1, {}};
+    CHECK_EQ(sl_input_script_load(&bad, &error), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(error.line, 2u);
+    CHECK(error.message && std::strcmp(error.message, "close takes nothing after it") == 0);
+    CHECK_EQ(sl_input_script_loaded(), 0);
+    // Not a device step: a script of a close alone loads.
+    const char script[] = "4 close\n";
+    const sl_input_script_desc good{script, sizeof script - 1, {}};
+    CHECK_EQ(sl_input_script_load(&good, &error), SL_OK);
+    CHECK_EQ(sl_input_script_loaded(), 1);
+}
+
 // ---- Overflow, threads and allocation -------------------------------------------------------------------------
 
 TEST_CASE("a full queue delays changes, keeping the latest state") {
@@ -1500,7 +1711,10 @@ TEST_CASE("steady state does not allocate") {
                                           used += size;
                                           return 1;
                                       },
-                                      nullptr, nullptr, 0};
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      {}};
     sl_mem_thread_reset();
     REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
     for (uint64_t i = 0; i < 2000; ++i) {

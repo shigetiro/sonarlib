@@ -717,6 +717,9 @@ sl_result WindowSystem::pump() {
         if (count < poll_batch)
             break;
     }
+    // A device script's close step, made at its tick boundary, is the platform's quit (input.h).
+    if (input_take_script_close())
+        quit_ = true;
     update_pointer();
     sl_input_update();
     return SL_OK;

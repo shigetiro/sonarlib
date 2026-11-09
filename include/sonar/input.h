@@ -53,6 +53,7 @@
 #define SONAR_INPUT_H
 
 #include <sonar/base/rate.h>
+#include <sonar/fs.h>
 #include <sonar/os.h>
 #include <sonar/sonar.h>
 
@@ -445,9 +446,12 @@ SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command)
 /* A recording holds the profile events and partitions the game side saw, and a start block: how the run started.
    The block holds the program (sl_init_desc's app name, port version and package version, sl_api_version and the
    build id), the packages fs has mounted, the calendar os started at, every registered TICK setting's value in
-   effect (settings.h), and the port's own bytes. At each tick boundary the recording also holds the TICK settings
-   whose value in effect that boundary changed, and those registered since the boundary before. A replay publishes
-   the same partitions and gives the settings back at the same boundaries, whatever the devices and deadlines then.
+   effect (settings.h), the port's own bytes, and, given a save store, every save it holds. At each tick boundary
+   the recording also holds the TICK settings whose value in effect that boundary changed, and those registered
+   since the boundary before. A replay publishes the same partitions and gives the settings back at the same
+   boundaries, whatever the devices and deadlines then. A port seeds a memory store with the recorded saves
+   (sl_input_replay_import_saves), so a replay saves where the record run saved without reading or changing the
+   player's.
    The format is SLIR version 2 (src/core/input/replay.hpp); `sl-replay show` prints a recording. */
 
 typedef struct sl_input_record_desc {
@@ -459,10 +463,14 @@ typedef struct sl_input_record_desc {
        the record run started, such as a random seed (sl_input_replay_info). Optional. */
     const void* port_data;
     size_t port_data_size;
+    /* The store the game saves to: every save it holds at the start, as sl_save_export gives it, goes into the
+       start block. Id 0: none, and the recording carries no saves. Optional. */
+    sl_save_store saves;
 } sl_input_record_desc;
 
 /* Starts recording the partitions begun from now on, after the start block. SL_ERROR_BUSY while recording or
-   replaying, SL_ERROR_OUT_OF_MEMORY. Game side. */
+   replaying, SL_ERROR_OUT_OF_MEMORY, or the save store's error when listing or exporting its saves failed; nothing
+   is written then. Game side. */
 SL_API sl_result sl_input_record_start(const sl_input_record_desc* desc);
 /* Ends the recording. While the runtime runs, returns SL_OK and ends it at the next tick boundary, after that
    boundary's settings, as a stop in a retrace callback needs (sl_input_record_status says when it has ended);
@@ -492,6 +500,8 @@ typedef struct sl_input_replay_info {
     sl_os_calendar calendar; /* the calendar os started at */
     const void* port_data;   /* into the recording's bytes, NULL without */
     size_t port_data_size;
+    int has_saves;       /* the recording carries a save store's saves, perhaps none */
+    uint32_t save_count; /* 0 without */
 } sl_input_replay_info;
 
 /* Reads a recording's header and start block into *out, for a port to start a replay as the record run started:
@@ -499,6 +509,13 @@ typedef struct sl_input_replay_info {
    not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read. Its records are checked by
    sl_input_replay_start. Any thread, with or without sl_input_init. */
 SL_API sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out);
+
+/* Writes each save a recording carries into `store` with sl_save_import, in the recorded order, so a replay's
+   store starts as the record run's did. Meant for an empty memory store (SL_SAVE_STORE_MEMORY), never the
+   player's. SL_ERROR_NOT_FOUND when the recording carries no saves, SL_ERROR_INVALID_ARGUMENT for bytes that are
+   not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read, or the store's error for a save
+   it refuses, after the saves before it. Any thread, with or without sl_input_init. */
+SL_API sl_result sl_input_replay_import_saves(const void* data, size_t size, sl_save_store store);
 
 /* Replays a recording: from now on, each tick and each retrace begun publishes the next recorded partition of
    its kind, whatever the deadline, and live input waits behind it. The data must stay valid until the replay
@@ -529,6 +546,7 @@ SL_API int sl_input_replay_active(void);
      <retrace> <device> press <control>    <retrace> <device> release <control>
      <retrace> <device> axis <axis> <value>
      <retrace> set <key>=<value>
+     <retrace> close
 
    A device is 0 to 15, the script's own number. A control is a gamepad button's or key's name above after its
    prefix, lowercase with hyphens: south, start, dpad-up for a gamepad, a, return, space for a keyboard. An axis is
@@ -539,9 +557,11 @@ SL_API int sl_input_replay_active(void);
    Each device step goes through the bindings, profiles and ports as a backend's event does, stamped at its
    retrace's virtual time (sl_rate_time_ns of the video rate and the retrace), so it lands in its retrace's
    partition and its tick's, paced or not; retrace 0 too. A set step is made on the game side at the boundary of
-   the first tick whose partition takes its retrace, before settings_apply: tick r, at a retrace a tick. While a
-   script is loaded, a window adds no host device to input, and sl_runtime_start runs only deterministic at the
-   script's video rate. A script stays loaded until input stops. */
+   the first tick whose partition takes its retrace, before settings_apply: tick r, at a retrace a tick. A close
+   step is made there too and closes the window as a player's close does: the window's next pump takes it as the
+   platform's quit (sl_window_quit_requested); without a window it does nothing. While a script is loaded, a
+   window adds no host device to input, and sl_runtime_start runs only deterministic at the script's video rate. A
+   script stays loaded until input stops. */
 typedef struct sl_input_script_desc {
     const char* text; /* need not be NUL-terminated; copied */
     size_t size;

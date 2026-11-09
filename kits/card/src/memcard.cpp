@@ -382,9 +382,25 @@ void raise_completion(bool raise) {
         sl_os_irq_raise(kit().irq);
 }
 
+// A busy slot as a dispatch point (memcard.h): on a game thread in deterministic mode, outside interrupt context, a
+// call that finds the slot busy first delivers os's pending interrupts, so its completion's callback runs where
+// normal mode ran it, at the raise. With interrupts disabled the dispatch delivers nothing and the slot stays busy.
+void deliver_if_busy(uint32_t slot) {
+    if (!sl_os_is_deterministic() || sl_os_irq_active() || sl_os_thread_current().id == 0)
+        return;
+    {
+        Kit& k = kit();
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started || slot >= SL_MEMCARD_SLOTS || !k.slots[slot].busy)
+            return;
+    }
+    (void)sl_os_irq_dispatch();
+}
+
 // Runs an operation under the lock: `work` gets the ready slot and returns its result, or refuses.
 template <class Work>
 int32_t run(uint32_t slot, sl_memcard_callback callback, void* user, Work work) {
+    deliver_if_busy(slot);
     bool raise = false;
     int32_t result;
     {
@@ -729,6 +745,7 @@ sl_result sl_memcard_settings_bind(const char* default_a, const char* default_b)
 }
 
 int32_t sl_memcard_get_result(uint32_t slot) {
+    deliver_if_busy(slot);
     Kit& k = kit();
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started || slot >= SL_MEMCARD_SLOTS)
@@ -756,6 +773,7 @@ int32_t sl_memcard_probe(uint32_t slot, uint32_t* size_mbits, uint32_t* sector_s
 
 int32_t sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, void* detach_user, sl_memcard_callback callback,
                          void* user) {
+    deliver_if_busy(slot);
     Kit& k = kit();
     bool raise = false;
     int32_t result;
@@ -781,6 +799,7 @@ int32_t sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, void* detach
 }
 
 int32_t sl_memcard_unmount(uint32_t slot) {
+    deliver_if_busy(slot);
     Kit& k = kit();
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started || slot >= SL_MEMCARD_SLOTS)

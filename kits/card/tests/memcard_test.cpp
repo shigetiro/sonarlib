@@ -36,6 +36,14 @@ void record(void* user, uint32_t slot, int32_t result) {
     static_cast<std::vector<Completion>*>(user)->push_back({slot, result, sl_os_irq_active() != 0});
 }
 
+// A call made on a thread that is not a game thread, where a busy slot is no dispatch point.
+template <class Call>
+int32_t off_game_thread(Call call) {
+    int32_t result = 0;
+    std::thread([&] { result = call(); }).join();
+    return result;
+}
+
 // Core os started deterministically with the test's thread a game thread, a memory store, and the kit started for
 // the game above, for one case.
 struct Boot {
@@ -431,9 +439,11 @@ TEST_CASE("a call given a callback returns at once and completes at the next dis
     sl_memcard_card_desc card{"card-a", 0};
     REQUIRE_EQ(sl_memcard_insert(1, &card), SL_OK);
     CHECK_EQ(sl_memcard_mount(1, nullptr, nullptr, record, &boot.done), SL_MEMCARD_READY);
-    CHECK_EQ(sl_memcard_get_result(1), SL_MEMCARD_BUSY);
-    CHECK_EQ(sl_memcard_create(1, "save", SL_CARD_BLOCK_SIZE, nullptr, nullptr, nullptr), SL_MEMCARD_BUSY);
-    CHECK_EQ(sl_memcard_unmount(1), SL_MEMCARD_BUSY);
+    CHECK_EQ(off_game_thread([] { return sl_memcard_get_result(1); }), SL_MEMCARD_BUSY);
+    CHECK_EQ(
+        off_game_thread([] { return sl_memcard_create(1, "save", SL_CARD_BLOCK_SIZE, nullptr, nullptr, nullptr); }),
+        SL_MEMCARD_BUSY);
+    CHECK_EQ(off_game_thread([] { return sl_memcard_unmount(1); }), SL_MEMCARD_BUSY);
     CHECK(boot.done.empty());
     boot.dispatch();
     REQUIRE_EQ(boot.done.size(), 1u);
@@ -641,11 +651,42 @@ TEST_CASE("files are renamed, deleted and given graphics, entries and permission
     CHECK_EQ(sl_memcard_delete(0, "three", nullptr, nullptr), SL_MEMCARD_NO_FILE);
     CHECK_EQ(sl_memcard_delete(0, "six", record, &boot.done), SL_MEMCARD_READY);
     CHECK(!boot.has_save("card-a-f000"));
-    CHECK_EQ(sl_memcard_get_entry(0, 0, &entry), SL_MEMCARD_BUSY);
+    CHECK_EQ(off_game_thread([&] { return sl_memcard_get_entry(0, 0, &entry); }), SL_MEMCARD_BUSY);
     boot.dispatch();
     CHECK_EQ(sl_memcard_get_entry(0, 0, &entry), SL_MEMCARD_NO_FILE);
     CHECK_EQ(sl_memcard_delete_slot(0, 1, nullptr, nullptr), SL_MEMCARD_READY);
     CHECK_EQ(sl_memcard_delete_slot(0, 1, nullptr, nullptr), SL_MEMCARD_NO_FILE);
+}
+
+TEST_CASE("a busy slot delivers the pending completion on a game thread") {
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    sl_memcard_card_desc card{"card-a", 0};
+    REQUIRE_EQ(sl_memcard_insert(0, &card), SL_OK);
+
+    // A game polling the result sees the callback run first, in interrupt context, as normal mode ran it.
+    REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, record, &boot.done), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_READY);
+    REQUIRE_EQ(boot.done.size(), 1u);
+    CHECK_EQ(boot.done[0].result, SL_MEMCARD_READY);
+    CHECK(boot.done[0].in_interrupt);
+
+    // Any other call on the busy slot does the same, then proceeds.
+    REQUIRE_EQ(sl_memcard_create(0, "one", SL_CARD_BLOCK_SIZE, nullptr, record, &boot.done), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_create(0, "two", SL_CARD_BLOCK_SIZE, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(boot.done.size(), 2u);
+    CHECK_EQ(boot.done[1].result, SL_MEMCARD_READY);
+
+    // With interrupts disabled nothing is delivered and the slot stays busy, as on the console.
+    REQUIRE_EQ(sl_memcard_delete(0, "two", record, &boot.done), SL_MEMCARD_READY);
+    const int previous = sl_os_irq_disable();
+    CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_BUSY);
+    CHECK_EQ(sl_memcard_unmount(0), SL_MEMCARD_BUSY);
+    sl_os_irq_restore(previous);
+    CHECK_EQ(boot.done.size(), 2u);
+    CHECK_EQ(sl_memcard_unmount(0), SL_MEMCARD_READY);
+    REQUIRE_EQ(boot.done.size(), 3u);
+    CHECK_EQ(boot.done[2].result, SL_MEMCARD_READY);
 }
 
 TEST_CASE("ejecting a mounted card calls its detach callback after a pending operation's") {
@@ -654,7 +695,7 @@ TEST_CASE("ejecting a mounted card calls its detach callback after a pending ope
     REQUIRE(boot.mount());
     CHECK_EQ(sl_memcard_create(0, "save", SL_CARD_BLOCK_SIZE, nullptr, record, &boot.done), SL_MEMCARD_READY);
     sl_memcard_eject(0);
-    CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_BUSY);
+    CHECK_EQ(off_game_thread([] { return sl_memcard_get_result(0); }), SL_MEMCARD_BUSY);
     boot.dispatch();
     REQUIRE_EQ(boot.done.size(), 1u);
     CHECK_EQ(boot.done[0].result, SL_MEMCARD_READY);
@@ -1455,7 +1496,7 @@ TEST_CASE("a completion pending at a swap is delivered first") {
     REQUIRE_EQ(sl_memcard_create(0, "save", SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
     const std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE, 0x5a);
     REQUIRE_EQ(sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, record, &slots.done), SL_MEMCARD_READY);
-    CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_BUSY);
+    CHECK_EQ(off_game_thread([] { return sl_memcard_get_result(0); }), SL_MEMCARD_BUSY);
 
     // Loading the settings runs the watch at once; the interrupt it raises waits for the next dispatch.
     const char* text = "kit.card.slot_a = \"card-b\"\n";

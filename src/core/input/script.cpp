@@ -105,6 +105,10 @@ const char* parse_line(std::string_view line, const sl_input_device_kind* added,
                 return "set takes key=value";
         return step.key.empty() ? "set takes key=value" : nullptr;
     }
+    if (device == "close") {
+        step.kind = ScriptStep::close;
+        return word(rest).empty() ? nullptr : "close takes nothing after it";
+    }
     if (!number(device, step.device) || step.device >= script_devices)
         return "the device is not 0 to 15";
     const sl_input_device_kind kind = added[step.device];

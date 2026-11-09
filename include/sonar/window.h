@@ -177,8 +177,9 @@ typedef struct sl_window_info {
 /* SL_ERROR_INVALID_ARGUMENT for a stale window. Main thread. */
 SL_API sl_result sl_window_get_info(sl_window window, sl_window_info* out);
 
-/* Nonzero once the platform asked the application to quit: the last window closed, a signal, or the OS's quit
-   command. Main thread. */
+/* Nonzero once the platform asked the application to quit: the last window closed, a signal, the OS's quit
+   command, or a device script's close step (input.h), from the first pump after its tick's boundary. Main
+   thread. */
 SL_API int sl_window_quit_requested(void);
 
 /* Drains the platform's events: updates windows and displays, reports devices to input, hands their events to

@@ -4,12 +4,14 @@
 #include "input/input.hpp"
 #include "script.hpp"
 
+#include <sonar/base/hash.h>
 #include <sonar/input.h>
 
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
 #include <string>
@@ -370,7 +372,7 @@ TEST_CASE("show prints a recording worked by hand") {
     put({'S', 'L', 'I', 'R', 2, 0, 1, 0}); // version 2, one port
     put({0, 1, 6, 0, 0, 0, 0, 0, 0, 0});   // the tick view: disconnected, GameCube, at rest
     put({1, 1, 6, 0, 0, 0, 0, 0, 0, 0});   // the retrace view: the lead's connection applied
-    put({0, 0, 1, 5});                     // no retrace edges pending, a lead of one event, five start chunks
+    put({0, 0, 1, 6});                     // no retrace edges pending, a lead of one event, six start chunks
     // API 4096, app "app", port "1.0", package "", build id ab cd
     put({'P', 'R', 'O', 'G', 13, 0x80, 0x20, 3, 'a', 'p', 'p', 3, '1', '.', '0', 0, 0xAB, 0xCD});
     // one package: game, importer acgc 3, its tables hash
@@ -380,7 +382,9 @@ TEST_CASE("show prints a recording worked by hand") {
     put({'C', 'L', 'O', 'K', 12, 0xA2, 0x1F, 12, 14, 12, 0, 0, 0, 0, 5, 0xDB, 0x02});
     put({'S', 'E', 'T', 'S', 7, 1, 3, 'a', '.', 'b', 1, '1'}); // a.b=1
     put({'P', 'O', 'R', 'T', 2, 1, 0});                        // the port's bytes
-    put({0x03, 1, 3, 'a', '.', 'b', 1, '2'});                  // SETTINGS before the first TICK
+    // two saves: "a", its container 01 02 03, and "bc", an empty one, which show does not check
+    put({'S', 'A', 'V', 'E', 11, 2, 1, 'a', 3, 1, 2, 3, 2, 'b', 'c', 0});
+    put({0x03, 1, 3, 'a', '.', 'b', 1, '2'}); // SETTINGS before the first TICK
     put({0xC8, 1});                           // event 0, the lead: CONNECTION port 0 connected, GameCube
     put({0x01, 1, 0x02, 1});                  // TICK 0, RETRACE 0
     put({0x03, 1, 3, 'a', '.', 'b', 1, '3'}); // SETTINGS of tick 0
@@ -389,6 +393,11 @@ TEST_CASE("show prints a recording worked by hand") {
     put({0x01, 2, 0x02, 2});                  // TICK 1, RETRACE 1
     put({0x40, 8});                           // event 3: A up, after the last markers
     put({0x00});                              // END
+    const uint8_t container[] = {1, 2, 3};
+    char a_hash[17], bc_hash[17];
+    std::snprintf(a_hash, sizeof a_hash, "%016llx",
+                  static_cast<unsigned long long>(sl_hash64(container, sizeof container, 0)));
+    std::snprintf(bc_hash, sizeof bc_hash, "%016llx", static_cast<unsigned long long>(sl_hash64(nullptr, 0, 0)));
     std::string out, reason;
     REQUIRE(replay_script::show(bytes, out, reason));
     CHECK_AT(out == "version 2\n"
@@ -402,12 +411,15 @@ TEST_CASE("show prints a recording worked by hand") {
                     "sets 1\n"
                     "set a.b=1\n"
                     "port-data 2 0100\n"
-                    "settings tick - a.b=2\n"
-                    "event 0 tick 0 retrace - port 0 connected gamecube\n"
-                    "settings tick 0 a.b=3\n"
-                    "event 1 tick 1 retrace 1 port 0 a down\n"
-                    "event 2 tick 1 retrace 1 port 0 stick-x -5\n"
-                    "event 3 tick - retrace - port 0 a up\n",
+                    "saves 2\n"
+                    "save a 3 hash " +
+                        std::string(a_hash) + "\n" + "save bc 0 hash " + bc_hash + "\n" +
+                        "settings tick - a.b=2\n"
+                        "event 0 tick 0 retrace - port 0 connected gamecube\n"
+                        "settings tick 0 a.b=3\n"
+                        "event 1 tick 1 retrace 1 port 0 a down\n"
+                        "event 2 tick 1 retrace 1 port 0 stick-x -5\n"
+                        "event 3 tick - retrace - port 0 a up\n",
              out);
 
     // A version 1 recording has no start block.

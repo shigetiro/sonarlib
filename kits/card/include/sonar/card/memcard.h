@@ -11,7 +11,11 @@
      returns SL_MEMCARD_READY once it has started, or the error that kept it from starting without calling the
      callback, as the card library's did; the callback then gets the result in interrupt context, raised through
      core os as the call ends and delivered at the next sl_os_irq_dispatch in deterministic mode (D29). Until it
-     runs the slot is busy: SL_MEMCARD_BUSY from sl_memcard_get_result and from any other call on the slot.
+     runs the slot is busy: SL_MEMCARD_BUSY from sl_memcard_get_result and from any other call on the slot. In
+     deterministic mode a call on a game thread, outside interrupt context, that finds its slot busy is itself a
+     dispatch point: it delivers os's pending interrupts first, as normal mode delivered them at the raise, so a
+     game that polls the result until it is no longer busy sees the callback run. With interrupts disabled the
+     slot stays busy, as on the console.
    - Every change reaches the save store before the call returns, one save per card file, written atomically: the
      file's directory entry and blocks in the GCI layout (formats/card), so exporting a file is a copy. A card
      interrupted mid-save keeps every completed write, as the console's card did.

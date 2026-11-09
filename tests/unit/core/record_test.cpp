@@ -1,7 +1,7 @@
 // Recording live input with the runtime, input, settings and os (input.h): a device script recorded and replayed
 // to the same partitions and settings, when a set step is seen, a stop at a boundary or at the runtime's stop, the
 // runtime's check of a script, the record status, the replay's settings layer and a replayed game's system settings,
-// and the recording's start checked against the packages mounted and the program.
+// the recording's start checked against the packages mounted and the program, and the saves it started from.
 #include "fs/file_system.hpp"
 
 #include <sonar/fs.h>
@@ -37,7 +37,7 @@ struct Sink {
         self->bytes.insert(self->bytes.end(), p, p + size);
         return 1;
     }
-    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0}; }
+    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0, {}}; }
 };
 
 // The library with input and one TICK setting of the test's, port.test.speed, from 1.
@@ -488,4 +488,69 @@ TEST_CASE("a package mismatch is refused") {
         CHECK(warnings.any("recorded by one"));
         sl_input_replay_stop();
     }
+}
+
+namespace {
+
+void write_save(sl_save_store store, const char* name, const char* data) {
+    const sl_save_section section{"game", 1, data, std::strlen(data)};
+    sl_save_write_desc desc{};
+    desc.name = name;
+    desc.sections = &section;
+    desc.section_count = 1;
+    REQUIRE_EQ(sl_save_write(store, &desc), SL_OK);
+}
+
+std::vector<uint8_t> exported(sl_save_store store, const char* name) {
+    size_t size = 0;
+    REQUIRE_EQ(sl_save_export(store, name, nullptr, 0, &size), SL_OK);
+    std::vector<uint8_t> bytes(size);
+    REQUIRE_EQ(sl_save_export(store, name, bytes.data(), bytes.size(), &size), SL_OK);
+    return bytes;
+}
+
+sl_save_store memory_store() {
+    sl_save_store_desc desc{};
+    desc.flags = SL_SAVE_STORE_MEMORY;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&desc, &store), SL_OK);
+    return store;
+}
+
+} // namespace
+
+TEST_CASE("a recording carries the saves it started from") {
+    Sink sink;
+    std::vector<uint8_t> at_start;
+    {
+        Session session;
+        const sl_save_store store = memory_store();
+        write_save(store, "town", "before");
+        at_start = exported(store, "town");
+        REQUIRE_EQ(start_runtime(1), SL_OK);
+        sl_input_record_desc record = sink.desc();
+        record.saves = store;
+        REQUIRE_EQ(sl_input_record_start(&record), SL_OK);
+        // The game saves while it records: neither the new save nor the town's new copy is in the recording.
+        CHECK_EQ(wait_tick(), uint64_t{1});
+        write_save(store, "town", "after");
+        write_save(store, "letter", "new");
+        CHECK_EQ(wait_tick(), uint64_t{2});
+        REQUIRE_EQ(sl_input_record_stop(), SL_OK);
+        CHECK_EQ(wait_tick(), uint64_t{3});
+        CHECK_EQ(sl_input_record_status(), SL_OK);
+        CHECK(exported(store, "town") != at_start);
+        sl_save_store_close(store);
+    }
+    Session session;
+    sl_input_replay_info info{};
+    REQUIRE_EQ(sl_input_replay_read_info(sink.bytes.data(), sink.bytes.size(), &info), SL_OK);
+    CHECK_EQ(info.has_saves, 1);
+    CHECK_EQ(info.save_count, 1u);
+    const sl_save_store seeded = memory_store();
+    REQUIRE_EQ(sl_input_replay_import_saves(sink.bytes.data(), sink.bytes.size(), seeded), SL_OK);
+    CHECK(exported(seeded, "town") == at_start);
+    size_t size = 0;
+    CHECK_EQ(sl_save_export(seeded, "letter", nullptr, 0, &size), SL_ERROR_NOT_FOUND);
+    sl_save_store_close(seeded);
 }

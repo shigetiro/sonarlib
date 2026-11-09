@@ -370,7 +370,7 @@ static sl_result start(const tick30_options* options, run_context* c) {
     if ((result = sl_retrace_add_callback(on_retrace, c)) != SL_OK)
         return result;
     if (options->record) {
-        sl_input_record_desc record = {write_recording, c->result, NULL, 0};
+        sl_input_record_desc record = {write_recording, c->result, NULL, 0, {0}};
         if ((result = sl_input_record_start(&record)) != SL_OK)
             return result;
     }

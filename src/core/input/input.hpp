@@ -140,7 +140,7 @@ class Input {
     // a range of indexes into script_step; they stay valid while the module lives.
     struct SetStep {
         uint64_t time_ns = 0;
-        String key;
+        String key; // empty for a close step
         String value;
     };
     void script_set(Vector<SetStep>&& steps, sl_rate video_rate);
@@ -148,6 +148,9 @@ class Input {
     sl_rate script_rate() const;
     void script_due(size_t& begin, size_t& end);
     const SetStep& script_step(size_t index) const { return set_steps_[index]; }
+    // A script's close step, made at its boundary, for the window's pump to take as the platform's quit.
+    void script_close() { script_close_.store(true, std::memory_order_release); }
+    bool take_script_close() { return script_close_.exchange(false, std::memory_order_acq_rel); }
 
   private:
     static constexpr uint32_t max_devices = 64;
@@ -231,6 +234,7 @@ class Input {
     std::atomic<bool> script_loaded_{false};
     sl_rate script_rate_ = {};
     Vector<SetStep> set_steps_;
+    std::atomic<bool> script_close_{false};
     size_t set_next_ = 0;
 };
 
@@ -257,6 +261,8 @@ void input_boundary_after();
 // The runtime's stop, once no boundary runs: a recording's stop that waits ends without a last SETTINGS record, and a
 // replay that ended closes its settings layer, as the next boundary would have.
 void input_runtime_stopped();
+// Whether a script's close step was made since the last call, for the window's pump: once each.
+bool input_take_script_close();
 // sl_input_script_loaded and its video rate, for sl_runtime_start. False, leaving `rate` alone, without a script.
 bool input_script_rate(sl_rate& rate);
 

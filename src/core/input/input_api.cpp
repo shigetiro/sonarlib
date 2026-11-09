@@ -105,9 +105,54 @@ bool collect_settings(void*, uint32_t& since, input::ByteWriter& out, uint64_t& 
     return ok;
 }
 
-// The start block (replay.hpp) from what the library knows, and the settings index its SETS reached. False when
-// out of memory.
-bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint32_t& since) {
+// The names sl_save_list gives, each with its terminator.
+struct SaveNames {
+    ByteBuffer bytes;
+    bool out_of_memory = false;
+    static int add(void* user, const char* name) {
+        auto& self = *static_cast<SaveNames*>(user);
+        if (self.bytes.append(name, std::strlen(name) + 1))
+            return 0;
+        self.out_of_memory = true;
+        return 1;
+    }
+};
+
+// A SAVE chunk's body: every save in `store`, in sl_save_list's order, as sl_save_export gives it.
+sl_result write_saves(sl_save_store store, ByteBuffer& body) {
+    SaveNames names;
+    if (const sl_result result = sl_save_list(store, SaveNames::add, &names); result != SL_OK)
+        return result;
+    if (names.out_of_memory)
+        return SL_ERROR_OUT_OF_MEMORY;
+    Vector<std::string_view> list;
+    for (size_t at = 0; at < names.bytes.size();) {
+        const std::string_view name(reinterpret_cast<const char*>(names.bytes.data()) + at);
+        if (!list.push_back(name))
+            return SL_ERROR_OUT_OF_MEMORY;
+        at += name.size() + 1;
+    }
+    input::ByteWriter w(body);
+    w.varint(list.size());
+    ByteBuffer container;
+    for (const std::string_view name : list) {
+        size_t size = 0;
+        if (const sl_result result = sl_save_export(store, name.data(), nullptr, 0, &size); result != SL_OK)
+            return result;
+        if (!container.resize(size))
+            return SL_ERROR_OUT_OF_MEMORY;
+        if (const sl_result result = sl_save_export(store, name.data(), container.data(), size, &size); result != SL_OK)
+            return result;
+        w.string(name);
+        w.varint(size);
+        w.bytes({container.data(), size});
+    }
+    return w.ok() ? SL_OK : SL_ERROR_OUT_OF_MEMORY;
+}
+
+// The start block (replay.hpp) from what the library knows, and the settings index its SETS reached.
+// SL_ERROR_OUT_OF_MEMORY, or the save store's error.
+sl_result write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint32_t& since) {
     ByteBuffer program;
     {
         ProgramNames names;
@@ -121,13 +166,13 @@ bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint
         if (dump::image_layout(layout))
             w.bytes({layout.build_id, layout.build_id_size});
         if (!w.ok())
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
     }
     ByteBuffer packages;
     {
         Vector<fs::FileSystem::MountedPackage> mounted;
         if (fs::global_file_system().mounted_packages(mounted) != SL_OK)
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
         input::ByteWriter w(packages);
         w.varint(mounted.size());
         for (const fs::FileSystem::MountedPackage& package : mounted) {
@@ -137,7 +182,7 @@ bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint
             w.u64(package.tables_hash);
         }
         if (!w.ok())
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
     }
     ByteBuffer calendar;
     sl_os_calendar start;
@@ -149,7 +194,7 @@ bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint
                                     start.microsecond, start.weekday, start.year_day})
             w.varint(static_cast<uint32_t>(field));
         if (!w.ok())
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
     }
     ByteBuffer settings;
     {
@@ -157,23 +202,29 @@ bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint
         input::ByteWriter pairs_out(pair_bytes);
         PairWriter pairs{&pairs_out};
         if (!settings_tick_values(true, since, write_pair, &pairs) || !pairs_out.ok())
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
         input::ByteWriter w(settings);
         w.varint(pairs.count);
         w.bytes({pair_bytes.data(), pair_bytes.size()});
         if (!w.ok())
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
     }
     ByteBuffer port;
     if (desc.port_data_size != 0) {
         input::ByteWriter w(port);
         w.bytes({static_cast<const uint8_t*>(desc.port_data), desc.port_data_size});
         if (!w.ok())
-            return false;
+            return SL_ERROR_OUT_OF_MEMORY;
     }
 
+    ByteBuffer saves;
+    const bool has_saves = desc.saves.id != 0;
+    if (has_saves)
+        if (const sl_result result = write_saves(desc.saves, saves); result != SL_OK)
+            return result;
+
     input::ByteWriter w(block);
-    w.varint(3u + (has_calendar ? 1u : 0u) + (desc.port_data_size != 0 ? 1u : 0u));
+    w.varint(3u + (has_calendar ? 1u : 0u) + (desc.port_data_size != 0 ? 1u : 0u) + (has_saves ? 1u : 0u));
     w.chunk(input::chunk_program, program);
     w.chunk(input::chunk_packages, packages);
     if (has_calendar)
@@ -181,7 +232,9 @@ bool write_start_block(const sl_input_record_desc& desc, ByteBuffer& block, uint
     w.chunk(input::chunk_settings, settings);
     if (desc.port_data_size != 0)
         w.chunk(input::chunk_port, port);
-    return w.ok();
+    if (has_saves)
+        w.chunk(input::chunk_saves, saves);
+    return w.ok() ? SL_OK : SL_ERROR_OUT_OF_MEMORY;
 }
 
 // ---- Replay: the start and the settings layer --------------------------------------------------------------------
@@ -306,10 +359,19 @@ void input_boundary_before() {
     input->script_due(begin, end);
     for (size_t i = begin; i < end; ++i) {
         const Input::SetStep& step = input->script_step(i);
+        if (step.key.empty()) {
+            input->script_close();
+            continue;
+        }
         if (const sl_result result = sl_settings_set_text(sl_settings_find(step.key.c_str()), step.value.c_str());
             result != SL_OK)
             SL_WARN(log_module, "script: set %s=%s failed (%d)", step.key.c_str(), step.value.c_str(), result);
     }
+}
+
+bool input_take_script_close() {
+    Use input;
+    return input && input->take_script_close();
 }
 
 void input_boundary_after() {
@@ -540,8 +602,8 @@ sl_result sl_input_record_start(const sl_input_record_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     ByteBuffer block;
     uint32_t since = 0;
-    if (!write_start_block(*desc, block, since))
-        return SL_ERROR_OUT_OF_MEMORY;
+    if (const sl_result result = write_start_block(*desc, block, since); result != SL_OK)
+        return result;
     return input->record_start(desc, {block.data(), block.size()}, since);
 }
 
@@ -582,7 +644,36 @@ sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_repl
         out->port_data = start.port.data();
         out->port_data_size = start.port.size();
     }
+    if (start.has_saves) {
+        out->has_saves = 1;
+        out->save_count = static_cast<uint32_t>(start.save_count);
+    }
     return SL_OK;
+}
+
+sl_result sl_input_replay_import_saves(const void* data, size_t size, sl_save_store store) {
+    input::RecordHead head;
+    if (const sl_result result = input::read_head(data, size, head); result != SL_OK)
+        return result;
+    if (!head.start.has_saves)
+        return SL_ERROR_NOT_FOUND;
+    struct Import {
+        sl_save_store store;
+        ByteBuffer name;
+        sl_result result = SL_OK;
+        static bool save(void* user, const input::RecordedSave& recorded) {
+            auto& self = *static_cast<Import*>(user);
+            if (!self.name.assign(recorded.name.data(), recorded.name.size()) || !self.name.append("", 1)) {
+                self.result = SL_ERROR_OUT_OF_MEMORY;
+                return false;
+            }
+            self.result = sl_save_import(self.store, reinterpret_cast<const char*>(self.name.data()),
+                                         recorded.container.data(), recorded.container.size());
+            return self.result == SL_OK;
+        }
+    } import{store, {}, SL_OK};
+    input::read_saves(head.start.saves, head.start.save_count, Import::save, &import);
+    return import.result;
 }
 
 sl_result sl_input_replay_start(const void* data, size_t size) {
@@ -666,6 +757,12 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
             Input::SetStep set;
             set.time_ns = time;
             ok = set.key.assign(step.key) && set.value.assign(step.text) && sets.push_back(std::move(set));
+            break;
+        }
+        case input::ScriptStep::close: {
+            Input::SetStep close;
+            close.time_ns = time;
+            ok = sets.push_back(std::move(close));
             break;
         }
         case input::ScriptStep::add: ok = backend->add(time, step.device, step.device_kind); break;

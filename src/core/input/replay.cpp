@@ -192,6 +192,12 @@ bool read_package(Reader& r, RecordedPackage& out) {
            r.varint32(out.importer_version) && r.u64(out.tables_hash);
 }
 
+bool read_save(Reader& r, RecordedSave& out) {
+    uint64_t length;
+    return r.string(out.name, SL_SAVE_MAX_NAME + 1) && !out.name.empty() && r.varint(length) &&
+           r.bytes(length, out.container);
+}
+
 bool read_calendar(Reader& r, sl_os_calendar& out) {
     int32_t year;
     if (!r.zigzag32(year))
@@ -239,6 +245,15 @@ bool read_start(Reader& r, RecordStart& out) {
         } else if (is(chunk_port)) {
             ok = !out.has_port && c.bytes(body.size(), out.port);
             out.has_port = true;
+        } else if (is(chunk_saves)) {
+            ok = !out.has_saves && c.varint(out.save_count);
+            const size_t from = c.pos;
+            for (uint64_t s = 0; ok && s < out.save_count; ++s) {
+                RecordedSave save;
+                ok = read_save(c, save);
+            }
+            out.saves = body.subspan(from);
+            out.has_saves = true;
         } else {
             continue; // another version's chunk
         }
@@ -301,6 +316,18 @@ bool read_packages(std::span<const uint8_t> bytes, uint64_t count, PackageFn fn,
         if (!read_package(r, package))
             return true; // checked already, so this does not happen
         if (!fn(user, package))
+            return false;
+    }
+    return true;
+}
+
+bool read_saves(std::span<const uint8_t> bytes, uint64_t count, SaveFn fn, void* user) {
+    Reader r{bytes.data(), bytes.size(), 0};
+    for (uint64_t i = 0; i < count; ++i) {
+        RecordedSave save;
+        if (!read_save(r, save))
+            return true; // checked already, so this does not happen
+        if (!fn(user, save))
             return false;
     }
     return true;

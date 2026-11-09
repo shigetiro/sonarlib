@@ -5,6 +5,8 @@
 #include "input/replay.hpp"
 #include "input/stream.hpp"
 
+#include <sonar/base/hash.h>
+
 #include <cstdio>
 #include <span>
 #include <string_view>
@@ -248,7 +250,7 @@ class Builder {
         view.reset(port_count_, profiles);
         if (!writer_.init())
             return fail("out of memory");
-        writer_.start({&append, &out_.bytes, nullptr, 0}, port_count_, view, view, 0);
+        writer_.start({&append, &out_.bytes, nullptr, 0, {}}, port_count_, view, view, 0);
         return true;
     }
 
@@ -544,6 +546,21 @@ void show_start(const input::RecordStart& start, std::string& out) {
     }
     if (start.has_port)
         out += "port-data " + std::to_string(start.port.size()) + " " + word(hex(start.port)) + "\n";
+    if (start.has_saves) {
+        out += "saves " + std::to_string(start.save_count) + "\n";
+        input::read_saves(
+            start.saves, start.save_count,
+            [](void* user, const input::RecordedSave& save) {
+                char hash[17];
+                std::snprintf(
+                    hash, sizeof hash, "%016llx",
+                    static_cast<unsigned long long>(sl_hash64(save.container.data(), save.container.size(), 0)));
+                *static_cast<std::string*>(user) += "save " + std::string(save.name) + " " +
+                                                    std::to_string(save.container.size()) + " hash " + hash + "\n";
+                return true;
+            },
+            &out);
+    }
 }
 
 } // namespace

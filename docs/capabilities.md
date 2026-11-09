@@ -153,6 +153,8 @@ The runtime owns the tick clock, so time controls work for every game:
 
 ### Resolution and image quality
 
+- **Any window size and aspect.** A window dragged or resized to 4:3, 16:9, ultrawide or any size between, or switched to fullscreen, lays out again from the next present: the 3D views widen with their vertical field of view kept, and menus, text and HUD keep their anchored places. A setting keeps the original 4:3, pillarboxed ([rendering.md](rendering.md), Logical coordinates, resolution and widescreen).
+- **UI scale and safe area.** Menus, text and HUD scale apart from the 3D view, by a setting, and on an ultrawide display a safe area keeps what is anchored to an edge within reach.
 - **Render scale** with copies that scale: the copy graph says which copies are screen-sized.
 - **Dynamic resolution** against a GPU frame-time target.
 - **Spatial upscalers** and sharpening.

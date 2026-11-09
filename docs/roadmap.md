@@ -189,7 +189,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9f1 (done) | Replay scripts and the town replay, headless: `sl-replay`, which builds a recording from a script of a controller's presses and moves, the profiles' control names, and the port's `--replay` | `tools_replay` against recordings worked by hand and replayed through the input module; the town replay, a new game from the title's Start into the town, the same line twice and with `--validate`, with nothing refused or stray; the goldens unchanged |
 | 9f2a (done) | Deterministic windows: virtual time paced by the host clock, frames timed on the runtime's clock, and the port's `--replay` under `--window`, deterministic and paced unless `--unpaced` | `core_runtime`'s paced cases on a host clock of the test's own; the town replay in `--window` offscreen, unpaced, to the headless replay's lines; a short replay paced, to its headless line in no less than its ticks' time; the goldens unchanged |
 | 9f2b | Recording live input: a device script for tests, the port's `--record` under `--window`, recordings that carry their start (the program, the packages, the calendar, the settings, the port's data), settings changed with their tick, and the clock offset changed at a tick | A recording made in `--window` offscreen from a device script replays headless and in `--window` to the recording run's line; settings changed during it apply at their ticks in the replay |
-| 9f2c | Saves in replays: recordings that carry the saves, replays on a memory store seeded from them, the card's busy result as a dispatch point, and the port's save faults (`famicom.arc`'s icon headers, the town file's palette over-read) | A town saved in `--window` loads after a restart; the save's recording replays headless to the same line and the same card files |
+| 9f2c | Saves in replays: recordings that carry the saves, replays on a memory store seeded from them, a recording that ends when the window closes, the card's busy result as a dispatch point, and the port's save faults (`famicom.arc`'s icon headers, the town file's palette over-read) | A town saved in `--window` loads after a restart; the save's recording replays headless to the same line and the same card files |
 | 9f3 | State hashes and dumps: the frame-rate sweep's requirement 1 through state dumps at each rate, and `--measure` with `--replay`; `sonar.video.interpolation`, a library setting that turns a window's interpolation off | The town replay's state hashes the same headless, at 144 Hz and 360 Hz, uncapped and with interpolation off; with the setting off, a window presents each tick's frame once, at alpha 1, and nothing between; a planted change found at its tick and named; window resizes from 4:3 to 16:9 and 21:9 during a replay change no hash, and the letterbox follows |
 | 9f4 | The identity and marks 9b leaves to the replay: view ids, camera cuts and turns past 90° in a tick, the other pools, texture-scroll wraps, lights kept apart where the game's light list changes, and a per-view snap distance when a port needs one; the town replay extended | The sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps and nothing stray |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
@@ -198,7 +198,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 11c (done) | Animal Crossing's saves: its card code kept, a card in each slot by setting in the player's saves, views of its files that carry their checksums, and its banners | Each of its files converted both ways equals the console's bytes field by field, its checksums valid in both; headless runs and the goldens unchanged |
 | 11d (done) | Moving saves between the port and Dolphin: `sl-card` and a store API in `kits/card`, for GCI files and card images | A Dolphin card image and GCI folder imported and their files extracted byte for byte; images exported from the port valid in Dolphin with the same files; an export of an export the same bytes |
 
-Steps 2a to 7h, 9a, 9b, 9f0, 9f1, 9f2a and 11a to 11d are specified in [Step specs](#step-specs) below. Steps 9c to 9e, 9f2b, 9f2c, 9f3, 9f4 and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)), and 9f0 to 9f4 after 11d. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7h, 9a, 9b, 9f0, 9f1, 9f2a, 9f2b and 11a to 11d are specified in [Step specs](#step-specs) below. Steps 9c to 9e, 9f2c, 9f3, 9f4 and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)), and 9f0 to 9f4 after 11d. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2907,8 +2907,8 @@ So a frame's time moves to its submit, in core, and the measured runs present at
 - **9f1: replay scripts and the town replay, headless,** specified in full in [Step 9f1](#step-9f1-replay-scripts-and-the-town-replay) below. A host tool builds a recording from a script, and the port replays it headless. The town replay is a script in the port's tests.
 - **9f2: replays in a window.** Deterministic runs paced by the wall clock, so that a game played in a window records what a headless replay reproduces. 9f2's survey found it three steps of different risk, so it is three, in this order, each specified in a document change of its own before it starts:
   - **9f2a: deterministic windows,** specified in full in [Step 9f2a](#step-9f2a-deterministic-windows) below. Virtual time paced by the host clock, frames timed on the runtime's clock, and the port's `--replay` under `--window`. Proved by the town replay in a window, which gives the headless replay's lines.
-  - **9f2b: recording live input.** A device script, which feeds the input module device events at given retraces as a window's pump would, so that a test plays through the window's devices, bindings and profile. The port's `--record`, under `--window`. Recordings that carry their start: the program and build, the packages, the calendar, the settings and the port's data, such as its random seed. Settings changed during a run recorded with their tick, and the clock offset applied at a tick instead of at once, which 9f2's survey found reaches the game mid-tick (`time.cpp`, `cpu.cpp`). Host devices kept out of a test's recording. Proved by a recording made in `--window` offscreen from a device script, which replays headless and in `--window` to the recording run's line.
-  - **9f2c: saves in replays.** Recordings that carry the saves, and replays on a memory store seeded from them, never the player's. The card's busy result as a dispatch point in deterministic mode, without which a headless run with a card hangs in `m_card.c`'s wait for the card's space. The port's save faults that 9f2's survey found: `famicom.arc`'s three icons, whose headers are left in the console's byte order and crash the save, and the banner's and icon's palettes, copied 0x200 bytes long from shorter ones, which puts a host pointer in the town file. Proved by a town saved in `--window` that loads after a restart, and by the save's recording, which replays headless to the same line and card files.
+  - **9f2b: recording live input,** specified in full in [Step 9f2b](#step-9f2b-recording-live-input) below. A device script, which feeds the input module device events at given retraces as a window's pump would, so that a test plays through the window's devices, bindings and profile. The port's `--record`, under `--window`. Recordings that carry their start: the program and build, the packages, the calendar, the settings and the port's data, such as its random seed. Settings changed during a run recorded with their tick, and the clock offset applied at a tick instead of at once, which 9f2's survey found reaches the game mid-tick (`time.cpp`, `cpu.cpp`). Host devices kept out of a test's recording. Proved by a recording made in `--window` offscreen from a device script, which replays headless and in `--window` to the recording run's line.
+  - **9f2c: saves in replays.** Recordings that carry the saves, and replays on a memory store seeded from them, never the player's. A recording that ends when the window closes. The card's busy result as a dispatch point in deterministic mode, without which a headless run with a card hangs in `m_card.c`'s wait for the card's space. The port's save faults that 9f2's survey found: `famicom.arc`'s three icons, whose headers are left in the console's byte order and crash the save, and the banner's and icon's palettes, copied 0x200 bytes long from shorter ones, which puts a host pointer in the town file. Proved by a town saved in `--window` that loads after a restart, and by the save's recording, which replays headless to the same line and card files.
 - **9f3: state hashes and dumps.** `sl_state_add` and a hash of the registered state at each tick, the port's registrations, `--state-hashes`, `--dump-tick` and a symbol manifest, and `--measure` with `--replay`. And `sonar.video.interpolation`, on by default, which a player turns off for the console's frames as they were shown, or to cost a weaker host less: a window then presents each tick's frame once, at alpha 1, and nothing between, as `sl_loop_desc`'s zero `present_rate` does. Its spec settles how a window's pacing, the loop and a port's own alpha follow the setting, how the overlay draws while it is open, and the overlay's switch. Proved by the town replay's hashes, the same headless, at 144 Hz and 360 Hz, uncapped and with interpolation off, through the setting; by a window with the setting off, which presents each tick's frame once, bit-identical to the frame; by a planted change found at its tick and named; and by windows resized from 4:3 to 16:9 and 21:9 during a replay in `--window`, which change no hash while the letterbox follows each size. What a resize does to the layout, the 3D view's vertical field of view and the 2D layer's anchors, is 9c's and 9d's, proved on the same replay.
 - **9f4: 9b's leftovers.** The identity and marks 9b leaves to the town replay, with the replay extended to the river, the beach, a door and a tree; the replay's date is decided in its spec. Proved by the sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps and nothing stray, and goldens taken with `--replay`.
 
@@ -4672,6 +4672,196 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **The port's NOTES.md:** `--replay` in a window and its start; the window replay test.
   - **The port's README.md:** the usage line with `--unpaced`.
   - **roadmap.md:** row 9f2a done; "Steps 2a to 7h, 9a, 9b, 9f0, 9f1, 9f2a and 11a to 11d are specified".
+
+#### Step 9f2b: recording live input
+
+- **Does:** a window run records its input, and the recording replays headless and in a window to the record run's line. Five changes in sonarlib and one in the port:
+  1. **A device script.** A test gives the input module device events at given retraces, as a window's pump would: devices added and removed, presses, releases and moves. They go through the bindings, the profiles and the ports as a player's do. A script also sets settings at given retraces.
+  2. **Recordings that carry their start.** SLIR version 2 adds the program, the packages, the calendar, the settings in effect and the port's own data. A replay checks the packages, warns on another program, and gives the port what it needs to start as the record run did.
+  3. **Settings with their tick.** A recording holds each change to a setting that changes the simulation at the tick boundary it applied at, and a replay applies it there. While a replay runs, the player's own changes to those settings wait.
+  4. **The clock offset at a tick.** `sonar.system.clock_offset` applies at the tick boundary, as os's other settings do, not at once.
+  5. **The end at a boundary.** `sl_input_record_stop` during a run ends the recording at the next tick boundary, after that boundary's settings.
+  6. **The port's `--record` under `--window`,** with `--input-script` for tests. A record run is deterministic and paced, so the player plays at the game's speed while virtual time follows the host.
+- **Why:**
+  - **Nothing records a window run.** 9f2a made a window run deterministic, but only to play a replay. The port has no `--record` and never calls `sl_input_record_start`.
+  - **No test has a device.** Offscreen SDL delivers no host key or pad events. `sl-replay` writes a recording directly, past the devices, the bindings and the profiles. A test of recording needs input that takes the player's way.
+  - **A recording misses what else sets the run.** It holds only the partitions, so its replay starts at the port's defaults. The record run's calendar, settings and random seed are not in it, and its replay differs whenever one of them differs (Found by a prototype).
+  - **The clock offset reaches the game mid-tick.** It applies at once from the main thread, so where it lands depends on the host.
+  - **settings.h promises it.** `SL_SETTING_APPLY_TICK` says replays record each change with its tick. `replay.hpp` says settings are not recorded.
+- **Found by a prototype** (never committed). The library gained a device script, delivered by the main thread's input update a step at a time with a lookahead in virtual time, and a gate on host devices. The port gained `--record` and `--input-script` under `--window`: deterministic, paced unless `--unpaced`, at the headless calendar, with no saves, no cards and output at 32029 Hz. The recording started before `sl_runtime_start` and stopped in `stop_at_limit`. Every run was offscreen on lavapipe: 1200 ticks of the title, from a script of the title replay's inputs, a gamepad added at retrace 0, Start pressed at 1000 and released at 1006. The reference is 9f2a's title replay headless: hash `6d2e426946e115d2`, scene 28 at tick 1060.
+  - **The recording replays.** The recording stopped at the retrace callback where the tick count reached N, and the line was printed one retrace later, where a replay of it ends. The record run's line was then the reference, byte for byte, in 20.6 s. Its recording (`2d8b18b3bbc79afd`) replayed to the same line headless in 0.45 s, and in a window in 21.2 s paced and 3.7 s unpaced.
+  - **A step delivered from the main thread lands late, or anywhere.**
+    - Paced, with no lookahead or one period's, every press landed one partition late, at 1001 and 1007, the same in each run. The pump during tick 999 saw an alarm's time 1 ns before tick 1000's, so one period's lookahead fell 1 ns short.
+    - Unpaced, the pump lagged the game by a varying amount. Presses landed 1 to 4 ticks late, and runs with no lookahead or two periods' differed from each other.
+    - Only a lookahead of 1 s was right in every run. That holds only because an unpaced run went about 6.7 times as fast as the host's time, which nothing guarantees.
+    - `push` keeps event times in order: it clamps each to the last time sent. A step pushed a second ahead would hold every live event up to a second.
+    - A device added at retrace 0 never reached tick 0, since `sl_runtime_start` begins tick 0 before any pump. It landed at tick 1, once at 6. The line held, but the recording's bytes changed.
+  - **All at once is exact.** The whole script pushed in one go, each step stamped at its retrace's virtual time, put Start at 1000 and 1006 and gave the reference line. Two unpaced runs made identical recordings (`c2aa89d30d5c8c29`). The add landed at tick 1 only because the prototype pushed after the start.
+  - **Host devices.** Offscreen SDL still announces a keyboard, a mouse and the host's real gamepad. Let in, the host's pad took port 0 and the script's took port 1. The game ignored its Start, and the run ended at scene 33 (`eb8f514b7c2e39a5`). With every host attach refused while a script is loaded, the script's pad took port 0.
+  - **Settings.** A `--set` in the record run reached its line but not its replay's:
+    - the clock offset at 12 hours changed the line (`59ffb3d7900dbd74`), and so did `progressive_scan` (`a8dbd33b35978e45`, scene 33, the game's progressive prompt taking Start). `sound_mode` and `language` changed nothing in these 1200 ticks;
+    - the replay leaves os's settings unbound, so it had the defaults;
+    - a script step that set the clock offset at retrace 300 landed at the boundaries of ticks 305 and 302 in two runs, which then differed from each other.
+  - **Version 2 fixed each case.** The prototype applied the clock offset at a tick, wrote the TICK settings in effect at the start (six, 185 bytes) and each change at its boundary, and applied both in the replay. Each record line above was then its replay's, headless and in a window. 9f1's title replay, version 1, still played to the reference. The change at retrace 300 landed at tick 303 and replayed there.
+  - **The order within a tick matters.** Tick n's retrace callbacks run before tick n's boundary, so a change at boundary n reaches the game after them, in the record run and its replay alike. A recording stopped in a retrace callback, as the prototype's was, loses a change at the last tick's boundary.
+  - **Pacing holds.** Ten paced record runs moved their schedule 7 or 8 times (501 to 669 ms in all) in their 20 s, dropped no audio and played no silence, at 32029 Hz. Each ended about as long after its ticks' time as its late moves took. A real-time window run of 1200 ticks dropped 2313 frames and played silence 9 times.
+- **Read in source:**
+  - **The input queue** (`input.cpp`):
+    - `push` clamps each event's time to the last time sent, so times only grow. A full queue coalesces into the port's pending state.
+    - `device_add`, `device_remove` and `device_event` each send the device's changes: a connection event, then one event for each changed button and axis.
+    - `begin_tick` and `begin_retrace` take staged events up to their deadline. A later event stays queued, so an event stamped ahead waits for its partition.
+    - The queue holds 4096 events by default.
+    - A keyboard goes to the keyboard's port, a gamepad to the first free port.
+  - **The synthetic backend** (`synthetic_backend.hpp`), internal to the library, holds steps of device adds, removes and raw events with their times, and delivers those due through the C API. Its 16 devices are the script's own numbers.
+  - **The order within a tick** (`runtime.cpp`, `runtime_api.cpp`):
+    1. `begin_tick`: input's tick partition and the TICK marker;
+    2. the retrace: input's retrace partition and the RETRACE marker;
+    3. the fixed point delivers the interrupts, so tick n's retrace callbacks run;
+    4. the tick hook, `run_tick_boundary(n)`: the dump, render, `settings_apply(TICK)`, fs's dispatch.
+
+    `sl_runtime_start` begins tick 0 itself. A deterministic run's virtual time starts at 0, and retrace r's time is `sl_rate_time_ns` of the video rate and r.
+  - **Settings** (`settings.hpp`): a slot holds its default, its stored value, its override, the value in effect and a pending one. Its target is the override, else the stored value, else the default. `apply(mode)` puts that mode's targets in effect. A load applies at once. Setters work from any thread; overrides and registration from the main thread.
+  - **The settings that reach the game:** os's five console settings are TICK (`time.cpp`), as are the cards' (`memcard.cpp`). The clock offset is registered with no apply mode, so NOW, and hidden; `sl_os_set_ticks` sets it and stores it. Volume and rumble strength are NOW and act only on the host.
+  - **The window's devices** (`window.cpp`): `WindowSystem::attach`, called only from the pump, adds each device to input and sends its state. Before the runtime runs, `TimeMap` stamps events with the host's time. `WindowSystem::rumble` reaches a host pad only for the device that pad was added as.
+  - **What a recording can carry:** a package's importer id, version and tables hash (`package_format.hpp`); the build id, from `dump::image_layout`, on ELF only; `sl_init_desc`'s app name, port version and package version; `sl_api_version`. os keeps no calendar: `sl_os_start` turns `start_calendar` into ticks at once (`cpu.cpp`).
+  - **SLIR version 1** (`replay.hpp`): the header, then records: END, the TICK and RETRACE markers, buttons, axes and connections. Tag 0x03 is free. The writer is the module's own, which `sl-replay` uses too.
+  - **The port** (`main.c`): `sl_input_init` comes after `sl_os_start`. The replay starts on the game thread just before `sl_runtime_start`. A replay leaves os's settings unbound. `ac_port_rnd_seed` returns `--qrand-seed`'s seed, else the tick. The present loop ends at the window's close, `--ticks` or the replay's end.
+- **Settled here:**
+  - **The device script:**
+    - **The API:**
+      - `sl_input_script_desc { const char* text; size_t size; sl_rate video_rate; }`, a zero video rate meaning 60000/1001 as `sl_runtime_desc`'s does;
+      - `sl_input_script_error { uint32_t line; const char* message; }`;
+      - `sl_input_script_load(desc, error)` and `sl_input_script_loaded()`, on the main thread, after `sl_input_init` and before the runtime starts.
+    - **Lines:** a step a line. `#` starts a comment, CR LF is allowed, and a blank line is skipped. Retraces never decrease from one line to the next.
+      - `<retrace> <device> add gamepad` or `add keyboard`, and `<retrace> <device> remove`. A device is 0 to 15, the script's own number.
+      - `<retrace> <device> press <control>` and `release <control>`. A control is input.h's name after its prefix, lowercase with hyphens: `south`, `start`, `dpad-up`, `a`, `return`, `space`.
+      - `<retrace> <device> axis <axis> <value>`: `left-x`, `left-y`, `right-x` and `right-y` from -32768 to 32767, `left-trigger` and `right-trigger` from 0 to 32767.
+      - `<retrace> set <key>=<value>`, the value as `sl_settings_set_text` reads it.
+    - **Delivery:** the load checks the whole script first. It then pushes every device step at once, through the synthetic backend's steps and the C API, each stamped at its retrace's virtual time. So each lands in its retrace's partition and its tick's, paced or not, and retrace 0 is reachable. Mouse is left out.
+    - **A `set` step** is made on the game side, with `sl_settings_set_text`, at the boundary of the first tick whose partition takes its retrace: tick r, with a retrace a tick. It comes before `settings_apply(TICK)`. Its key and value are checked at the load.
+    - **Refusals:**
+      - `SL_ERROR_INVALID_ARGUMENT`, with the line and why, for a malformed line, an unknown control, axis or key, a value out of range, or a retrace before the line before's;
+      - `SL_ERROR_BUSY` while the runtime runs, a script is loaded, a device is attached or a replay is active;
+      - `SL_ERROR_NOT_INITIALIZED` before `sl_input_init`;
+      - `SL_ERROR_OUT_OF_MEMORY`, with nothing pushed, when the script could send more events than the queue has free: its device steps times one more than the largest profile's buttons and axes.
+    - **The runtime:** with a script loaded, `sl_runtime_start` returns `SL_ERROR_INVALID_ARGUMENT` unless the run is deterministic at the script's video rate. `sl_input_replay_start` returns `SL_ERROR_BUSY`.
+    - **No host devices:** while a script is loaded, `WindowSystem::attach` adds nothing to input, so the host's keyboard and pads take no port. A window's event before the runtime runs is stamped 0, not the host's time, so it can hold back no later event.
+  - **SLIR version 2:**
+    - **The start block** follows version 1's header and lead: a varint count of chunks, each a 4-byte id, a varint length and its bytes. A reader skips a chunk it doesn't know, and a known chunk twice is invalid. A string is a varint length and its bytes.
+      - `PROG`: a varint API version, the app name, the port version, the package version, and the build id's bytes;
+      - `PKGS`: a varint count, then each mounted package's mount name, importer id, varint importer version and u64 tables hash;
+      - `CLOK`: the start calendar's fields as `sl_os_calendar` has them, the year zigzag;
+      - `SETS`: a varint count, then each key and value, as `sl_settings_set_text` reads it, for every registered TICK setting's value in effect at the start;
+      - `PORT`: the port's bytes.
+    - **Record 0x03, SETTINGS:** a varint count, then each key and value. Its tick is the last TICK marker's before it, and a tick has at most one. It holds the TICK settings whose value in effect that boundary changed, and those registered since the boundary before, with their values.
+    - The writer writes version 2, and the player plays versions 1 and 2. `sl-replay build` writes version 2 with an empty start block.
+  - **`sl-replay show RECORDING`** prints the version, the port count, and the counts of ticks, retraces and events; then each start chunk; then a line an event, `event <n> tick <t> retrace <r> port <p> <control> down|up`, axes and connections alike, and `settings tick <t> <key>=<value>`.
+  - **Recording:**
+    - `sl_input_record_desc` gains `const void* port_data` and `size_t port_data_size`, copied at the start.
+    - `sl_input_record_start` writes the start block from what the library knows: the program from `sl_init_desc` and the build, the packages fs has mounted, the calendar os started at, and the TICK settings in effect.
+    - `sl_input_record_stop`, while the runtime runs, returns `SL_OK` and ends the recording at the next tick boundary, after that boundary's SETTINGS record. With no runtime running it ends at once, as today.
+    - New `sl_input_record_status()`, any thread: `SL_ERROR_NOT_FOUND` when nothing has been recorded, `SL_ERROR_BUSY` while recording or ending, `SL_OK` when it ended with every write done, `SL_ERROR_IO` when one failed.
+  - **Replay:**
+    - New `sl_input_replay_read_info(data, size, sl_input_replay_info*)`, any thread, reading only the bytes. The info holds the version and the port count; `has_program`, with the API version, the app, port and package versions (64 bytes each) and the build id; `has_calendar`, with an `sl_os_calendar`, so input.h includes os.h; and `port_data`, a pointer into the bytes, with its size.
+    - `sl_input_replay_start` may also be called on the main thread before the runtime starts. It returns `SL_ERROR_VERSION_MISMATCH` when a recorded package is not mounted under its name with the same importer, version and tables hash. It logs a warning when the program is another. It gives the recorded settings to the settings store's replay layer.
+  - **The replay layer:**
+    - A setting's target becomes the replayed value, else the override, else the stored value, else the default. A replayed value for a setting not registered is kept by key and taken at its registration.
+    - While a replay runs, a TICK setting the recording doesn't name holds its default, so a version 1 recording replays at the defaults.
+    - Before the runtime starts, the layer applies at once; while it runs, at the next boundary.
+    - At boundary n, the player sets the layer from tick n's SETTINGS record, with a cursor of its own, before `settings_apply(TICK)`.
+    - The player's own changes while replaying are stored but not applied. The overlay shows them as it shows any pending change.
+    - The replay's end drops the layer, and the targets apply at the next boundary.
+  - **The clock offset applies at TICK.** `sl_os_set_ticks` and `sl_os_settings_set` still act at once and store the value, which the next boundary applies unchanged. os keeps the start calendar it resolved, and fs a list of the packages mounted, both internal.
+  - **The boundary** (`run_tick_boundary`):
+    1. the dump, render;
+    2. input before: the replay's settings and the script's `set` steps;
+    3. `settings_apply(TICK)`;
+    4. input after: the recording's SETTINGS record, then END when a stop is pending;
+    5. fs's dispatch.
+  - **The port's options:** `--record <file>`, only with `--window` and `--ticks`. `--input-script <file>`, only with `--record`. `--unpaced` also goes with `--record`. Anything else is a usage error.
+  - **A record run:**
+    - is deterministic, and paced unless `--unpaced`;
+    - starts os at the host's calendar, which CLOK records;
+    - binds os's settings as play does, so the player's values are recorded;
+    - has no save store and no cards, until 9f2c;
+    - outputs audio at 32029 Hz, as a window replay does.
+
+    The script loads on the main thread after the binds and before the game thread starts, where no pump has run yet. The recording starts in `game_main` before `sl_runtime_start`, with the port's data: a version byte, 1, a byte that says whether a seed was given, and the seed, a u32 little-endian.
+  - **The end:** `stop_at_limit` calls `sl_input_record_stop` at the retrace where the tick count reaches `--ticks`. One retrace later it reads `sl_input_record_status`, prints the record line, `ac_port: record …`, and sets the flag the present loop reads. The settings are saved, the window line is printed, and the run exits 0, or 1 when the recording failed.
+  - **Every replay,** headless and in a window:
+    - binds os's settings, headless too;
+    - starts on the main thread after the mount and `sl_input_init`, before `sl_os_start`, so `sl_input_init` moves before `sl_os_start`;
+    - starts os at the recording's calendar when it has one, else at 2001-12-14 12:00 as today;
+    - takes the seed from the recording's port data when it has some, and `--qrand-seed` with such a recording is a usage error;
+    - makes a `--set` of any TICK setting a usage error.
+  - **Other window runs stay real time.** Play that isn't recorded gains nothing from determinism, and a paced recording costs 7 or 8 late moves in 20 s (Found by a prototype).
+- **Files:**
+  - **sonarlib:**
+    - `include/sonar/input.h`: the script, `port_data`, `sl_input_record_status`, `sl_input_replay_read_info`, and the replay's start on the main thread;
+    - `include/sonar/settings.h`, `os.h`, `runtime.h`: the replay layer, the clock offset at TICK, and the refusal of a script;
+    - `src/core/input/input.hpp`, `input.cpp`, `input_api.cpp`: the script, the start block, the SETTINGS record, the stop at a boundary, the status;
+    - `src/core/input/replay.hpp`, `replay.cpp`: version 2 and the info;
+    - `src/core/input/script.hpp`, `script.cpp`, new: the script's parser;
+    - `src/core/runtime/settings.hpp`, `settings.cpp`, `settings_api.cpp`: the replay layer, and a check of a key and value;
+    - `src/core/runtime/runtime_api.cpp`: the boundary and the refusal;
+    - `src/core/runtime/window.cpp`: no host devices while scripted, and stamps before the start;
+    - `src/core/os/time.cpp`, `cpu.cpp`: the clock offset and the start calendar;
+    - `src/core/fs/fs_api.cpp`, `package_mount.cpp`: the packages mounted;
+    - `tools/replay/main.cpp`, `script.cpp`, `script.hpp`: `show` and version 2;
+    - `tests/unit/core/input_test.cpp`, `settings_test.cpp`, `os_time_test.cpp`, `window_test.cpp`, `record_test.cpp` (new), `tests/unit/tools/replay_test.cpp`, `tests/CMakeLists.txt`;
+    - `docs/platform.md`, `docs/validation.md`, `docs/architecture.md`, `docs/roadmap.md`.
+  - **The port:**
+    - `port/adapter/main.c`;
+    - `port/tests/title_input.txt`, `port/tests/title_input_set.txt`, `port/tests/record_test.cmake`;
+    - `port/CMakeLists.txt`;
+    - `port/NOTES.md`, `port/README.md`.
+- **Leaves out:**
+  - **Saves in replays,** the memory store seeded from them, the card's busy result and the port's save faults: 9f2c. A record run has no cards until then.
+  - **A recording that ends when the window closes,** with no `--ticks`, which a player's recording needs: 9f2c. Until then `--record` needs `--ticks`.
+  - **A reset as an input event.** The console's reset button is not an input event yet, and no recording holds one.
+  - **The mouse in scripts.** No port reads the mouse as a game's input.
+- **Proof:**
+  - **`core_input`:**
+    - "a script's steps land in their retraces' partitions": adds, presses, releases, moves and removes on a gamepad and a keyboard, in a deterministic run at one retrace a tick and at two, each in its retrace's partition and its tick's, retrace 0 included;
+    - "a script refuses what it can't place": each `SL_ERROR_INVALID_ARGUMENT` with its line, `SL_ERROR_BUSY`, `SL_ERROR_NOT_INITIALIZED`, and `SL_ERROR_OUT_OF_MEMORY` with nothing pushed;
+    - "version 2's bytes": a recording's start block and SETTINGS records, pinned byte for byte;
+    - "version 1 still plays": 9f1's recordings worked by hand replay as before;
+    - "a recording's info": `sl_input_replay_read_info` gives back each chunk; an unknown chunk is skipped; a truncated chunk, a known chunk twice and a bad version are refused.
+  - **`core_settings`:** "the replay layer": a replayed value wins over an override and a stored value; one for a setting not yet registered is taken at registration; a TICK setting not named holds its default; a change while replaying is stored and not applied; the layer's end applies the targets at the next boundary.
+  - **`core_os_time`:** "the clock offset applies at the boundary": set from the main thread mid-tick, it reaches os's time at the next `settings_apply(TICK)`, and `sl_os_set_ticks` still acts at once. "the start calendar": the internal accessor gives the calendar `sl_os_start` resolved.
+  - **`core_window`:** "no host devices while a script is loaded": a pumped gamepad and keyboard take no input device; "events before the runtime are stamped 0".
+  - **`core_record`,** new, with the runtime, input, settings and os:
+    - "a scripted recording replays to the same partitions and settings": a script with presses and a `set` step, recorded, then replayed to the same tick and retrace views at each tick, and the same settings at each boundary;
+    - "a set step is seen after its tick's retrace callbacks": a retrace callback of tick n reads the old value, and the code after boundary n the new one;
+    - "a stop in a retrace callback keeps that boundary's settings": the SETTINGS record of the last tick is written before END;
+    - "the runtime refuses a script": not deterministic, or another video rate;
+    - "`sl_input_record_status`": `NOT_FOUND`, `BUSY`, `OK`, and `IO` after a failed write;
+    - "a replay holds settings and lets them go": the recorded values hold while the player's change waits, and the player's apply after the end;
+    - "a package mismatch is refused": `SL_ERROR_VERSION_MISMATCH` for a package of another tables hash, and a warning for another program.
+  - **`tools_replay`:** `show` against a recording worked by hand; `build` writes version 2 with an empty start block.
+  - **`ac_port_record`,** new, skipped without the disc or lavapipe, as `ac_port_window_replay` is. It runs offscreen, on the dummy audio driver:
+    - `port/tests/title_input.txt` is `0 0 add gamepad`, `1000 0 press start` and `1006 0 release start`. It is recorded under `--window --ticks 1200`, paced, which takes no less than 20 s. `sl-replay show` gives the connection at tick 0, Start down at 1000 and up at 1006, and the calendar, the package and the settings. The recording replays headless, and under `--window --unpaced`, to the record line, apart from its first word.
+    - `port/tests/title_input_set.txt` adds `300 set sonar.system.clock_offset=1749600000000`. It is recorded unpaced with `--set sonar.system.progressive_scan=true`. `show` gives progressive scan in SETS and the clock offset in a SETTINGS record at tick 300. Its replays give its record line, which differs from the first recording's.
+    - Each of these is a usage error: `--record` without `--window` or without `--ticks`; `--input-script` without `--record`; a replay with `--set sonar.system.progressive_scan=true`; `--qrand-seed` with a recording that carries a seed.
+  - **Unchanged:**
+    - the port's goldens, its other lines and its other tests, `ac_port_replay` and `ac_port_window_replay` among them;
+    - sonarlib's other tests.
+  - **The decomp still matches:** `ninja` in the port's clone reaches `build/GAFE01_00/ok`.
+- **Gates:** sonarlib's dev, ci-clang and clang-format; tsan on `core_input`, `core_record`, `core_window` and `core_runtime`; the port's `ctest` against sonarlib's master, with the disc, Dolphin and lavapipe, none skipped and the goldens unchanged; the decomp matching.
+- **Docs:**
+  - **input.h:** the script; `port_data`; the stop at a boundary and `sl_input_record_status`; `sl_input_replay_read_info`; the replay's start on the main thread, its check of the packages and its settings.
+  - **settings.h:** the replay layer. **os.h:** the clock offset at a tick. **runtime.h:** the refusal of a script.
+  - **replay.hpp:** version 2's format, and settings in it.
+  - **platform.md:**
+    - the input recording bullet: the start block and settings with their tick;
+    - Replay scripts: version 2, `sl-replay show`, and the device script beside `sl-replay`'s;
+    - the last paragraph of Replay scripts: recording in 9f2b, saves in 9f2c;
+    - the events paragraph: a window's events before the runtime runs are stamped 0.
+  - **validation.md:** replays carry their start and settings.
+  - **architecture.md:** `sl-replay show` among the tools.
+  - **The port's NOTES.md:** `--record`, `--input-script`, a record run's start, every replay's start, and the record test.
+  - **The port's README.md:** the usage line.
+  - **roadmap.md:** row 9f2b done; "Steps 2a to 7h, 9a, 9b, 9f0, 9f1, 9f2a, 9f2b and 11a to 11d are specified".
 
 ## M7: JSystem and Twilight Princess
 

@@ -38,7 +38,7 @@ sonarlib answers a different question. It asks what a modern runtime for decompi
 | GPU work model | Global GX state changed per draw and decoded from an emulated FIFO | Retained frames: immutable meshes and materials, plus transforms tagged with stable identities |
 | Console data formats | Decoded at runtime on each use | Converted when the player's build imports the game; runtime decoding only for data the game builds itself, cached |
 | Time | The game's own vsync loop | The runtime owns the simulation clock and presentation: fixed or variable tick, any display rate, interpolation |
-| Resolution and post-processing | Internal resolution scale | Render resolution separate from output, dynamic resolution, upscalers, a post-processing chain, HUD anchoring |
+| Resolution and post-processing | Internal resolution scale | Render resolution separate from output, supersampling, dynamic resolution, upscalers, a post-processing chain, HUD anchoring |
 | Audio, threads, OS semantics | Not provided | A voice engine with console-equivalent effects, and a console CPU model for threads and interrupts |
 | Platforms | GameCube and Wii SDKs | GameCube, then Wii on the same GPU path, then Switch; the API is not shaped like any one console's SDK |
 | Validation | Not provided | Dolphin FIFO-log oracle, golden frames, frame-rate sweeps |

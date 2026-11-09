@@ -42,7 +42,7 @@ A translation layer sees GX register writes and matrices already multiplied by t
 | Simulation, preparation, presentation and GPU work in parallel | Structural | — | None | M1, M4 |
 | No format decoding for imported data, no shader stutter | Shared | — | None | M3 |
 | Draw-only middleware work on the GPU | Shared | — | None | M6, M7 |
-| Render scale, dynamic resolution, upscaling | Shared | Presentation | None | M4, M8 |
+| Render scale, supersampling, dynamic resolution, upscaling | Shared | Presentation | None | M4, M6, M8 |
 | Temporal anti-aliasing and upscaling | Structural | Presentation | None | M8 |
 | Extra views: shadow maps, reflections, photo mode | Structural | Liberty | Culling hooks | M8 |
 | Draw classes without hand tagging | Structural | Liberty | Rule files only | M8 |

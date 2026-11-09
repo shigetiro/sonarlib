@@ -26,6 +26,10 @@ void TickClock::reset(uint64_t start_ns) noexcept {
 bool TickClock::set_rate(sl_rate rate) noexcept {
     if (!sl_rate_is_valid(rate))
         return false;
+    // The rate running already keeps its segment: a new one would start at its first tick's rounded time, and the
+    // deadlines after it would fall up to a nanosecond short of the exact grid.
+    if (sl_rate_equal(rate, seg_.rate))
+        return true;
     // The next tick keeps the time the old rate gave it and starts the new segment. Variable mode's simulation
     // time does not follow the rate, so its segment keeps the epoch the retrace grid is phased from.
     const uint64_t sim = mode_ == Mode::fixed ? sim_of(next_) : seg_.sim_epoch;

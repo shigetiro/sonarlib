@@ -75,7 +75,8 @@ class TickClock {
     void reset(uint64_t start_ns) noexcept;
 
     // Sets the rate from the next tick on: the tick in progress keeps its end, and the next tick starts the new
-    // rate at that end's exact time. Returns false, changing nothing, for an invalid rate. Owner thread.
+    // rate at that end's exact time; the rate it runs at already changes nothing. Returns false, changing nothing,
+    // for an invalid rate. Owner thread.
     bool set_rate(sl_rate rate) noexcept;
     // The rate of the next tick. Owner thread.
     sl_rate rate() const noexcept { return seg_.rate; }

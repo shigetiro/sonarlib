@@ -113,6 +113,25 @@ TEST_CASE("a rate change mid-tick takes effect exactly at the next boundary") {
     }
 }
 
+TEST_CASE("setting the rate a clock runs at keeps its exact grid") {
+    // A game sets its frame rate again at the rate already running, as at 1 retrace per tick. Tick 492's deadline
+    // stays 492 NTSC periods from the start, not 490's rounded time plus 2 periods, a nanosecond short.
+    const uint64_t start = 1'000;
+    ManualTime time(start);
+    TickClock clock(fixed(ntsc), start);
+    run_on_time(clock, time, 490);
+    CHECK(clock.set_rate(ntsc));
+    CHECK(clock.set_rate({120000, 2002})); // the same rate, written another way
+    TickClock::Tick tick;
+    for (uint64_t k = 490; k < 1000; ++k) {
+        time.set(clock.next_deadline());
+        REQUIRE(clock.begin_tick(time.now(), &tick));
+        CHECK_EQ(tick.index, k);
+        CHECK_EQ(tick.wall_ns, start + at(ntsc, k));
+        CHECK_EQ(tick.sim_ns, at(ntsc, k));
+    }
+}
+
 TEST_CASE("a 2 second stall runs at most 4 ticks back to back and drops the rest") {
     const uint64_t start = 0;
     ManualTime time(start);

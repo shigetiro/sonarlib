@@ -70,6 +70,15 @@ constexpr uint64_t gc_buttons = SL_GC_BUTTON_LEFT | SL_GC_BUTTON_RIGHT | SL_GC_B
                                 SL_GC_BUTTON_Z | SL_GC_BUTTON_R | SL_GC_BUTTON_L | SL_GC_BUTTON_A | SL_GC_BUTTON_B |
                                 SL_GC_BUTTON_X | SL_GC_BUTTON_Y | SL_GC_BUTTON_START;
 
+constexpr ButtonName gc_button_names[] = {
+    {"left", SL_GC_BIT_LEFT}, {"right", SL_GC_BIT_RIGHT}, {"down", SL_GC_BIT_DOWN}, {"up", SL_GC_BIT_UP},
+    {"z", SL_GC_BIT_Z},       {"r", SL_GC_BIT_R},         {"l", SL_GC_BIT_L},       {"a", SL_GC_BIT_A},
+    {"b", SL_GC_BIT_B},       {"x", SL_GC_BIT_X},         {"y", SL_GC_BIT_Y},       {"start", SL_GC_BIT_START},
+};
+
+constexpr const char* gc_axis_names[SL_GC_AXIS_COUNT] = {"stick-x",    "stick-y",   "substick-x",
+                                                         "substick-y", "trigger-l", "trigger-r"};
+
 constexpr ProfileDesc gamecube = {
     SL_INPUT_PROFILE_GAMECUBE,
     "GameCube",
@@ -86,6 +95,9 @@ constexpr ProfileDesc gamecube = {
     {default_trigger, default_trigger, default_trigger, default_trigger},
     gc_bindings,
     sizeof gc_bindings / sizeof gc_bindings[0],
+    gc_button_names,
+    sizeof gc_button_names / sizeof gc_button_names[0],
+    gc_axis_names,
 };
 
 double clamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }

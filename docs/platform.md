@@ -42,13 +42,50 @@ Competitive and timing-sensitive play depends on how stick values reach the game
 ### Timing, recording and text
 
 - **Timing.** Events carry timestamps and are partitioned per tick and per retrace, as described in [time-and-interpolation.md](time-and-interpolation.md).
-- **Recording and replay.** The input stream per tick can be recorded and replayed. Tests use this for goldens and determinism checks, and players can use it for replays where the game is deterministic.
+- **Recording and replay.** The input stream per tick can be recorded and replayed. Tests use this for goldens and determinism checks, and players can use it for replays where the game is deterministic. A recording holds partitions, not times: what the game saw at each tick and each retrace (`src/core/input/replay.hpp`). Tests write their input as [replay scripts](#replay-scripts), which `sl-replay` builds into recordings.
 - **Text input.** Uses SDL3's text input and on-screen keyboard where available, for games with name entry.
 - **Accessibility.** Any profile input can be bound to any device input or combination, and a hold can become a toggle. The post-processing chain has color-vision filters ([rendering.md](rendering.md)). Changes that need game code, such as subtitles or slower timing windows, are port Changes.
 
 Kits map profiles to the SDK's pad reads (`kits/pad`, [decisions.md](decisions.md) D44), which `JUTGamePad`, HSD's pad code and Animal Crossing's `padmgr` all reach. On the GameCube, games often read pads from a retrace callback, a retrace loop such as Animal Crossing's `padmgr`, or an alarm. Those reads sample at each virtual retrace's deadline; a game that reads once per frame samples at the tick deadline. That gives the same values the original saw.
 
 `kits/pad` reads each channel n as port n in the GameCube profile, through `sl_input_gc_read`, and gives it in the SDK's `PADStatus` layout: the profile's buttons, sticks and triggers, as the SDK's analog mode 3 gives them, with analog A and B 0. A read takes one of the two views: the retrace view by default, for games that read from a retrace callback or a retrace loop, or the tick view (`sl_pad_desc.tick_view`), for games that read once per frame. A button pressed and released within the read's partition reads as held in that read and released in the next, so a tap shorter than a retrace is never lost. The motor goes to `sl_input_rumble`.
+
+### Replay scripts
+
+A replay script is a text file of a controller's connections, presses and moves, each at a retrace. `sl-replay build <script> <recording>` builds it into a recording, SLIR version 1, as `sl_input_replay_start` plays it. The tool is generic: any port's tests write their input as text, in any profile. A recording built from a script needs no device, clock or window, and replays the same headless at any rate.
+
+```
+# Start at the title, then A.
+ticks 2000
+0 0 connect
+1000 0 press start 6
+1080 0 press a 6
+1850 0 move stick-y=-100 8
+```
+
+- **Lines.** One statement a line. `#` starts a comment. Words are separated by spaces or tabs; a line may end in CR LF.
+- **Directives,** each at most once, before the first timed line:
+  - `ticks <n>`, required: the recording holds ticks 0 to n-1. A replay of it ends when tick n begins.
+  - `retraces-per-tick <n>`, by default 1: the recording holds retraces 0 to n·R-1.
+  - `ports <n>`, 1 to 8, by default 4: the recording's port count, which must equal the replaying module's.
+  - `profile <name>`, by default `gamecube`: every port's profile, by its name in lowercase. Every port starts at rest and disconnected in it, as the input module starts.
+- **Timed lines,** `<retrace> <port> <action>`, in retrace order. The retrace is a decimal count from the replay's start.
+  - `connect` and `disconnect`: the port goes to rest, connected or not, in the profile.
+  - `press <button>... <hold>`: each button goes down, and up `hold` retraces later.
+  - `move <axis>=<value>... <hold>`: each axis goes to its value, and back to 0 `hold` retraces later.
+- **Names** are the profile's (`ProfileDesc`'s tables). The GameCube's buttons are `left`, `right`, `down`, `up`, `z`, `r`, `l`, `a`, `b`, `x`, `y` and `start`; its axes are `stick-x`, `stick-y`, `substick-x`, `substick-y`, `trigger-l` and `trigger-r`.
+- **Values are the profile's,** as the game reads them: a stick from its minimum to its maximum, -128 to 127 on the GameCube, with y positive up; a trigger from 0 to its maximum, 255. A trigger's travel and its click are two controls, so a script that wants both writes both.
+- **Placement,** as live input places an event at a retrace's deadline: retrace r takes the events at retrace r, and tick k those at retraces up to k·R. For each retrace in order, the tool writes its events, then the marker of tick r/R when R divides r, then the retrace's marker. So an event at a tick's first retrace reaches both views at that tick, and one at another retrace reaches the retrace view first and the tick view at the next tick.
+- **At one retrace,** the ends of holds come first, in the order of the lines that began them, then the retrace's lines in order. An event that changes nothing, such as an axis moved to the value it has, is not written.
+- **Refused,** with `<script>:<line>: <reason>`:
+  - an unknown directive, action, button, axis or profile; a directive after a timed line, or twice; no `ticks`; a line missing a word, or with one too many;
+  - a number that is not one; a port of the recording's count or more; `ticks` or `retraces-per-tick` 0, or their product 2^32 or more;
+  - a line at an earlier retrace than the line before it; a retrace, or the end of a hold, past the last retrace; a hold below 1;
+  - a button pressed while held, or an axis moved while a move holds it; a press or move on a disconnected port; a connected port connected, or a disconnected one disconnected; a connect or disconnect while a hold on the port runs;
+  - a value outside its axis's range.
+- **Exits.** 0 when the recording is written, with `sl-replay: <recording>: <ticks> ticks, <retraces> retraces, <events> events`. 1 when the script is refused, or a file cannot be read or written, with `sl-replay: <file>: <reason>`; no recording is then left. 2 on wrong arguments. The recording's bytes are the input module's own writer's, written once the whole script is read.
+
+Recording live input, a recording's start (the program, the calendar, the port's data, settings and saves) and settings changed with their tick come with the paced deterministic mode ([roadmap.md](roadmap.md), step 9f2).
 
 ## Files
 

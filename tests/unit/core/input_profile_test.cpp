@@ -6,6 +6,8 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <set>
+#include <string>
 
 using namespace sonar::input;
 
@@ -54,6 +56,43 @@ TEST_CASE("the GameCube profile describes PADStatus") {
     CHECK_EQ(gc().buttons, uint64_t{0x1f7f});
     CHECK_EQ(profile_axis_count(SL_INPUT_PROFILE_GAMECUBE), uint8_t{6});
     CHECK_EQ(profile_axis_count(SL_INPUT_PROFILE_NONE), uint8_t{0});
+}
+
+TEST_CASE("every profile names each control once") {
+    uint32_t profiles = 0;
+    for (uint32_t id = 0; id < 256; ++id) {
+        const ProfileDesc* p = find_profile(id);
+        if (!p)
+            continue;
+        ++profiles;
+        std::set<std::string> names;
+        const auto lowercase = [](const char* name) {
+            if (!name || !*name)
+                return false;
+            for (const char* c = name; *c; ++c)
+                if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-'))
+                    return false;
+            return true;
+        };
+        uint64_t named = 0;
+        for (uint32_t i = 0; i < p->button_name_count; ++i) {
+            const ButtonName& b = p->button_names[i];
+            CHECK(lowercase(b.name));
+            CHECK(b.bit < 64);
+            CHECK((p->buttons >> b.bit & 1u) != 0);
+            CHECK((named >> b.bit & 1u) == 0);
+            named |= uint64_t{1} << b.bit;
+            CHECK(names.insert(b.name).second);
+        }
+        CHECK_EQ(named, p->buttons);
+        for (uint32_t a = 0; a < p->axis_count; ++a) {
+            CHECK(lowercase(p->axis_names[a]));
+            CHECK(names.insert(p->axis_names[a]).second);
+        }
+    }
+    CHECK_EQ(profiles, 1u);
+    CHECK_EQ(std::string(gc().button_names[0].name), "left");
+    CHECK_EQ(std::string(gc().axis_names[SL_GC_AXIS_TRIGGER_R]), "trigger-r");
 }
 
 TEST_CASE("rounding takes halves away from zero") {

@@ -52,9 +52,9 @@ kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os bi
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework (sonar::import), Dolphin capture, seam audit, schema converter
                     (sl-schema), package list, verify and extract (sl-package), symbol manifest (sl-symbols),
-                    state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), save converter,
-                    draw-class rule analysis, Maxwell shader translation (later). Host tools may use base's and
-                    core's internals.
+                    state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), input recordings
+                    from replay scripts (sl-replay), save converter, draw-class rule analysis, Maxwell shader
+                    translation (later). Host tools may use base's and core's internals.
 tests/              unit, integration, golden and sweep tests
 examples/           small programs that exercise the API
 docs/

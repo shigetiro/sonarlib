@@ -17,6 +17,11 @@ sl_target_defaults(sl-schema)
 add_executable(sl-seam-audit seam-audit/main.cpp seam-audit/audit.cpp)
 target_link_libraries(sl-seam-audit PRIVATE sonar_core_internal)
 sl_target_defaults(sl-seam-audit)
+# sl-replay: an input recording built from a script of a controller's connections, presses and moves (platform.md,
+# Replay scripts).
+add_executable(sl-replay replay/main.cpp replay/script.cpp)
+target_link_libraries(sl-replay PRIVATE sonar_core_internal)
+sl_target_defaults(sl-replay)
 # sl-capture: a game's frames from Dolphin, picked by the game's own variables, and a port's frames compared with
 # them (roadmap.md, M6 step 6n). POSIX only, for MemoryWatcher's Unix socket; SDL3 reads and writes the PNGs.
 if(SONAR_WITH_SDL3 AND UNIX)

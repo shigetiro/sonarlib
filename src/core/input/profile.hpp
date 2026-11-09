@@ -56,9 +56,15 @@ struct TriggerDesc {
     int32_t max;      // fully pressed
 };
 
+// A button's name in replay scripts (platform.md, Replay scripts): lowercase, unique within its profile.
+struct ButtonName {
+    const char* name;
+    uint8_t bit;
+};
+
 struct ProfileDesc {
     sl_input_profile id;
-    const char* name;
+    const char* name; // scripts write it in lowercase
     uint64_t buttons; // the valid button bits
     uint8_t axis_count;
     uint8_t stick_count;
@@ -69,6 +75,9 @@ struct ProfileDesc {
     sl_input_trigger_settings trigger_defaults[SL_INPUT_MAX_TRIGGERS];
     const sl_input_binding* default_bindings;
     uint32_t default_binding_count;
+    const ButtonName* button_names; // one for each valid button bit
+    uint32_t button_name_count;
+    const char* const* axis_names; // one for each axis, in order: lowercase, unique, none a button's
 };
 
 // The profile's table, or nullptr for SL_INPUT_PROFILE_NONE and unknown values.

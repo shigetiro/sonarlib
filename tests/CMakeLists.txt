@@ -111,6 +111,17 @@ if(TARGET sl-seam-audit)
             SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_seam_audit")
     endif()
 endif()
+# sl-replay's scripts, their recordings and refusals, and the binary, on files written below the build directory.
+if(TARGET sl-replay)
+    sl_add_test(tools_replay TIER unit SOURCES unit/tools/replay_test.cpp "${PROJECT_SOURCE_DIR}/tools/replay/script.cpp"
+                LIBRARIES sonar_core_internal)
+    if(TARGET tools_replay)
+        target_include_directories(tools_replay PRIVATE "${PROJECT_SOURCE_DIR}/tools/replay" unit/core)
+        target_compile_definitions(tools_replay PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_replay"
+            SL_TEST_REPLAY_TOOL="$<TARGET_FILE:sl-replay>")
+        add_dependencies(tools_replay sl-replay)
+    endif()
+endif()
 # sl-capture's scenes, its run of a stand-in Dolphin that sends scripted MemoryWatcher fields and dumps, its cache and
 # its comparison, on files written below the build directory.
 if(TARGET sl-capture)

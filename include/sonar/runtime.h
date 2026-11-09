@@ -133,7 +133,8 @@ SL_API sl_result sl_retrace_add_callback(sl_retrace_fn fn, void* user);
 SL_API sl_result sl_retrace_remove_callback(sl_retrace_fn fn, void* user);
 
 /* Sets the tick rate from the next tick on. The tick in progress keeps its end, so interpolation across the change
-   stays exact. SL_ERROR_INVALID_ARGUMENT for an invalid rate. Any thread. */
+   stays exact; the rate the clock already runs at changes nothing, so its ticks keep their exact times.
+   SL_ERROR_INVALID_ARGUMENT for an invalid rate. Any thread. */
 SL_API sl_result sl_clock_set_rate(sl_rate rate);
 /* sl_clock_set_rate(video rate / retraces), such as 2 for a 30 Hz game. Any thread. */
 SL_API sl_result sl_clock_set_retraces_per_tick(uint32_t retraces);

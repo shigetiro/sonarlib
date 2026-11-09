@@ -186,14 +186,17 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9d | Menu and HUD scaling: the 2D layer's anchors at any resolution and aspect, with pso-rewritten as the reference | Goldens at 16:9 and 21:9 |
 | 9e | Upscaling: every upscaler and anti-aliasing mode, switched at runtime from the settings menus | A golden at each tier |
 | 9f0 (done) | The port's known faults: jaudio's DVD queue, two display lists that end in the next list, the field's part ids, `forest_1st.arc`'s other message tables, `forest_2nd.arc`'s `fgnpcdata.bin` and its house walls and floors | A new game to tick 24000 with nothing refused or stray, and the title left idle to tick 7200; the tables, `fgnpcdata.bin` and the 71 walls and 71 floors checked against the disc; a package of the old importer refused; the goldens unchanged |
-| 9f | Input replays and the town replay, the frame-rate sweep's requirement 1 through state dumps at each rate, and the identity and marks 9b leaves to the replay: view ids, camera cuts and turns past 90° in a tick, the other pools, texture-scroll wraps, lights kept apart where the game's light list changes, and a per-view snap distance when a port needs one | The sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps; window resizes from 4:3 to 16:9 and 21:9 during a replay; a town saved in `--window` loads after a restart |
+| 9f1 | Replay scripts and the town replay, headless: `sl-replay`, which builds a recording from a script of a controller's presses and moves, the profiles' control names, and the port's `--replay` | `tools_replay` against recordings worked by hand and replayed through the input module; the town replay, a new game from the title's Start into the town, the same line twice and with `--validate`, with nothing refused or stray; the goldens unchanged |
+| 9f2 | Replays in a window: paced deterministic runs, recordings that carry their start (the program, the calendar, the settings, the saves), the port's `--record` and `--replay` under `--window`, and settings changed with their tick | A recording made in `--window` offscreen replays headless to the same line; a town saved in `--window` loads after a restart |
+| 9f3 | State hashes and dumps: the frame-rate sweep's requirement 1 through state dumps at each rate, and `--measure` with `--replay` | The town replay's state hashes the same headless, at 144 Hz and 360 Hz, uncapped and with interpolation off; a planted change found at its tick and named; window resizes from 4:3 to 16:9 and 21:9 during a replay change no hash, and the letterbox follows |
+| 9f4 | The identity and marks 9b leaves to the replay: view ids, camera cuts and turns past 90° in a tick, the other pools, texture-scroll wraps, lights kept apart where the game's light list changes, and a per-view snap distance when a port needs one; the town replay extended | The sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps and nothing stray |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
 | 11a (done) | The player's platform: the window system routes the overlay's input, settings that persist for the window's mode and pacing, the volume and rumble strength, F11 and Alt+Return, and `--window` with the player's directories, a settings file, `--set` and the overlay on F1 | `core_window`, `core_audio_device` and input's cases on the dummy drivers; `gpu_render`'s pipeline list written while the sink runs; `ac_port_window`'s settings round trip, unchanged settings, pipeline list, bad assignments and broken file; the goldens unchanged |
 | 11b (done) | Card files in the console's bytes: `kits/card`'s views, which give the game a file in the host's layout, and the sl-schema converters they are written with | `kit_card` on a view worked by hand; `tools_schema` against bytes worked by hand; the port unchanged |
 | 11c (done) | Animal Crossing's saves: its card code kept, a card in each slot by setting in the player's saves, views of its files that carry their checksums, and its banners | Each of its files converted both ways equals the console's bytes field by field, its checksums valid in both; headless runs and the goldens unchanged |
 | 11d (done) | Moving saves between the port and Dolphin: `sl-card` and a store API in `kits/card`, for GCI files and card images | A Dolphin card image and GCI folder imported and their files extracted byte for byte; images exported from the port valid in Dolphin with the same files; an export of an export the same bytes |
 
-Steps 2a to 7h, 9a, 9b, 9f0 and 11a to 11d are specified in [Step specs](#step-specs) below. Steps 9c to 9f and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)), and 9f0 after 11d. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7h, 9a, 9b, 9f0, 9f1 and 11a to 11d are specified in [Step specs](#step-specs) below. Steps 9c to 9e, 9f2 to 9f4 and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)), and 9f0 to 9f4 after 11d. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2897,11 +2900,16 @@ So a frame's time moves to its submit, in core, and the measured runs present at
 
 **9e: upscaling.** Every upscaler and anti-aliasing mode sonarlib has, switched at runtime from the settings menus. Proved by a golden at each tier.
 
-**9f: input replays.** Input replays and the town replay the M6 exit measures, and the frame-rate sweep's requirement 1 through state dumps ([decisions.md](decisions.md) D31) at each rate, uncapped and with interpolation off. It also gives the identity and marks 9b leaves to the town replay (Step 9b, Leaves out). Proved by the sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps, and windows resized from 4:3 to 16:9 and 21:9 during a replay.
+**9f: input replays.** Input replays and the town replay the M6 exit measures, and the frame-rate sweep's requirement 1 through state dumps ([decisions.md](decisions.md) D31) at each rate, uncapped and with interpolation off. It also gives the identity and marks 9b leaves to the town replay (Step 9b, Leaves out). 9f's survey found that no test has an input source. Headless, the port starts no input module, and `ac_port_window` runs offscreen with no device events, so no test gets past the title's Start. The step is four, in this order, each specified in a document change of its own before it starts, after 9f0 and before 9c:
+
+- **9f1: replay scripts and the town replay, headless,** specified in full in [Step 9f1](#step-9f1-replay-scripts-and-the-town-replay) below. A host tool builds a recording from a script, and the port replays it headless. The town replay is a script in the port's tests.
+- **9f2: replays in a window.** Deterministic runs paced by the wall clock, so that a game played in a window records what a headless replay reproduces. Recordings that carry their start: the program and build, the calendar, the port's data such as its random seed, the settings, and the saves, seeded into a memory store. The port's `--record`, and `--replay` under `--window`. Settings changed during a run, among them the clock offset, recorded with their tick. Proved by a recording made in `--window` offscreen with the synthetic backend's device events, which replays headless to the same line, and by a town saved in `--window` that loads after a restart.
+- **9f3: state hashes and dumps.** `sl_state_add` and a hash of the registered state at each tick, the port's registrations, `--state-hashes`, `--dump-tick` and a symbol manifest, and `--measure` with `--replay`. Proved by the town replay's hashes, the same headless, at 144 Hz and 360 Hz, uncapped and with interpolation off; by a planted change found at its tick and named; and by windows resized from 4:3 to 16:9 and 21:9 during a replay in `--window`, which change no hash while the letterbox follows each size. What a resize does to the layout, the 3D view's vertical field of view and the 2D layer's anchors, is 9c's and 9d's, proved on the same replay.
+- **9f4: 9b's leftovers.** The identity and marks 9b leaves to the town replay, with the replay extended to the river, the beach, a door and a tree; the replay's date is decided in its spec. Proved by the sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps and nothing stray, and goldens taken with `--replay`.
 
 - **Decided (2026-11-07):**
   - A frame's time is the latest tick's at its submit, in core, for every port: a frame belongs to the tick in progress when it reaches the presenter. Moving the port's `ac_frame_begin` after the retrace wait would fix Animal Crossing alone.
-  - Until input replays (9f), a port's measured run at a display's rate is how the frame-rate sweep runs on a port. Requirement 1 is checked by the `measured` line, the same at each rate, until 9f's state dumps. Requirement 2 stays core's, which `sweep_scene` checks at every rate. Requirement 3 is presents never going backward by frame and alpha, and 4 is the snaps by cause.
+  - Until input replays (9f), a port's measured run at a display's rate is how the frame-rate sweep runs on a port. Requirement 1 is checked by the `measured` line, the same at each rate, until 9f3's state dumps. Requirement 2 stays core's, which `sweep_scene` checks at every rate. Requirement 3 is presents never going backward by frame and alpha, and 4 is the snaps by cause.
   - **Unexplained snaps.** A snap is explained when something the game did gives it:
     - a mark: `SL_SNAP_EXPLICIT`, `SL_SNAP_FORGET`, `SL_SNAP_CUT` or `SL_SNAP_ALL`;
     - nothing to blend from: `SL_SNAP_UNMATCHED`, a new object or one without an id;
@@ -3036,7 +3044,7 @@ So a frame's time moves to its submit, in core, and the measured runs present at
 - **Leaves out:**
   - Animal Crossing's identity and marks, and zero unexplained snaps: 9b.
   - `--window` presenting at the clock's alpha, which would show the blends between two objects until 9b.
-  - The sweep's other rates, uncapped and with interpolation off, and state dumps at each rate: 9f, with input replays.
+  - The sweep's other rates, uncapped and with interpolation off, and state dumps at each rate: 9f3, with input replays.
   - Each transform's monotonicity across presents in the port. The presents line counts a present going backward by frame and alpha. `sweep_scene` checks each transform.
   - The overlay showing the snaps.
   - The reference at a display's rate.
@@ -3283,7 +3291,7 @@ So a frame's time moves to its submit, in core, and the measured runs present at
     - `ac_port_window`'s checks.
     - `ac_seam_audit`'s counts.
   - **What may change.** The frame hash, the instances, compiles and draws change with the markers, and `unowned` falls to 0.
-- **Leaves out,** to 9f's town replay unless said:
+- **Leaves out,** to 9f4, on the town replay, unless said:
   - View ids: no view placed by matching differed in the run.
   - Camera cuts and turns past 90° in a tick: the run had none.
   - The other pools: the insects (`ac_insect`), the signs (`ac_sign`), `ac_effectbg`, the fish shadows (`ac_gyoei`), the statues (`ac_douzou`), the police station's lost and found (`bg_police_item`, its items by type in the order of their units), and any other actor that draws many things by draw order, which the replay's runs find.
@@ -4398,6 +4406,136 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - Open items: the noise at boot, not the queue's.
   - **`import.hpp`'s table and `archive.hpp`'s comment:** the new rules and kinds, and the refusal of a file that is not whole records.
   - **roadmap.md:** row 9f0 done; "Steps 2a to 7h, 9a, 9b, 9f0 and 11a to 11d are specified", and "Steps 11a to 11d are built after 9b and before 9c, and 9f0 after 11d".
+
+#### Step 9f1: replay scripts and the town replay
+
+- **Does:** a test can play a game. Three changes, and a replay of Animal Crossing's town that uses them:
+  1. **`sl-replay`,** a sonarlib host tool. `sl-replay build <script> <recording>` builds a recording from a script: a text file of a controller's connections, presses and moves, each at a retrace. The recording is SLIR version 1, as `sl_input_replay_start` plays it today. The tool is generic: any port's tests write their input as text, in any profile.
+  2. **The profiles' control names.** `ProfileDesc` names each of its buttons and axes, as the scripts write them.
+  3. **The port's `--replay <recording>`,** headless. The run starts the input module, replays the recording from tick 0, and ends when the replay ends, with a `replay` line that names the scene.
+
+  The town replay, `port/tests/town_replay.txt`, is a new game from the title's Start into the town, to tick 24000. `ac_port_replay` builds it and runs it.
+- **Why:**
+  - **No test has an input source.** Headless, the port never starts the input module, so every pad reads no controller. `ac_port_window` runs offscreen with no device events. So every port test ends at the title, its demo or play's first frame. The train, the name keyboards, the town and its houses reach no test. 9f0's faults were found only by a prototype's replay.
+  - **A recording holds partitions, not times** (`replay.hpp`): what the game saw at each tick and each retrace. A recording built from a script needs no device, clock or window, and it replays the same headless at any rate.
+  - **Headless, live input cannot be recorded deterministically.** The port's main thread only joins the game thread, and the game thread begins partitions in virtual time. A main-side feeder of device events would race the partitions. Recording live input, in a run paced so that it is deterministic, is 9f2's.
+  - **A script is text a person reads, edits and reviews.** A recording is bytes. The tool checks the script and says which line is wrong.
+- **Found by a prototype** (9f's survey; never committed): a script that a Python converter wrote into SLIR version 1, and `--replay` in the port. The script, s13, has 341 lines: Start at retrace 1000, then A every 80 retraces, the stick down at 1850 for the save choice, and a walk out of the station at 18650 to 18900. Run headless:
+
+  | Tick | What the game shows |
+  |---|---|
+  | 557 | play's first frame, the title's demo |
+  | 1060 | scene 28, after Start |
+  | 1900 | the save choice |
+  | 2478 | scene 19 |
+  | 6198 | scene 15, the train |
+  | 8735 | the name keyboard |
+  | 10535 | the town-name keyboard |
+  | 17194 | scene 7, the town's station |
+  | 18769 | Nook |
+  | about 23100 | the player free in front of the houses |
+
+  - Start pressed at retrace 1000 reached the game at 1002: `padmgr` reads the pad at the retrace, and the game asks for it at its next frame.
+  - One retrace a tick throughout: `SetGameFrame` left `sl_clock_set_retraces_per_tick` at 1.
+  - With 9f0's fixes, two runs to tick 24000 gave the same limit line, `hash a83cf17a66a2baf5`, nothing refused or stray, in about 11 s each.
+  - The choice cursor moves on the main stick or C-down, not the D-pad (`m_choice_main_normal.c_inc:13-110`), so the save choice is a stick move.
+  - The converter wrote every tick's marker before any event, so the tick view never saw one. Animal Crossing reads the retrace view (`PADRead` → `sl_pad_read`, with `sl_pad_init(NULL)`), so the run did not show it. `sl-replay` places each event where live input places it (below).
+- **Read in source:**
+  - **Where live input puts an event.** `Input::begin_tick` applies the tick's events to the tick view. It also applies to the retrace view those the retrace view has not taken, and writes them to the recording before the tick's marker. `begin_retrace` applies and writes the rest (`input.cpp`, `begin_tick`, `begin_retrace`, `retrace_take`). At each tick boundary the runtime begins the tick, then its first retrace (`input.h`, Threads). So with R retraces a tick, tick k is begun before retrace k·R.
+  - **The start.** `Input::init` puts every port at rest and disconnected, in the desc's profile. A recording's header holds both views' states and edges, and the lead (`replay.hpp`). `Player::start` checks the whole recording before it plays.
+  - **The profiles have no names.** `ProfileDesc` holds the valid button bits, the sticks and the triggers (`profile.cpp`), and nothing names a control.
+  - **The port.**
+    - `main.c` calls `sl_input_init` only under `--window`.
+    - Headless, the main thread creates the game thread and joins it.
+    - `sl_runtime_start` begins tick 0 (`Runtime::start`), so a replay starts before it, on the game thread, with no partition begun.
+    - `stop_at_limit`, a retrace callback, ends a headless run at its tick limit.
+    - `ac_emu64_frame_submitted` prints the play line at play's first frame. It ends a headless run there unless the run is measured or takes goldens (`emu64_glue.c`).
+    - `Save_Get(scene_no)` is the scene the game is in (`m_common_data.h`).
+- **Settled here:**
+  - **The script.** One statement a line. `#` starts a comment. Words are separated by spaces or tabs.
+    - **Directives,** each at most once, before the first timed line:
+      - `ticks <n>`, required: the recording holds ticks 0 to n-1. A replay of it ends when tick n begins.
+      - `retraces-per-tick <n>`, by default 1: the recording holds retraces 0 to n·R-1.
+      - `ports <n>`, by default 4: the recording's port count, which must equal the replaying module's.
+      - `profile <name>`, by default `gamecube`: every port's profile, by its name in lowercase. Every port starts at rest and disconnected in it, as the module starts.
+    - **Timed lines,** `<retrace> <port> <action>`, in retrace order. The retrace is a decimal count from the replay's start.
+      - `connect` and `disconnect`: the port goes to rest, connected or not, in the profile.
+      - `press <button>... <hold>`: each button goes down, and up `hold` retraces later.
+      - `move <axis>=<value>... <hold>`: each axis goes to its value, and back to 0 `hold` retraces later.
+    - **Names** are the profile's. The GameCube's buttons are `left`, `right`, `down`, `up`, `z`, `r`, `l`, `a`, `b`, `x`, `y` and `start`, and its axes are `stick-x`, `stick-y`, `substick-x`, `substick-y`, `trigger-l` and `trigger-r`.
+    - **Values are the profile's,** as the game reads them. A stick's run from its `value_min` to its `value_max`, -128 to 127 on the GameCube, with y positive up. A trigger's run from 0 to its `max`, 255. A trigger's travel and its click are two controls, as in a recording, so a script that wants both writes both.
+  - **Placement,** as live input places an event at a retrace's deadline:
+    - retrace partition r takes the events at retrace r;
+    - tick k takes the events at retraces up to k·R;
+    - for each retrace r in order, the tool writes r's events, then the marker of tick r/R when R divides r, then r's marker.
+
+    So an event at the first retrace of a tick reaches both views at that tick, before its marker, and one at another retrace reaches the retrace view first and the tick view at the next tick. For example, with `ticks 2`, `retraces-per-tick 2`, `ports 1`, `0 0 connect` and `1 0 press a 2`, the records, each marker with its delta, are: at retrace 0 the connection, TICK 1, RETRACE 1; at 1 A down, RETRACE 1; at 2 TICK 1, RETRACE 0; at 3 A up, RETRACE 1; then END.
+  - **At one retrace,** the ends of holds come first, in the order of the lines that began them, then the retrace's lines in the script's order. An event that changes nothing, such as an axis moved to the value it has, is not written, as the main side writes none.
+  - **Refused,** with `<script>:<line>: <reason>` and exit 1, and no recording written:
+    - an unknown directive, action, button, axis or profile; a directive after a timed line, or twice; no `ticks`;
+    - a number that is not one, a port of the recording's count or more, `ticks` or `retraces-per-tick` 0, or their product 2^32 or more;
+    - a line at an earlier retrace than the line before it;
+    - a retrace, or the end of a hold, past the recording's last retrace, n·R-1;
+    - a hold below 1;
+    - a button pressed while held, or an axis moved while a move holds it;
+    - a press or move on a disconnected port;
+    - a connected port connected, or a disconnected one disconnected;
+    - a connect or disconnect while a hold on the port runs;
+    - a value outside its axis's range.
+
+    Usage errors exit 2. A recording that cannot be written prints `sl-replay: <recording>: <reason>` and exits 1. Success prints `sl-replay: <recording>: <ticks> ticks, <retraces> retraces, <events> events` and exits 0.
+  - **The bytes are the module's own writer's.** The tool feeds its events and markers to `RecordWriter`, which `Input` records with, and writes the file once the script is whole.
+  - **The names** are tables in each profile: a name for each valid button bit, and one for each axis in order. Lowercase, unique within the profile.
+  - **`--replay <recording>`:**
+    - It is headless. With `--window`, `--goldens`, `--measure`, `--diff` or `--reference` it is a usage error. `--validate`, `--ticks` and `--qrand-seed` go with it.
+    - `main` reads the file whole before the game thread starts. A file it cannot read ends the run with exit 1.
+    - `main` calls `sl_input_init(NULL)`: four GameCube ports, each disconnected until the recording connects it.
+    - The game thread calls `sl_input_replay_start` before `sl_runtime_start`. A file that is not a recording, or one with another port count, ends the run with exit 1.
+    - No tick limit applies unless `--ticks` gives one. With `--ticks` the limit line ends the run, with exit 1, as today.
+    - `stop_at_limit` ends the run once the replay has ended, before it checks the limit: `ac_port_report("replay")`, then exit 0. The replay ends when the tick after its last begins, so the line's tick, which counts the ticks begun, is the recording's ticks + 1.
+    - `ac_replay_enable` tells `emu64_glue.c` the run replays. Play's first frame prints the play line and the run goes on. Each line the run prints ends ` scene <n>`, from `Save_Get(scene_no)`. Other runs' lines are unchanged.
+  - **The town replay** is s13 in the script's form: `ticks 24000`, `0 0 connect`, `press a 6` for `press A 6`, and the three stick lines as moves (`1850 0 move stick-y=-100 8`, `18650 0 move stick-x=100 40`, `18700 0 move stick-y=-100 200`). Lines whose hold would end at retrace 24000 or later are left out. Comments name the milestones. It plays at the headless calendar, 2001-12-14; its date is 9f4's.
+- **Files:**
+  - **sonarlib:**
+    - `tools/replay/main.cpp`, `script.cpp`, `script.hpp`;
+    - `tools/CMakeLists.txt`;
+    - `src/core/input/profile.hpp`, `profile.cpp`: the names;
+    - `tests/unit/tools/replay_test.cpp`, `tests/unit/core/input_profile_test.cpp`, `tests/CMakeLists.txt`;
+    - `docs/platform.md`, `docs/architecture.md`, `docs/roadmap.md`.
+  - **The port:**
+    - `port/adapter/main.c`, `emu64_glue.c`, `ac_port.h`;
+    - `port/tests/town_replay.txt`, `port/tests/replay_test.cmake`;
+    - `port/CMakeLists.txt`;
+    - `port/NOTES.md`, `port/README.md`.
+- **Leaves out:**
+  - **Recording live input,** `--replay` under `--window`, a recording's start (the program and build, the calendar, the port's data, the settings and saves), and settings changed with their tick: 9f2.
+  - **`--measure` with `--replay`,** and state hashes: 9f3. **`--goldens` with `--replay`,** and the town past Nook: 9f4.
+  - **A recording printed as a script.** No recording made live exists yet to read. It comes with 9f2's, if they need it.
+  - **Retraces relative to the line before**, as the prototype had. Each line names its retrace, so a line read alone says when it runs, and moving one line moves no other.
+  - **Dolphin's movies,** for the Dolphin traces of the same replays that the M6 exit asks for: decided with 9f3's dumps.
+- **Proof:**
+  - **`tools_replay`,** new, unit tier:
+    - "a script's recording has the documented bytes": the example above, and a script on two ports with a move, each byte worked by hand;
+    - "a script's recording replays as the script says": a script of presses, moves, connections and holds on two ports, played through an `Input` of the test's own. At each tick and each retrace, both views' states, edges and axes are what the script gives at that partition, with R 1 and R 2;
+    - "events at one retrace keep their order": a hold's end and a press of the same button at one retrace give a release and a press in that partition; an axis moved to its value writes nothing;
+    - "each refusal names its line": every refusal above, its line number and reason;
+    - "sl-replay builds, refuses and reports usage": the binary on a script (exit 0, its line and file), on a refused script (exit 1, no file), and with no arguments (exit 2).
+  - **`core_input_profile`** gains "every profile names each control once": each valid button bit and each axis named, the names lowercase and unique, and no name for an invalid bit.
+  - **`ac_port_replay`,** new, skipped without the disc as `ac_port_play` is:
+    - `sl-replay` builds the town replay into the test's directory;
+    - `ac_port --replay` runs it twice and once with `--validate`, each to exit 0 with the replay line at tick 24001;
+    - the three replay lines are the same, and their scene is 7;
+    - nothing refused, stray, unowned, invalid or overflowed; the GX counts 0; instances, audio and the DSP above 0;
+    - the play line, at tick 557, is the line `ac_port` prints without a replay, but for its scene.
+  - **Unchanged:** the port's other lines, its goldens and `ac_seam_audit`'s counts; sonarlib's tests.
+  - **The decomp still matches:** `ninja` in the port's clone reaches `build/GAFE01_00/ok`.
+- **Gates:** sonarlib's dev, ci-clang and clang-format; the port's `ctest` against sonarlib's master, with the disc, Dolphin and lavapipe, none skipped and the goldens unchanged; the decomp matching.
+- **Docs:**
+  - **platform.md,** Recording and replay: replay scripts, `sl-replay` and the script's form.
+  - **architecture.md:** `sl-replay` among the tools.
+  - **The port's NOTES.md:** `--replay`; the town replay, its milestones and what it reaches; Input (headless): the module runs only with `--replay`; the tests.
+  - **The port's README.md:** the usage line.
+  - **roadmap.md:** row 9f1 done; "Steps 2a to 7h, 9a, 9b, 9f0, 9f1 and 11a to 11d are specified".
 
 ## M7: JSystem and Twilight Princess
 

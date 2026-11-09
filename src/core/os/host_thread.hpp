@@ -2,8 +2,14 @@
 // thread. std::thread cannot size its stack, and game threads need it sized (platform.md, Game thread backends).
 #pragma once
 
+#include <sonar/base/config.h>
+
 #include <cstddef>
 #include <cstdint>
+
+#if defined(SL_COMPILER_MSVC)
+#include <intrin.h>
+#endif
 
 namespace sonar::os {
 
@@ -33,5 +39,18 @@ void host_thread_set_name(const char* name);
 
 // 1 MiB, or 4 MiB under a sanitizer, which needs several times the stack.
 size_t host_thread_default_stack();
+
+// The lowest address of the calling thread's stack, as the host gives it, or 0 where it gives none. It may take a
+// system call, so callers read it outside os's lock.
+uintptr_t host_thread_stack_low();
+
+// The calling function's canonical frame address: the stack pointer its caller had at the call, above the
+// function's whole frame, so every frame the caller makes after it returns lies below it too. Clang on AArch64
+// gives the frame record's address instead, 16 bytes lower. A macro, as it reads the frame it expands in.
+#if defined(SL_COMPILER_MSVC)
+#define SL_OS_FRAME_TOP() (reinterpret_cast<uintptr_t>(_AddressOfReturnAddress()) + sizeof(void*))
+#else
+#define SL_OS_FRAME_TOP() reinterpret_cast<uintptr_t>(__builtin_dwarf_cfa())
+#endif
 
 } // namespace sonar::os

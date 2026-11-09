@@ -1,9 +1,11 @@
-// Writes a state dump (format.hpp). The image's writable data is copied into one buffer first, so the dump holds
-// one moment even while the file is written; arenas are copied in pieces with their lock held.
+// Writes a state dump (format.hpp). The image's writable data and the game threads' stack ranges are copied into
+// buffers first, so the dump holds one moment even while the file is written; arenas are copied in pieces with
+// their lock held.
 #include "dump/dump.hpp"
 #include "dump/format.hpp"
 #include "dump/image.hpp"
 #include "mem/arena.hpp"
+#include "os/cpu.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/config.h>
@@ -134,6 +136,32 @@ class ArenaWriter final : public mem::ArenaVisitor {
     uint32_t count_ = 0;
 };
 
+// One stack record per game thread whose host thread has run game code or attached and has not finished, read
+// under os's lock. False when out of memory.
+bool collect_stacks(ByteBuffer& out, uint32_t& count) {
+    count = 0;
+    os::Cpu* c = os::cpu();
+    if (!c)
+        return true;
+    bool ok = true;
+    os::Lock lock(c->m);
+    c->threads.for_each([&](uint32_t, const os::Thread& thread) {
+        if (!ok || !thread.entered || thread.state == os::ThreadState::Exited || thread.stack_low == 0 ||
+            thread.stack_low >= thread.stack_anchor)
+            return;
+        uint8_t record[stack_chunk_size] = {};
+        sl_store_le64(record, thread.stack_low);
+        sl_store_le64(record + 8, thread.stack_anchor);
+        sl_store_le32(record + 16, thread.id);
+        store_name(record + 24, thread.name);
+        if (!out.append(record, sizeof record))
+            ok = false;
+        else
+            ++count;
+    });
+    return ok;
+}
+
 sl_result create_parent(const char* path) {
     const char* slash = std::strrchr(path, '/');
     if (!slash || !std::strchr(path, ':') || slash < std::strchr(path, ':'))
@@ -167,6 +195,10 @@ sl_result write_dump(const char* path, uint64_t tick, uint32_t flags) {
                  static_cast<size_t>(range.size));
         at += static_cast<size_t>(range.size);
     }
+    ByteBuffer stacks;
+    uint32_t stack_count = 0;
+    if (!collect_stacks(stacks, stack_count))
+        return SL_ERROR_OUT_OF_MEMORY;
 
     sl_result result = create_parent(path);
     sl_file file{};
@@ -191,6 +223,11 @@ sl_result write_dump(const char* path, uint64_t tick, uint32_t flags) {
     }
     ArenaWriter arenas(out, piece.data());
     (void)mem::visit_arenas(arenas);
+    for (uint32_t i = 0; i < stack_count; ++i) {
+        out.chunk(chunk_stack, stack_chunk_size);
+        out.write(stacks.data() + i * stack_chunk_size, stack_chunk_size);
+        out.pad();
+    }
 
     uint8_t header[dump_header_size] = {};
     std::memcpy(header, dump_magic, sizeof dump_magic);
@@ -203,7 +240,7 @@ sl_result write_dump(const char* path, uint64_t tick, uint32_t flags) {
     sl_store_le32(header + dump_off_flags, flags);
     header[dump_off_pointer_size] = static_cast<uint8_t>(sizeof(void*));
     header[dump_off_build_id_size] = static_cast<uint8_t>(layout.build_id_size);
-    sl_store_le32(header + dump_off_chunk_count, layout.writable_count + arenas.count());
+    sl_store_le32(header + dump_off_chunk_count, layout.writable_count + arenas.count() + stack_count);
     std::memcpy(header + dump_off_build_id, layout.build_id, layout.build_id_size);
     out.write_at(0, header, sizeof header);
 

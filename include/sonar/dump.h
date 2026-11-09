@@ -3,10 +3,11 @@
    them, and they place no rules on ports.
 
    A dump holds the executable image's writable data as raw bytes at their link addresses (the addresses the
-   build's symbol table states), the image's load bias and build ID, and every arena (mem.h) with its registered
-   heaps. It holds no symbols: sl-symbols writes a manifest of the build's symbol table, and sl-dump-compare names
-   the variables that differ by reading each dump with its build's manifest. Pointers compare by what they point
-   to, a symbol and offset or an arena and offset, so dumps from runs with different load addresses or arena
+   build's symbol table states), the image's load bias and build ID, every arena (mem.h) with its registered heaps,
+   and each game thread's stack range (os.h) without its bytes. It holds no symbols: sl-symbols writes a manifest
+   of the build's symbol table, and sl-dump-compare names the variables that differ by reading each dump with its
+   build's manifest. Pointers compare by what they point to, a symbol and offset, an arena and offset, or a game
+   thread and an offset in its stack, so dumps from runs with different load addresses, arena addresses or stack
    addresses compare equal when their state is.
 
    Writing a dump allocates a buffer the size of the image's writable data. Requests cost one atomic load per tick

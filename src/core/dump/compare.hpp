@@ -39,6 +39,14 @@ struct ArenaView {
     HeapRecord heap(uint32_t index) const;
 };
 
+// A game thread's stack: its range without its bytes.
+struct StackView {
+    uint64_t low;    // the lowest address, as the host gave it (run-time)
+    uint64_t anchor; // above every frame of the thread's game code (run-time)
+    uint32_t id;     // os's thread id
+    char name[record_name_size + 1];
+};
+
 // A dump's contents, pointing into the bytes it was read from, which must outlive it.
 struct DumpView {
     uint64_t tick = 0;
@@ -51,6 +59,7 @@ struct DumpView {
     uint32_t build_id_size = 0;
     Vector<ImageView> images;
     Vector<ArenaView> arenas;
+    Vector<StackView> stacks;
 
     // The bytes of the image at a link address, or null outside the dump's writable ranges.
     const uint8_t* image_bytes(uint64_t address, uint64_t size) const;
@@ -99,7 +108,10 @@ struct CompareReport {
 
 // Compares dump A, read with symbols A, to dump B, read with symbols B (the same table when both dumps come from
 // one build). Pointers compare by what they point to: the same variable and offset, the same place in the image,
-// or the same arena and offset. False only for dumps that cannot be compared, such as a pointer size mismatch.
+// the same arena and offset, or the same game thread's stack. Into a stack they compare by thread and offset below
+// the anchor within one build, and by thread alone across two, as a frame's layout is the compiler's. A pointer
+// into the image, an arena or a stack on one side only differs; any other compares by value. False only for dumps
+// that cannot be compared, such as a pointer size mismatch.
 bool compare_dumps(const DumpView& a, const SymbolTable& symbols_a, const DumpView& b, const SymbolTable& symbols_b,
                    const CompareOptions& options, CompareReport& report, Error& error);
 

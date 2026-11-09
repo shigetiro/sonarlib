@@ -142,6 +142,30 @@ void host_thread_set_name(const char* name) {
 #endif
 }
 
+uintptr_t host_thread_stack_low() {
+#if defined(SL_PLATFORM_WINDOWS)
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    return static_cast<uintptr_t>(low);
+#elif defined(SL_PLATFORM_MACOS)
+    // The address macOS gives is the stack's top.
+    const pthread_t self = pthread_self();
+    return reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(self)) - pthread_get_stacksize_np(self);
+#elif defined(SL_PLATFORM_LINUX)
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+        return 0;
+    void* low = nullptr;
+    size_t size = 0;
+    const int error = pthread_attr_getstack(&attr, &low, &size);
+    pthread_attr_destroy(&attr);
+    return error == 0 ? reinterpret_cast<uintptr_t>(low) : 0;
+#else
+    return 0;
+#endif
+}
+
 void host_thread_park_forever() {
     for (;;)
         std::this_thread::sleep_for(std::chrono::hours(24));

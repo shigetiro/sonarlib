@@ -92,6 +92,15 @@ bool read_dump(const uint8_t* data, size_t size, DumpView& out, Error& error) {
             ok = payload_size >= arena_chunk_head && arena.stored <= arena.size &&
                  uint64_t{arena.heap_count} * heap_record_size + arena.stored == payload_size - arena_chunk_head &&
                  out.arenas.push_back(arena);
+        } else if (type == chunk_stack) {
+            StackView stack{};
+            if (payload_size == stack_chunk_size) {
+                stack.low = sl_load_le64(payload);
+                stack.anchor = sl_load_le64(payload + 8);
+                stack.id = sl_load_le32(payload + 16);
+                std::memcpy(stack.name, payload + 24, record_name_size);
+            }
+            ok = payload_size == stack_chunk_size && stack.low < stack.anchor && out.stacks.push_back(stack);
         }
         if (!ok) {
             error.set("state dump chunk %u is damaged", i);
@@ -140,10 +149,12 @@ struct Source {
 };
 
 struct Target {
-    enum class Kind : uint8_t { none, image, arena } kind = Kind::none;
+    enum class Kind : uint8_t { none, image, arena, stack } kind = Kind::none;
     const Symbol* symbol = nullptr;
-    uint64_t offset = 0; // from the symbol, or the link address when no symbol holds it; from the arena's base
+    // From the symbol, or the link address when no symbol holds it; from the arena's base; below the stack's anchor.
+    uint64_t offset = 0;
     uint32_t arena = 0;
+    uint32_t stack = 0;
 };
 
 Target resolve(const Side& side, uint64_t value) {
@@ -164,6 +175,15 @@ Target resolve(const Side& side, uint64_t value) {
             t.kind = Target::Kind::arena;
             t.arena = i;
             t.offset = value - arena.base;
+            return t;
+        }
+    }
+    for (uint32_t i = 0; i < d.stacks.size(); ++i) {
+        const StackView& stack = d.stacks[i];
+        if (value >= stack.low && value < stack.anchor) {
+            t.kind = Target::Kind::stack;
+            t.stack = i;
+            t.offset = stack.anchor - value;
             return t;
         }
     }
@@ -216,6 +236,10 @@ class Comparer {
         identical_ = same_build_ && da.load_bias == db.load_bias && da.arenas.size() == db.arenas.size();
         for (size_t i = 0; identical_ && i < da.arenas.size(); ++i)
             identical_ = da.arenas[i].base == db.arenas[i].base;
+        identical_ = identical_ && da.stacks.size() == db.stacks.size();
+        for (size_t i = 0; identical_ && i < da.stacks.size(); ++i)
+            identical_ = da.stacks[i].low == db.stacks[i].low && da.stacks[i].anchor == db.stacks[i].anchor &&
+                         da.stacks[i].id == db.stacks[i].id;
         pointer_size_ = da.pointer_size;
         report.same_build = same_build_;
     }
@@ -237,14 +261,17 @@ class Comparer {
     }
 
     bool same_target(const Target& x, const Target& y, uint64_t vx, uint64_t vy) const {
-        // A word that points into a dump's image or arenas on one side only differs, even with equal bits: a
-        // stale pointer into a freed arena keeps its old value.
+        // A word that points into a dump's image, arenas or game threads' stacks on one side only differs, even with
+        // equal bits: a stale pointer into a freed arena keeps its old value.
         if (x.kind != y.kind)
             return false;
         if (x.kind == Target::Kind::none)
             return vx == vy;
         if (x.kind == Target::Kind::arena)
             return x.arena == y.arena && x.offset == y.offset;
+        // A frame's layout is the compiler's, so across two builds only the thread is compared.
+        if (x.kind == Target::Kind::stack)
+            return a_.dump.stacks[x.stack].id == b_.dump.stacks[y.stack].id && (!same_build_ || x.offset == y.offset);
         if (x.symbol && y.symbol)
             return x.offset == y.offset && same_symbol(*x.symbol, *y.symbol);
         return !x.symbol && !y.symbol && same_build_ && x.offset == y.offset;
@@ -296,6 +323,9 @@ class Comparer {
             ok_ = ok_ && append_format(out, "  -> image+0x%llx", static_cast<unsigned long long>(t.offset));
         } else if (t.kind == Target::Kind::arena) {
             ok_ = ok_ && append_format(out, "  -> arena '%s'+0x%llx", side.dump.arenas[t.arena].name,
+                                       static_cast<unsigned long long>(t.offset));
+        } else if (t.kind == Target::Kind::stack) {
+            ok_ = ok_ && append_format(out, "  -> stack '%s'-0x%llx", side.dump.stacks[t.stack].name,
                                        static_cast<unsigned long long>(t.offset));
         }
     }

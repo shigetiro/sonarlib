@@ -8,6 +8,9 @@
 //     arena      u64 base (run-time address), u64 size, u64 stored, u32 kind, u32 heap count, u8 tail, 7 reserved,
 //                char name[32], then per heap: u64 offset, u64 size, u64 used, u64 high water, char name[32];
 //                then the first `stored` bytes. The rest of the arena, size - stored bytes, all equal `tail`.
+//     stack      u64 lowest address, u64 anchor (run-time addresses), u32 os thread id, u32 reserved, char name[32]:
+//                one game thread's stack, from its lowest address as the host gives it up to the anchor os took
+//                before the thread's game code. The bytes are not stored.
 //
 // Manifest (.slsym):
 //   header       manifest_header_size bytes, offsets below
@@ -40,10 +43,12 @@ inline constexpr uint32_t dump_flag_boundary = 0x1; // written at a tick boundar
 
 inline constexpr uint32_t chunk_image = 1;
 inline constexpr uint32_t chunk_arena = 2;
+inline constexpr uint32_t chunk_stack = 3;
 inline constexpr size_t chunk_header_size = 16;
 inline constexpr size_t image_chunk_head = 16;
 inline constexpr size_t arena_chunk_head = 72;
 inline constexpr size_t heap_record_size = 64;
+inline constexpr size_t stack_chunk_size = 56;
 inline constexpr size_t record_name_size = 32;
 
 inline constexpr char manifest_magic[8] = {'S', 'L', 'S', 'Y', 'M', 'S', 0, 0};

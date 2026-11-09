@@ -1,20 +1,25 @@
-// State dumps (dump.h): this executable dumps its own globals and an arena, reads them back with its own symbol
-// table, and compares them; synthetic dumps check pointer translation across load addresses and builds.
+// State dumps (dump.h): this executable dumps its own globals, an arena and a game thread's stack, reads them back
+// with its own symbol table, and compares them; synthetic dumps check pointer translation across load addresses
+// and builds.
 #include "dump/compare.hpp"
 #include "dump/format.hpp"
 #include "dump/image.hpp"
 #include "dump/symbols.hpp"
 #include "fs_test_util.hpp"
+#include "os_test_util.hpp"
 #include "tool_io.hpp"
 
 #include <sonar/base/endian.h>
 #include <sonar/dump.h>
 #include <sonar/fs.h>
 #include <sonar/mem.h>
+#include <sonar/os.h>
 #include <sonar/runtime.h>
 
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
@@ -36,6 +41,13 @@ Node node = {3, 0.5f, &table[2]};
 uint8_t* in_arena = nullptr;
 
 } // namespace dumptest
+
+// A pointer into a game thread's stack, in a namespace of its own so the cases above keep their counts.
+namespace dumpstack {
+
+uint8_t* to_local = nullptr;
+
+} // namespace dumpstack
 
 using namespace sonar;
 using namespace sonar::dump;
@@ -374,6 +386,147 @@ TEST_CASE("a requested dump is written at its tick's boundary") {
     REQUIRE_EQ(sl_init(nullptr), SL_OK); // for the session's own shutdown
 }
 
+namespace {
+
+constexpr size_t local_size = 256;
+
+// A game thread that points dumpstack::to_local at its own local, at each offset it receives, until a negative
+// one. Not instrumented by ASan, whose fake stacks would move its local off the thread's stack.
+#if defined(__GNUC__)
+__attribute__((no_sanitize("address")))
+#endif
+void* point_into_stack(void* arg) {
+    const sl_os_queue queue = *static_cast<const sl_os_queue*>(arg);
+    volatile uint8_t local[local_size] = {};
+    void* message = nullptr;
+    while (sl_os_queue_receive(queue, &message, SL_OS_BLOCK) == SL_OK) {
+        const intptr_t offset = reinterpret_cast<intptr_t>(message);
+        if (offset < 0)
+            break;
+        dumpstack::to_local = const_cast<uint8_t*>(local) + offset;
+    }
+    dumpstack::to_local = nullptr;
+    return nullptr;
+}
+
+void* as_message(intptr_t value) { return reinterpret_cast<void*>(value); }
+
+const StackView* find_stack(const DumpView& dump, const char* name) {
+    for (const StackView& stack : dump.stacks)
+        if (std::strcmp(stack.name, name) == 0)
+            return &stack;
+    return nullptr;
+}
+
+struct StackDump {
+    std::string bytes;
+    uint32_t worker = 0; // the thread's id
+};
+
+// Runs the CPU model with the test's thread attached and a worker on a stack of stack_size. For each offset, writes
+// a dump while the worker waits with dumpstack::to_local at that offset into its local; then one more once the
+// worker has finished.
+void stack_dumps(const Session& session, size_t stack_size, const char* prefix, std::initializer_list<intptr_t> offsets,
+                 StackDump* out) {
+    os_test::Os os;
+    REQUIRE(os.started);
+    os_test::Attach main_thread(0);
+    REQUIRE(main_thread.attached);
+    const sl_os_queue_desc qd{4, nullptr, "offsets"};
+    sl_os_queue queue = sl_os_queue_create(&qd);
+    REQUIRE(queue.id != 0);
+    sl_os_thread_desc td{};
+    td.entry = point_into_stack;
+    td.arg = &queue;
+    td.priority = 1; // outranks the test's thread, so it runs at each send
+    td.stack_size = stack_size;
+    td.name = "worker";
+    const sl_os_thread worker = sl_os_thread_create(&td);
+    REQUIRE(worker.id != 0);
+    REQUIRE_EQ(sl_os_thread_start(worker), SL_OK);
+    int n = 0;
+    for (const intptr_t offset : offsets) {
+        REQUIRE_EQ(sl_os_queue_send(queue, as_message(offset), SL_OS_BLOCK), SL_OK);
+        const std::string name = std::string(prefix) + "-" + std::to_string(n++) + ".sldump";
+        out->bytes = write(session, name.c_str());
+        out->worker = worker.id;
+        ++out;
+    }
+    REQUIRE_EQ(sl_os_queue_send(queue, as_message(-1), SL_OS_BLOCK), SL_OK);
+    REQUIRE_EQ(sl_os_thread_join(worker, nullptr), SL_OK);
+    const std::string done = std::string(prefix) + "-done.sldump";
+    out->bytes = write(session, done.c_str());
+    out->worker = worker.id;
+    CHECK_EQ(sl_os_thread_destroy(worker), SL_OK);
+    sl_os_queue_destroy(queue);
+}
+
+} // namespace
+
+TEST_CASE("a dump records the game threads' stacks, and pointers into them compare by thread and offset") {
+    Session session("stacks");
+    SymbolTable own; // comparing dumpstack's variable only
+    own_symbols(own, false);
+    const char* const only_dumpstack[] = {"dumpstack::*"};
+    SymbolFilter filter;
+    filter.include = only_dumpstack;
+    filter.include_count = 1;
+    apply_filter(own, filter);
+
+    // Two runs of the CPU model, whose workers have the same id and stacks of different sizes, at other addresses.
+    StackDump first[3], second[3];
+    stack_dumps(session, 1024 * 1024, "first", {16, 16}, first);
+    stack_dumps(session, 2 * 1024 * 1024, "second", {16, 24}, second);
+
+    DumpView a, b, done;
+    Error error;
+    REQUIRE(read_dump(bytes_of(first[0].bytes), first[0].bytes.size(), a, error));
+    REQUIRE(read_dump(bytes_of(second[0].bytes), second[0].bytes.size(), b, error));
+    REQUIRE(read_dump(bytes_of(first[2].bytes), first[2].bytes.size(), done, error));
+    REQUIRE(check_symbols(a, own, error));
+
+    // The record: the waiting worker's stack, holding the global's target at the offset below its anchor.
+    const StackView* stack_a = find_stack(a, "worker");
+    const StackView* stack_b = find_stack(b, "worker");
+    REQUIRE(stack_a != nullptr);
+    REQUIRE(stack_b != nullptr);
+    CHECK_EQ(stack_a->id, first[0].worker);
+    CHECK_EQ(stack_b->id, second[0].worker);
+    CHECK_EQ(first[0].worker, second[0].worker);
+    CHECK(stack_a->anchor != stack_b->anchor);
+    const Symbol* to_local = find_symbol(own, "dumpstack::to_local");
+    REQUIRE(to_local != nullptr);
+    const uint8_t* held = a.image_bytes(to_local->address, sizeof(void*));
+    REQUIRE(held != nullptr);
+    const uint64_t pointer = sl_load_le64(held);
+    CHECK(pointer >= stack_a->low);
+    CHECK(pointer < stack_a->anchor);
+    const uint64_t below = stack_a->anchor - pointer;
+    const StackView* attached = find_stack(a, "test-main");
+    REQUIRE(attached != nullptr);
+    CHECK(attached->low < attached->anchor);
+    CHECK(find_stack(done, "worker") == nullptr); // finished
+    CHECK(find_stack(done, "test-main") != nullptr);
+
+    // Comparing: the same offset below the anchor is equal, in one run or across two; another offset differs.
+    CompareReport same_run, same_offset, other_offset;
+    compare(first[0].bytes, first[1].bytes, own, same_run);
+    CHECK_EQ(same_run.differences.size(), size_t{0});
+    compare(first[0].bytes, second[0].bytes, own, same_offset);
+    CHECK_EQ(same_offset.differences.size(), size_t{0});
+    CHECK_EQ(same_offset.variables, uint64_t{1});
+    compare(first[0].bytes, second[1].bytes, own, other_offset);
+    REQUIRE_EQ(other_offset.differences.size(), size_t{1});
+    const Difference& d = other_offset.differences[0];
+    CHECK_EQ(d.name.c_str(), "dumpstack::to_local");
+    char expected_a[64], expected_b[64];
+    std::snprintf(expected_a, sizeof expected_a, "-> stack 'worker'-0x%llx", static_cast<unsigned long long>(below));
+    std::snprintf(expected_b, sizeof expected_b, "-> stack 'worker'-0x%llx",
+                  static_cast<unsigned long long>(below - 8));
+    CHECK(contains(d.value_a, expected_a));
+    CHECK(contains(d.value_b, expected_b));
+}
+
 // ---- Synthetic dumps ----------------------------------------------------------------------------------------
 
 namespace {
@@ -420,6 +573,16 @@ struct Synthetic {
         std::memcpy(view.name, "main", 5);
         view.bytes = arena;
         REQUIRE(dump.arenas.push_back(view));
+    }
+    // A game thread's stack, and in the arena at +32 a pointer `below` bytes under its anchor.
+    void stack(uint64_t low, uint64_t anchor, uint32_t id, uint64_t below) {
+        StackView view{};
+        view.low = low;
+        view.anchor = anchor;
+        view.id = id;
+        std::memcpy(view.name, "worker", 7);
+        REQUIRE(dump.stacks.push_back(view));
+        sl_store_le64(arena + 32, anchor - below);
     }
 };
 
@@ -480,6 +643,78 @@ TEST_CASE("dumps of different builds pair variables by name and file") {
     // Each dump checks against its own build only.
     CHECK(check_symbols(a.dump, a.symbols, error));
     CHECK(!check_symbols(a.dump, b.symbols, error));
+}
+
+TEST_CASE("pointers into a stack compare by thread and offset in one build, by thread across two") {
+    Synthetic a, b;
+    a.build(0x2000, false);
+    a.load(0x555500000000, 0x7f0000000000);
+    a.stack(0x7ffd00000000, 0x7ffd00100000, 5, 0x40);
+    b.build(0x2000, false);
+    b.load(0x5a5a00000000, 0x7e0000100000);
+    b.stack(0x7ffc00000000, 0x7ffc00080000, 5, 0x40);
+    Error error;
+    CompareReport report;
+    REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, report, error));
+    CHECK_EQ(report.differences.size(), size_t{0});
+
+    // Another offset below the anchor.
+    sl_store_le64(b.arena + 32, 0x7ffc00080000 - 0x48);
+    CompareReport offset;
+    REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, offset, error));
+    REQUIRE_EQ(offset.differences.size(), size_t{1});
+    CHECK_EQ(offset.differences[0].name.c_str(), "arena 'main'");
+    CHECK_EQ(offset.differences[0].offset, uint64_t{32});
+    CHECK(contains(offset.differences[0].value_a, "-> stack 'worker'-0x40"));
+    CHECK(contains(offset.differences[0].value_b, "-> stack 'worker'-0x48"));
+
+    // Another thread at the same offset.
+    sl_store_le64(b.arena + 32, 0x7ffc00080000 - 0x40);
+    b.dump.stacks[0].id = 6;
+    CompareReport thread;
+    REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, thread, error));
+    CHECK_EQ(thread.differences.size(), size_t{1});
+
+    // Dumps of two builds: the thread alone, whatever the offset.
+    Synthetic c;
+    c.build(0x3000, true);
+    c.load(0x555500000000, 0x7f0000000000);
+    c.stack(0x7ffd00000000, 0x7ffd00100000, 5, 0x58);
+    c.symbols.build_id_size = 4;
+    c.dump.build_id_size = 4;
+    CompareReport builds;
+    REQUIRE(compare_dumps(a.dump, a.symbols, c.dump, c.symbols, CompareOptions{}, builds, error));
+    CHECK(!builds.same_build);
+    REQUIRE_EQ(builds.differences.size(), size_t{1});
+    CHECK(builds.differences[0].kind == DifferenceKind::only_b); // the extra variable
+    c.dump.stacks[0].id = 6;
+    CompareReport builds_thread;
+    REQUIRE(compare_dumps(a.dump, a.symbols, c.dump, c.symbols, CompareOptions{}, builds_thread, error));
+    REQUIRE_EQ(builds_thread.differences.size(), size_t{2});
+    CHECK_EQ(builds_thread.differences[1].name.c_str(), "arena 'main'");
+}
+
+TEST_CASE("a pointer into a stack on one side only differs, even with equal bits") {
+    Synthetic a, b;
+    a.build(0x2000, false);
+    a.load(0x555500000000, 0x7f0000000000);
+    a.stack(0x7ffd00000000, 0x7ffd00100000, 5, 0x40);
+    b.build(0x2000, false);
+    b.load(0x555500000000, 0x7f0000000000);
+    sl_store_le64(b.arena + 32, 0x7ffd00100000 - 0x40); // no stack chunk in B
+    Error error;
+    CompareReport report;
+    REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, report, error));
+    REQUIRE_EQ(report.differences.size(), size_t{1});
+    CHECK_EQ(report.differences[0].offset, uint64_t{32});
+    CHECK(contains(report.differences[0].value_a, "-> stack 'worker'-0x40"));
+    CHECK(!contains(report.differences[0].value_b, "->"));
+
+    // Without stack chunks on either side, the word compares by value, as before.
+    a.dump.stacks.clear();
+    CompareReport neither;
+    REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, neither, error));
+    CHECK_EQ(neither.differences.size(), size_t{0});
 }
 
 TEST_CASE("a manifest keeps the symbols, the filter and the layout") {

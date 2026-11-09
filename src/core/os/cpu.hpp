@@ -91,6 +91,10 @@ struct Thread {
     std::condition_variable cv; // signalled when this thread receives the token or is cancelled
     HostThread host;
     std::thread::id host_id; // the host thread, once it has run game code or attached
+    // The host thread's stack, for state dumps, set where entered is: its lowest address as the host gives it (0:
+    // none given), and an anchor above every frame of game code, taken in the thread's first frame of sonarlib's.
+    uintptr_t stack_low = 0;
+    uintptr_t stack_anchor = 0;
     char name[32] = {};
 };
 

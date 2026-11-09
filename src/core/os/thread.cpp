@@ -23,6 +23,7 @@ void host_main(void* arg) {
     Thread* thread = static_cast<Thread*>(arg);
     Cpu& c = cpu_instance();
     host_thread_set_name(thread->name);
+    const uintptr_t stack_low = host_thread_stack_low();
     Lock lock(c.m);
     tls_thread = thread;
     while (c.running != thread && !thread->cancelled)
@@ -37,6 +38,8 @@ void host_main(void* arg) {
     }
     thread->entered = true;
     thread->host_id = std::this_thread::get_id();
+    thread->stack_low = stack_low;
+    thread->stack_anchor = SL_OS_FRAME_TOP();
     handoff(lock, c, thread);
     const sl_os_thread_fn entry = thread->entry;
     void* const entry_arg = thread->arg;
@@ -120,6 +123,7 @@ sl_result sl_os_thread_attach(const sl_os_thread_desc* desc, sl_os_thread* out) 
     const sl_os_thread_desc defaults{};
     if (!desc)
         desc = &defaults;
+    const uintptr_t stack_low = host_thread_stack_low();
     Lock lock(c->m);
     const uint32_t id = c->threads.create();
     if (!id)
@@ -129,6 +133,8 @@ sl_result sl_os_thread_attach(const sl_os_thread_desc* desc, sl_os_thread* out) 
     thread->base_priority = thread->priority = desc->priority;
     thread->attached = thread->started = thread->entered = true;
     thread->host_id = std::this_thread::get_id();
+    thread->stack_low = stack_low;
+    thread->stack_anchor = SL_OS_FRAME_TOP();
     thread->sleep.sleeper = thread;
     thread->sleep.serial = ++c->serial;
     copy_name(thread->name, desc->name);

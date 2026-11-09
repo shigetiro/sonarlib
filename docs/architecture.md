@@ -76,7 +76,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 
 | Module | Owns | Does not own |
 |---|---|---|
-| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage, state dumps (`src/core/dump`) | Game state, and restoring it from a dump |
+| `runtime` | Main loop, tick clock, presentation scheduling, frame pacing, the game-thread handoff, windows and displays, settings storage, state dumps and hashes (`src/core/dump`) | Game state, and restoring it from a dump |
 | `render` | Frames, views, meshes, textures, materials, transforms and interpolation, render targets, copies, queries, the 2D layer, resolution, upscaling, post-processing; render sinks, the null and GPU ones in `src/core/render`, and the GPU sink's renderer for the overlay | Console formats |
 | `audio` | Device, mixer, voices, buses, effects, codecs used by voices, the audio frame callback | Sequencers (they stay in middleware) |
 | `input` | Devices, bindings, virtual controller profiles, per-tick and per-retrace input partitioning, rumble, recording and replay | Game-specific button meanings |
@@ -97,7 +97,7 @@ The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, c
 - **Errors.** Functions return `sl_result` or a handle. Nothing throws across the API. Programming errors assert in debug builds and log in release builds.
 - **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread. A header whose functions all follow one rule may state it once at the top instead, as the GX format's headers and `gx_frontend.h` do.
 - **Memory.** The game can supply an allocator through `sl_init`. The library never allocates per presented frame; see [validation.md](validation.md).
-- **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, the CPU model (`sl_os_stop`), the file system, settings, state dumps and logging. The overlay stops before the renderer because it releases its textures there, and the file system after the CPU model because game threads read through it.
+- **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, the CPU model (`sl_os_stop`), the file system, settings, state dumps and hashes, and logging. The overlay stops before the renderer because it releases its textures there, and the file system after the CPU model because game threads read through it.
 - **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0. Before 1.0 the API can change in any release.
 
 Example of the style, from `render.h`:

@@ -10,6 +10,7 @@ add_library(sonar_core STATIC
     dump/compare.cpp
     dump/dump_api.cpp
     dump/image.cpp
+    dump/state.cpp
     dump/symbols.cpp
     dump/symbols_elf.cpp
     dump/writer.cpp

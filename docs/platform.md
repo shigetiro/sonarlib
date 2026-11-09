@@ -365,6 +365,15 @@ A state dump ([decisions.md](decisions.md) D31) holds the executable image's wri
 - **Format.** A versioned header, then chunks: one per writable segment, then one per arena with its heaps and its bytes, the trailing run of equal bytes left out. `src/core/dump/format.hpp` has the layout.
 - **Hosts.** ELF executables only for now. Writing fails with `SL_ERROR_UNSUPPORTED` elsewhere; `sl-symbols` is structured for PE with PDB and Mach-O readers.
 
+## State hashes
+
+A state hash (`state.h`) is one 64-bit value at each tick boundary, of the structures a port registers, so two runs that diverge are found at the first tick that differs. A state dump of that tick then names the variable.
+
+- **Registering.** `sl_state_add` registers a structure once, under a unique name, from any thread. Either its bytes are hashed as they lie, padding and all, or a function of the port's adds what it chooses with `sl_state_hash_bytes`: its fields without their pointers and the gaps between them, or a list it walks. An entry counts from the first boundary that begins after it is added, and stays until `sl_shutdown`.
+- **The hash.** At each tick boundary, once anything is registered, the thread running the boundary hashes the entries in the order added: `sl_hash_reset` with seed 0, `sl_hash_update` with each entry's bytes, then `sl_hash_digest`. It is XXH3, the same on every host. Names and sizes are not hashed. It comes right after a requested dump is written, while no game thread runs, so the hash at tick n is of the state the game left at the end of tick n-1, the state a dump of tick n holds.
+- **The listener.** `sl_state_listen` sets a function called with each boundary's tick and hash, on the boundary's thread, and `sl_state_hash` gives the latest from any thread. The listener must not wait for a game thread. It may change the game's state, which the tick then sees.
+- **Cost.** With nothing registered, a boundary reads one count.
+
 ## Settings
 
 Settings live in a TOML file, `config:settings.toml`, with four namespaces:

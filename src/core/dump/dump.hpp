@@ -1,4 +1,5 @@
-// State dumps (dump.h): the writer, and the runtime's hooks into the request queue.
+// State dumps (dump.h) and hashes (state.h): the writer, and the runtime's hooks into the request queue and the
+// hashes.
 #pragma once
 
 #include <sonar/sonar.h>
@@ -12,6 +13,11 @@ namespace sonar {
 void dump_tick_boundary(uint64_t tick);
 // Forgets every request. sl_shutdown.
 void dump_shutdown();
+// Hashes the entries added and calls the listener, right after dump_tick_boundary. The thread running the
+// boundary.
+void state_tick_boundary(uint64_t tick);
+// Forgets every entry and the listener, and sets the hash to 0. sl_shutdown.
+void state_shutdown();
 
 namespace dump {
 

@@ -163,10 +163,12 @@ void retrace_interrupt(void* user) {
     sl_os_cond_broadcast(s.wait_cond);
 }
 
-// A dump comes first, so it holds the state the game left at the end of the tick before. Input's settings go
-// around the TICK settings' apply: a replay's and a script's before it, a recording's of what it changed after.
+// A dump comes first, so it holds the state the game left at the end of the tick before, and the state hash of
+// that same state next. Input's settings go around the TICK settings' apply: a replay's and a script's before it,
+// a recording's of what it changed after.
 void run_tick_boundary(void* user, const Runtime::Tick& tick) {
     dump_tick_boundary(tick.index);
+    state_tick_boundary(tick.index);
     render_tick_boundary(tick.sim_ns, static_cast<State*>(user)->deterministic);
     input_boundary_before();
     settings_apply(SL_SETTING_APPLY_TICK);

@@ -72,6 +72,7 @@ void sl_shutdown(void) {
     sl_fs_shutdown(); // after the game threads that read through it
     sonar::settings_shutdown();
     sonar::dump_shutdown();
+    sonar::state_shutdown();
     SL_INFO("sonar", "sonarlib stopped");
     sonar::log_shutdown();
     sl_mem_set_allocator(nullptr);

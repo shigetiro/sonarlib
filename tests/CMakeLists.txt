@@ -291,6 +291,11 @@ if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
         target_compile_definitions(core_dump PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_dump")
     endif()
 endif()
+# State hashes run on every host; their case with a dump, on ELF hosts only.
+sl_add_test(core_state TIER unit SOURCES unit/core/state_test.cpp LIBRARIES sonar_core_internal)
+if(TARGET core_state)
+    target_compile_definitions(core_state PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_state")
+endif()
 
 # The built-in shaders (cmake/SonarShaders.cmake): the embedded library, then every output file through its
 # format's validator where the host has one.

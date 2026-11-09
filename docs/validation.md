@@ -143,7 +143,7 @@ Two synthetic tests run the sweep in deterministic mode, in virtual time:
 
 Until input replays ([roadmap.md](roadmap.md), M6 step 9f), a port runs the sweep as measured runs (Performance budgets, Measured runs) at each display rate, its game playing itself as in any measured run. Each requirement is checked there as follows:
 
-1. The run's `measured` line, the same at each rate, until state dumps at each rate replace it.
+1. The state hashes at each tick ([platform.md](platform.md), State hashes), the same at each rate. A port that registers no state yet compares the run's `measured` line instead, the same at each rate.
 2. Core's, which `sweep_scene` checks at every rate.
 3. No present going backward by frame and alpha, which the run counts. Each transform's own monotonicity is `sweep_scene`'s.
 4. The snaps the run counts by cause, with the unexplained ones ([time-and-interpolation.md](time-and-interpolation.md), Snapping) apart.
@@ -161,14 +161,14 @@ Both run in deterministic mode ([platform.md](platform.md)), where every time so
 
 ### Native determinism
 
-- **Replay hash matrix.** Each private CI host replays the port's scripted inputs and writes a hash of the game's state per tick. The hashes from Clang, GCC and MSVC, at debug and release, on x86-64 and ARM64, must all agree. A mismatch reports the first differing tick.
+- **Replay hash matrix.** Each private CI host replays the port's scripted inputs and writes the state hash at each tick, the one `sl_state_listen`'s listener is given ([platform.md](platform.md), State hashes). The hashes from Clang, GCC and MSVC, at debug and release, on x86-64 and ARM64, must all agree. A mismatch reports the first differing tick.
 - **Replays carry their start.** A recording holds the program, the packages mounted, the calendar, the TICK settings in effect and the port's own data, such as a seed, and each change to a TICK setting with its tick boundary ([platform.md](platform.md), Recording and replay). Its replay starts as the record run did and changes those settings where it did, so a run recorded with other settings or at another date still replays to its own line. A replay of a package other than the recorded one is refused. `core_record` records a run that a device script drives through the devices, the bindings and the profiles, and replays it to the same partitions and settings at every tick and retrace.
 - **Replays carry their saves.** A recording also holds the saves of the store its run started with, as they were at the start, and a replay seeds a memory store from them, so a run recorded over a saved game replays over the same save and never reads or changes the player's ([platform.md](platform.md), The save store). Saves written during the run are the game's own doing and come again in the replay. `core_record` checks that a save written after the start is not in the recording, and the port's save test that a town saved and loaded replays to the same line and the same cards.
 - **Frame-rate sweep.** Requirement 1 of the sweep above.
 - **State dumps.** When hashes differ, both runs dump the first differing tick ([platform.md](platform.md), State dumps), and `sl-dump-compare` names the first variable that differs. The `dump_tick30` test plants a divergence in the tick30 example and checks that it is reported by the variable's name.
 - **Sanitizers.** The replays also run under AddressSanitizer, UndefinedBehaviorSanitizer and, on Clang, MemorySanitizer. Decompiled code can read uninitialized memory or read past an array into the next variable, which the console tolerated and which 64-bit layouts change ([decisions.md](decisions.md) R18).
 
-The state hash covers what the port registers with one call per structure: typically the actor or object pool, the random-number seed, and the game's own clocks. Pointers and padding are excluded.
+The state hash covers what the port registers with one call per structure (`sl_state_add`): typically the actor or object pool, the random-number seed, and the game's own clocks. Pointers are left out, and so are the gaps between fields a port hashes one by one. A structure registered as its bytes, such as a save the card holds, hashes its padding as it lies, and so does a field hashed as its bytes.
 
 ### Parity with the original
 

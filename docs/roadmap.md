@@ -5388,7 +5388,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - `kits/emu64/include/sonar/emu64/gfx.h`, `emu64.h`; `kits/emu64/src/compile.hpp`, `compile.cpp`, `replay.hpp`, `replay.cpp`, `record.hpp`, `record.cpp`, `emu64.cpp`: the views' anchors, the marker, the clear view;
     - `gx-frontend/include/sonar/gx_frontend.h`, `gx-frontend/src/gx_frontend.cpp`: the clear view;
     - `tools/capture/capture.cpp`: `--added`;
-    - `tests/unit/core/render_test.cpp`, `tests/gpu/render_test.cpp`, `tests/gpu/goldens_test.cpp`, `tests/unit/tools/capture_test.cpp`, `kits/emu64/tests/compile_test.cpp`, `record_test.cpp`, `gx-frontend/tests/gx_frontend_test.cpp`;
+    - `tests/unit/core/render_test.cpp`, `tests/gpu/render_test.cpp`, `tests/gpu/goldens_test.cpp`, `tests/unit/tools/capture_test.cpp`, `kits/emu64/tests/compile_test.cpp`, `record_test.cpp`, `emu64_test.cpp`, `gx-frontend/tests/gx_frontend_test.cpp`;
     - `docs/rendering.md`, `docs/validation.md`, `docs/porting-model.md`, `docs/roadmap.md`.
   - **The port:**
     - `port/adapter/include/port/emu64_glue.h`, `port/adapter/emu64_glue.c`: `ac_emu64_anchor_at`;
@@ -5410,7 +5410,8 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - "a view's anchor is its shape's": a task that loads a perspective and draws at the task's first viewport records a view anchored `SL_ANCHOR_STRETCH`; after an orthographic load, `SL_ANCHOR_CENTER`; a perspective in a 256 × 256 viewport, `SL_ANCHOR_CENTER`; a rectangle's view, `SL_ANCHOR_CENTER`;
     - "an anchor marker sets the anchor of the draws after it": an instance, a CPU draw and a rectangle recorded after a marker of `SL_ANCHOR_STRETCH` each carry it, and those before it and after a marker of `SL_ANCHOR_CENTER` are centered; the next task starts centered; a marker with w1 4 changes nothing and adds 1 to `strays`;
     - "an anchor marker ends a model": two runs of triangles with a marker between compile to two models, as with an owner marker;
-    - "the copy clear is a view of the whole display": after `sl_emu64_set_clear` a task's first view is the clear view, with no viewport, no scissor, `SL_ANCHOR_STRETCH`, both flags and the colour and depth, and the view after it has no flag; a task with no draw adds no view; without `sl_emu64_set_clear` no view clears.
+    - "the copy clear is a view of the whole display": after `sl_emu64_set_clear` a task's first view is the clear view, with no viewport, no scissor, `SL_ANCHOR_STRETCH`, both flags and the colour and depth, and the view after it has no flag; a task with no draw adds no view; without `sl_emu64_set_clear` no view clears. It replaces "the copy clear clears each later task's first view, colour and depth";
+    - "a clear view core refuses counts in view_overflows, and the view after tries again": at one view a frame, the clear view takes it and the task's two views count 2; with the frame's view taken before the task, the clear view is refused at each of the task's two views, 4 in all.
   - **`gx_frontend`:**
     - "a frame's first record clears the display": the first view `sl_gxf_record` adds is the clear view, as above with the copy clear's colour and depth, and the gathered views after it have no flag and their anchors centered; with nothing gathered it is the only view, and `sl_gxf_record_more` adds none. It replaces "a frame's first record clears with nothing gathered, and a later one adds nothing";
     - the six other cases that count a frame's views count one more.
@@ -5429,7 +5430,9 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - `--display 854x480 --set sonar.video.widescreen=0`: `sl-capture compare` passes with no `--added`, and each PPM is byte for byte the 1x run's.
   - **`ac_port_window`:** among its runs that must exit 2 with the usage: `--display 854x480` without `--goldens`; `--goldens` with `--display 854`; `--goldens` with `--set sonar.video.widescreen=0` and no `--display`; `--goldens` with `--display 854x480 --set sonar.input.none=1`.
   - **By eye, once, at the build:** a play scene's frame at 16:9 and at 21:9 shows the world to the display's edges with the title's logo in the middle, recorded in the port's NOTES.md with what the sides lack. 9c3's goldens prove the edges.
-  - **Changed once:** every frame hash in the port's report lines, for the views' anchors and the clear view. No test holds one; NOTES.md's example lines are written again.
+  - **Changed once:**
+    - every frame hash in the port's report lines, for the views' anchors and the clear view. No test holds one; NOTES.md's example lines are written again;
+    - `kit_emu64`'s pinned frame hash (`record_test.cpp:315`). Its scene's view is a perspective of the whole frame, so it is stretched now, and the frame's hash covers a view's anchor. The pin is written again, as its comment asks of a change to the recorder. With that view's anchor left centered the old pin holds, measured once at the build.
   - **Unchanged:** sonarlib's scene goldens, measured with the clear view before this spec; the port's 1x goldens' PPMs, byte for byte those of the commit before, compared once at the build; the port's state hashes, simulation lines and `ac_port_diff`'s line.
 - **Gates:** sonarlib's dev, gpu, ci-clang and clang-format; asan on `core_render`, `kit_emu64`, `gx_frontend` and `tools_capture`; asan-gpu on `gpu_render`, `gpu_goldens` and `gpu_window`, since the GPU sink changes; `gpu_goldens` in a tsan tree with the gpu tier, every report lavapipe's or SDL's own. The port's `ctest` against sonarlib's branch, with the disc, Dolphin and lavapipe, none skipped.
 - **Docs:**

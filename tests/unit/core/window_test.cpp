@@ -1718,3 +1718,193 @@ TEST_CASE("window: a window's loop with interpolation off") {
     sl_window_destroy(window);
     sl_shutdown();
 }
+
+// ---- Resolution and size --------------------------------------------------------------------------------------------
+
+TEST_CASE("window: the resolution settings") {
+    start();
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting widescreen = sl_settings_find("sonar.video.widescreen");
+    const sl_setting scale = sl_settings_find("sonar.video.render_scale");
+    REQUIRE(widescreen.id != 0);
+    REQUIRE(scale.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(widescreen, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Widescreen"), 0);
+    CHECK_EQ(sl_settings_get_bool(widescreen), 1);
+    REQUIRE_EQ(sl_settings_get_info(scale, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_INT);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Render scale"), 0);
+    CHECK_EQ(info.min_int, int64_t{0});
+    CHECK_EQ(info.max_int, int64_t{16});
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{0});
+    CHECK_EQ(sl_settings_set_int(scale, 17), SL_ERROR_INVALID_ARGUMENT);
+
+    // What the GPU sink's target follows: nothing before the bound window's first frame, then its size in pixels
+    // and the two settings as each frame's begin read them.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    CHECK(!windows->followed(&followed));
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.width, window_info(window).pixel_width);
+    CHECK_EQ(followed.height, window_info(window).pixel_height);
+    CHECK_EQ(followed.width, 320u);
+    CHECK_EQ(followed.height, 240u);
+    CHECK(followed.widescreen);
+    CHECK_EQ(followed.render_scale, 0u);
+
+    REQUIRE_EQ(sl_settings_set_bool(widescreen, 0), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(scale, 3), SL_OK);
+    REQUIRE_EQ(sl_window_set_size(window, 400, 200), SL_OK);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.width, 320u);
+    CHECK(followed.widescreen);
+    CHECK_EQ(followed.render_scale, 0u);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.width, 400u);
+    CHECK_EQ(followed.height, 200u);
+    CHECK(!followed.widescreen);
+    CHECK_EQ(followed.render_scale, 3u);
+
+    // Another window's frames record nothing, and binding it stops the following until its own first frame.
+    sl_window_desc other_desc{};
+    other_desc.flags = SL_WINDOW_VIRTUAL;
+    other_desc.width = 64;
+    other_desc.height = 36;
+    other_desc.refresh_rate = {1000, 1};
+    const sl_window other = sl_window_create(&other_desc);
+    REQUIRE(other.id != 0);
+    present_frame(other);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.width, 400u);
+    REQUIRE_EQ(sl_window_settings_bind(other), SL_OK);
+    CHECK(!windows->followed(&followed));
+    present_frame(window);
+    CHECK(!windows->followed(&followed));
+    present_frame(other);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.width, 64u);
+    CHECK_EQ(followed.height, 36u);
+    CHECK(!followed.widescreen);
+    CHECK_EQ(followed.render_scale, 3u);
+    // Bound again, a window that is bound already keeps being followed.
+    REQUIRE_EQ(sl_window_settings_bind(other), SL_OK);
+    CHECK(windows->followed(nullptr));
+    sl_window_destroy(other);
+    CHECK(!windows->followed(nullptr));
+    sl_shutdown();
+
+    // A port that registered either first keeps its own: its type's range and its default.
+    start();
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.render_scale";
+    mine.type = SL_SETTING_INT;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Scale";
+    mine.default_int = 2;
+    mine.min_int = 1;
+    mine.max_int = 4;
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    mine = sl_setting_desc{};
+    mine.key = "sonar.video.widescreen";
+    mine.type = SL_SETTING_BOOL;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Wide";
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.render_scale"), &info), SL_OK);
+    CHECK_EQ(std::strcmp(info.label, "Scale"), 0);
+    CHECK_EQ(info.min_int, int64_t{1});
+    CHECK_EQ(info.max_int, int64_t{4});
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.widescreen"), &info), SL_OK);
+    CHECK_EQ(std::strcmp(info.label, "Wide"), 0);
+    // The other four are registered beside them.
+    CHECK(sl_settings_find("sonar.video.mode").id != 0);
+    CHECK(sl_settings_find("sonar.video.interpolation").id != 0);
+    present_frame(again);
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    REQUIRE(windows->followed(&followed));
+    CHECK(!followed.widescreen);
+    CHECK_EQ(followed.render_scale, 2u);
+    sl_shutdown();
+}
+
+TEST_CASE("window: a window's size") {
+    CHECK_EQ(sl_window_set_size(sl_window{1}, 16, 9), SL_ERROR_NOT_INITIALIZED);
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 16;
+    desc.height = 9;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    const sl_window stale = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE(stale.id != 0);
+    sl_window_destroy(stale);
+
+    // A virtual window takes the size at once, in pixels, and reads back black at it.
+    REQUIRE_EQ(sl_window_set_size(window, 20, 12), SL_OK);
+    sl_window_info info = window_info(window);
+    CHECK_EQ(info.width, 20u);
+    CHECK_EQ(info.height, 12u);
+    CHECK_EQ(info.pixel_width, 20u);
+    CHECK_EQ(info.pixel_height, 12u);
+    uint8_t pixels[12][20 * 4];
+    std::memset(pixels, 0x55, sizeof(pixels));
+    CHECK_EQ(sl_window_read_pixels(window, pixels, 20 * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_window_read_pixels(window, pixels, 0), SL_OK);
+    bool black = true;
+    for (const auto& row : pixels)
+        for (uint32_t x = 0; x < 20; ++x)
+            black = black && row[x * 4] == 0 && row[x * 4 + 1] == 0 && row[x * 4 + 2] == 0 && row[x * 4 + 3] == 0xff;
+    CHECK(black);
+    present_frame(window);
+    // The size it has is no change.
+    CHECK_EQ(sl_window_set_size(window, 20, 12), SL_OK);
+
+    // Refused, the window unchanged: a stale window, a side of 0, and a side no image can have.
+    CHECK_EQ(sl_window_set_size(stale, 20, 12), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_size(window, 0, 12), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_size(window, 20, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_size(window, 16385, 12), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_size(window, 20, 16385), SL_ERROR_INVALID_ARGUMENT);
+    info = window_info(window);
+    CHECK_EQ(info.pixel_width, 20u);
+    CHECK_EQ(info.pixel_height, 12u);
+    CHECK_EQ(sl_window_set_size(window, 16384, 1), SL_OK);
+    CHECK_EQ(window_info(window).pixel_width, 16384u);
+
+    // A platform window: SDL's dummy driver applies the size at once.
+    sl_window_desc platform_desc{};
+    platform_desc.width = 320;
+    const sl_window shown = sl_window_create(&platform_desc);
+    REQUIRE(shown.id != 0);
+    CHECK_EQ(window_info(shown).width, 320u);
+    CHECK_EQ(window_info(shown).height, 240u);
+    REQUIRE_EQ(sl_window_set_size(shown, 400, 225), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    info = window_info(shown);
+    CHECK_EQ(info.width, 400u);
+    CHECK_EQ(info.height, 225u);
+    CHECK_EQ(info.pixel_width, 400u);
+    CHECK_EQ(info.pixel_height, 225u);
+    CHECK_EQ(sl_window_set_size(shown, 0, 225), SL_ERROR_INVALID_ARGUMENT);
+    sl_shutdown();
+}

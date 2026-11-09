@@ -1,10 +1,15 @@
 // Windows presenting through a GPU swapchain: the swapchain target's swap modes and presents on a bare SDL window,
-// then window system windows created on a device, moved back to their software surface and to a device again. Needs a
+// then window system windows created on a device, moved back to their software surface and to a device again, and
+// the GPU sink's main target following a window bound to the settings through a resize and into fullscreen. Needs a
 // GPU and a video driver that can present with it: SDL's offscreen driver, which needs a Vulkan driver with headless
 // surfaces such as lavapipe, so that no window appears on the desktop. SONAR_GPU_TEST_VIDEO_DRIVER names another
 // (wayland or x11, to watch the windows).
+#include <sonar/render.h>
 #include <sonar/runtime.h>
+#include <sonar/settings.h>
 #include <sonar/window.h>
+
+#include <sonar/base/math.hpp>
 
 #include <gpu/device.hpp>
 
@@ -184,4 +189,82 @@ TEST_CASE("gpu present: sl_shutdown releases swapchains") {
     sl_shutdown();
     CHECK(sonar::window_system() == nullptr);
     device->destroy();
+}
+
+// The sizes are the offscreen driver's, which applies a resize at once and whose one display is 1024 x 768. On a
+// display's driver the window manager decides them, and a size it changes fails here.
+TEST_CASE("gpu present: the main target follows a platform window") {
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_window_init_desc window_init{};
+    window_init.video_driver = video_driver();
+    REQUIRE_EQ(sl_window_init(&window_init), SL_OK);
+    sl_render_desc render{};
+    render.sink = SL_RENDER_SINK_GPU;
+    render.width = 640;
+    render.height = 480;
+    render.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&render), SL_OK);
+    sl_window_desc desc{};
+    desc.title = "gpu present test";
+    desc.width = 640;
+    desc.height = 480;
+    desc.pacing = SL_PACING_IMMEDIATE;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // A pass of a port's main loop, with a frame of one cleared view.
+    const auto pass = [window] {
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc view{};
+        view.camera.view = sonar::Mat34{};
+        view.camera.projection = sonar::Mat44{};
+        view.flags = SL_VIEW_CLEAR_COLOR;
+        view.clear_color = {1.0f, 0.0f, 0.0f, 1.0f};
+        (void)sl_frame_view(frame, &view);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    // Whether the window has the size, in pixels.
+    const auto has = [window](uint32_t width, uint32_t height) {
+        sl_window_info info{};
+        REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
+        return info.pixel_width == width && info.pixel_height == height;
+    };
+    const auto target_is = [](uint32_t width, uint32_t height) {
+        uint32_t w = 0, h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        return w == width && h == height;
+    };
+
+    REQUIRE(has(640, 480));
+    pass();
+    CHECK(target_is(640, 480));
+
+    // A resize: 16:9 from the present after the window shows it.
+    REQUIRE_EQ(sl_window_set_size(window, 854, 480), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE(has(854, 480));
+    CHECK(target_is(640, 480));
+    pass();
+    CHECK(target_is(854, 480));
+
+    // Borderless fullscreen, which the next frame applies: the display's 1024 x 768, 4:3 at the automatic scale 2.
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    REQUIRE(mode.id != 0);
+    REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_BORDERLESS), SL_OK);
+    for (int i = 0; i < 8 && !has(1024, 768); ++i)
+        pass();
+    REQUIRE(has(1024, 768));
+    pass();
+    CHECK(target_is(1280, 960));
+
+    sl_shutdown();
 }

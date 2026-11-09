@@ -1,8 +1,9 @@
 // Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform
 // window opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the
 // sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post
-// chain's upscales and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, and each frame
-// presented as it was rendered with interpolation off. Needs a GPU.
+// chain's upscales and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame
+// presented as it was rendered with interpolation off, and the main target following the window bound to the
+// settings: its aspect and its render scale. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -64,6 +65,16 @@ class Library {
         desc.pipeline_cache = "";
         desc.aspect_width = aspect_width;
         desc.aspect_height = aspect_height;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+
+    // At a logical size of its own, with no aspect and no scale.
+    static void start_render_at(uint32_t width, uint32_t height) {
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.width = width;
+        desc.height = height;
+        desc.pipeline_cache = "";
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
 };
@@ -230,6 +241,75 @@ void set_post(sl_upscale upscale, sl_sharpen sharpen = SL_SHARPEN_NONE, sl_antia
     post.upscale = upscale;
     post.sharpen = sharpen;
     REQUIRE_EQ(sl_render_set_post(&post), SL_OK);
+}
+
+// The main target's size in pixels.
+struct TargetSize {
+    uint32_t width, height;
+    bool operator==(const TargetSize&) const = default;
+};
+TargetSize target_size() {
+    TargetSize s{};
+    REQUIRE_EQ(sl_render_get_target_size(&s.width, &s.height), SL_OK);
+    return s;
+}
+#define CHECK_TARGET(w, h) CHECK(target_size() == (TargetSize{w, h}))
+
+// The main target's pixels.
+std::vector<uint8_t> target_pixels() {
+    const TargetSize s = target_size();
+    std::vector<uint8_t> pixels(size_t{s.width} * s.height * 4);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    return pixels;
+}
+
+// A blue quad over the middle half of a red main view, and a port's main loop showing it in a window: the window's
+// frame begins, the sink presents the frame and the window presents the sink's target.
+class Middle {
+  public:
+    Middle() : mesh_(quad(-0.5f, -0.5f, 0.5f, 0.5f)), material_(opaque()) {}
+
+    void submit() const {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc main = view({1.0f, 0.0f, 0.0f, 1.0f});
+        const sl_view v = sl_frame_view(frame, &main);
+        draw(frame, v, mesh_, material_, {0.0f, 0.0f, 1.0f, 1.0f});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+
+    // One pass of the loop. The window's size and the settings recorded at its start are the target's from the
+    // sink's present.
+    void pass(sl_window window) const {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        submit();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    }
+
+  private:
+    sl_mesh mesh_;
+    sl_material material_;
+};
+
+// A window of `width` x 480 showing Middle's frame of a logical 640 x 480 with the view starting at column `left`:
+// black beside the view, red in it and blue over its middle half.
+void check_middle(sl_window window, uint32_t width, uint32_t left) {
+    const Pixels p(window, width, 480);
+    if (left > 0) {
+        CHECK_PIXEL(p, 0, 240, 0, 0, 0, 255);
+        CHECK_PIXEL(p, left - 1, 240, 0, 0, 0, 255);
+        CHECK_PIXEL(p, left + 640, 240, 0, 0, 0, 255);
+        CHECK_PIXEL(p, width - 1, 240, 0, 0, 0, 255);
+    }
+    CHECK_PIXEL(p, left, 0, 255, 0, 0, 255);
+    CHECK_PIXEL(p, left + 639, 479, 255, 0, 0, 255);
+    CHECK_PIXEL(p, left + 159, 240, 255, 0, 0, 255);
+    CHECK_PIXEL(p, left + 160, 120, 0, 0, 255, 255);
+    CHECK_PIXEL(p, left + 479, 359, 0, 0, 255, 255);
+    CHECK_PIXEL(p, left + 480, 240, 255, 0, 0, 255);
+    CHECK_PIXEL(p, left + 320, 119, 255, 0, 0, 255);
+    CHECK_PIXEL(p, left + 320, 360, 255, 0, 0, 255);
 }
 
 } // namespace
@@ -667,6 +747,182 @@ TEST_CASE("gpu window: interpolation off presents each frame as it was rendered"
         CHECK_EQ(serials[first + i], uint64_t{2} + k);
         CHECK(shown[first + i] == reference[k]);
     }
+}
+
+// ---- The window followed --------------------------------------------------------------------------------------------
+
+TEST_CASE("gpu window: the target follows the window") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(640, 480);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Middle scene;
+    scene.pass(window); // makes the pipeline
+    scene.pass(window);
+    CHECK_TARGET(640, 480);
+    check_middle(window, 640, 0);
+
+    // Each size is the target's from the sink's present after the window's frame begins with it: 16:9, 21:9, each
+    // wider by an even number of columns with the view in the middle, and 4:3 again.
+    struct Step {
+        uint32_t width, left;
+    };
+    TargetSize last{640, 480};
+    for (const Step step : {Step{854, 107}, Step{1120, 240}, Step{640, 0}}) {
+        REQUIRE_EQ(sl_window_set_size(window, step.width, 480), SL_OK);
+        CHECK_PIXEL(Pixels(window, step.width, 480), step.width / 2, 240, 0, 0, 0, 255); // black until a present
+        CHECK(target_size() == last);
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        CHECK(target_size() == last);
+        scene.submit();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_TARGET(step.width, 480);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        check_middle(window, step.width, step.left);
+        last = {step.width, 480};
+    }
+}
+
+TEST_CASE("gpu window: widescreen off keeps the logical size") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(640, 480);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting widescreen = sl_settings_find("sonar.video.widescreen");
+    REQUIRE(widescreen.id != 0);
+    const Middle scene;
+    scene.pass(window);
+    scene.pass(window);
+    const std::vector<uint8_t> narrow = target_pixels();
+    REQUIRE_EQ(narrow.size(), size_t{640} * 480 * 4);
+
+    REQUIRE_EQ(sl_window_set_size(window, 1120, 480), SL_OK);
+    scene.pass(window);
+    CHECK_TARGET(1120, 480);
+    check_middle(window, 1120, 240);
+
+    // Off: the target is the 4:3 window's, pixel for pixel, with the window's bars beside it.
+    REQUIRE_EQ(sl_settings_set_bool(widescreen, 0), SL_OK);
+    CHECK_TARGET(1120, 480);
+    scene.pass(window);
+    CHECK_TARGET(640, 480);
+    CHECK(target_pixels() == narrow);
+    check_middle(window, 1120, 240);
+
+    // On again: the window's shape from the next present.
+    REQUIRE_EQ(sl_settings_set_bool(widescreen, 1), SL_OK);
+    CHECK_TARGET(640, 480);
+    scene.pass(window);
+    CHECK_TARGET(1120, 480);
+    check_middle(window, 1120, 240);
+}
+
+TEST_CASE("gpu window: the render scale follows the window") {
+    {
+        Library lib;
+        Library::start_render_at(640, 480);
+        const sl_window window = virtual_window(1280, 960);
+        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+        const sl_setting scale = sl_settings_find("sonar.video.render_scale");
+        REQUIRE(scale.id != 0);
+        const Middle scene;
+        // 0, the default: the smallest whole scale that covers the window.
+        scene.pass(window);
+        CHECK_TARGET(1280, 960);
+        // A fixed scale, below the window's and above it.
+        REQUIRE_EQ(sl_settings_set_int(scale, 1), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(640, 480);
+        REQUIRE_EQ(sl_settings_set_int(scale, 3), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(1920, 1440);
+        // The window's again, at 16:9: 854 columns at 2.
+        REQUIRE_EQ(sl_settings_set_int(scale, 0), SL_OK);
+        REQUIRE_EQ(sl_window_set_size(window, 1708, 960), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(1708, 960);
+        // The letterbox's height decides: a row short of twice the logical height still takes 2, and a row past it
+        // takes 3, unless the width binds and the letterbox ends at 960 rows.
+        REQUIRE_EQ(sl_window_set_size(window, 1280, 959), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(1280, 960);
+        REQUIRE_EQ(sl_window_set_size(window, 1282, 961), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(1920, 1440);
+        REQUIRE_EQ(sl_window_set_size(window, 1280, 961), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(1280, 960);
+    }
+    {
+        // The limit of 16384 a side: the scale is kept and the aspect gives way. 16 x 16 at 128:1 would be 2048
+        // columns, 32768 at 16, and is made at the 1024 that fit.
+        Library lib;
+        Library::start_render();
+        const sl_window window = virtual_window(2048, 16);
+        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+        REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 16), SL_OK);
+        const Middle scene;
+        scene.pass(window);
+        CHECK_TARGET(16384, 256);
+        // The automatic scale covers the window's 16 rows at 1, with all 2048 columns.
+        REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 0), SL_OK);
+        scene.pass(window);
+        CHECK_TARGET(2048, 16);
+    }
+    {
+        // A scale the logical size does not fit at is the largest it does: 2048 columns take 8.
+        Library lib;
+        Library::start_render_at(2048, 16);
+        const sl_window window = virtual_window(2048, 16);
+        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+        REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 16), SL_OK);
+        const Middle scene;
+        scene.pass(window);
+        CHECK_TARGET(16384, 128);
+    }
+}
+
+TEST_CASE("gpu window: following refuses the explicit calls") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(854, 480);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Middle scene;
+    // Bound, with no frame yet: as before, and what they ask for gives way at the window's first frame.
+    CHECK_EQ(sl_render_set_scale(2), SL_OK);
+    CHECK_EQ(sl_render_set_aspect(21, 9), SL_OK);
+    CHECK_TARGET(640, 480);
+    scene.pass(window);
+    CHECK_TARGET(854, 480);
+    CHECK_EQ(sl_render_set_scale(2), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_aspect(4, 3), SL_ERROR_BUSY);
+    scene.pass(window);
+    CHECK_TARGET(854, 480);
+
+    // Another window bound: free until its first frame, the target keeping its size.
+    const sl_window other = virtual_window(640, 480);
+    REQUIRE_EQ(sl_window_settings_bind(other), SL_OK);
+    scene.pass(window);
+    CHECK_TARGET(854, 480);
+    CHECK_EQ(sl_render_set_scale(1), SL_OK);
+    scene.pass(other);
+    CHECK_TARGET(640, 480);
+    CHECK_EQ(sl_render_set_scale(2), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_aspect(16, 9), SL_ERROR_BUSY);
+
+    // Destroyed: the target keeps its last size, and the calls change it again.
+    REQUIRE_EQ(sl_window_set_size(other, 854, 480), SL_OK);
+    scene.pass(other);
+    CHECK_TARGET(854, 480);
+    sl_window_destroy(other);
+    scene.pass(window);
+    CHECK_TARGET(854, 480);
+    CHECK_EQ(sl_render_set_scale(2), SL_OK);
+    scene.pass(window);
+    CHECK_TARGET(1708, 960);
+    CHECK_EQ(sl_render_set_aspect(0, 0), SL_OK);
+    scene.pass(window);
+    CHECK_TARGET(1280, 960);
 }
 
 #if SONAR_TEST_UI

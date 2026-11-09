@@ -69,6 +69,10 @@ class SwapchainTarget final : public PresentTarget {
     // Makes an image of width x height pixels on the device to present into, for a virtual window.
     // SL_ERROR_OUT_OF_MEMORY when the device cannot make it.
     sl_result attach_offscreen(gpu::Device& device, uint32_t width, uint32_t height);
+    // Makes the offscreen image again at width x height pixels: nothing is presented into it yet, as after
+    // attach_offscreen, and what set_image set stays. SL_ERROR_OUT_OF_MEMORY, the old image kept as it was, when
+    // the device cannot make it; SL_ERROR_INVALID_ARGUMENT with no offscreen image.
+    sl_result resize_offscreen(uint32_t width, uint32_t height);
     // Releases the swapchain. Before the window or the device is destroyed.
     void detach();
     bool attached() const { return device_ != nullptr; }
@@ -87,10 +91,12 @@ class SwapchainTarget final : public PresentTarget {
     // With no swapchain image to draw (a minimized window) it presents nothing and succeeds.
     bool present() override;
     // The offscreen image as read_texture reads it, into out with rows row_bytes apart: false when there is no
-    // offscreen image or nothing was presented into it since attach_offscreen, or the read fails.
+    // offscreen image or nothing was presented into it since it was made, or the read fails.
     bool read_pixels(void* out, uint32_t row_bytes);
 
   private:
+    // An offscreen image of width x height pixels on the device; null when it cannot make one.
+    static gpu::Texture* create_offscreen(gpu::Device& device, uint32_t width, uint32_t height);
     // Draws the image letterboxed into target, of width x height, then the overlay.
     void draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
 

@@ -40,6 +40,7 @@ namespace {
 constexpr uint32_t default_width = 640;
 constexpr uint32_t default_height = 480;
 constexpr uint32_t max_size = 16384; // the main target's largest side, which every backend can make
+constexpr uint32_t max_scale = 16;   // the largest render scale
 constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
@@ -1415,6 +1416,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Main thread, at the start of a present: makes the main target at a render scale and display width and points
     // the windows at it. False, keeping the old target, when the GPU cannot make it.
     bool apply_target(uint32_t scale, uint32_t display_width);
+    // The render scale and display width that follow a window (WindowSystem::followed): the window's aspect ratio
+    // while widescreen, and its scale or, for 0, the smallest that covers the target's letterbox in the window.
+    // Both stay as they are for a window that never had a size.
+    void follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const;
+    // True while the main target follows a window. Main thread.
+    static bool following() {
+        const WindowSystem* windows = window_system();
+        return windows && windows->followed(nullptr);
+    }
     // Where a view lands on the display (sl_anchor). Its columns move right by `offset` logical pixels, or, when
     // stretched, are display_width_ / width_ as wide; draws then move by their own anchors (draw_columns()).
     struct Place {
@@ -1538,12 +1548,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint64_t> target_size_{0}; // target_width_ and target_height_ from bit 32, for any thread
     uint32_t pending_scale_ = 0;           // sl_render_set_scale's, for the next present; 0: none
     uint32_t pending_display_ = 0;         // sl_render_set_aspect's display width, for the next present; 0: none
-    std::atomic<uint32_t> copy_scale_{1};  // the scale the game thread makes copy targets at
-    std::atomic<bool> rescaled_{false};    // the scale changed since init, so copy targets may be rescaled
-    Vector<ScaledCopy> scaled_copies_;     // by handle index; main thread
-    Vector<gpu::Texture*> retired_;        // replaced by rescaling, released after the frame's submit
-    std::mutex destroyed_mutex_;           // guards destroyed_copies_
-    Vector<uint32_t> destroyed_copies_;    // copy targets destroyed since the last present, once rescaled_
+    uint32_t failed_scale_ = 0;            // the followed target the GPU could not make, not tried again; 0: none
+    uint32_t failed_display_ = 0;
+    std::atomic<uint32_t> copy_scale_{1}; // the scale the game thread makes copy targets at
+    std::atomic<bool> rescaled_{false};   // the scale changed since init, so copy targets may be rescaled
+    Vector<ScaledCopy> scaled_copies_;    // by handle index; main thread
+    Vector<gpu::Texture*> retired_;       // replaced by rescaling, released after the frame's submit
+    std::mutex destroyed_mutex_;          // guards destroyed_copies_
+    Vector<uint32_t> destroyed_copies_;   // copy targets destroyed since the last present, once rescaled_
     // The copies of new textures' levels and meshes' ranges to the GPU: staged by the game thread as each is made,
     // their bytes at multiples of level_alignment, and recorded by the main thread at the start of the next command
     // buffer it records, the present's or a window's, through one transfer buffer.
@@ -3274,21 +3286,44 @@ bool GpuSink::clear_target() {
     return device_->submit(cmd);
 }
 
-// Each checks against the other's pending value, which the same present applies.
+// Each checks against the other's pending value, which the same present applies. While the target follows a
+// window, the window and its settings decide both.
 sl_result GpuSink::set_scale(uint32_t scale) {
+    if (following())
+        return SL_ERROR_BUSY;
     const uint32_t display = pending_display_ ? pending_display_ : display_width_;
-    if (scale == 0 || scale > 16 || display * scale > max_size || height_ * scale > max_size)
+    if (scale == 0 || scale > max_scale || display * scale > max_size || height_ * scale > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
     pending_scale_ = scale;
     return SL_OK;
 }
 
 sl_result GpuSink::set_aspect(uint32_t width, uint32_t height) {
+    if (following())
+        return SL_ERROR_BUSY;
     const uint64_t display = display_width(width_, height_, width, height);
     if ((width == 0) != (height == 0) || display * (pending_scale_ ? pending_scale_ : scale_) > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
     pending_display_ = static_cast<uint32_t>(display);
     return SL_OK;
+}
+
+void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const {
+    if (!window.width || !window.height)
+        return;
+    // The largest scale at which the logical size fits, and the widest display at a scale no larger: the logical
+    // width plus the even number of columns that fit. init() checked the logical size, so the scale is at least 1.
+    const uint32_t most = std::min({max_scale, max_size / width_, max_size / height_});
+    const auto widest = [this](uint32_t at) { return width_ + (max_size / at - width_) / 2 * 2; };
+    const uint64_t asked =
+        window.widescreen ? render::display_width(width_, height_, window.width, window.height) : width_;
+    uint32_t display = static_cast<uint32_t>(std::min<uint64_t>(asked, widest(1)));
+    uint32_t wanted = window.render_scale;
+    if (!wanted) // the smallest at which the target's height covers its letterbox's in the window
+        wanted = (letterbox(display, height_, window.width, window.height).height + height_ - 1) / height_;
+    *scale = std::clamp(wanted, uint32_t{1}, most);
+    // The scale is kept and the aspect gives way: the window's letterbox shows bars beside a narrower target.
+    *display_width = std::min(display, widest(*scale));
 }
 
 bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
@@ -3537,10 +3572,21 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
                                                                                              : frame.alpha;
     blended_serial_ = frame.serial;
     blended_alpha_ = frame.alpha;
-    const uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
-    const uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
-    if (next_scale != scale_ || next_display != display_width_)
-        (void)apply_target(next_scale, next_display); // logs a failure
+    uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
+    uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
+    // A bound window's size and settings decide both from its first frame. A target the GPU could not make for
+    // them is not tried at every present, only once they ask for another.
+    WindowSystem::Followed window;
+    const WindowSystem* windows = window_system();
+    const bool followed = windows && windows->followed(&window);
+    if (followed)
+        follow(window, &next_scale, &next_display);
+    const bool failed = followed && next_scale == failed_scale_ && next_display == failed_display_;
+    if ((next_scale != scale_ || next_display != display_width_) && !failed) {
+        const bool made = apply_target(next_scale, next_display); // logs a failure
+        failed_scale_ = made ? 0 : next_scale;
+        failed_display_ = made ? 0 : next_display;
+    }
     pending_scale_ = pending_display_ = 0;
     if (rescaled_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);

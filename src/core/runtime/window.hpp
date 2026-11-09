@@ -21,7 +21,11 @@
 //
 // Virtual windows (SL_WINDOW_VIRTUAL) have no platform window: their platform id is 0, which no platform event
 // names, and their display is fixed at creation. Their surface presents nothing and their swapchain is an
-// offscreen image (SwapchainTarget::attach_offscreen).
+// offscreen image (SwapchainTarget::attach_offscreen), made again when set_size changes their size.
+//
+// Following. The window bound to the video settings is the one the GPU sink's main target follows: each of its
+// frame_begins records its size in pixels and the resolution settings (followed()), and the sink's next present
+// makes the target for them. No event carries a resize: the size is read each frame.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules: the
 // main thread only. Nothing allocates after init() and the first create().
@@ -78,6 +82,7 @@ class WindowSystem {
     sl_window create(const sl_window_desc& desc);
     void destroy(sl_window window);
     sl_result set_mode(sl_window window, sl_window_mode mode, sl_display display);
+    sl_result set_size(sl_window window, uint32_t width, uint32_t height);
     sl_result info(sl_window window, sl_window_info* out);
     bool quit_requested() const { return quit_; }
 
@@ -95,6 +100,16 @@ class WindowSystem {
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
     // sl_window_frame_begin.
     uint64_t frame_begin(sl_window window);
+    // What the GPU sink's main target follows: the bound window's size and the resolution settings, as the window's
+    // last frame_begin read them.
+    struct Followed {
+        uint32_t width, height; // in pixels: the last the window had while it has none, as when minimized; 0 if never
+        bool widescreen;        // sonar.video.widescreen
+        uint32_t render_scale;  // sonar.video.render_scale, 0 to 16: 0 follows the window's size
+    };
+    // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
+    // its last frame_begin read in *out when not null.
+    bool followed(Followed* out) const;
     // sl_window_alpha.
     float alpha(sl_window window, uint64_t present_ns) const;
     // False while the window is bound with sonar.video.interpolation off, from the frame_begin that applied it.
@@ -216,6 +231,8 @@ class WindowSystem {
     void apply_video_mode();
     void apply_video_pacing();
     void apply_video_interpolation();
+    // Reads sonar.video.widescreen and sonar.video.render_scale, for the bound window's next frame_begin.
+    void apply_video_resolution();
     // Interpolation off (wait): waits for a frame newer than the last one resolved, or a tick's end without one.
     // Either way, spends the ticks without a frame so far.
     void wait_for_frame(bool wait);
@@ -225,13 +242,17 @@ class WindowSystem {
     bool initialized_ = false;
     bool quit_ = false;
     uint64_t input_generation_ = 0;
-    uint32_t wants_ = 0;    // the route's wants as last read
-    uint32_t alt_ = 0;      // bits of the Alt keys held: 1 left, 2 right
-    sl_window bound_ = {0}; // settings_bind's window
+    uint32_t wants_ = 0;                                    // the route's wants as last read
+    uint32_t alt_ = 0;                                      // bits of the Alt keys held: 1 left, 2 right
+    sl_window bound_ = {0};                                 // settings_bind's window
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
 
     bool interpolate_ = true;          // sonar.video.interpolation, for the bound window
+    bool widescreen_ = true;           // sonar.video.widescreen
+    uint32_t render_scale_ = 0;        // sonar.video.render_scale
+    bool following_ = false;           // the bound window had a frame_begin
+    Followed followed_ = {};           // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0; // as the last frame_begin saw them
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];

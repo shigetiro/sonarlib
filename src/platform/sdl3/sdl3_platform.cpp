@@ -396,6 +396,22 @@ sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display) {
     return SL_OK;
 }
 
+sl_result set_window_size(uint32_t window, uint32_t width, uint32_t height) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return SL_ERROR_INVALID_ARGUMENT;
+    constexpr uint32_t most = 0x7fffffff; // SDL's sizes are ints
+    if (width > most || height > most) {
+        SL_WARN(log_module, "window %u: cannot be %u x %u: too large", window, width, height);
+        return SL_ERROR_UNSUPPORTED;
+    }
+    if (!SDL_SetWindowSize(w, static_cast<int>(width), static_cast<int>(height))) {
+        SL_WARN(log_module, "window %u: cannot be %u x %u: %s", window, width, height, SDL_GetError());
+        return SL_ERROR_UNSUPPORTED;
+    }
+    return SL_OK;
+}
+
 bool window_state(uint32_t window, WindowState* out) {
     SDL_Window* w = window_of(window);
     if (!w)

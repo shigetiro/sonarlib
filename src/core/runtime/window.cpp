@@ -94,6 +94,8 @@ constexpr const char* mode = "sonar.video.mode";
 constexpr const char* pacing = "sonar.video.pacing";
 constexpr const char* frame_limit = "sonar.video.frame_limit";
 constexpr const char* interpolation = "sonar.video.interpolation";
+constexpr const char* widescreen = "sonar.video.widescreen";
+constexpr const char* render_scale = "sonar.video.render_scale";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -104,6 +106,7 @@ static_assert(SL_PACING_VSYNC == 0 && SL_PACING_MAILBOX == 1 && SL_PACING_IMMEDI
 constexpr uint32_t mode_count = std::size(mode_names);
 constexpr uint32_t pacing_count = std::size(pacing_names);
 constexpr int64_t max_frame_limit = 1000;
+constexpr int64_t max_render_scale = 16; // sl_render_set_scale's
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -146,6 +149,19 @@ sl_result register_choice(const char* key, const char* label, const char* const*
     return sl_settings_register(&desc, &setting);
 }
 
+// Registers a video setting that is on by default.
+sl_result register_bool(const char* key, const char* label, const char* help) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_BOOL;
+    desc.apply = SL_SETTING_APPLY_FRAME;
+    desc.label = label;
+    desc.help = help;
+    desc.default_int = 1;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
 // Registers each video setting not registered yet, so a bind after a failed one keeps what that one registered
 // and registers the rest.
 sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t frame_limit) {
@@ -176,15 +192,31 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::interpolation).id)
+    if (!sl_settings_find(video_key::interpolation).id) {
+        const sl_result result = register_bool(
+            video_key::interpolation, "Frame interpolation",
+            "Blends the game's last two frames at each present; off shows each frame once, as the game drew it");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::widescreen).id) {
+        const sl_result result =
+            register_bool(video_key::widescreen, "Widescreen",
+                          "Widens the game to the window's shape; off keeps the console's 4:3, with bars at the sides");
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::render_scale).id)
         return SL_OK;
     sl_setting_desc desc{};
-    desc.key = video_key::interpolation;
-    desc.type = SL_SETTING_BOOL;
+    desc.key = video_key::render_scale;
+    desc.type = SL_SETTING_INT;
     desc.apply = SL_SETTING_APPLY_FRAME;
-    desc.label = "Frame interpolation";
-    desc.help = "Blends the game's last two frames at each present; off shows each frame once, as the game drew it";
-    desc.default_int = 1;
+    desc.label = "Render scale";
+    desc.help = "0 follows the window's size; 1 is the console's resolution";
+    desc.default_int = 0;
+    desc.min_int = 0;
+    desc.max_int = max_render_scale;
     sl_setting setting;
     return sl_settings_register(&desc, &setting);
 }
@@ -331,6 +363,7 @@ void WindowSystem::shutdown() {
         platform::show_pointer(true);
     pointer_hidden_ = false;
     bound_ = sl_window{0};
+    following_ = false;
     last_fullscreen_ = SL_WINDOW_BORDERLESS;
     wants_ = 0;
     alt_ = 0;
@@ -453,8 +486,10 @@ void WindowSystem::destroy(sl_window window) {
         if (!w->is_virtual)
             platform::destroy_window(w->id);
         windows_.destroy(window);
-        if (bound_.id == window.id)
+        if (bound_.id == window.id) {
             bound_ = sl_window{0};
+            following_ = false;
+        }
     }
 }
 
@@ -472,6 +507,25 @@ sl_result WindowSystem::set_mode(sl_window window, sl_window_mode mode, sl_displ
     if (result == SL_OK && window.id == bound_.id)
         fullscreen_taken(mode);
     return result;
+}
+
+sl_result WindowSystem::set_size(sl_window window, uint32_t width, uint32_t height) {
+    Window* w = windows_.get(window);
+    if (!w || !width || !height)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!w->is_virtual)
+        return platform::set_window_size(w->id, width, height); // a request: info shows what the window took
+    if (width > max_virtual_size || height > max_virtual_size)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (width == w->width && height == w->height)
+        return SL_OK;
+    // The image first: when the device cannot make it, the window keeps its size and image.
+    if (w->swapchain.attached())
+        if (const sl_result result = w->swapchain.resize_offscreen(width, height); result != SL_OK)
+            return result;
+    w->width = width;
+    w->height = height;
+    return SL_OK;
 }
 
 void WindowSystem::fullscreen_taken(sl_window_mode mode) {
@@ -829,10 +883,13 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     (void)sl_settings_remove_watch(video_watch, nullptr);
     if (const sl_result result = sl_settings_add_watch(video_watch, nullptr); result != SL_OK)
         return result;
+    if (bound_.id != window.id)
+        following_ = false; // until the new window's first frame
     bound_ = window;
     apply_video_mode();
     apply_video_pacing();
     apply_video_interpolation();
+    apply_video_resolution();
     return SL_OK;
 }
 
@@ -844,6 +901,9 @@ void WindowSystem::video_changed(sl_setting setting) {
         apply_video_pacing();
     else if (same(setting, sl_settings_find(video_key::interpolation)))
         apply_video_interpolation();
+    else if (same(setting, sl_settings_find(video_key::widescreen)) ||
+             same(setting, sl_settings_find(video_key::render_scale)))
+        apply_video_resolution();
 }
 
 void WindowSystem::apply_video_mode() {
@@ -882,6 +942,21 @@ void WindowSystem::apply_video_interpolation() {
     interpolate_ = !setting.id || sl_settings_get_bool(setting) != 0;
 }
 
+void WindowSystem::apply_video_resolution() {
+    const sl_setting widescreen = sl_settings_find(video_key::widescreen);
+    const sl_setting scale = sl_settings_find(video_key::render_scale);
+    widescreen_ = !widescreen.id || sl_settings_get_bool(widescreen) != 0;
+    // A port that registered the setting first may give it another range.
+    render_scale_ =
+        scale.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(scale), 0, max_render_scale)) : 0;
+}
+
+bool WindowSystem::followed(Followed* out) const {
+    if (following_ && out)
+        *out = followed_;
+    return following_;
+}
+
 void WindowSystem::toggle_fullscreen() {
     const Window* w = windows_.get(bound_);
     platform::WindowState state{};
@@ -918,6 +993,20 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         return 0;
     // Settings that rebuild what frames use change between frames, all together.
     settings_apply(SL_SETTING_APPLY_FRAME);
+    if (window.id == bound_.id) {
+        // What the GPU sink's main target follows from its next present. A window with no size, as when minimized,
+        // keeps the last it had.
+        sl_window_info now{};
+        if (!following_)
+            followed_ = Followed{};
+        if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height) {
+            followed_.width = now.pixel_width;
+            followed_.height = now.pixel_height;
+        }
+        followed_.widescreen = widescreen_;
+        followed_.render_scale = render_scale_;
+        following_ = true;
+    }
     // Interpolation off: the frame is waited for before the limiter, so its record begins when it may be shown.
     // While the overlay is shown the window presents at its pacing, so the overlay keeps responding.
     wait_for_frame(!interpolates(window) && !overlay_visible());

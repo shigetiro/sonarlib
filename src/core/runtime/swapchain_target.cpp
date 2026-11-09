@@ -59,8 +59,7 @@ sl_result SwapchainTarget::attach(gpu::Device& device, void* native_window) {
     return SL_OK;
 }
 
-sl_result SwapchainTarget::attach_offscreen(gpu::Device& device, uint32_t width, uint32_t height) {
-    detach();
+gpu::Texture* SwapchainTarget::create_offscreen(gpu::Device& device, uint32_t width, uint32_t height) {
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
     desc.format = gpu::Format::rgba8_unorm;
@@ -68,11 +67,28 @@ sl_result SwapchainTarget::attach_offscreen(gpu::Device& device, uint32_t width,
     desc.width = width;
     desc.height = height;
     desc.debug_name = "virtual display";
-    offscreen_ = device.create_texture(desc);
+    return device.create_texture(desc);
+}
+
+sl_result SwapchainTarget::attach_offscreen(gpu::Device& device, uint32_t width, uint32_t height) {
+    detach();
+    offscreen_ = create_offscreen(device, width, height);
     if (!offscreen_)
         return SL_ERROR_OUT_OF_MEMORY;
     device_ = &device;
     modes_ = Pacer::swap_immediate;
+    return SL_OK;
+}
+
+sl_result SwapchainTarget::resize_offscreen(uint32_t width, uint32_t height) {
+    if (!offscreen_)
+        return SL_ERROR_INVALID_ARGUMENT;
+    gpu::Texture* made = create_offscreen(*device_, width, height);
+    if (!made)
+        return SL_ERROR_OUT_OF_MEMORY;
+    device_->release(offscreen_);
+    offscreen_ = made;
+    drawn_ = false;
     return SL_OK;
 }
 

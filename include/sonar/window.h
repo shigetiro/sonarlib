@@ -155,6 +155,15 @@ SL_API void sl_window_destroy(sl_window window);
    mode, and for a virtual window. Main thread. */
 SL_API sl_result sl_window_set_mode(sl_window window, sl_window_mode mode, sl_display display);
 
+/* Resizes the window. A platform window takes width x height in screen coordinates, as sl_window_desc does. It is
+   a request: the window reaches the size, or the one the platform allows, when the platform applies it, and
+   sl_window_get_info shows it from then; a fullscreen or maximized window ignores it. A virtual window takes it in
+   pixels at once: its image is made again at the size, black until its next present, and sl_window_get_info and
+   sl_window_read_pixels give the new size. SL_ERROR_INVALID_ARGUMENT for a stale window, a side of 0, or a virtual
+   window's side above 16384; SL_ERROR_UNSUPPORTED when the platform refuses; SL_ERROR_OUT_OF_MEMORY, the virtual
+   window keeping its size and image, when its GPU device cannot make the image. Main thread. */
+SL_API sl_result sl_window_set_size(sl_window window, uint32_t width, uint32_t height);
+
 /* A virtual window's info is its desc's: its size in pixels at a pixel density of 1, windowed, display 0, its
    refresh rate, VRR off, focused, never minimized. */
 typedef struct sl_window_info {
@@ -205,7 +214,12 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    each frame is presented once. The wait ends sooner when a tick ends with no frame submitted in it, as in a load,
    so the held frame is presented again, once for each such tick, and after at most 100 ms on the host clock. It
    does not wait while the runtime is paused, stopped or not running, on the runtime's tick thread, while the
-   overlay is shown, or with no render module running. */
+   overlay is shown, or with no render module running.
+
+   For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen and
+   sonar.video.render_scale, after they apply, for the GPU sink's main target to follow: the next sl_render_present
+   makes the target again when they ask for another (sl_window_settings_bind). A window with no size, as when
+   minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
    (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
@@ -248,19 +262,37 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
      sonar.video.frame_limit  int, 0 to 1000: the limiter's rate in Hz, 0 the display's refresh rate
      sonar.video.interpolation  bool, on: blends the game's last two frames at each present; off presents each
                               frame once, at alpha 1 (sl_window_frame_begin, sl_window_alpha)
+     sonar.video.widescreen   bool, on: the GPU sink's main target takes the window's aspect ratio; off keeps the
+                              logical size, the console's 4:3, with bars at the sides of a wider window
+     sonar.video.render_scale int, 0 to 16: the GPU sink's render scale; 0 follows the window's size, and 1 is
+                              the console's resolution
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
-   mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, and interpolation
-   on; values the settings file or the command line hold are adopted. Interpolation changes what is shown, never
-   what is simulated: a recording does not hold it, and a replay may set it. A window that is not bound
-   interpolates.
+   mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
+   on, widescreen on and render scale 0; values the settings file or the command line hold are adopted. One a
+   port registered first is kept as it registered it. Interpolation, widescreen and the render scale change what
+   is shown, never what is simulated: a recording holds none of them, and a replay may set them. A window that is
+   not bound interpolates.
 
-   Every call binds the window, replacing any window bound before, and applies the four settings' values in
+   Every call binds the window, replacing any window bound before, and applies the first four settings' values in
    effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
    sl_window_set_pacing at {frame_limit, 1}, or {0, 0} for 0, and interpolation. Later changes apply at
    sl_window_frame_begin. A mode
    the window cannot take, as the platform refuses it or for a virtual window, is logged once, and the window keeps
    its own; the setting keeps the choice, so the next run tries it again. A window destroyed while bound is unbound,
    and so is any window when the window system stops; the settings stay registered until sl_shutdown.
+
+   Following. From the bound window's first sl_window_frame_begin until it is destroyed or another window is
+   bound, the GPU sink's main target (render.h) follows it: each sl_render_present makes the target again when
+   the window's size in pixels or the two settings changed since the last, as one change, so a resize, a display
+   of another pixel density and a switch to fullscreen all show from the frame after the platform reports them.
+   The target's aspect ratio is the window's pixel width : height while sonar.video.widescreen is on, as
+   sl_render_set_aspect widens it, and the logical size's while it is off. Its render scale is
+   sonar.video.render_scale, or for 0 the smallest whole scale at which the target's height covers its letterbox's
+   height in the window: a logical 640 x 480 takes 2 in a window of 1280 x 960 pixels and 3 in one of 1920 x 1080.
+   A scale is at most the largest at which the logical size fits 16384 pixels a side; a target that would be
+   wider than that at its scale is made at the widest display that fits, with bars beside it in the window.
+   Meanwhile sl_render_set_aspect and sl_render_set_scale return SL_ERROR_BUSY, and afterwards the target keeps
+   what it followed last. Other windows show the target letterboxed, and the null sink follows nothing.
 
    The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
    is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise

@@ -87,6 +87,10 @@ sl_result sl_window_set_mode(sl_window window, sl_window_mode mode, sl_display d
     return g_windows ? g_windows->set_mode(window, mode, display) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_window_set_size(sl_window window, uint32_t width, uint32_t height) {
+    return g_windows ? g_windows->set_size(window, width, height) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_window_get_info(sl_window window, sl_window_info* out) {
     return g_windows ? g_windows->info(window, out) : SL_ERROR_NOT_INITIALIZED;
 }

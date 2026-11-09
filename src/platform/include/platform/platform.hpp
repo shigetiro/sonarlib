@@ -76,6 +76,10 @@ void destroy_window(uint32_t window);
 // Fullscreen on another display moves the window there first. SL_ERROR_UNSUPPORTED when the platform refuses,
 // logged here with its reason, so callers do not log it again.
 sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display);
+// Asks for a size in screen coordinates. A request: the platform may apply it later, change it or, for a fullscreen
+// or maximized window, ignore it, and window_state shows what the window has. SL_ERROR_UNSUPPORTED when the
+// platform refuses, logged here with its reason.
+sl_result set_window_size(uint32_t window, uint32_t width, uint32_t height);
 bool window_state(uint32_t window, WindowState* out);
 // The window's native handle for the GPU layer (src/gpu), opaque above the platform; null for no such window.
 void* native_window(uint32_t window);

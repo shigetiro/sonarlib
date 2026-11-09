@@ -174,7 +174,9 @@ typedef struct sl_render_desc {
     uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
                                a side; 0: 1. sl_render_set_scale changes it. */
     /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
-       to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. */
+       to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. The scale and the ratio hold
+       until a window bound to the video settings has its first frame: the target then follows that window
+       (sl_window_settings_bind, window.h). */
     uint32_t aspect_width, aspect_height;
     sl_post_desc post; /* the GPU sink's post chain (sl_render_set_post) */
     /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
@@ -1474,7 +1476,9 @@ SL_API sl_result sl_render_get_samples(uint32_t* samples);
    do not change. Until then the target keeps its size (sl_render_get_target_size), and a later call replaces the
    pending scale. When the GPU cannot make the new target the scale stays as it was and the error is logged.
    SL_ERROR_INVALID_ARGUMENT for a scale of 0 or above 16, or one that makes the target larger than 16384 a side;
-   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.render_scale sets the scale
+   (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
+   stopped. Main thread. */
 SL_API sl_result sl_render_set_scale(uint32_t scale);
 
 /* Sets the GPU sink's display aspect ratio, width : height, from the start of the next sl_render_present: the main
@@ -1484,8 +1488,9 @@ SL_API sl_result sl_render_set_scale(uint32_t scale);
    bars at the sides. A ratio no wider than the logical size's, or 0 : 0, shows the logical size. Copy targets keep
    their size, and frames and their hashes do not change. When the GPU cannot make the new target it stays as it
    was and the error is logged. SL_ERROR_INVALID_ARGUMENT when only one of width and height is 0, or for a ratio
-   that makes the target larger than 16384 a side at the render scale; SL_ERROR_UNSUPPORTED on the null sink,
-   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   that makes the target larger than 16384 a side at the render scale; SL_ERROR_BUSY while the target follows a
+   window, whose shape and sonar.video.widescreen set the ratio (sl_window_settings_bind, window.h);
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
 
 /* Sets the GPU sink's post chain, from each window's next present: how the main target is antialiased, then

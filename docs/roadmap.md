@@ -187,7 +187,9 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 9e | Upscaling: every upscaler and anti-aliasing mode, switched at runtime from the settings menus | A golden at each tier |
 | 9f0 (done) | The port's known faults: jaudio's DVD queue, two display lists that end in the next list, the field's part ids, `forest_1st.arc`'s other message tables, `forest_2nd.arc`'s `fgnpcdata.bin` and its house walls and floors | A new game to tick 24000 with nothing refused or stray, and the title left idle to tick 7200; the tables, `fgnpcdata.bin` and the 71 walls and 71 floors checked against the disc; a package of the old importer refused; the goldens unchanged |
 | 9f1 (done) | Replay scripts and the town replay, headless: `sl-replay`, which builds a recording from a script of a controller's presses and moves, the profiles' control names, and the port's `--replay` | `tools_replay` against recordings worked by hand and replayed through the input module; the town replay, a new game from the title's Start into the town, the same line twice and with `--validate`, with nothing refused or stray; the goldens unchanged |
-| 9f2 | Replays in a window: paced deterministic runs, recordings that carry their start (the program, the calendar, the settings, the saves), the port's `--record` and `--replay` under `--window`, and settings changed with their tick | A recording made in `--window` offscreen replays headless to the same line; a town saved in `--window` loads after a restart |
+| 9f2a | Deterministic windows: virtual time paced by the host clock, frames timed on the runtime's clock, and the port's `--replay` under `--window`, deterministic and paced unless `--unpaced` | `core_runtime`'s paced cases on a host clock of the test's own; the town replay in `--window` offscreen, unpaced, to the headless replay's lines; a short replay paced, to its headless line in no less than its ticks' time; the goldens unchanged |
+| 9f2b | Recording live input: a device script for tests, the port's `--record` under `--window`, recordings that carry their start (the program, the packages, the calendar, the settings, the port's data), settings changed with their tick, and the clock offset changed at a tick | A recording made in `--window` offscreen from a device script replays headless and in `--window` to the recording run's line; settings changed during it apply at their ticks in the replay |
+| 9f2c | Saves in replays: recordings that carry the saves, replays on a memory store seeded from them, the card's busy result as a dispatch point, and the port's save faults (`famicom.arc`'s icon headers, the town file's palette over-read) | A town saved in `--window` loads after a restart; the save's recording replays headless to the same line and the same card files |
 | 9f3 | State hashes and dumps: the frame-rate sweep's requirement 1 through state dumps at each rate, and `--measure` with `--replay` | The town replay's state hashes the same headless, at 144 Hz and 360 Hz, uncapped and with interpolation off; a planted change found at its tick and named; window resizes from 4:3 to 16:9 and 21:9 during a replay change no hash, and the letterbox follows |
 | 9f4 | The identity and marks 9b leaves to the replay: view ids, camera cuts and turns past 90° in a tick, the other pools, texture-scroll wraps, lights kept apart where the game's light list changes, and a per-view snap distance when a port needs one; the town replay extended | The sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps and nothing stray |
 | 10 | J2D through `kits/jsys`, `m_play`'s EFB copies, the last direct GX calls | The seam audit counts no front-end uses; goldens unchanged |
@@ -196,7 +198,7 @@ The rendering path is built in this order, each step as [How a step is built](#h
 | 11c (done) | Animal Crossing's saves: its card code kept, a card in each slot by setting in the player's saves, views of its files that carry their checksums, and its banners | Each of its files converted both ways equals the console's bytes field by field, its checksums valid in both; headless runs and the goldens unchanged |
 | 11d (done) | Moving saves between the port and Dolphin: `sl-card` and a store API in `kits/card`, for GCI files and card images | A Dolphin card image and GCI folder imported and their files extracted byte for byte; images exported from the port valid in Dolphin with the same files; an export of an export the same bytes |
 
-Steps 2a to 7h, 9a, 9b, 9f0, 9f1 and 11a to 11d are specified in [Step specs](#step-specs) below. Steps 9c to 9e, 9f2 to 9f4 and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)), and 9f0 to 9f4 after 11d. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
+Steps 2a to 7h, 9a, 9b, 9f0, 9f1, 9f2a and 11a to 11d are specified in [Step specs](#step-specs) below. Steps 9c to 9e, 9f2b, 9f2c, 9f3, 9f4 and 10 are specified the same way, each in a document change of its own, before they start; until then their rows say only what they must prove. Steps 11a to 11d are built after 9b and before 9c ([Steps 11a to 11d](#steps-11a-to-11d-playing-and-saving)), and 9f0 to 9f4 after 11d. Step 8 was dropped after 7h. emu64's static lists are the executable's own data, which the importer does not read, so compiling them at import would mean finding each list's program again in another process, by lists that are arrays in the game's code, 988 of them file-local, and the frame hash, which names retained meshes by their handles, would change with the order they are made. After 7h it would save little: over the port's measured run, two runs with each task timed, the 281 static lists compiled take 2.3 to 2.4 ms in all, 0.6 ms of it making their meshes and models on the device, and the longest task, the town's load, 2.5 to 4.1 ms, against 26 ms before 7h, of which 0.3 to 0.4 ms is compiling and 1.2 to 2.5 ms making its textures. The lists compile at first use, and the kit keeps each program by its list ([rendering.md](rendering.md), Retained models; [decisions.md](decisions.md) D43). Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
 **Exit:**
 
@@ -2903,7 +2905,10 @@ So a frame's time moves to its submit, in core, and the measured runs present at
 **9f: input replays.** Input replays and the town replay the M6 exit measures, and the frame-rate sweep's requirement 1 through state dumps ([decisions.md](decisions.md) D31) at each rate, uncapped and with interpolation off. It also gives the identity and marks 9b leaves to the town replay (Step 9b, Leaves out). 9f's survey found that no test has an input source. Headless, the port starts no input module, and `ac_port_window` runs offscreen with no device events, so no test gets past the title's Start. The step is four, in this order, each specified in a document change of its own before it starts, after 9f0 and before 9c:
 
 - **9f1: replay scripts and the town replay, headless,** specified in full in [Step 9f1](#step-9f1-replay-scripts-and-the-town-replay) below. A host tool builds a recording from a script, and the port replays it headless. The town replay is a script in the port's tests.
-- **9f2: replays in a window.** Deterministic runs paced by the wall clock, so that a game played in a window records what a headless replay reproduces. Recordings that carry their start: the program and build, the calendar, the port's data such as its random seed, the settings, and the saves, seeded into a memory store. The port's `--record`, and `--replay` under `--window`. Settings changed during a run, among them the clock offset, recorded with their tick. Proved by a recording made in `--window` offscreen with the synthetic backend's device events, which replays headless to the same line, and by a town saved in `--window` that loads after a restart.
+- **9f2: replays in a window.** Deterministic runs paced by the wall clock, so that a game played in a window records what a headless replay reproduces. 9f2's survey found it three steps of different risk, so it is three, in this order, each specified in a document change of its own before it starts:
+  - **9f2a: deterministic windows,** specified in full in [Step 9f2a](#step-9f2a-deterministic-windows) below. Virtual time paced by the host clock, frames timed on the runtime's clock, and the port's `--replay` under `--window`. Proved by the town replay in a window, which gives the headless replay's lines.
+  - **9f2b: recording live input.** A device script, which feeds the input module device events at given retraces as a window's pump would, so that a test plays through the window's devices, bindings and profile. The port's `--record`, under `--window`. Recordings that carry their start: the program and build, the packages, the calendar, the settings and the port's data, such as its random seed. Settings changed during a run recorded with their tick, and the clock offset applied at a tick instead of at once, which 9f2's survey found reaches the game mid-tick (`time.cpp`, `cpu.cpp`). Host devices kept out of a test's recording. Proved by a recording made in `--window` offscreen from a device script, which replays headless and in `--window` to the recording run's line.
+  - **9f2c: saves in replays.** Recordings that carry the saves, and replays on a memory store seeded from them, never the player's. The card's busy result as a dispatch point in deterministic mode, without which a headless run with a card hangs in `m_card.c`'s wait for the card's space. The port's save faults that 9f2's survey found: `famicom.arc`'s three icons, whose headers are left in the console's byte order and crash the save, and the banner's and icon's palettes, copied 0x200 bytes long from shorter ones, which puts a host pointer in the town file. Proved by a town saved in `--window` that loads after a restart, and by the save's recording, which replays headless to the same line and card files.
 - **9f3: state hashes and dumps.** `sl_state_add` and a hash of the registered state at each tick, the port's registrations, `--state-hashes`, `--dump-tick` and a symbol manifest, and `--measure` with `--replay`. Proved by the town replay's hashes, the same headless, at 144 Hz and 360 Hz, uncapped and with interpolation off; by a planted change found at its tick and named; and by windows resized from 4:3 to 16:9 and 21:9 during a replay in `--window`, which change no hash while the letterbox follows each size. What a resize does to the layout, the 3D view's vertical field of view and the 2D layer's anchors, is 9c's and 9d's, proved on the same replay.
 - **9f4: 9b's leftovers.** The identity and marks 9b leaves to the town replay, with the replay extended to the river, the beach, a door and a tree; the replay's date is decided in its spec. Proved by the sweep at 144 Hz and 360 Hz on the town replay, with zero unexplained snaps and nothing stray, and goldens taken with `--replay`.
 
@@ -4536,6 +4541,137 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **The port's NOTES.md:** `--replay`; the town replay, its milestones and what it reaches; Input (headless): the module runs only with `--replay`; the tests.
   - **The port's README.md:** the usage line.
   - **roadmap.md:** row 9f1 done; "Steps 2a to 7h, 9a, 9b, 9f0, 9f1 and 11a to 11d are specified".
+
+#### Step 9f2a: deterministic windows
+
+- **Does:** a window can run deterministic. The run is the one a headless run makes from the same start and input, frame for frame, while the player watches it at the game's speed. Two changes in sonarlib and one in the port:
+  1. **Paced virtual time.** `sl_runtime_desc` gains `paced`. With `deterministic`, a wait that moves virtual time to a deadline first waits for the host clock to reach that deadline's time on the run's schedule. Virtual time still moves only to deadlines, so the game observes what an unpaced run gives it. Only when it happens on the host changes.
+  2. **Frames on the runtime's clock.** `sl_window_frame_begin` returns the frame's time on the runtime's clock, which `sl_clock_alpha` takes. In real time that is the host's time, as today.
+  3. **The port's `--replay` under `--window`.** The run is deterministic and paced, from the headless run's start: the headless calendar, no cards, and os's settings at their defaults. It ends at the replay's end with the replay line and the window line. `--unpaced` runs it as fast as it can, for tests.
+- **Why:**
+  - **A window run is real time.** Its game reads the host's time through `OSGetTime`, the alarms, the audio device and the retraces, so two window runs of one replay differ. 9f2's survey ran a 3400-tick replay that loads a saved town, twice in a window, in real time:
+    - Both runs reached the town at tick 3163, one tick after the headless run.
+    - Their frame hashes, GX bytes and sound differed from each other's and from the headless run's. They wrote the card 14 and 16 times, against 8 headless, and loaded the town on the host's date.
+    - They reached the title's demo earlier than headless and the Chief's talk later. The boot's menu waits up to 5 s of `OSGetTime` (`initial_menu.c`). On the window's slow first frames that wait likely ends in fewer ticks.
+  - **A deterministic window today runs unpaced.** Game-thread mode refuses nothing, so the game runs as fast as the host lets it. A player cannot watch that. Live input would land in whichever partition is open, so it cannot be recorded (9f2b).
+  - **Alpha needs one clock.** `sl_window_frame_begin` returns the host's time, and `sl_clock_alpha` compares it with the ticks' times on the runtime's clock. In virtual time the two clocks differ.
+  - **The jump holds the runtime's lock.** A host wait at that point would stall the main thread's alpha, pause and tick queries for up to a retrace.
+- **Found by a prototype** (never committed). The port's `--replay` was allowed under `--window`. The run was deterministic at the headless calendar, with no save store, no cards and os's settings unbound. The audio device ran at the console's rate, and `stop_at_limit` told the present loop to end. The library was unchanged, so the run was unpaced. The town replay, offscreen on lavapipe, ran twice:
+  - Both runs' play lines at tick 557 and replay lines at tick 24001 were the headless run's, byte for byte. That covers the frame hash `a76b6a2c0c2453ee`, the GX counts, and the sound's frames and hash. So the GPU sink's frames hash as the null sink's, and the device sink at the console's rate carries the null sink's samples.
+  - Each run took 70 to 75 s, against 9 s headless.
+  - `stop_at_limit`, kept as a retrace callback that no longer exits, printed the replay line again at each retrace until the loop ended. Here it prints once.
+  - A gamepad plugged into the host appeared as a device. A replay holds the partitions, so live input waits behind it. A test that records (9f2b) must keep the host's devices out.
+- **Read in source:**
+  - **One place moves virtual time.** It is `Runtime::wait`'s virtual branch, at a fixed point:
+    - it holds the CPU;
+    - it computes the deadline again;
+    - it jumps (`clock_.sleep_until`), with the runtime's lock held throughout.
+
+    The idle driver (`idle_retrace`) waits through it too. So one place paces the ticks, the retraces, the alarms and the idle driver. `block` shows the pattern for a host wait: lock released, sleep, lock taken again.
+  - **A wait for a deadline is at most a retrace ahead.** The deadline is the next retrace's, the next tick's or the caller's, whichever is earliest. Retraces never run ahead of the ticks (`runtime.h`).
+  - **What the game observes, beyond input and settings, already follows virtual time:**
+    - **Audio** with alarm pacing runs a fixed number of frames a tick in deterministic mode. The device sink drops a frame's output while more than twice the latency is queued, and plays silence when dry (`audio.h`, Pacing). `sl_audio_get_mix_stats` counts the output at the output rate before the sink drops anything (`Engine::count_output`). So with the console's rate as the output rate, the stats are the null sink's.
+    - **fs** completes reads at the boundary, at virtual time.
+    - **Render's** waits delay only the host.
+  - **The window's limiter** schedules frame *n* at anchor + *n* periods. A frame up to one period late begins at once; one more than a period late starts a new schedule (`pacer.hpp`).
+  - **The two clocks.**
+    - `sl_window_frame_begin` returns the pacer's host time (`window.cpp`). Callers pass it to `sl_clock_alpha`, or to `sl_runtime_run`'s alpha, which take the runtime's clock (`runtime.h`).
+    - Callback mode refuses a window when deterministic (`sl_runtime_run`). Game-thread mode refuses nothing.
+  - **Settings no code registered** are kept as they are and written back unchanged (`settings.h`). So a run that leaves os's settings unbound keeps the player's.
+  - **The port** (`main.c`):
+    - `window` decides both deterministic flags and the calendar.
+    - `--replay` with `--window` is a usage error.
+    - `stop_at_limit` is registered only headless.
+    - Under `--window` the run opens the save store, binds os's settings and the cards' settings, and starts the audio device at its own rate.
+    - `check_assignments` refuses a `--set` that names a setting nothing registers.
+- **Settled here:**
+  - **`paced`.** `sl_runtime_desc` gains `int32_t paced`. Nonzero needs `deterministic`; otherwise `sl_runtime_start` returns `SL_ERROR_INVALID_ARGUMENT`. `sl_os_desc` gains nothing, since os reads the same virtual time.
+  - **The schedule.** A paced run keeps an offset, host time minus virtual time, set when the runtime starts. A deadline's host time is the deadline plus the offset.
+  - **The wait.** In the virtual branch, before the fixed point opens, the run checks the deadline's host time. If it is still ahead of the host, the run sleeps on the host until then, with the runtime's lock released and the CPU not held. It then goes round the loop again: running, paused, ticks due and the deadline are checked anew.
+    - Once the CPU is held, the deadline is computed again, as today. If its host time is still ahead, because another thread changed the clocks, the fixed point ends and the loop goes round.
+    - Virtual time never moves ahead of the schedule.
+    - A sleep lasts at most a retrace period, so `sl_runtime_stop` waits at most that long for it.
+  - **Late.** If the host is more than one retrace period past the deadline's host time at the jump, the schedule moves: the offset becomes host now minus the deadline. The run then slows instead of hurrying through the time it missed, as the window's limiter does. Up to one period late, time jumps at once and the schedule holds.
+  - **Pause.** Resuming sets the offset again, so a paced run never catches up its paused time.
+  - **Real time and unpaced runs** do not change.
+  - **Frames.** `sl_window_frame_begin` returns the frame's time on the runtime's clock:
+    - in real time, the host's;
+    - in a paced run, the host's minus the offset;
+    - in an unpaced run, `sl_runtime_time_ns`;
+    - with no runtime running, the host's.
+
+    Callers compute alpha from it as today. A paced run's alpha is then that of the time the image is shown.
+  - **Callback mode** still refuses a window when deterministic (Leaves out).
+  - **The port's options:**
+    - `--replay` goes with `--window`. `--goldens`, `--measure`, `--diff` and `--reference` stay refused with `--replay`. `--user-dir`, `--set`, `--ticks`, `--validate` and `--qrand-seed` go with it.
+    - `--unpaced`: only with `--window` and `--replay`; anywhere else it is a usage error.
+  - **A window replay starts as the headless run does:**
+    - The runtime and os are deterministic, the runtime paced unless `--unpaced`.
+    - The calendar is the headless one, 2001-12-14 12:00.
+    - No save store, and no card bound to a slot, so the slots are empty, as headless.
+    - `sl_os_settings_bind` is not called, so os's settings stay at their defaults, as headless. The player's stay in the settings file unchanged.
+    - The window's, the audio's and the input's settings, the overlay, `--user-dir` and `--set` act as in any window run. A `--set` naming one of os's settings or the cards' is a usage error, as one naming a setting nothing registers is.
+  - **Audio:** the device sink, with the console's rate, 32029 Hz, as its output rate. The line's audio fields are then the headless run's. The platform resamples to the device.
+  - **Input:** the window's `sl_input_init`, once. The replay starts on the game thread before the runtime, as headless. Live input, a keyboard or a gamepad, waits behind the replay.
+  - **The end:**
+    - `stop_at_limit` is registered for every replay.
+    - At the replay's end it prints the replay line once. Headless, it then exits as today. In a window it sets a flag that the present loop reads.
+    - The loop then ends: the settings are saved, the window line is printed, and the run exits 0.
+    - With `--ticks`, or when the window is closed, a window replay ends as any window run does, with the window line.
+  - **Other window runs stay real time.** Deterministic mode delivers interrupts only at fixed points, and how play runs that way is not measured. 9f2b measures it with its recording runs, and decides for them.
+- **Files:**
+  - **sonarlib:**
+    - `include/sonar/runtime.h`: `paced`, and deterministic mode's paragraph;
+    - `include/sonar/window.h`: `sl_window_frame_begin`'s time;
+    - `src/core/runtime/runtime.hpp`, `runtime.cpp`: the schedule, the wait, the late rule, resume, and the host-to-runtime time;
+    - `src/core/runtime/runtime_api.cpp`: `paced`;
+    - `src/core/runtime/window.cpp`: `frame_begin`;
+    - `tests/unit/core/runtime_test.cpp`, `tests/unit/core/window_test.cpp`;
+    - `docs/time-and-interpolation.md`, `docs/platform.md`, `docs/roadmap.md`.
+  - **The port:**
+    - `port/adapter/main.c`;
+    - `port/tests/title_replay.txt`, `port/tests/window_replay_test.cmake`;
+    - `port/CMakeLists.txt`;
+    - `port/NOTES.md`, `port/README.md`.
+- **Leaves out:**
+  - **Recording live input,** the device script, `--record`, a recording's start, settings with their tick, the clock offset at a tick, and host devices kept out of tests: 9f2b.
+  - **Saves in replays,** the memory store seeded from them, the card's busy result and the port's save faults: 9f2c. Until then a window replay has no cards, as a headless one has none.
+  - **Callback mode's window in deterministic mode.** No program needs it yet. Its loop waits for images in `sl_window_frame_begin` between virtual waits, and making that work is specified when a program needs it.
+  - **Window runs without a replay** stay real time (above).
+- **Proof:**
+  - **`core_runtime`** gains cases on a virtual clock paced by a host clock of the test's own. Its sleep moves it to the time asked, and the test can move it ahead:
+    - "a paced run's virtual time is the unpaced run's": the same ticks, retraces, tick hooks and partitions, at the same virtual times, as an unpaced run;
+    - "a paced run moves time no earlier than its schedule": at each jump the host clock has reached the deadline plus the offset;
+    - "a paced run more than a period late moves its schedule": with the host moved half a period ahead, the next jumps come at once and the offset holds. With it moved three periods ahead, the offset becomes host now minus the deadline;
+    - "resume sets a paced run's schedule again": the host moved a second ahead while paused, and the next tick's host time is a tick after the resume;
+    - "a paced wait leaves the runtime free": while the tick thread sleeps on the host, another thread's `alpha`, `pause`, `resume` and `current_tick` return, and `stop` returns within the sleep;
+    - "the C API refuses paced without deterministic": `sl_runtime_start` returns `SL_ERROR_INVALID_ARGUMENT`.
+  - **`core_window`** gains "a frame's time is on the runtime's clock":
+    - in real time it is the host's, as before;
+    - with a paced deterministic runtime it is within one tick of `sl_runtime_time_ns`, and `sl_clock_alpha` of it lies in [0, 1];
+    - with no runtime it is the host's.
+  - **`ac_port_window_replay`,** new, skipped without the disc or lavapipe, as `ac_port_window` is. It runs offscreen, on the dummy audio driver:
+    - `sl-replay` builds the town replay and `port/tests/title_replay.txt`. That script is `ticks 1200`, `0 0 connect` and `1000 0 press start 6`: the title, Start, and scene 28 at tick 1060.
+    - The town replay runs headless, then under `--window --unpaced`. The window run exits 0. Its play line and its one replay line are the headless run's. Its window line follows, with no cards.
+    - The title replay runs headless, then under `--window`, paced. The window run exits 0, its replay line is the headless run's with scene 28, and it takes no less than 20 s, 1200 ticks at 60000/1001 Hz.
+    - Each of these is a usage error: `--unpaced` without `--replay`, or without `--window`; and a window replay with `--set sonar.system.progressive_scan=true`.
+  - **Unchanged:**
+    - `ac_port_replay`, and `ac_port_window`, whose runs stay real time;
+    - the port's other lines, its goldens and `ac_seam_audit`'s counts;
+    - sonarlib's other tests.
+  - **The decomp still matches:** `ninja` in the port's clone reaches `build/GAFE01_00/ok`.
+- **Gates:** sonarlib's dev, ci-clang and clang-format; the port's `ctest` against sonarlib's master, with the disc, Dolphin and lavapipe, none skipped and the goldens unchanged; the decomp matching.
+- **Docs:**
+  - **runtime.h:** `paced`. The deterministic mode paragraph gains paced runs.
+  - **window.h:** `sl_window_frame_begin` returns the runtime's clock.
+  - **time-and-interpolation.md:** the window's frame time on the runtime's clock, and a paced run's schedule with its late rule.
+  - **platform.md:**
+    - Deterministic mode gains paced runs: presentation, audio output and input sampling stay on the host, and virtual time follows it.
+    - The audio row says what `audio.h` says: a fixed number of frames a tick, with the device's drift dropped or filled with silence, not resampled.
+    - Replay scripts' last paragraph names 9f2b and 9f2c.
+  - **The port's NOTES.md:** `--replay` in a window and its start; the window replay test.
+  - **The port's README.md:** the usage line with `--unpaced`.
+  - **roadmap.md:** row 9f2a done; "Steps 2a to 7h, 9a, 9b, 9f0, 9f1, 9f2a and 11a to 11d are specified".
 
 ## M7: JSystem and Twilight Princess
 

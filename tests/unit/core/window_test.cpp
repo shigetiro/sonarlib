@@ -341,6 +341,61 @@ TEST_CASE("window: a window's pacing paces callback mode") {
     sl_shutdown();
 }
 
+TEST_CASE("window: a frame's time is on the runtime's clock") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 16;
+    desc.height = 9;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+
+    // With no runtime and in real time, the host's.
+    for (int run = 0; run < 2; ++run) {
+        sl_runtime_desc rd{};
+        if (run == 1)
+            REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+        const uint64_t before = sl_time_now_ns();
+        const uint64_t frame = sl_window_frame_begin(window);
+        CHECK(frame >= before);
+        CHECK(frame <= sl_time_now_ns());
+        CHECK_EQ(sl_window_present(window, 1.0f), SL_OK);
+        sl_runtime_stop();
+    }
+
+    // Unpaced deterministic: the runtime's time, never 0.
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    CHECK_EQ(sl_window_frame_begin(window), uint64_t{1});
+    REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
+    CHECK_EQ(sl_window_frame_begin(window), sl_runtime_time_ns());
+    sl_runtime_stop();
+
+    // Paced: the virtual time the host's falls at, at or after the tick just begun and, but for what the frame
+    // waited, within one tick of it.
+    rd.paced = 1;
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    const uint64_t tick_ns = sl_rate_period_ns(sl_clock_rate()) + 1;
+    for (int i = 0; i < 5; ++i) {
+        REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
+        const uint64_t now = sl_runtime_time_ns();
+        const uint64_t before = sl_time_now_ns();
+        const uint64_t frame = sl_window_frame_begin(window);
+        const uint64_t waited = sl_time_now_ns() - before;
+        CHECK(frame >= now);
+        CHECK(frame - now <= tick_ns + waited);
+        const double alpha = sl_clock_alpha(frame);
+        CHECK(alpha >= 0.0);
+        CHECK(alpha <= 1.0);
+        CHECK_EQ(sl_window_present(window, static_cast<float>(alpha)), SL_OK);
+    }
+    sl_runtime_stop();
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
 TEST_CASE("window: a pushed key reaches input") {
     start();
     // The keyboard appears before input starts; input gets it at the first pump after it starts.

@@ -1,6 +1,7 @@
 #include "runtime/window.hpp"
 
 #include "input/input.hpp"
+#include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
 #include <platform/platform.hpp>
@@ -818,7 +819,9 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         return 0;
     // Settings that rebuild what frames use change between frames, all together.
     settings_apply(SL_SETTING_APPLY_FRAME);
-    return w->pacer.wait_for_present();
+    // On the runtime's clock, where alpha is computed; never 0, which names a stale window. Virtual time starts at
+    // 0, so an unpaced run's first frames could otherwise read as one.
+    return std::max<uint64_t>(runtime_frame_time(w->pacer.wait_for_present()), 1);
 }
 
 sl_result WindowSystem::present(sl_window window, float alpha) {

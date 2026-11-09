@@ -31,6 +31,11 @@
    keeps moving while every game thread waits, as the console's video interrupt kept coming while its CPU idled,
    so a game whose threads all wait on each other runs on with nothing woken instead of hanging. A thread in a
    blocking host call (sl_os_token_release) holds time until it returns, and so does a tick thread outside os.
+   A paced run (sl_runtime_desc.paced) is the same run at the game's speed, for a window: before time moves to a
+   deadline it waits for the host clock to reach that deadline's time on the run's schedule, which starts with the
+   runtime and again at each resume, and moves to a jump more than one retrace late (time-and-interpolation.md,
+   Paced runs). The game observes only virtual time, so it runs as unpaced, only slower; a window's frames are
+   timed on virtual time too (sl_window_frame_begin).
 
    Game threads (os.h). Start os before the runtime and stop it after. A game thread blocked in a wait gives up the
    CPU token, so the game's other threads run, and takes it back before returning. Each retrace raises an
@@ -71,6 +76,8 @@ typedef struct sl_runtime_desc {
     uint32_t catch_up_limit;
     /* Nonzero: virtual time (deterministic mode). Must match os's mode when os is started. */
     int32_t deterministic;
+    /* Nonzero: a deterministic run paced by the host clock (Deterministic mode, above). Needs deterministic. */
+    int32_t paced;
 } sl_runtime_desc;
 
 typedef struct sl_tick_info {
@@ -84,7 +91,8 @@ typedef struct sl_tick_info {
 
 /* Starts the clocks and begins tick 0 on the calling thread, which becomes the tick thread. NULL means every
    default. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when running,
-   SL_ERROR_INVALID_ARGUMENT for an invalid rate or mode, or a deterministic setting that differs from os's.
+   SL_ERROR_INVALID_ARGUMENT for an invalid rate or mode, a deterministic setting that differs from os's, or paced
+   without deterministic.
    The thread that owns the ticks: the main thread, or in game-thread mode the game thread that runs the game's
    main, which leaves the main thread to present. */
 SL_API sl_result sl_runtime_start(const sl_runtime_desc* desc);

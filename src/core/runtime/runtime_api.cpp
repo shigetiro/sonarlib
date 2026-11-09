@@ -387,6 +387,8 @@ void stop(State& s) {
 
 void runtime_shutdown() { stop(state()); }
 
+uint64_t runtime_frame_time(uint64_t host_ns) { return state().runtime.frame_time(host_ns); }
+
 } // namespace sonar
 
 using namespace sonar;
@@ -408,6 +410,9 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (os && (sl_os_is_deterministic() != 0) != deterministic)
         return SL_ERROR_INVALID_ARGUMENT;
+    // Pacing schedules virtual time on the host, and real time is the host's already.
+    if (desc->paced && !deterministic)
+        return SL_ERROR_INVALID_ARGUMENT;
     Runtime::Desc rd;
     rd.tick.rate = desc->tick_rate;
     rd.tick.mode = desc->tick_mode == SL_TICK_VARIABLE ? TickClock::Mode::variable : TickClock::Mode::fixed;
@@ -418,6 +423,7 @@ sl_result sl_runtime_start(const sl_runtime_desc* desc) {
         if (!os)
             deterministic_time().set(0);
         rd.clock = virtual_clock(deterministic_time());
+        rd.paced = desc->paced != 0;
     }
     rd.hooks.tick = run_tick_boundary;
     rd.hooks.tick_locked = begin_input_tick;

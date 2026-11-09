@@ -18,6 +18,13 @@
 // library's idle driver moves time one retrace at a time with idle_retrace(), as the tick thread's own retrace
 // wait would, whenever its hooks say nothing else can run.
 //
+// Paced runs (time-and-interpolation.md, Paced runs). A virtual clock paced by a host clock keeps a schedule:
+// virtual time t falls at host time t + offset, the offset set at start. A wait that would move time to a
+// deadline first sleeps, without the lock and holding no more of the CPU than before, until the host reaches the
+// deadline's time, at most one retrace period per sleep, then goes round. Time still moves only to deadlines, so
+// the run is the unpaced run's; only when it happens on the host changes. A jump more than one retrace period
+// late moves the schedule to it, and resume sets it again, so the run never hurries through time it missed.
+//
 // Normal mode. While the tick thread waits outside the runtime, the same driver fires each retrace at its wall
 // deadline with realtime_retrace(), beginning ticks as they fall due, whenever its hooks say the tick thread waits.
 //
@@ -95,6 +102,9 @@ class Runtime {
         sl_rate video_rate = {0, 0}; // zero: 60000/1001
         Clock clock;
         Hooks hooks;
+        // With a virtual clock: wait for host before each move of time (Paced runs). Ignored with a host clock.
+        bool paced = false;
+        Clock host;
     };
 
     Runtime() = default;
@@ -182,6 +192,9 @@ class Runtime {
     double alpha(uint64_t present_ns) const;
     // When the next tick is due on the runtime's clock; UINT64_MAX while paused or stopped. Any thread.
     uint64_t next_tick_deadline() const;
+    // A frame presented at host_ns, on the runtime's clock, for alpha: host_ns with a host clock, host_ns less
+    // the schedule's offset in a paced run, now() in an unpaced one, and host_ns when stopped. Any thread.
+    uint64_t frame_time(uint64_t host_ns) const;
 
   private:
     using Lock = std::unique_lock<std::mutex>;
@@ -206,6 +219,11 @@ class Runtime {
     // Ends the open fixed point, if any: delivers what fired, runs the tick hook for tick when one is given, then
     // releases the CPU.
     void end_fixed_point(Lock& lock, const Tick* tick = nullptr);
+    // Ends a fixed point opened with nothing moved since: releases the CPU, delivering nothing.
+    void cancel_fixed_point(Lock& lock);
+    // A paced run's sleep for deadline's host time, at most one retrace period, without the lock. True when it
+    // slept, so the clocks may have changed; false when the time has come, or the run is unpaced.
+    bool pace(Lock& lock, uint64_t deadline);
     void notify() {
         ++epoch_;
         changed_.notify_all();
@@ -220,6 +238,11 @@ class Runtime {
     RetraceClock retrace_clock_;
     Clock clock_;
     Hooks hooks_;
+    // A paced run: its host clock, and its schedule, virtual time t at host time t + offset_ (modulo 2^64).
+    bool paced_ = false;
+    Clock host_;
+    uint64_t offset_ = 0;
+    uint64_t period_ns_ = 0; // one retrace: the longest paced sleep, and how late a jump runs on schedule
     std::thread::id tick_thread_;
     uint64_t epoch_ = 0;
     uint32_t inside_ = 0;     // threads inside a wait or the tick hook
@@ -240,5 +263,7 @@ class Runtime {
 
 // Stops the library's runtime, for sl_shutdown.
 void runtime_shutdown();
+// A frame presented at host_ns, on the library's runtime's clock (Runtime::frame_time), for the window.
+uint64_t runtime_frame_time(uint64_t host_ns);
 
 } // namespace sonar

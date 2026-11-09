@@ -85,7 +85,7 @@ ticks 2000
   - a value outside its axis's range.
 - **Exits.** 0 when the recording is written, with `sl-replay: <recording>: <ticks> ticks, <retraces> retraces, <events> events`. 1 when the script is refused, or a file cannot be read or written, with `sl-replay: <file>: <reason>`; no recording is then left. 2 on wrong arguments. The recording's bytes are the input module's own writer's, written once the whole script is read.
 
-Recording live input, a recording's start (the program, the calendar, the port's data, settings and saves) and settings changed with their tick come with the paced deterministic mode ([roadmap.md](roadmap.md), step 9f2).
+A replay plays in a window as it does headless, paced ([roadmap.md](roadmap.md), step 9f2a). Recording live input, a recording's start (the program, the calendar, the port's data and settings) and settings changed with their tick come in step 9f2b; saves in replays in step 9f2c.
 
 ## Files
 
@@ -295,12 +295,12 @@ In normal play, interrupt context follows real time: the audio device's clock, t
 |---|---|
 | `sl_os_ticks` and the calendar | Advance by exactly one tick's worth of console time per tick, from the date and time recorded with the replay |
 | Alarms | Fire at their virtual time, at fixed points within the tick |
-| Audio frame callback | A fixed, rational number of audio frames per tick. The mixer output is resampled to the device, so the game never sees device timing. |
+| Audio frame callback | A fixed, rational number of audio frames per tick, so the game never sees device timing. The device's drift from virtual time is dropped or filled with silence, not resampled ([audio.h](../include/sonar/audio.h), Interrupt context). |
 | Retrace callbacks | At fixed points within the tick |
 | Read and card completions | At the next tick boundary |
 | Depth and occlusion query results | After the port's fixed delay in ticks ([rendering.md](rendering.md)) |
 
-Presentation, audio output and input sampling stay on real time. Only what the game can observe moves. Presentation still decides nothing the game sees: the frames a release waits for change only at tick boundaries, so which handle a create returns after a release follows the ticks ([rendering.md](rendering.md)).
+Presentation, audio output and input sampling stay on real time. Only what the game can observe moves. A window shows a deterministic run paced ([time-and-interpolation.md](time-and-interpolation.md), Paced runs): virtual time waits for the host to reach each deadline's time on the run's schedule, so the run plays at the game's speed and is still the unpaced run, frame for frame. Presentation still decides nothing the game sees: the frames a release waits for change only at tick boundaries, so which handle a create returns after a release follows the ticks ([rendering.md](rendering.md)).
 
 Time keeps moving while every game thread waits, as the console's video interrupt kept coming while its CPU idled. When the tick thread waits in `os`, on a queue, a mutex, a condition, a sleep or a join, or is suspended, and no game thread is ready, running, in interrupt context or in a blocking host call, the runtime moves time to the next retrace exactly as the tick thread's own retrace wait would: due alarms fire, a tick begins if one falls due, the retrace's interrupt runs, and the threads it woke run. It repeats retrace by retrace until a game thread can run, so a boot that sleeps on its main thread, or a loader that waits there for an alarm, wakes at the first retrace fixed point at or after its time. A deadlock the game made, every game thread waiting on another, no longer hangs: time runs on with nothing woken. A thread in a blocking host call holds time until it returns, because when it returns depends on the host, and so does a tick thread outside `os`, which only it knows about. In normal mode, time is the host's and moves anyway, and the runtime fires the retraces on time while the tick thread waits in `os` ([time-and-interpolation.md](time-and-interpolation.md), The retrace clock).
 

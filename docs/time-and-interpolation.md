@@ -30,7 +30,7 @@ Every nested wait loop in the game works without change. Other waits for vertica
 2. `tick()` simulates one tick;
 3. `present(alpha)` draws an image between the two latest frames.
 
-`present_rate` paces images on its own event times, independent of the tick rate. When it is zero, the loop presents once after each tick at alpha 1. An uncapped loop presents as fast as it can, so only real time allows it: virtual time moves only to deadlines, and an uncapped loop has none. With a window, the window's pacing (below) paces the images instead: each waits in `sl_window_frame_begin`, the ticks due by the time it returns begin, and `present` draws at alpha for that time, so alpha matches when the image is shown. The window's clock is the host's, so this too is real time only. The example in `examples/tick30` simulates at 30 Hz in this mode, and the frame-rate sweep runs it at every presentation rate.
+`present_rate` paces images on its own event times, independent of the tick rate. When it is zero, the loop presents once after each tick at alpha 1. An uncapped loop presents as fast as it can, so only real time allows it: virtual time moves only to deadlines, and an uncapped loop has none. With a window, the window's pacing (below) paces the images instead: each waits in `sl_window_frame_begin`, the ticks due by the time it returns begin, and `present` draws at alpha for that time, so alpha matches when the image is shown. In deterministic mode the loop would wait for images on the host between virtual waits, so this too is real time only; a deterministic window runs in game-thread mode, paced (Paced runs, below). The example in `examples/tick30` simulates at 30 Hz in this mode, and the frame-rate sweep runs it at every presentation rate.
 
 ## The tick clock
 
@@ -51,6 +51,18 @@ The console raised a retrace interrupt at the video rate, and games run code on 
 - `kits/vi` gives a port the SDK's retrace interrupt ([decisions.md](decisions.md) D44). The glue defines `VIWaitForRetrace` on `sl_vi_wait_for_retrace`, which is `sl_retrace_wait`. The kit's runtime retrace callback does what the console's interrupt did (`vi.c:165-216`): the count goes up, the game's pre-retrace callback runs, the frame buffer and black flushed since the last retrace take effect, then the post-retrace callback runs and waiting threads wake. With os the callback runs in interrupt context, so the game's VI callbacks may call only non-blocking functions. `VIGetRetraceCount` is the runtime's retrace count, which `sl_runtime_start` begins at 1 and `sl_vi_init`, unlike `VIInit`, does not reset: there is one retrace clock.
 - In deterministic mode, retraces are virtual: exactly as many per tick as the rate says, independent of wall time. With `os`, retraces and ticks go on, one retrace at a time, while the tick thread waits in `os` and no game thread can run ([platform.md](platform.md), Deterministic mode), as the console's did while its CPU idled.
 - In normal mode, retraces keep their wall time. With `os`, while the tick thread waits in `os`, on a queue, a sleep or the like, the runtime's own thread fires each retrace at its deadline and begins each tick as it falls due, whatever the other game threads do, as the console's video interrupt came whatever its CPU did. A boot whose main thread waits on a queue for the retrace's messages, as Animal Crossing's does, runs in real time. The tick boundary's work runs holding the CPU, as the tick thread runs it holding its token.
+
+## Paced runs
+
+A deterministic run moves virtual time to each deadline at once, as fast as the host runs the game. A window shows the run at the game's speed by pacing it (`sl_runtime_desc.paced`). The run keeps a schedule on the host clock: virtual time *t* falls at host time *t* + offset, the offset taken when the runtime starts.
+
+- **The wait.** Before virtual time moves to a deadline, the thread moving it sleeps until the host reaches the deadline's time. It sleeps without the runtime's lock and before it holds the CPU, so the main thread's alpha, pause and queries never wait for it. A game thread keeps its CPU token meanwhile, so the game's other threads run when they would have, and the game sees only a slower host.
+- **The clocks may change.** A sleep lasts at most one retrace period, then the wait checks the clocks again, as another thread may have paused or changed the rate. The runtime's own thread, moving time while the tick thread waits in `os`, sleeps the same way, then checks again that no game thread can run.
+- **The same run.** Virtual time still moves only to deadlines, so a paced run is the unpaced one, tick for tick and retrace for retrace: its frames, sound, read completions and input partitions alike. Only when each happens on the host changes.
+- **Late.** The schedule follows the limiter's rule (below). A jump up to one retrace period late comes at once and keeps the schedule, so the run makes up a short stall. A jump more than one period late moves the schedule to it, the offset becoming host now minus the deadline, so the run goes on at the game's speed from there instead of hurrying through the time it missed.
+- **Pause.** Resuming sets the schedule again from now.
+
+A window's frames are timed on the runtime's clock (`sl_window_frame_begin`, below), so alpha places each image between ticks by the time it is shown.
 
 ## Input timing
 
@@ -90,7 +102,7 @@ Each window has its own pacing (`sl_window_set_pacing`). Its plan, the swap mode
 
 The limiter schedules frame *n* at anchor + *n* periods with exact rate arithmetic, so its average rate does not drift. A frame up to one period late begins at once and keeps the schedule; a frame more than one period late starts a new schedule instead of rushing frames out to catch up. A change of rate starts a new schedule too.
 
-`sl_window_frame_begin` applies pending frame-scope settings, then waits for the limiter and returns the frame's time on the host clock, for alpha. `sl_window_present` presents and records the frame. The pacer owns no loop and computes no alpha, and the present step is an interface the render module's swapchains implement in M2; until then a window presents its software surface.
+`sl_window_frame_begin` applies pending frame-scope settings, then waits for the limiter and returns the frame's time on the runtime's clock, for alpha: the host's in real time or with no runtime running, the host's less the schedule's offset in a paced run, and the runtime's own time in an unpaced deterministic run. `sl_window_present` presents and records the frame. The pacer owns no loop and computes no alpha, and the present step is an interface the render module's swapchains implement in M2; until then a window presents its software surface.
 
 The runtime records each presented frame's CPU time, GPU time, present interval, limiter wait and alpha, for the latest 256 frames per window (`sl_window_frame_records`). CPU time runs from the frame's start to its submission. GPU time is 0 until the render module's timestamp queries (M2). The overlay and the tests both read these records.
 

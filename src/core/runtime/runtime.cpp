@@ -55,6 +55,10 @@ sl_result Runtime::start(const Desc& desc) {
     clock_ = desc.clock;
     hooks_ = desc.hooks;
     const uint64_t now = clock_.now();
+    paced_ = desc.paced && clock_.is_virtual;
+    host_ = desc.host;
+    offset_ = paced_ ? host_.now() - now : 0;
+    period_ns_ = sl_rate_period_ns(video);
     tick_clock_ = TickClock(tick, now);
     retrace_clock_ = RetraceClock(video, RetraceClock::Mode::real_time);
     // First, so the counter includes each retrace by the time the game's callbacks run.
@@ -145,12 +149,24 @@ sl_result Runtime::wait(Lock& lock, bool drive, uint64_t until, Done done) {
             deadline = std::min({deadline, tick_clock_.next_deadline(), until});
         if (drive && clock_.is_virtual && deadline != UINT64_MAX) {
             // Virtual time moves only inside a fixed point, one per deadline. Holding the CPU let other threads run
-            // first, and they may have changed the clocks, so the deadline is computed again once held.
+            // first, and they may have changed the clocks, so the deadline is computed again once held. A paced run
+            // waits for the deadline's host time before the fixed point opens; one whose time is ahead again once
+            // held ends with nothing moved, and the wait goes round.
             if (fixed_ == Fixed::reached)
                 end_fixed_point(lock);
-            else if (fixed_ == Fixed::none)
-                begin_fixed_point(lock);
+            else if (fixed_ == Fixed::none) {
+                if (!pace(lock, deadline))
+                    begin_fixed_point(lock);
+            } else if (paced_ && static_cast<int64_t>(deadline + offset_ - host_.now()) > 0)
+                cancel_fixed_point(lock);
             else {
+                // More than a retrace late, the schedule moves to the jump, so the run slows instead of hurrying
+                // through the time it missed, as a window's limiter does.
+                if (paced_) {
+                    const uint64_t host_now = host_.now();
+                    if (static_cast<int64_t>(host_now - (deadline + offset_)) > static_cast<int64_t>(period_ns_))
+                        offset_ = host_now - deadline;
+                }
                 clock_.sleep_until(clock_.sleep_user, deadline);
                 fixed_ = Fixed::reached;
             }
@@ -174,6 +190,32 @@ void Runtime::begin_fixed_point(Lock& lock) {
     const bool held = hooks.hold_begin(hooks.user);
     lock.lock();
     held_ = held;
+}
+
+void Runtime::cancel_fixed_point(Lock& lock) {
+    const Hooks hooks = hooks_;
+    const bool held = held_;
+    fixed_ = Fixed::none;
+    held_ = false;
+    if (held) {
+        lock.unlock();
+        hooks.hold_end(hooks.user);
+        lock.lock();
+    }
+}
+
+bool Runtime::pace(Lock& lock, uint64_t deadline) {
+    if (!paced_ || deadline == UINT64_MAX)
+        return false;
+    const Clock host = host_;
+    const uint64_t now = host.now();
+    const uint64_t due = deadline + offset_;
+    if (static_cast<int64_t>(due - now) <= 0)
+        return false;
+    lock.unlock();
+    host.sleep_until(host.sleep_user, due - now > period_ns_ ? now + period_ns_ : due);
+    lock.lock();
+    return true;
 }
 
 void Runtime::end_fixed_point(Lock& lock, const Tick* tick) {
@@ -338,6 +380,14 @@ sl_result Runtime::idle_retrace() {
         return SL_ERROR_UNSUPPORTED;
     if (driving_ || idle_step_)
         return SL_ERROR_BUSY;
+    // A paced run's step sleeps for its deadline holding nothing, so a game thread that wakes meanwhile drives, and
+    // the driver checks again that nothing else can run before it steps.
+    ++inside_;
+    const bool slept = pace(lock, std::min(retrace_clock_.next_deadline(), tick_clock_.next_deadline()));
+    if (--inside_ == 0)
+        idle_.notify_all();
+    if (slept)
+        return running() ? SL_ERROR_BUSY : SL_ERROR_NOT_INITIALIZED;
     // Set before the hold, so a wait that would drive waits for the step instead; driving_ only once the check
     // passes, so a game thread waiting here with its token never keeps the hold from being taken.
     idle_step_ = true;
@@ -354,18 +404,9 @@ sl_result Runtime::idle_retrace() {
         result = wait(lock, true, UINT64_MAX, [&](uint64_t) { return retrace_clock_.count() >= target; });
         driving_ = false;
     }
-    if (fixed_ != Fixed::none) {
-        // No step: the hold ends with nothing moved or delivered.
-        const Hooks hooks = hooks_;
-        const bool held = held_;
-        fixed_ = Fixed::none;
-        held_ = false;
-        if (held) {
-            lock.unlock();
-            hooks.hold_end(hooks.user);
-            lock.lock();
-        }
-    }
+    // No step: the hold ends with nothing moved or delivered.
+    if (fixed_ != Fixed::none)
+        cancel_fixed_point(lock);
     idle_step_ = false;
     changed_.notify_all();
     if (--inside_ == 0)
@@ -460,6 +501,9 @@ void Runtime::resume() {
     if (!running() || !tick_clock_.paused())
         return;
     tick_clock_.resume(clock_.now());
+    // The schedule starts again from now, so a paced run never catches up its paused time.
+    if (paced_)
+        offset_ = host_.now() - clock_.now();
     notify();
 }
 
@@ -500,6 +544,13 @@ double Runtime::alpha(uint64_t present_ns) const {
 uint64_t Runtime::next_tick_deadline() const {
     std::lock_guard lock(mutex_);
     return running() ? tick_clock_.next_deadline() : UINT64_MAX;
+}
+
+uint64_t Runtime::frame_time(uint64_t host_ns) const {
+    std::lock_guard lock(mutex_);
+    if (!running() || !clock_.is_virtual)
+        return host_ns;
+    return paced_ ? host_ns - offset_ : clock_.now();
 }
 
 } // namespace sonar

@@ -195,8 +195,9 @@ SL_API sl_result sl_window_pump(void);
 SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
 
 /* Begins a presented frame: applies pending SL_SETTING_APPLY_FRAME settings, waits as the pacing's limiter
-   requires, and returns the frame's presentation time on the host clock: the time to compute alpha for. 0 for a
-   stale window. Main thread. */
+   requires, and returns the frame's presentation time on the runtime's clock (runtime.h), the time to compute
+   alpha for: the host's in real time or with no runtime running, the virtual time the host's falls at in a paced
+   run, and the runtime's time in an unpaced deterministic one. At least 1; 0 for a stale window. Main thread. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* Presents the frame and records it with its alpha. SL_ERROR_IO when the platform failed to present. Main
    thread. */

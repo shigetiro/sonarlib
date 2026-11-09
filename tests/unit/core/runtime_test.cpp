@@ -5,8 +5,11 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 using sonar::Runtime;
@@ -73,6 +76,87 @@ Runtime::Desc virtual_desc(VirtualTime& time, sl_rate tick_rate = {0, 0}) {
     Runtime::Desc desc;
     desc.tick.rate = tick_rate;
     desc.clock = sonar::virtual_clock(time);
+    return desc;
+}
+
+// A host clock of the test's own, for paced runs. A sleep moves it to the time asked; a blocking one waits for the
+// test to move it there instead, for at most a second, so a run that holds its lock fails instead of hanging.
+struct HostClock {
+    std::mutex mutex;
+    std::condition_variable moved;
+    uint64_t ns;
+    bool blocking = false;
+    bool sleeping = false;
+    int sleeps = 0;
+    uint64_t longest = 0; // the longest sleep asked for
+
+    explicit HostClock(uint64_t start_ns) : ns(start_ns) {}
+
+    uint64_t now() {
+        std::lock_guard lock(mutex);
+        return ns;
+    }
+    void advance(uint64_t by) {
+        std::lock_guard lock(mutex);
+        ns += by;
+        moved.notify_all();
+    }
+    int sleep_count() {
+        std::lock_guard lock(mutex);
+        return sleeps;
+    }
+    // Waits until a blocking sleep has begun, and returns its count.
+    int wait_sleeping() {
+        std::unique_lock lock(mutex);
+        moved.wait(lock, [&] { return sleeping; });
+        return sleeps;
+    }
+    bool is_sleeping() {
+        std::lock_guard lock(mutex);
+        return sleeping;
+    }
+
+    static uint64_t read(void* self) { return static_cast<HostClock*>(self)->now(); }
+    static void sleep_until(void* self, uint64_t deadline) {
+        HostClock& host = *static_cast<HostClock*>(self);
+        std::unique_lock lock(host.mutex);
+        ++host.sleeps;
+        host.longest = std::max(host.longest, deadline - host.ns);
+        if (host.blocking) {
+            host.sleeping = true;
+            host.moved.notify_all();
+            host.moved.wait_for(lock, std::chrono::seconds(1), [&] { return host.ns >= deadline; });
+            host.sleeping = false;
+        }
+        host.ns = std::max(host.ns, deadline);
+    }
+    sonar::Clock clock() { return {{read, this}, sleep_until, this, false}; }
+};
+
+// A paced run's virtual clock that records each jump's deadline with the host's time then.
+struct Jumps {
+    VirtualTime* time;
+    HostClock* host;
+    uint64_t deadlines[64] = {};
+    uint64_t hosts[64] = {};
+    int size = 0;
+
+    static void jump(void* self, uint64_t deadline) {
+        Jumps& jumps = *static_cast<Jumps*>(self);
+        if (jumps.size < 64) {
+            jumps.deadlines[jumps.size] = deadline;
+            jumps.hosts[jumps.size] = jumps.host->now();
+            ++jumps.size;
+        }
+        VirtualTime::jump(jumps.time, deadline);
+    }
+    sonar::Clock clock() { return {time->source(), jump, this, true}; }
+};
+
+Runtime::Desc paced_desc(VirtualTime& time, HostClock& host, sl_rate tick_rate = {0, 0}) {
+    Runtime::Desc desc = virtual_desc(time, tick_rate);
+    desc.paced = true;
+    desc.host = host.clock();
     return desc;
 }
 
@@ -408,6 +492,145 @@ TEST_CASE("input partitions interleave ticks and retraces in order") {
     }
 }
 
+TEST_CASE("a paced run's virtual time is the unpaced run's") {
+    Partitions runs[2];
+    uint64_t ends[2] = {};
+    for (int paced = 0; paced < 2; ++paced) {
+        VirtualTime time;
+        HostClock host(7000 * ms);
+        Runtime runtime;
+        Runtime::Desc desc = paced_desc(time, host, ntsc_20hz);
+        desc.paced = paced != 0;
+        desc.hooks.tick_locked = Partitions::tick;
+        desc.hooks.retrace = Partitions::retrace;
+        desc.hooks.user = &runs[paced];
+        REQUIRE_EQ(runtime.start(desc), SL_OK);
+        REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+        REQUIRE_EQ(runtime.wait_retrace(), SL_OK);
+        REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+        REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+        ends[paced] = time.now();
+        if (paced)
+            CHECK(host.sleep_count() > 0);
+        else
+            CHECK_EQ(host.sleep_count(), 0);
+        runtime.stop();
+    }
+    REQUIRE_EQ(runs[0].size, 14);
+    REQUIRE_EQ(runs[1].size, runs[0].size);
+    for (int i = 0; i < runs[0].size; ++i) {
+        CHECK_EQ(runs[1].points[i], runs[0].points[i]);
+        CHECK_EQ(runs[1].deadlines[i], runs[0].deadlines[i]);
+    }
+    CHECK_EQ(ends[1], ends[0]);
+}
+
+TEST_CASE("a paced run moves time no earlier than its schedule") {
+    VirtualTime time(5 * ms);
+    HostClock host(1000 * ms);
+    Jumps jumps{&time, &host};
+    Runtime runtime;
+    Runtime::Desc desc = paced_desc(time, host, ntsc_20hz);
+    desc.clock = jumps.clock();
+    REQUIRE_EQ(runtime.start(desc), SL_OK);
+    const uint64_t offset = 995 * ms;
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+        REQUIRE_EQ(runtime.wait_retrace(), SL_OK);
+    }
+    REQUIRE_EQ(jumps.size, 10);
+    // The host's sleeps here end on time, so every jump is on the schedule exactly.
+    for (int i = 0; i < jumps.size; ++i)
+        CHECK_EQ(jumps.hosts[i], jumps.deadlines[i] + offset);
+    CHECK_EQ(host.now(), time.now() + offset);
+    CHECK(host.longest <= sl_rate_period_ns(ntsc));
+    runtime.stop();
+}
+
+TEST_CASE("a paced run more than a period late moves its schedule") {
+    VirtualTime time;
+    HostClock host(1000 * ms);
+    Runtime runtime;
+    REQUIRE_EQ(runtime.start(paced_desc(time, host)), SL_OK);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    const uint64_t offset = 1000 * ms;
+    REQUIRE_EQ(host.now() - time.now(), offset);
+    const uint64_t period = sl_rate_period_ns(ntsc);
+
+    // Half a period late: the jump comes at once, and the next tick keeps the schedule.
+    host.advance(period + period / 2);
+    int sleeps = host.sleep_count();
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    CHECK_EQ(host.sleep_count(), sleeps);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    CHECK_EQ(host.now() - time.now(), offset);
+
+    // Three periods late: the jump comes at once, and the schedule moves to it.
+    host.advance(4 * period);
+    sleeps = host.sleep_count();
+    const uint64_t late = host.now();
+    Runtime::Tick tick;
+    REQUIRE_EQ(runtime.wait_tick(&tick), SL_OK);
+    CHECK_EQ(host.sleep_count(), sleeps);
+    const uint64_t moved = late - tick.wall_ns;
+    CHECK(moved > offset + 2 * period);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    CHECK_EQ(host.now() - time.now(), moved);
+    runtime.stop();
+}
+
+TEST_CASE("resume sets a paced run's schedule again") {
+    VirtualTime time;
+    HostClock host(1000 * ms);
+    Runtime runtime;
+    REQUIRE_EQ(runtime.start(paced_desc(time, host)), SL_OK);
+    REQUIRE_EQ(runtime.wait_tick(), SL_OK);
+    runtime.pause();
+    host.advance(1000 * ms);
+    const uint64_t resumed = host.now();
+    const uint64_t at = time.now();
+    runtime.resume();
+    Runtime::Tick tick;
+    REQUIRE_EQ(runtime.wait_tick(&tick), SL_OK);
+    CHECK_EQ(tick.index, uint64_t{2});
+    CHECK(host.sleep_count() > 0);
+    CHECK_EQ(host.now(), resumed + (tick.wall_ns - at));
+    runtime.stop();
+}
+
+TEST_CASE("a paced wait leaves the runtime free") {
+    VirtualTime time;
+    HostClock host(1000 * ms);
+    host.blocking = true;
+    Runtime runtime;
+    REQUIRE_EQ(runtime.start(paced_desc(time, host)), SL_OK);
+    std::atomic<sl_result> result{SL_OK};
+    std::thread frame([&] {
+        sl_result waited = SL_OK;
+        while (waited == SL_OK)
+            waited = runtime.wait_tick();
+        result = waited;
+    });
+    const int sleep = host.wait_sleeping();
+    // The tick thread sleeps on the host without the lock, so these return within its sleep.
+    CHECK_EQ(runtime.current_tick().index, uint64_t{0});
+    CHECK(runtime.alpha(time.now()) >= 0.0);
+    runtime.pause();
+    CHECK(runtime.paused());
+    runtime.resume();
+    CHECK(!runtime.paused());
+    CHECK(host.is_sleeping());
+    CHECK_EQ(host.sleep_count(), sleep);
+    // stop waits for the sleep, at most one retrace period of the host's.
+    std::thread stopper([&] { runtime.stop(); });
+    settle();
+    host.advance(sl_rate_period_ns(ntsc));
+    stopper.join();
+    frame.join();
+    CHECK_EQ(result.load(), SL_ERROR_NOT_INITIALIZED);
+    CHECK(host.longest <= sl_rate_period_ns(ntsc));
+}
+
 TEST_CASE("host time paces ticks and blocks around every sleep") {
     Runtime runtime;
     Hooks hooks;
@@ -492,4 +715,18 @@ TEST_CASE("the C API runs the tick boundary's work") {
     CHECK(!sl_runtime_is_running());
     CHECK_EQ(sl_tick_wait(nullptr), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_runtime_time_ns(), uint64_t{0});
+}
+
+TEST_CASE("the C API refuses paced without deterministic") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_OFF;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_runtime_desc desc{};
+    desc.paced = 1;
+    CHECK_EQ(sl_runtime_start(&desc), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(!sl_runtime_is_running());
+    desc.deterministic = 1;
+    REQUIRE_EQ(sl_runtime_start(&desc), SL_OK);
+    CHECK_EQ(sl_runtime_time_ns(), uint64_t{0});
+    sl_shutdown();
 }

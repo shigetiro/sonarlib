@@ -5240,7 +5240,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   5. **`sl_render_set_aspect` and `sl_render_set_scale` while following:** `SL_ERROR_BUSY`.
   6. **The port's `--resize`,** which resizes its window at a tick.
   7. **The port's window line,** which gains the main target's size.
-  8. **The port's window tests,** with the long runs at render scale 1 and the state run resized.
+  8. **The port's window tests,** with every run in a window but the first at render scale 1 and the state runs resized.
 - **Why:**
   - **Nothing follows a window.** The GPU sink takes its aspect and scale from `sl_render_desc` or from `sl_render_set_aspect` and `sl_render_set_scale` (`gpu_sink.cpp:3278-3292`). The window system calls neither, and Animal Crossing's port sets neither (`ac_port.c:1126-1135`). Its 1280 × 960 window shows a 640 × 480 target, scaled up, and a 16:9 window shows it between bars.
   - **Nothing resizes a window during a run.** The window system has no call for it, and a virtual window's image is made once, at its create (`window.cpp:433`). The resizes during a replay that 9f3b left to 9c need both.
@@ -5267,7 +5267,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - a virtual window takes it in pixels at once: its image is made again at the size, black until its next present, and `sl_window_get_info` and `sl_window_read_pixels` give the new size. When the image cannot be made the window keeps its size and image, and the call returns `SL_ERROR_OUT_OF_MEMORY`;
     - `SL_ERROR_INVALID_ARGUMENT` for a stale window, a side of 0, or a virtual window's side above 16384; `SL_ERROR_UNSUPPORTED` when the platform refuses.
   - **The port:**
-    - `--resize <tick> <width>x<height>`, with `--window`, up to 8, their ticks increasing: at the first pass of the main loop after the tick has begun, `sl_window_set_size` on the shown window, reported on stderr with the result. Refused without `--window`, past 8, out of order, or with a malformed size;
+    - `--resize <tick> <width>x<height>`, with `--window`, up to 8, their ticks increasing: at the first pass of the main loop after the tick has begun, `sl_window_set_size` on the shown window, reported on stderr as `ac_port: resize <tick> <width>x<height>: <result>`, the result in `sl_result_string`'s words, `ok` for `SL_OK`. Refused with the usage and exit 2 without `--window`, past 8, with a tick not above the one before, or with a malformed size, each side a whole number from 1;
     - the window line gains `target <width>x<height>` from `sl_render_get_target_size` after the last present;
     - the render description stays without a scale or an aspect: the settings decide them.
 - **Files:**
@@ -5282,7 +5282,7 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - `docs/rendering.md`, `docs/platform.md`, `docs/roadmap.md`.
   - **The port:**
     - `port/adapter/ac_port.c`;
-    - `port/tests/window_test.cmake`, `port/tests/window_replay_test.cmake`, `port/tests/state_test.cmake`;
+    - `port/tests/window_test.cmake`, `port/tests/window_replay_test.cmake`, `port/tests/record_test.cmake`, `port/tests/save_test.cmake`, `port/tests/state_test.cmake`;
     - `port/NOTES.md`, `port/README.md`.
 - **Leaves out:**
   - **The 3D views widened.** Without anchors every view is centered, so a 16:9 window shows the game at 4:3 in the middle of a widened target, between bars, as it does today. 9c2 marks the views.
@@ -5302,10 +5302,10 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
     - "following refuses the explicit calls": `sl_render_set_aspect` and `sl_render_set_scale` return `SL_ERROR_BUSY` from the bound window's first frame, and `SL_OK` again after it is destroyed, the target keeping its last size;
   - **`gpu_present`** (SDL's offscreen driver on lavapipe): a platform window bound to the settings, made at 640 × 480 and resized with `sl_window_set_size` to 854 × 480, gives a target of 854 × 480 from the present after `sl_window_get_info` shows the size. `sonar.video.mode` set to borderless then takes SDL's 1024 × 768 bounds, and the target becomes 1280 × 960, 4:3 at the automatic scale 2.
   - **Not tested:** a minimized window keeping the target. No driver the tests run on minimizes a window, so it is shown by review.
-  - **`ac_port_window`:** its first run keeps the defaults, and its window line ends with `target 1280x960`: the 1280 × 960 window at the automatic scale 2. Its other runs, and every run of `ac_port_window_replay`, `ac_port_record` and `ac_port_state` in a window, take `--set sonar.video.render_scale=1`, so lavapipe draws what it drew before and their time is as before.
-  - **`ac_port_state`'s window run** (9f3b's): with `--resize 6000 1280x720 --resize 12000 960x720 --resize 18000 1680x720` and render scale 1, its state hashes and replay line are the headless run's, and its window line ends with `target 1120x480`. The resizes on stderr report `SL_OK`.
+  - **`ac_port_window`:** its first run keeps the defaults, and its window line ends with `target 1280x960`: the 1280 × 960 window at the automatic scale 2. Its other runs that draw, and every run in a window of `ac_port_window_replay`, `ac_port_record`, `ac_port_save` and `ac_port_state`, take `--set sonar.video.render_scale=1`, so lavapipe draws what it drew before and their time is as before. Each test that reads the window line's end reads `target 640x480` after the cards. Among its runs that must exit 2 with the usage: `--resize` without `--window`, a ninth `--resize`, a tick not above the one before, and the sizes `640`, `640x`, `0x480` and `640x480x2`.
+  - **`ac_port_state`'s two window runs** (9f3b's), uncapped and with interpolation off: each with `--resize 6000 1280x720 --resize 12000 960x720 --resize 18000 1680x720` and render scale 1, its state hashes and replay line are the headless run's, and its window line ends with `target 1120x480`. Its stderr holds the three resizes' lines, each ending in `ok`.
   - **Unchanged:** sonarlib's other tests; the port's goldens and its other tests' lines.
-- **Gates:** sonarlib's dev, gpu, ci-clang and clang-format; asan and tsan on `core_window` and `gpu_window`; the port's `ctest` against sonarlib's master, with the disc, Dolphin and lavapipe, none skipped and the goldens unchanged.
+- **Gates:** sonarlib's dev, gpu, ci-clang and clang-format; asan on `core_window` and `gpu_window`, and tsan on `core_window`. The tsan preset has no gpu tier: in a tree with one, `gpu_window`'s cases pass and every report is of lavapipe's or SDL's own locks and memory, none of sonarlib's. The port's `ctest` against sonarlib's master, with the disc, Dolphin and lavapipe, none skipped and the goldens unchanged.
 - **Docs:**
   - **window.h:** `sl_window_set_size`; the settings; following in `sl_window_frame_begin`.
   - **render.h:** `SL_ERROR_BUSY` on `sl_render_set_aspect` and `sl_render_set_scale`.

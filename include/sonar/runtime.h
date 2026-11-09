@@ -170,7 +170,9 @@ typedef struct sl_loop_desc {
     int32_t uncapped;
     /* A window (window.h) whose pacing paces the images, instead of present_rate or uncapped. Each image waits in
        sl_window_frame_begin, the ticks due by the time it returns begin, present draws at alpha for that time, and
-       the loop then presents the window. Real time only. {0}: no window. */
+       the loop then presents the window. Bound with sonar.video.interpolation off (window.h), the loop presents
+       once after each tick, at alpha 1, instead; while the runtime is paused or the overlay is shown, at the
+       pacing, at alpha 1. Real time only. {0}: no window. */
     sl_window window;
     void* user;
 } sl_loop_desc;

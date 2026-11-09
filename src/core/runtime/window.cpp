@@ -12,8 +12,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <iterator>
+#include <mutex>
 
 namespace sonar {
 namespace {
@@ -63,12 +66,34 @@ bool valid_limit(sl_rate rate) { return sl_rate_is_valid(rate) || (rate.num == 0
 // The route sl_ui_init installs; outside the WindowSystem, so it outlives one.
 const EventRoute* g_route = nullptr;
 
+// What the render module says of its frames (window_frame_submitted and the rest), for wait_for_frame.
+struct FrameSignal {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool running = false;   // the render module runs
+    uint64_t submitted = 0; // the latest frame's serial
+    uint64_t resolved = 0;  // the latest serial sl_render_present resolved
+    uint64_t ticks_without_frame = 0;
+};
+
+FrameSignal& frame_signal() {
+    static FrameSignal signal;
+    return signal;
+}
+
+// The longest wait for a frame, so the window still pumps when no tick ends: when the tick thread waits on the
+// main thread, say.
+constexpr uint64_t max_frame_wait_ns = 100'000'000;
+// How often a wait for a frame looks at the runtime again, which a pause or a stop leaves standing still.
+constexpr auto frame_wait_slice = std::chrono::milliseconds(5);
+
 // The video settings (sl_window_settings_bind). Handles are looked up by key on each use rather than kept, since
 // sl_shutdown forgets every registration and its watches; a key that is not registered means unbound.
 namespace video_key {
 constexpr const char* mode = "sonar.video.mode";
 constexpr const char* pacing = "sonar.video.pacing";
 constexpr const char* frame_limit = "sonar.video.frame_limit";
+constexpr const char* interpolation = "sonar.video.interpolation";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -136,17 +161,30 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::frame_limit).id)
+    if (!sl_settings_find(video_key::frame_limit).id) {
+        sl_setting_desc desc{};
+        desc.key = video_key::frame_limit;
+        desc.type = SL_SETTING_INT;
+        desc.apply = SL_SETTING_APPLY_FRAME;
+        desc.label = "Frame limit";
+        desc.help = "The limiter's rate in Hz; 0 follows the display's refresh rate";
+        desc.default_int = frame_limit;
+        desc.min_int = 0;
+        desc.max_int = max_frame_limit;
+        sl_setting setting;
+        const sl_result result = sl_settings_register(&desc, &setting);
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::interpolation).id)
         return SL_OK;
     sl_setting_desc desc{};
-    desc.key = video_key::frame_limit;
-    desc.type = SL_SETTING_INT;
+    desc.key = video_key::interpolation;
+    desc.type = SL_SETTING_BOOL;
     desc.apply = SL_SETTING_APPLY_FRAME;
-    desc.label = "Frame limit";
-    desc.help = "The limiter's rate in Hz; 0 follows the display's refresh rate";
-    desc.default_int = frame_limit;
-    desc.min_int = 0;
-    desc.max_int = max_frame_limit;
+    desc.label = "Frame interpolation";
+    desc.help = "Blends the game's last two frames at each present; off shows each frame once, as the game drew it";
+    desc.default_int = 1;
     sl_setting setting;
     return sl_settings_register(&desc, &setting);
 }
@@ -204,6 +242,50 @@ struct TimeMap {
 } // namespace
 
 void set_event_route(const EventRoute* route) { g_route = route; }
+
+void window_frames_start() {
+    FrameSignal& f = frame_signal();
+    std::lock_guard lock(f.mutex);
+    f.running = true;
+    f.submitted = 0;
+    f.resolved = 0;
+    f.ticks_without_frame = 0;
+}
+
+void window_frames_stop() {
+    FrameSignal& f = frame_signal();
+    {
+        std::lock_guard lock(f.mutex);
+        f.running = false;
+    }
+    f.changed.notify_all();
+}
+
+void window_frame_submitted(uint64_t serial) {
+    FrameSignal& f = frame_signal();
+    {
+        std::lock_guard lock(f.mutex);
+        f.submitted = serial;
+    }
+    f.changed.notify_all();
+}
+
+void window_frame_resolved(uint64_t serial) {
+    FrameSignal& f = frame_signal();
+    std::lock_guard lock(f.mutex);
+    f.resolved = std::max(f.resolved, serial);
+}
+
+void window_tick_without_frame() {
+    FrameSignal& f = frame_signal();
+    {
+        std::lock_guard lock(f.mutex);
+        ++f.ticks_without_frame;
+    }
+    f.changed.notify_all();
+}
+
+bool WindowSystem::overlay_visible() { return g_route && g_route->visible && g_route->visible() != 0; }
 
 // ---- The surface target ---------------------------------------------------------------------------------------------
 
@@ -750,6 +832,7 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     bound_ = window;
     apply_video_mode();
     apply_video_pacing();
+    apply_video_interpolation();
     return SL_OK;
 }
 
@@ -759,6 +842,8 @@ void WindowSystem::video_changed(sl_setting setting) {
     else if (same(setting, sl_settings_find(video_key::pacing)) ||
              same(setting, sl_settings_find(video_key::frame_limit)))
         apply_video_pacing();
+    else if (same(setting, sl_settings_find(video_key::interpolation)))
+        apply_video_interpolation();
 }
 
 void WindowSystem::apply_video_mode() {
@@ -790,6 +875,11 @@ void WindowSystem::apply_video_pacing() {
     const int64_t hz = sl_settings_get_int(limit);
     const sl_rate rate = hz > 0 ? sl_rate{static_cast<uint32_t>(hz), 1} : sl_rate{0, 0};
     (void)set_pacing(bound_, static_cast<sl_pacing>(sl_settings_get_choice(pacing)), rate);
+}
+
+void WindowSystem::apply_video_interpolation() {
+    const sl_setting setting = sl_settings_find(video_key::interpolation);
+    interpolate_ = !setting.id || sl_settings_get_bool(setting) != 0;
 }
 
 void WindowSystem::toggle_fullscreen() {
@@ -828,9 +918,37 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         return 0;
     // Settings that rebuild what frames use change between frames, all together.
     settings_apply(SL_SETTING_APPLY_FRAME);
+    // Interpolation off: the frame is waited for before the limiter, so its record begins when it may be shown.
+    // While the overlay is shown the window presents at its pacing, so the overlay keeps responding.
+    wait_for_frame(!interpolates(window) && !overlay_visible());
     // On the runtime's clock, where alpha is computed; never 0, which names a stale window. Virtual time starts at
     // 0, so an unpaced run's first frames could otherwise read as one.
     return std::max<uint64_t>(runtime_frame_time(w->pacer.wait_for_present()), 1);
+}
+
+void WindowSystem::wait_for_frame(bool wait) {
+    FrameSignal& f = frame_signal();
+    // Time that stands still ends no tick, and the tick thread would wait for itself. The runtime is asked outside
+    // the signal's lock, as a tick boundary takes that lock inside the runtime's.
+    if (wait && sl_runtime_is_running() && !runtime_is_tick_thread()) {
+        const uint64_t start = sl_time_now_ns();
+        while (!sl_clock_is_paused() && sl_runtime_is_running() && sl_time_now_ns() - start < max_frame_wait_ns) {
+            std::unique_lock lock(f.mutex);
+            if (!f.running || f.submitted > f.resolved || f.ticks_without_frame > ticks_without_frame_)
+                break;
+            f.changed.wait_for(lock, frame_wait_slice);
+        }
+    }
+    // The ticks without a frame so far are spent here, so those that ended while the window interpolated or showed
+    // the overlay end no later wait.
+    std::lock_guard lock(f.mutex);
+    ticks_without_frame_ = f.ticks_without_frame;
+}
+
+float WindowSystem::alpha(sl_window window, uint64_t present_ns) const {
+    if (!windows_.get(window))
+        return 1.0f;
+    return interpolates(window) ? static_cast<float>(sl_clock_alpha(present_ns)) : 1.0f;
 }
 
 sl_result WindowSystem::present(sl_window window, float alpha) {

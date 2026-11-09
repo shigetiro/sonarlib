@@ -5,6 +5,7 @@
 // no instance or finishes with it before it is freed.
 #include "render/capture.hpp"
 #include "render/render.hpp"
+#include "runtime/window.hpp"
 
 #include <sonar/base/alloc.h>
 #include <sonar/base/memory.hpp>
@@ -67,6 +68,7 @@ void render_shutdown() {
     Renderer* renderer = s.instance.exchange(nullptr);
     if (!renderer)
         return;
+    window_frames_stop();
     while (s.users.load() != 0)
         std::this_thread::yield();
     mem_delete(renderer);
@@ -100,6 +102,7 @@ sl_result sl_render_init(const sl_render_desc* desc) {
         mem_delete(renderer);
         return result;
     }
+    window_frames_start();
     s.instance.store(renderer);
     return SL_OK;
 }

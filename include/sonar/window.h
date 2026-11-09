@@ -198,8 +198,19 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
 /* Begins a presented frame: applies pending SL_SETTING_APPLY_FRAME settings, waits as the pacing's limiter
    requires, and returns the frame's presentation time on the runtime's clock (runtime.h), the time to compute
    alpha for: the host's in real time or with no runtime running, the virtual time the host's falls at in a paced
-   run, and the runtime's time in an unpaced deterministic one. At least 1; 0 for a stale window. Main thread. */
+   run, and the runtime's time in an unpaced deterministic one. At least 1; 0 for a stale window. Main thread.
+
+   For the bound window with sonar.video.interpolation off (sl_window_settings_bind), it first waits, before the
+   limiter, until the render module has submitted a frame newer than the last one sl_render_present resolved, so
+   each frame is presented once. The wait ends sooner when a tick ends with no frame submitted in it, as in a load,
+   so the held frame is presented again, once for each such tick, and after at most 100 ms on the host clock. It
+   does not wait while the runtime is paused, stopped or not running, on the runtime's tick thread, while the
+   overlay is shown, or with no render module running. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
+/* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
+   (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
+   sl_window_frame_begin that applied the change. 1 for a stale window. Main thread. */
+SL_API float sl_window_alpha(sl_window window, uint64_t present_ns);
 /* Presents the frame and records it with its alpha. SL_ERROR_IO when the platform failed to present. Main
    thread. */
 SL_API sl_result sl_window_present(sl_window window, float alpha);
@@ -235,13 +246,18 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
      sonar.video.mode         choice: windowed, borderless, exclusive (sl_window_mode)
      sonar.video.pacing       choice: vsync, mailbox, immediate, limiter (sl_pacing)
      sonar.video.frame_limit  int, 0 to 1000: the limiter's rate in Hz, 0 the display's refresh rate
+     sonar.video.interpolation  bool, on: blends the game's last two frames at each present; off presents each
+                              frame once, at alpha 1 (sl_window_frame_begin, sl_window_alpha)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
-   mode as the platform reports it, its pacing, and its limiter's rate as asked rounded to whole Hz; values the
-   settings file or the command line hold are adopted.
+   mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, and interpolation
+   on; values the settings file or the command line hold are adopted. Interpolation changes what is shown, never
+   what is simulated: a recording does not hold it, and a replay may set it. A window that is not bound
+   interpolates.
 
-   Every call binds the window, replacing any window bound before, and applies the three settings' values in
-   effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode, and
-   sl_window_set_pacing at {frame_limit, 1}, or {0, 0} for 0. Later changes apply at sl_window_frame_begin. A mode
+   Every call binds the window, replacing any window bound before, and applies the four settings' values in
+   effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
+   sl_window_set_pacing at {frame_limit, 1}, or {0, 0} for 0, and interpolation. Later changes apply at
+   sl_window_frame_begin. A mode
    the window cannot take, as the platform refuses it or for a virtual window, is logged once, and the window keeps
    its own; the setting keeps the choice, so the next run tries it again. A window destroyed while bound is unbound,
    and so is any window when the window system stops; the settings stay registered until sl_shutdown.

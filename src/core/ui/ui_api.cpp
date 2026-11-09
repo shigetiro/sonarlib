@@ -61,7 +61,12 @@ uint32_t route_wants() {
     return u ? u->wants_input() : 0;
 }
 
-constexpr EventRoute event_route{route_event, route_wants};
+int route_visible() {
+    Use u;
+    return u && u->visible() ? 1 : 0;
+}
+
+constexpr EventRoute event_route{route_event, route_wants, route_visible};
 
 } // namespace
 

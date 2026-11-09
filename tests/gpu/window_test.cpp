@@ -1,12 +1,15 @@
 // Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform
 // window opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the
 // sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post
-// chain's upscales and sharpening (sl_render_set_post), and the overlay drawn over the letterboxed frame. Needs a GPU.
+// chain's upscales and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, and each frame
+// presented as it was rendered with interpolation off. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
 // none.
 #include <sonar/render.h>
+#include <sonar/runtime.h>
+#include <sonar/settings.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
 #if SONAR_TEST_UI
@@ -14,13 +17,18 @@
 #endif
 
 #include <sonar/base/math.hpp>
+#include <sonar/base/time.h>
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -541,6 +549,124 @@ TEST_CASE("gpu window: SMAA blends a staircase's steps and leaves the rest, at b
     uint8_t target[size * size * 4];
     REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
     CHECK_EQ(target[(size_t{9} * size + 9) * 4], 0);
+}
+
+namespace {
+
+// "interpolation off presents each frame as it was rendered": 30 frames, each a quad of its own color.
+constexpr uint32_t off_frames = 30;
+constexpr uint32_t off_empty_ticks = 5;
+
+struct OffScene {
+    sl_mesh mesh;
+    sl_material material;
+};
+
+// Frame k of the scene: the quad's color moves from green to red across the frames, so a blend of two shows.
+sl_result submit_off_frame(const OffScene& scene, uint32_t k) {
+    sl_frame* frame = sl_frame_begin();
+    if (!frame)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const sl_view_desc main = view({0.0f, 0.0f, 0.25f, 1.0f});
+    const sl_view v = sl_frame_view(frame, &main);
+    const float t = static_cast<float>(k) / static_cast<float>(off_frames - 1);
+    sl_draw_desc desc{};
+    desc.mesh = scene.mesh;
+    desc.material = scene.material;
+    desc.color = {t, 1.0f - t, 0.5f, 1.0f};
+    desc.anchor = SL_ANCHOR_CENTER;
+    if (sl_frame_draw(frame, v, &desc) != SL_OK)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return sl_frame_submit(frame);
+}
+
+// The game: it starts the runtime at 30 Hz, so it is the tick thread, submits a frame in each of the first 30
+// ticks and none in the 5 after, and stops ticking as the 36th begins.
+void off_game(const OffScene& scene, std::atomic<int>& started, std::atomic<bool>& failed) {
+    sl_runtime_desc rd{};
+    rd.tick_rate = {30, 1};
+    const bool ok = sl_runtime_start(&rd) == SL_OK;
+    started.store(ok ? 1 : -1);
+    started.notify_all();
+    if (!ok)
+        return;
+    for (uint32_t count = 1; count <= off_frames + off_empty_ticks + 1; ++count) {
+        if (sl_tick_wait(nullptr) != SL_OK) {
+            failed.store(true);
+            break;
+        }
+        if (count <= off_frames && submit_off_frame(scene, count - 1) != SL_OK)
+            failed.store(true);
+    }
+}
+
+} // namespace
+
+TEST_CASE("gpu window: interpolation off presents each frame as it was rendered") {
+    Library lib;
+    Library::start_render();
+    const sl_window window = virtual_window(size, size);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.interpolation"), 0), SL_OK);
+    const OffScene scene{quad(-0.5f, -0.5f, 0.5f, 0.5f), opaque()};
+    // A frame first, which makes the pipeline and applies the setting.
+    REQUIRE_EQ(submit_off_frame(scene, 0), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    present(window);
+
+    // The run: the main loop pumps, begins the frame, resolves the latest at the window's alpha and presents, and
+    // reads what it presented, until the held frame's fifth present or 10 s.
+    std::vector<uint64_t> serials;
+    std::vector<Pixels> shown;
+    std::atomic<int> started{0};
+    std::atomic<bool> failed{false};
+    {
+        std::thread game(off_game, std::cref(scene), std::ref(started), std::ref(failed));
+        started.wait(0);
+        uint32_t repeats = 0;
+        const uint64_t deadline = sl_time_now_ns() + 10'000'000'000ull;
+        while (started.load() == 1 && repeats < off_empty_ticks && serials.size() < 64 && sl_time_now_ns() < deadline) {
+            CHECK_EQ(sl_window_pump(), SL_OK);
+            const uint64_t ns = sl_window_frame_begin(window);
+            REQUIRE(ns != 0);
+            const float alpha = sl_window_alpha(window, ns);
+            CHECK_EQ(alpha, 1.0f);
+            sl_resolved_frame r{};
+            REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+            REQUIRE_EQ(sl_window_present(window, alpha), SL_OK);
+            if (!serials.empty() && r.serial == serials.back() && r.serial != 1) // 1: the frame before the run
+                ++repeats;
+            serials.push_back(r.serial);
+            shown.emplace_back(window, size, size);
+        }
+        game.join();
+        sl_runtime_stop();
+    }
+    CHECK_EQ(started.load(), 1);
+    CHECK(!failed.load());
+
+    // The reference: each frame presented at alpha 1 right after its submit.
+    std::vector<Pixels> reference;
+    for (uint32_t k = 0; k < off_frames; ++k) {
+        REQUIRE_EQ(submit_off_frame(scene, k), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        present(window);
+        reference.emplace_back(window, size, size);
+        if (k > 0)
+            CHECK(!(reference[k] == reference[k - 1]));
+    }
+
+    // The presents before the game's first frame show the frame before the run, serial 1; then each frame once, in
+    // order, as the reference shows it, then the last held once for each tick that ended without a frame.
+    size_t first = 0;
+    while (first < serials.size() && serials[first] == 1)
+        ++first;
+    REQUIRE_EQ(serials.size() - first, size_t{off_frames + off_empty_ticks});
+    for (uint32_t i = 0; i < off_frames + off_empty_ticks; ++i) {
+        const uint32_t k = std::min(i, off_frames - 1);
+        CHECK_EQ(serials[first + i], uint64_t{2} + k);
+        CHECK(shown[first + i] == reference[k]);
+    }
 }
 
 #if SONAR_TEST_UI

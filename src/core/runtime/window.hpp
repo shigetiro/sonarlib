@@ -45,11 +45,21 @@ namespace sonar {
 struct EventRoute {
     int (*handle)(const sl_ui_event& event); // nonzero when the overlay took the event
     uint32_t (*wants)();                     // SL_UI_WANTS_* bits: the devices whose input the overlay takes
+    int (*visible)();                        // nonzero while the overlay is shown
 };
 
 // Installs the route every pump uses, or clears it with null. It outlives a stopped window system and a restarted
 // one. Main thread.
 void set_event_route(const EventRoute* route);
+
+// The render module's frames, for a window that presents each frame once (sonar.video.interpolation off): its
+// start and stop, each submitted frame's serial, each serial sl_render_present resolves, and each tick that ended
+// without a frame. Outside the WindowSystem, so they outlive a stopped one. Any thread.
+void window_frames_start();
+void window_frames_stop();
+void window_frame_submitted(uint64_t serial);
+void window_frame_resolved(uint64_t serial);
+void window_tick_without_frame();
 
 class WindowSystem {
   public:
@@ -83,7 +93,14 @@ class WindowSystem {
     void fullscreen_taken(sl_window_mode mode);
 
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
+    // sl_window_frame_begin.
     uint64_t frame_begin(sl_window window);
+    // sl_window_alpha.
+    float alpha(sl_window window, uint64_t present_ns) const;
+    // False while the window is bound with sonar.video.interpolation off, from the frame_begin that applied it.
+    bool interpolates(sl_window window) const { return window.id != bound_.id || interpolate_; }
+    // Nonzero while the overlay is shown, through the event route.
+    static bool overlay_visible();
     sl_result present(sl_window window, float alpha);
     uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const;
     sl_result read_pixels(sl_window window, void* out, uint32_t row_bytes);
@@ -198,6 +215,10 @@ class WindowSystem {
     // Applies sonar.video.mode, or sonar.video.pacing with sonar.video.frame_limit, to the bound window.
     void apply_video_mode();
     void apply_video_pacing();
+    void apply_video_interpolation();
+    // Interpolation off (wait): waits for a frame newer than the last one resolved, or a tick's end without one.
+    // Either way, spends the ticks without a frame so far.
+    void wait_for_frame(bool wait);
     // Hides the pointer over the fullscreen bound window while the route wants nothing; shows it otherwise.
     void update_pointer();
 
@@ -209,6 +230,9 @@ class WindowSystem {
     sl_window bound_ = {0}; // settings_bind's window
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
+
+    bool interpolate_ = true;          // sonar.video.interpolation, for the bound window
+    uint64_t ticks_without_frame_ = 0; // as the last frame_begin saw them
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
     // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.
@@ -224,6 +248,10 @@ class WindowSystem {
 
 // The library's window system; null while sl_window_init has not run. For core's internals and tests.
 WindowSystem* window_system();
+// False while window is bound with sonar.video.interpolation off; true with no window system. Main thread.
+bool window_interpolates(sl_window window);
+// True while window presents each frame once: it does not interpolate and the overlay is hidden. Main thread.
+bool window_presents_each_frame(sl_window window);
 // The library's window system, for sl_shutdown: shuts it down after input, so input's last rumble stop still
 // reaches the pads.
 void window_shutdown();

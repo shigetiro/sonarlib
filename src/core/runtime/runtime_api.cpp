@@ -11,6 +11,7 @@
 #include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
+#include "runtime/window.hpp"
 
 #include <sonar/fs.h>
 #include <sonar/os.h>
@@ -310,28 +311,44 @@ uint64_t next_present(sl_rate rate, uint64_t base, uint64_t now) {
 
 // A window's pacing paces the images. Due ticks begin first; then the image waits in the window's frame_begin, and
 // the ticks due by the time it returns begin before it is drawn, so its alpha is for the time it is shown.
+//
+// With interpolation off the loop presents once after each tick, at alpha 1, the frame its tick callback drew; its
+// frame_begin waits for no frame, as the loop's thread is the tick thread. It looks again at least once a retrace,
+// so a change of the setting or the overlay shown takes effect while no tick begins. Paused, or with the overlay
+// shown, it presents at the pacing, at alpha 1.
 sl_result run_window_loop(State& s, const sl_loop_desc& desc) {
     const Runtime::Pump pump = desc.pump ? Runtime::Pump{pump_loop, const_cast<sl_loop_desc*>(&desc)} : Runtime::Pump{};
     uint64_t frame_ns = 0; // the image waiting to be drawn; 0 while none is
     while (!s.quit.load(std::memory_order_acquire)) {
+        const bool each_frame = frame_ns == 0 && !sl_clock_is_paused() && window_presents_each_frame(desc.window);
+        const uint64_t until = each_frame ? s.runtime.now() + sl_rate_period_ns(sl_clock_video_rate()) : 0;
         Runtime::Tick tick;
         bool began = false;
-        const sl_result result = s.runtime.wait_event(0, pump, &tick, &began);
+        const sl_result result = s.runtime.wait_event(until, pump, &tick, &began);
         if (result != SL_OK)
             return result;
         LoopScope scope;
         if (began) {
             const sl_tick_info info = to_info(tick);
             desc.tick(desc.user, &info);
+            if (!each_frame)
+                continue;
+            const uint64_t ns = sl_window_frame_begin(desc.window);
+            if (ns == 0)
+                return SL_ERROR_INVALID_ARGUMENT; // the window was destroyed
+            desc.present(desc.user, 1.0, ns);
+            (void)sl_window_present(desc.window, 1.0f);
             continue;
         }
+        if (each_frame)
+            continue;
         if (frame_ns == 0) {
             frame_ns = sl_window_frame_begin(desc.window);
             if (frame_ns == 0)
                 return SL_ERROR_INVALID_ARGUMENT; // the window was destroyed
             continue;
         }
-        const double alpha = s.runtime.alpha(frame_ns);
+        const double alpha = window_interpolates(desc.window) ? s.runtime.alpha(frame_ns) : 1.0;
         desc.present(desc.user, alpha, frame_ns);
         frame_ns = 0;
         (void)sl_window_present(desc.window, static_cast<float>(alpha));
@@ -392,6 +409,8 @@ void stop(State& s) {
 void runtime_shutdown() { stop(state()); }
 
 uint64_t runtime_frame_time(uint64_t host_ns) { return state().runtime.frame_time(host_ns); }
+
+bool runtime_is_tick_thread() { return state().runtime.is_tick_thread(); }
 
 } // namespace sonar
 

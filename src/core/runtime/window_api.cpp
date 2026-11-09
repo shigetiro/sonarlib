@@ -19,6 +19,12 @@ void rumble(void*, sl_input_device device, uint64_t backend_id, float intensity,
 
 WindowSystem* window_system() { return g_windows; }
 
+bool window_interpolates(sl_window window) { return !g_windows || g_windows->interpolates(window); }
+
+bool window_presents_each_frame(sl_window window) {
+    return !window_interpolates(window) && !WindowSystem::overlay_visible();
+}
+
 void window_shutdown() {
     WindowSystem* windows = g_windows;
     g_windows = nullptr;
@@ -100,6 +106,10 @@ sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame
 }
 
 uint64_t sl_window_frame_begin(sl_window window) { return g_windows ? g_windows->frame_begin(window) : 0; }
+
+float sl_window_alpha(sl_window window, uint64_t present_ns) {
+    return g_windows ? g_windows->alpha(window, present_ns) : 1.0f;
+}
 
 sl_result sl_window_present(sl_window window, float alpha) {
     return g_windows ? g_windows->present(window, alpha) : SL_ERROR_NOT_INITIALIZED;

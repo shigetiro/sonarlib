@@ -125,7 +125,7 @@ For any scene, from synthetic tests up to a port's replay, the sweep runs the sa
 
 - 30, 60, 90, 120, 144, 240 and 360 Hz;
 - uncapped;
-- with interpolation off.
+- with interpolation off: on a port, through `sonar.video.interpolation` in a window, where each frame is presented once at alpha 1; in core, as a zero `present_rate` or an alpha of 1 after each submit.
 
 It also runs each enhancement on and off at one rate, and those runs check requirement 1 only. Draw-and-update mode is the one exception ([rendering.md](rendering.md#distance-and-detail)).
 

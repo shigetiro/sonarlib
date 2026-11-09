@@ -1,6 +1,7 @@
 // The presenter's half of the renderer (render.hpp): matching a pair of frames and blending it at alpha
 // (time-and-interpolation.md, Interpolation).
 #include "render/render.hpp"
+#include "runtime/window.hpp"
 
 #include <sonar/base/math.hpp>
 
@@ -503,6 +504,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
 
     track_motion(cur);
 
+    window_frame_resolved(cur.serial);
     sl_resolved_frame r{};
     r.serial = cur.serial;
     r.previous_serial = prev ? prev->serial : 0;

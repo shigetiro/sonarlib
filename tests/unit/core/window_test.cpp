@@ -1,12 +1,14 @@
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
 // with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
 // gets, and the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the
-// window system's back, the pointer, and a device script's close. Needs no display server.
+// window system's back, the pointer, and a device script's close; interpolation off, with the null sink's frames.
+// Needs no display server.
 #include "runtime/window.hpp"
 
 #include <platform/platform.hpp>
 
 #include <sonar/input.h>
+#include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
@@ -19,9 +21,12 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 namespace {
 
@@ -591,7 +596,7 @@ int fake_handle(const sl_ui_event& event) {
 
 uint32_t fake_wants() { return g_fake.wants; }
 
-constexpr sonar::EventRoute fake_route{fake_handle, fake_wants};
+constexpr sonar::EventRoute fake_route{fake_handle, fake_wants, nullptr};
 
 // Installs the fake route, empty, taking nothing and wanting nothing, for a scope. The route outlives the window
 // system, so the scope takes it out again.
@@ -1416,5 +1421,300 @@ TEST_CASE("window: the pointer hides over a fullscreen bound window") {
     present_frame(window);
     CHECK_EQ(sl_window_pump(), SL_OK);
     CHECK(SDL_CursorVisible());
+    sl_shutdown();
+}
+
+// ---- Interpolation off ----------------------------------------------------------------------------------------------
+
+namespace {
+
+// A window on the dummy driver at a 240 Hz limiter, bound to the video settings with interpolation off, which its
+// first presented frame applies.
+sl_window bound_without_interpolation() {
+    sl_window_desc desc{};
+    desc.width = 320;
+    desc.pacing = SL_PACING_LIMITER;
+    desc.frame_limit = {240, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.interpolation"), 0), SL_OK);
+    present_frame(window);
+    return window;
+}
+
+// A game thread in real time, which starts the runtime at `rate` and so is its tick thread, as a port's is. Each
+// tick it begins calls `tick` with its count from 1, and it stops ticking once `tick` returns false, until stop.
+class GameThread {
+  public:
+    using TickFn = bool (*)(void* user, uint32_t count);
+
+    GameThread(sl_rate rate, TickFn tick, void* user)
+        : thread_([this, rate, tick, user] {
+              sl_runtime_desc rd{};
+              rd.tick_rate = rate;
+              started_.store(sl_runtime_start(&rd) == SL_OK ? 1 : -1);
+              started_.notify_all();
+              for (uint32_t count = 1; started_.load() == 1 && sl_tick_wait(nullptr) == SL_OK; ++count)
+                  if (!tick(user, count))
+                      break;
+              stop_.wait(false);
+              sl_runtime_stop();
+          }) {
+        started_.wait(0);
+    }
+    ~GameThread() {
+        stop_.store(true);
+        stop_.notify_all();
+        thread_.join();
+    }
+    GameThread(const GameThread&) = delete;
+    GameThread& operator=(const GameThread&) = delete;
+
+    bool started() const { return started_.load() == 1; }
+
+  private:
+    std::atomic<int> started_{0};
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+// Ticks forever, drawing nothing.
+bool tick_without_frames(void*, uint32_t) { return true; }
+
+// The game of "interpolation off waits for each frame": a frame in each of the first 30 ticks and none in the 5
+// after, then it stops ticking as the 36th begins, so the 35th has ended.
+struct FrameGame {
+    static constexpr uint32_t frame_ticks = 30;
+    static constexpr uint32_t empty_ticks = 5;
+    std::atomic<bool> failed{false}; // a frame was not begun or submitted, on the game thread
+};
+
+bool frame_game_tick(void* user, uint32_t count) {
+    auto& game = *static_cast<FrameGame*>(user);
+    if (count <= FrameGame::frame_ticks) {
+        sl_frame* frame = sl_frame_begin();
+        if (!frame || sl_frame_submit(frame) != SL_OK)
+            game.failed.store(true);
+        return true;
+    }
+    return count <= FrameGame::frame_ticks + FrameGame::empty_ticks;
+}
+
+// The host time sl_window_frame_begin and its present take.
+uint64_t timed_present(sl_window window) {
+    const uint64_t before = sl_time_now_ns();
+    present_frame(window);
+    return sl_time_now_ns() - before;
+}
+
+} // namespace
+
+TEST_CASE("window: the interpolation setting") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 16;
+    desc.height = 9;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    const sl_window other = sl_window_create(&desc);
+    const sl_window stale = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE(other.id != 0);
+    REQUIRE(stale.id != 0);
+    sl_window_destroy(stale);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting interpolation = sl_settings_find("sonar.video.interpolation");
+    REQUIRE(interpolation.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(interpolation, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Frame interpolation"), 0);
+    CHECK_EQ(sl_settings_get_bool(interpolation), 1);
+
+    // A quarter of the way through a tick, so the clock's alpha is neither end.
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
+    const uint64_t at = sl_runtime_time_ns() + sl_rate_period_ns(sl_clock_rate()) / 4;
+    const float clock = static_cast<float>(sl_clock_alpha(at));
+    REQUIRE(clock > 0.0f);
+    REQUIRE(clock < 1.0f);
+    CHECK_EQ(sl_window_alpha(window, at), clock);
+    CHECK_EQ(sl_window_alpha(other, at), clock);
+    CHECK_EQ(sl_window_alpha(stale, at), 1.0f);
+
+    // Off: 1 for the bound window from the presented frame that applies it, and the clock's for the other.
+    REQUIRE_EQ(sl_settings_set_bool(interpolation, 0), SL_OK);
+    CHECK_EQ(sl_window_alpha(window, at), clock);
+    present_frame(window);
+    CHECK_EQ(sl_window_alpha(window, at), 1.0f);
+    CHECK_EQ(sl_window_alpha(other, at), clock);
+    CHECK_EQ(sl_window_alpha(stale, at), 1.0f);
+
+    // Bound instead, the other window takes the setting, and the first interpolates again.
+    REQUIRE_EQ(sl_window_settings_bind(other), SL_OK);
+    CHECK_EQ(sl_window_alpha(other, at), 1.0f);
+    CHECK_EQ(sl_window_alpha(window, at), clock);
+
+    // On again, from the next presented frame.
+    REQUIRE_EQ(sl_settings_set_bool(interpolation, 1), SL_OK);
+    present_frame(other);
+    CHECK_EQ(sl_window_alpha(other, at), clock);
+    sl_runtime_stop();
+    sl_shutdown();
+}
+
+TEST_CASE("window: interpolation off without frames") {
+    start();
+    const sl_window window = bound_without_interpolation();
+    // The runtime ticks on its own thread and no render module runs: there are no frames to wait for, so the
+    // window presents at its limiter, as fast as 240 Hz, and never waits out the longest wait for a frame, 100 ms.
+    GameThread game(sl_rate{60, 1}, tick_without_frames, nullptr);
+    REQUIRE(game.started());
+    REQUIRE(!sl_render_is_initialized());
+    uint64_t longest = 0;
+    for (int i = 0; i < 20; ++i)
+        longest = std::max(longest, timed_present(window));
+    CHECK(longest < 50'000'000ull);
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+TEST_CASE("window: interpolation off waits for each frame") {
+    start();
+    const sl_window window = bound_without_interpolation();
+    REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+    FrameGame game_state;
+    GameThread game(sl_rate{30, 1}, frame_game_tick, &game_state);
+    REQUIRE(game.started());
+    const uint64_t period = sl_rate_period_ns(sl_rate{30, 1});
+
+    // The main loop, as a port's: pump, begin the frame, resolve the latest at the window's alpha, present. It ends
+    // at the fifth present of the held frame, or after 10 s.
+    constexpr uint32_t capacity = 128;
+    uint64_t serial[capacity] = {};
+    float alpha[capacity] = {};
+    uint64_t at[capacity] = {};
+    uint32_t resolved = 0;
+    uint32_t repeats = 0;
+    const uint64_t deadline = sl_time_now_ns() + 10'000'000'000ull;
+    while (repeats < FrameGame::empty_ticks && resolved < capacity && sl_time_now_ns() < deadline) {
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        const uint64_t ns = sl_window_frame_begin(window);
+        REQUIRE(ns != 0);
+        const float a = sl_window_alpha(window, ns);
+        CHECK_EQ(a, 1.0f);
+        sl_resolved_frame r{};
+        if (sl_render_present(a, &r) == SL_OK) {
+            if (resolved > 0 && r.serial == serial[resolved - 1])
+                ++repeats;
+            serial[resolved] = r.serial;
+            alpha[resolved] = r.alpha;
+            at[resolved] = sl_time_now_ns();
+            ++resolved;
+        }
+        CHECK_EQ(sl_window_present(window, a), SL_OK);
+    }
+
+    // Each frame once, in order, at alpha 1; then the held frame once for each tick that ended without one.
+    CHECK(!game_state.failed.load());
+    REQUIRE_EQ(resolved, FrameGame::frame_ticks + FrameGame::empty_ticks);
+    for (uint32_t i = 0; i < resolved; ++i) {
+        CHECK_EQ(serial[i], std::min<uint64_t>(i + 1, FrameGame::frame_ticks));
+        CHECK_EQ(alpha[i], 1.0f);
+    }
+    // The 31st tick ends as the 32nd begins, two periods after the 30th, and the 35th as the 36th begins, six
+    // after: a held frame presented without its tick's end would come far sooner.
+    const uint64_t last_frame = at[FrameGame::frame_ticks - 1];
+    CHECK(at[FrameGame::frame_ticks] - last_frame >= period);
+    CHECK(at[resolved - 1] - last_frame >= 4 * period);
+
+#if SONAR_WITH_UI
+    // With the overlay shown the window presents at its limiter, with no new frame; hidden, it waits again, here
+    // for the longest wait, as the game ticks no more.
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    uint64_t longest = 0;
+    for (int i = 0; i < 10; ++i)
+        longest = std::max(longest, timed_present(window));
+    CHECK(longest < 50'000'000ull);
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    CHECK(timed_present(window) >= 50'000'000ull);
+    sl_ui_shutdown();
+#endif
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+namespace {
+
+// "a window's loop with interpolation off": interpolation on again in the 6th tick, and a quit in the 12th.
+struct OffLoop {
+    uint32_t ticks = 0;
+    uint32_t images = 0;
+    double alpha[128] = {};
+    uint32_t ticks_before[128] = {};
+};
+
+void off_loop_tick(void* user, const sl_tick_info*) {
+    auto& t = *static_cast<OffLoop*>(user);
+    ++t.ticks;
+    if (t.ticks == 6)
+        REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.interpolation"), 1), SL_OK);
+    if (t.ticks == 12)
+        sl_runtime_quit();
+}
+
+void off_loop_present(void* user, double alpha, uint64_t) {
+    auto& t = *static_cast<OffLoop*>(user);
+    if (t.images < 128) {
+        t.alpha[t.images] = alpha;
+        t.ticks_before[t.images] = t.ticks;
+    }
+    ++t.images;
+}
+
+} // namespace
+
+TEST_CASE("window: a window's loop with interpolation off") {
+    start();
+    const sl_window window = bound_without_interpolation();
+    sl_runtime_desc rd{};
+    rd.tick_rate = {100, 1};
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    OffLoop t;
+    sl_loop_desc loop{};
+    loop.tick = off_loop_tick;
+    loop.present = off_loop_present;
+    loop.window = window;
+    loop.user = &t;
+    REQUIRE_EQ(sl_runtime_run(&loop), SL_OK);
+    CHECK_EQ(t.ticks, 12u);
+    REQUIRE(t.images <= 128u);
+
+    // One image after each tick, at alpha 1, through the tick that set interpolation on, which applies at that
+    // image's frame.
+    REQUIRE(t.images > 6u);
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK_EQ(t.ticks_before[i], i + 1);
+        CHECK_EQ(t.alpha[i], 1.0);
+    }
+    // Then at the limiter's 240 Hz again, more than one image a tick.
+    CHECK(t.images - 6 > t.ticks - 6);
+    sl_frame_record records[SL_WINDOW_FRAME_RECORDS];
+    const uint32_t count = sl_window_frame_records(window, records, SL_WINDOW_FRAME_RECORDS);
+    // The records after the one that applied the setting off, one an image.
+    REQUIRE_EQ(count, t.images + 1);
+    for (uint32_t i = 0; i < t.images; ++i)
+        CHECK_EQ(records[i + 1].alpha, static_cast<float>(t.alpha[i]));
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(records[i + 1].alpha, 1.0f);
+    sl_runtime_stop();
+    sl_window_destroy(window);
     sl_shutdown();
 }

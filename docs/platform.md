@@ -392,6 +392,7 @@ The library's settings so far, each registered by the call that binds it, which 
 | `sonar.video.mode` | windowed, borderless, exclusive | next presented frame | `sl_window_settings_bind`, with the window |
 | `sonar.video.pacing` | vsync, mailbox, immediate, limiter | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.frame_limit` | 0 to 1000 Hz, 0 the display's rate | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.interpolation` | on, off: each frame presented once, at alpha 1 ([time-and-interpolation.md](time-and-interpolation.md), Presentation and pacing) | next presented frame | `sl_window_settings_bind` |
 | `sonar.audio.volume` | 0 to 100; the output gain is its square | at once | `sl_audio_settings_bind`, after `sl_init` |
 | `sonar.input.rumble` | 0 to 100, every port's rumble strength | at once | `sl_input_settings_bind`, after `sl_input_init` |
 

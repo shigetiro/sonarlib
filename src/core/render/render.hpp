@@ -258,6 +258,7 @@ class Renderer {
 
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
+    std::atomic<uint64_t> submit_sim_ns_{UINT64_MAX}; // the latest frame's tick
     std::atomic<uint64_t> last_hash_{0};
     std::atomic<uint64_t> submitted_{0};
     std::atomic<uint64_t> presented_{0};

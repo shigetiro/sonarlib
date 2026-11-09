@@ -265,5 +265,7 @@ class Runtime {
 void runtime_shutdown();
 // A frame presented at host_ns, on the library's runtime's clock (Runtime::frame_time), for the window.
 uint64_t runtime_frame_time(uint64_t host_ns);
+// True on the library's runtime's tick thread (Runtime::is_tick_thread).
+bool runtime_is_tick_thread();
 
 } // namespace sonar

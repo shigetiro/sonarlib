@@ -2,6 +2,7 @@
 #include "render/gpu_sink.hpp"
 #include "render/null_sink.hpp"
 #include "render/render.hpp"
+#include "runtime/window.hpp"
 
 #include <sonar/base/hash.h>
 #include <sonar/base/log.h>
@@ -679,7 +680,10 @@ void Renderer::model_release(sl_model model) {
 }
 
 void Renderer::tick(uint64_t sim_ns, bool latch) {
-    tick_sim_ns_.store(sim_ns, std::memory_order_release);
+    // A tick that ended with no frame submitted in it, as in a load, lets a window that waits for frames present.
+    const uint64_t ended = tick_sim_ns_.exchange(sim_ns, std::memory_order_acq_rel);
+    if (ended != UINT64_MAX && submit_sim_ns_.load(std::memory_order_acquire) != ended)
+        window_tick_without_frame();
     if (!latch)
         return;
     std::lock_guard presenting(present_mutex_);
@@ -1331,6 +1335,8 @@ sl_result Renderer::submit(Frame* frame) {
     }
     recording_ = nullptr;
     submitted_.fetch_add(1, std::memory_order_relaxed);
+    submit_sim_ns_.store(frame->sim_ns, std::memory_order_release);
+    window_frame_submitted(frame->serial);
     collect();
     return SL_OK;
 }

@@ -30,7 +30,7 @@ Every nested wait loop in the game works without change. Other waits for vertica
 2. `tick()` simulates one tick;
 3. `present(alpha)` draws an image between the two latest frames.
 
-`present_rate` paces images on its own event times, independent of the tick rate. When it is zero, the loop presents once after each tick at alpha 1. An uncapped loop presents as fast as it can, so only real time allows it: virtual time moves only to deadlines, and an uncapped loop has none. With a window, the window's pacing (below) paces the images instead: each waits in `sl_window_frame_begin`, the ticks due by the time it returns begin, and `present` draws at alpha for that time, so alpha matches when the image is shown. In deterministic mode the loop would wait for images on the host between virtual waits, so this too is real time only; a deterministic window runs in game-thread mode, paced (Paced runs, below). The example in `examples/tick30` simulates at 30 Hz in this mode, and the frame-rate sweep runs it at every presentation rate.
+`present_rate` paces images on its own event times, independent of the tick rate. When it is zero, the loop presents once after each tick at alpha 1. An uncapped loop presents as fast as it can, so only real time allows it: virtual time moves only to deadlines, and an uncapped loop has none. With a window, the window's pacing (below) paces the images instead: each waits in `sl_window_frame_begin`, the ticks due by the time it returns begin, and `present` draws at alpha for that time, so alpha matches when the image is shown. With the window bound and interpolation off (Presentation and pacing, below), the loop presents once after each tick at alpha 1 instead, and at the window's pacing at alpha 1 while the runtime is paused or the overlay is shown. In deterministic mode the loop would wait for images on the host between virtual waits, so this too is real time only; a deterministic window runs in game-thread mode, paced (Paced runs, below). The example in `examples/tick30` simulates at 30 Hz in this mode, and the frame-rate sweep runs it at every presentation rate.
 
 ## The tick clock
 
@@ -89,7 +89,15 @@ The presenter runs on the main thread. For each presented frame it:
 | Interpolated | A blend of the previous and current frames | Up to one tick, half a tick on average | Any display rate above the tick rate |
 | Capped | Interpolated, limited to a target rate | As above | Battery and thermal limits |
 
-Each port chooses its default mode. One tick of latency is 17 ms at 60 Hz, 33 ms at 30 Hz and 50 ms at 20 Hz, so a port weighs smoothness against response for its own game.
+Each port chooses its default mode. One tick of latency is 17 ms at 60 Hz, 33 ms at 30 Hz and 50 ms at 20 Hz, so a port weighs smoothness against response for its own game. Until a port asks for another default, every port starts Interpolated.
+
+The player turns interpolation off with `sonar.video.interpolation`, which `sl_window_settings_bind` registers with the window's other video settings and applies to the bound window at its next presented frame. It changes what is shown, never what is simulated, so a recording does not hold it and a replay may set it. With it off:
+
+- `sl_window_frame_begin` waits, before the limiter, until the render module has submitted a frame newer than the last one `sl_render_present` resolved, so each frame is presented once, at the limiter's next slot. The render module tells the window system each submitted serial, each resolved serial and each tick that ended without a frame.
+- The wait ends sooner when a tick ends with no frame submitted in it, as in a load or a stall: the held frame is presented again, once for each such tick. It ends after at most 100 ms on the host clock, so the window still pumps when no tick ends, as when the game's thread waits on the main thread.
+- It does not wait while the runtime is paused, stopped or not running, on the runtime's tick thread, with no render module running, or while the overlay is shown. With the overlay open the window presents at its pacing, so the overlay responds, with the game's held frame under it.
+- `sl_window_alpha` gives 1, where it gives `sl_clock_alpha`'s value while the window interpolates: the alpha for a game-thread port to resolve and present at.
+- A display faster than the game shows each image until the next, as the console's did.
 
 | Pacing | Behavior |
 |---|---|
@@ -102,7 +110,7 @@ Each window has its own pacing (`sl_window_set_pacing`). Its plan, the swap mode
 
 The limiter schedules frame *n* at anchor + *n* periods with exact rate arithmetic, so its average rate does not drift. A frame up to one period late begins at once and keeps the schedule; a frame more than one period late starts a new schedule instead of rushing frames out to catch up. A change of rate starts a new schedule too.
 
-`sl_window_frame_begin` applies pending frame-scope settings, then waits for the limiter and returns the frame's time on the runtime's clock, for alpha: the host's in real time or with no runtime running, the host's less the schedule's offset in a paced run, and the runtime's own time in an unpaced deterministic run. `sl_window_present` presents and records the frame. The pacer owns no loop and computes no alpha, and the present step is an interface the render module's swapchains implement in M2; until then a window presents its software surface.
+`sl_window_frame_begin` applies pending frame-scope settings, then, with interpolation off, waits for a frame (above), then waits for the limiter and returns the frame's time on the runtime's clock, for alpha: the host's in real time or with no runtime running, the host's less the schedule's offset in a paced run, and the runtime's own time in an unpaced deterministic run. `sl_window_present` presents and records the frame. The pacer owns no loop and computes no alpha, and the present step is an interface the render module's swapchains implement in M2; until then a window presents its software surface.
 
 The runtime records each presented frame's CPU time, GPU time, present interval, limiter wait and alpha, for the latest 256 frames per window (`sl_window_frame_records`). CPU time runs from the frame's start to its submission. GPU time is 0 until the render module's timestamp queries (M2). The overlay and the tests both read these records.
 

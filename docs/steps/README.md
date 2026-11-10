@@ -8,7 +8,7 @@ Each spec is the whole of its step ([How a step is built](../roadmap.md#how-a-st
 
 ## M6: first port, Animal Crossing
 
-The steps' rows, which say what each step proves and which are built, are in the table of steps in [roadmap.md](../roadmap.md#steps). An overview covers a group of steps: why the step was split, and what was found and decided for all of them.
+The steps' rows, which say what each step proves and which are built, are in the table of steps in [roadmap.md](../roadmap.md#steps). An overview covers a group of steps: why the step was split, and what was found and decided for all of them. This list is in the order the steps are built, as that table is. A step it does not list is not specified yet: that table has its row, and its group's overview, if it has one, has what is decided for it so far.
 
 | Step | Spec |
 |---|---|
@@ -48,8 +48,11 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 9a to 9f | [Presentation](m6-9a-to-9f.md), the overview |
 | 9a | [A frame's time at its submit, and measured runs at a display's rate](m6-9a.md) |
 | 9b | [Animal Crossing's identity and marks](m6-9b.md) |
-| 9c1 | [The window followed](m6-9c1.md) |
-| 9c2 | [The 3D views widened](m6-9c2.md) |
+| 11a to 11d | [Playing and saving](m6-11a-to-11d.md), the overview |
+| 11a | [The player's platform](m6-11a.md) |
+| 11b | [Card files in the console's bytes](m6-11b.md) |
+| 11c | [Animal Crossing's saves](m6-11c.md) |
+| 11d | [Moving saves between the port and Dolphin](m6-11d.md) |
 | 9f0 | [The port's known faults](m6-9f0.md) |
 | 9f1 | [Replay scripts and the town replay](m6-9f1.md) |
 | 9f2a | [Deterministic windows](m6-9f2a.md) |
@@ -57,8 +60,5 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 9f2c | [Saves in replays](m6-9f2c.md) |
 | 9f3a | [Interpolation off](m6-9f3a.md) |
 | 9f3b | [State hashes and dumps](m6-9f3b.md) |
-| 11a to 11d | [Playing and saving](m6-11a-to-11d.md), the overview |
-| 11a | [The player's platform](m6-11a.md) |
-| 11b | [Card files in the console's bytes](m6-11b.md) |
-| 11c | [Animal Crossing's saves](m6-11c.md) |
-| 11d | [Moving saves between the port and Dolphin](m6-11d.md) |
+| 9c1 | [The window followed](m6-9c1.md) |
+| 9c2 | [The 3D views widened](m6-9c2.md) |

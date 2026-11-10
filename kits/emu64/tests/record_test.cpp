@@ -96,6 +96,10 @@ Gfx call(const std::vector<Gfx>& to) { return gfx(cmd(0xDE), addr(to.data())); }
 Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
 // A part marker: a G_NOOP of tag SL_EMU64_TAG_PART, the part in w1; an owner marker of 0 closes it.
 Gfx part(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, id); }
+// An anchor marker: a G_NOOP of tag SL_EMU64_TAG_ANCHOR, the sl_anchor in w1.
+Gfx anchor(uintptr_t to) { return gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, to); }
+// gsSPCullDisplayList(first, last): each index doubled.
+Gfx cull_dl(uint32_t first, uint32_t last) { return gfx(cmd(0x03) | first * 2, last * 2); }
 // G_MOVEWORD's G_MW_NUMLIGHT: the count times 24.
 Gfx numlight(uint32_t n) { return gfx(cmd(0xDB) | 0x02 << 16, n * 24); }
 // G_MOVEMEM's G_MV_LIGHT (10) for light n: offset (n + 1) * 3, so at = offset * 8 = (n + 1) * 24, idx = n and the
@@ -191,13 +195,15 @@ class Fixture {
     }
 
     // emu64_init, a task recorded into a frame, submitted and presented into r: at alpha 1, the frame as recorded.
-    emu64::RecordCounts record(const Gfx* list, sl_resolved_frame& r, float alpha = 1.0f) {
+    // widening is the display's, which the kit takes from sl_render_widening: 1 on the null sink.
+    emu64::RecordCounts record(const Gfx* list, sl_resolved_frame& r, float alpha = 1.0f, float widening = 1.0f) {
         sl_emu64_materials_reset(materials);
         sl_emu64_textures_reset(textures);
         replay.reset();
         sl_frame* frame = sl_frame_begin();
         REQUIRE(frame != nullptr);
         emu64::Recorder recorder(frame, textures);
+        recorder.set_widening(widening);
         REQUIRE(replay.run(list, recorder));
         recorder.finish();
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
@@ -800,6 +806,62 @@ TEST_CASE("kit emu64 record: a view's anchor is its shape's") {
     CHECK_EQ(r.views[3].viewport.height, 256.0f);
     check_mat44(r.views[3].camera.projection, pp_view);
     CHECK_EQ(static_cast<int>(r.views[3].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: G_CULLDL takes the widening in a stretched view") {
+    Fixture f;
+    // A perspective with m00 1 and pp_rows' depth, near 1 and far 3: a point at depth 2 has clip x over w = x / 2 and
+    // clip z -1.5 / 2 + 0.5 = -0.25, inside. So x 3 is at 1.5, past the 4:3 frame's side and inside a display 1.75
+    // times as wide, and x 4 is at 2, past both.
+    const float wide_rows[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, -3, -4}, {0, 0, -1, 0}};
+    // Orthographic, as G_CULLDL's test in replay_test: x' = x / 2, z' = z / 2 - 1 / 2. At depth 0, x 3 is at 1.5 and
+    // x 2 at 1, the side itself, which is inside.
+    const float flat_rows[4][4] = {{0.5f, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    const N64Mtx wide = n64(wide_rows), flat = n64(flat_rows);
+    const Vtx near_side[1] = {vertex(3, 0, -2, 0, 0, 0)}, past[1] = {vertex(4, 0, -2, 0, 0, 0)};
+    const Vtx flat_side[1] = {vertex(3, 0, 0, 0, 0, 0)}, flat_in[1] = {vertex(2, 0, 0, 0, 0, 0)};
+    const Vp box = {{512, 512, 1023, 0}, {896, 736, 1023, 0}}; // 256 x 256, as in "a view's anchor is its shape's"
+    const std::vector<Gfx> model = {vtx(0, 3, S), tri1(0, 1, 2), end_dl};
+    // Each loads its volume's one corner, which starts with no cull flag, tests it, and draws the model.
+    const auto culled = [&](const Vtx* corner) {
+        return std::vector<Gfx>{vtx(0, 1, corner), cull_dl(0, 0), call(model), end_dl};
+    };
+    const std::vector<Gfx> side_list = culled(near_side), past_list = culled(past), flat_list = culled(flat_side),
+                           in_list = culled(flat_in);
+    const std::vector<Gfx> list = {
+        mtx(proj_load, wide),           //
+        call(side_list),                // a perspective of the whole frame: drawn on the wider display alone
+        call(past_list),                // past the wider display's side too: never
+        anchor(SL_ANCHOR_STRETCH),      //
+        call(side_list),                // under a marker of another anchor, core places the draw as the game drew it
+        anchor(SL_ANCHOR_CENTER),       //
+        mtx(proj_load, flat),           //
+        call(in_list),                  // an orthographic view, inside: always
+        call(flat_list),                // an orthographic view, past the frame's side: never
+        gfx(cmd(0xDC) | 8, addr(&box)), // G_MOVEMEM G_MV_VIEWPORT
+        mtx(proj_load, wide),           //
+        call(side_list),                // a perspective in a box: never
+        end_dl,
+    };
+    f.add_static(list);
+    for (const std::vector<Gfx>* l : {&model, &side_list, &past_list, &flat_list, &in_list})
+        f.add_static(*l);
+    f.add_static(S, 3);
+
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r)); // a widening of 1: emu64's test
+    REQUIRE_EQ(r.view_count, 1u);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), static_cast<int>(SL_ANCHOR_CENTER)); // the orthographic one
+
+    check_counts(f.record(list.data(), r, 1.0f, 1.75f));
+    REQUIRE_EQ(r.view_count, 2u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), static_cast<int>(SL_ANCHOR_STRETCH));
+    CHECK_EQ(r.draws[0].view.id, 1u);
+    CHECK_EQ(static_cast<int>(r.views[1].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(r.draws[1].view.id, 2u);
     CHECK_EQ(problems(), 0u);
 }
 

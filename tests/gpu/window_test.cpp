@@ -882,6 +882,45 @@ TEST_CASE("gpu window: the render scale follows the window") {
     }
 }
 
+TEST_CASE("gpu window: the widening follows the bound window") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(1280, 720);
+    CHECK_EQ(sl_render_widening(), 1.0f);
+    // From the bind, before the window's first frame and any present: 16:9's 854 columns.
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    CHECK_EQ(sl_render_widening(), 854.0f / 640.0f);
+    const Middle scene;
+    const auto finish = [&] {
+        scene.submit();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    // A new size is the widening's as the window's next frame begins, before that frame's present: 21:9's 1120.
+    REQUIRE_EQ(sl_window_set_size(window, 1680, 720), SL_OK);
+    CHECK_EQ(sl_render_widening(), 854.0f / 640.0f);
+    REQUIRE(sl_window_frame_begin(window) != 0);
+    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    finish();
+    // sonar.video.widescreen is its off switch, read as a frame begins.
+    const sl_setting widescreen = sl_settings_find("sonar.video.widescreen");
+    REQUIRE(widescreen.id != 0);
+    REQUIRE_EQ(sl_settings_set_bool(widescreen, 0), SL_OK);
+    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    REQUIRE(sl_window_frame_begin(window) != 0);
+    CHECK_EQ(sl_render_widening(), 1.0f);
+    finish();
+    REQUIRE_EQ(sl_settings_set_bool(widescreen, 1), SL_OK);
+    REQUIRE(sl_window_frame_begin(window) != 0);
+    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    finish();
+    // The window gone, it is the display the target followed last and keeps, until an aspect is asked.
+    sl_window_destroy(window);
+    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    REQUIRE_EQ(sl_render_set_aspect(4, 3), SL_OK);
+    CHECK_EQ(sl_render_widening(), 1.0f);
+}
+
 TEST_CASE("gpu window: following refuses the explicit calls") {
     Library lib;
     Library::start_render_at(640, 480);

@@ -123,6 +123,7 @@ void Visitor::view(const Replay&) {}
 void Visitor::owner(const Replay&, uint64_t) {}
 void Visitor::part(const Replay&, uint32_t) {}
 void Visitor::anchor(const Replay&, uint32_t) {}
+float Visitor::cull_widening(const Replay&) { return 1.0f; }
 
 Replay::Replay(sl_emu64_materials* materials, sl_emu64_textures* textures, ProgramCache& cache)
     : materials_(materials), textures_(textures), cache_(cache) {
@@ -709,6 +710,8 @@ bool Replay::cull(const Operation& op, bool& culled) {
     const uint32_t vend = (static_cast<uint32_t>(op.gfx->w1) & 0xFFFF) / 2;
     uint32_t mask = G_CULL_X_LESSTHAN | G_CULL_X_GREATERTHAN | G_CULL_Y_LESSTHAN | G_CULL_Y_GREATERTHAN |
                     G_CULL_Z_LESSTHAN | G_CULL_Z_GREATERTHAN;
+    // The sides of the view the draws go into: emu64's 1, or further where a display shows the view wider.
+    const float side = visitor_->cull_widening(*this);
     for (uint32_t i = vstart; i <= vend; ++i) {
         if (i >= vertex_entries) {
             ++counts_.past_entries;
@@ -721,9 +724,9 @@ bool Replay::cull(const Operation& op, bool& culled) {
             mult_vec(position_stack_[top_], p);
         float o[3];
         project(projection_mtx_, projection_type_, p, o);
-        if (o[0] < -1.0f)
+        if (o[0] < -side)
             e.flag |= G_CULL_X_LESSTHAN;
-        else if (o[0] > 1.0f)
+        else if (o[0] > side)
             e.flag |= G_CULL_X_GREATERTHAN;
         if (o[1] < -1.0f)
             e.flag |= G_CULL_Y_LESSTHAN;

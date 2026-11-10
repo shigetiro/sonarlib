@@ -129,6 +129,9 @@ class Visitor {
     virtual void owner(const Replay& replay, uint64_t owner);   // an owner marker: its w1, 0 closing
     virtual void part(const Replay& replay, uint32_t part);     // a part marker: its w1, any past 2^32 - 1 as 2^32 - 1
     virtual void anchor(const Replay& replay, uint32_t anchor); // an anchor marker: its w1, clamped as a part's
+    // What G_CULLDL tests a clip x over w against, in place of emu64's 1: asked at each G_CULLDL, for the view the
+    // list's draws would go into. 1 unless the visitor shows that view wider than the game's frame.
+    virtual float cull_widening(const Replay& replay);
 };
 
 class Replay {

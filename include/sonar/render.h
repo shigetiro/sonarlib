@@ -1498,6 +1498,22 @@ typedef struct sl_target_layout {
    finds the logical frame in the pixels sl_render_read_pixels gives. SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL out. Any thread. */
 SL_API sl_result sl_render_get_target_layout(sl_target_layout* out);
+
+/* How much wider than the logical frame the display shows a view anchored SL_ANCHOR_STRETCH: the display's logical
+   columns over the logical width, 854 / 640 at 16:9 over 640 x 480. Such a view's projection is widened by it, so
+   where the game's projection gives a clip x over w from -1 to 1 across its frame, the display shows -widening to
+   widening. It is for a culling hook's drawing result (rendering.md, Distance and detail): where game code culls
+   what lies past 1, the hook draws what lies within the widening, and leaves the game its own result. 1 at the
+   logical ratio and narrower, with sonar.video.widescreen off, on the null sink and while stopped; never below 1.
+   The display is the bound window's (sl_window_settings_bind, window.h), by its size in pixels and
+   sonar.video.widescreen, from the bind and then from each sl_window_frame_begin of that window, a window with no
+   size keeping the last: with a window it changes only at those calls, never at a present, so a goldens run with a
+   display (sl_goldens_display) has one value from its first frame. With no window bound it is the aspect
+   sl_render_desc or sl_render_set_aspect asked, from the call, and once a bound window is destroyed the display
+   the target followed last, until an aspect is asked. A target the GPU sink made narrower than the display asks,
+   at a large render scale or when the GPU could not make it, shows less than this says, and the hook's objects
+   past its edge are clipped. The render scale is no part of it. Any thread. */
+SL_API float sl_render_widening(void);
 /* The GPU sink's samples a pixel of the main target: sl_render_desc.samples, or fewer where the GPU cannot, 1 for
    none. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a
    NULL samples. Any thread. */

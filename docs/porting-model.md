@@ -27,7 +27,7 @@ Edits to the decompilation's own files fall into five declared kinds. The seam a
 | Seam call site | A GX state block in a game file becomes a material created at init | Port file substitutes the whole file, or a guarded block |
 | Portability | Widening a `u32` pointer field, a C fallback for inline assembly, byte-swapping on load | Portable code that still compiles to the same match, or a guard |
 | Interpolation hook | Marking an object's draw boundary, or snapping on a teleport | A one-line call through a kit macro, which expands to nothing in the matching build |
-| Enhancement | A culling hook that returns a wider drawing result for widescreen ([decisions.md](decisions.md) D40) | Guarded and off by default |
+| Enhancement | A culling hook that returns a wider drawing result for widescreen ([decisions.md](decisions.md) D40) | Guarded, with a `sonar.*` setting that turns it off |
 | Change | A new item, a rebalanced rule, a hook for new content ([decisions.md](decisions.md) D34) | Guarded by the port build, so the matching build is unchanged. On or off by default, as the port chooses. |
 
 File-level substitution is preferred to `#ifdef` blocks. When most of a file is seam, `port/CMakeLists.txt` compiles `port/seam/foo.cpp` instead of `src/foo.cpp`, and the original file stays untouched.

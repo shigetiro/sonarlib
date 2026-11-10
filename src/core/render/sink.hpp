@@ -225,6 +225,8 @@ class RenderSink {
         (void)layout;
         return false;
     }
+    // Any thread: sl_render_widening, the display's width over the logical width; 1 when the sink has no display.
+    virtual float widening() const { return 1.0f; }
     // Any thread: the main target's samples a pixel; 0 when the sink has none.
     virtual uint32_t samples() const { return 0; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.

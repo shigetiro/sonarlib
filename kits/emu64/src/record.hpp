@@ -59,10 +59,14 @@ class Recorder final : public Visitor {
     void owner(const Replay& replay, uint64_t owner) override;
     void part(const Replay& replay, uint32_t part) override;
     void anchor(const Replay& replay, uint32_t anchor) override;
+    float cull_widening(const Replay& replay) override;
 
     // The copy clear (sl_emu64_set_clear): a view of the whole display before the first view this task adds clears
     // colour and depth to these.
     void set_clear(const sl_vec4& color, float depth);
+    // The display's widening (sl_render_widening), taken once as the task begins: G_CULLDL tests a list's volume
+    // against it where the list draws into a stretched view under no anchor marker. 1 until set, emu64's test.
+    void set_widening(float widening);
     // Closes the owners and parts left open, each counted in open_owners.
     void finish();
     const RecordCounts& counts() const { return counts_; }
@@ -98,6 +102,8 @@ class Recorder final : public Visitor {
     void refresh_space(const Replay& replay);
     bool world_view(const Replay& replay);
     bool ndc_view(const Replay& replay);
+    static bool describe(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type,
+                         const Viewport& viewport, const Scissor& scissor, sl_view_desc& d);
     bool append_view(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type, const Viewport& viewport,
                      const Scissor& scissor);
     bool record_lights(const Replay& replay);
@@ -121,6 +127,7 @@ class Recorder final : public Visitor {
     sl_view view_{};
     // The anchor marker's, for each draw recorded: centered until a marker says another.
     sl_anchor anchor_ = SL_ANCHOR_CENTER;
+    float widening_ = 1.0f;
     // The copy clear, until its view is added.
     bool clear_pending_ = false;
     sl_vec4 clear_color_{};

@@ -314,6 +314,11 @@ sl_result sl_render_get_target_layout(sl_target_layout* out) {
     return r ? r->target_layout(out) : SL_ERROR_NOT_INITIALIZED;
 }
 
+float sl_render_widening(void) {
+    Use r;
+    return r ? r->widening() : 1.0f;
+}
+
 sl_anchor sl_view_wide_anchor(const sl_view_desc* view, uint32_t width) {
     if (!view || !width)
         return SL_ANCHOR_CENTER;

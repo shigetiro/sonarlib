@@ -117,6 +117,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
 
     // emu64_taskstart.
     Recorder recorder(frame, emu->textures.textures);
+    recorder.set_widening(sl_render_widening());
     if (emu->clears)
         recorder.set_clear(emu->clear_color, emu->clear_depth);
     if (!emu->replay.run(gfx, recorder))

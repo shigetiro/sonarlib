@@ -5,7 +5,9 @@
    On a display wider than the frame (sl_render_set_aspect) each view the kit adds takes the anchor its shape gives
    it at emu64's 640 columns (sl_view_wide_anchor): a perspective view of the whole frame is stretched, showing more
    of its scene, and every other view stays in the middle. A draw's anchor is its task's, which a port's anchor
-   markers set (gfx.h, SL_EMU64_TAG_ANCHOR). */
+   markers set (gfx.h, SL_EMU64_TAG_ANCHOR). G_CULLDL, which only draws, tests a list's volume against the display's
+   sides in place of the frame's (sl_render_widening, taken once as a task begins) where the list draws into a
+   stretched view under no anchor marker, and as emu64 tests it everywhere else. */
 #ifndef SONAR_EMU64_EMU64_H
 #define SONAR_EMU64_EMU64_H
 

@@ -179,6 +179,8 @@ Recorder::Recorder(sl_frame* frame, sl_emu64_textures* textures) : frame_(frame)
     (void)scopes_.emplace_back(); // the frame's; without it, every event is dropped
 }
 
+void Recorder::set_widening(float widening) { widening_ = widening > 1.0f ? widening : 1.0f; }
+
 void Recorder::set_clear(const sl_vec4& color, float depth) {
     clear_pending_ = true;
     clear_color_ = color;
@@ -212,10 +214,11 @@ void Recorder::refresh_space(const Replay& replay) {
     space_.inverse3 = linear(space_.inverse);
 }
 
-bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8_t type, const Viewport& viewport,
-                           const Scissor& scissor) {
-    view_ = sl_view{};
-    sl_view_desc d{};
+// The view of a camera, a projection of emu64's, a viewport and a scissor, with its anchor. False for one of no
+// area, which takes no draws.
+bool Recorder::describe(const sl_mat34& camera, const float (&p)[4][4], uint8_t type, const Viewport& viewport,
+                        const Scissor& scissor, sl_view_desc& d) {
+    d = sl_view_desc{};
     d.target = SL_TARGET_MAIN;
     d.camera.view = camera;
     d.camera.projection = projection(p, type);
@@ -242,6 +245,15 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
     // On a wider display a perspective view of the whole frame shows more of its scene, and every other view stays
     // in the middle.
     d.anchor = sl_view_wide_anchor(&d, frame_width);
+    return true;
+}
+
+bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8_t type, const Viewport& viewport,
+                           const Scissor& scissor) {
+    view_ = sl_view{};
+    sl_view_desc d{};
+    if (!describe(camera, p, type, viewport, scissor, d))
+        return false;
     // The copy clear is the display's, as GX clears the rectangle the copy reads whatever the viewport and scissor:
     // a view of its own before the task's first, stretched, with no draws. One core refuses leaves it to the next.
     if (clear_pending_) {
@@ -703,6 +715,19 @@ void Recorder::anchor(const Replay&, uint32_t anchor) {
         return;
     }
     anchor_ = static_cast<sl_anchor>(anchor);
+}
+
+// The display's widening where a wider display shows more at the sides of what the list draws: in the stretched
+// view its draws would go into (world_view), under no anchor marker. 1, emu64's test, in every other view and under
+// a marker of another anchor, whose draws core places as the game drew them.
+float Recorder::cull_widening(const Replay& replay) {
+    if (anchor_ != SL_ANCHOR_CENTER || !(widening_ > 1.0f))
+        return 1.0f;
+    const sl_emu64_projection p = replay.projection();
+    sl_view_desc d;
+    if (!describe(sl_mat34_identity(), p.mtx, p.type, replay.viewport(), replay.scissor(), d))
+        return 1.0f;
+    return d.anchor == SL_ANCHOR_STRETCH ? widening_ : 1.0f;
 }
 
 // Opens a scope of its own for an owner or a part, a part starting no stretch of lights. One whose scope does not

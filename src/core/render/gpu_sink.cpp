@@ -1174,6 +1174,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         layout = {width_, height_, display - width_, static_cast<uint32_t>(made >> 32)};
         return true;
     }
+    float widening() const override;
     uint32_t samples() const override { return samples_; }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
@@ -1428,6 +1429,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // while widescreen, and its scale or, for 0, the smallest that covers the target's letterbox in the window.
     // Both stay as they are for a window that never had a size.
     void follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const;
+    // The widest display at a render scale: the logical width plus the even number of columns that fit.
+    uint32_t widest(uint32_t scale) const { return width_ + (max_size / scale - width_) / 2 * 2; }
+    // The display width a window of a size in pixels asks for: its aspect ratio's while widescreen, held to the
+    // widest at render scale 1, and the logical width otherwise. Any thread.
+    uint32_t window_columns(uint32_t width, uint32_t height, bool widescreen) const;
     // True while the main target follows a window. Main thread.
     static bool following() {
         const WindowSystem* windows = window_system();
@@ -1554,9 +1560,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t target_width_ = 0;  // display_width_ * scale_
     uint32_t target_height_ = 0;
     std::atomic<uint64_t> layout_{0}; // display_width_ and scale_ from bit 32, as one value for any thread
-    uint32_t pending_scale_ = 0;      // sl_render_set_scale's, for the next present; 0: none
-    uint32_t pending_display_ = 0;    // sl_render_set_aspect's display width, for the next present; 0: none
-    uint32_t failed_scale_ = 0;       // the followed target the GPU could not make, not tried again; 0: none
+    // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
+    // call, or what the target last followed.
+    std::atomic<uint32_t> shown_columns_{0};
+    uint32_t pending_scale_ = 0;   // sl_render_set_scale's, for the next present; 0: none
+    uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
+    uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
     uint32_t failed_display_ = 0;
     std::atomic<uint32_t> copy_scale_{1}; // the scale the game thread makes copy targets at
     std::atomic<bool> rescaled_{false};   // the scale changed since init, so copy targets may be rescaled
@@ -1817,6 +1826,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     target_width_ = display_width_ * scale_;
     target_height_ = height_ * scale_;
     layout_.store(display_width_ | uint64_t{scale_} << 32, std::memory_order_release);
+    shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
         !scaled_copies_.resize(max_textures) || !retired_.reserve(max_textures) ||
@@ -3313,19 +3323,29 @@ sl_result GpuSink::set_aspect(uint32_t width, uint32_t height) {
     if ((width == 0) != (height == 0) || display * (pending_scale_ ? pending_scale_ : scale_) > max_size)
         return SL_ERROR_INVALID_ARGUMENT;
     pending_display_ = static_cast<uint32_t>(display);
+    shown_columns_.store(pending_display_, std::memory_order_release);
     return SL_OK;
+}
+
+uint32_t GpuSink::window_columns(uint32_t width, uint32_t height, bool widescreen) const {
+    const uint64_t asked = widescreen ? render::display_width(width_, height_, width, height) : width_;
+    return static_cast<uint32_t>(std::min<uint64_t>(asked, widest(1)));
+}
+
+float GpuSink::widening() const {
+    WindowDisplay display{};
+    const uint32_t columns = window_display(&display)
+                                 ? window_columns(display.width, display.height, display.widescreen)
+                                 : shown_columns_.load(std::memory_order_acquire);
+    return static_cast<float>(columns) / static_cast<float>(width_);
 }
 
 void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const {
     if (!window.width || !window.height)
         return;
-    // The largest scale at which the logical size fits, and the widest display at a scale no larger: the logical
-    // width plus the even number of columns that fit. init() checked the logical size, so the scale is at least 1.
+    // The largest scale at which the logical size fits. init() checked the logical size, so it is at least 1.
     const uint32_t most = std::min({max_scale, max_size / width_, max_size / height_});
-    const auto widest = [this](uint32_t at) { return width_ + (max_size / at - width_) / 2 * 2; };
-    const uint64_t asked =
-        window.widescreen ? render::display_width(width_, height_, window.width, window.height) : width_;
-    uint32_t display = static_cast<uint32_t>(std::min<uint64_t>(asked, widest(1)));
+    uint32_t display = window_columns(window.width, window.height, window.widescreen);
     uint32_t wanted = window.render_scale;
     if (!wanted) // the smallest at which the target's height covers its letterbox's in the window
         wanted = (letterbox(display, height_, window.width, window.height).height + height_ - 1) / height_;
@@ -3595,6 +3615,8 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
     }
+    if (followed) // what the target keeps, and widening() gives, once the window is gone
+        shown_columns_.store(display_width_, std::memory_order_release);
     pending_scale_ = pending_display_ = 0;
     if (rescaled_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);

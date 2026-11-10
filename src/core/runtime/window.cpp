@@ -11,6 +11,7 @@
 #include <sonar/runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <condition_variable>
@@ -271,7 +272,34 @@ struct TimeMap {
     }
 };
 
+// window_display()'s, as one value for any thread: bit 63 says there is a display and bit 62 is
+// sonar.video.widescreen, over the height from bit 31 and the width from bit 0, 31 bits each.
+std::atomic<uint64_t> g_display{0};
+constexpr uint64_t display_set = uint64_t{1} << 63;
+constexpr uint64_t display_widescreen = uint64_t{1} << 62;
+constexpr uint64_t display_side = (uint64_t{1} << 31) - 1;
+
+void set_display(uint32_t width, uint32_t height, bool widescreen) {
+    g_display.store(display_set | (widescreen ? display_widescreen : 0) | (height & display_side) << 31 |
+                        (width & display_side),
+                    std::memory_order_release);
+}
+
+void clear_display() { g_display.store(0, std::memory_order_release); }
+
 } // namespace
+
+bool window_display(WindowDisplay* out) {
+    const uint64_t display = g_display.load(std::memory_order_acquire);
+    if (!(display & display_set))
+        return false;
+    if (out) {
+        out->width = static_cast<uint32_t>(display & display_side);
+        out->height = static_cast<uint32_t>(display >> 31 & display_side);
+        out->widescreen = (display & display_widescreen) != 0;
+    }
+    return true;
+}
 
 void set_event_route(const EventRoute* route) { g_route = route; }
 
@@ -364,6 +392,7 @@ void WindowSystem::shutdown() {
     pointer_hidden_ = false;
     bound_ = sl_window{0};
     following_ = false;
+    clear_display();
     last_fullscreen_ = SL_WINDOW_BORDERLESS;
     wants_ = 0;
     alt_ = 0;
@@ -489,6 +518,7 @@ void WindowSystem::destroy(sl_window window) {
         if (bound_.id == window.id) {
             bound_ = sl_window{0};
             following_ = false;
+            clear_display();
         }
     }
 }
@@ -883,13 +913,18 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     (void)sl_settings_remove_watch(video_watch, nullptr);
     if (const sl_result result = sl_settings_add_watch(video_watch, nullptr); result != SL_OK)
         return result;
-    if (bound_.id != window.id)
+    if (bound_.id != window.id) {
         following_ = false; // until the new window's first frame
+        clear_display();
+    }
     bound_ = window;
     apply_video_mode();
     apply_video_pacing();
     apply_video_interpolation();
     apply_video_resolution();
+    // The display, from the bind: a frame recorded before the window's first frame_begin asks for it too.
+    if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height)
+        set_display(now.pixel_width, now.pixel_height, widescreen_);
     return SL_OK;
 }
 
@@ -1006,6 +1041,8 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.widescreen = widescreen_;
         followed_.render_scale = render_scale_;
         following_ = true;
+        if (followed_.width && followed_.height)
+            set_display(followed_.width, followed_.height, followed_.widescreen);
     }
     // Interpolation off: the frame is waited for before the limiter, so its record begins when it may be shown.
     // While the overlay is shown the window presents at its pacing, so the overlay keeps responding.

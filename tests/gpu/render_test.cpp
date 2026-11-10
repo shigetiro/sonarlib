@@ -2627,6 +2627,20 @@ TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init to
     sl_shutdown();
 }
 
+TEST_CASE("gpu render: the widening follows the aspect asked") {
+    Library640 lib;
+    CHECK_EQ(sl_render_widening(), 1.0f);
+    // From the call, before any present: the display the frames recorded now will show on.
+    REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
+    CHECK_EQ(sl_render_widening(), 854.0f / 640.0f);
+    REQUIRE_EQ(sl_render_set_aspect(21, 9), SL_OK);
+    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    REQUIRE_EQ(sl_render_set_aspect(4, 3), SL_OK);
+    CHECK_EQ(sl_render_widening(), 1.0f);
+    REQUIRE_EQ(sl_render_set_aspect(1, 1), SL_OK); // narrower than the logical size: never below 1
+    CHECK_EQ(sl_render_widening(), 1.0f);
+}
+
 TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     sl_post_desc post{};
     CHECK_EQ(sl_render_set_post(&post), SL_ERROR_NOT_INITIALIZED);

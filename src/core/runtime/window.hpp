@@ -269,6 +269,16 @@ class WindowSystem {
 
 // The library's window system; null while sl_window_init has not run. For core's internals and tests.
 WindowSystem* window_system();
+// The bound window's display, for what records a frame on another thread than the window's (sl_render_widening):
+// its size in pixels and sonar.video.widescreen, as sl_window_settings_bind read them and then each
+// sl_window_frame_begin of that window, a window with no size keeping the last. So it changes only at those calls,
+// never at a present.
+struct WindowDisplay {
+    uint32_t width, height;
+    bool widescreen;
+};
+// False with no bound window that has had a size, and once the bound window is destroyed. Any thread.
+bool window_display(WindowDisplay* out);
 // False while window is bound with sonar.video.interpolation off; true with no window system. Main thread.
 bool window_interpolates(sl_window window);
 // True while window presents each frame once: it does not interpolate and the overlay is hidden. Main thread.

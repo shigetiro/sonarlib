@@ -4123,4 +4123,11 @@ TEST_CASE("a view's anchor on a wider display") {
     CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 641)), center);
 }
 
+TEST_CASE("the widening is 1 with nothing to widen") {
+    CHECK_EQ(sl_render_widening(), 1.0f); // stopped
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    CHECK_EQ(sl_render_widening(), 1.0f); // the null sink shows nothing
+}
+
 TEST_CASE("the render header compiles and works as C") { CHECK_EQ(sl_test_render_c(), 0); }

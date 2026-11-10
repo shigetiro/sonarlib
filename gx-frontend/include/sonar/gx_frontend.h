@@ -30,7 +30,9 @@
 
    A front end records each frame's draws with one sl_gxf_record, or shares the frame with other recorders, such as
    a port's kit: its first record is sl_gxf_record, which clears, and each later one sl_gxf_record_more, which adds
-   the draws gathered since after what the others recorded in between.
+   the draws gathered since after what the others recorded in between. On a display wider than the frame
+   (sl_render_set_aspect) the clear reaches the display's edges, and the views of the gathered draws stay in the
+   middle, their anchors centered.
 
    Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). A front end is
    used from one thread at a time; it calls the render module, so it takes the render module's game thread role
@@ -105,16 +107,19 @@ SL_API sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t
 SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_dff_frame* frame,
                                         sl_gx_dff_memory* memory, size_t* error_offset);
 
-/* Records the gathered draws into frame and starts gathering the next frame. The first view clears color and
-   depth to the EFB copy's clear values; with nothing gathered, it is still added, with the current projection,
-   viewport and scissor, so a frame whose draws are all another recorder's is cleared. The meshes of the frame
-   recorded before are released, so make it each frame's first record. Each call is a frame by which textures age.
+/* Records the gathered draws into frame and starts gathering the next frame. It first adds the frame's clear, a
+   view of its own before the gathered draws' views: the whole display, with no viewport and no scissor,
+   SL_ANCHOR_STRETCH, an identity camera and projection and no draws, which clears color and depth to the EFB
+   copy's clear values, as the copy clears the rectangle it reads whatever the viewport and scissor. The views
+   after it clear nothing. With nothing gathered it is the only view added, so a frame whose draws are all another
+   recorder's is cleared. The meshes of the frame recorded before are released, so make it each frame's first
+   record. Each call is a frame by which textures age.
    SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw: what it took is
    recorded. SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
 /* Records the draws gathered since the last record into frame, after what has been recorded into it so far, as
-   sl_gxf_record does, except that no view clears and the meshes of this frame's earlier records are kept: all
+   sl_gxf_record does, except that no clear is added and the meshes of this frame's earlier records are kept: all
    are released at the next sl_gxf_record. For a front end that shares a frame with other recorders, such as a
    port's kit; call it only after an sl_gxf_record into the same frame. Adds nothing when nothing was gathered.
    SL_ERROR_NOT_FOUND as for sl_gxf_record; SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */

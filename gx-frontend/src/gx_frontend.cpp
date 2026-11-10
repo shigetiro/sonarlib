@@ -1303,16 +1303,24 @@ struct sl_gxf {
 
     // A frame's first record (sl_gxf_record) or a later one (sl_gxf_record_more).
     sl_result record(sl_frame* frame, bool first) {
+        bool refused = false;
         if (first) {
             release_meshes();
-            // A frame whose draws are all another recorder's is still cleared.
-            if (views.empty() && !views.push_back({sl_gxf_projection(&registers), sl_gxf_viewport(&registers),
-                                                   sl_gxf_scissor(&registers)}))
-                return SL_ERROR_OUT_OF_MEMORY;
+            // The frame's clear is the display's, as the EFB copy clears the rectangle it copies whatever the
+            // viewport and scissor: a view of its own with no draws, stretched, so a widened display is cleared to
+            // its edges, and a frame whose draws are all another recorder's is still cleared.
+            sl_view_desc d{};
+            d.target = SL_TARGET_MAIN;
+            d.camera.view = sl_mat34_identity();
+            d.camera.projection = sl_mat44_identity();
+            d.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+            d.clear_color = clear_color();
+            d.clear_depth = clear_depth();
+            d.anchor = SL_ANCHOR_STRETCH;
+            refused = !sl_frame_view(frame, &d).id;
         } else if (views.empty()) {
             return SL_OK; // nothing gathered
         }
-        bool refused = false;
         sl_mesh created[mesh_kind_count]{};
         for (uint32_t kind = 0; kind < mesh_kind_count; ++kind) {
             if (indices[kind].empty())
@@ -1346,11 +1354,6 @@ struct sl_gxf {
             d.camera.projection = views[i].projection;
             d.viewport = views[i].viewport;
             d.scissor = views[i].scissor;
-            if (first && i == 0) {
-                d.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
-                d.clear_color = clear_color();
-                d.clear_depth = clear_depth();
-            }
             handles[i] = sl_frame_view(frame, &d);
             refused = refused || !handles[i].id;
         }

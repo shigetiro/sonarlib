@@ -2,7 +2,8 @@
 // kept over tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the
 // counted cases and NULL arguments. Each expected value is worked by hand from emu64.c in the Animal Crossing
 // decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
-// run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays.
+// run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 9c2
+// adds the anchor marker and the copy clear as a view of the whole display.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -556,7 +557,22 @@ bool clears(const sl_view_desc& v) {
 }
 bool clears_nothing(const sl_view_desc& v) { return (v.flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH)) == 0; }
 
-TEST_CASE("kit emu64: the copy clear clears each later task's first view, colour and depth") {
+// The clear view: the whole display, with no viewport and no scissor, under the identity camera and projection.
+void check_clear_view(const sl_view_desc& v) {
+    CHECK(clears(v));
+    CHECK_EQ(v.target, uint32_t{SL_TARGET_MAIN});
+    CHECK_EQ(static_cast<int>(v.anchor), static_cast<int>(SL_ANCHOR_STRETCH));
+    CHECK_EQ(v.viewport.width, 0.0f);
+    CHECK_EQ(v.viewport.height, 0.0f);
+    CHECK_EQ(v.scissor.width, 0u);
+    CHECK_EQ(v.scissor.height, 0u);
+    const sl_mat34 camera = sl_mat34_identity();
+    const sl_mat44 projection = sl_mat44_identity();
+    CHECK_EQ(std::memcmp(&v.camera.view, &camera, sizeof camera), 0);
+    CHECK_EQ(std::memcmp(&v.camera.projection, &projection, sizeof projection), 0);
+}
+
+TEST_CASE("kit emu64: the copy clear is a view of the whole display") {
     Library library;
     Emu e;
     Scene scene;
@@ -567,49 +583,164 @@ TEST_CASE("kit emu64: the copy clear clears each later task's first view, colour
         mtx(mv_load, scene.a),    call(model),
         fill(20, 10, 100, 60),    end_dl,
     };
+    // A task that draws nothing: it adds no view, so no clear view either.
+    const std::vector<Gfx> empty = {mtx(proj_load, scene.pp), mtx(proj_mul, scene.v), end_dl};
     add_static(e.emu, two);
+    add_static(e.emu, empty);
     add_static(e.emu, model);
     add_static(e.emu, scene.verts);
     sl_resolved_frame r;
 
-    // Before any sl_emu64_set_clear, no view clears.
+    // Before any sl_emu64_set_clear, no view clears, and there is no clear view.
     task(e.emu, two.data(), r);
     REQUIRE_EQ(r.view_count, 2u);
     CHECK(clears_nothing(r.views[0]));
     CHECK(clears_nothing(r.views[1]));
 
-    // R 0xFF, G 0, B 0, A 0x80, and far depth: the first view clears to them, the second not.
+    // R 0xFF, G 0, B 0, A 0x80, and far depth: the clear view comes first and clears to them, and the task's own
+    // two views after it clear nothing.
     sl_emu64_set_clear(e.emu, 0xFF000080u, 0xFFFFFFu);
     for (int round = 0; round < 2; ++round) { // and again in the task after, with no new call
         task(e.emu, two.data(), r);
-        REQUIRE_EQ(r.view_count, 2u);
-        CHECK(clears(r.views[0]));
+        REQUIRE_EQ(r.view_count, 3u);
+        check_clear_view(r.views[0]);
         CHECK_EQ(r.views[0].clear_color.x, 1.0f);
         CHECK_EQ(r.views[0].clear_color.y, 0.0f);
         CHECK_EQ(r.views[0].clear_color.z, 0.0f);
         CHECK_EQ(r.views[0].clear_color.w, 128.0f / 255.0f);
         CHECK_EQ(r.views[0].clear_depth, 1.0f);
         CHECK(clears_nothing(r.views[1]));
+        CHECK(clears_nothing(r.views[2]));
+        // The task's views keep their own viewport, and no draw is in the clear view.
+        CHECK_EQ(r.views[1].viewport.width, 640.0f);
+        REQUIRE_EQ(r.draw_count, 2u);
+        CHECK_EQ(r.draws[0].view.id, 2u);
+        CHECK_EQ(r.draws[1].view.id, 3u);
     }
+
+    // A task with no draw adds no view.
+    task(e.emu, empty.data(), r);
+    CHECK_EQ(r.view_count, 0u);
+    CHECK_EQ(r.draw_count, 0u);
 
     // A z above 0xFFFFFF clears to 1, as 0xFFFFFF does; a z of 0 to the near plane.
     sl_emu64_set_clear(e.emu, 0x00FF00FFu, 0x1000000u);
     task(e.emu, two.data(), r);
-    REQUIRE_EQ(r.view_count, 2u);
-    CHECK(clears(r.views[0]));
+    REQUIRE_EQ(r.view_count, 3u);
+    check_clear_view(r.views[0]);
     CHECK_EQ(r.views[0].clear_color.x, 0.0f);
     CHECK_EQ(r.views[0].clear_color.y, 1.0f);
     CHECK_EQ(r.views[0].clear_color.w, 1.0f);
     CHECK_EQ(r.views[0].clear_depth, 1.0f);
     sl_emu64_set_clear(e.emu, 0, 0);
     task(e.emu, two.data(), r);
-    REQUIRE_EQ(r.view_count, 2u);
-    CHECK(clears(r.views[0]));
+    REQUIRE_EQ(r.view_count, 3u);
+    check_clear_view(r.views[0]);
     CHECK_EQ(r.views[0].clear_depth, 0.0f);
 
     // A NULL emu is ignored.
     sl_emu64_set_clear(nullptr, 0xFFFFFFFFu, 0);
     CHECK_EQ(stats(e.emu).refused, 0u);
+    CHECK_EQ(stats(e.emu).view_overflows, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: a clear view core refuses counts in view_overflows, and the view after tries again") {
+    Library library(1); // one view a frame
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> two = {
+        mtx(proj_load, scene.pp), mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),    call(model),
+        fill(20, 10, 100, 60),    end_dl,
+    };
+    add_static(e.emu, two);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    // The clear view takes the frame's one view, and each of the task's two is refused.
+    sl_emu64_set_clear(e.emu, 0xFF000080u, 0xFFFFFFu);
+    task(e.emu, two.data(), r);
+    REQUIRE_EQ(r.view_count, 1u);
+    check_clear_view(r.views[0]);
+    CHECK_EQ(r.draw_count, 0u);
+    CHECK_EQ(stats(e.emu).view_overflows, 2u);
+
+    // With the frame's view taken before the task, the clear view is refused at each of the task's two views.
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    sl_view_desc other{};
+    other.target = SL_TARGET_MAIN;
+    other.camera.view = sl_mat34_identity();
+    other.camera.projection = sl_mat44_identity();
+    REQUIRE(sl_frame_view(frame, &other).id != 0);
+    sl_emu64_task(e.emu, frame, two.data());
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK(clears_nothing(r.views[0]));
+    CHECK_EQ(stats(e.emu).view_overflows, 4u);
+}
+
+// An anchor marker: a G_NOOP of tag SL_EMU64_TAG_ANCHOR, the sl_anchor in w1.
+Gfx anchor(uintptr_t to) { return gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, to); }
+
+TEST_CASE("kit emu64: an anchor marker sets the anchor of the draws after it") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Vtx> moving = scene.verts; // not static: read at replay, so its triangle is a CPU draw
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),
+        call(model),               // draw 0, an instance: centered, as a task starts
+        vtx(0, 3, moving.data()),  //
+        tri1(0, 1, 2),             // draw 1, a CPU draw: centered
+        fill(20, 10, 100, 60),     // draw 2, a rectangle: centered
+        anchor(SL_ANCHOR_STRETCH), //
+        call(model),               // draw 3: stretched
+        vtx(0, 3, moving.data()),  //
+        tri1(0, 1, 2),             // draw 4: stretched
+        fill(20, 10, 100, 60),     // draw 5: stretched
+        anchor(4),                 // no sl_anchor: sets nothing, and a stray
+        call(model),               // draw 6: stretched still
+        anchor(SL_ANCHOR_CENTER),  //
+        call(model),               // draw 7: centered
+        vtx(0, 3, moving.data()),  //
+        tri1(0, 1, 2),             // draw 8: centered
+        fill(20, 10, 100, 60),     // draw 9: centered
+        anchor(SL_ANCHOR_RIGHT),   //
+        call(model),               // draw 10: right, to the task's end
+        end_dl,
+    };
+    add_static(e.emu, list);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    const sl_anchor expected[11] = {
+        SL_ANCHOR_CENTER,  SL_ANCHOR_CENTER, SL_ANCHOR_CENTER, SL_ANCHOR_STRETCH, SL_ANCHOR_STRETCH, SL_ANCHOR_STRETCH,
+        SL_ANCHOR_STRETCH, SL_ANCHOR_CENTER, SL_ANCHOR_CENTER, SL_ANCHOR_CENTER,  SL_ANCHOR_RIGHT,
+    };
+    sl_resolved_frame r;
+    for (uint64_t round = 1; round <= 2; ++round) { // the task after starts centered, whatever the last one left
+        task(e.emu, list.data(), r);
+        REQUIRE_EQ(r.draw_count, 11u);
+        for (uint32_t d = 0; d < 11; ++d)
+            CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), static_cast<int>(expected[d]));
+        const sl_emu64_stats s = stats(e.emu);
+        CHECK_EQ(s.strays, round);
+        CHECK_EQ(s.refused, 0u);
+        CHECK_EQ(s.cpu_draws, 3 * round);
+        CHECK_EQ(s.instances, 5u);
+    }
+    // The marker moves no view: the world's view is stretched and the rectangles' centered, as their shapes say.
+    for (uint32_t d = 0; d < 11; ++d) {
+        const bool rectangle = d == 2 || d == 5 || d == 9;
+        const sl_view_desc& v = r.views[r.draws[d].view.id - 1];
+        CHECK_EQ(static_cast<int>(v.anchor), static_cast<int>(rectangle ? SL_ANCHOR_CENTER : SL_ANCHOR_STRETCH));
+    }
     CHECK_EQ(problems(), 0u);
 }
 

@@ -1,7 +1,11 @@
 /* emu64's entry points on the kit (rendering.md, Retained models). One object holds the kit's materials, textures,
    static ranges, program cache and replay, and records each of emu64's tasks into a frame, for the port's emu64 glue
    to call from emu64's entry points. It is made and destroyed while the render module runs, whose materials,
-   textures and models it makes. A NULL emu is ignored. Game thread, as the render module's frames are. */
+   textures and models it makes. A NULL emu is ignored. Game thread, as the render module's frames are.
+   On a display wider than the frame (sl_render_set_aspect) each view the kit adds takes the anchor its shape gives
+   it at emu64's 640 columns (sl_view_wide_anchor): a perspective view of the whole frame is stretched, showing more
+   of its scene, and every other view stays in the middle. A draw's anchor is its task's, which a port's anchor
+   markers set (gfx.h, SL_EMU64_TAG_ANCHOR). */
 #ifndef SONAR_EMU64_EMU64_H
 #define SONAR_EMU64_EMU64_H
 
@@ -26,9 +30,9 @@ typedef struct sl_emu64_stats {
     uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and lists compiled transiently */
     uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them (step 4a) */
     uint64_t refused;                  /* step 4's other counts: aborts, bounds, stack overflows, loads past 127 */
-    uint64_t view_overflows;           /* views past max_views */
-    /* closes with nothing open, part markers outside every owner or out of range, and owners and parts left open at
-       a task's end, which the recorder closes */
+    uint64_t view_overflows;           /* views past max_views, the clear's view each time it is refused */
+    /* closes with nothing open, part markers outside every owner or out of range, anchor markers whose w1 is no
+       sl_anchor, and owners and parts left open at a task's end, which the recorder closes */
     uint64_t strays;
     uint32_t programs;  /* alive */
     uint32_t instances; /* recorded by the last task */
@@ -51,8 +55,12 @@ SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);
 SL_API void sl_emu64_snap(sl_emu64* emu, uint64_t owner);
 /* Nothing blends in the next task's frame: sl_frame_snap_all. */
 SL_API void sl_emu64_snap_all(sl_emu64* emu);
-/* GXSetCopyClear's colour (R in bits 24 to 31, then G, B, A) and depth (24 bits, 0xFFFFFF far): the first view
-   each later task adds clears to them, colour and depth. Until it is called, no view clears. */
+/* GXSetCopyClear's colour (R in bits 24 to 31, then G, B, A) and depth (24 bits, 0xFFFFFF far), which clear the
+   display as GX clears the rectangle a copy reads, whatever the viewport and scissor. Each later task that adds a
+   view adds one of the whole display before its first, which clears colour and depth to them: no viewport, no
+   scissor, SL_ANCHOR_STRETCH, an identity camera and projection, and no draws. So the clear reaches the edges of a
+   wider display, and a task that draws nothing adds none. When core refuses the clear's view, the view that asked
+   for it is not added either, and the task's next view tries again. Until it is called, no view clears. */
 SL_API void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z);
 /* emu64_refresh: every program hashes its ranges again at its next use. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);

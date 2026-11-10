@@ -21,7 +21,8 @@ using namespace sonar::emu64;
 constexpr uint8_t G_TEXRECT = 0xE4;
 constexpr uint32_t G_CYC_COPY = 2u << 20, G_TF_BILERP = 0x2000;
 constexpr uint8_t G_TA_DOLPHIN = 1, GX_PERSPECTIVE = 0;
-constexpr uint32_t max_lights = 7; // the count, as the materials clamp it
+constexpr uint32_t max_lights = 7;    // the count, as the materials clamp it
+constexpr uint32_t frame_width = 640; // the frame emu64 draws: the main target's logical width
 
 // The ordinals of an owner's or part's transforms: joints and lights below 2^23, then its instances' texture
 // matrices, 2 a section, to 2^23 + 2^22, then its frame meshes', 2 each, to 2^24. Its instances and its frame meshes
@@ -238,18 +239,31 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
     // No area takes no draws, as core would read a width of 0 as the whole target.
     if (!(d.viewport.width > 0.0f) || !(d.viewport.height > 0.0f) || scissor.width == 0 || scissor.height == 0)
         return false;
-    // The task's first view clears to the copy clear; a view that fails leaves it to the next.
+    // On a wider display a perspective view of the whole frame shows more of its scene, and every other view stays
+    // in the middle.
+    d.anchor = sl_view_wide_anchor(&d, frame_width);
+    // The copy clear is the display's, as GX clears the rectangle the copy reads whatever the viewport and scissor:
+    // a view of its own before the task's first, stretched, with no draws. One core refuses leaves it to the next.
     if (clear_pending_) {
-        d.flags |= SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
-        d.clear_color = clear_color_;
-        d.clear_depth = clear_depth_;
+        sl_view_desc clear{};
+        clear.target = SL_TARGET_MAIN;
+        clear.camera.view = sl_mat34_identity();
+        clear.camera.projection = sl_mat44_identity();
+        clear.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        clear.clear_color = clear_color_;
+        clear.clear_depth = clear_depth_;
+        clear.anchor = SL_ANCHOR_STRETCH;
+        if (sl_frame_view(frame_, &clear).id == 0) {
+            ++counts_.views_over;
+            return false;
+        }
+        clear_pending_ = false;
     }
     view_ = sl_frame_view(frame_, &d);
     if (view_.id == 0) {
         ++counts_.views_over;
         return false;
     }
-    clear_pending_ = false;
     return true;
 }
 
@@ -397,6 +411,7 @@ bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, uint32_t ordina
     d.texture_xform_count = xform_count;
     d.light_count = lit ? light_count_ : 0;
     d.lights = d.light_count != 0 ? lights_ : nullptr;
+    d.anchor = anchor_;
     sl_frame_label(frame_, label(gfx));
     if (sl_frame_draw(frame_, view_, &d) != SL_OK) {
         ++counts_.refused;
@@ -494,6 +509,7 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
     d.joint_count = in.joint_count;
     d.sections = sections_.data();
     d.id = id;
+    d.anchor = anchor_;
     sl_frame_label(frame_, label(in.program->operations[in.program->models[in.model].first_op].gfx));
     if (sl_frame_instance(frame_, view_, &d) != SL_OK)
         ++counts_.refused;
@@ -679,6 +695,14 @@ void Recorder::part(const Replay&, uint32_t part) {
         return;
     }
     open(sl_emu64_part(scope().owner, part), true);
+}
+
+void Recorder::anchor(const Replay&, uint32_t anchor) {
+    if (anchor > SL_ANCHOR_STRETCH) {
+        ++counts_.stray_anchors;
+        return;
+    }
+    anchor_ = static_cast<sl_anchor>(anchor);
 }
 
 // Opens a scope of its own for an owner or a part, a part starting no stretch of lights. One whose scope does not

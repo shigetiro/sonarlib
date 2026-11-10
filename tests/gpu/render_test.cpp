@@ -2359,6 +2359,226 @@ TEST_CASE("gpu render: on a wider display a copy reads its view's place") {
     present(view(), {});
 }
 
+namespace {
+
+// sl_init and sl_render_init at 640 x 480, a GameCube frame, for the cases that name its columns.
+class Library640 {
+  public:
+    explicit Library640(sl_render_sink sink = SL_RENDER_SINK_GPU) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "gpu-render-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = sink;
+        desc.width = 640;
+        desc.height = 480;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Library640() { sl_shutdown(); }
+    Library640(const Library640&) = delete;
+    Library640& operator=(const Library640&) = delete;
+};
+
+} // namespace
+
+TEST_CASE("gpu render: a clear view clears a wider display to its edges") {
+    Library640 lib;
+    // The frame's clear as a recorder adds it, a view of the whole display with no draws, then a centered view of
+    // the whole frame that clears to another colour.
+    const auto present_cleared = [] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc clear = anchored(SL_ANCHOR_STRETCH, {}, {1, 0, 0, 1});
+        REQUIRE(sl_frame_view(frame, &clear).id != 0);
+        const sl_view_desc middle = anchored(SL_ANCHOR_CENTER, {}, {0, 0, 1, 1});
+        REQUIRE(sl_frame_view(frame, &middle).id != 0);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    // The pixels of columns [x0, x1) that are not `color`, over every row.
+    const auto others = [](const Target& t, uint32_t x0, uint32_t x1, Rgba color) {
+        uint32_t count = 0;
+        for (uint32_t y = 0; y < 480; ++y)
+            for (uint32_t x = x0; x < x1; ++x)
+                count += near(t.at(x, y), color, 0) ? 0 : 1;
+        return count;
+    };
+    const Rgba first{255, 0, 0, 255}, second{0, 0, 255, 255};
+
+    // At the logical ratio the centered view covers the clear.
+    present_cleared();
+    {
+        const Target t;
+        REQUIRE_EQ(t.width(), 640u);
+        CHECK_EQ(others(t, 0, 640, second), 0u);
+    }
+    // 16 : 9 over 640 x 480 is 854 columns, 107 on each side: the clear reaches both edges, at every row.
+    REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
+    present_cleared();
+    {
+        const Target t;
+        REQUIRE_EQ(t.width(), 854u);
+        CHECK_EQ(others(t, 0, 107, first), 0u);
+        CHECK_EQ(others(t, 107, 747, second), 0u);
+        CHECK_EQ(others(t, 747, 854, first), 0u);
+    }
+    // Back at the logical ratio.
+    REQUIRE_EQ(sl_render_set_aspect(0, 0), SL_OK);
+    present_cleared();
+    const Target t;
+    REQUIRE_EQ(t.width(), 640u);
+    CHECK_EQ(others(t, 0, 640, second), 0u);
+}
+
+TEST_CASE("gpu render: a dither's pattern starts at the logical frame") {
+    Library640 lib;
+    // A clip-space square in one constant colour whose three channels each fall between two of RGBA6's steps, so
+    // the dither's 2 x 2 pattern shows in every pixel.
+    const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
+    const sl_vertex_attribute attribute{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    sl_mesh_desc mesh_desc{};
+    mesh_desc.vertex_count = 6;
+    mesh_desc.vertex_stride = 12;
+    mesh_desc.attributes = &attribute;
+    mesh_desc.attribute_count = 1;
+    mesh_desc.vertices = corners;
+    const sl_mesh square = sl_mesh_create(&mesh_desc);
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR_ZERO;
+    s.konst_color = SL_KCSEL_K0;
+    s.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    combiner.output = SL_COMBINER_OUTPUT_RGBA6_DITHER;
+    sl_material_desc material_desc{};
+    material_desc.combiner = &combiner;
+    const sl_material dithered = sl_material_create(&material_desc);
+    REQUIRE((square.id != 0 && dithered.id != 0));
+    sl_combiner_params params{};
+    params.konst[0][0] = 201;
+    params.konst[0][1] = 102;
+    params.konst[0][2] = 51;
+    params.konst[0][3] = 255;
+    // The square, at an anchor of its own, in one view of the whole frame at an anchor, as the main target reads back.
+    const auto drawn = [&](sl_anchor anchor, sl_anchor draw_anchor) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = anchored(anchor, {}, {0, 0, 0, 1});
+        const sl_view v = sl_frame_view(frame, &desc);
+        REQUIRE(v.id != 0);
+        sl_draw_desc d{};
+        d.mesh = square;
+        d.material = dithered;
+        d.combiner_params = &params;
+        d.anchor = draw_anchor;
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return Target();
+    };
+
+    // At the logical ratio the pattern is Dolphin's, from the frame's first pixel: 0 and 2 added along the first row
+    // and 3 and 1 along the second, so each pixel differs from the next one along its row and from the one below it.
+    const Rgba even{199, 101, 48, 255}, odd{203, 101, 52, 255};
+    const Target logical = drawn(SL_ANCHOR_CENTER, SL_ANCHOR_CENTER);
+    REQUIRE_EQ(logical.width(), 640u);
+    CHECK(near(logical.at(0, 0), even, 0));
+    CHECK(near(logical.at(1, 0), odd, 0));
+    CHECK(near(logical.at(0, 1), Rgba{203, 105, 52, 255}, 0));
+    CHECK(near(logical.at(1, 1), Rgba{199, 101, 52, 255}, 0));
+    uint32_t flat = 0;
+    for (uint32_t y = 0; y + 1 < 480; ++y)
+        for (uint32_t x = 0; x + 1 < 640; ++x)
+            flat += near(logical.at(x, y), logical.at(x + 1, y), 0) || near(logical.at(x, y), logical.at(x, y + 1), 0);
+    CHECK_EQ(flat, 0u);
+
+    // 16 : 9 over 640 x 480 puts the frame 107 columns in, an odd count. The frame's pixels are still the logical
+    // ratio's: in a centered view; in a stretched one, where the square keeps its shape in the middle; and in a
+    // stretched one with the square stretched to the display's edges, the pattern running on from the frame's.
+    const auto moved = [&](const Target& wide) {
+        uint32_t count = 0;
+        for (uint32_t y = 0; y < 480; ++y)
+            for (uint32_t x = 0; x < 640; ++x)
+                count += near(wide.at(107 + x, y), logical.at(x, y), 0) ? 0 : 1;
+        return count;
+    };
+    REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
+    const sl_anchor cases[][2] = {{SL_ANCHOR_CENTER, SL_ANCHOR_CENTER},
+                                  {SL_ANCHOR_STRETCH, SL_ANCHOR_CENTER},
+                                  {SL_ANCHOR_STRETCH, SL_ANCHOR_STRETCH}};
+    for (const auto& c : cases) {
+        const Target wide = drawn(c[0], c[1]);
+        REQUIRE_EQ(wide.width(), 854u);
+        CHECK_EQ(moved(wide), 0u);
+        const bool edges = c[1] == SL_ANCHOR_STRETCH;
+        CHECK(near(wide.at(106, 0), edges ? odd : black, 0));
+        CHECK(near(wide.at(0, 0), edges ? odd : black, 0));
+        CHECK(near(wide.at(747, 0), edges ? even : black, 0));
+        CHECK(near(wide.at(853, 0), edges ? even : black, 0));
+    }
+    REQUIRE_EQ(sl_render_set_aspect(0, 0), SL_OK);
+}
+
+TEST_CASE("gpu render: the main target's layout") {
+    sl_target_layout layout{};
+    CHECK_EQ(sl_render_get_target_layout(&layout), SL_ERROR_NOT_INITIALIZED);
+    {
+        Library640 lib(SL_RENDER_SINK_NULL);
+        CHECK_EQ(sl_render_get_target_layout(&layout), SL_ERROR_UNSUPPORTED);
+    }
+    Library640 lib;
+    CHECK_EQ(sl_render_get_target_layout(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    // The layout, and the target's size its product.
+    const auto check = [](uint32_t added_columns, uint32_t scale) {
+        sl_target_layout l{};
+        REQUIRE_EQ(sl_render_get_target_layout(&l), SL_OK);
+        CHECK_EQ(l.width, 640u);
+        CHECK_EQ(l.height, 480u);
+        CHECK_EQ(l.added_columns, added_columns);
+        CHECK_EQ(l.scale, scale);
+        uint32_t w = 0, h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
+        CHECK_EQ(w, (l.width + l.added_columns) * l.scale);
+        CHECK_EQ(h, l.height * l.scale);
+    };
+    const auto present_once = [] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc v = view();
+        sl_frame_view(frame, &v);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    check(0, 1); // init's, before the first present
+    present_once();
+    check(0, 1);
+    // A ratio and a scale are the next present's, not before it.
+    REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
+    check(0, 1);
+    present_once();
+    check(214, 1);
+    REQUIRE_EQ(sl_render_set_aspect(21, 9), SL_OK);
+    check(214, 1);
+    present_once();
+    check(480, 1);
+    REQUIRE_EQ(sl_render_set_scale(2), SL_OK);
+    check(480, 1);
+    present_once();
+    check(480, 2);
+    REQUIRE_EQ(sl_render_set_aspect(0, 0), SL_OK);
+    present_once();
+    check(0, 2);
+}
+
 TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init too") {
     CHECK_EQ(sl_render_set_aspect(16, 9), SL_ERROR_NOT_INITIALIZED);
     {

@@ -220,6 +220,11 @@ class RenderSink {
         (void)height;
         return false;
     }
+    // Any thread: the main target's layout; false when the sink has none.
+    virtual bool target_layout(sl_target_layout& layout) const {
+        (void)layout;
+        return false;
+    }
     // Any thread: the main target's samples a pixel; 0 when the sink has none.
     virtual uint32_t samples() const { return 0; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.

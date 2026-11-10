@@ -146,6 +146,21 @@ sl_render_stats stats() {
 
 bool same(const sl_mat44& a, const sl_mat44& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
+// The frame's clear view: the whole display, with no viewport and no scissor, under the identity camera and
+// projection, clearing colour and depth.
+void check_clear_view(const sl_view_desc& v) {
+    CHECK_EQ(v.flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    CHECK_EQ(v.target, uint32_t{SL_TARGET_MAIN});
+    CHECK_EQ(static_cast<int>(v.anchor), static_cast<int>(SL_ANCHOR_STRETCH));
+    CHECK_EQ(v.viewport.width, 0.0f);
+    CHECK_EQ(v.viewport.height, 0.0f);
+    CHECK_EQ(v.scissor.width, 0u);
+    CHECK_EQ(v.scissor.height, 0u);
+    const sl_mat34 camera = sl_mat34_identity();
+    CHECK_EQ(std::memcmp(&v.camera.view, &camera, sizeof camera), 0);
+    CHECK(same(v.camera.projection, sl_mat44_identity()));
+}
+
 sl_gx_material drawing_material() {
     sl_gx_material m{};
     m.color_write = 1;
@@ -174,34 +189,35 @@ TEST_CASE("gx front end: a stream's draws record as views, meshes and transforme
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
 
     const sl_resolved_frame f = record(gxf);
-    REQUIRE_EQ(f.view_count, 2u);
+    REQUIRE_EQ(f.view_count, 3u); // the frame's clear view, then the two gathered
     REQUIRE_EQ(f.draw_count, 3u);
     sl_gx_register_state r = standard_registers();
-    CHECK(same(f.views[0].camera.projection, sl_gxf_projection(&r)));
-    r.xf[0x26] = 1;
     CHECK(same(f.views[1].camera.projection, sl_gxf_projection(&r)));
-    CHECK_EQ(f.views[0].flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    r.xf[0x26] = 1;
+    CHECK(same(f.views[2].camera.projection, sl_gxf_projection(&r)));
+    check_clear_view(f.views[0]);
     CHECK_EQ(f.views[1].flags, 0u);
+    CHECK_EQ(f.views[2].flags, 0u);
     CHECK_EQ(f.views[0].clear_color.x, 16.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.y, 32.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.z, 48.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.w, 1.0f); // RGB8 keeps no alpha: 255
     CHECK_EQ(f.views[0].clear_depth, 1.0f);
-    CHECK_EQ(f.views[0].viewport.width, 640.0f);
-    CHECK_EQ(f.views[0].scissor.height, 480u);
+    CHECK_EQ(f.views[1].viewport.width, 640.0f);
+    CHECK_EQ(f.views[1].scissor.height, 480u);
 
-    CHECK_EQ(f.draws[0].view.id, 1u);
+    CHECK_EQ(f.draws[0].view.id, 2u);
     CHECK_EQ(f.draws[0].desc.range.first, 0u);
     CHECK_EQ(f.draws[0].desc.range.count, 6u);
     REQUIRE_EQ(f.draws[0].desc.xform_count, 1u);
     const sl_mat34& world = f.xforms[f.draws[0].desc.xforms[0].id - 1];
     CHECK_EQ(world.m[0][3], 10.0f);
     CHECK_EQ(world.m[2][3], 30.0f);
-    CHECK_EQ(f.draws[1].view.id, 1u);
+    CHECK_EQ(f.draws[1].view.id, 2u);
     CHECK_EQ(f.draws[1].desc.range.first, 6u);
     CHECK_EQ(f.draws[1].desc.range.count, 6u); // a quad's two triangles
     CHECK(f.draws[1].desc.material.id != f.draws[0].desc.material.id);
-    CHECK_EQ(f.draws[2].view.id, 2u);
+    CHECK_EQ(f.draws[2].view.id, 3u);
     CHECK_EQ(f.draws[2].desc.mesh.id, f.draws[0].desc.mesh.id);
     CHECK_EQ(f.draws[2].desc.material.id, f.draws[1].desc.material.id);
 
@@ -215,7 +231,7 @@ TEST_CASE("gx front end: a stream's draws record as views, meshes and transforme
     CHECK_EQ(stats().problems, 0u);
     CHECK_EQ(stats().materials, 2u);
 
-    // The next frame starts empty: its one view only clears.
+    // The next frame starts empty: its one view is the clear view.
     const sl_resolved_frame empty = record(gxf);
     CHECK_EQ(empty.view_count, 1u);
     CHECK_EQ(empty.draw_count, 0u);
@@ -281,21 +297,22 @@ TEST_CASE("gx front end: a frame shared with another recorder takes later record
     sl_resolved_frame f{};
     REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
 
-    REQUIRE_EQ(f.view_count, 5u);
-    CHECK_EQ(f.views[0].flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
-    for (uint32_t i = 1; i < 5; ++i)
+    // The first record's clear view and its two, the other recorder's, then the later record's two with no clear.
+    REQUIRE_EQ(f.view_count, 6u);
+    check_clear_view(f.views[0]);
+    for (uint32_t i = 1; i < 6; ++i)
         CHECK_EQ(f.views[i].flags, 0u);
-    CHECK_EQ(f.views[2].viewport.width, 320.0f); // the other recorder's, in the order recorded
-    CHECK_EQ(f.views[3].viewport.width, 640.0f);
+    CHECK_EQ(f.views[3].viewport.width, 320.0f); // the other recorder's, in the order recorded
+    CHECK_EQ(f.views[4].viewport.width, 640.0f);
     sl_gx_register_state r = standard_registers();
-    CHECK(same(f.views[3].camera.projection, sl_gxf_projection(&r)));
-    r.xf[0x26] = 1;
     CHECK(same(f.views[4].camera.projection, sl_gxf_projection(&r)));
+    r.xf[0x26] = 1;
+    CHECK(same(f.views[5].camera.projection, sl_gxf_projection(&r)));
     REQUIRE_EQ(f.draw_count, 4u);
-    CHECK_EQ(f.draws[0].view.id, 1u);
-    CHECK_EQ(f.draws[1].view.id, 2u);
-    CHECK_EQ(f.draws[2].view.id, 4u);
-    CHECK_EQ(f.draws[3].view.id, 5u);
+    CHECK_EQ(f.draws[0].view.id, 2u);
+    CHECK_EQ(f.draws[1].view.id, 3u);
+    CHECK_EQ(f.draws[2].view.id, 5u);
+    CHECK_EQ(f.draws[3].view.id, 6u);
     CHECK_EQ(f.draws[0].desc.mesh.id, f.draws[1].desc.mesh.id);
     CHECK(f.draws[2].desc.mesh.id != f.draws[0].desc.mesh.id); // each record's own mesh, both kept to submit
     CHECK_EQ(f.draws[2].desc.mesh.id, f.draws[3].desc.mesh.id);
@@ -313,31 +330,55 @@ TEST_CASE("gx front end: a frame shared with another recorder takes later record
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: a frame's first record clears with nothing gathered, and a later one adds nothing") {
+TEST_CASE("gx front end: a frame's first record clears the display") {
     Library library;
     sl_gxf* gxf = standard_frontend();
-    sl_frame* frame = sl_frame_begin();
-    REQUIRE(frame != nullptr);
-    CHECK_EQ(sl_gxf_record(gxf, frame), SL_OK);
-    CHECK_EQ(sl_gxf_record_more(gxf, frame), SL_OK);
-    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    sl_resolved_frame f{};
-    REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
-    REQUIRE_EQ(f.view_count, 1u);
-    CHECK_EQ(f.draw_count, 0u);
-    CHECK_EQ(f.views[0].flags, SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    // Two draws in two views, a perspective of the whole frame and an orthographic one.
+    List list;
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0).vertex(1, 0, 0).vertex(0, 1, 0);
+    list.xf(0x1026, {std::bit_cast<float>(1u)});
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 1).vertex(1, 0, 1).vertex(0, 1, 1);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+    sl_resolved_frame f = record(gxf);
+    // The clear view first, with the copy clear's colour and depth; the gathered views after it clear nothing and
+    // are centered, whatever their shape.
+    REQUIRE_EQ(f.view_count, 3u);
+    check_clear_view(f.views[0]);
     CHECK_EQ(f.views[0].clear_color.x, 16.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.y, 32.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.z, 48.0f / 255.0f);
     CHECK_EQ(f.views[0].clear_color.w, 1.0f);
     CHECK_EQ(f.views[0].clear_depth, 1.0f);
-    const sl_gx_register_state r = standard_registers();
-    CHECK(same(f.views[0].camera.projection, sl_gxf_projection(&r)));
-    CHECK_EQ(f.views[0].viewport.x, 0.0f);
-    CHECK_EQ(f.views[0].viewport.width, 640.0f);
-    CHECK_EQ(f.views[0].viewport.height, 480.0f);
-    CHECK_EQ(f.views[0].scissor.width, 640u);
-    CHECK_EQ(f.views[0].scissor.height, 480u);
+    sl_gx_register_state r = standard_registers();
+    CHECK(same(f.views[1].camera.projection, sl_gxf_projection(&r)));
+    for (uint32_t i = 1; i < 3; ++i) {
+        CHECK_EQ(f.views[i].flags, 0u);
+        CHECK_EQ(static_cast<int>(f.views[i].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+        CHECK_EQ(f.views[i].viewport.x, 0.0f);
+        CHECK_EQ(f.views[i].viewport.width, 640.0f);
+        CHECK_EQ(f.views[i].viewport.height, 480.0f);
+        CHECK_EQ(f.views[i].scissor.width, 640u);
+        CHECK_EQ(f.views[i].scissor.height, 480u);
+    }
+    REQUIRE_EQ(f.draw_count, 2u);
+    CHECK_EQ(f.draws[0].view.id, 2u); // no draw is in the clear view
+    CHECK_EQ(f.draws[1].view.id, 3u);
+
+    // With nothing gathered the clear view is the only view the record adds, and a later record adds none.
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    CHECK_EQ(sl_gxf_record(gxf, frame), SL_OK);
+    CHECK_EQ(sl_gxf_record_more(gxf, frame), SL_OK);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
+    REQUIRE_EQ(f.view_count, 1u);
+    CHECK_EQ(f.draw_count, 0u);
+    check_clear_view(f.views[0]);
+    CHECK_EQ(f.views[0].clear_color.x, 16.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.y, 32.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.z, 48.0f / 255.0f);
+    CHECK_EQ(f.views[0].clear_color.w, 1.0f);
+    CHECK_EQ(f.views[0].clear_depth, 1.0f);
 
     // NULL arguments.
     frame = sl_frame_begin();
@@ -361,7 +402,7 @@ TEST_CASE("gx front end: vertices with their own matrices transform on the CPU, 
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
 
     const sl_resolved_frame f = record(gxf);
-    REQUIRE_EQ(f.view_count, 1u);
+    REQUIRE_EQ(f.view_count, 2u); // the clear view and the draws'
     REQUIRE_EQ(f.draw_count, 2u);
     CHECK_EQ(f.draws[0].desc.xform_count, 0u); // positions are in view space already
     CHECK_EQ(f.draws[1].desc.xform_count, 1u); // all three share matrix 0
@@ -488,7 +529,7 @@ TEST_CASE("gx front end: lines and points draw as quads of their width and size,
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
 
     const sl_resolved_frame f = record(gxf);
-    REQUIRE_EQ(f.view_count, 1u);
+    REQUIRE_EQ(f.view_count, 2u); // the clear view and the draw's
     REQUIRE_EQ(f.draw_count, 1u); // lines and points are view-space triangles, not culled, so they merge
     CHECK_EQ(f.draws[0].desc.xform_count, 0u);
     CHECK_EQ(f.draws[0].desc.range.count, 18u);
@@ -813,9 +854,9 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
         REQUIRE_EQ(sl_gx_dff_frame_get(&dff, index, &frame), SL_GX_DFF_OK);
         REQUIRE_EQ(sl_gxf_dff_frame(gxf, &dff, &frame, &memory, nullptr), SL_GX_DL_OK);
         const sl_resolved_frame f = record(gxf);
-        REQUIRE_EQ(f.view_count, 1u);
-        CHECK(same(f.views[0].camera.projection, sl_gxf_projection(&r)));
-        CHECK_EQ(f.views[0].viewport.width, 640.0f);
+        REQUIRE_EQ(f.view_count, 2u); // the clear view and the frame's
+        CHECK(same(f.views[1].camera.projection, sl_gxf_projection(&r)));
+        CHECK_EQ(f.views[1].viewport.width, 640.0f);
         REQUIRE_EQ(f.draw_count, 1u);
         REQUIRE_EQ(f.draws[0].desc.xform_count, 1u);
         CHECK_EQ(f.xforms[f.draws[0].desc.xforms[0].id - 1].m[0][3], 1.0f);
@@ -1744,7 +1785,7 @@ TEST_CASE("gx front end: EFB copies run after the draws before them, and bind at
     REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
 
     sl_resolved_frame f = record(gxf);
-    REQUIRE_EQ(f.view_count, 2u);
+    REQUIRE_EQ(f.view_count, 3u); // the clear view, the view copied and the one after the copy
     REQUIRE_EQ(f.draw_count, 3u);
     REQUIRE_EQ(f.copy_count, 1u);
     const sl_copy_desc& c = f.copies[0];

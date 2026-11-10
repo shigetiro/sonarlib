@@ -12,6 +12,7 @@ namespace sonar::capture {
 //             --lag <n> --watch <name>=<location>[-<location>]... [--set <System.Section.Key>=<value>...]
 //             [--game-ini <id> <Section.Key>=<value>...] [--check-counter <name>] [--timeout <s>]
 //     compare --reference <dir> --port <dir> --scenes <file> [--threshold <n>] [--share <fraction>]
+//             [--added <columns>]
 // What it reports goes to out, failures and usage to err. Returns the exit status: 0 when the frames are captured
 // or every scene passes, 1 when the capture or a scene fails, 2 on wrong arguments or an input it cannot read or
 // parse.

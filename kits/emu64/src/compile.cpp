@@ -584,19 +584,22 @@ bool Compiler::run(const sl_emu64_gfx* list, bool texgen) {
             ok = end_model(op) && add(kind, gfx, 1);
             break;
         case Op::nothing: {
-            // A G_NOOP's tag is w0 bits 16 to 23, as Gnoop reads it; an owner or part marker ends the model.
+            // A G_NOOP's tag is w0 bits 16 to 23, as Gnoop reads it; an owner, part or anchor marker ends the model,
+            // so that a model's draws have one owner and one anchor.
             const uint32_t tag = (w0 >> 16) & 0xFF;
-            if (byte == G_NOOP && (tag == SL_EMU64_TAG_OWNER || tag == SL_EMU64_TAG_PART)) {
-                ok = end_model(op) && add(tag == SL_EMU64_TAG_OWNER ? Op::owner : Op::part, gfx, 1);
-                break;
-            }
-            ok = add(Op::nothing, gfx, 1);
+            const Op marker = byte != G_NOOP               ? Op::nothing
+                              : tag == SL_EMU64_TAG_OWNER  ? Op::owner
+                              : tag == SL_EMU64_TAG_PART   ? Op::part
+                              : tag == SL_EMU64_TAG_ANCHOR ? Op::anchor
+                                                           : Op::nothing;
+            ok = (marker == Op::nothing || end_model(op)) && add(marker, gfx, 1);
             break;
         }
         case Op::hole:
         case Op::gx_list:
         case Op::owner:
-        case Op::part: ok = add(Op::nothing, gfx, 1); break;
+        case Op::part:
+        case Op::anchor: ok = add(Op::nothing, gfx, 1); break;
         }
         if (!ok)
             return false;

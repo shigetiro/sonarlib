@@ -207,7 +207,8 @@ if(SONAR_WITH_SDL3)
     if(TARGET gpu_render)
         target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")
     endif()
-    # Port goldens (goldens.h): captures served on the main thread for a game thread's frames, with no window.
+    # Port goldens (goldens.h): captures served on the main thread for a game thread's frames, with nothing opened on
+    # the desktop: a run's display is a virtual window.
     sl_add_test(gpu_goldens TIER gpu SOURCES gpu/goldens_test.cpp LIBRARIES sonar::core)
     if(TARGET gpu_goldens)
         target_compile_definitions(gpu_goldens PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_goldens")
@@ -266,7 +267,7 @@ if(SONAR_WITH_SDL3)
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
         if(SONAR_LAVAPIPE_ICD)
             set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
-            # The goldens render there too, with no window.
+            # The goldens render there too, a display of theirs being a virtual window.
             if(TEST gpu_goldens)
                 set_property(TEST gpu_goldens APPEND PROPERTY ENVIRONMENT
                     "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SDL_VIDEO_DRIVER=offscreen")

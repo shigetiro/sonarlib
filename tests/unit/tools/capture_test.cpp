@@ -592,3 +592,106 @@ TEST_CASE("compare: equal, at the threshold and the share and past them, the cro
     CHECK_EQ(r.status, 2);
     CHECK_EQ(r.err.c_str(), "sl-capture: nowhere/frames.tsv: cannot read\n");
 }
+
+TEST_CASE("compare takes the columns a display adds") {
+    TempDir dir("compare_added");
+    InDir in(dir);
+    write_host_file("ref/frames.tsv", "frame\tfield\tk\n1\t5\t1\n2\t7\t2\n3\t9\t3\n4\t11\t4\n");
+    std::string port_scenes;
+    // A scene's line holds the rectangle shown, whatever the display adds beside it (sonar/goldens.h).
+    auto scene = [&](const std::string& name, int frame, int x, int width, int height, Image& ref, const Image& port) {
+        save_png("ref/" + name + ".png", ref);
+        save_ppm("port/" + name + ".ppm", port);
+        port_scenes += name + "\t" + std::to_string(frame) + "\t" + std::to_string(x) + "\t6\t" +
+                       std::to_string(width) + "\t" + std::to_string(height) + "\n";
+    };
+    // The reference in the middle of a frame `added` columns wider, and pixels no reference has beside it.
+    auto widened = [](Image& ref, int from, int width, int added) {
+        Image image{width + added, ref.height,
+                    std::vector<uint8_t>(static_cast<size_t>(width + added) * static_cast<size_t>(ref.height) * 3)};
+        for (int y = 0; y < image.height; ++y)
+            for (int x = 0; x < image.width; ++x) {
+                uint8_t* p = image.at(x, y);
+                if (x >= added / 2 && x < added / 2 + width) {
+                    std::memcpy(p, ref.at(from + x - added / 2, y), 3);
+                } else {
+                    p[0] = 255;
+                    p[1] = static_cast<uint8_t>(x);
+                    p[2] = static_cast<uint8_t>(y);
+                }
+            }
+        return image;
+    };
+
+    // Eight columns wider than its line: the reference its middle.
+    Image base = pattern(40, 10);
+    const Image wide = widened(base, 0, 40, 8);
+    scene("wide", 11, 0, 40, 10, base, wide);
+    // The same of Dolphin's frame buffer words: a line 16 wide from x 20, in a reference 36 wide from column 4.
+    Image words = pattern(36, 10);
+    const Image cropped = widened(words, 4, 16, 8);
+    scene("crop", 12, 20, 16, 10, words, cropped);
+    // A frame of its line's width, and one eight wider and of another height.
+    scene("plain", 13, 0, 40, 10, base, base);
+    Image tall_ref = pattern(40, 11);
+    const Image tall = widened(tall_ref, 0, 40, 8);
+    scene("tall", 14, 0, 40, 10, base, tall);
+    write_host_file("port/scenes.tsv", port_scenes);
+
+    // With the columns given, the widened frames pass, whatever is beside the middle.
+    write_host_file("widened.txt", "wide k=1\ncrop k=2\n");
+    Result r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "widened.txt", "--added", "8"});
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.out.c_str(), "sl-capture: scene wide port 11 reference 1 largest 0 differing 0.000000\n"
+                            "sl-capture: scene crop port 12 reference 2 largest 0 differing 0.000000\n"
+                            "sl-capture: scenes 2 passed 2 failed 0\n");
+    // The middle is what is compared: a pixel of it changed is found, at its place in the middle.
+    Image off = wide;
+    off.at(4 + 7, 3)[0] = static_cast<uint8_t>(off.at(4 + 7, 3)[0] + 40);
+    save_ppm("port/wide.ppm", off);
+    write_host_file("wide.txt", "wide k=1\n");
+    r = capture(
+        {"compare", "--reference", "ref", "--port", "port", "--scenes", "wide.txt", "--added", "8", "--share", "0"});
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(), "sl-capture: scene wide port 11 reference 1 largest 40 differing 0.002500\n"
+                            "sl-capture: scenes 1 passed 0 failed 1\n");
+    REQUIRE(host_exists("port/wide_diff.png"));
+    Image diff = load_png("port/wide_diff.png");
+    REQUIRE_EQ(diff.width, 40);
+    REQUIRE_EQ(diff.height, 10);
+    CHECK_EQ(diff.at(7, 3)[0], uint8_t{255});
+    CHECK_EQ(diff.at(7, 3)[1], uint8_t{0});
+    CHECK_EQ(diff.at(11, 3)[0], uint8_t{0});
+    save_ppm("port/wide.ppm", wide);
+
+    // With none given, a widened frame is not its line's, and with them a frame of its line's width is not either;
+    // nor is one of another height.
+    write_host_file("all.txt", "wide k=1\ncrop k=2\nplain k=3\ntall k=4\n");
+    r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "all.txt"});
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(), "sl-capture: scene wide port 48 x 10 is not its line's 40 x 10 and 0 added columns\n"
+                            "sl-capture: scene crop port 24 x 10 is not its line's 16 x 10 and 0 added columns\n"
+                            "sl-capture: scene plain port 13 reference 3 largest 0 differing 0.000000\n"
+                            "sl-capture: scene tall port 48 x 11 is not its line's 40 x 10 and 0 added columns\n"
+                            "sl-capture: scenes 4 passed 1 failed 3\n");
+    r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "all.txt", "--added", "8"});
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(), "sl-capture: scene wide port 11 reference 1 largest 0 differing 0.000000\n"
+                            "sl-capture: scene crop port 12 reference 2 largest 0 differing 0.000000\n"
+                            "sl-capture: scene plain port 40 x 10 is not its line's 40 x 10 and 8 added columns\n"
+                            "sl-capture: scene tall port 48 x 11 is not its line's 40 x 10 and 8 added columns\n"
+                            "sl-capture: scenes 4 passed 2 failed 2\n");
+
+    // An odd count cannot be halved, and a count must be a number: both are refused with the usage.
+    for (const char* count : {"7", "eight", "-8"}) {
+        r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "all.txt", "--added", count});
+        CHECK_EQ(r.status, 2);
+        CHECK_EQ(r.out.c_str(), "");
+        CHECK(contains(r.err, "usage: sl-capture dolphin"));
+    }
+    r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "all.txt", "--added", "7"});
+    CHECK(contains(r.err, "sl-capture: --added needs an even count of columns"));
+    r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "all.txt", "--added"});
+    CHECK_EQ(r.status, 2);
+}

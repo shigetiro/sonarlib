@@ -130,7 +130,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     s.refused +=
         uint64_t{run.aborts} + run.bounds + run.list_overflows + run.past_entries + run.unremembered + recorded.refused;
     s.view_overflows += recorded.views_over;
-    s.strays += uint64_t{recorded.stray_closes} + recorded.stray_parts + recorded.open_owners;
+    s.strays += uint64_t{recorded.stray_closes} + recorded.stray_parts + recorded.stray_anchors + recorded.open_owners;
     s.instances = recorded.instances;
 }
 

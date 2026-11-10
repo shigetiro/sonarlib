@@ -1,11 +1,19 @@
 // Port goldens (goldens.h) on the GPU sink, headless: a game thread submits frames and hands their keys over while
 // the main thread serves the captures. Each scene is its first matching frame, read back before any later frame,
 // cropped to the shown rectangle and written as PPM; frames.tsv and scenes.tsv list the frames and the scenes. A
-// scene never matched ends in SL_ERROR_NOT_FOUND after a stop, and each error of open, frame and serve. Needs a GPU.
+// scene never matched ends in SL_ERROR_NOT_FOUND after a stop, and each error of open, frame and serve. A run's
+// display (sl_goldens_display), a virtual window the main target follows: a capture widened by the columns it adds,
+// kept with widescreen off, at a render scale, and where a display is refused. Needs a GPU.
+//
+// The display's cases start the window system, whose GPU device needs a video driver with Vulkan:
+// SONAR_GPU_TEST_VIDEO_DRIVER names one, else SDL's own choice runs (SDL_VIDEO_DRIVER). No window appears either
+// way: the display is virtual.
 #include <sonar/base/math.hpp>
 #include <sonar/goldens.h>
 #include <sonar/render.h>
+#include <sonar/settings.h>
 #include <sonar/sonar.h>
+#include <sonar/window.h>
 
 #include "sl_test.hpp"
 
@@ -13,6 +21,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <sstream>
 #include <string>
@@ -26,15 +35,22 @@ using sonar::Mat44;
 
 constexpr uint32_t size = 64;
 
+// With `windows`, the window system starts before the render module, as a run with a display needs.
 class Library {
   public:
-    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU) {
+    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, bool windows = false) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-goldens-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
         REQUIRE_EQ(sl_init(&init), SL_OK);
+        if (windows) {
+            sl_window_init_desc window_system{};
+            const char* driver = std::getenv("SONAR_GPU_TEST_VIDEO_DRIVER");
+            window_system.video_driver = driver && *driver ? driver : nullptr;
+            REQUIRE_EQ(sl_window_init(&window_system), SL_OK);
+        }
         sl_render_desc desc{};
         desc.sink = sink;
         desc.width = desc.height = size;
@@ -68,8 +84,16 @@ std::string read_file(const std::filesystem::path& path) {
 uint8_t left_red(uint32_t n) { return static_cast<uint8_t>(20 * n); }
 uint8_t clear_green(uint32_t n) { return static_cast<uint8_t>(255 - 20 * n); }
 
-// Frame n: cleared to (0, clear_green(n), 128), with the left half (left_red(n), 0, 255). Game thread.
-bool submit(uint32_t n, sl_mesh left, sl_material opaque) {
+// How a game's frames are drawn for a display's cases.
+struct Shape {
+    uint32_t cleared = 0; // frames 1 to `cleared` begin with a clear view of the whole display, to display_clear
+    sl_rect scissor{};    // each frame's own view is cut to it; no width: the whole frame
+};
+constexpr uint8_t display_clear[3] = {200, 100, 50};
+
+// Frame n: cleared to (0, clear_green(n), 128), with the left half (left_red(n), 0, 255), in a centered view. Game
+// thread.
+bool submit(uint32_t n, sl_mesh left, sl_material opaque, const Shape& shape = {}) {
     sl_frame* frame = sl_frame_begin();
     if (!frame)
         return false;
@@ -77,8 +101,17 @@ bool submit(uint32_t n, sl_mesh left, sl_material opaque) {
     desc.camera.view = Mat34{};
     desc.camera.projection = Mat44{};
     desc.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
-    desc.clear_color = {0.0f, clear_green(n) / 255.0f, 128 / 255.0f, 1.0f};
     desc.clear_depth = 1.0f;
+    if (n <= shape.cleared) {
+        // The frame's clear as a recorder adds it: stretched, with no viewport, no scissor and no draws.
+        sl_view_desc clear = desc;
+        clear.anchor = SL_ANCHOR_STRETCH;
+        clear.clear_color = {display_clear[0] / 255.0f, display_clear[1] / 255.0f, display_clear[2] / 255.0f, 1.0f};
+        if (!sl_frame_view(frame, &clear).id)
+            return false;
+    }
+    desc.clear_color = {0.0f, clear_green(n) / 255.0f, 128 / 255.0f, 1.0f};
+    desc.scissor = shape.scissor;
     const sl_view view = sl_frame_view(frame, &desc);
     sl_draw_desc draw{};
     draw.mesh = left;
@@ -115,10 +148,10 @@ struct Game {
     std::vector<sl_result> results;
     std::thread thread;
 
-    Game(const Resources& r, uint32_t count, sl_golden_rect shown) {
-        thread = std::thread([this, &r, count, shown] {
+    Game(const Resources& r, uint32_t count, sl_golden_rect shown, Shape shape = {}) {
+        thread = std::thread([this, &r, count, shown, shape] {
             for (uint32_t n = 1; n <= count; ++n) {
-                submitted.push_back(submit(n, r.left, r.opaque));
+                submitted.push_back(submit(n, r.left, r.opaque, shape));
                 const sl_golden_key keys[] = {{"scene", n <= 4 ? 1u : 2u}, {"tick", n}};
                 results.push_back(sl_goldens_frame(keys, 2, &shown));
             }
@@ -153,6 +186,51 @@ int channel(const Ppm& ppm, uint32_t x, uint32_t y, uint32_t c) {
 }
 
 bool near(int a, int b) { return std::abs(a - b) <= 1; }
+
+// The pixels of the PPM's columns [x0, x1), every row, that are not (r, g, b).
+uint32_t others(const Ppm& ppm, uint32_t x0, uint32_t x1, int r, int g, int b) {
+    uint32_t count = 0;
+    for (uint32_t y = 0; y < ppm.height; ++y)
+        for (uint32_t x = x0; x < x1; ++x)
+            count += channel(ppm, x, y, 0) == r && channel(ppm, x, y, 1) == g && channel(ppm, x, y, 2) == b ? 0 : 1;
+    return count;
+}
+
+// The PPM's columns [x0, x0 + width), every row.
+std::string columns(const Ppm& ppm, uint32_t x0, uint32_t width) {
+    std::string out;
+    for (uint32_t y = 0; y < ppm.height; ++y)
+        out.append(ppm.rgb, (size_t{y} * ppm.width + x0) * 3, size_t{width} * 3);
+    return out;
+}
+
+// The display's cases: a logical 64 x 64 in a display of 96 x 64, which adds 32 columns, 16 on each side.
+constexpr uint32_t display_width = 96;
+const char* const display_scenes = "wide scene=1 tick=2\nmiddle scene=2\n";
+
+// One run of eight frames, the first four with the display's clear and each one's own view cut to `cut`: scene
+// "wide" is frame 2 and "middle" frame 5. With a display when display_width is not 0, after the overrides. The
+// scenes' PPMs are left in dir/out.
+void run(const std::filesystem::path& dir, uint32_t width, std::initializer_list<const char*> overrides,
+         sl_golden_rect shown, sl_rect cut) {
+    const std::string scenes = write_scenes(dir, display_scenes);
+    Library lib(SL_RENDER_SINK_GPU, width != 0);
+    const Resources resources;
+    for (const char* assignment : overrides)
+        REQUIRE_EQ(sl_settings_override(assignment), SL_OK);
+    REQUIRE_EQ(sl_goldens_open(scenes.c_str(), (dir / "out").string().c_str()), SL_OK);
+    if (width)
+        REQUIRE_EQ(sl_goldens_display(width, size), SL_OK);
+    Game game(resources, 8, shown, {4, cut});
+    CHECK_EQ(sl_goldens_serve(), SL_OK);
+    game.join();
+    sl_goldens_close();
+    REQUIRE_EQ(game.results.size(), size_t{8});
+    for (size_t i = 0; i < game.results.size(); ++i) {
+        CHECK(game.submitted[i]);
+        CHECK_EQ(game.results[i], SL_OK);
+    }
+}
 
 // The scene's PPM is frame n cropped to shown: the left half's color left of x = 32, the clear's right of it.
 void check_frame(const Ppm& ppm, uint32_t n, const sl_golden_rect& shown) {
@@ -327,4 +405,119 @@ TEST_CASE("gpu goldens: open, frame and serve refuse what they cannot do") {
     // An output directory that cannot be created: a file is in its way.
     std::ofstream(dir / "file") << "x";
     CHECK_EQ(sl_goldens_open(good.c_str(), (dir / "file/out").string().c_str()), SL_ERROR_IO);
+}
+
+TEST_CASE("gpu goldens: a display widens a capture by its added columns") {
+    const std::filesystem::path plain = case_dir("display_none"), wide = case_dir("display_wide");
+    // Each frame's own view is cut to the shown rectangle, so only a view of the display draws beside it.
+    const sl_golden_rect shown = {8, 4, 48, 56};
+    const sl_rect cut = {8, 4, 48, 56};
+    run(plain, 0, {}, shown, cut);
+    run(wide, display_width, {}, shown, cut);
+
+    for (const char* scene : {"wide", "middle"}) {
+        const Ppm narrow = read_ppm(plain / "out" / (std::string(scene) + ".ppm"));
+        REQUIRE_EQ(narrow.width, 48u);
+        REQUIRE_EQ(narrow.height, 56u);
+        check_frame(narrow, scene == std::string("wide") ? 2 : 5, shown);
+        // The shown rectangle and 16 columns on each side: its columns 16 to 63 are the run's without a display.
+        const Ppm widened = read_ppm(wide / "out" / (std::string(scene) + ".ppm"));
+        REQUIRE_EQ(widened.width, 80u);
+        REQUIRE_EQ(widened.height, 56u);
+        CHECK(columns(widened, 16, 48) == narrow.rgb);
+    }
+    // Frame 2 begins with the display's clear, which colours the sides; frame 5's centered view leaves them black.
+    const Ppm cleared = read_ppm(wide / "out/wide.ppm");
+    CHECK_EQ(others(cleared, 0, 16, display_clear[0], display_clear[1], display_clear[2]), 0u);
+    CHECK_EQ(others(cleared, 64, 80, display_clear[0], display_clear[1], display_clear[2]), 0u);
+    const Ppm centered = read_ppm(wide / "out/middle.ppm");
+    CHECK_EQ(others(centered, 0, 16, 0, 0, 0), 0u);
+    CHECK_EQ(others(centered, 64, 80, 0, 0, 0), 0u);
+    // The line keeps the shown rectangle's numbers.
+    const std::string lines = "wide\t2\t8\t4\t48\t56\nmiddle\t5\t8\t4\t48\t56\n";
+    CHECK_EQ(read_file(wide / "out/scenes.tsv"), lines);
+    CHECK_EQ(read_file(plain / "out/scenes.tsv"), lines);
+}
+
+TEST_CASE("gpu goldens: widescreen off in a display keeps the capture") {
+    const std::filesystem::path plain = case_dir("off_none"), off = case_dir("off_display");
+    const sl_golden_rect shown = {8, 4, 48, 56};
+    run(plain, 0, {}, shown, {});
+    run(off, display_width, {"sonar.video.widescreen=false"}, shown, {});
+    for (const char* scene : {"wide.ppm", "middle.ppm"}) {
+        const Ppm kept = read_ppm(off / "out" / scene);
+        CHECK_EQ(kept.width, 48u);
+        CHECK_EQ(kept.height, 56u);
+        CHECK(read_file(off / "out" / scene) == read_file(plain / "out" / scene));
+    }
+    check_frame(read_ppm(off / "out/wide.ppm"), 2, shown);
+}
+
+TEST_CASE("gpu goldens: a display's render scale") {
+    const std::filesystem::path dir = case_dir("display_scale");
+    // At scale 2 the logical frame is 128 x 128 and the display adds 64 pixels: shown is in the frame's pixels.
+    const sl_golden_rect shown = {16, 8, 96, 112};
+    run(dir, display_width, {"sonar.video.render_scale=2"}, shown, {8, 4, 48, 56});
+    const Ppm cleared = read_ppm(dir / "out/wide.ppm");
+    REQUIRE_EQ(cleared.width, 160u);
+    REQUIRE_EQ(cleared.height, 112u);
+    // 32 pixels of the display's clear on each side, and frame 2 between them: its left half ends at the frame's
+    // column 64, the PPM's 32 + 64 - 16.
+    CHECK_EQ(others(cleared, 0, 32, display_clear[0], display_clear[1], display_clear[2]), 0u);
+    CHECK_EQ(others(cleared, 128, 160, display_clear[0], display_clear[1], display_clear[2]), 0u);
+    CHECK_EQ(others(cleared, 32, 80, left_red(2), 0, 255), 0u);
+    CHECK_EQ(others(cleared, 80, 128, 0, clear_green(2), 128), 0u);
+    const Ppm centered = read_ppm(dir / "out/middle.ppm");
+    REQUIRE_EQ(centered.width, 160u);
+    CHECK_EQ(others(centered, 0, 32, 0, 0, 0), 0u);
+    CHECK_EQ(others(centered, 128, 160, 0, 0, 0), 0u);
+    CHECK_EQ(read_file(dir / "out/scenes.tsv"), std::string("wide\t2\t16\t8\t96\t112\nmiddle\t5\t16\t8\t96\t112\n"));
+}
+
+TEST_CASE("gpu goldens: a display is refused where it cannot be made") {
+    const std::filesystem::path dir = case_dir("display_errors");
+    const std::string scenes = write_scenes(dir, "title scene=1\n");
+    const std::string out = (dir / "out").string();
+
+    // Nothing runs, then the goldens are open with no window system.
+    CHECK_EQ(sl_goldens_display(display_width, size), SL_ERROR_NOT_INITIALIZED);
+    {
+        Library lib;
+        CHECK_EQ(sl_goldens_display(display_width, size), SL_ERROR_NOT_INITIALIZED);
+        REQUIRE_EQ(sl_goldens_open(scenes.c_str(), out.c_str()), SL_OK);
+        CHECK_EQ(sl_goldens_display(display_width, size), SL_ERROR_NOT_INITIALIZED);
+    }
+
+    Library lib(SL_RENDER_SINK_GPU, true);
+    // The window system runs, and the goldens are closed.
+    CHECK_EQ(sl_goldens_display(display_width, size), SL_ERROR_NOT_INITIALIZED);
+    REQUIRE_EQ(sl_goldens_open(scenes.c_str(), out.c_str()), SL_OK);
+    CHECK_EQ(sl_goldens_display(0, size), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_goldens_display(display_width, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_goldens_display(16385, size), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_goldens_display(display_width, 16385), SL_ERROR_INVALID_ARGUMENT);
+    // None of those made one: this is the first, and a second is refused.
+    CHECK_EQ(sl_goldens_display(display_width, size), SL_OK);
+    CHECK_EQ(sl_goldens_display(display_width, size), SL_ERROR_ALREADY_INITIALIZED);
+    CHECK_EQ(sl_goldens_display(0, size), SL_ERROR_ALREADY_INITIALIZED);
+    // Close destroys it, so the next open has none and takes one again.
+    sl_goldens_close();
+    CHECK_EQ(sl_goldens_display(display_width, size), SL_ERROR_NOT_INITIALIZED);
+    REQUIRE_EQ(sl_goldens_open(scenes.c_str(), out.c_str()), SL_OK);
+    CHECK_EQ(sl_goldens_display(display_width, size), SL_OK);
+
+    // A shown rectangle that reaches past the logical frame fails its capture, though the widened target, 96
+    // columns, holds it.
+    const Resources resources;
+    Game game(resources, 3, {32, 0, 40, size});
+    CHECK_EQ(sl_goldens_serve(), SL_ERROR_INVALID_ARGUMENT);
+    game.join();
+    REQUIRE_EQ(game.results.size(), size_t{3});
+    CHECK_EQ(game.results[0], SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(game.results[1], SL_OK);
+    CHECK(!std::filesystem::exists(dir / "out/title.ppm"));
+    sl_target_layout layout{};
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    CHECK_EQ(layout.added_columns, 32u); // the capture's present followed the display
+    // sl_shutdown closes the goldens and destroys the display.
 }

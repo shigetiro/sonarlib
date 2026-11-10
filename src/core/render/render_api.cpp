@@ -309,6 +309,30 @@ sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height) {
     return r ? r->target_size(width, height) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_get_target_layout(sl_target_layout* out) {
+    Use r;
+    return r ? r->target_layout(out) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_anchor sl_view_wide_anchor(const sl_view_desc* view, uint32_t width) {
+    if (!view || !width)
+        return SL_ANCHOR_CENTER;
+    // An orthographic projection's clip w is the same everywhere.
+    const sl_mat44& p = view->camera.projection;
+    if (p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f)
+        return SL_ANCHOR_CENTER;
+    // The view's columns, as the sinks read them: a viewport of no width or no height is the whole target, and a
+    // scissor of no width is none.
+    const float right = static_cast<float>(width);
+    const sl_viewport& v = view->viewport;
+    if (v.width > 0.0f && v.height > 0.0f && !(v.x <= 0.0f && v.x + v.width >= right))
+        return SL_ANCHOR_CENTER;
+    const sl_rect& s = view->scissor;
+    if (s.width > 0 && !(s.x <= 0 && int64_t{s.x} + s.width >= int64_t{width}))
+        return SL_ANCHOR_CENTER;
+    return SL_ANCHOR_STRETCH;
+}
+
 sl_result sl_render_get_samples(uint32_t* samples) {
     Use r;
     return r ? r->samples(samples) : SL_ERROR_NOT_INITIALIZED;

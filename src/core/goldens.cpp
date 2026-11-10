@@ -1,7 +1,8 @@
 // Port goldens (goldens.h): the scenes file, frames.tsv on the game thread, and the hand-off of each capture to the
 // main thread. One mutex guards the hand-off: the game thread posts a request and waits, the main thread takes it,
 // presents, reads back and writes, then marks it done. A request taken is always finished, so the game thread never
-// submits another frame before the one asked for is read back.
+// submits another frame before the one asked for is read back. A run's display is a virtual window bound to the
+// video settings, whose frame each capture begins so the main target follows it.
 #include "fs/host_io.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
@@ -10,6 +11,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/goldens.h>
 #include <sonar/render.h>
+#include <sonar/window.h>
 
 #include <condition_variable>
 #include <cstdint>
@@ -62,6 +64,7 @@ struct Goldens {
     String line;
 
     // The main thread's.
+    sl_window display{}; // sl_goldens_display's virtual window; the zero handle with none
     fs::HostFile scenes_file;
     uint64_t scenes_offset = 0;
     ByteBuffer pixels;
@@ -73,8 +76,9 @@ Goldens& goldens() {
     return g;
 }
 
-// Everything open set up, released.
+// Everything open set up, released. The display's window is the caller's to destroy.
 void reset(Goldens& g) {
+    g.display = {};
     g.open = g.stopped = g.pending = g.taken = g.done = false;
     g.failure = g.request_result = SL_OK;
     g.in_frame = g.left = 0;
@@ -248,20 +252,32 @@ sl_result write_frame_line(Goldens& g, uint64_t frame, const sl_golden_key* keys
 // Presents the frame submitted last at alpha 1, reads it back, and writes each scene of the request. The main thread,
 // while the game thread waits.
 sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const uint32_t* scenes, size_t count) {
+    // The display's frame: the video settings apply, and the present makes the target the display asks for.
+    if (g.display.id)
+        (void)sl_window_frame_begin(g.display);
     sl_result result = sl_render_present(1.0f, nullptr);
     if (result != SL_OK) {
         SL_ERROR("goldens", "frame %llu: the present failed: %s", static_cast<unsigned long long>(frame),
                  sl_result_string(result));
         return result;
     }
-    uint32_t width = 0, height = 0;
-    if ((result = sl_render_get_target_size(&width, &height)) != SL_OK)
+    sl_target_layout layout{};
+    if ((result = sl_render_get_target_layout(&layout)) != SL_OK)
         return result;
-    if (shown.x >= width || shown.width > width - shown.x || shown.y >= height || shown.height > height - shown.y) {
-        SL_ERROR("goldens", "frame %llu: the shown rectangle %u %u %u %u is not inside the %u x %u target",
-                 static_cast<unsigned long long>(frame), shown.x, shown.y, shown.width, shown.height, width, height);
+    // shown is in the logical frame, which the added columns surround: half on each side.
+    const uint32_t frame_width = layout.width * layout.scale, height = layout.height * layout.scale;
+    if (shown.x >= frame_width || shown.width > frame_width - shown.x || shown.y >= height ||
+        shown.height > height - shown.y) {
+        SL_ERROR("goldens", "frame %llu: the shown rectangle %u %u %u %u is not inside the %u x %u frame",
+                 static_cast<unsigned long long>(frame), shown.x, shown.y, shown.width, shown.height, frame_width,
+                 height);
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    const uint32_t added = layout.added_columns * layout.scale;
+    const uint32_t width = frame_width + added;
+    // The target's columns from shown.x: shown in the middle and half the added columns on each side, so the margin
+    // shown leaves of the logical frame is left at each edge of the display.
+    const uint32_t out_width = shown.width + added;
     if (!g.pixels.resize(size_t{width} * height * 4))
         return SL_ERROR_OUT_OF_MEMORY;
     if ((result = sl_render_read_pixels(g.pixels.data(), 0)) != SL_OK) {
@@ -271,15 +287,15 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
     }
 
     char header[48];
-    const int header_size = std::snprintf(header, sizeof header, "P6\n%u %u\n255\n", shown.width, shown.height);
-    const size_t rgb = size_t{shown.width} * shown.height * 3;
+    const int header_size = std::snprintf(header, sizeof header, "P6\n%u %u\n255\n", out_width, shown.height);
+    const size_t rgb = size_t{out_width} * shown.height * 3;
     if (!g.ppm.resize(size_t(header_size) + rgb))
         return SL_ERROR_OUT_OF_MEMORY;
     std::memcpy(g.ppm.data(), header, size_t(header_size));
     uint8_t* to = g.ppm.data() + header_size;
     for (uint32_t y = 0; y < shown.height; ++y) {
         const uint8_t* from = g.pixels.data() + (size_t{shown.y + y} * width + shown.x) * 4;
-        for (uint32_t x = 0; x < shown.width; ++x, from += 4, to += 3) {
+        for (uint32_t x = 0; x < out_width; ++x, from += 4, to += 3) {
             to[0] = from[0];
             to[1] = from[1];
             to[2] = from[2];
@@ -365,6 +381,39 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     }
     SL_INFO("goldens", "%u scenes from %s into %s", g.left, scenes, out_dir);
     g.open = true;
+    return SL_OK;
+}
+
+sl_result sl_goldens_display(uint32_t width, uint32_t height) {
+    Goldens& g = goldens();
+    {
+        std::lock_guard lock(g.mutex);
+        if (!g.open)
+            return SL_ERROR_NOT_INITIALIZED;
+    }
+    if (!sl_window_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (g.display.id)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    constexpr uint32_t max_side = 16384; // a virtual window's (window.h)
+    if (width == 0 || height == 0 || width > max_side || height > max_side)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_window_desc desc{};
+    desc.title = "goldens";
+    desc.width = width;
+    desc.height = height;
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.pacing = SL_PACING_IMMEDIATE; // sonar.video.pacing's default at the bind below: no capture waits for a refresh
+    const sl_window window = sl_window_create(&desc);
+    if (!window.id)
+        return SL_ERROR_UNSUPPORTED; // the window system logged why
+    const sl_result result = sl_window_settings_bind(window);
+    if (result != SL_OK) {
+        sl_window_destroy(window);
+        return result;
+    }
+    SL_INFO("goldens", "a display of %u x %u", width, height);
+    g.display = window;
     return SL_OK;
 }
 
@@ -469,7 +518,11 @@ void sl_goldens_close(void) {
     g.stopped = true;
     g.changed.notify_all();
     g.changed.wait(lock, [&] { return g.in_frame == 0; });
+    const sl_window display = g.display;
     reset(g);
+    lock.unlock();
+    if (display.id)
+        sl_window_destroy(display);
 }
 
 } // extern "C"

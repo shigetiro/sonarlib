@@ -266,9 +266,9 @@ TEST_CASE("kit emu64 compile: each command byte lands in its operation and advan
         }
     }
 
-    // A G_NOOP (0x00) of tag SL_EMU64_TAG_OWNER, w0 bits 16 to 23, is an owner marker and one of tag
-    // SL_EMU64_TAG_PART a part marker; another tag, or either tag on one of the table's other dl_G_NOOP bytes, is
-    // nothing.
+    // A G_NOOP (0x00) of tag SL_EMU64_TAG_OWNER, w0 bits 16 to 23, is an owner marker, one of tag
+    // SL_EMU64_TAG_PART a part marker and one of tag SL_EMU64_TAG_ANCHOR an anchor marker, whatever its w1; another
+    // tag, or one of those tags on one of the table's other dl_G_NOOP bytes, is nothing.
     struct Marker {
         Gfx first;
         Op kind;
@@ -277,9 +277,12 @@ TEST_CASE("kit emu64 compile: each command byte lands in its operation and advan
         {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, 0x1234), Op::owner},
         {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16), Op::owner}, // a close
         {gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, 3), Op::part},
+        {gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, 3), Op::anchor},
+        {gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, 4), Op::anchor}, // no sl_anchor: the recorder counts it
         {gfx(cmd(0x00) | 0x52 << 16, 0x1234), Op::nothing},
         {gfx(cmd(0xD1) | SL_EMU64_TAG_OWNER << 16, 0x1234), Op::nothing},
         {gfx(cmd(0xD1) | SL_EMU64_TAG_PART << 16, 3), Op::nothing},
+        {gfx(cmd(0xD1) | SL_EMU64_TAG_ANCHOR << 16, 3), Op::nothing},
     };
     for (const Marker& m : markers) {
         const std::vector<Gfx> list = {m.first, end_dl};
@@ -785,6 +788,50 @@ TEST_CASE("kit emu64 compile: a call ends its program, whose return starts with 
     CHECK_EQ(cache.compiled(), 2u);
 }
 
+TEST_CASE("kit emu64 compile: an anchor marker ends a model") {
+    Library library;
+    const std::vector<Vtx> verts = {shared(1), shared(2), shared(3)};
+    emu64::StaticRanges ranges;
+    add_static(ranges, verts);
+    // Two runs of triangles with a marker between, each a G_TRI2 and the G_TRI1 after it: a model's draws take one
+    // anchor from their instance, so the marker parts them into two models, as an owner marker does for the owner.
+    const Gfx run = tri2(0, 1, 2, 2, 1, 0);
+    struct Marked {
+        Gfx marker;
+        Op kind;
+    };
+    const Marked marked[] = {
+        {gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, SL_ANCHOR_STRETCH), Op::anchor},
+        {gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, SL_ANCHOR_CENTER), Op::anchor},
+        {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, 7), Op::owner},
+    };
+    for (const Marked& m : marked) {
+        const std::vector<Gfx> list = {vtx(0, 3, verts.data()), run,   tri1(0, 1, 2), m.marker, run,
+                                       tri1(0, 1, 2),           end_dl};
+        add_static(ranges, list);
+        emu64::Program p;
+        build(p, ranges, list);
+        CHECK_EQ(p.counts.cpu_draws, 0u);
+        REQUIRE_EQ(p.operations.size(), 5u); // the load, a run, the marker, a run, G_ENDDL
+        CHECK_EQ(static_cast<int>(p.operations[2].kind), static_cast<int>(m.kind));
+        CHECK_EQ(p.operations[2].gfx, &list[3]);
+        REQUIRE_EQ(p.models.size(), 2u);
+        CHECK_EQ(p.models[0].first_op, 1u);
+        CHECK_EQ(p.models[0].end_op, 2u);
+        CHECK_EQ(p.models[1].first_op, 3u);
+        CHECK_EQ(p.models[1].end_op, 4u);
+    }
+    // With a G_NOOP of another tag there, the two runs are one model.
+    const std::vector<Gfx> list = {vtx(0, 3, verts.data()), run,   tri1(0, 1, 2), gfx(cmd(0x00) | 0x56 << 16, 3), run,
+                                   tri1(0, 1, 2),           end_dl};
+    add_static(ranges, list);
+    emu64::Program p;
+    build(p, ranges, list);
+    REQUIRE_EQ(p.models.size(), 1u);
+    CHECK_EQ(p.models[0].first_op, 1u);
+    CHECK_EQ(p.models[0].end_op, 4u); // the load, a run, the G_NOOP, a run, then G_ENDDL
+}
+
 TEST_CASE("kit emu64 compile: each model boundary, and the 257th joint") {
     Library library;
     const std::vector<Vtx> verts = {shared(1), shared(2), shared(3)};
@@ -815,6 +862,7 @@ TEST_CASE("kit emu64 compile: each model boundary, and the 257th joint") {
         {"lightcol", {gfx(cmd(0xDB) | 0x0A << 16), gfx(0)}, true}, // G_MOVEWORD G_MW_LIGHTCOL, two commands
         {"owner", {gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, 7)}, true},
         {"part", {gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, 7)}, true},
+        {"anchor", {gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, 3)}, true},
         {"clip moveword", {gfx(cmd(0xDB) | 0x04 << 16), gfx(0), gfx(0), gfx(0)}, false}, // G_MW_CLIP, four
         {"modelview", {modelview}, false},
         {"pop", {pop_mtx}, false},

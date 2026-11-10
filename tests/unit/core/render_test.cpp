@@ -4052,4 +4052,75 @@ TEST_CASE("the game thread records while the main thread presents, and neither w
     CHECK_EQ(stats().problems, 0u);
 }
 
+TEST_CASE("a view's anchor on a wider display") {
+    // It reads only its arguments: no render module runs here.
+    const auto anchor = [](const sl_view_desc& v) { return static_cast<int>(sl_view_wide_anchor(&v, 640)); };
+    const int stretch = SL_ANCHOR_STRETCH, center = SL_ANCHOR_CENTER;
+    const sl_viewport whole_viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    const sl_rect whole_scissor = {0, 0, 640, 480};
+    const sl_viewport past_viewport = {-8.0f, -8.0f, 656.0f, 496.0f, 0.0f, 1.0f};
+    const sl_rect past_scissor = {-8, -8, 656, 496};
+
+    // A perspective and an orthographic projection, each with no viewport and no scissor, with both the whole frame,
+    // and with both reaching past the frame on each side: the perspective stretches, the orthographic never does.
+    for (const bool perspective : {true, false}) {
+        sl_view_desc v = perspective ? perspective_view_desc() : view_desc();
+        const int expected = perspective ? stretch : center;
+        v.viewport = {};
+        v.scissor = {};
+        CHECK_EQ(anchor(v), expected);
+        v.viewport = whole_viewport;
+        v.scissor = whole_scissor;
+        CHECK_EQ(anchor(v), expected);
+        v.viewport = past_viewport;
+        v.scissor = past_scissor;
+        CHECK_EQ(anchor(v), expected);
+    }
+    // An orthographic projection with other values in its first three rows is orthographic still, and a perspective
+    // is one by any of its last row's first three columns.
+    sl_view_desc ortho = view_desc();
+    ortho.camera.projection.m[0][0] = 2.0f / 640.0f;
+    ortho.camera.projection.m[0][3] = -1.0f;
+    ortho.camera.projection.m[1][1] = -2.0f / 480.0f;
+    ortho.camera.projection.m[1][3] = 1.0f;
+    ortho.camera.projection.m[2][2] = 0.5f;
+    CHECK_EQ(anchor(ortho), center);
+    for (uint32_t column = 0; column < 3; ++column) {
+        sl_view_desc v = view_desc();
+        v.camera.projection.m[3][column] = 0.25f;
+        CHECK_EQ(anchor(v), stretch);
+    }
+
+    // A perspective view of part of the width is centered: a model in a menu's box, the left half, a viewport that
+    // begins at column 1, and a scissor inside the frame.
+    sl_view_desc box = perspective_view_desc();
+    box.viewport = {192.0f, 112.0f, 256.0f, 256.0f, 0.0f, 1.0f};
+    CHECK_EQ(anchor(box), center);
+    sl_view_desc half = perspective_view_desc();
+    half.viewport = {0.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f};
+    CHECK_EQ(anchor(half), center);
+    sl_view_desc inset = perspective_view_desc();
+    inset.viewport = {1.0f, 0.0f, 639.0f, 480.0f, 0.0f, 1.0f};
+    CHECK_EQ(anchor(inset), center);
+    sl_view_desc cut = perspective_view_desc();
+    cut.scissor = {16, 0, 608, 480};
+    CHECK_EQ(anchor(cut), center);
+    // The whole width at a part of the height is the whole width.
+    sl_view_desc band = perspective_view_desc();
+    band.viewport = {0.0f, 60.0f, 640.0f, 360.0f, 0.0f, 1.0f};
+    band.scissor = {0, 60, 640, 360};
+    CHECK_EQ(anchor(band), stretch);
+    // A viewport of no height is the whole target, as one of no width is, whatever its other fields say.
+    sl_view_desc flat = perspective_view_desc();
+    flat.viewport = {192.0f, 112.0f, 256.0f, 0.0f, 0.0f, 1.0f};
+    CHECK_EQ(anchor(flat), stretch);
+
+    // Nothing to read, and no width.
+    const sl_view_desc world = perspective_view_desc();
+    CHECK_EQ(static_cast<int>(sl_view_wide_anchor(nullptr, 640)), center);
+    CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 0)), center);
+    // The width is the caller's: the same view is a part of a wider frame.
+    CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 641)), center);
+}
+
 TEST_CASE("the render header compiles and works as C") { CHECK_EQ(sl_test_render_c(), 0); }

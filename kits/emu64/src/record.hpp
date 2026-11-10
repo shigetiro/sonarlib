@@ -22,6 +22,7 @@ struct RecordCounts {
     uint32_t views_over = 0;     // a view past max_views, whose draws are dropped
     uint32_t stray_closes = 0;   // an owner close with none open
     uint32_t stray_parts = 0;    // a part marker outside every owner, or with w1 from 2^24
+    uint32_t stray_anchors = 0;  // an anchor marker whose w1 is no sl_anchor
     uint32_t open_owners = 0;    // owners and parts finish() closed
     uint32_t singular_views = 0; // a V that cannot be inverted, replaced by the identity
     uint32_t empty_tiles = 0;    // a G_TEXRECT whose tile has a width or height of 0
@@ -57,8 +58,10 @@ class Recorder final : public Visitor {
     void view(const Replay& replay) override;
     void owner(const Replay& replay, uint64_t owner) override;
     void part(const Replay& replay, uint32_t part) override;
+    void anchor(const Replay& replay, uint32_t anchor) override;
 
-    // The copy clear (sl_emu64_set_clear): the first view this task adds clears colour and depth to these.
+    // The copy clear (sl_emu64_set_clear): a view of the whole display before the first view this task adds clears
+    // colour and depth to these.
     void set_clear(const sl_vec4& color, float depth);
     // Closes the owners and parts left open, each counted in open_owners.
     void finish();
@@ -116,7 +119,9 @@ class Recorder final : public Visitor {
     bool dirty_ = true;
     ViewKey key_{};
     sl_view view_{};
-    // The copy clear, until a view takes it.
+    // The anchor marker's, for each draw recorded: centered until a marker says another.
+    sl_anchor anchor_ = SL_ANCHOR_CENTER;
+    // The copy clear, until its view is added.
     bool clear_pending_ = false;
     sl_vec4 clear_color_{};
     float clear_depth_ = 1.0f;

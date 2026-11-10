@@ -224,6 +224,7 @@ void check_counts(const emu64::RecordCounts& c, uint32_t stray_closes = 0, uint3
     CHECK_EQ(c.views_over, 0u);
     CHECK_EQ(c.stray_closes, stray_closes);
     CHECK_EQ(c.stray_parts, stray_parts);
+    CHECK_EQ(c.stray_anchors, 0u);
     CHECK_EQ(c.open_owners, open_owners);
     CHECK_EQ(c.singular_views, 0u);
     CHECK_EQ(c.empty_tiles, empty_tiles);
@@ -312,7 +313,7 @@ class Scene {
 // The frame hash of the scene's marked list: the one value taken from a run. A change to the scene, the recorder or
 // the null render sink's encoding (rendering.md, Null render sink) changes it on purpose: update it in the same
 // commit.
-constexpr uint64_t final_frame = 0xfc0b8edc2c5d7a23ull;
+constexpr uint64_t final_frame = 0xe53b9aade18ccebeull;
 
 } // namespace
 
@@ -754,6 +755,51 @@ TEST_CASE("kit emu64 record: a menu's orthographic projection is its own view, a
     CHECK_EQ(up.viewport.max_depth, 2.0f);
     const float negated[4][4] = {{-1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, -0.5f, 0.5f}, {0, 0, 0, 1}};
     check_mat44(up.camera.projection, negated);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a view's anchor is its shape's") {
+    Fixture f;
+    const N64Mtx pp = n64(pp_rows), po = n64(po_rows), v = n64(v_rows), a = n64(a_rows);
+    // G_MV_VIEWPORT: width vscale[0] / 2 = 256, left (vtrans[0] - vscale[0]) / 2 = (896 - 512) / 2 = 192, height
+    // 512 / 2 = 256, top (736 - 512) / 2 = 112: a menu's box for a model.
+    const Vp box = {{512, 512, 1023, 0}, {896, 736, 1023, 0}};
+    const std::vector<Gfx> model = {vtx(0, 3, S), tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> list = {
+        mtx(proj_load, pp),
+        mtx(proj_mul, v),
+        mtx(mv_load, a),
+        call(model),                    // view 1: a perspective at the task's first viewport, the whole frame
+        mtx(proj_load, po),             //
+        call(model),                    // view 2: an orthographic projection of the whole frame
+        fill(0, 0, 10, 10),             // view 3: a rectangle's
+        gfx(cmd(0xDC) | 8, addr(&box)), // G_MOVEMEM G_MV_VIEWPORT
+        mtx(proj_load, pp),             //
+        mtx(proj_mul, v),               //
+        call(model),                    // view 4: a perspective in the box
+        end_dl,
+    };
+    f.add_static(list);
+    f.add_static(model);
+    f.add_static(S, 3);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    REQUIRE_EQ(r.view_count, 4u);
+    REQUIRE_EQ(r.draw_count, 4u);
+    for (uint32_t d = 0; d < 4; ++d) {
+        CHECK_EQ(r.draws[d].view.id, d + 1);
+        CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), static_cast<int>(SL_ANCHOR_CENTER)); // no marker
+    }
+    // A camera's view of a scene shows more of it on a wider display; the others are laid out against the frame.
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), static_cast<int>(SL_ANCHOR_STRETCH));
+    CHECK_EQ(static_cast<int>(r.views[1].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(static_cast<int>(r.views[2].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(r.views[3].viewport.x, 192.0f);
+    CHECK_EQ(r.views[3].viewport.y, 112.0f);
+    CHECK_EQ(r.views[3].viewport.width, 256.0f);
+    CHECK_EQ(r.views[3].viewport.height, 256.0f);
+    check_mat44(r.views[3].camera.projection, pp_view);
+    CHECK_EQ(static_cast<int>(r.views[3].anchor), static_cast<int>(SL_ANCHOR_CENTER));
     CHECK_EQ(problems(), 0u);
 }
 

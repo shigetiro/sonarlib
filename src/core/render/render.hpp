@@ -111,6 +111,7 @@ class Renderer {
         return sink_->wait_gpu(gpu_ns);
     }
     sl_result target_size(uint32_t* width, uint32_t* height) const;
+    sl_result target_layout(sl_target_layout* out) const;
     sl_result samples(uint32_t* samples) const;
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }

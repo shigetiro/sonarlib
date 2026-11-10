@@ -692,7 +692,12 @@ typedef enum sl_fog {
 /* What a combiner writes, as Dolphin writes GX's EFB formats: RGBA8 each channel's 8 bits; RGBA6 their top 6, as an
    RGBA6 EFB keeps them, read back with their top bits repeated below as the GameCube reads them (Dolphin, dividing by
    63, can differ by 1); and RGBA6_DITHER the same after Dolphin's 2 x 2 ordered dither of the color, in the target's
-   pixels at 1x. Both quantize after the alpha test, and the dither comes before fog. */
+   pixels. The pattern starts where the view's logical frame does: at the target's pixel its column 0 and row 0 land
+   on, a stretched view's frame being the centered one's. So on a wider display a centered view's picture and a
+   stretched view's middle are dithered as at the logical ratio, a view anchored left or right keeps its pattern
+   where it is placed, and in a window's 2D layer the pattern starts at the game's picture, not at the window's
+   corner. A draw anchored left or right in a stretched view takes the view's pattern. Both quantize after the alpha
+   test, and the dither comes before fog. */
 typedef enum sl_combiner_output {
     SL_COMBINER_OUTPUT_RGBA8 = 0,
     SL_COMBINER_OUTPUT_RGBA6 = 1,
@@ -936,7 +941,7 @@ SL_API void sl_texture_release(sl_texture texture);
 
 /* In pixels of the target, from its top-left corner. */
 typedef struct sl_viewport {
-    float x, y, width, height; /* zero width: the whole target */
+    float x, y, width, height; /* zero width or height: the whole target */
     float min_depth, max_depth;
 } sl_viewport;
 
@@ -987,6 +992,19 @@ typedef struct sl_view_desc {
     float clear_depth;
     sl_anchor anchor; /* on a display wider than the logical size; 0: centered */
 } sl_view_desc;
+
+/* The anchor of a view by its shape, for a logical size `width` pixels wide: the rule a kit marks its views by when
+   its middleware says no more of a view than its projection, viewport and scissor (rendering.md, Logical
+   coordinates, resolution and widescreen).
+   SL_ANCHOR_STRETCH for a perspective view of the whole width: its projection's last row has a nonzero column before
+   the last, so clip w follows the position; its viewport is the whole target, or begins at or left of column 0 and
+   ends at or right of column `width`; and its scissor is none, or does the same. It is a camera's view of a scene,
+   which has more to show at the sides.
+   SL_ANCHOR_CENTER for every other view: an orthographic one, laid out against the frame in its pixels, and a view
+   of part of the width, which sits among what is drawn around it. Also for a NULL view and a width of 0.
+   It is a default: a kit that knows what a view is for sets the anchor from that. It reads only its arguments. Any
+   thread, with or without the render module. */
+SL_API sl_anchor sl_view_wide_anchor(const sl_view_desc* view, uint32_t width);
 
 /* sl_xform_set flags */
 #define SL_XF_LERP 0x1u /* blend the matrix element by element instead of decomposed: for shear */
@@ -1465,6 +1483,21 @@ SL_API void sl_render_get_stats(sl_render_stats* out);
    (sl_render_set_aspect), times the render scale. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
    stopped, SL_ERROR_INVALID_ARGUMENT for a NULL width or height. Any thread. */
 SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
+
+/* How the GPU sink's main target is laid out. The target is (width + added_columns) * scale pixels wide and
+   height * scale high, and the logical frame begins added_columns / 2 * scale pixels from its left edge. */
+typedef struct sl_target_layout {
+    uint32_t width, height; /* the logical size */
+    /* The logical columns the display adds (sl_render_set_aspect, or the bound window followed), half on each side:
+       an even number, 0 at the logical ratio. */
+    uint32_t added_columns;
+    uint32_t scale; /* the render scale */
+} sl_target_layout;
+
+/* The main target's layout as the latest sl_render_present left it, or sl_render_init before the first: what
+   finds the logical frame in the pixels sl_render_read_pixels gives. SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL out. Any thread. */
+SL_API sl_result sl_render_get_target_layout(sl_target_layout* out);
 /* The GPU sink's samples a pixel of the main target: sl_render_desc.samples, or fewer where the GPU cannot, 1 for
    none. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a
    NULL samples. Any thread. */
@@ -1506,6 +1539,7 @@ SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
    (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).
+   On a display wider than the logical size they hold the added columns too (sl_render_get_target_layout).
    Black before the first present. It waits for the GPU, so it is for captures and tests, not every frame.
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4,
    SL_ERROR_IO when the GPU fails. Main thread. */

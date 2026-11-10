@@ -29,6 +29,14 @@ typedef struct sl_emu64_gfx {
    close closes nothing; each counts in strays. emu64's dl_G_NOOP only logs an unknown tag. */
 #define SL_EMU64_TAG_PART 0x54u
 
+/* An anchor marker: a G_NOOP of this tag whose w1 is an sl_anchor (render.h) sets the anchor of every draw the kit
+   records after it in the task, instances, CPU draws and rectangles, until the next one. A task starts at
+   SL_ANCHOR_CENTER. Core reads a draw's anchor only in a stretched view, as the kit's views of the whole frame under
+   a perspective are (sl_view_wide_anchor), so a port marks what a game draws in such a view that is no part of its
+   scene: SL_ANCHOR_STRETCH for a wipe that covers the frame, which then covers a wider display. A w1 above
+   SL_ANCHOR_STRETCH sets nothing and counts in strays. emu64's dl_G_NOOP only logs an unknown tag. */
+#define SL_EMU64_TAG_ANCHOR 0x55u
+
 SL_EXTERN_C_END
 
 #endif

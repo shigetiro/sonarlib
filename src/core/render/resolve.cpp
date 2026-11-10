@@ -548,6 +548,12 @@ sl_result Renderer::target_size(uint32_t* width, uint32_t* height) const {
     return sink_->target_size(*width, *height) ? SL_OK : SL_ERROR_UNSUPPORTED;
 }
 
+sl_result Renderer::target_layout(sl_target_layout* out) const {
+    if (!out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return sink_->target_layout(*out) ? SL_OK : SL_ERROR_UNSUPPORTED;
+}
+
 sl_result Renderer::samples(uint32_t* samples) const {
     if (!samples)
         return SL_ERROR_INVALID_ARGUMENT;

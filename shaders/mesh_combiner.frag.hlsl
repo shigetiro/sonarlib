@@ -44,7 +44,8 @@ static float alpha_cutoff; // 0: keeps every fragment
 // bit 8 and the enable at bit 24.
 static uint alpha_test;
 // The material's sl_fog in 4 bits, its range adjustment at bit 4, its output from bit 8, its write in 2 bits from bit
-// 13, and its constant alpha from bit 16, written when bit 12 is set.
+// 13, and its constant alpha from bit 16, written when bit 12 is set. Bits 24 and 25: the parity of the target's
+// column and row the view's logical frame starts at.
 static uint fog;
 static uint indirect_count;
 // Texture n's sampler's level bias, in component n % 4 of lod_bias(n / 4).
@@ -523,10 +524,11 @@ Output main(Input input) {
     if ((alpha_test >> 24) != 0u && !alpha_passes(out_value.a))
         discard;
     // RGBA6's dither, as Dolphin's: 0, 2, 3 and 1 added in a 2 x 2 pattern, the color scaled by 63 / 64 to make room.
+    // The pattern starts at the view's logical frame, so a wider display's columns beside the frame do not move it.
     int4 fogged = out_value;
     const uint output = (fog >> 8) & 3u;
     if (output == 2u) {
-        const int2 d = int2(input.position.xy) & 1;
+        const int2 d = (int2(input.position.xy) + int2((fog >> 24) & 1u, (fog >> 25) & 1u)) & 1;
         fogged.rgb = fogged.rgb - (fogged.rgb >> 6) + abs(d.y * 3 - d.x * 2);
     }
     // The depth in 24 bits, through the depth texture (render.h, sl_combiner_desc): Z8 reads the texel's alpha,

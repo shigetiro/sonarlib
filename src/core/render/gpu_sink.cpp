@@ -532,7 +532,8 @@ struct CombinerUniforms {
     uint32_t alpha_test;
     // The material's sl_fog in 4 bits, its range adjustment at bit 4, its sl_combiner_output from bit 8, its
     // sl_combiner_write in 2 bits from bit 13, and its constant alpha in 8 bits from bit 16, written in place of the
-    // combiner's when the pass sets bit 12.
+    // combiner's when the pass sets bit 12. Bits 24 and 25 are the view's: the parity of the target's column and row
+    // its logical frame starts at, where the dither's pattern starts.
     uint32_t fog;
     uint32_t indirect_count;
     float lod_bias[SL_DRAW_MAX_TEXTURES];
@@ -1161,9 +1162,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The window's command buffer, holding any copies draw_layer recorded, was submitted or not. Main thread.
     void submitted(bool ok) override { staged_done(ok); }
     bool target_size(uint32_t& width, uint32_t& height) const override {
-        const uint64_t size = target_size_.load(std::memory_order_acquire);
-        width = static_cast<uint32_t>(size);
-        height = static_cast<uint32_t>(size >> 32);
+        sl_target_layout layout{};
+        (void)target_layout(layout);
+        width = (layout.width + layout.added_columns) * layout.scale;
+        height = layout.height * layout.scale;
+        return true;
+    }
+    bool target_layout(sl_target_layout& layout) const override {
+        const uint64_t made = layout_.load(std::memory_order_acquire);
+        const uint32_t display = static_cast<uint32_t>(made);
+        layout = {width_, height_, display - width_, static_cast<uint32_t>(made >> 32)};
         return true;
     }
     uint32_t samples() const override { return samples_; }
@@ -1545,10 +1553,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t scale_ = 1;         // the render scale: the main target's and copies' pixels a side per logical pixel
     uint32_t target_width_ = 0;  // display_width_ * scale_
     uint32_t target_height_ = 0;
-    std::atomic<uint64_t> target_size_{0}; // target_width_ and target_height_ from bit 32, for any thread
-    uint32_t pending_scale_ = 0;           // sl_render_set_scale's, for the next present; 0: none
-    uint32_t pending_display_ = 0;         // sl_render_set_aspect's display width, for the next present; 0: none
-    uint32_t failed_scale_ = 0;            // the followed target the GPU could not make, not tried again; 0: none
+    std::atomic<uint64_t> layout_{0}; // display_width_ and scale_ from bit 32, as one value for any thread
+    uint32_t pending_scale_ = 0;      // sl_render_set_scale's, for the next present; 0: none
+    uint32_t pending_display_ = 0;    // sl_render_set_aspect's display width, for the next present; 0: none
+    uint32_t failed_scale_ = 0;       // the followed target the GPU could not make, not tried again; 0: none
     uint32_t failed_display_ = 0;
     std::atomic<uint32_t> copy_scale_{1}; // the scale the game thread makes copy targets at
     std::atomic<bool> rescaled_{false};   // the scale changed since init, so copy targets may be rescaled
@@ -1808,7 +1816,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     display_width_ = static_cast<uint32_t>(display);
     target_width_ = display_width_ * scale_;
     target_height_ = height_ * scale_;
-    target_size_.store(target_width_ | uint64_t{target_height_} << 32, std::memory_order_release);
+    layout_.store(display_width_ | uint64_t{scale_} << 32, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
         !scaled_copies_.resize(max_textures) || !retired_.reserve(max_textures) ||
@@ -3350,7 +3358,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
     display_width_ = display_width;
     target_width_ = display_width * scale;
     target_height_ = height_ * scale;
-    target_size_.store(target_width_ | uint64_t{target_height_} << 32, std::memory_order_release);
+    layout_.store(display_width_ | uint64_t{scale_} << 32, std::memory_order_release);
     if (WindowSystem* windows = window_system())
         windows->set_gpu_image(device_, color_, overlay());
     return true;
@@ -3847,6 +3855,12 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
     out.first = static_cast<uint32_t>(r.calls.size());
     const gpu::Viewport& vp = out.area.viewport;
     const Place& at = out.area.at;
+    // A dither's pattern starts where the view's logical frame does (sl_combiner_output): at the target's pixel its
+    // column 0 and row 0 land on, a stretched view's frame being the centered one's. CombinerUniforms::fog's bits.
+    const Place framed = at.stretched ? place(SL_ANCHOR_CENTER) : at;
+    const uint32_t dither_start =
+        static_cast<uint32_t>(static_cast<int64_t>(std::floor(map_column(framed, map, 0.0))) & 1) << 24 |
+        static_cast<uint32_t>(static_cast<int64_t>(std::floor(map_row(map, 0.0))) & 1) << 25;
     const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
     // With motion vectors, every main-target draw takes the last present's transform too: the pipelines that write
     // none read only the first.
@@ -3906,7 +3920,7 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
             CombinerUniforms fs = prepared.combiner[entry.uniforms];
             if (blended && blended->combiner_params)
                 set_params(fs, *blended->combiner_params);
-            fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u);
+            fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u) | dither_start;
             if (entry.ranged) {
                 fs.fog_range_center = static_cast<float>(map_column(at, map, fs.fog_range_center));
                 fs.fog_range_scale = 2.0f / vp.width;

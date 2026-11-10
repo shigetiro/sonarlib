@@ -42,6 +42,7 @@ constexpr std::string_view usage =
     "                          [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                          [--check-counter NAME] [--timeout SECONDS]\n"
     "       sl-capture compare --reference DIR --port DIR --scenes FILE [--threshold N] [--share FRACTION]\n"
+    "                          [--added COLUMNS]\n"
     "\n"
     "dolphin runs Dolphin headless on FILE with no input, its frame dumps on, and MemoryWatcher reading each\n"
     "LOCATION (hex address, then hex offsets: a pointer chain; A-B is the difference of two). Each change of\n"
@@ -53,7 +54,8 @@ constexpr std::string_view usage =
     "\n"
     "compare compares each scene's reference SCENE.png with the port's SCENE.ppm, pixel by pixel by the largest\n"
     "RGB channel difference: a scene fails when more than FRACTION (default 0.01) of its pixels differ by more\n"
-    "than N (default 16).\n"
+    "than N (default 16). --added COLUMNS, an even count, is for frames of a display wider than the game's: each\n"
+    "SCENE.ppm is that many columns wider than its line in scenes.tsv, and its middle is what is compared.\n"
     "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
@@ -1159,7 +1161,7 @@ bool parse_port_scenes(std::string_view text, std::map<std::string, PortScene>& 
 
 int compare_command(int argc, const char* const* argv, std::string& out, std::string& err) {
     std::string reference, port, scenes_path;
-    uint32_t threshold = 16;
+    uint32_t threshold = 16, added = 0;
     double share = 0.01;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -1171,6 +1173,8 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
         else if (arg == "--scenes" && has_value)
             scenes_path = argv[++i];
         else if (arg == "--threshold" && has_value && parse_decimal(argv[i + 1], threshold))
+            ++i;
+        else if (arg == "--added" && has_value && parse_decimal(argv[i + 1], added))
             ++i;
         else if (arg == "--share" && has_value) {
             char* end = nullptr;
@@ -1186,6 +1190,10 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
     }
     if (reference.empty() || port.empty() || scenes_path.empty()) {
         err += "sl-capture: compare needs --reference, --port and --scenes\n" + std::string(usage);
+        return 2;
+    }
+    if (added % 2 != 0) {
+        err += "sl-capture: --added needs an even count of columns, half on each side\n" + std::string(usage);
         return 2;
     }
     std::vector<Scene> scenes;
@@ -1232,31 +1240,40 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             fail("cannot read " + port + "/" + scene.name + ".ppm");
             continue;
         }
+        // The port's frame is its line's rectangle, with the columns a wider display adds half on each side
+        // (sonar/goldens.h). The rectangle, the frame's middle, is what the reference shows.
+        const uint32_t width = port_scene->second.width, height = port_scene->second.height;
+        if (mine.width != uint64_t{width} + added || mine.height != height) {
+            fail("port " + decimal(mine.width) + " x " + decimal(mine.height) + " is not its line's " + decimal(width) +
+                 " x " + decimal(height) + " and " + decimal(added) + " added columns");
+            continue;
+        }
+        const uint32_t left = added / 2;
         // A larger reference is the frame buffer's whole words, which start at the shown rectangle's x less x mod 16.
         uint32_t column = 0;
-        if (ref.width != mine.width || ref.height != mine.height) {
+        if (ref.width != width || ref.height != height) {
             column = port_scene->second.x % 16;
-            if (ref.height != mine.height || ref.width < mine.width || ref.width - mine.width < column) {
+            if (ref.height != height || ref.width < width || ref.width - width < column) {
                 fail("reference " + decimal(ref.width) + " x " + decimal(ref.height) + " does not hold port " +
-                     decimal(mine.width) + " x " + decimal(mine.height) + " from column " + decimal(column));
+                     decimal(width) + " x " + decimal(height) + " from column " + decimal(column));
                 continue;
             }
         }
         Image diff;
-        diff.width = mine.width;
-        diff.height = mine.height;
-        diff.rgb.resize(mine.rgb.size());
+        diff.width = width;
+        diff.height = height;
+        diff.rgb.resize(size_t{width} * height * 3);
         uint32_t largest = 0;
         uint64_t differing = 0;
-        for (uint32_t y = 0; y < mine.height; ++y)
-            for (uint32_t x = 0; x < mine.width; ++x) {
-                const uint8_t* a = mine.rgb.data() + (size_t{y} * mine.width + x) * 3;
+        for (uint32_t y = 0; y < height; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint8_t* a = mine.rgb.data() + (size_t{y} * mine.width + left + x) * 3;
                 const uint8_t* b = ref.rgb.data() + (size_t{y} * ref.width + x + column) * 3;
                 uint32_t d = 0;
                 for (uint32_t c = 0; c < 3; ++c)
                     d = std::max(d, static_cast<uint32_t>(a[c] > b[c] ? a[c] - b[c] : b[c] - a[c]));
                 largest = std::max(largest, d);
-                uint8_t* pixel = diff.rgb.data() + (size_t{y} * mine.width + x) * 3;
+                uint8_t* pixel = diff.rgb.data() + (size_t{y} * width + x) * 3;
                 if (d > threshold) {
                     ++differing;
                     pixel[0] = 255;
@@ -1265,7 +1282,7 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
                     pixel[0] = pixel[1] = pixel[2] = static_cast<uint8_t>(d);
                 }
             }
-        const uint64_t pixels = uint64_t{mine.width} * mine.height;
+        const uint64_t pixels = uint64_t{width} * height;
         const double fraction = pixels == 0 ? 0.0 : static_cast<double>(differing) / static_cast<double>(pixels);
         char line[128];
         std::snprintf(line, sizeof line, "port %u reference %u largest %u differing %.6f", port_scene->second.frame,

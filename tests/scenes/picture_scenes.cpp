@@ -198,3 +198,9 @@ SCENE_SHOWN(picture, area, 400, 300, "sonar.video.render_scale=4", "sonar.video.
 SCENE_SHOWN(picture, default, 400, 300)
 // A factor of 2: a scale of 5, 800 x 600, averaged to the window's 400 x 300.
 SCENE_SHOWN(picture, supersampled, 400, 300, "sonar.video.supersampling=2")
+// At render scale 1 again, with 2, 4 and 8 samples a pixel: the shapes' edges are smoothed in the 160 x 120 target,
+// which bilinear scales up as before, and the texels inside a shape stay as they were. A GPU without a count is
+// compared with the golden of the count it draws, picture_bilinear at one sample.
+SCENE_SAMPLED(picture, bilinear, 2, 400, 300, "sonar.video.render_scale=1")
+SCENE_SAMPLED(picture, bilinear, 4, 400, 300, "sonar.video.render_scale=1")
+SCENE_SAMPLED(picture, bilinear, 8, 400, 300, "sonar.video.render_scale=1")

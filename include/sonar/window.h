@@ -217,12 +217,13 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    overlay is shown, or with no render module running.
 
    For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen,
-   sonar.video.render_scale, sonar.video.supersampling, sonar.video.ui_scale, sonar.video.safe_area and the post
-   chain's four, sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness,
-   after they apply, for the GPU sink to follow: the next sl_render_present makes the main target again when the
-   size, widescreen, the render scale or supersampling ask for another, places the game's 2D by the UI scale and
-   the safe area, and takes the post chain for the windows' presents after it (sl_window_settings_bind). A window
-   with no size, as when minimized, keeps the last it had. */
+   sonar.video.render_scale, sonar.video.supersampling, sonar.video.msaa, sonar.video.ui_scale,
+   sonar.video.safe_area and the post chain's four, sonar.video.antialiasing, sonar.video.upscale,
+   sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to follow: the next
+   sl_render_present makes the main target again when the size, widescreen, the render scale, supersampling or
+   the samples ask for another, places the game's 2D by the UI scale and the safe area, and takes the post chain
+   for the windows' presents after it (sl_window_settings_bind). A window with no size, as when minimized, keeps
+   the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
    (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
@@ -284,19 +285,22 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               100
      sonar.video.supersampling  int, 1 to 4: the GPU sink's main target is made at that many times the window's
                               resolution a side, and each window shows it averaged down; 1 is off
+     sonar.video.msaa         choice: off, 2x, 4x, 8x: the GPU sink's main target is drawn with that many samples
+                              a pixel, which smooths the edges of shapes (render.h, sl_render_set_samples)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, UI scale 100, the safe area 16x9, no antialiasing, bilinear, no sharpening,
-   a sharpness of 87 and supersampling 1; values the settings file or the command line hold are adopted. One a port
-   registered first is kept as it registered it: the safe area is read by its chosen name, so a port may list other
-   ratios, each side a whole number from 1 to 65535, and a name of no such form is read as display; a UI scale
-   outside 50 to 100 is drawn at the nearest of them. Antialiasing, the upscale and sharpening are read by their
-   chosen names too, so a port may list fewer modes, in another order or with another default: a name that is no
-   mode is read as off, and as bilinear for the upscale. A sharpness outside 1 to 100 and a supersampling outside
-   1 to 4 are held to the nearest. A sharpness of 87 is 0.87, the nearest percent to the chain's own default, which
-   a 0 in sl_post_desc asks for and no setting does. Interpolation, widescreen, the render scale, the UI scale, the
-   safe area, the post chain's four and supersampling change what is shown, never what is simulated: a recording
-   holds none of them, and a replay may set them. A window that is not bound interpolates.
+   a sharpness of 87, supersampling 1 and multisampling off; values the settings file or the command line hold are
+   adopted. One a port registered first is kept as it registered it: the safe area is read by its chosen name, so
+   a port may list other ratios, each side a whole number from 1 to 65535, and a name of no such form is read as
+   display; a UI scale outside 50 to 100 is drawn at the nearest of them. Antialiasing, the upscale, sharpening
+   and multisampling are read by their chosen names too, so a port may list fewer modes or counts, in another
+   order or with another default: a name that is no mode or count is read as off, and as bilinear for the upscale.
+   A sharpness outside 1 to 100 and a supersampling outside 1 to 4 are held to the nearest. A sharpness of 87 is
+   0.87, the nearest percent to the chain's own default, which a 0 in sl_post_desc asks for and no setting does.
+   Interpolation, widescreen, the render scale, the UI scale, the safe area, the post chain's four, supersampling
+   and multisampling change what is shown, never what is simulated: a recording holds none of them, and a replay
+   may set them. A window that is not bound interpolates.
 
    Every call binds the window, replacing any window bound before, and applies the first four settings' values in
    effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
@@ -308,9 +312,9 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
 
    Following. From the bound window's first sl_window_frame_begin until it is destroyed or another window is
    bound, the GPU sink's main target (render.h) follows it: each sl_render_present makes the target again when
-   the window's size in pixels, widescreen, the render scale or supersampling changed since the last, as one
-   change, so a resize, a display of another pixel density and a switch to fullscreen all show from the frame
-   after the platform reports them.
+   the window's size in pixels, widescreen, the render scale, supersampling or the samples changed since the
+   last, as one change, so a resize, a display of another pixel density and a switch to fullscreen all show from
+   the frame after the platform reports them.
    The target's aspect ratio is the window's pixel width : height while sonar.video.widescreen is on, as
    sl_render_set_aspect widens it, and the logical size's while it is off. Its render scale is
    sonar.video.render_scale, or for 0 the smallest whole scale at which the target's height covers its letterbox's
@@ -328,6 +332,16 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    factor in pixels drawn and in the target's memory, and a target the GPU cannot make for it stays as it was,
    logged once, until the window or the settings ask for another. No call sets the factor: a host without a
    window has sl_render_set_scale and SL_UPSCALE_AREA.
+   Multisampling. The target's samples a pixel follow sonar.video.msaa as the window's frame recorded it, 1, 2, 4
+   or 8, as sl_render_set_samples would set them: a present whose count differs from the one asked for last makes
+   the target, its clears and its pipelines again at it, as one change with the size's, and where the GPU cannot
+   draw the count the target takes the most below it that it can (sl_render_get_samples). So a change of the
+   setting shows in the present after the frame that applied it. sl_render_desc.samples holds until the bound
+   window's first frame: a port that wants multisampling on by default registers the setting first with that
+   default. The target's color and depth are held at that many samples a pixel at the target's size, so the
+   memory multiplies with the render scale and with supersampling; a weaker host leaves it off. A target the GPU
+   cannot make at the count stays as it was, logged once, until the window or the settings ask for another size
+   or count.
    The post chain follows too: each sl_render_present takes it from sonar.video.antialiasing, sonar.video.upscale,
    sonar.video.sharpen and sonar.video.sharpness as the window's frame recorded them, as sl_render_set_post would,
    for the windows' presents after it. The chain is the sink's, not a window's: every window that shows the main
@@ -336,10 +350,11 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    as the window's frame recorded them, as sl_render_set_ui_scale and sl_render_set_safe_area would, so a resize
    and a change of either setting place it again in the present that shows them. With widescreen off no columns
    are added, so the safe area is the logical frame whatever its setting, and the UI scale still applies.
-   Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_ui_scale, sl_render_set_safe_area and
-   sl_render_set_post return SL_ERROR_BUSY. Afterwards the sink keeps what it followed last and the calls work
-   again: sl_render_set_post replaces the chain whole, supersampling's averaging with it. Other windows show the
-   target letterboxed, and the null sink follows nothing.
+   Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_ui_scale,
+   sl_render_set_safe_area and sl_render_set_post return SL_ERROR_BUSY. Afterwards the sink keeps what it followed
+   last, the count with the rest, and the calls work again: sl_render_set_post replaces the chain whole,
+   supersampling's averaging with it. Other windows show the target letterboxed, and the null sink follows
+   nothing.
 
    The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
    is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise

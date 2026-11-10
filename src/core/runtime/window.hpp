@@ -102,8 +102,8 @@ class WindowSystem {
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
     // sl_window_frame_begin.
     uint64_t frame_begin(sl_window window);
-    // What the GPU sink's main target, its place for the game's 2D and its post chain follow: the bound window's
-    // size, the resolution settings and the picture settings, as the window's last frame_begin read them.
+    // What the GPU sink's main target, its samples, its place for the game's 2D and its post chain follow: the bound
+    // window's size, the resolution settings and the picture settings, as the window's last frame_begin read them.
     struct Followed {
         uint32_t width, height; // in pixels: the last the window had while it has none, as when minimized; 0 if never
         bool widescreen;        // sonar.video.widescreen
@@ -116,6 +116,7 @@ class WindowSystem {
         // sonar.video.sharpness over 100.
         sl_post_desc post;
         uint32_t supersampling; // sonar.video.supersampling, 1 to 4: 1 is off
+        uint32_t samples;       // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
     };
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.
@@ -243,8 +244,8 @@ class WindowSystem {
     void apply_video_interpolation();
     // Reads sonar.video.widescreen and sonar.video.render_scale, for the bound window's next frame_begin.
     void apply_video_resolution();
-    // Reads the picture settings, sonar.video.antialiasing, upscale, sharpen, sharpness and supersampling, for the
-    // bound window's next frame_begin.
+    // Reads the picture settings, sonar.video.antialiasing, upscale, sharpen, sharpness, supersampling and msaa, for
+    // the bound window's next frame_begin.
     void apply_video_picture();
     // Interpolation off (wait): waits for a frame newer than the last one resolved, or a tick's end without one.
     // Either way, spends the ticks without a frame so far.
@@ -268,6 +269,7 @@ class WindowSystem {
     uint32_t safe_width_ = 16, safe_height_ = 9; // sonar.video.safe_area, as Followed has it
     sl_post_desc post_ = {};                     // the picture settings' chain, as Followed has it
     uint32_t supersampling_ = 1;                 // sonar.video.supersampling
+    uint32_t samples_ = 1;                       // sonar.video.msaa, as Followed has it
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

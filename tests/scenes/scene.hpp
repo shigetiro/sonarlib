@@ -40,6 +40,13 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale =
 void run_shown(const char* name, Tolerance tolerance, void (*draw)(), uint32_t window_width, uint32_t window_height,
                std::initializer_list<const char*> settings);
 
+// run_shown with sonar.video.msaa at `count`, 2, 4 or 8, beside the settings. The golden is the one of the count the
+// sink made, which sl_render_get_samples gives after the present: <scene>_msaa<made>.png, or at one sample
+// <scene>_<one>.png, the golden of the same settings without the count. A GPU without a count so proves the count
+// below it, and the case never skips. Updating, it writes a golden only where the count made is the count asked for.
+void run_sampled(const char* scene, const char* one, uint32_t count, Tolerance tolerance, void (*draw)(),
+                 uint32_t window_width, uint32_t window_height, std::initializer_list<const char*> settings);
+
 // ---- Drawing helpers ----------------------------------------------------------------------------------------
 
 struct Vertex {
@@ -116,4 +123,13 @@ void frame(F&& record) {
     TEST_CASE("scene " #name " " #mode) {                                                                              \
         ::sonar::scenes::run_shown(#name "_" #mode, ::sonar::scenes::Tolerance{}, &sl_scene_##name, window_width,      \
                                    window_height, {__VA_ARGS__});                                                      \
+    }
+
+// Shows scene `name` as SCENE_SHOWN does, with sonar.video.msaa at `count` beside the settings given, as the test
+// case "scene <name> msaa<count>", against the golden of the count the GPU made: <name>_msaa<made>.png, or at one
+// sample <name>_<one>.png, where `one` is the SCENE_SHOWN mode of the same settings (run_sampled).
+#define SCENE_SAMPLED(name, one, count, window_width, window_height, ...)                                              \
+    TEST_CASE("scene " #name " msaa" #count) {                                                                         \
+        ::sonar::scenes::run_sampled(#name, #one, count, ::sonar::scenes::Tolerance{}, &sl_scene_##name, window_width, \
+                                     window_height, {__VA_ARGS__});                                                    \
     }

@@ -180,7 +180,8 @@ typedef struct sl_render_desc {
     uint32_t aspect_width, aspect_height;
     sl_post_desc post; /* the GPU sink's post chain (sl_render_set_post), until a bound window's first frame */
     /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
-       most below it that it can (sl_render_get_samples). */
+       most below it that it can (sl_render_get_samples). sl_render_set_samples changes it, and it too holds until
+       a bound window's first frame: the count then follows that window's sonar.video.msaa. */
     uint32_t samples;
     uint32_t flags; /* SL_RENDER_* */
     /* a matched transform that places a draw in a perspective view (one of its transforms, or such a joint's root)
@@ -1545,10 +1546,25 @@ SL_API sl_result sl_render_get_target_layout(sl_target_layout* out);
    at a large render scale or when the GPU could not make it, shows less than this says, and the hook's objects
    past its edge are clipped. The render scale is no part of it. Any thread. */
 SL_API float sl_render_widening(void);
-/* The GPU sink's samples a pixel of the main target: sl_render_desc.samples, or fewer where the GPU cannot, 1 for
-   none. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a
-   NULL samples. Any thread. */
+/* The GPU sink's samples a pixel of the main target: the count asked for last, by sl_render_desc.samples,
+   sl_render_set_samples or a followed window's sonar.video.msaa, or fewer where the GPU cannot, 1 for none. A
+   change shows here from the sl_render_present that made it. SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL samples. Any thread. */
 SL_API sl_result sl_render_get_samples(uint32_t* samples);
+/* Sets the GPU sink's samples a pixel of the main target (MSAA), 0 or 1 for one, 2, 4 or 8, as
+   sl_render_desc.samples, from the start of the next sl_render_present, as one change with the target's size: the
+   target, its clears and every pipeline that draws to it are made again at the count, so that present draws
+   wholly at the new count and the one before it wholly at the old. The target starts cleared, as after a change
+   of size; copy targets keep their texels. Where the GPU cannot draw the count it takes the most below it that
+   it can, logged once. Until that present sl_render_get_samples gives the count the target has, and a later call
+   replaces the pending one. Frames, their hashes, the pipeline list and sl_render_stats.pipelines do not change;
+   the target's pixels do, at the edges of shapes. The 2D layer, copy targets, the post chain and the overlay keep
+   one sample. The memory of the target's color and depth multiplies with the count. When the GPU cannot make the
+   target at the count, everything stays as it was and the error is logged.
+   SL_ERROR_INVALID_ARGUMENT for any other number; otherwise SL_ERROR_BUSY while the target follows a window,
+   whose sonar.video.msaa sets the count (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null
+   sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_samples(uint32_t samples);
 
 /* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main
    target is made again at the new size, and so is each copy target the next presents use, with the texels it held

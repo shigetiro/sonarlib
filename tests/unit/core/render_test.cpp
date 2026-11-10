@@ -4446,6 +4446,18 @@ TEST_CASE("the 2D's scale and safe area need a display") {
     CHECK_EQ(sl_render_get_target_layout(&layout), SL_ERROR_UNSUPPORTED);
 }
 
+TEST_CASE("the samples call") {
+    CHECK_EQ(sl_render_set_samples(4), SL_ERROR_NOT_INITIALIZED); // stopped
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // A number that is no count is refused before anything else.
+    for (const uint32_t samples : {3u, 16u, UINT32_MAX})
+        CHECK_EQ(sl_render_set_samples(samples), SL_ERROR_INVALID_ARGUMENT);
+    // The null sink has no target to change.
+    for (const uint32_t samples : {0u, 1u, 2u, 4u, 8u})
+        CHECK_EQ(sl_render_set_samples(samples), SL_ERROR_UNSUPPORTED);
+}
+
 TEST_CASE("the widening is 1 with nothing to widen") {
     CHECK_EQ(sl_render_widening(), 1.0f); // stopped
     Library lib;

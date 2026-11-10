@@ -33,6 +33,7 @@
 #include <cstring>
 #include <mutex>
 #include <numeric>
+#include <shared_mutex>
 #include <type_traits>
 
 namespace sonar::render {
@@ -306,12 +307,38 @@ uint32_t hash_key(const PipelineKey& key) { return hash_bytes(&key, sizeof key);
 // A slot of the pipeline table. The game thread alone inserts: it claims a slot by writing its key, makes the
 // pipeline, then sets used with release. The main thread reads key and pipeline only after loading used with
 // acquire. Slots are never removed, and every slot claimed during a submit is used before the submit hands its
-// frame over, so a key the reader looks for has only used slots before it in its probe sequence.
+// frame over, so a key the reader looks for has only used slots before it in its probe sequence. A change of the
+// main target's samples makes a used slot's pipeline again in place, alone under the sink's ChangeLock.
 struct PipelineSlot {
     PipelineKey key;
     gpu::GraphicsPipeline* pipeline = nullptr; // null when creating it failed: its draws are skipped
     bool claimed = false;                      // the inserting thread's alone
     std::atomic<bool> used{false};
+};
+
+// The lock a change of the main target's samples holds alone, and that the threads which make pipelines or keep
+// their pointers hold shared: a reader-writer lock whose writer is not held back by readers that keep coming. One
+// that comes while a change waits, waits behind it at the gate, so the change waits only for those already in.
+// A thread holds it shared once at a time.
+class ChangeLock {
+  public:
+    void lock_shared() {
+        const std::lock_guard<std::mutex> gate(gate_);
+        lock_.lock_shared();
+    }
+    void unlock_shared() { lock_.unlock_shared(); }
+    void lock() {
+        gate_.lock();
+        lock_.lock();
+    }
+    void unlock() {
+        lock_.unlock();
+        gate_.unlock();
+    }
+
+  private:
+    std::mutex gate_;
+    std::shared_mutex lock_;
 };
 
 // A slot of the sampler table, which works as the pipeline table does; a sampler is made as its slot is claimed.
@@ -1147,6 +1174,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             post_->set(post, false);
         return SL_OK;
     }
+    sl_result set_samples(uint32_t samples) override;
     // Each window's present: the main target into its letterbox, through the post chain. Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
                     uint32_t height) override {
@@ -1173,7 +1201,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return true;
     }
     float widening() const override;
-    uint32_t samples() const override { return samples_; }
+    uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
@@ -1312,6 +1340,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* depth_color = nullptr;
         gpu::Texture* depth_color_ms = nullptr;
     };
+    // The most samples a pixel, of 8, 4 and 2 and not above those asked for, that every format of the main target
+    // takes; 1 when it takes none of them.
+    uint32_t supported_samples(uint32_t asked) const;
+    // Sets the count that targets, clears and pipelines are made at from here on, and how depth copies read the
+    // depth at it. At init, and in a change, alone under change_lock_.
+    void use_samples(uint32_t samples);
+    // Makes every pipeline of the main target again, at samples_, together on jobs_, and releases the old ones.
+    // One that cannot be made is left null, its draws skipped, and the next change tries it again. In a change,
+    // alone under change_lock_.
+    void remake_pipelines();
     bool create_targets(uint32_t width, uint32_t height, Targets& out);
     Targets targets() const { return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_}; }
     void set_targets(const Targets& t);
@@ -1420,9 +1458,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
     // Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32_t offset);
-    // Main thread, at the start of a present: makes the main target at a render scale and display width and points
-    // the windows at it. False, keeping the old target, when the GPU cannot make it.
-    bool apply_target(uint32_t scale, uint32_t display_width);
+    // Main thread, at the start of a present: makes the main target at a render scale and display width, with the
+    // most samples a pixel the GPU can of those asked for, and points the windows at it. Where the count changes,
+    // its clears and every pipeline that draws to it are made again too and the frames' preparations forgotten,
+    // alone under change_lock_; an ask that gives the count and size the target has makes nothing. False, keeping
+    // the old target, count and pipelines, when the GPU cannot make the target or a clear.
+    bool apply_target(uint32_t scale, uint32_t display_width, uint32_t asked_samples);
     // The render scale and display width that follow a window (WindowSystem::followed): the window's aspect ratio
     // while widescreen, and the scale its settings ask for (window_scale, render/place.hpp). Both stay as they are
     // for a window that never had a size.
@@ -1558,9 +1599,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // With depth_colors_, the multisampled depth as a color, resolved into depth_color_ for depth copies; else null.
     gpu::Texture* depth_color_ = nullptr;
     gpu::Texture* depth_color_ms_ = nullptr;
-    bool depth_colors_ = false;   // set by init: multisampled, and the GPU resolves depth_color_format
-    uint32_t samples_ = 1;        // set by init: the main target's samples a pixel, which its pipelines bake
-    bool motion_vectors_ = false; // set by init: main-target pipelines then write motion_ too
+    // The main target's samples a pixel, which its textures, clears and pipelines bake, and with it how depth
+    // copies read the depth (use_samples): written at init and by a change of the count, which holds change_lock_
+    // alone, and read on the main thread or holding it shared.
+    uint32_t samples_ = 1;
+    bool depth_colors_ = false;              // multisampled, and the GPU resolves depth_color_format
+    std::atomic<uint32_t> shown_samples_{1}; // samples_ for any thread (samples()), set once a change is made
+    uint32_t asked_samples_ = 1;             // the count asked for last that the target took: samples_ or above
+    uint32_t pending_samples_ = 0;           // sl_render_set_samples', for the next present; 0: none
+    uint32_t failed_samples_ = 0;            // asked for with the followed target the GPU could not make
+    bool depth_samplable_ = false;           // set by init: depth_format_ can be sampled, at one sample
+    bool motion_vectors_ = false;            // set by init: main-target pipelines then write motion_ too
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
@@ -1640,7 +1689,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint64_t> layer_formats_{uint64_t{1} << static_cast<uint32_t>(gpu::Format::rgba8_unorm) |
                                          uint64_t{1} << static_cast<uint32_t>(gpu::Format::bgra8_unorm)};
     gpu::GraphicsPipeline* copy_pipeline_ = nullptr;
-    bool depth_sampled_ = false;         // depth_ can be sampled, so depth copies run
+    bool depth_sampled_ = false;         // depth_ can be sampled, so depth copies read it (use_samples)
     bool depth_copy_logged_ = false;     // main thread
     bool rescale_failed_logged_ = false; // main thread
     Vector<MeshMirror> meshes_;          // by handle index
@@ -1729,6 +1778,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Vector<TextureMirror> textures_;   // by handle index
     PipelineSlot pipelines_[pipeline_slots];
     SamplerSlot samplers_[sampler_slots];
+    // A change of the main target's samples: the slots it makes again, each with the pipeline it had. Capacity
+    // pipeline_slots; main thread.
+    struct Remade {
+        uint32_t slot;
+        gpu::GraphicsPipeline* old;
+    };
+    Vector<Remade> remade_;
+    // Held shared by submitted(), which claims and makes pipelines, and by prepare(), whose batches keep their
+    // pointers and the count; held alone by a change of the count (apply_target).
+    ChangeLock change_lock_;
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
     JobSystem jobs_;           // makes pipelines
     fs::PathBuf list_path_;    // the pipeline list; empty: none
@@ -1850,7 +1909,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
         !scaled_copies_.resize(max_textures) || !retired_.reserve(max_textures) ||
-        !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots))
+        !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots) ||
+        !remade_.reserve(pipeline_slots))
         return SL_ERROR_OUT_OF_MEMORY;
     if (desc.pipeline_cache) {
         if (!list_path_.assign(desc.pipeline_cache))
@@ -1890,7 +1950,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
             if (device_->supports_format(f, gpu::TextureType::tex2d,
                                          gpu::texture_depth_target | (sampled ? gpu::texture_sampler : 0u))) {
                 depth_format_ = f;
-                depth_sampled_ = sampled;
+                depth_samplable_ = sampled;
                 break;
             }
         if (depth_format_ != gpu::Format::invalid)
@@ -1907,23 +1967,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         if (!motion_vectors_)
             SL_WARN("render", "the GPU cannot draw motion vectors: the GPU sink draws without them");
     }
-    // The most samples up to those asked for that every target's format takes.
-    const uint32_t asked = std::max(desc.samples, 1u);
-    for (const uint32_t s : {8u, 4u, 2u})
-        if (s <= asked && device_->supports_samples(color_format, s) && device_->supports_samples(depth_format_, s) &&
-            (!motion_vectors_ || device_->supports_samples(motion_format, s))) {
-            samples_ = s;
-            break;
-        }
-    if (samples_ != asked)
-        SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked, samples_);
-    if (samples_ > 1) {
-        // A multisampled depth cannot be resolved or sampled: copies read its color instead, where the GPU has one.
-        depth_sampled_ = false;
-        depth_colors_ = device_->supports_format(depth_color_format, gpu::TextureType::tex2d,
-                                                 gpu::texture_color_target | gpu::texture_sampler) &&
-                        device_->supports_samples(depth_color_format, samples_);
-    }
+    asked_samples_ = std::max(desc.samples, 1u);
+    use_samples(supported_samples(asked_samples_));
+    shown_samples_.store(samples_, std::memory_order_relaxed);
+    if (samples_ != asked_samples_)
+        SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked_samples_, samples_);
     Targets made;
     if (!create_targets(target_width_, target_height_, made))
         return SL_ERROR_OUT_OF_MEMORY;
@@ -2649,6 +2697,50 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     return pipeline;
 }
 
+uint32_t GpuSink::supported_samples(uint32_t asked) const {
+    for (const uint32_t s : {8u, 4u, 2u})
+        if (s <= asked && device_->supports_samples(color_format, s) && device_->supports_samples(depth_format_, s) &&
+            (!motion_vectors_ || device_->supports_samples(motion_format, s)))
+            return s;
+    return 1;
+}
+
+void GpuSink::use_samples(uint32_t samples) {
+    samples_ = samples;
+    // A multisampled depth cannot be resolved or sampled: copies read its color instead, where the GPU has one.
+    depth_sampled_ = samples == 1 && depth_samplable_;
+    depth_colors_ = samples > 1 &&
+                    device_->supports_format(depth_color_format, gpu::TextureType::tex2d,
+                                             gpu::texture_color_target | gpu::texture_sampler) &&
+                    device_->supports_samples(depth_color_format, samples);
+}
+
+void GpuSink::remake_pipelines() {
+    remade_.clear();
+    for (uint32_t i = 0; i < pipeline_slots; ++i) {
+        const PipelineSlot& slot = pipelines_[i];
+        // Every slot claimed is used: a submit claims and makes its pipelines in one hold of the lock.
+        if (slot.used.load(std::memory_order_acquire) && slot.key.target == 0)
+            (void)remade_.push_back({i, slot.pipeline}); // reserved for every slot
+    }
+    jobs_.parallel_for(remade_.size(), 1, [this](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            PipelineSlot& slot = pipelines_[remade_[i].slot];
+            slot.pipeline = create_pipeline(slot.key);
+        }
+    });
+    uint32_t lost = 0;
+    for (const Remade& remade : remade_) {
+        lost += remade.old && !pipelines_[remade.slot].pipeline;
+        device_->release(remade.old);
+    }
+    if (lost)
+        SL_WARN("render",
+                "the GPU sink could not make %u pipelines again with %u samples a pixel: their draws are "
+                "skipped",
+                lost, samples_);
+}
+
 bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
     const bool ms = samples_ > 1;
     const auto make = [&](gpu::Format format, uint32_t usage, uint32_t samples, const char* name) {
@@ -2819,6 +2911,9 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
+    // Pipelines are claimed, made and listed apart from a change of the main target's samples, which makes them
+    // again: one made here is of the count before the change or of the count after it, never between.
+    const std::shared_lock<ChangeLock> lock(change_lock_);
     // Every pipeline the frame needs exists before the presenter can see it, the new ones made together. Draws in
     // a row mostly share one.
     PipelineKey last;
@@ -3163,6 +3258,9 @@ void GpuSink::prepare(const Frame& frame) {
     } else if (copy.cmd) {
         device_->cancel(copy.cmd);
     }
+    // The batches hold pipelines and the main target's samples: a change of the count, which holds the lock alone,
+    // forgets them, and the present then prepares the frame's views itself.
+    const std::shared_lock<ChangeLock> lock(change_lock_);
     PreparedDraws& out = prepared_[frame.slot];
     out.clear();
     if (!out.view_batch.resize(frame.view_count))
@@ -3347,6 +3445,14 @@ sl_result GpuSink::set_aspect(uint32_t width, uint32_t height) {
     return SL_OK;
 }
 
+// A checked count (valid_samples). While the target follows a window, its sonar.video.msaa decides it.
+sl_result GpuSink::set_samples(uint32_t samples) {
+    if (following())
+        return SL_ERROR_BUSY;
+    pending_samples_ = std::max(samples, 1u);
+    return SL_OK;
+}
+
 sl_result GpuSink::set_ui_scale(uint32_t percent) {
     if (following())
         return SL_ERROR_BUSY;
@@ -3393,10 +3499,33 @@ void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint
     *display_width = std::min(display, widest(*scale));
 }
 
-bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
+bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t asked_samples) {
+    // An ask the target has not taken yet gives the count the GPU can, said once: the ask is kept below.
+    uint32_t samples = samples_;
+    if (asked_samples != asked_samples_) {
+        samples = supported_samples(asked_samples);
+        if (samples != asked_samples)
+            SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked_samples, samples);
+    }
+    const uint32_t old_samples = samples_;
+    const bool resampled = samples != old_samples;
+    if (!resampled && scale == scale_ && display_width == display_width_) {
+        asked_samples_ = asked_samples; // the count and size the target has: nothing is made again
+        return true;
+    }
+    // A change of the count waits for the submit and the preparation that are running, and holds off the next ones
+    // until what bakes the count is made again. A change of size alone touches nothing of theirs.
+    std::unique_lock<ChangeLock> lock(change_lock_, std::defer_lock);
+    if (resampled) {
+        lock.lock();
+        use_samples(samples);
+    }
     const Targets old = targets();
     Targets made;
+    gpu::GraphicsPipeline* clears[clear_kinds] = {};
     bool ok = create_targets(display_width * scale, height_ * scale, made);
+    for (uint32_t k = 0; ok && resampled && k < clear_kinds; ++k)
+        ok = (clears[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)) != nullptr;
     if (ok) {
         set_targets(made);
         ok = clear_target();
@@ -3404,11 +3533,29 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
     if (!ok) {
         set_targets(old);
         release(made);
-        SL_ERROR("render", "the GPU cannot make a target of %u x %u: it stays at %u x %u", display_width * scale,
-                 height_ * scale, target_width_, target_height_);
+        for (gpu::GraphicsPipeline* clear : clears)
+            device_->release(clear);
+        if (resampled)
+            use_samples(old_samples);
+        SL_ERROR("render",
+                 "the GPU cannot make a target of %u x %u with %u samples a pixel: it stays at %u x %u with %u",
+                 display_width * scale, height_ * scale, samples, target_width_, target_height_, old_samples);
         return false;
     }
     release(old);
+    if (resampled) {
+        for (uint32_t k = 0; k < clear_kinds; ++k) {
+            device_->release(clear_pipelines_[k]);
+            clear_pipelines_[k] = clears[k];
+        }
+        remake_pipelines();
+        // A frame prepared before holds the old pipelines and the old count: its present prepares its views again.
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+        shown_samples_.store(samples, std::memory_order_relaxed);
+        lock.unlock();
+    }
+    asked_samples_ = asked_samples;
     if (scale != scale_) {
         copy_scale_.store(scale, std::memory_order_release);
         rescaled_.store(true, std::memory_order_release);
@@ -3645,18 +3792,23 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     blended_alpha_ = frame.alpha;
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
-    // A bound window's size and settings decide both from its first frame. A target the GPU could not make for
-    // them is not tried at every present, only once they ask for another.
+    uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
+    // A bound window's size and settings decide all three from its first frame. A target the GPU could not make
+    // for them is not tried at every present, only once they ask for another.
     WindowSystem::Followed window;
     const WindowSystem* windows = window_system();
     const bool followed = windows && windows->followed(&window);
-    if (followed)
+    if (followed) {
         follow(window, &next_scale, &next_display);
-    const bool failed = followed && next_scale == failed_scale_ && next_display == failed_display_;
-    if ((next_scale != scale_ || next_display != display_width_) && !failed) {
-        const bool made = apply_target(next_scale, next_display); // logs a failure
+        next_samples = window.samples;
+    }
+    const bool failed =
+        followed && next_scale == failed_scale_ && next_display == failed_display_ && next_samples == failed_samples_;
+    if ((next_scale != scale_ || next_display != display_width_ || next_samples != asked_samples_) && !failed) {
+        const bool made = apply_target(next_scale, next_display, next_samples); // logs a failure
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
+        failed_samples_ = made ? 0 : next_samples;
     }
     if (followed) { // what the target keeps, and widening() gives, once the window is gone
         shown_columns_.store(display_width_, std::memory_order_release);
@@ -3671,7 +3823,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         if (post_)
             post_->set(window.post, window.supersampling > 1);
     }
-    pending_scale_ = pending_display_ = 0;
+    pending_scale_ = pending_display_ = pending_samples_ = 0;
     // The 2D's place for this present and the windows' layers after it, on the display the target has now.
     ui_scale_ = asked_ui_scale_;
     safe_columns_ = safe_columns(width_, height_, display_width_, asked_safe_width_, asked_safe_height_);

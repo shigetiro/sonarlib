@@ -85,6 +85,9 @@ inline bool valid_post(const sl_post_desc& post) {
            raw(post.sharpen) <= SL_SHARPEN_RCAS && post.sharpness >= 0.0f && post.sharpness <= 1.0f;
 }
 
+// Whether sl_render_desc.samples and sl_render_set_samples take a count: 0 or 1 for one, 2, 4 or 8.
+inline bool valid_samples(uint32_t samples) { return samples <= 2 || samples == 4 || samples == 8; }
+
 // A level's side, from the largest level's.
 inline uint32_t texture_level_side(uint32_t side, uint32_t level) {
     const uint32_t s = side >> level;
@@ -239,6 +242,12 @@ class RenderSink {
     virtual float widening() const { return 1.0f; }
     // Any thread: the main target's samples a pixel; 0 when the sink has none.
     virtual uint32_t samples() const { return 0; }
+    // Main thread: sl_render_set_samples, a checked count (valid_samples), applied at the start of the next
+    // present().
+    virtual sl_result set_samples(uint32_t samples) {
+        (void)samples;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

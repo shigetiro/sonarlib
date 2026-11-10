@@ -143,32 +143,63 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
     check(name, backend, tolerance, actual);
 }
 
+namespace {
+
+// What a virtual window of the size given, bound to the video settings, shows of the scene under the overrides, and
+// in `samples` the main target's count after the present.
+Image show(const Backend& backend, void (*draw)(), uint32_t window_width, uint32_t window_height,
+           std::initializer_list<const char*> settings, const char* another = nullptr, uint32_t* samples = nullptr) {
+    Image actual{window_width, window_height, std::vector<uint8_t>(size_t{window_width} * window_height * 4)};
+    Library lib(backend.backend, 1, true);
+    for (const char* assignment : settings)
+        REQUIRE_EQ(sl_settings_override(assignment), SL_OK);
+    if (another)
+        REQUIRE_EQ(sl_settings_override(another), SL_OK);
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = window_width;
+    desc.height = window_height;
+    desc.pacing = SL_PACING_IMMEDIATE;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    // A port's main loop, once: the window's frame records its size and settings, the scene's present makes the
+    // target they ask for and draws the frame into it, and the window's present shows it through the chain.
+    REQUIRE(sl_window_frame_begin(window) != 0);
+    draw();
+    REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    REQUIRE_EQ(sl_window_read_pixels(window, actual.rgba.data(), 0), SL_OK);
+    if (samples)
+        REQUIRE_EQ(sl_render_get_samples(samples), SL_OK);
+    return actual;
+}
+
+} // namespace
+
 void run_shown(const char* name, Tolerance tolerance, void (*draw)(), uint32_t window_width, uint32_t window_height,
                std::initializer_list<const char*> settings) {
     const Backend backend = backend_from_environment();
     REQUIRE(backend.known);
+    check(name, backend, tolerance, show(backend, draw, window_width, window_height, settings));
+}
 
-    Image actual{window_width, window_height, std::vector<uint8_t>(size_t{window_width} * window_height * 4)};
-    {
-        Library lib(backend.backend, 1, true);
-        for (const char* assignment : settings)
-            REQUIRE_EQ(sl_settings_override(assignment), SL_OK);
-        sl_window_desc desc{};
-        desc.flags = SL_WINDOW_VIRTUAL;
-        desc.width = window_width;
-        desc.height = window_height;
-        desc.pacing = SL_PACING_IMMEDIATE;
-        const sl_window window = sl_window_create(&desc);
-        REQUIRE(window.id != 0);
-        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
-        // A port's main loop, once: the window's frame records its size and settings, the scene's present makes the
-        // target they ask for and draws the frame into it, and the window's present shows it through the chain.
-        REQUIRE(sl_window_frame_begin(window) != 0);
-        draw();
-        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
-        REQUIRE_EQ(sl_window_read_pixels(window, actual.rgba.data(), 0), SL_OK);
+void run_sampled(const char* scene, const char* one, uint32_t count, Tolerance tolerance, void (*draw)(),
+                 uint32_t window_width, uint32_t window_height, std::initializer_list<const char*> settings) {
+    const Backend backend = backend_from_environment();
+    REQUIRE(backend.known);
+    REQUIRE((count == 2 || count == 4 || count == 8));
+    const std::string asked = "sonar.video.msaa=" + std::to_string(count) + "x";
+    uint32_t made = 0;
+    const Image actual = show(backend, draw, window_width, window_height, settings, asked.c_str(), &made);
+    REQUIRE((made >= 1 && made <= count));
+    const std::string name =
+        made == 1 ? std::string(scene) + "_" + one : std::string(scene) + "_msaa" + std::to_string(made);
+    if (updating() && made != count) {
+        std::printf("  scene %s msaa%u: this GPU draws %u samples a pixel; %s.png is not written\n", scene, count, made,
+                    name.c_str());
+        return;
     }
-    check(name, backend, tolerance, actual);
+    check(name.c_str(), backend, tolerance, actual);
 }
 
 sl_mesh mesh(std::initializer_list<Vertex> vertices, sl_primitive primitive) { return mesh32(vertices, {}, primitive); }

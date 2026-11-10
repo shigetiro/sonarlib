@@ -2172,6 +2172,108 @@ TEST_CASE("window: the picture settings") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the msaa setting") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // A choice of the four counts, off its default.
+    const char* const names[] = {"off", "2x", "4x", "8x"};
+    const uint32_t counts[] = {1, 2, 4, 8};
+    const sl_setting msaa = sl_settings_find("sonar.video.msaa");
+    REQUIRE(msaa.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(msaa, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_CHOICE);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Multisampling"), 0);
+    CHECK_EQ(std::strcmp(info.help, "Smooths the edges of shapes as they are drawn, with this many samples a pixel"),
+             0);
+    REQUIRE_EQ(info.choice_count, 4u);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(std::strcmp(sl_settings_choice_name(msaa, i), names[i]), 0);
+    CHECK_EQ(sl_settings_get_choice(msaa), 0u);
+
+    // What the bound window's frames record of it for the GPU sink: one sample by default, and a change by the next
+    // frame's begin, not before.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.samples, 1u);
+    REQUIRE_EQ(sl_settings_set_text(msaa, "4x"), SL_OK);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.samples, 1u);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.samples, 4u);
+    for (uint32_t i = 0; i < 4; ++i) {
+        REQUIRE_EQ(sl_settings_set_text(msaa, names[i]), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.samples, counts[i]);
+    }
+    sl_shutdown();
+
+    // A port that registered it first keeps its own: fewer counts, in another order and with another default, each
+    // read by its name.
+    const auto port = [&](const char* const* mine_names, uint32_t count) {
+        start();
+        sl_setting_desc mine{};
+        mine.key = "sonar.video.msaa";
+        mine.type = SL_SETTING_CHOICE;
+        mine.apply = SL_SETTING_APPLY_FRAME;
+        mine.label = "Mine";
+        mine.choices = mine_names;
+        mine.choice_count = count;
+        sl_setting registered{};
+        REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+        const sl_window again = sl_window_create(&desc);
+        REQUIRE(again.id != 0);
+        REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+        REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.msaa"), &info), SL_OK);
+        CHECK_EQ(std::strcmp(info.label, "Mine"), 0);
+        CHECK_EQ(info.choice_count, count);
+        CHECK(sl_settings_find("sonar.video.supersampling").id != 0); // the others are registered beside it
+        windows = sonar::window_system();
+        REQUIRE(windows != nullptr);
+        return again;
+    };
+    const auto samples_at = [&](sl_window shown, const char* name) {
+        REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), name), SL_OK);
+        present_frame(shown);
+        REQUIRE(windows->followed(&followed));
+        return followed.samples;
+    };
+    const char* const two[] = {"4x", "off"};
+    sl_window again = port(two, 2);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.samples, 4u); // its default, the first name it lists
+    CHECK_EQ(samples_at(again, "off"), 1u);
+    CHECK_EQ(samples_at(again, "4x"), 4u);
+    sl_shutdown();
+
+    // A name that is no count is read as off.
+    const char* const odd[] = {"16x", "2x", "on"};
+    again = port(odd, 3);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.samples, 1u);
+    CHECK_EQ(samples_at(again, "2x"), 2u);
+    CHECK_EQ(samples_at(again, "on"), 1u);
+    CHECK_EQ(samples_at(again, "16x"), 1u);
+    sl_shutdown();
+}
+
 TEST_CASE("window: a window's size") {
     CHECK_EQ(sl_window_set_size(sl_window{1}, 16, 9), SL_ERROR_NOT_INITIALIZED);
     start();

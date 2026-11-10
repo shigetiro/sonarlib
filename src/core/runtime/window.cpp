@@ -104,6 +104,7 @@ constexpr const char* upscale = "sonar.video.upscale";
 constexpr const char* sharpen = "sonar.video.sharpen";
 constexpr const char* sharpness = "sonar.video.sharpness";
 constexpr const char* supersampling = "sonar.video.supersampling";
+constexpr const char* msaa = "sonar.video.msaa";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -136,6 +137,11 @@ constexpr int64_t min_sharpness = 1; // sl_post_desc's sharpness, in percent; it
 constexpr int64_t max_sharpness = 100;
 constexpr int64_t default_sharpness = 87;
 constexpr int64_t max_supersampling = 4; // a side
+// sonar.video.msaa's choices, read by name (read_choice), and the samples a pixel each is: the first its default.
+constexpr const char* msaa_names[] = {"off", "2x", "4x", "8x"};
+constexpr uint32_t msaa_samples[] = {1, 2, 4, 8};
+constexpr uint32_t msaa_count = std::size(msaa_names);
+static_assert(std::size(msaa_samples) == msaa_count);
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -298,12 +304,18 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::supersampling).id)
+    if (!sl_settings_find(video_key::supersampling).id) {
+        const sl_result result = register_int(
+            video_key::supersampling, "Supersampling",
+            "Draws the game at this many times the window's resolution a side and averages it down; 1 is off", 1, 1,
+            max_supersampling);
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::msaa).id)
         return SL_OK;
-    return register_int(video_key::supersampling, "Supersampling",
-                        "Draws the game at this many times the window's resolution a side and averages it down; 1 is "
-                        "off",
-                        1, 1, max_supersampling);
+    return register_choice(video_key::msaa, "Multisampling", msaa_names, msaa_count, 0,
+                           "Smooths the edges of shapes as they are drawn, with this many samples a pixel");
 }
 
 // A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
@@ -1071,7 +1083,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::upscale)) ||
              same(setting, sl_settings_find(video_key::sharpen)) ||
              same(setting, sl_settings_find(video_key::sharpness)) ||
-             same(setting, sl_settings_find(video_key::supersampling)))
+             same(setting, sl_settings_find(video_key::supersampling)) ||
+             same(setting, sl_settings_find(video_key::msaa)))
         apply_video_picture();
 }
 
@@ -1144,6 +1157,7 @@ void WindowSystem::apply_video_picture() {
         100.0f;
     supersampling_ =
         factor.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(factor), 1, max_supersampling)) : 1;
+    samples_ = msaa_samples[read_choice(sl_settings_find(video_key::msaa), msaa_names, msaa_count)];
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1205,6 +1219,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.safe_height = safe_height_;
         followed_.post = post_;
         followed_.supersampling = supersampling_;
+        followed_.samples = samples_;
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);

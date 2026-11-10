@@ -3049,6 +3049,310 @@ TEST_CASE("gpu render: on a multisampled target an alpha cutoff smooths the edge
 
 namespace {
 
+// What the cases of a change of the main target's samples draw, made in the library that runs.
+class SampledScene {
+  public:
+    SampledScene() : opaque_(material()), cut_(material(SL_BLEND_OPAQUE, SL_CULL_BACK, 0, 0.5f + 0.25f / size)) {
+        // The lower left, under an edge that falls 41.6 pixels across the target's 64: no count's samples line up
+        // with it, as two a pixel do with the diagonal.
+        const float under[] = {-1, -1, 0.5f, 1, -1, 0.5f, -1, 0.3f, 0.5f};
+        edge_ = mesh(under, 3);
+        // The top quarter, nearer, its alpha rising from 0 at the left edge to 1 at the right.
+        struct Vertex {
+            float x, y, z, r, g, b, a;
+        };
+        const Vertex band[] = {{-1, 0.5f, 0.25f, 1, 0, 0, 0}, {1, 0.5f, 0.25f, 1, 0, 0, 1}, {1, 1, 0.25f, 1, 0, 0, 1},
+                               {-1, 0.5f, 0.25f, 1, 0, 0, 0}, {1, 1, 0.25f, 1, 0, 0, 1},    {-1, 1, 0.25f, 1, 0, 0, 0}};
+        const sl_vertex_attribute colored[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12}};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 6;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = colored;
+        desc.attribute_count = 2;
+        desc.vertices = band;
+        ramp_ = sl_mesh_create(&desc);
+        REQUIRE(ramp_.id != 0);
+        const sl_vertex_attribute mapped[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        const float whole[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                               -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+        desc.vertex_stride = 20;
+        desc.attributes = mapped;
+        desc.vertices = whole;
+        textured_ = sl_mesh_create(&desc);
+        REQUIRE(textured_.id != 0);
+        sl_texture_desc texture{};
+        texture.width = texture.height = size;
+        texture.format = SL_TEXTURE_RGBA8;
+        texture.flags = SL_TEXTURE_COPY_TARGET;
+        copied_ = sl_texture_create(&texture);
+        REQUIRE(copied_.id != 0);
+    }
+
+    // The first frame: the edge, the ramp cut by its material's alpha cutoff, and the depth of both copied.
+    sl_result first() const {
+        sl_frame* frame = sl_frame_begin();
+        if (!frame)
+            return SL_ERROR_BUSY;
+        picture(frame);
+        return sl_frame_submit(frame);
+    }
+    // The first frame with one more draw, off the target, by a material no frame has drawn with.
+    sl_result first_with(sl_material state) const {
+        sl_frame* frame = sl_frame_begin();
+        if (!frame)
+            return SL_ERROR_BUSY;
+        sl_draw_desc d{};
+        d.mesh = edge_;
+        d.material = state;
+        d.color = {1, 1, 1, 1};
+        sl_view_desc beside = view(0);
+        beside.camera.view = Mat34::from_translation(Vec3{4.0f, 0.0f, 0.0f});
+        const sl_view v = picture(frame);
+        (void)v;
+        const sl_result drawn = sl_frame_draw(frame, sl_frame_view(frame, &beside), &d);
+        const sl_result submitted = sl_frame_submit(frame);
+        return drawn != SL_OK ? drawn : submitted;
+    }
+    // The second frame: the copy, over the whole target.
+    sl_result second() const {
+        sl_frame* frame = sl_frame_begin();
+        if (!frame)
+            return SL_ERROR_BUSY;
+        const sl_view_desc full = view();
+        sl_texture_binding binding{};
+        binding.texture = copied_;
+        sl_draw_desc d{};
+        d.mesh = textured_;
+        d.material = opaque_;
+        d.color = {1, 1, 1, 1};
+        d.textures = &binding;
+        d.texture_count = 1;
+        const sl_result drawn = sl_frame_draw(frame, sl_frame_view(frame, &full), &d);
+        const sl_result submitted = sl_frame_submit(frame);
+        return drawn != SL_OK ? drawn : submitted;
+    }
+
+  private:
+    sl_view picture(sl_frame* frame) const {
+        const sl_view_desc full = view();
+        const sl_view v = sl_frame_view(frame, &full);
+        sl_draw_desc d{};
+        d.mesh = edge_;
+        d.material = opaque_;
+        d.color = {1, 1, 1, 1};
+        (void)sl_frame_draw(frame, v, &d);
+        d.mesh = ramp_;
+        d.material = cut_;
+        (void)sl_frame_draw(frame, v, &d);
+        sl_copy_desc copy{};
+        copy.view = v;
+        copy.texture = copied_;
+        copy.format = SL_COPY_RGBA8;
+        copy.flags = SL_COPY_DEPTH;
+        (void)sl_frame_copy(frame, &copy);
+        return v;
+    }
+
+    sl_material opaque_, cut_;
+    sl_mesh edge_{}, ramp_{}, textured_{};
+    sl_texture copied_{};
+};
+
+uint32_t samples_now() {
+    uint32_t samples = 0;
+    REQUIRE_EQ(sl_render_get_samples(&samples), SL_OK);
+    return samples;
+}
+
+uint32_t pipelines_made() {
+    sl_render_stats stats{};
+    sl_render_get_stats(&stats);
+    return stats.pipelines;
+}
+
+// What a library started at a count draws of the scene's two frames, and the count it got.
+struct Sampled {
+    uint32_t made = 0;
+    std::vector<uint8_t> first, second;
+};
+
+Sampled started_at(uint32_t samples) {
+    Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
+    const SampledScene scene;
+    Sampled out;
+    out.made = samples_now();
+    REQUIRE_EQ(scene.first(), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    out.first = target_pixels();
+    REQUIRE_EQ(scene.second(), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    out.second = target_pixels();
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: the samples change at a present, to what a library started at the count draws") {
+    const Sampled one = started_at(1);
+    CHECK_EQ(one.made, 1u);
+    CHECK(one.first != one.second);
+    for (const uint32_t count : {2u, 4u, 8u}) {
+        const Sampled at = started_at(count);
+        CHECK(at.made <= count);
+        if (at.made != 1) { // the edge, the cut and the copy of both are smoothed
+            CHECK(at.first != one.first);
+            CHECK(at.second != one.second);
+        }
+
+        Library lib;
+        const SampledScene scene;
+        REQUIRE_EQ(scene.first(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK(target_pixels() == one.first);
+        const uint32_t pipelines = pipelines_made();
+
+        // Asked, the count is the next present's: of the same frame, none being submitted between.
+        REQUIRE_EQ(sl_render_set_samples(count), SL_OK);
+        CHECK_EQ(samples_now(), 1u);
+        CHECK(target_pixels() == one.first);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(samples_now(), at.made);
+        CHECK(target_pixels() == at.first);
+        CHECK_EQ(pipelines_made(), pipelines);
+
+        // Frames submitted after it are that library's: the copy too, by the path the count has.
+        REQUIRE_EQ(scene.first(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK(target_pixels() == at.first);
+        CHECK_EQ(pipelines_made(), pipelines);
+        REQUIRE_EQ(scene.second(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK(target_pixels() == at.second);
+
+        // And back at one sample.
+        REQUIRE_EQ(sl_render_set_samples(1), SL_OK);
+        CHECK_EQ(samples_now(), at.made);
+        REQUIRE_EQ(scene.first(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(samples_now(), 1u);
+        CHECK(target_pixels() == one.first);
+        REQUIRE_EQ(scene.second(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK(target_pixels() == one.second);
+
+        // A number that is no count changes nothing.
+        CHECK_EQ(sl_render_set_samples(3), SL_ERROR_INVALID_ARGUMENT);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(samples_now(), 1u);
+    }
+
+    // Motion vectors are resolved from the present that made the count: a quad moved whole reads its motion inside,
+    // as on a library started at 4.
+    const auto motion = [](uint32_t started, uint32_t asked) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS, started);
+        std::vector<float> out(size_t{size} * size * 2);
+        const sl_mesh small = quad(-0.25f, -0.25f, 0.25f, 0.25f, 0.5f);
+        const sl_material opaque = material();
+        for (const float x : {-0.5f, 0.0f}) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const Mat34 world = Mat34::from_translation(Vec3{x, 0.0f, 0.0f});
+            draw(frame, sl_frame_view(frame, &full), {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            if (asked && x < 0.0f)
+                REQUIRE_EQ(sl_render_set_samples(asked), SL_OK);
+        }
+        REQUIRE_EQ(sl_render_read_motion(out.data(), 0), SL_OK);
+        return out;
+    };
+    const std::vector<float> changed = motion(0, 4), four = motion(4, 0);
+    const float* m = &changed[(size_t{32} * size + 32) * 2];
+    CHECK(std::fabs(m[0] + 16.0f) < 0.05f);
+    CHECK(std::fabs(m[1]) < 0.05f);
+    CHECK_EQ(std::memcmp(changed.data(), four.data(), changed.size() * sizeof(float)), 0);
+}
+
+TEST_CASE("gpu render: the samples change under a game thread") {
+    // The picture a library started at each count draws, by the count it got: a GPU without one draws the most below.
+    const uint32_t counts[] = {2, 4, 8, 1};
+    uint32_t made[4] = {};
+    std::vector<uint8_t> pictures[9];
+    for (uint32_t i = 0; i < 4; ++i) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, counts[i]);
+        const SampledScene scene;
+        made[i] = samples_now();
+        REQUIRE(made[i] <= 8);
+        REQUIRE_EQ(scene.first(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        pictures[made[i]] = target_pixels();
+    }
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK((made[i] == 1 || pictures[made[i]] != pictures[1]));
+
+    Library lib;
+    const SampledScene scene;
+    // A material state for each ask, none of them the picture's: 4 blends, 3 culls and 7 depth compares.
+    constexpr uint32_t presents = 120, asks = presents / 3 - 1;
+    std::vector<sl_material> states;
+    for (uint32_t n = 1; n <= asks; ++n) {
+        sl_material_desc desc{};
+        desc.blend = static_cast<sl_blend>(n % 4);
+        desc.cull = static_cast<sl_cull>(n / 4 % 3);
+        desc.depth_compare = static_cast<sl_depth_compare>(n / 12 % 7);
+        states.push_back(sl_material_create(&desc));
+        REQUIRE(states.back().id != 0);
+    }
+
+    // The game thread submits the picture without pause. Its next frame after each ask draws, off the target, with a
+    // state no frame had: a pipeline is claimed and made while the main thread changes the count.
+    std::atomic<uint32_t> asked{0};
+    std::atomic<bool> begun{false}, done{false};
+    uint32_t drawn = 0; // the game thread's, read once it has stopped
+    bool submitted = true;
+    std::thread game([&] {
+        while (!done.load() || drawn < asked.load()) {
+            sl_result result = SL_OK;
+            if (drawn < asked.load())
+                result = scene.first_with(states[drawn++]);
+            else
+                result = scene.first();
+            submitted = submitted && result == SL_OK;
+            begun.store(true);
+        }
+    });
+    while (!begun.load())
+        std::this_thread::yield();
+    const uint32_t pipelines = pipelines_made();
+
+    uint32_t expected = 1, wrong_counts = 0, wrong_pictures = 0;
+    for (uint32_t present = 1; present <= presents; ++present) {
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const uint32_t samples = samples_now();
+        wrong_counts += samples != expected;
+        wrong_pictures += samples > 8 || target_pixels() != pictures[samples];
+        if (present % 3 == 0 && present != presents) {
+            const uint32_t ask = present / 3 - 1;
+            REQUIRE_EQ(sl_render_set_samples(counts[ask % 4]), SL_OK);
+            expected = made[ask % 4];
+            asked.store(ask + 1);
+        }
+    }
+    done.store(true);
+    game.join();
+    CHECK(submitted);
+    CHECK_EQ(wrong_counts, 0u);
+    CHECK_EQ(wrong_pictures, 0u);
+    // One pipeline for each of the game's draws, and none for a change.
+    CHECK_EQ(drawn, asks);
+    CHECK_EQ(pipelines_made(), pipelines + asks);
+}
+
+namespace {
+
 // sl_render_stats' counts of what the GPU sink encoded for the frames' draws: draws, draw calls, then pipeline,
 // buffer, texture and storage buffer bindings, and uniform pushes.
 using DrawCounts = std::array<uint64_t, 7>;

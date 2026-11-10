@@ -68,13 +68,14 @@ class Library {
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
 
-    // At a logical size of its own, with no aspect and no scale.
-    static void start_render_at(uint32_t width, uint32_t height) {
+    // At a logical size of its own, with no aspect and no scale, and at a count of samples.
+    static void start_render_at(uint32_t width, uint32_t height, uint32_t samples = 0) {
         sl_render_desc desc{};
         desc.sink = SL_RENDER_SINK_GPU;
         desc.width = width;
         desc.height = height;
         desc.pipeline_cache = "";
+        desc.samples = samples;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
 };
@@ -1173,6 +1174,81 @@ TEST_CASE("gpu window: the picture follows the settings") {
     CHECK(Pixels(other, width, height) == chained);
     CHECK_EQ(sl_render_set_post(nullptr), SL_OK);
     scene.pass(other);
+    CHECK(Pixels(other, width, height) == plain);
+}
+
+TEST_CASE("gpu window: the samples follow the setting") {
+    constexpr uint32_t width = 400, height = 300;
+    const sl_vec4 light{1.0f, 0.8f, 0.2f, 1.0f}, dark{0.05f, 0.1f, 0.3f, 1.0f};
+    const auto samples = [] {
+        uint32_t got = 0;
+        REQUIRE_EQ(sl_render_get_samples(&got), SL_OK);
+        return got;
+    };
+    // The count a library started at 4 gives, and what a window that is not bound shows of the frame: at one sample,
+    // and after the call asks for 4.
+    uint32_t four = 0;
+    {
+        Library lib;
+        Library::start_render_at(160, 120, 4);
+        four = samples();
+    }
+    std::vector<Pixels> reference;
+    {
+        Library lib;
+        Library::start_render_at(160, 120);
+        const sl_window window = virtual_window(width, height);
+        const Shape scene(slopes(), light, dark);
+        scene.pass(window);
+        reference.emplace_back(window, width, height);
+        REQUIRE_EQ(sl_render_set_samples(4), SL_OK);
+        scene.pass(window);
+        CHECK_EQ(samples(), four);
+        reference.emplace_back(window, width, height);
+    }
+    const Pixels& plain = reference[0];
+    const Pixels& smoothed = reference[1];
+    CHECK((four == 1 || !(smoothed == plain)));
+
+    Library lib;
+    Library::start_render_at(160, 120);
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 1), SL_OK);
+    const Shape scene(slopes(), light, dark);
+    scene.pass(window);
+    CHECK_TARGET(160, 120);
+    CHECK_EQ(samples(), 1u);
+    CHECK(Pixels(window, width, height) == plain);
+
+    // Set, the count is the next frame's: the window's present before the sink's shows the old picture, and the one
+    // after it the frame drawn with the count.
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "4x"), SL_OK);
+    present(window);
+    CHECK_EQ(samples(), 1u);
+    CHECK(Pixels(window, width, height) == plain);
+    scene.pass(window);
+    CHECK_EQ(samples(), four);
+    CHECK_TARGET(160, 120);
+    CHECK(Pixels(window, width, height) == smoothed);
+
+    // While it follows the window the sink refuses the call, after its check of the count.
+    CHECK_EQ(sl_render_set_samples(2), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_samples(3), SL_ERROR_INVALID_ARGUMENT);
+    scene.pass(window);
+    CHECK_EQ(samples(), four);
+    CHECK(Pixels(window, width, height) == smoothed);
+
+    // With the window gone the sink keeps the count it followed last, which another window shows, until the call asks
+    // again.
+    const sl_window other = virtual_window(width, height);
+    sl_window_destroy(window);
+    scene.pass(other);
+    CHECK_EQ(samples(), four);
+    CHECK(Pixels(other, width, height) == smoothed);
+    CHECK_EQ(sl_render_set_samples(1), SL_OK);
+    scene.pass(other);
+    CHECK_EQ(samples(), 1u);
     CHECK(Pixels(other, width, height) == plain);
 }
 

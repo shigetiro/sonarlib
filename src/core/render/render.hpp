@@ -114,6 +114,9 @@ class Renderer {
     sl_result target_layout(sl_target_layout* out) const;
     float widening() const { return sink_->widening(); }
     sl_result samples(uint32_t* samples) const;
+    sl_result set_samples(uint32_t samples) {
+        return valid_samples(samples) ? sink_->set_samples(samples) : SL_ERROR_INVALID_ARGUMENT;
+    }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }
     sl_result set_ui_scale(uint32_t percent) { return sink_->set_ui_scale(percent); }

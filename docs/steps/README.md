@@ -67,3 +67,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 9d2 | [The 2D marked](m6-9d2.md) |
 | 9e1 | [The picture's settings and supersampling](m6-9e1.md) |
 | 9e2 | [Samples at runtime](m6-9e2.md) |
+| 12a | [Specialized shaders](m6-12a.md) |

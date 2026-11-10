@@ -62,3 +62,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 9f3b | [State hashes and dumps](m6-9f3b.md) |
 | 9c1 | [The window followed](m6-9c1.md) |
 | 9c2 | [The 3D views widened](m6-9c2.md) |
+| 9c3 | [The culling hook](m6-9c3.md) |

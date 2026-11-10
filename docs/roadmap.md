@@ -241,6 +241,7 @@ Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work
 - Interpolation shows zero unexplained snaps.
 - A town saved in Dolphin loads in the port, and a town saved in the port loads in Dolphin, including as the visited town in the second slot.
 - Seam complete: the port's build links no GX front end. Seam audit counts are published.
+- Every criterion above is measured on that build, so the interpolation, enhancements and performance it shows are the native path's. Results taken earlier through the GX front end do not count toward the exit.
 
 ## M7: JSystem and Twilight Princess
 

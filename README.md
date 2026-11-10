@@ -26,6 +26,41 @@ The library owns the clock, threads, memory and the frame, so it also sees what 
 
 Status: early development, built and tested on Linux so far. In place: the runtime with its clock, pacer and console CPU model; windows, input, settings, files and saves; frame recording with interpolation of transforms, cameras, draw parameters, frame meshes and particles, prepared on workers and batched; the GPU layer on SDL_GPU with its shader toolchain; render sinks that check frames or draw them, with render scale, widescreen anchors, FSR 1, SMAA and motion vectors; and the GX display-list, texture and material decoders, a mesh builder that welds decoded vertices, a reader for Dolphin's FIFO logs, a GameCube disc reader with a tool that verifies and extracts the player's image, GameCube memory card images and GCI files, a virtual memory card that keeps each file in the save store, and a host renderer for Animal Crossing's DSP microcode. [docs/roadmap.md](docs/roadmap.md) has the milestones.
 
+## Goals
+
+sonarlib is a modern runtime that decompiled games run on natively. It is not a layer that translates the console's interfaces. The goals below hold for every system it gives a game, not only rendering: windows and displays, audio, input, files and saves, threads, time, the settings UI and mods.
+
+1. **Native systems, not the console replayed.** Each system is designed as a modern one. The game keeps the behavior it can observe: what it computes, what it reads back, and when its waits and callbacks complete. How the library produces that behavior is the library's choice. Where the game cannot tell the difference, nothing rebuilds the console's step-by-step machinery: no GX state machine run per draw, no FIFO stream parsed, no vsync loop owned by the game. File reads come from mounted packages. Where a port keeps the game's card code, the card under it is a view of the save store, not a card image. Where game code does rely on a console rule, such as single-core preemption ([decisions.md](docs/decisions.md) D13), the library keeps that rule once, for every game.
+2. **Converted once, at the edge.** Console data and the middleware's work become the library's own objects once, not on every use:
+   - assets are converted to native layout when the player's build imports the game (D16, D38);
+   - middleware geometry is compiled into retained meshes, materials and models, and each tick records instances of them with stable identities (D9, D43);
+   - saves live in a modern store, and the original card files are still imported and exported (D36, D45);
+   - the SDK's OS, video and pad objects are bound to core once, for every GameCube game (D41, D44).
+
+   Decoding at runtime is left to data the game builds itself, and that is cached by content.
+3. **Performance by design.** Without the console's call order and per-draw state, the library decides how work runs. It batches, sorts and instances draws, gives each material a specialized shader, prepares frames on worker threads, keeps copies on the GPU, and moves the middleware's draw-only work to the GPU (D32). The game thread does what the console's CPU did, once a tick. Work that grows with display rate, resolution or effects belongs to the library. The aim is high frame rates at high resolutions now, and room for weaker hosts later.
+4. **Enhancements from the model, each with an off switch.** The library sees objects, cameras, lights and passes, so it gives every port the same enhancements as library features, with default rules in core:
+   - interpolation to any frame rate, with motion vectors;
+   - render scale and dynamic resolution;
+   - any window size and aspect, the view widened, the menus and HUD anchored and scaled apart from it;
+   - upscaling and anti-aliasing;
+   - later, distance and detail options (D40).
+
+   A port only marks its seams. Every enhancement has a `sonar.*` setting whose off state is the console's picture, sound or timing, for the original's accuracy and for weaker hosts ([rendering.md](docs/rendering.md), Fidelity tiers).
+5. **Generic first.** Behavior lives where every game can use it: core for every game, and a kit for every game on that middleware. A port never carries what another port could use. Animal Crossing proves the library first, and Twilight Princess and other GameCube games follow on the same kits. Wii games and Switch games, Xenoblade Chronicles 2 among them, share the core (D22, D23). Other SDL3 platforms, such as Android and the web, are not ruled out.
+6. **The game code stays the decompilation's.** A port replaces middleware backends and an audited list of seam files (D14, D15). Kits are called only from the seam files that stand in for the SDK or middleware they replace. Game code never calls a kit, and keeps its own logic.
+7. **Transitional compatibility is scaffolding, and it has an exit.** Some pieces exist only to boot a port early:
+   - the GX front end, which draws the seam files that still call GX (D20);
+   - 32-bit host builds (D35).
+
+   The seam audit counts every use, and a port is finished only without them: 64-bit, and with a player's build that links no GX front end (*seam complete*, `transitional 0`). The front end then stays in the repository for tests and as an aid when a new system is brought up, never in a player's build. Removing it is what lets the native design make every decision above. A result measured through the front end, for interpolation, an enhancement or performance, does not prove the library. Its proof is taken again on the native path.
+8. **Proved, step by step.** With enhancements off, output is shown to match the original ([validation.md](docs/validation.md)) through several checks:
+   - Dolphin's FIFO logs and goldens;
+   - the console's own middleware in a differential test;
+   - determinism and replay hashes.
+
+   Enhancements are proved by a few lean scene tests: the off switch gives the 1x picture, and the rest is checked by hashes and by eye. Every step is specified before it is built and gated before it is merged ([roadmap.md](docs/roadmap.md), How a step is built).
+
 ## How sonarlib differs from a compatibility layer
 
 [aurora](https://github.com/encounter/aurora) is a source-level GameCube SDK compatibility layer. The game keeps calling `GXSetTevOp`, `PADRead` and `DVDOpen`. aurora reimplements those calls by decoding an emulated GPU command stream and running a GX state machine per draw. That approach is the fastest way to get a decompilation running, and several ports ship on it.

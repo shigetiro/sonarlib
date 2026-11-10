@@ -111,6 +111,7 @@ A port may link the front end to compile seam files unchanged while they are bei
 - Core and kits never use the front end.
 - `seam-policy.toml` lists every game file that uses it, each by its kind ([The first form](#the-first-form)). The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when no file is transitional. Kit use of the stateless decoder for game-built lists does not count against it.
 - Interpolation still works for front-end draws through owner tagging (see [time-and-interpolation.md](time-and-interpolation.md)), but it is less precise than explicit identities.
+- The front end is scaffolding with an exit. A finished port's player build links none of it, and a result measured through it, for interpolation, an enhancement or performance, does not prove the library: its proof is taken again on the native path. Afterwards the front end stays in the repository for sonarlib's tests, the FIFO-log oracle and a port's reference program, and as an aid when a new system is brought up ([README](../README.md), Goals).
 
 [decisions.md](decisions.md) D20 records this rule.
 

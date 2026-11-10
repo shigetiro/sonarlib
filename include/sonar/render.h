@@ -959,23 +959,40 @@ typedef struct sl_camera {
 
 /* Where a view, or a draw in a stretched view, goes when the display is wider than the logical size
    (sl_render_set_aspect). The logical size stays the game's: viewports, scissors and copies keep their logical
-   pixels, and the display adds columns on both sides. */
+   pixels, and the display adds columns on both sides.
+   An anchor is a column, one of the first four, which may be joined with | to one row, SL_ANCHOR_TOP or
+   SL_ANCHOR_BOTTOM; with neither the row is the middle. A value with another bit, or with both rows, is unknown:
+   the null sink reports it, and the GPU sink does not draw such a view. The display adds no rows, so a row only
+   names the row that the UI scale holds (sl_render_set_ui_scale), for what the scale acts on: a view of the game's
+   2D (SL_VIEW_2D), and a draw anchored left or right in a stretched view. Elsewhere a row does nothing. */
 typedef enum sl_anchor {
     /* A view: at its size, in the middle of the display. A draw in a stretched view: as the widened projection
        shows it, so 3D content sees further to the sides and 2D content keeps its shape in the middle. */
     SL_ANCHOR_CENTER = 0,
-    SL_ANCHOR_LEFT = 1,  /* at its size, against the display's left edge */
-    SL_ANCHOR_RIGHT = 2, /* at its size, against the display's right edge */
+    /* At its size, against the display's left edge. A view of the game's 2D, and a draw in a stretched view:
+       against the safe area's left edge (sl_render_set_safe_area), which is the display's until one is set. */
+    SL_ANCHOR_LEFT = 1,
+    SL_ANCHOR_RIGHT = 2, /* the same against the right edge */
     /* A view: widened across the display, its viewport and scissor stretched and its projection widened, so its
        vertical field of view and shapes stay as they were. A draw in a stretched view: stretched across it, as the
        game drew it. */
-    SL_ANCHOR_STRETCH = 3
+    SL_ANCHOR_STRETCH = 3,
+    SL_ANCHOR_TOP = 0x10,   /* a row: the UI scale holds the frame's top row */
+    SL_ANCHOR_BOTTOM = 0x20 /* a row: the UI scale holds the frame's bottom row */
 } sl_anchor;
 
 /* sl_view_desc.flags. A view clears before its draws, only inside its viewport and scissor. Each present starts
    from a black target at far depth, so the first view need not clear. */
 #define SL_VIEW_CLEAR_COLOR 0x1u
 #define SL_VIEW_CLEAR_DEPTH 0x2u
+/* The view is of the game's 2D: its menus, text and HUD, laid out against the screen and not seen through a camera.
+   A kit sets it on the views of its middleware's 2D. The GPU sink draws such a view's logical frame at the UI scale
+   (sl_render_set_ui_scale) about its anchor, and keeps one anchored left or right to the safe area's edges
+   (sl_render_set_safe_area): its viewport and scissor are placed so, and its projection is as given, so all it
+   draws scales together, and views of one anchor stay in register. Without the flag a view is the game's frame as
+   it drew it, at its size, a left or right one against the display's edge. On a view anchored SL_ANCHOR_STRETCH
+   the flag does nothing. For a view of either target. */
+#define SL_VIEW_2D 0x4u
 
 typedef struct sl_view_desc {
     uint32_t target; /* SL_TARGET_* */
@@ -990,7 +1007,7 @@ typedef struct sl_view_desc {
        other fields, 0 is no default: it clears to the near plane, which no draw passes a less-than test against,
        so an ordinary clear sets 1. */
     float clear_depth;
-    sl_anchor anchor; /* on a display wider than the logical size; 0: centered */
+    sl_anchor anchor; /* on a display wider than the logical size, and at a UI scale; 0: centered, the middle row */
 } sl_view_desc;
 
 /* The anchor of a view by its shape, for a logical size `width` pixels wide: the rule a kit marks its views by when
@@ -1071,7 +1088,9 @@ typedef struct sl_draw_desc {
     uint32_t texture_count;
     /* The combiner's starting registers and konst colors, for a combiner material. Copied; NULL: all 0. */
     const sl_combiner_params* combiner_params;
-    sl_anchor anchor; /* in a view anchored SL_ANCHOR_STRETCH; other views ignore it. 0: centered */
+    /* In a view anchored SL_ANCHOR_STRETCH; other views ignore it. 0: centered. A left or right one is HUD drawn in
+       a view of the world: it keeps its shape against the safe area's edge, at the UI scale about its row. */
+    sl_anchor anchor;
     /* A combiner's generators' matrices (sl_combiner_texgen), as transforms of this frame, which blend by id as the
        others do: entry n is generator n's texture matrix and entry SL_COMBINER_MAX_TEXGENS + n its post matrix. A
        zero handle, or an entry past the count, is the identity. Record them with SL_XF_LERP, as a projection's rows
@@ -1492,6 +1511,10 @@ typedef struct sl_target_layout {
        an even number, 0 at the logical ratio. */
     uint32_t added_columns;
     uint32_t scale; /* the render scale */
+    /* The safe area's logical columns (sl_render_set_safe_area), from width to width + added_columns, in the middle
+       of the display: it begins (width + added_columns - safe_columns) / 2 logical columns from the left edge. */
+    uint32_t safe_columns;
+    uint32_t ui_scale; /* the UI scale in percent (sl_render_set_ui_scale) */
 } sl_target_layout;
 
 /* The main target's layout as the latest sl_render_present left it, or sl_render_init before the first: what
@@ -1541,6 +1564,35 @@ SL_API sl_result sl_render_set_scale(uint32_t scale);
    window, whose shape and sonar.video.widescreen set the ratio (sl_window_settings_bind, window.h);
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
+
+/* Sets the GPU sink's UI scale, 50 to 100 percent, from the start of the next sl_render_present: how large the
+   game's 2D is drawn, 100, the default, being the game's own size. A view of the game's 2D (SL_VIEW_2D) anchored
+   center, left or right draws its logical frame that much smaller about the point its anchor holds: the frame's
+   left edge, middle column or right edge, and its top, middle or bottom row (sl_anchor). A draw anchored left or
+   right in a stretched view scales the same way. Nothing else is scaled, and the scale does not depend on the
+   display's shape. Below 100 a texel of the 2D covers no whole number of pixels and is drawn by its material's own
+   filter, and a copy of a 2D view still reads the logical frame where the view stands at 100. It stops at 100: a
+   layout made for the frame's height has no room to grow on a display of that height. The target is not made
+   again, and frames and their hashes do not change.
+   SL_ERROR_INVALID_ARGUMENT outside 50 to 100; SL_ERROR_BUSY while the target follows a window, whose
+   sonar.video.ui_scale sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_ui_scale(uint32_t percent);
+
+/* Sets the GPU sink's safe area, an aspect ratio width : height, from the start of the next sl_render_present: the
+   part of a wide display, in its middle, that the game's 2D keeps to, so a HUD stays within reach on an ultrawide
+   one. It is as many logical columns as a display of that ratio has (sl_render_set_aspect), at most the display's,
+   and the logical width for a ratio no wider than the logical size's. A view of the game's 2D (SL_VIEW_2D)
+   anchored left or right stands against its edges, and so does a draw anchored left or right in a stretched view:
+   where that view's viewport is part of the frame, against the viewport's edge, where the frame stretched across
+   the safe area in place of the display puts it.
+   A centered view is in the middle either way, and a view without the flag keeps to the display's edges. 0 : 0,
+   the default, is the display itself. sl_render_get_target_layout gives its columns. The target is not made again,
+   and frames and their hashes do not change.
+   SL_ERROR_INVALID_ARGUMENT when only one of width and height is 0; SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.safe_area sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the
+   null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_safe_area(uint32_t width, uint32_t height);
 
 /* Sets the GPU sink's post chain, from each window's next present: how the main target is antialiased, then
    scaled into the window's letterbox, then sharpened, before the 2D layer and the overlay draw over it at the window's

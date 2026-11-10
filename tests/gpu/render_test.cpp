@@ -2579,6 +2579,112 @@ TEST_CASE("gpu render: the main target's layout") {
     check(0, 2);
 }
 
+TEST_CASE("gpu render: 2D views keep to the safe area and scale about their anchors") {
+    Library640 lib;
+    REQUIRE_EQ(sl_render_set_aspect(21, 9), SL_OK); // 1120 columns
+    const sl_material opaque = material();
+    // Rectangles of 80 columns by 60 rows of a view's frame.
+    const sl_mesh bottom_left = quad(-1.0f, -1.0f, -0.75f, -0.75f, 0.5f);   // columns 0 to 80, rows 420 to 480
+    const sl_mesh top_right = quad(0.75f, 0.75f, 1.0f, 1.0f, 0.5f);         // columns 560 to 640, rows 0 to 60
+    const sl_mesh middle = quad(-0.125f, -0.125f, 0.125f, 0.125f, 0.5f);    // columns 280 to 360, rows 210 to 270
+    const sl_mesh bottom_right = quad(0.75f, -1.0f, 1.0f, -0.75f, 0.5f);    // columns 560 to 640, rows 420 to 480
+    const sl_mesh middle_left = quad(-1.0f, -0.125f, -0.75f, 0.125f, 0.5f); // columns 0 to 80, rows 210 to 270
+    const uint32_t left_bottom = SL_ANCHOR_LEFT | SL_ANCHOR_BOTTOM, right_top = SL_ANCHOR_RIGHT | SL_ANCHOR_TOP;
+    const Rgba green{0, 255, 0, 255}, blue{0, 0, 255, 255}, red{255, 0, 0, 255}, yellow{255, 255, 0, 255};
+    const Rgba white{255, 255, 255, 255};
+
+    const auto present_views = [&] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        // A view of the world, stretched, which clears the display, with HUD drawn in it: white.
+        const sl_view_desc world = anchored(SL_ANCHOR_STRETCH, {}, {0.5f, 0.5f, 0.5f, 1});
+        const sl_view w = sl_frame_view(frame, &world);
+        sl_draw_desc hud{};
+        hud.mesh = middle_left;
+        hud.material = opaque;
+        hud.color = {1, 1, 1, 1};
+        hud.anchor = static_cast<sl_anchor>(left_bottom);
+        REQUIRE_EQ(sl_frame_draw(frame, w, &hud), SL_OK);
+        // Three views of the 2D, green, blue and red, and a right view that is not: yellow.
+        const struct {
+            uint32_t anchor, flags;
+            sl_mesh mesh;
+            sl_vec4 color;
+        } views[] = {{left_bottom, SL_VIEW_2D, bottom_left, {0, 1, 0, 1}},
+                     {right_top, SL_VIEW_2D, top_right, {0, 0, 1, 1}},
+                     {SL_ANCHOR_CENTER, SL_VIEW_2D, middle, {1, 0, 0, 1}},
+                     {SL_ANCHOR_RIGHT, 0, bottom_right, {1, 1, 0, 1}}};
+        for (const auto& v : views) {
+            sl_view_desc desc = view(v.flags);
+            desc.anchor = static_cast<sl_anchor>(v.anchor);
+            const sl_view id = sl_frame_view(frame, &desc);
+            REQUIRE(id.id != 0);
+            draw(frame, id, {v.mesh, opaque, v.color});
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    struct Box {
+        uint32_t x0, y0, x1, y1;
+    };
+    // The target's pixels that are `color` outside the box, or are not inside it.
+    const auto misplaced = [](const Target& t, Rgba color, Box box) {
+        uint32_t count = 0;
+        for (uint32_t y = 0; y < 480; ++y)
+            for (uint32_t x = 0; x < t.width(); ++x) {
+                const bool inside = x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1;
+                count += near(t.at(x, y), color, 0) != inside;
+            }
+        return count;
+    };
+    // What the latest present drew, each colour in its box and nowhere else, and the layout it left.
+    const auto check = [&](Box green_at, Box blue_at, Box red_at, Box white_at, uint32_t safe, uint32_t scale) {
+        const Target t;
+        REQUIRE_EQ(t.width(), 1120u);
+        CHECK_EQ(misplaced(t, green, green_at), 0u);
+        CHECK_EQ(misplaced(t, blue, blue_at), 0u);
+        CHECK_EQ(misplaced(t, red, red_at), 0u);
+        CHECK_EQ(misplaced(t, white, white_at), 0u);
+        CHECK_EQ(misplaced(t, yellow, {1040, 420, 1120, 480}), 0u); // not 2D: against the display's edge, always
+        sl_target_layout layout{};
+        REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+        CHECK_EQ(layout.added_columns, 480u);
+        CHECK_EQ(layout.safe_columns, safe);
+        CHECK_EQ(layout.ui_scale, scale);
+    };
+
+    // As made the safe area is the display and the scale 100: every view and the draw at the display's edges.
+    present_views();
+    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 1120, 100);
+
+    // A 16:9 safe area, the columns 133 to 987, from the next present: the left and right 2D and the draw stand
+    // against its edges, and the centered 2D stays.
+    REQUIRE_EQ(sl_render_set_safe_area(16, 9), SL_OK);
+    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 1120, 100);
+    present_views();
+    check({133, 420, 213, 480}, {907, 0, 987, 60}, {520, 210, 600, 270}, {133, 210, 213, 270}, 854, 100);
+
+    // At half size each is drawn toward what its anchor holds: the bottom left corner, the top right, the middle,
+    // and for the draw the safe area's left edge and the view's bottom row.
+    REQUIRE_EQ(sl_render_set_ui_scale(50), SL_OK);
+    present_views();
+    check({133, 450, 173, 480}, {947, 0, 987, 30}, {540, 225, 580, 255}, {133, 345, 173, 375}, 854, 50);
+
+    // Refused, with nothing changed: a scale outside 50 to 100, and a ratio with one side 0.
+    CHECK_EQ(sl_render_set_ui_scale(49), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_set_ui_scale(101), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_set_safe_area(16, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_set_safe_area(0, 9), SL_ERROR_INVALID_ARGUMENT);
+    present_views();
+    check({133, 450, 173, 480}, {947, 0, 987, 30}, {540, 225, 580, 255}, {133, 345, 173, 375}, 854, 50);
+
+    // 0 : 0 and 100 are the display and the game's size again.
+    REQUIRE_EQ(sl_render_set_safe_area(0, 0), SL_OK);
+    REQUIRE_EQ(sl_render_set_ui_scale(100), SL_OK);
+    present_views();
+    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 1120, 100);
+}
+
 TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init too") {
     CHECK_EQ(sl_render_set_aspect(16, 9), SL_ERROR_NOT_INITIALIZED);
     {

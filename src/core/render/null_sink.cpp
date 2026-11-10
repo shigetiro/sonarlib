@@ -1,5 +1,7 @@
 #include "render/null_sink.hpp"
 
+#include "render/place.hpp"
+
 #include <sonar/base/endian.h>
 #include <sonar/base/log.h>
 
@@ -351,7 +353,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         const sl_view_desc& v = f.views[i];
         if (v.target > SL_TARGET_LAYER && p.add())
             SL_WARN("render", "frame %llu: view %u renders to unknown target %u", serial, i + 1, v.target);
-        if (raw(v.anchor) > SL_ANCHOR_STRETCH && p.add())
+        if (!anchor_valid(raw(v.anchor)) && p.add())
             SL_WARN("render", "frame %llu: view %u has unknown anchor %u", serial, i + 1, raw(v.anchor));
         if (!(v.viewport.width >= 0.0f && v.viewport.height >= 0.0f) && p.add())
             SL_WARN("render", "frame %llu: view %u has a negative or invalid viewport size", serial, i + 1);
@@ -421,7 +423,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                             serial, i, t);
             }
         }
-        if (raw(d.anchor) > SL_ANCHOR_STRETCH) {
+        if (!anchor_valid(raw(d.anchor))) {
             ok = false;
             if (p.add())
                 SL_WARN("render", "frame %llu: draw %u has unknown anchor %u", serial, i, raw(d.anchor));

@@ -97,6 +97,8 @@ constexpr const char* frame_limit = "sonar.video.frame_limit";
 constexpr const char* interpolation = "sonar.video.interpolation";
 constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* render_scale = "sonar.video.render_scale";
+constexpr const char* ui_scale = "sonar.video.ui_scale";
+constexpr const char* safe_area = "sonar.video.safe_area";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -108,6 +110,12 @@ constexpr uint32_t mode_count = std::size(mode_names);
 constexpr uint32_t pacing_count = std::size(pacing_names);
 constexpr int64_t max_frame_limit = 1000;
 constexpr int64_t max_render_scale = 16; // sl_render_set_scale's
+constexpr int64_t min_ui_scale = 50;     // sl_render_set_ui_scale's, in percent
+constexpr int64_t max_ui_scale = 100;
+// sonar.video.safe_area's choices, read by name (read_safe_area).
+constexpr const char* safe_area_names[] = {"frame", "16x9", "21x9", "display"};
+constexpr uint32_t safe_area_count = std::size(safe_area_names);
+constexpr uint32_t safe_area_default = 1;
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -137,12 +145,13 @@ void video_watch(void*, sl_setting setting) {
 }
 
 sl_result register_choice(const char* key, const char* label, const char* const* names, uint32_t count,
-                          uint32_t default_index) {
+                          uint32_t default_index, const char* help = nullptr) {
     sl_setting_desc desc{};
     desc.key = key;
     desc.type = SL_SETTING_CHOICE;
     desc.apply = SL_SETTING_APPLY_FRAME;
     desc.label = label;
+    desc.help = help;
     desc.choices = names;
     desc.choice_count = count;
     desc.default_int = default_index;
@@ -159,6 +168,22 @@ sl_result register_bool(const char* key, const char* label, const char* help) {
     desc.label = label;
     desc.help = help;
     desc.default_int = 1;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+// Registers a video setting that is a whole number.
+sl_result register_int(const char* key, const char* label, const char* help, int64_t default_int, int64_t min_int,
+                       int64_t max_int) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_INT;
+    desc.apply = SL_SETTING_APPLY_FRAME;
+    desc.label = label;
+    desc.help = help;
+    desc.default_int = default_int;
+    desc.min_int = min_int;
+    desc.max_int = max_int;
     sl_setting setting;
     return sl_settings_register(&desc, &setting);
 }
@@ -207,19 +232,54 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::render_scale).id)
+    if (!sl_settings_find(video_key::render_scale).id) {
+        const sl_result result =
+            register_int(video_key::render_scale, "Render scale",
+                         "0 follows the window's size; 1 is the console's resolution", 0, 0, max_render_scale);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::ui_scale).id) {
+        const sl_result result = register_int(video_key::ui_scale, "UI scale",
+                                              "The size of menus, text and HUD, in percent of the game's own",
+                                              max_ui_scale, min_ui_scale, max_ui_scale);
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::safe_area).id)
         return SL_OK;
-    sl_setting_desc desc{};
-    desc.key = video_key::render_scale;
-    desc.type = SL_SETTING_INT;
-    desc.apply = SL_SETTING_APPLY_FRAME;
-    desc.label = "Render scale";
-    desc.help = "0 follows the window's size; 1 is the console's resolution";
-    desc.default_int = 0;
-    desc.min_int = 0;
-    desc.max_int = max_render_scale;
-    sl_setting setting;
-    return sl_settings_register(&desc, &setting);
+    return register_choice(video_key::safe_area, "HUD safe area", safe_area_names, safe_area_count, safe_area_default,
+                           "How far toward the sides of a wide display the HUD's edges go");
+}
+
+// A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
+uint32_t read_ratio_part(const char** at) {
+    const char* const first = *at;
+    uint32_t value = 0;
+    while (**at >= '0' && **at <= '9' && value <= 0xFFFF)
+        value = value * 10 + static_cast<uint32_t>(*(*at)++ - '0');
+    return *at != first && value <= 0xFFFF ? value : 0;
+}
+
+// sonar.video.safe_area's chosen name as an aspect ratio, as WindowSystem::Followed has it: `frame` the logical
+// frame, 0 : 1; `<width>x<height>`, each a whole number from 1 to 65535, that ratio; and `display`, as any other
+// name, the display, 0 : 0. A port that registered the setting first may list other ratios.
+void read_safe_area(const char* name, uint32_t* width, uint32_t* height) {
+    *width = *height = 0;
+    if (!name)
+        return;
+    if (!std::strcmp(name, "frame")) {
+        *height = 1;
+        return;
+    }
+    const uint32_t w = read_ratio_part(&name);
+    if (!w || *name++ != 'x')
+        return;
+    const uint32_t h = read_ratio_part(&name);
+    if (!h || *name)
+        return;
+    *width = w;
+    *height = h;
 }
 
 // A limiter's rate in whole Hz, rounded, at most max_frame_limit; 0 for none.
@@ -937,7 +997,9 @@ void WindowSystem::video_changed(sl_setting setting) {
     else if (same(setting, sl_settings_find(video_key::interpolation)))
         apply_video_interpolation();
     else if (same(setting, sl_settings_find(video_key::widescreen)) ||
-             same(setting, sl_settings_find(video_key::render_scale)))
+             same(setting, sl_settings_find(video_key::render_scale)) ||
+             same(setting, sl_settings_find(video_key::ui_scale)) ||
+             same(setting, sl_settings_find(video_key::safe_area)))
         apply_video_resolution();
 }
 
@@ -984,6 +1046,14 @@ void WindowSystem::apply_video_resolution() {
     // A port that registered the setting first may give it another range.
     render_scale_ =
         scale.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(scale), 0, max_render_scale)) : 0;
+    const sl_setting ui = sl_settings_find(video_key::ui_scale);
+    const sl_setting safe = sl_settings_find(video_key::safe_area);
+    ui_scale_ = ui.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(ui), min_ui_scale, max_ui_scale))
+                      : max_ui_scale;
+    // By its name, so a port's own list of ratios is read as well.
+    read_safe_area(safe.id ? sl_settings_choice_name(safe, sl_settings_get_choice(safe))
+                           : safe_area_names[safe_area_default],
+                   &safe_width_, &safe_height_);
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1040,6 +1110,9 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         }
         followed_.widescreen = widescreen_;
         followed_.render_scale = render_scale_;
+        followed_.ui_scale = ui_scale_;
+        followed_.safe_width = safe_width_;
+        followed_.safe_height = safe_height_;
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);

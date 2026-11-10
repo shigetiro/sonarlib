@@ -216,10 +216,11 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    does not wait while the runtime is paused, stopped or not running, on the runtime's tick thread, while the
    overlay is shown, or with no render module running.
 
-   For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen and
-   sonar.video.render_scale, after they apply, for the GPU sink's main target to follow: the next sl_render_present
-   makes the target again when they ask for another (sl_window_settings_bind). A window with no size, as when
-   minimized, keeps the last it had. */
+   For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen,
+   sonar.video.render_scale, sonar.video.ui_scale and sonar.video.safe_area, after they apply, for the GPU sink to
+   follow: the next sl_render_present makes the main target again when the first three ask for another, and places
+   the game's 2D by the last two (sl_window_settings_bind). A window with no size, as when minimized, keeps the
+   last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
    (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
@@ -266,12 +267,20 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               logical size, the console's 4:3, with bars at the sides of a wider window
      sonar.video.render_scale int, 0 to 16: the GPU sink's render scale; 0 follows the window's size, and 1 is
                               the console's resolution
+     sonar.video.ui_scale     int, 50 to 100: the size of the game's 2D, its menus, text and HUD, in percent of
+                              the game's own (render.h, SL_VIEW_2D)
+     sonar.video.safe_area    choice: frame, 16x9, 21x9, display: how far toward the sides of a wider display the
+                              2D anchored left and right goes. frame is the logical frame, every element at the
+                              console's place; display is the display's edges; a name <width>x<height> is that
+                              aspect ratio's columns, at most the display's
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
-   on, widescreen on and render scale 0; values the settings file or the command line hold are adopted. One a
-   port registered first is kept as it registered it. Interpolation, widescreen and the render scale change what
-   is shown, never what is simulated: a recording holds none of them, and a replay may set them. A window that is
-   not bound interpolates.
+   on, widescreen on, render scale 0, UI scale 100 and the safe area 16x9; values the settings file or the command
+   line hold are adopted. One a port registered first is kept as it registered it: the safe area is read by its
+   chosen name, so a port may list other ratios, each side a whole number from 1 to 65535, and a name of no such
+   form is read as display; a UI scale outside 50 to 100 is drawn at the nearest of them. Interpolation,
+   widescreen, the render scale, the UI scale and the safe area change what is shown, never what is simulated: a
+   recording holds none of them, and a replay may set them. A window that is not bound interpolates.
 
    Every call binds the window, replacing any window bound before, and applies the first four settings' values in
    effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
@@ -291,8 +300,13 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    height in the window: a logical 640 x 480 takes 2 in a window of 1280 x 960 pixels and 3 in one of 1920 x 1080.
    A scale is at most the largest at which the logical size fits 16384 pixels a side; a target that would be
    wider than that at its scale is made at the widest display that fits, with bars beside it in the window.
-   Meanwhile sl_render_set_aspect and sl_render_set_scale return SL_ERROR_BUSY, and afterwards the target keeps
-   what it followed last. Other windows show the target letterboxed, and the null sink follows nothing.
+   The game's 2D follows too: each sl_render_present places it by sonar.video.ui_scale and sonar.video.safe_area
+   as the window's frame recorded them, as sl_render_set_ui_scale and sl_render_set_safe_area would, so a resize
+   and a change of either setting place it again in the present that shows them. With widescreen off no columns
+   are added, so the safe area is the logical frame whatever its setting, and the UI scale still applies.
+   Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_ui_scale and sl_render_set_safe_area return
+   SL_ERROR_BUSY, and afterwards the sink keeps what it followed last. Other windows show the target letterboxed,
+   and the null sink follows nothing.
 
    The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
    is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise

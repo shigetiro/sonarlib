@@ -5,6 +5,7 @@
 #include "render/buffer_ranges.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
+#include "render/place.hpp"
 #include "render/post_chain.hpp"
 #include "render/texture_convert.hpp"
 #include "runtime/swapchain_target.hpp"
@@ -44,17 +45,6 @@ constexpr uint32_t max_scale = 16;   // the largest render scale
 constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
-
-// The logical width of a display of aspect ratio aspect_width : aspect_height at the logical height: the logical
-// width plus the nearest even number of columns, or the logical width when the ratio is not wider (or 0 : 0).
-uint64_t display_width(uint32_t width, uint32_t height, uint32_t aspect_width, uint32_t aspect_height) {
-    if (!aspect_width || !aspect_height)
-        return width;
-    const uint64_t wide = uint64_t{height} * aspect_width, narrow = uint64_t{width} * aspect_height;
-    if (wide <= narrow)
-        return width;
-    return width + (wide - narrow + aspect_height) / (2 * uint64_t{aspect_height}) * 2;
-}
 
 constexpr uint32_t pipeline_slots = 1024; // a power of two
 constexpr uint32_t sampler_slots = 256;   // a power of two
@@ -1146,6 +1136,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result wait_gpu(uint64_t* gpu_ns) override;
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
+    sl_result set_ui_scale(uint32_t percent) override;
+    sl_result set_safe_area(uint32_t width, uint32_t height) override;
     sl_result set_post(const sl_post_desc& post) override {
         if (post_)
             post_->set(post);
@@ -1170,8 +1162,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     bool target_layout(sl_target_layout& layout) const override {
         const uint64_t made = layout_.load(std::memory_order_acquire);
-        const uint32_t display = static_cast<uint32_t>(made);
-        layout = {width_, height_, display - width_, static_cast<uint32_t>(made >> 32)};
+        const auto field = [made](uint32_t shift, uint32_t mask) {
+            return static_cast<uint32_t>(made >> shift) & mask;
+        };
+        layout = {width_, height_, field(0, 0xFFFF) - width_, field(32, 0xFF), field(16, 0xFFFF), field(40, 0xFF)};
         return true;
     }
     float widening() const override;
@@ -1439,18 +1433,20 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const WindowSystem* windows = window_system();
         return windows && windows->followed(nullptr);
     }
-    // Where a view lands on the display (sl_anchor). Its columns move right by `offset` logical pixels, or, when
-    // stretched, are display_width_ / width_ as wide; draws then move by their own anchors (draw_columns()).
-    struct Place {
-        uint32_t offset = 0;
-        bool stretched = false;
-    };
-    Place place(uint32_t anchor) const {
-        const uint32_t extra = display_width_ - width_;
-        return {anchor == SL_ANCHOR_LEFT    ? 0u
-                : anchor == SL_ANCHOR_RIGHT ? extra
-                                            : extra / 2,
-                anchor == SL_ANCHOR_STRETCH};
+    // The display as the latest present left it, for a view's place (render/place.hpp), at a UI scale.
+    Display display(uint32_t ui_scale) const { return {width_, height_, display_width_, safe_columns_, ui_scale}; }
+    // Where a view lands on the display, by its anchor: at its size, or for a view of the game's 2D at the UI scale
+    // within the safe area, or stretched, its columns display_width_ / width_ as wide; a stretched view's draws
+    // then move by their own anchors (draw_columns()).
+    Place place(const sl_view_desc& view) const {
+        return render::place(display(ui_scale_), raw(view.anchor), (view.flags & SL_VIEW_2D) != 0);
+    }
+    // Where a view's logical frame is at the game's size: what its copies read and where its dither starts. A
+    // stretched view's is the centered one, and a view of the game's 2D has it where it stands at a UI scale of 100.
+    Place frame_place(const sl_view_desc& view) const {
+        const bool stretched = anchor_column(raw(view.anchor)) == SL_ANCHOR_STRETCH;
+        return render::place(display(max_ui_scale), stretched ? uint32_t{SL_ANCHOR_CENTER} : raw(view.anchor),
+                             !stretched && (view.flags & SL_VIEW_2D) != 0);
     }
     // Where the display's logical pixels land in a target being drawn: column c of the display_width_ at
     // x0 + c * x_num / x_den, row r at y0 + r * y_num / y_den. The main target's are scale_ pixels a side; a
@@ -1460,13 +1456,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
     };
     Mapping main_mapping() const { return {0, 0, scale_, 1, scale_, 1}; }
-    // A logical column of a view at a place, mapped: moved by its offset, or stretched across the display.
+    // A logical column and row of a view at a place, mapped: the column as the place puts it, or stretched across
+    // the display.
     double map_column(const Place& at, const Mapping& map, double x) const {
-        const double c = at.stretched ? x * display_width_ / width_ : x + at.offset;
+        const double c = at.stretched ? x * display_width_ / width_ : at.column(x);
         return static_cast<double>(map.x0) + c * static_cast<double>(map.x_num) / static_cast<double>(map.x_den);
     }
-    double map_row(const Mapping& map, double y) const {
-        return static_cast<double>(map.y0) + y * static_cast<double>(map.y_num) / static_cast<double>(map.y_den);
+    double map_row(const Place& at, const Mapping& map, double y) const {
+        return static_cast<double>(map.y0) +
+               at.row(y) * static_cast<double>(map.y_num) / static_cast<double>(map.y_den);
     }
     // Columns x0 to x1 and rows y0 to y1 of the logical size, at a place, mapped: outward to whole pixels.
     gpu::Rect columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;
@@ -1525,9 +1523,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
     // main target is letterboxed. Main thread.
     void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
-    // Turns a clip-space matrix of a draw in a stretched view into one for the widened view: x shrinks by
-    // width_ / display_width_ and moves by the draw's anchor.
-    void draw_columns(Mat44& clip, uint32_t anchor) const;
+    // Turns a clip-space matrix of a draw in a stretched view of a viewport into one for the widened view: x
+    // shrinks by width_ / display_width_ and moves by the draw's anchor, and a left or right draw takes the safe
+    // area and the UI scale (render/place.hpp, draw_place).
+    void draw_columns(Mat44& clip, uint32_t anchor, const sl_viewport& viewport) const;
+    // Publishes the layout for sl_render_get_target_layout. Main thread.
+    void store_layout() {
+        layout_.store(display_width_ | uint64_t{safe_columns_} << 16 | uint64_t{scale_} << 32 |
+                          uint64_t{ui_scale_} << 40,
+                      std::memory_order_release);
+    }
     // Main thread, outside any pass: makes each copy target the frame uses again at the render scale where it is at
     // another, its texels resampled to the nearest, and forgets those of destroyed textures.
     void rescale_copy_targets(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
@@ -1559,7 +1564,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t scale_ = 1;         // the render scale: the main target's and copies' pixels a side per logical pixel
     uint32_t target_width_ = 0;  // display_width_ * scale_
     uint32_t target_height_ = 0;
-    std::atomic<uint64_t> layout_{0}; // display_width_ and scale_ from bit 32, as one value for any thread
+    // display_width_, safe_columns_ from bit 16, scale_ from bit 32 and ui_scale_ from bit 40, as one value for any
+    // thread: max_size fits 16 bits, and max_scale and max_ui_scale 8.
+    std::atomic<uint64_t> layout_{0};
+    // The game's 2D, as the latest present placed it: the safe area's logical columns, width_ to display_width_,
+    // and the UI scale in percent.
+    uint32_t safe_columns_ = 0;
+    uint32_t ui_scale_ = max_ui_scale;
+    // What the next present takes for them: sl_render_set_ui_scale's and sl_render_set_safe_area's, or the last a
+    // followed window gave. The safe area as an aspect ratio, 0 : 0 for the display.
+    uint32_t asked_ui_scale_ = max_ui_scale;
+    uint32_t asked_safe_width_ = 0, asked_safe_height_ = 0;
     // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
     // call, or what the target last followed.
     std::atomic<uint32_t> shown_columns_{0};
@@ -1825,7 +1840,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     display_width_ = static_cast<uint32_t>(display);
     target_width_ = display_width_ * scale_;
     target_height_ = height_ * scale_;
-    layout_.store(display_width_ | uint64_t{scale_} << 32, std::memory_order_release);
+    safe_columns_ = display_width_;
+    store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
@@ -3327,8 +3343,27 @@ sl_result GpuSink::set_aspect(uint32_t width, uint32_t height) {
     return SL_OK;
 }
 
+sl_result GpuSink::set_ui_scale(uint32_t percent) {
+    if (following())
+        return SL_ERROR_BUSY;
+    if (percent < min_ui_scale || percent > max_ui_scale)
+        return SL_ERROR_INVALID_ARGUMENT;
+    asked_ui_scale_ = percent;
+    return SL_OK;
+}
+
+sl_result GpuSink::set_safe_area(uint32_t width, uint32_t height) {
+    if (following())
+        return SL_ERROR_BUSY;
+    if ((width == 0) != (height == 0))
+        return SL_ERROR_INVALID_ARGUMENT;
+    asked_safe_width_ = width;
+    asked_safe_height_ = height;
+    return SL_OK;
+}
+
 uint32_t GpuSink::window_columns(uint32_t width, uint32_t height, bool widescreen) const {
-    const uint64_t asked = widescreen ? render::display_width(width_, height_, width, height) : width_;
+    const uint64_t asked = widescreen ? display_width(width_, height_, width, height) : width_;
     return static_cast<uint32_t>(std::min<uint64_t>(asked, widest(1)));
 }
 
@@ -3378,7 +3413,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width) {
     display_width_ = display_width;
     target_width_ = display_width * scale;
     target_height_ = height_ * scale;
-    layout_.store(display_width_ | uint64_t{scale_} << 32, std::memory_order_release);
+    // The present that asked for the target publishes its layout, with the safe area this display gives.
     if (WindowSystem* windows = window_system())
         windows->set_gpu_image(device_, color_, overlay());
     return true;
@@ -3395,27 +3430,31 @@ void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::Gr
 }
 
 gpu::Rect GpuSink::columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const {
-    // In display columns times width_, so a stretched view's are whole too.
-    const int64_t w = width_;
-    const int64_t a = at.stretched ? x0 * display_width_ : (x0 + at.offset) * w;
-    const int64_t b = at.stretched ? x1 * display_width_ : (x1 + at.offset) * w;
-    const int64_t x_den = map.x_den * w;
+    // In whole numbers: a place's columns and rows in 200ths of a logical pixel, which a UI scale's are whole in,
+    // and a stretched view's columns in display columns times width_.
+    const int64_t a = at.stretched ? x0 * display_width_ : at.column200(x0);
+    const int64_t b = at.stretched ? x1 * display_width_ : at.column200(x1);
+    const int64_t x_den = map.x_den * (at.stretched ? int64_t{width_} : 200), y_den = map.y_den * 200;
     const int64_t left = map.x0 + a * map.x_num / x_den, right = map.x0 + (b * map.x_num + x_den - 1) / x_den;
-    const int64_t top = map.y0 + y0 * map.y_num / map.y_den,
-                  bottom = map.y0 + (y1 * map.y_num + map.y_den - 1) / map.y_den;
+    const int64_t top = map.y0 + at.row200(y0) * map.y_num / y_den,
+                  bottom = map.y0 + (at.row200(y1) * map.y_num + y_den - 1) / y_den;
     return {static_cast<int32_t>(left), static_cast<int32_t>(top), static_cast<int32_t>(right - left),
             static_cast<int32_t>(bottom - top)};
 }
 
-void GpuSink::draw_columns(Mat44& clip, uint32_t anchor) const {
-    if (anchor == SL_ANCHOR_STRETCH)
+void GpuSink::draw_columns(Mat44& clip, uint32_t anchor, const sl_viewport& viewport) const {
+    // A view with no viewport of its own has the logical frame (view_area()).
+    const bool whole = !(viewport.width > 0.0f && viewport.height > 0.0f);
+    const DrawPlace to = draw_place(display(ui_scale_), anchor, whole ? 0.0f : viewport.x,
+                                    whole ? static_cast<float>(width_) : viewport.width);
+    if (to.stretched)
         return;
-    // Clip x from -1 to 1 spans the widened view: the logical width is the middle `a` of it, which a left or right
-    // anchor moves against that edge, w times so perspective draws move on screen alike.
-    const float a = static_cast<float>(width_) / static_cast<float>(display_width_);
-    const float b = anchor == SL_ANCHOR_LEFT ? a - 1.0f : anchor == SL_ANCHOR_RIGHT ? 1.0f - a : 0.0f;
     for (int c = 0; c < 4; ++c)
-        clip.m[0][c] = a * clip.m[0][c] + b * clip.m[3][c];
+        clip.m[0][c] = to.a * clip.m[0][c] + to.b * clip.m[3][c];
+    if (!to.rows)
+        return;
+    for (int c = 0; c < 4; ++c)
+        clip.m[1][c] = to.s * clip.m[1][c] + to.r * clip.m[3][c];
 }
 
 gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep) {
@@ -3615,9 +3654,20 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
     }
-    if (followed) // what the target keeps, and widening() gives, once the window is gone
+    if (followed) { // what the target keeps, and widening() gives, once the window is gone
         shown_columns_.store(display_width_, std::memory_order_release);
+        // The window's settings decide the 2D's scale and safe area too, which the sink keeps the same way. The
+        // window system does not know the logical size, so it asks for the frame as 0 : 1.
+        asked_ui_scale_ = std::clamp(window.ui_scale, min_ui_scale, max_ui_scale);
+        const bool logical = !window.safe_width && window.safe_height;
+        asked_safe_width_ = logical ? width_ : window.safe_width;
+        asked_safe_height_ = logical ? height_ : window.safe_height;
+    }
     pending_scale_ = pending_display_ = 0;
+    // The 2D's place for this present and the windows' layers after it, on the display the target has now.
+    ui_scale_ = asked_ui_scale_;
+    safe_columns_ = safe_columns(width_, height_, display_width_, asked_safe_width_, asked_safe_height_);
+    store_layout();
     if (rescaled_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         for (uint32_t id : destroyed_copies_) {
@@ -3686,17 +3736,16 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
             continue;
         if (recorded && records_.views[v].written)
             draw_view(cmd, pass, frame, current, v, 0, prepared, records_.views[v]);
-        const Place at = place(raw(view.anchor));
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
-        // read the logical size in the middle.
-        const Place copied = at.stretched ? place(SL_ANCHOR_CENTER) : at;
+        // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
+        const Place copied = frame_place(view);
         for (uint32_t c = 0; pass && c < frame.copy_count; ++c) {
             const sl_copy_desc& copy = frame.copies[c];
             if (copy.view.id != v + 1 || !current.copy_ok[c])
                 continue;
             device_->end_render_pass(pass);
-            run_copy(cmd, copy, copied.offset);
+            run_copy(cmd, copy, static_cast<uint32_t>(copied.offset()));
             pass = begin_main_pass(cmd, false, keep);
             const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
             if (pass && after) {
@@ -3740,9 +3789,9 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
 
 bool GpuSink::drawable(const sl_view_desc& view) {
     const sl_viewport& in = view.viewport;
-    return raw(view.anchor) <= SL_ANCHOR_STRETCH && std::isfinite(in.x) && std::isfinite(in.y) &&
-           std::isfinite(in.width) && std::isfinite(in.height) && std::isfinite(in.min_depth) &&
-           std::isfinite(in.max_depth) && in.width >= 0.0f && in.height >= 0.0f;
+    return anchor_valid(raw(view.anchor)) && std::isfinite(in.x) && std::isfinite(in.y) && std::isfinite(in.width) &&
+           std::isfinite(in.height) && std::isfinite(in.min_depth) && std::isfinite(in.max_depth) && in.width >= 0.0f &&
+           in.height >= 0.0f;
 }
 
 // A combiner draw's generators and the blended matrices it gives them (GenerateUniforms).
@@ -3776,9 +3825,9 @@ uint32_t GpuSink::make_generate(const sl_resolved_frame& frame, const sl_draw_de
 
 GpuSink::ViewArea GpuSink::view_area(const sl_view_desc& view, const Mapping& map) const {
     const sl_viewport& in = view.viewport;
-    const Place at = place(raw(view.anchor));
+    const Place at = place(view);
     const auto column = [&](float x) { return static_cast<float>(map_column(at, map, x)); };
-    const auto row = [&](float y) { return static_cast<float>(map_row(map, y)); };
+    const auto row = [&](float y) { return static_cast<float>(map_row(at, map, y)); };
     const float logical_w = static_cast<float>(width_), logical_h = static_cast<float>(height_);
     gpu::Viewport vp{column(0.0f), row(0.0f), column(logical_w) - column(0.0f), row(logical_h) - row(0.0f), 0.0f, 1.0f};
     if (in.width > 0.0f && in.height > 0.0f)
@@ -3877,12 +3926,12 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
     out.first = static_cast<uint32_t>(r.calls.size());
     const gpu::Viewport& vp = out.area.viewport;
     const Place& at = out.area.at;
-    // A dither's pattern starts where the view's logical frame does (sl_combiner_output): at the target's pixel its
-    // column 0 and row 0 land on, a stretched view's frame being the centered one's. CombinerUniforms::fog's bits.
-    const Place framed = at.stretched ? place(SL_ANCHOR_CENTER) : at;
+    // A dither's pattern starts where the view's logical frame does (sl_combiner_output): at the target's pixel that
+    // holds its column 0 and row 0, a stretched view's frame being the centered one's. CombinerUniforms::fog's bits.
+    const Place framed = at.stretched ? frame_place(view) : at;
     const uint32_t dither_start =
         static_cast<uint32_t>(static_cast<int64_t>(std::floor(map_column(framed, map, 0.0))) & 1) << 24 |
-        static_cast<uint32_t>(static_cast<int64_t>(std::floor(map_row(map, 0.0))) & 1) << 25;
+        static_cast<uint32_t>(static_cast<int64_t>(std::floor(map_row(framed, map, 0.0))) & 1) << 25;
     const Mat44 clip_from_world = Mat44(view.camera.projection) * Mat34(view.camera.view);
     // With motion vectors, every main-target draw takes the last present's transform too: the pipelines that write
     // none read only the first.
@@ -4038,9 +4087,9 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                 }
             }
             if (at.stretched) {
-                draw_columns(clip, raw(instance.anchor));
+                draw_columns(clip, raw(instance.anchor), view.viewport);
                 if (motion)
-                    draw_columns(previous_clip, raw(instance.anchor));
+                    draw_columns(previous_clip, raw(instance.anchor), view.viewport);
             }
             offset_depth(clip, entry.depth_offset);
             uint32_t n = 1 + clip_rows;
@@ -4081,7 +4130,7 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                 Mat44 projections[2] = {Mat44(view.camera.projection), Mat44(previous_camera.projection)};
                 for (uint32_t n = 0; n < 2; ++n) {
                     if (at.stretched)
-                        draw_columns(projections[n], raw(instance.anchor));
+                        draw_columns(projections[n], raw(instance.anchor), view.viewport);
                     offset_depth(projections[n], entry.depth_offset); // the axes' z moves by their w, as the center's
                     for (uint32_t c = 0; c < 4; ++c) {
                         axes[n * 2][c] = projections[n].m[c][0];

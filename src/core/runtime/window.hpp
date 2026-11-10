@@ -100,12 +100,16 @@ class WindowSystem {
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
     // sl_window_frame_begin.
     uint64_t frame_begin(sl_window window);
-    // What the GPU sink's main target follows: the bound window's size and the resolution settings, as the window's
-    // last frame_begin read them.
+    // What the GPU sink's main target and its place for the game's 2D follow: the bound window's size and the
+    // resolution settings, as the window's last frame_begin read them.
     struct Followed {
         uint32_t width, height; // in pixels: the last the window had while it has none, as when minimized; 0 if never
         bool widescreen;        // sonar.video.widescreen
         uint32_t render_scale;  // sonar.video.render_scale, 0 to 16: 0 follows the window's size
+        uint32_t ui_scale;      // sonar.video.ui_scale, in percent, 50 to 100
+        // sonar.video.safe_area as an aspect ratio: 0 : 0 for the display, and 0 : 1 for the logical frame, whose
+        // size the window system does not know.
+        uint32_t safe_width, safe_height;
     };
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.
@@ -248,12 +252,14 @@ class WindowSystem {
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
 
-    bool interpolate_ = true;          // sonar.video.interpolation, for the bound window
-    bool widescreen_ = true;           // sonar.video.widescreen
-    uint32_t render_scale_ = 0;        // sonar.video.render_scale
-    bool following_ = false;           // the bound window had a frame_begin
-    Followed followed_ = {};           // as that window's last frame_begin read them
-    uint64_t ticks_without_frame_ = 0; // as the last frame_begin saw them
+    bool interpolate_ = true;                    // sonar.video.interpolation, for the bound window
+    bool widescreen_ = true;                     // sonar.video.widescreen
+    uint32_t render_scale_ = 0;                  // sonar.video.render_scale
+    uint32_t ui_scale_ = 100;                    // sonar.video.ui_scale
+    uint32_t safe_width_ = 16, safe_height_ = 9; // sonar.video.safe_area, as Followed has it
+    bool following_ = false;                     // the bound window had a frame_begin
+    Followed followed_ = {};                     // as that window's last frame_begin read them
+    uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
     // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.

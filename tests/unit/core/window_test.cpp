@@ -1845,6 +1845,124 @@ TEST_CASE("window: the resolution settings") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the 2D settings") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting scale = sl_settings_find("sonar.video.ui_scale");
+    const sl_setting safe = sl_settings_find("sonar.video.safe_area");
+    REQUIRE(scale.id != 0);
+    REQUIRE(safe.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(scale, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_INT);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "UI scale"), 0);
+    CHECK_EQ(std::strcmp(info.help, "The size of menus, text and HUD, in percent of the game's own"), 0);
+    CHECK_EQ(info.min_int, int64_t{50});
+    CHECK_EQ(info.max_int, int64_t{100});
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{100});
+    REQUIRE_EQ(sl_settings_get_info(safe, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_CHOICE);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "HUD safe area"), 0);
+    CHECK_EQ(std::strcmp(info.help, "How far toward the sides of a wide display the HUD's edges go"), 0);
+    REQUIRE_EQ(info.choice_count, 4u);
+    const char* const names[] = {"frame", "16x9", "21x9", "display"};
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(std::strcmp(sl_settings_choice_name(safe, i), names[i]), 0);
+    CHECK_EQ(sl_settings_get_choice(safe), 1u);
+
+    // What the bound window's frames record of them for the GPU sink: the scale, and the safe area as a ratio,
+    // 0 : 1 the logical frame and 0 : 0 the display.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 100u);
+    CHECK_EQ(followed.safe_width, 16u);
+    CHECK_EQ(followed.safe_height, 9u);
+    // A change is recorded by the next frame's begin, not before.
+    REQUIRE_EQ(sl_settings_set_int(scale, 75), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(safe, "frame"), SL_OK);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 100u);
+    CHECK_EQ(followed.safe_width, 16u);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 75u);
+    CHECK_EQ(followed.safe_width, 0u);
+    CHECK_EQ(followed.safe_height, 1u);
+    REQUIRE_EQ(sl_settings_set_text(safe, "21x9"), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.safe_width, 21u);
+    CHECK_EQ(followed.safe_height, 9u);
+    REQUIRE_EQ(sl_settings_set_text(safe, "display"), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 75u);
+    CHECK_EQ(followed.safe_width, 0u);
+    CHECK_EQ(followed.safe_height, 0u);
+    sl_shutdown();
+
+    // A port that registered either first keeps its own. Its safe areas are read by their names, one of no ratio's
+    // form as the display, and its scale is kept to what the 2D can be drawn at.
+    start();
+    const char* const mine_names[] = {"32x9", "wide"};
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.safe_area";
+    mine.type = SL_SETTING_CHOICE;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Edges";
+    mine.choices = mine_names;
+    mine.choice_count = 2;
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    mine = sl_setting_desc{};
+    mine.key = "sonar.video.ui_scale";
+    mine.type = SL_SETTING_INT;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Size";
+    mine.default_int = 25;
+    mine.min_int = 25;
+    mine.max_int = 400;
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.safe_area"), &info), SL_OK);
+    CHECK_EQ(std::strcmp(info.label, "Edges"), 0);
+    CHECK_EQ(info.choice_count, 2u);
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.ui_scale"), &info), SL_OK);
+    CHECK_EQ(std::strcmp(info.label, "Size"), 0);
+    CHECK_EQ(info.min_int, int64_t{25});
+    present_frame(again);
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 50u);
+    CHECK_EQ(followed.safe_width, 32u);
+    CHECK_EQ(followed.safe_height, 9u);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.ui_scale"), 400), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.safe_area"), "wide"), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 100u);
+    CHECK_EQ(followed.safe_width, 0u);
+    CHECK_EQ(followed.safe_height, 0u);
+    sl_shutdown();
+}
+
 TEST_CASE("window: a window's size") {
     CHECK_EQ(sl_window_set_size(sl_window{1}, 16, 9), SL_ERROR_NOT_INITIALIZED);
     start();

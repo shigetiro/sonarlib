@@ -1,6 +1,7 @@
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
 // capacities, the null sink's checks and hashes, matching and blending by identity, and the two threads meeting
 // only at submission. Also the GPU sink's texture conversions, which need no GPU.
+#include "render/place.hpp"
 #include "render/render.hpp"
 #include "render/texture_convert.hpp"
 
@@ -4121,6 +4122,258 @@ TEST_CASE("a view's anchor on a wider display") {
     CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 0)), center);
     // The width is the caller's: the same view is a part of a wider frame.
     CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 641)), center);
+}
+
+TEST_CASE("a 2D view's place on the display") {
+    // Numbers alone: no render module runs here. A logical 640 x 480, which a 21:9 display shows on 1120 columns.
+    namespace render = sonar::render;
+    using render::Display;
+    using render::Place;
+    const uint32_t center = SL_ANCHOR_CENTER, left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT;
+    const uint32_t top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+    CHECK_EQ(render::display_width(640, 480, 21, 9), 1120u);
+
+    // The safe area's columns: a display's of its ratio, never fewer than the frame's nor more than this display's.
+    const auto safe = [](uint32_t display, uint32_t width, uint32_t height) {
+        return render::safe_columns(640, 480, display, width, height);
+    };
+    CHECK_EQ(safe(1120, 4, 3), 640u);
+    CHECK_EQ(safe(1120, 1, 1), 640u);
+    CHECK_EQ(safe(1120, 16, 9), 854u);
+    CHECK_EQ(safe(854, 16, 9), 854u);
+    CHECK_EQ(safe(640, 16, 9), 640u);
+    CHECK_EQ(safe(1120, 0, 0), 1120u);
+    CHECK_EQ(safe(854, 0, 0), 854u);
+
+    // Where a place draws a logical point, which both of its forms must agree on: the whole 200ths a scissor is
+    // made of, and the fractions a viewport is.
+    struct Point {
+        double x, y;
+    };
+    const auto check = [](const Place& at, Point logical, Point drawn) {
+        CHECK(!at.stretched);
+        CHECK_EQ(at.column200(static_cast<int64_t>(logical.x)), static_cast<int64_t>(drawn.x * 200.0));
+        CHECK_EQ(at.row200(static_cast<int64_t>(logical.y)), static_cast<int64_t>(drawn.y * 200.0));
+        CHECK_EQ(at.column(logical.x), drawn.x);
+        CHECK_EQ(at.row(logical.y), drawn.y);
+    };
+
+    // At the game's size, with a 16:9 safe area of 854 columns, from 133 to 987: a 2D view's frame begins at the
+    // safe area's left edge, in the middle, or 640 columns before its right edge, and any other view's at the
+    // display's edges as before. Rows stay.
+    const Display wide{640, 480, 1120, 854, 100};
+    check(render::place(wide, left, true), {0, 0}, {133, 0});
+    check(render::place(wide, center, true), {0, 0}, {240, 0});
+    check(render::place(wide, right, true), {0, 0}, {347, 0});
+    check(render::place(wide, right, true), {640, 480}, {987, 480});
+    check(render::place(wide, left, false), {0, 0}, {0, 0});
+    check(render::place(wide, center, false), {0, 0}, {240, 0});
+    check(render::place(wide, right, false), {0, 0}, {480, 0});
+    CHECK_EQ(render::place(wide, right, true).offset(), 347);
+    CHECK_EQ(render::place(wide, right, false).offset(), 480);
+
+    // With the safe area at the display and the scale at 100, the flag and the rows change no place.
+    const Display plain{640, 480, 1120, 1120, 100};
+    for (const uint32_t column : {center, left, right})
+        for (const uint32_t row : {uint32_t{0}, top, bottom}) {
+            const Place flagged = render::place(plain, column | row, true);
+            const Place bare = render::place(plain, column, false);
+            for (const int64_t at : {int64_t{0}, int64_t{37}, int64_t{640}}) {
+                CHECK_EQ(flagged.column200(at), bare.column200(at));
+                CHECK_EQ(flagged.row200(at), bare.row200(at));
+                CHECK_EQ(flagged.column(static_cast<double>(at)), bare.column(static_cast<double>(at)));
+                CHECK_EQ(flagged.row(static_cast<double>(at)), static_cast<double>(at));
+            }
+            CHECK_EQ(flagged.offset(), bare.offset());
+        }
+
+    // At half size the frame is drawn toward the corner, edge or middle its anchor holds.
+    const Display half{640, 480, 1120, 854, 50};
+    check(render::place(half, right | bottom, true), {0, 0}, {667, 240});
+    check(render::place(half, right | bottom, true), {640, 480}, {987, 480});
+    check(render::place(half, left | top, true), {0, 0}, {133, 0});
+    check(render::place(half, left | top, true), {640, 480}, {453, 240});
+    check(render::place(half, center, true), {0, 0}, {400, 120});
+    check(render::place(half, center, true), {640, 480}, {720, 360});
+    // A view that is not 2D is not scaled, and its rows are not held.
+    check(render::place(half, right | bottom, false), {0, 0}, {480, 0});
+    const Display three_quarters{640, 480, 1120, 854, 75};
+    check(render::place(three_quarters, left, true), {640, 480}, {613, 420});
+
+    // A display no wider than the frame leaves every anchor where the frame is.
+    const Display narrow{640, 480, 640, 640, 100};
+    for (const uint32_t column : {center, left, right})
+        for (const bool two_d : {false, true})
+            check(render::place(narrow, column | bottom, two_d), {0, 0}, {0, 0});
+
+    // A stretched view has no place of this kind, with the flag or without.
+    CHECK(render::place(half, SL_ANCHOR_STRETCH, true).stretched);
+    CHECK(render::place(half, SL_ANCHOR_STRETCH | top, false).stretched);
+
+    // An anchor is a column and at most one row.
+    for (const uint32_t column : {center, left, right, uint32_t{SL_ANCHOR_STRETCH}})
+        for (const uint32_t row : {uint32_t{0}, top, bottom})
+            CHECK(render::anchor_valid(column | row));
+    CHECK(!render::anchor_valid(top | bottom));
+    CHECK(!render::anchor_valid(4));
+    CHECK(!render::anchor_valid(top | 4));
+    CHECK(!render::anchor_valid(left | 0x40));
+    CHECK(!render::anchor_valid(0x80000000u | right));
+}
+
+TEST_CASE("a draw's place in a stretched view") {
+    // Numbers alone again. The display's column a draw's clip x lands on, in a stretched view whose viewport is
+    // view_width logical columns from view_x: the viewport is 1120 / 640 as wide on the display.
+    namespace render = sonar::render;
+    using render::Display;
+    using render::DrawPlace;
+    struct Viewport {
+        float x, width;
+    };
+    const Viewport whole{0.0f, 640.0f}, left_half{0.0f, 320.0f}, right_half{320.0f, 320.0f};
+    const auto column = [](const DrawPlace& to, Viewport view, float clip_x) {
+        const double widened = 1120.0 / 640.0;
+        return view.x * widened + (static_cast<double>(to.a * clip_x + to.b) + 1.0) / 2.0 * view.width * widened;
+    };
+    const auto row = [](const DrawPlace& to, float clip_y) {
+        return (1.0 - static_cast<double>(to.rows ? to.s * clip_y + to.r : clip_y)) / 2.0 * 480.0;
+    };
+    const auto place = [](const Display& on, uint32_t anchor, Viewport view) {
+        return render::draw_place(on, anchor, view.x, view.width);
+    };
+    const uint32_t left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT;
+
+    // With no safe area and no scale it is the arithmetic of a display without them, to the bit.
+    const Display plain{640, 480, 1120, 1120, 100};
+    const float a = 640.0f / 1120.0f;
+    for (const Viewport view : {whole, left_half}) {
+        DrawPlace to = place(plain, SL_ANCHOR_CENTER | SL_ANCHOR_TOP, view);
+        CHECK(!to.stretched);
+        CHECK_EQ(to.a, a);
+        CHECK_EQ(to.b, 0.0f);
+        CHECK(!to.rows);
+        to = place(plain, left | SL_ANCHOR_BOTTOM, view);
+        CHECK_EQ(to.a, a);
+        CHECK_EQ(to.b, a - 1.0f);
+        CHECK(!to.rows);
+        to = place(plain, right, view);
+        CHECK_EQ(to.a, a);
+        CHECK_EQ(to.b, 1.0f - a);
+        CHECK(!to.rows);
+        CHECK(place(plain, SL_ANCHOR_STRETCH, view).stretched);
+    }
+
+    // A 16:9 safe area, from column 133 to 987: a left draw's left edge and a right draw's right edge stand on
+    // them, each 640 columns wide as before.
+    const Display safe{640, 480, 1120, 854, 100};
+    DrawPlace to = place(safe, left, whole);
+    CHECK(!to.rows);
+    CHECK_NEAR(column(to, whole, -1.0f), 133.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 773.0, 1e-3);
+    to = place(safe, right, whole);
+    CHECK_NEAR(column(to, whole, -1.0f), 347.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 987.0, 1e-3);
+    // Two views side by side: each one's outer edge is in by the whole margin and its inner edge, the display's
+    // middle column, by none.
+    CHECK_NEAR(column(place(safe, left, left_half), left_half, -1.0f), 133.0, 1e-3);
+    CHECK_NEAR(column(place(safe, right, left_half), left_half, 1.0f), 560.0, 1e-3);
+    CHECK_NEAR(column(place(safe, left, right_half), right_half, -1.0f), 560.0, 1e-3);
+    CHECK_NEAR(column(place(safe, right, right_half), right_half, 1.0f), 987.0, 1e-3);
+    CHECK_NEAR(column(place(safe, right, right_half), right_half, -1.0f), 667.0, 1e-3);
+    // A centered draw, and a stretched one, take neither the safe area nor the scale.
+    const Display half{640, 480, 1120, 854, 50};
+    to = place(half, SL_ANCHOR_CENTER | SL_ANCHOR_BOTTOM, whole);
+    CHECK_EQ(to.a, a);
+    CHECK_EQ(to.b, 0.0f);
+    CHECK(!to.rows);
+    CHECK(place(half, SL_ANCHOR_STRETCH, whole).stretched);
+
+    // At half size a draw holds its edge and the row its anchor names: the bottom, the top or the middle.
+    to = place(half, left | SL_ANCHOR_BOTTOM, whole);
+    CHECK(to.rows);
+    CHECK_NEAR(column(to, whole, -1.0f), 133.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 453.0, 1e-3);
+    CHECK_NEAR(row(to, -1.0f), 480.0, 1e-3);
+    CHECK_NEAR(row(to, 1.0f), 240.0, 1e-3);
+    to = place(half, right | SL_ANCHOR_TOP, whole);
+    CHECK_NEAR(column(to, whole, -1.0f), 667.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 987.0, 1e-3);
+    CHECK_NEAR(row(to, 1.0f), 0.0, 1e-3);
+    CHECK_NEAR(row(to, -1.0f), 240.0, 1e-3);
+    to = place(half, right, whole);
+    CHECK_NEAR(row(to, 1.0f), 120.0, 1e-3);
+    CHECK_NEAR(row(to, -1.0f), 360.0, 1e-3);
+    // The scale alone, with the safe area at the display.
+    const Display small{640, 480, 1120, 1120, 50};
+    to = place(small, left, whole);
+    CHECK_NEAR(column(to, whole, -1.0f), 0.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 320.0, 1e-3);
+}
+
+TEST_CASE("anchors with rows and the 2D flag are checked and hashed") {
+    // One frame of a view and a draw in it, presented on the null sink: its hash, and what its check counted.
+    struct Recorded {
+        uint64_t hash, problems, invalid;
+    };
+    const auto record = [](uint32_t view_anchor, uint32_t flags, uint32_t draw_anchor) {
+        Library lib; // fresh, so the handles come out the same
+        REQUIRE_EQ(lib.started(), SL_OK);
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        sl_view_desc vd = view_desc();
+        vd.flags = flags;
+        std::memcpy(&vd.anchor, &view_anchor, sizeof view_anchor); // any bits, as C may store them
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 world;
+        const sl_xform x = sl_xform_set(f, 0, &world, 0);
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        std::memcpy(&d.anchor, &draw_anchor, sizeof draw_anchor);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const sl_render_stats s = stats();
+        return Recorded{sl_render_frame_hash(), s.problems, s.frames_invalid};
+    };
+    const uint32_t top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+
+    // Every column with every row, on a view with the flag and on a draw, is an anchor.
+    for (const uint32_t column : {SL_ANCHOR_CENTER, SL_ANCHOR_LEFT, SL_ANCHOR_RIGHT, SL_ANCHOR_STRETCH})
+        for (const uint32_t row : {uint32_t{0}, top, bottom}) {
+            const Recorded r = record(column | row, SL_VIEW_2D, column | row);
+            CHECK_EQ(r.problems, 0u);
+            CHECK_EQ(r.invalid, 0u);
+        }
+    // Both rows, a bit above the rows, and a column above the last under a row are not, as a bare unknown column
+    // is not: a view's is reported, and a draw's is reported and not drawn.
+    for (const uint32_t unknown : {top | bottom, uint32_t{SL_ANCHOR_LEFT} | 0x40u, top | 4u, uint32_t{4}}) {
+        Recorded r = record(unknown, 0, SL_ANCHOR_CENTER);
+        CHECK_EQ(r.problems, 1u);
+        CHECK_EQ(r.invalid, 1u);
+        r = record(SL_ANCHOR_STRETCH, 0, unknown);
+        CHECK_EQ(r.problems, 1u);
+        CHECK_EQ(r.invalid, 1u);
+    }
+
+    // The hash covers a view's row, a draw's row and the flag.
+    const uint64_t base = record(SL_ANCHOR_RIGHT, 0, SL_ANCHOR_LEFT).hash;
+    CHECK(base != 0u);
+    CHECK_EQ(record(SL_ANCHOR_RIGHT, 0, SL_ANCHOR_LEFT).hash, base);
+    CHECK(record(SL_ANCHOR_RIGHT | bottom, 0, SL_ANCHOR_LEFT).hash != base);
+    CHECK(record(SL_ANCHOR_RIGHT, 0, SL_ANCHOR_LEFT | top).hash != base);
+    CHECK(record(SL_ANCHOR_RIGHT, SL_VIEW_2D, SL_ANCHOR_LEFT).hash != base);
+}
+
+TEST_CASE("the 2D's scale and safe area need a display") {
+    CHECK_EQ(sl_render_set_ui_scale(75), SL_ERROR_NOT_INITIALIZED); // stopped
+    CHECK_EQ(sl_render_set_safe_area(16, 9), SL_ERROR_NOT_INITIALIZED);
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    CHECK_EQ(sl_render_set_ui_scale(75), SL_ERROR_UNSUPPORTED); // the null sink places nothing
+    CHECK_EQ(sl_render_set_safe_area(16, 9), SL_ERROR_UNSUPPORTED);
+    sl_target_layout layout{};
+    CHECK_EQ(sl_render_get_target_layout(&layout), SL_ERROR_UNSUPPORTED);
 }
 
 TEST_CASE("the widening is 1 with nothing to widen") {

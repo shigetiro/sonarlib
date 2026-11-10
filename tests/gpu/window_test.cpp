@@ -964,6 +964,106 @@ TEST_CASE("gpu window: following refuses the explicit calls") {
     CHECK_TARGET(1280, 960);
 }
 
+TEST_CASE("gpu window: the 2D follows the settings") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(1120, 480); // 21:9: 1120 columns, a window pixel each
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting safe = sl_settings_find("sonar.video.safe_area");
+    const sl_setting ui_scale = sl_settings_find("sonar.video.ui_scale");
+    REQUIRE(safe.id != 0);
+    REQUIRE(ui_scale.id != 0);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 1), SL_OK);
+    const sl_material material = opaque();
+    // Each 80 columns by 60 rows at the frame's right edge: the main target's in the frame's last rows, 420 to 480,
+    // and the layer's in the rows 300 to 360.
+    const sl_mesh low = quad(0.75f, -1.0f, 1.0f, -0.75f);
+    const sl_mesh high = quad(0.75f, -0.5f, 1.0f, -0.25f);
+    // One pass of a port's loop: a stretched view of the world, and a 2D view anchored right and bottom in the main
+    // target, blue, and in the layer, green.
+    const auto pass = [&](bool with_window = true) {
+        if (with_window)
+            REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc world = view({0.5f, 0.5f, 0.5f, 1.0f});
+        world.anchor = SL_ANCHOR_STRETCH;
+        (void)sl_frame_view(frame, &world);
+        for (const uint32_t target : {uint32_t{SL_TARGET_MAIN}, uint32_t{SL_TARGET_LAYER}}) {
+            const bool main = target == SL_TARGET_MAIN;
+            sl_view_desc hud = view({}, target);
+            hud.flags = SL_VIEW_2D;
+            hud.anchor = static_cast<sl_anchor>(SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM);
+            const sl_view v = sl_frame_view(frame, &hud);
+            REQUIRE(v.id != 0);
+            draw(frame, v, main ? low : high, material, main ? sl_vec4{0, 0, 1, 1} : sl_vec4{0, 1, 0, 1});
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        if (with_window)
+            REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    struct Box {
+        uint32_t x0, y0, x1, y1;
+    };
+    // The window's pixels that are `color` outside the box, or are not inside it.
+    const auto misplaced = [](const Pixels& p, uint32_t width, Rgba color, Box box) {
+        uint32_t count = 0;
+        for (uint32_t y = 0; y < 480; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+                const bool inside = x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1;
+                count += near(p.at(x, y), color) != inside;
+            }
+        return count;
+    };
+    // What the window shows, the main target's rectangle and the layer's each in its box, and the sink's layout.
+    const auto check = [&](uint32_t width, Box main_at, Box layer_at, uint32_t safe_columns, uint32_t scale) {
+        const Pixels p(window, width, 480);
+        CHECK_EQ(misplaced(p, width, {0, 0, 255, 255}, main_at), 0u);
+        CHECK_EQ(misplaced(p, width, {0, 255, 0, 255}, layer_at), 0u);
+        sl_target_layout layout{};
+        REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+        CHECK_EQ(layout.added_columns, width - 640);
+        CHECK_EQ(layout.safe_columns, safe_columns);
+        CHECK_EQ(layout.ui_scale, scale);
+    };
+
+    // The settings' defaults: a 16:9 safe area, the columns 133 to 987, at the game's size.
+    pass();
+    check(1120, {907, 420, 987, 480}, {907, 300, 987, 360}, 854, 100);
+
+    // Changed, they are the next frame's: nothing moves before its present, and then both stand at half size
+    // against the display's edge and the bottom row.
+    REQUIRE_EQ(sl_settings_set_text(safe, "display"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(ui_scale, 50), SL_OK);
+    check(1120, {907, 420, 987, 480}, {907, 300, 987, 360}, 854, 100);
+    pass();
+    check(1120, {1080, 450, 1120, 480}, {1080, 390, 1120, 420}, 1120, 50);
+
+    // A resize places them again in the present that shows it.
+    REQUIRE_EQ(sl_window_set_size(window, 854, 480), SL_OK);
+    pass();
+    check(854, {814, 450, 854, 480}, {814, 390, 854, 420}, 854, 50);
+
+    // While it follows the window the sink refuses the calls, and with the window gone it keeps what it followed
+    // last until they ask again.
+    CHECK_EQ(sl_render_set_ui_scale(100), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_safe_area(16, 9), SL_ERROR_BUSY);
+    sl_window_destroy(window);
+    pass(false);
+    sl_target_layout layout{};
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    CHECK_EQ(layout.added_columns, 214u);
+    CHECK_EQ(layout.safe_columns, 854u);
+    CHECK_EQ(layout.ui_scale, 50u);
+    CHECK_EQ(sl_render_set_ui_scale(100), SL_OK);
+    CHECK_EQ(sl_render_set_safe_area(4, 3), SL_OK);
+    pass(false);
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    CHECK_EQ(layout.safe_columns, 640u);
+    CHECK_EQ(layout.ui_scale, 100u);
+}
+
 #if SONAR_TEST_UI
 TEST_CASE("gpu window: the overlay draws over a virtual window") {
     Library lib;

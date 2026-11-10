@@ -209,6 +209,16 @@ class RenderSink {
         (void)height;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_ui_scale and sl_render_set_safe_area, applied at the start of the next present().
+    virtual sl_result set_ui_scale(uint32_t percent) {
+        (void)percent;
+        return SL_ERROR_UNSUPPORTED;
+    }
+    virtual sl_result set_safe_area(uint32_t width, uint32_t height) {
+        (void)width;
+        (void)height;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Main thread: sl_render_set_post, checked, applied from each window's next present.
     virtual sl_result set_post(const sl_post_desc& post) {
         (void)post;

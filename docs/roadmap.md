@@ -5427,8 +5427,8 @@ They are built after 9b and before 9c, so the steps after them are tried in a ga
   - **`ac_port_goldens`:** after its two runs at 1x, three more of the kit's drawer on the same package and seed, each with its sixteen scenes:
     - `--display 854x480`: the play scenes' PPMs are 812 × 464 and the logo's 854 × 480, and `sl-capture compare --added 214` passes every scene at the 1x tolerance;
     - `--display 1120x480`: 1078 × 464 and 1120 × 480, with `--added 480`;
-    - `--display 854x480 --set sonar.video.widescreen=0`: `sl-capture compare` passes with no `--added`, and each PPM is byte for byte the 1x run's.
-  - **`ac_port_window`:** among its runs that must exit 2 with the usage: `--display 854x480` without `--goldens`; `--goldens` with `--display 854`; `--goldens` with `--set sonar.video.widescreen=0` and no `--display`; `--goldens` with `--display 854x480 --set sonar.input.none=1`.
+    - `--display 854x480 --set sonar.video.widescreen=false` (settled in the build: an override's text is TOML's, and a bool takes `true` or `false`, so `=0` was refused): `sl-capture compare` passes with no `--added`, and each PPM is byte for byte the 1x run's.
+  - **`ac_port_window`:** among its runs that must exit 2 with the usage: `--display 854x480` without `--goldens`; `--goldens` with `--display 854`; `--goldens` with `--set sonar.video.widescreen=false` and no `--display`; `--goldens` with `--display 854x480 --set sonar.input.none=1`.
   - **By eye, once, at the build:** a play scene's frame at 16:9 and at 21:9 shows the world to the display's edges with the title's logo in the middle, recorded in the port's NOTES.md with what the sides lack. 9c3's goldens prove the edges.
   - **Changed once:**
     - every frame hash in the port's report lines, for the views' anchors and the clear view. No test holds one; NOTES.md's example lines are written again;

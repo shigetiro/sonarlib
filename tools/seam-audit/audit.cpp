@@ -22,9 +22,10 @@ constexpr std::string_view usage = "usage: sl-seam-audit --policy POLICY --comma
                                    "\n"
                                    "Scans each translation unit COMPILE_COMMANDS names under DIR, and each source\n"
                                    "file a unit includes, for the names and includes of POLICY's categories, and\n"
-                                   "reports the files POLICY does not list, its transitional entries no file uses\n"
-                                   "any more, and each category's counts. Exits 0 when nothing is unlisted or stale,\n"
-                                   "1 otherwise, 2 on wrong arguments or an input it cannot read or parse.\n";
+                                   "reports the files POLICY does not list, the calls in files it lists as types,\n"
+                                   "its entries other than sdk and glue that no file uses any more, and each\n"
+                                   "category's counts. Exits 0 when nothing is unlisted, called or stale, 1\n"
+                                   "otherwise, 2 on wrong arguments or an input it cannot read or parse.\n";
 
 // Where an input failed: its file, its line (0 for the whole file) and why.
 struct Failure {
@@ -343,7 +344,10 @@ class Json {
 
 // ---- the policy ----
 
-enum class Kind : uint8_t { transitional, sdk, glue };
+// transitional: a seam file still on the SDK; reference: a file built only into a reference program, which a test
+// draws the original through; types: a file that names the category's types or data, or includes its headers, and
+// calls nothing; unsupported: a file the port builds but never runs; sdk: the SDK's own units; glue: the port's.
+enum class Kind : uint8_t { transitional, reference, types, unsupported, sdk, glue };
 
 struct Category {
     std::string name;
@@ -426,6 +430,12 @@ bool read_policy(const std::string& path, Policy& policy, Failure& failure) {
         } else {
             if (value == "transitional")
                 file.kind = Kind::transitional;
+            else if (value == "reference")
+                file.kind = Kind::reference;
+            else if (value == "types")
+                file.kind = Kind::types;
+            else if (value == "unsupported")
+                file.kind = Kind::unsupported;
             else if (value == "sdk")
                 file.kind = Kind::sdk;
             else if (value == "glue")
@@ -472,6 +482,8 @@ struct Use {
     uint32_t first_line = 0;
     std::string first; // the first name or header
     uint32_t calls = 0;
+    uint32_t first_call_line = 0;
+    std::string first_call; // the first call's name
 };
 
 // Walks text's identifiers outside comments and literals, and its #include paths. name(identifier, line, call)
@@ -836,7 +848,10 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
                 for (size_t k = 0; k < category_count; ++k)
                     if (is_name(policy.categories[k], word)) {
                         note(use[k], word, line);
-                        use[k].calls += call ? 1u : 0u;
+                        if (call && use[k].calls++ == 0) {
+                            use[k].first_call_line = line;
+                            use[k].first_call = std::string(word);
+                        }
                     }
             },
             [&](std::string_view path, uint32_t line, bool quoted) {
@@ -905,7 +920,8 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
     };
 
     struct Counts {
-        uint32_t transitional = 0, calls = 0, sdk = 0, glue = 0, unlisted = 0, stale = 0;
+        uint32_t transitional = 0, calls = 0, reference = 0, types = 0, unsupported = 0, sdk = 0, glue = 0,
+                 unlisted = 0, called = 0, stale = 0;
     };
     std::vector<Counts> counts(category_count);
     std::vector<bool> entry_used(policy.files.size(), false);
@@ -922,20 +938,30 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
                 continue;
             }
             entry_used[static_cast<size_t>(entry - policy.files.data())] = true;
-            if (entry->kind == Kind::transitional) {
+            switch (entry->kind) {
+            case Kind::transitional:
                 ++c.transitional;
                 c.calls += use.calls;
-            } else if (entry->kind == Kind::sdk) {
-                ++c.sdk;
-            } else {
-                ++c.glue;
+                break;
+            case Kind::reference: ++c.reference; break;
+            case Kind::types:
+                ++c.types;
+                if (use.calls != 0) {
+                    ++c.called;
+                    out += "called " + units[u].path + ":" + std::to_string(use.first_call_line) + " " +
+                           use.first_call + "\n";
+                }
+                break;
+            case Kind::unsupported: ++c.unsupported; break;
+            case Kind::sdk: ++c.sdk; break;
+            case Kind::glue: ++c.glue; break;
             }
         }
     }
     bool clean = true;
     for (size_t f = 0; f < policy.files.size(); ++f) {
         const FileEntry& file = policy.files[f];
-        if (file.kind != Kind::transitional || entry_used[f])
+        if (file.kind == Kind::sdk || file.kind == Kind::glue || entry_used[f])
             continue;
         for (size_t k = 0; k < category_count; ++k)
             if (policy.categories[k].name == file.category)
@@ -944,10 +970,12 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
     }
     for (size_t k = 0; k < category_count; ++k) {
         const Counts& c = counts[k];
-        clean = clean && c.unlisted == 0 && c.stale == 0;
+        clean = clean && c.unlisted == 0 && c.called == 0 && c.stale == 0;
         out += "seam " + policy.categories[k].name + " transitional " + std::to_string(c.transitional) + " calls " +
-               std::to_string(c.calls) + " sdk " + std::to_string(c.sdk) + " glue " + std::to_string(c.glue) +
-               " unlisted " + std::to_string(c.unlisted) + " stale " + std::to_string(c.stale) + " skipped " +
+               std::to_string(c.calls) + " reference " + std::to_string(c.reference) + " types " +
+               std::to_string(c.types) + " unsupported " + std::to_string(c.unsupported) + " sdk " +
+               std::to_string(c.sdk) + " glue " + std::to_string(c.glue) + " unlisted " + std::to_string(c.unlisted) +
+               " called " + std::to_string(c.called) + " stale " + std::to_string(c.stale) + " skipped " +
                std::to_string(skipped) + "\n";
     }
     return clean ? 0 : 1;

@@ -109,7 +109,7 @@ GX knowledge is split into two parts with different rules:
 A port may link the front end to compile seam files unchanged while they are being converted. It compiles the SDK's own GX units for them, with their FIFO writes going to a host buffer that the glue hands to the front end, so the seam files' calls reach it as the console's GPU would have read them. That gives a booting port early, with these rules:
 
 - Core and kits never use the front end.
-- `seam-policy.toml` lists every game file that calls it. The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when the list is empty. Kit use of the stateless decoder for game-built lists does not count against it.
+- `seam-policy.toml` lists every game file that uses it, each by its kind ([The first form](#the-first-form)). The seam audit reports the count and the call sites on every build. A port reaches *seam complete* when no file is transitional. Kit use of the stateless decoder for game-built lists does not count against it.
 - Interpolation still works for front-end draws through owner tagging (see [time-and-interpolation.md](time-and-interpolation.md)), but it is less precise than explicit identities.
 
 [decisions.md](decisions.md) D20 records this rule.
@@ -337,7 +337,13 @@ sl-seam-audit --policy <seam-policy.toml> --commands <compile_commands.json> --r
 
 - **The files.** Each entry of `compile_commands.json` names a translation unit, its `file` absolute or relative to its `directory`. A file named twice counts once, and one outside `--root` is skipped and counted. A decomp often builds one unit from several sources, so a quoted `#include` of a file that is not a header (its extension is not `.h`, `.hh`, `.hpp`, `.hxx` or `.inl`) is followed as the compiler resolves it: the including file's directory, then the command's `-iquote` directories, then its `-I` directories, each relative to `directory`. The included file is scanned as a file of its own, under its own path and entry, once however many units include it, and its own includes are followed the same way. One that resolves nowhere, or outside the root, is skipped and counted.
 - **The scan.** Each file's own text is scanned with comments and string and character literals blanked. Nothing is preprocessed, so both branches of a Portability edit count, and headers are not scanned. A category's *name* is an identifier made of one of its prefixes followed by an upper-case letter or a digit: `GXBegin` and `GXColor`, not `GX_TF_CI4`, since the game's data carries the constants. A *call* is a name followed by `(`. An *include* is an `#include` whose path is one of the category's headers or lies under one ending in `/`. A file *uses* a category when it holds a name or an include of it.
-- **The report**, to stdout: `unlisted <path>:<line> <name or header>` for each file that uses a category with no entry for it, at its first use; `stale <entry> <path>` for each transitional entry no file uses any more; then for each category `seam <category> transitional <files> calls <sites> sdk <files> glue <files> unlisted <files> stale <entries> skipped <files>`, where `calls` counts the call sites in transitional files. It exits 0 when nothing is unlisted or stale, 1 otherwise, and 2 on wrong arguments or an input it cannot read or parse, naming the file and line. A new use fails until the policy lists it, and a converted file fails until its entry goes. *Seam complete* is `transitional 0`.
+- **The kinds.** An entry's `kind` says what its files are:
+  - `transitional`: a seam file still on the SDK, to convert.
+  - `sdk`: the SDK's own units; `glue`: the port's.
+  - `reference`: a file built only into a reference program, which a test draws the original through ([A port's measured run](#a-ports-measured-run)), on the policy's word; the port's build keeps it out of the player's program.
+  - `types`: a file that names a category's types or data or includes its headers, and calls nothing. A call in it fails the audit.
+  - `unsupported`: a file the port builds but never runs, a part of the game it does not support, which the entry's note names, on the policy's word.
+- **The report**, to stdout: `unlisted <path>:<line> <name or header>` for each file that uses a category with no entry for it, at its first use, and `called <path>:<line> <name>` for each `types` file that calls one, at its first call, both in the files' path order; `stale <entry> <path>` for each entry no file uses any more, in the policy's order, of every kind but `sdk` and `glue`, which never are; then for each category `seam <category> transitional <files> calls <sites> reference <files> types <files> unsupported <files> sdk <files> glue <files> unlisted <files> called <files> stale <entries> skipped <files>`, where `calls` counts the call sites in transitional files alone. It exits 0 when nothing is unlisted, called or stale, 1 otherwise, and 2 on wrong arguments or an input it cannot read or parse, naming the file and line. A new use fails until the policy lists it, a converted file fails until its entry goes, and a `types` file fails at its first call. *Seam complete* is `transitional 0`.
 
 The policy is in core's TOML subset. It has no arrays, so a list is a blank-separated string, and paths cannot be keys, so each entry is a table with a name of its own:
 
@@ -349,11 +355,11 @@ headers = "dolphin/gx.h dolphin/gx/"    # include paths: the same, or under a pr
 [file.jfw_display]
 path = "src/static/JSystem/JFramework/JFWDisplay.cpp"  # from --root; a directory ends in '/'
 category = "GX"
-kind = "transitional"   # transitional: a seam file still on the SDK; sdk: the SDK's own units; glue: the port's
+kind = "transitional"   # or sdk, glue, reference, types or unsupported: The kinds, above
 note = "the frame's clear and copy; the 2D's port and fader"
 ```
 
-A key the tool does not know is an error, and so is a `kind` other than those three. The longest `path` that holds a file decides its entry.
+A key the tool does not know is an error, and so is a `kind` other than those six. The longest `path` that holds a file decides its entry.
 
 ## A port's goldens
 
@@ -372,7 +378,7 @@ A port times its own frames with `sonar/measure.h` ([validation.md](validation.m
 - **The run.** It is headless and deterministic, as the port's plain run is, but on the GPU sink with no window. The main thread opens the module after `sl_render_init`, with the tick limit as the most frames to keep for the medians, and calls `sl_measure_serve`, which presents each frame handed over. With no present rate it presents each frame once, at alpha 1. At a display's rate (Animal Crossing's `--present-hz`), it presents each frame at each of the display's times in the frame's tick, at the clock's alpha, as the frame-rate sweep needs ([validation.md](validation.md), Frame-rate sweep).
 - **The frames.** The port's glue calls `sl_measure_frame` after each `sl_frame_submit`, from the frame where the measured part begins (in Animal Crossing, the one that holds play's first task). The game thread waits there until the frame is presented, so no later frame is submitted meanwhile, and each frame's counts are its own.
 - **The end.** At the tick limit, on the game thread, the port calls `sl_measure_stop` and prints its line from `sl_measure_get_stats` and `sl_render_get_stats`: the frames and ticks measured, each time's median, maximum and total, and what the presents drew. A presents line follows it: the display's rate, the presents, those held, the display times late, the frames dropped, any present going backward, the pairs, and the snaps by cause, with the unexplained ones apart. Printed there, at a retrace, everything but the times is the same run after run, and a test holds those.
-- **The reference.** Where a kit compiles a middleware's models, the port keeps the original middleware too, drawing every frame through the GX front end in place of the kit, in the same build (Animal Crossing's `--reference`, the console's emu64). It is measured the same way, at no present rate, so each step that merges draws is measured against the step before it and against the original. It is checked as the kit is, by the port's goldens and by a run whose game is the plain run's.
+- **The reference.** Where a kit compiles a middleware's models, the port keeps the original middleware too, drawing every frame through the GX front end in place of the kit, in a test program of the same build that the player's program does not link (Animal Crossing's `ac_port_reference --reference`, the console's emu64). It is measured the same way, at no present rate, so each step that merges draws is measured against the step before it and against the original. It is checked as the kit is, by the port's goldens and by a run whose game is the plain run's.
 
 The port's notes keep the numbers of a stated host, its GPU, driver and build type, as its baseline.
 
@@ -390,7 +396,7 @@ zkit's port contract is written for rewrite ports, where the decompilation is th
 |---|---|
 | Behavior authority | Kept for what the port keeps from the original. The game code compiled into the port is the matched decompilation itself. A function that exists only as assembly cannot be compiled for the host, so it is an unsupported boundary until it is matched. |
 | Architecture of its own | Applies to sonarlib, kits and the port's own code. Game code keeps the original's structure, because changing it would break the matching build and upstream merges. |
-| SDK and GPU shims | Replaced. The transitional GX front end may run listed seam files at runtime while they are converted. The seam audit counts every use, and *seam complete* means zero. |
+| SDK and GPU shims | Replaced. The transitional GX front end may run listed seam files at runtime while they are converted. The seam audit counts every use, and *seam complete* means no transitional file. |
 | Fidelity tiers, markers, registry | Kept unchanged. sonarlib's tiers are the contract's tiers. |
 | Original sharing first | Kept. A seam replaces the shared middleware owner, never single call sites ([decisions.md](decisions.md) D14). |
 | Simulation never depends on presentation | Kept. Game code sees ticks only; sonarlib gives it no frame time. |

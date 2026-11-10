@@ -76,7 +76,8 @@ Core sonarlib never includes any of them. The materials model can express everyt
 | [platform.md](docs/platform.md) | Windows, input devices, files and saves, console CPU model, memory, settings |
 | [validation.md](docs/validation.md) | Oracles, goldens, frame-rate sweep, determinism, budgets, seam audit |
 | [capabilities.md](docs/capabilities.md) | What the library's layer enables beyond porting: performance, rendering, time, audio, simulation, tools, limits |
-| [roadmap.md](docs/roadmap.md) | Milestones and exit criteria |
+| [roadmap.md](docs/roadmap.md) | Milestones and exit criteria, the work in progress, and M6's step table |
+| [steps/](docs/steps/README.md) | Each step's spec, one file a step |
 | [decisions.md](docs/decisions.md) | Decision records, open questions, known risks |
 | [reference-projects.md](docs/reference-projects.md) | Measured seams of target decompilations, prior art with licenses, and mods and saves in other ports |
 

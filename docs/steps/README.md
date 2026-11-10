@@ -68,3 +68,5 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 9e1 | [The picture's settings and supersampling](m6-9e1.md) |
 | 9e2 | [Samples at runtime](m6-9e2.md) |
 | 12a | [Specialized shaders](m6-12a.md) |
+| 10a to 10e | [The port's build links no GX front end](m6-10a-to-10e.md), the overview |
+| 10a | [The reference's own program](m6-10a.md) |

@@ -93,6 +93,17 @@ struct Buffer {
     uint64_t held; // the last frame a tile held it
 };
 
+// A copy target (rendering.md, Copies): the texture the copies into memory write, kept by the memory's host address
+// and the width, height and format a texture map reads it at, so that a tile of exactly those binds it in place of
+// the memory. Its texture is columns wide: the width, or a frame copy's display columns.
+struct CopyTarget {
+    const void* texels;
+    uint32_t width, height, format;
+    uint32_t columns;
+    sl_texture texture;
+    uint64_t used; // the last frame a copy wrote it or a tile bound it
+};
+
 } // namespace sonar::emu64
 
 struct sl_emu64_textures {
@@ -105,6 +116,7 @@ struct sl_emu64_textures {
     sonar::emu64::Commands commands{};
     sonar::Vector<sonar::emu64::Buffer> buffers;
     sonar::Vector<uint8_t> scratch; // where a setup converts before its buffer is found
+    sonar::Vector<sonar::emu64::CopyTarget> targets;
 };
 
 namespace sonar::emu64 {
@@ -140,5 +152,15 @@ void buffers_frame(sl_emu64_textures& textures);
 
 // Releases every buffer, at sl_emu64_textures_destroy.
 void buffers_release(sl_emu64_textures& textures);
+
+// The texture of the target of a copy into texels, which a texture map reads as format at width x height, made
+// columns x height: the target kept, or one made at its first copy and again when its columns change. Every tile
+// reads its texels again at its next bind, so one bound to that memory this frame binds the target from its next
+// draw. The zero handle, keeping no target, when core refuses the texture or out of memory.
+sl_texture copy_target(sl_emu64_textures& textures, const void* texels, uint32_t width, uint32_t height,
+                       uint32_t format, uint32_t columns);
+
+// Whether tile tile, 0 to 7, binds a frame copy's target: one of more columns than the tile reads.
+bool binds_frame_copy(const sl_emu64_textures& textures, uint32_t tile);
 
 } // namespace sonar::emu64

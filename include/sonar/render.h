@@ -1332,10 +1332,13 @@ typedef enum sl_copy_format {
    copy reads each pixel's red, green, blue and alpha, or its depth; filters red, green and blue across the rows
    above and below in 64ths, rounding down, and keeps them to 9 bits and then to at most 255, as GX does; raises
    them to the power 1 / gamma; converts them to Y, U and V with SL_COPY_INTENSITY; and keeps the channels and
-   bits its format does. Rows past the target's edge read its edge. */
+   bits its format does. Rows and columns past the target's edge read its edge.
+   The source's rows lie inside the main target's logical frame. Its columns may lie past the frame's sides, while
+   at least one is inside: there they read the columns of a wider display beside the frame, where the copy's view
+   places the frame, and past the display's edge its edge column (rendering.md, Copies). */
 typedef struct sl_copy_desc {
     sl_view view;       /* runs after this view's draws, before the next view's */
-    sl_rect source;     /* in pixels of the view's target, inside it; zero width: all of it */
+    sl_rect source;     /* in logical pixels of the view's target, as above; zero width: the frame */
     sl_texture texture; /* an SL_TEXTURE_COPY_TARGET texture at least the copy's size, written from its top left:
                            the source's, or with SL_COPY_HALF half of it, rounded down */
     sl_copy_format format;

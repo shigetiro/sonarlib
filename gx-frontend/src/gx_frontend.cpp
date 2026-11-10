@@ -3,6 +3,7 @@
 // recorded into native frames.
 #include <sonar/gx_frontend.h>
 
+#include <sonar/gx/copy.h>
 #include <sonar/gx/texture.h>
 
 #include <sonar/base/endian.h>
@@ -150,27 +151,6 @@ struct FoundTexture {
     bool copy = false;   // a copy target's
     sl_sampler_desc sampler{};
 };
-
-// The texture format a copy of format is read back as, whose texels decode to what the copy writes: R4 to I4, the
-// single channels to I8, RA4 to IA4, two channels to IA8; -1 for XFB and the formats GX does not define.
-int copy_read_format(uint32_t format) {
-    switch (format) {
-    case SL_COPY_R4: return SL_GX_TF_I4;
-    case SL_COPY_R8_1:
-    case SL_COPY_A8:
-    case SL_COPY_R8:
-    case SL_COPY_G8:
-    case SL_COPY_B8: return SL_GX_TF_I8;
-    case SL_COPY_RA4: return SL_GX_TF_IA4;
-    case SL_COPY_RA8:
-    case SL_COPY_RG8:
-    case SL_COPY_GB8: return SL_GX_TF_IA8;
-    case SL_COPY_RGB565: return SL_GX_TF_RGB565;
-    case SL_COPY_RGB5A3: return SL_GX_TF_RGB5A3;
-    case SL_COPY_RGBA8: return SL_GX_TF_RGBA8;
-    }
-    return -1;
-}
 
 bool reads(const sl_gx_tev_combiner& c, uint32_t arg) { return c.a == arg || c.b == arg || c.c == arg || c.d == arg; }
 
@@ -1128,57 +1108,18 @@ struct sl_gxf {
         return draws.push_back(d) ? 0 : 1;
     }
 
-    // BP 0x52 for a copy to a texture, as Dolphin's BPStructs runs it: the source from BP 0x49 and 0x4A, inside the
-    // EFB; the address and stride from 0x4B and 0x4D; the format, clamps, gamma, halving, intensity and clear from
-    // 0x52 itself; depth for the Z24 pixel format (BP 0x43) and alpha 255 for those without alpha; the filter's
-    // seven coefficients (0x53 and 0x54) summed by row; and the clear of color and alpha when either is written,
-    // and of depth when it is written, to the clear registers. The copy runs after the draws gathered so far, and
-    // the draws after it start a view. A copy to the XFB is left to record. Nonzero when out of memory.
+    // BP 0x52 for a copy to a texture, as formats/gx's sl_gx_copy_decode reads it (copy.h). The copy runs after the
+    // draws gathered so far, and the draws after it start a view. A copy to the XFB is left to record. Nonzero when
+    // out of memory.
     int efb_copy() {
-        const uint32_t trigger = registers.bp[0x52];
-        if ((trigger >> 14) & 1u)
+        sl_gx_copy copy{};
+        if (sl_gx_copy_decode(&registers, static_cast<uint32_t>(efb_width), static_cast<uint32_t>(efb_height), &copy) !=
+            SL_GX_COPY_TEXTURE)
             return 0;
-        const uint32_t xy = registers.bp[0x49], wh = registers.bp[0x4A];
-        const int32_t left = static_cast<int32_t>(xy & 0x3FFu), top = static_cast<int32_t>((xy >> 10) & 0x3FFu);
-        if (left >= efb_width || top >= efb_height || (registers.bp[0x4D] & 0x3FFu) == 0)
-            return 0;
-        const int32_t right = std::min(left + static_cast<int32_t>(wh & 0x3FFu) + 1, efb_width);
-        const int32_t bottom = std::min(top + static_cast<int32_t>((wh >> 10) & 0x3FFu) + 1, efb_height);
-        const uint32_t bits = (trigger >> 3) & 0xFu, format = bits / 2 + (bits & 1u) * 8;
-        const int read_format = copy_read_format(format);
-        const bool half = ((trigger >> 9) & 1u) != 0;
-        const uint32_t width = static_cast<uint32_t>(right - left), height = static_cast<uint32_t>(bottom - top);
-        if (read_format < 0 || (half && (width < 2 || height < 2)))
-            return 0;
-
-        sl_copy_desc d{};
-        d.source = {left, top, width, height};
-        d.format = static_cast<sl_copy_format>(format);
-        const uint32_t pixel_format = registers.bp[0x43] & 7u;
-        d.flags = SL_COPY_FILTER | (half ? SL_COPY_HALF : 0u) | (pixel_format == 3 ? SL_COPY_DEPTH : 0u) |
-                  (pixel_format != 1 ? SL_COPY_NO_ALPHA : 0u) | ((trigger & 1u) ? SL_COPY_CLAMP_TOP : 0u) |
-                  ((trigger & 2u) ? SL_COPY_CLAMP_BOTTOM : 0u) |
-                  (((trigger >> 15) & (trigger >> 16) & 1u) ? SL_COPY_INTENSITY : 0u);
-        const uint32_t f0 = registers.bp[0x53], f1 = registers.bp[0x54];
-        const auto w = [](uint32_t word, uint32_t n) { return (word >> (6 * n)) & 0x3Fu; };
-        d.filter[0] = static_cast<uint8_t>(w(f0, 0) + w(f0, 1));
-        d.filter[1] = static_cast<uint8_t>(w(f0, 2) + w(f0, 3) + w(f1, 0));
-        d.filter[2] = static_cast<uint8_t>(w(f1, 1) + w(f1, 2));
-        static constexpr float gammas[4] = {1.0f, 1.7f, 2.2f, 2.2f};
-        d.gamma = gammas[(trigger >> 7) & 3u];
-        if ((trigger >> 11) & 1u) {
-            const uint32_t blend = registers.bp[0x41];
-            if (((blend >> 3) & 3u) != 0)
-                d.flags |= SL_COPY_CLEAR_COLOR;
-            if ((registers.bp[0x40] >> 4) & 1u)
-                d.flags |= SL_COPY_CLEAR_DEPTH;
-            d.clear_color = clear_color();
-            d.clear_depth = clear_depth();
-        }
+        sl_copy_desc d = copy.desc;
 
         // The copy target: one per address and size, kept while copies or draws use it.
-        const uint32_t address = (registers.bp[0x4B] & 0xFFFFFFu) << 5;
-        const uint32_t tw = half ? width / 2 : width, th = half ? height / 2 : height;
+        const uint32_t address = copy.address, tw = copy.width, th = copy.height;
         CopyTarget* target = nullptr;
         for (CopyTarget& t : copy_targets)
             if (t.address == address && t.width == tw && t.height == th)
@@ -1199,7 +1140,7 @@ struct sl_gxf {
             }
             target = &copy_targets.back();
         }
-        target->format = static_cast<uint32_t>(read_format);
+        target->format = copy.read_format;
         target->used = records;
         d.texture = target->handle;
         textures_changed();
@@ -1211,34 +1152,6 @@ struct sl_gxf {
         }
         view_break = true;
         return copies.push_back({static_cast<uint32_t>(views.size() - 1), d}) ? 0 : 1;
-    }
-
-    // BP 0x4F to 0x51: the clear color and depth, at the precision of the pixel format (BP 0x43) as Dolphin's
-    // ClearScreen keeps them: 6 bits a channel for RGBA6, and RGB565's bits and 16 bits of depth for RGB565_Z16,
-    // each read back with its top bits repeated below. A format without alpha keeps an alpha of 255, which Dolphin's
-    // EFB holds for it and never writes.
-    sl_vec4 clear_color() const {
-        const uint32_t ar = registers.bp[0x4F], gb = registers.bp[0x50], pixel_format = registers.bp[0x43] & 7u;
-        uint32_t c[4] = {ar & 0xFFu, (gb >> 8) & 0xFFu, gb & 0xFFu, (ar >> 8) & 0xFFu};
-        const auto keep = [](uint32_t v, uint32_t bits) { return (v >> (8 - bits) << (8 - bits)) | v >> bits; };
-        if (pixel_format == SL_GX_PF_RGBA6_Z24)
-            for (uint32_t& v : c)
-                v = keep(v, 6);
-        else
-            c[3] = 255;
-        if (pixel_format == SL_GX_PF_RGB565_Z16) {
-            c[0] = keep(c[0], 5);
-            c[1] = keep(c[1], 6);
-            c[2] = keep(c[2], 5);
-        }
-        return {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f, static_cast<float>(c[2]) / 255.0f,
-                static_cast<float>(c[3]) / 255.0f};
-    }
-    float clear_depth() const {
-        uint32_t z = registers.bp[0x51] & 0xFFFFFFu;
-        if ((registers.bp[0x43] & 7u) == SL_GX_PF_RGB565_Z16)
-            z = (z & 0xFFFF00u) | z >> 16;
-        return static_cast<float>(z) / depth_scale;
     }
 
     sl_gx_dl_callbacks callbacks() {
@@ -1314,8 +1227,7 @@ struct sl_gxf {
             d.camera.view = sl_mat34_identity();
             d.camera.projection = sl_mat44_identity();
             d.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
-            d.clear_color = clear_color();
-            d.clear_depth = clear_depth();
+            sl_gx_clear_values(&registers, &d.clear_color, &d.clear_depth);
             d.anchor = SL_ANCHOR_STRETCH;
             refused = !sl_frame_view(frame, &d).id;
         } else if (views.empty()) {

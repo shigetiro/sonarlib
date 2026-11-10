@@ -18,8 +18,10 @@
 #include "sl_test.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <vector>
 
 namespace {
@@ -204,6 +206,7 @@ class Fixture {
         REQUIRE(frame != nullptr);
         emu64::Recorder recorder(frame, textures);
         recorder.set_widening(widening);
+        recorder.set_memory(memory, memory_user);
         REQUIRE(replay.run(list, recorder));
         recorder.finish();
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
@@ -217,6 +220,10 @@ class Fixture {
     emu64::StaticRanges ranges;
     emu64::ProgramCache cache;
     emu64::Replay replay;
+    // The port's memory, for the GX lists' copies (sl_emu64_set_memory): none, refusing every list, until a case
+    // sets it.
+    const void* (*memory)(void* user, uint32_t address, size_t size) = nullptr;
+    void* memory_user = nullptr;
 };
 
 uint64_t problems() {
@@ -1308,5 +1315,314 @@ TEST_CASE("kit emu64 record: each draw is labeled with its command's address, an
     for (uint32_t d = 0; d < 4; ++d)
         CHECK_EQ(capture->draws[d].label, expected[d]);
     sl_capture_free(capture);
+    CHECK_EQ(problems(), 0u);
+}
+
+namespace {
+
+// Step 10b's GX lists. LOAD_BP_REG's word for a BP write.
+uint32_t bp(uint32_t reg, uint32_t value) { return reg << 24 | value; }
+
+// The list Animal Crossing's copy_efb_to_texture builds (m_play.c), as formats/gx's copy test writes it:
+// GXSetCopyFilter's sample pattern and vertical filter, then GXCopyTex(prbuf, GX_FALSE)'s writes of
+// GXSetTexCopySrc(0, 0, 640, 480) and GXSetTexCopyDst(640, 480, GX_TF_RGB565, GX_FALSE) after GXInit's clamps: 11
+// writes, 55 bytes.
+const std::vector<uint32_t> efb_to_texture = {bp(0x01, 0x666666), bp(0x02, 0x666666), bp(0x03, 0x666666),
+                                              bp(0x04, 0x666666), bp(0x53, 0x595000), bp(0x54, 0x000015),
+                                              bp(0x49, 0x000000), bp(0x4A, 0x077E7F), bp(0x4D, 0x0000A0),
+                                              bp(0x4B, 0x3B3529), bp(0x52, 0x010043)};
+
+// efb_to_texture with each of writes in place of its register's.
+std::vector<uint32_t> efb_with(std::initializer_list<uint32_t> writes) {
+    std::vector<uint32_t> out = efb_to_texture;
+    for (uint32_t value : writes)
+        for (uint32_t& w : out)
+            if (w >> 24 == value >> 24)
+                w = value;
+    return out;
+}
+
+// A GX list's bytes: the commands in before, then each write's LOAD_BP_REG, big-endian, then GXFlush's zeros, which
+// are NOPs, to the next 32 bytes. efb_to_texture's list is 64, as the port's FIFO save now counts it.
+std::vector<uint8_t> gx_bytes(const std::vector<uint32_t>& writes, std::initializer_list<uint8_t> before = {}) {
+    std::vector<uint8_t> bytes(before);
+    for (uint32_t value : writes) {
+        bytes.push_back(0x61);
+        for (int shift = 24; shift >= 0; shift -= 8)
+            bytes.push_back(static_cast<uint8_t>(value >> shift));
+    }
+    bytes.resize((bytes.size() + 31) / 32 * 32, 0);
+    return bytes;
+}
+
+// G_DL with another parameter, which emu64 hands GXCallDisplayList: the list at its host address, len bytes.
+Gfx gx_list(const std::vector<uint8_t>& bytes, uint32_t len) {
+    return gfx(cmd(0xDE) | 2u << 16 | len, addr(bytes.data()));
+}
+
+// The port's memory for a case: prbuf, 640 x 480 of RGB565 at the GameCube address BP 0x4B holds (0x3B3529 times
+// 32), and nothing else in reach. With refuse, no read is.
+struct CopyMemory {
+    static constexpr uint32_t prbuf_address = 0x0766A520;
+    std::vector<uint8_t> prbuf = std::vector<uint8_t>(614400, 0x5A);
+    bool refuse = false;
+
+    explicit CopyMemory(Fixture& f) {
+        f.memory = read;
+        f.memory_user = this;
+    }
+    static const void* read(void* user, uint32_t address, size_t size) {
+        const CopyMemory& m = *static_cast<const CopyMemory*>(user);
+        return !m.refuse && address == prbuf_address && size <= m.prbuf.size() ? m.prbuf.data() : nullptr;
+    }
+};
+
+// gDPSetTextureImage_Dolphin of fmt and siz, (ht + 1) * 4 rows and wd + 1 columns at, then gDPSetTile_Dolphin's tile
+// 0. emu64's fmtxtbl reads I (4) at 16b (2) as RGB565 and IA (3) at 16b as IA8. Its defaults are makeBumpTexture's
+// prbuf, 640 x 480.
+std::vector<Gfx> tile_over(const void* at, uint32_t fmt = 4, uint32_t ht = 119, uint32_t wd = 639) {
+    return {gfx(cmd(0xFD) | fmt << 21 | 2u << 19 | 1u << 18 | ht << 10 | wd, addr(at)), gfx(cmd(0xD2))};
+}
+
+// makeBumpTexture's rectangle in copy mode, point sampled: gSPTextureRectangle(0, 0, (x1 - 1) << 2, (y1 - 1) << 2,
+// tile 0, s and t 0, dsdx and dtdy 1), which copy mode draws to (x1, y1). Of 640 x 480, the submenu's background.
+std::vector<Gfx> copy_rect(uint32_t x1 = 640, uint32_t y1 = 480) {
+    return {othermode(G_CYC_COPY), gfx(cmd(0xE4) | (x1 - 1) * 4 << 12 | (y1 - 1) * 4, 0), gfx(cmd(0xE1), 0),
+            gfx(cmd(0xF1), 1024u << 16 | 1024)};
+}
+
+std::vector<Gfx> joined(std::initializer_list<std::vector<Gfx>> parts) {
+    std::vector<Gfx> out;
+    for (const std::vector<Gfx>& p : parts)
+        out.insert(out.end(), p.begin(), p.end());
+    out.push_back(end_dl);
+    return out;
+}
+
+// The first texture each draw of the frame just submitted binds, by its capture.
+std::vector<sl_capture_texture> bound_textures() {
+    std::vector<sl_capture_texture> out;
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    for (uint32_t d = 0; d < capture->draw_count; ++d) {
+        REQUIRE(capture->draws[d].texture_count >= 1u);
+        out.push_back(capture->draws[d].textures[0]);
+    }
+    sl_capture_free(capture);
+    return out;
+}
+
+// Textures alive and not released.
+uint32_t textures_kept() {
+    sl_render_stats s{};
+    sl_render_get_stats(&s);
+    return s.textures - s.pending_releases;
+}
+
+const float identity4[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+
+} // namespace
+
+TEST_CASE("kit emu64 record: a GX list's copy is core's, in a view of its own after the draws before it") {
+    Fixture f;
+    CopyMemory memory(f);
+    const std::vector<uint8_t> bytes = gx_bytes(efb_to_texture);
+    REQUIRE_EQ(bytes.size(), size_t{64});
+    const std::vector<Gfx> list = {fill(20, 10, 100, 60), gx_list(bytes, 64), fill(20, 10, 100, 60), end_dl};
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    // The fill before it in view 1, the copy's view 2, and the fill after it in a new view 3.
+    REQUIRE_EQ(r.view_count, 3u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(r.draws[0].view.id, 1u);
+    CHECK_EQ(r.draws[1].view.id, 3u);
+    const sl_view_desc& v = r.views[1];
+    CHECK_EQ(v.target, SL_TARGET_MAIN);
+    CHECK_EQ(static_cast<int>(v.anchor), static_cast<int>(SL_ANCHOR_STRETCH));
+    CHECK_EQ(v.flags, 0u);
+    CHECK_EQ(v.viewport.width, 0.0f);
+    CHECK_EQ(v.scissor.width, 0u);
+    check_mat44(v.camera.projection, identity4);
+    // The decode's copy: the whole frame as RGB565, filtered by GXSetCopyFilter's vertical default with no
+    // sample pattern, clamped at the top and bottom, gamma 1, alpha read from RGBA6_Z24, which emu64_init sets.
+    REQUIRE_EQ(r.copy_count, 1u);
+    const sl_copy_desc& c = r.copies[0];
+    CHECK_EQ(c.view.id, 2u);
+    CHECK(c.texture.id != 0);
+    CHECK_EQ(c.source.x, 0);
+    CHECK_EQ(c.source.y, 0);
+    CHECK_EQ(c.source.width, 640u);
+    CHECK_EQ(c.source.height, 480u);
+    CHECK_EQ(static_cast<int>(c.format), static_cast<int>(SL_COPY_RGB565));
+    CHECK_EQ(c.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM);
+    CHECK_EQ(unsigned{c.filter[0]}, 0u);
+    CHECK_EQ(unsigned{c.filter[1]}, 64u);
+    CHECK_EQ(unsigned{c.filter[2]}, 0u);
+    CHECK_EQ(c.gamma, 1.0f);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a tile of a copy's memory, size and format binds its target, and others its texels") {
+    Fixture f(SL_RENDER_CAPTURE_FRAMES);
+    CopyMemory memory(f);
+    const std::vector<uint8_t> bytes = gx_bytes(efb_to_texture);
+    const std::vector<Gfx> copy = {gx_list(bytes, 64), end_dl};
+    // The background, then the same rectangle from a tile of 476 rows over prbuf, and from one read as IA8.
+    const std::vector<Gfx> draws =
+        joined({tile_over(memory.prbuf.data()), copy_rect(), tile_over(memory.prbuf.data(), 4, 118), copy_rect(),
+                tile_over(memory.prbuf.data(), 3), copy_rect()});
+    f.add_static(copy);
+    f.add_static(draws);
+    sl_resolved_frame r;
+
+    // Before any copy, each binds prbuf's texels.
+    check_counts(f.record(draws.data(), r));
+    std::vector<sl_capture_texture> t = bound_textures();
+    REQUIRE_EQ(t.size(), size_t{3});
+    for (const sl_capture_texture& e : t) {
+        CHECK(e.hash != 0);
+        CHECK_EQ(e.flags & SL_TEXTURE_COPY_TARGET, 0u);
+    }
+
+    // After the copy, in a task of its own, the background binds its target, 640 x 480, and the others the texels.
+    check_counts(f.record(copy.data(), r));
+    REQUIRE_EQ(r.copy_count, 1u);
+    check_counts(f.record(draws.data(), r));
+    CHECK_EQ(r.copy_count, 0u);
+    t = bound_textures();
+    REQUIRE_EQ(t.size(), size_t{3});
+    CHECK_EQ(t[0].hash, 0u);
+    CHECK_EQ(t[0].width, 640u);
+    CHECK_EQ(t[0].height, 480u);
+    CHECK_EQ(t[0].flags & SL_TEXTURE_COPY_TARGET, SL_TEXTURE_COPY_TARGET);
+    CHECK(t[1].hash != 0);
+    CHECK_EQ(t[1].height, 476u);
+    CHECK(t[2].hash != 0);
+    CHECK_EQ(t[2].flags & SL_TEXTURE_COPY_TARGET, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a copy target is released after 30 frames unused, and its next copy makes it again") {
+    Fixture f(SL_RENDER_CAPTURE_FRAMES);
+    CopyMemory memory(f);
+    const std::vector<uint8_t> bytes = gx_bytes(efb_to_texture);
+    const std::vector<Gfx> copy = {gx_list(bytes, 64), end_dl};
+    const std::vector<Gfx> background = joined({tile_over(memory.prbuf.data()), copy_rect()});
+    f.add_static(copy);
+    f.add_static(background);
+    sl_resolved_frame r;
+    const auto background_hash = [&] {
+        check_counts(f.record(background.data(), r));
+        const std::vector<sl_capture_texture> t = bound_textures();
+        REQUIRE_EQ(t.size(), size_t{1});
+        return t[0].hash;
+    };
+
+    check_counts(f.record(copy.data(), r));
+    REQUIRE_EQ(r.copy_count, 1u);
+    const uint32_t with_target = textures_kept();
+    for (int i = 0; i < 30; ++i)
+        sl_emu64_textures_frame(f.textures);
+    CHECK_EQ(background_hash(), 0u); // kept, and bound again
+    for (int i = 0; i < 31; ++i)
+        sl_emu64_textures_frame(f.textures);
+    CHECK_EQ(textures_kept(), with_target - 1);
+    CHECK(background_hash() != 0); // released: the texels again
+    check_counts(f.record(copy.data(), r));
+    REQUIRE_EQ(r.copy_count, 1u);
+    CHECK(r.copies[0].texture.id != 0);
+    CHECK_EQ(background_hash(), 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a GX list that does anything but copy, or cannot copy, is refused whole") {
+    Fixture f;
+    CopyMemory memory(f);
+    // A task of a fill, the list and a fill: true when the list records nothing, so one view and no copy, and counts
+    // one refusal.
+    const auto refused = [&](const std::vector<uint8_t>& bytes, uint32_t length) {
+        const std::vector<Gfx> list = {fill(20, 10, 100, 60), gx_list(bytes, length), fill(20, 10, 100, 60), end_dl};
+        sl_resolved_frame r;
+        const emu64::RecordCounts c = f.record(list.data(), r);
+        return c.refused == 1 && r.copy_count == 0 && r.view_count == 1 && r.draw_count == 2;
+    };
+    CHECK(refused(gx_bytes(efb_to_texture, {0x90, 0x00, 0x00}), 64));                // a draw: triangles, none
+    CHECK(refused(gx_bytes(efb_to_texture, {0x08, 0x50, 0, 0, 0, 0}), 64));          // a CP write: VCD low
+    CHECK(refused(gx_bytes(efb_to_texture, {0x10, 0, 0, 0x10, 0, 0, 0, 0, 0}), 64)); // an XF write at 0x1000
+    CHECK(refused(gx_bytes(efb_to_texture, {0x61, 0x41, 0, 0, 0}), 64));             // BP 0x41, the blend mode
+    CHECK(refused(gx_bytes(efb_to_texture, {0x61, 0xFE, 0xFF, 0xFF, 0xFF}), 64));    // BP 0xFE, the mask
+    CHECK(refused(gx_bytes(efb_to_texture, {0x40, 0x07, 0x66, 0xA5, 0x20, 0, 0, 0, 0x20}), 64)); // CALL_DL
+    CHECK(refused(gx_bytes(efb_to_texture, {0x50}), 64));         // an opcode GX does not define
+    CHECK(refused(gx_bytes(efb_with({bp(0x52, 0x010843)})), 64)); // a copy that clears
+    CHECK(refused(gx_bytes(efb_with({bp(0x52, 0x014043)})), 64)); // a copy to the XFB
+    CHECK(refused(gx_bytes(efb_with({bp(0x4D, 0)})), 64));        // a stride of 0: nothing to copy
+    // Cut at 32 bytes, inside the source's write, as the port's FIFO save gave it before 10b: a decode error.
+    CHECK(refused(gx_bytes(efb_to_texture), 32));
+    memory.refuse = true; // the memory callback refuses the texture's bytes
+    CHECK(refused(gx_bytes(efb_to_texture), 64));
+    memory.refuse = false;
+    f.memory = nullptr; // no memory callback
+    CHECK(refused(gx_bytes(efb_to_texture), 64));
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE(
+    "kit emu64 record: on a wider display a whole copy of the frame holds the display, and is drawn back across it") {
+    Fixture f(SL_RENDER_CAPTURE_FRAMES);
+    CopyMemory memory(f);
+    const std::vector<uint8_t> bytes = gx_bytes(efb_to_texture);
+    // The copy, then the background, and a rectangle of part of the frame from the same tile.
+    const std::vector<Gfx> list =
+        joined({{gx_list(bytes, 64)}, tile_over(memory.prbuf.data()), copy_rect(), copy_rect(320, 240)});
+    f.add_static(list);
+    sl_resolved_frame r;
+    const float wide = 854.0f / 640.0f; // 16:9: lround(640 x 854 / 640) = 854 columns, 107 beside the frame each side
+
+    check_counts(f.record(list.data(), r, 1.0f, wide));
+    REQUIRE_EQ(r.copy_count, 1u);
+    CHECK_EQ(r.copies[0].source.x, -107);
+    CHECK_EQ(r.copies[0].source.y, 0);
+    CHECK_EQ(r.copies[0].source.width, 854u);
+    CHECK_EQ(r.copies[0].source.height, 480u);
+    std::vector<sl_capture_texture> t = bound_textures();
+    REQUIRE_EQ(t.size(), size_t{2});
+    CHECK_EQ(t[0].hash, 0u);
+    CHECK_EQ(t[0].width, 854u);
+    CHECK_EQ(t[0].height, 480u);
+    // The copy's view, the background's stretched, and the part's under the task's mark, the center.
+    REQUIRE_EQ(r.view_count, 3u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(r.draws[0].view.id, 2u);
+    CHECK_EQ(r.draws[1].view.id, 3u);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), static_cast<int>(SL_ANCHOR_STRETCH));
+    CHECK_EQ(static_cast<int>(r.draws[1].desc.anchor), static_cast<int>(SL_ANCHOR_CENTER));
+
+    // At a widening of 1, the console's: the frame's columns, into a target made again at 640, and the background
+    // under the mark.
+    check_counts(f.record(list.data(), r));
+    REQUIRE_EQ(r.copy_count, 1u);
+    CHECK_EQ(r.copies[0].source.x, 0);
+    CHECK_EQ(r.copies[0].source.width, 640u);
+    t = bound_textures();
+    REQUIRE_EQ(t.size(), size_t{2});
+    CHECK_EQ(t[0].width, 640u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), static_cast<int>(SL_ANCHOR_CENTER));
+
+    // A half copy and a copy of the frame's top half are not frame copies: their sources stay the frame's.
+    const std::vector<uint8_t> half = gx_bytes(efb_with({bp(0x52, 0x010243)}));
+    const std::vector<uint8_t> top = gx_bytes(efb_with({bp(0x4A, 0x03BE7F)})); // 640 x 240
+    const std::vector<Gfx> half_list = {gx_list(half, 64), end_dl}, top_list = {gx_list(top, 64), end_dl};
+    check_counts(f.record(half_list.data(), r, 1.0f, wide));
+    REQUIRE_EQ(r.copy_count, 1u);
+    CHECK_EQ(r.copies[0].flags & SL_COPY_HALF, SL_COPY_HALF);
+    CHECK_EQ(r.copies[0].source.x, 0);
+    CHECK_EQ(r.copies[0].source.width, 640u);
+    check_counts(f.record(top_list.data(), r, 1.0f, wide));
+    REQUIRE_EQ(r.copy_count, 1u);
+    CHECK_EQ(r.copies[0].source.x, 0);
+    CHECK_EQ(r.copies[0].source.width, 640u);
+    CHECK_EQ(r.copies[0].source.height, 240u);
     CHECK_EQ(problems(), 0u);
 }

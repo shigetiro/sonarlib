@@ -4,13 +4,14 @@
 // order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null
 // sink's, the pipeline list, a combiner's pipeline included and written while the sink runs, the render scale, at init
 // and changed while running, and a display wider than the logical size, with views, draws and copies placed by their
-// anchors. Meshes with joints read back as their vertices drawn rigidly by each joint's transform: at alpha, with
-// motion vectors, as instances, lit, through a generator and by their anchors. Lighting and emboss take normals through
-// a transform's normal matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides
-// the depth test between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
-// sl_render_stats against counts worked by hand, retained meshes drawn from the buffers they share, and runs of draws
-// drawn by indirect calls. Specialized shaders: the pictures they draw against the general shader's, made in the
-// background, through a change of samples, under a game thread, and with their table full. Needs a GPU.
+// anchors, and a copy of the display's whole width drawn back across it. Meshes with joints read back as their vertices
+// drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances, lit, through a generator and by
+// their anchors. Lighting and emboss take normals through a transform's normal matrix, rigid and by joints, blended and
+// in a lit batch of 40. A material's depth offset decides the depth test between equal depths. The draws, draw calls,
+// bindings and uniform pushes the sink encodes, counted in sl_render_stats against counts worked by hand, retained
+// meshes drawn from the buffers they share, and runs of draws drawn by indirect calls. Specialized shaders: the
+// pictures they draw against the general shader's, made in the background, through a change of samples, under a game
+// thread, and with their table full. Needs a GPU.
 #include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
@@ -1310,6 +1311,7 @@ class Target {
         REQUIRE_EQ(sl_render_read_pixels(data_.data(), 0), SL_OK);
     }
     uint32_t width() const { return width_; }
+    const std::vector<uint8_t>& bytes() const { return data_; }
     Rgba at(uint32_t x, uint32_t y) const {
         const uint8_t* p = &data_[(size_t{y} * width_ + x) * 4];
         return {p[0], p[1], p[2], p[3]};
@@ -2433,6 +2435,119 @@ TEST_CASE("gpu render: a clear view clears a wider display to its edges") {
     const Target t;
     REQUIRE_EQ(t.width(), 640u);
     CHECK_EQ(others(t, 0, 640, second), 0u);
+}
+
+TEST_CASE("gpu render: a copy of a wider display's whole width, drawn back across it, is the frame it copied") {
+    Library640 lib;
+    // A gradient across the whole display, its corners apart, under a square in the frame's middle.
+    struct Vertex {
+        float x, y;
+        uint8_t rgba[4];
+    };
+    const Vertex corners[] = {
+        {-1, -1, {255, 255, 255, 255}}, {1, -1, {0, 0, 255, 255}}, {1, 1, {0, 255, 0, 255}}, {-1, 1, {255, 0, 0, 255}}};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    const sl_vertex_attribute colored[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT2, 0},
+                                           {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 8}};
+    sl_mesh_desc gradient_desc{};
+    gradient_desc.vertex_count = 4;
+    gradient_desc.vertex_stride = sizeof(Vertex);
+    gradient_desc.attributes = colored;
+    gradient_desc.attribute_count = 2;
+    gradient_desc.index_count = 6;
+    gradient_desc.index_format = SL_INDEX_U16;
+    gradient_desc.vertices = corners;
+    gradient_desc.indices = indices;
+    const sl_mesh gradient = sl_mesh_create(&gradient_desc);
+    REQUIRE(gradient.id != 0);
+    const sl_mesh square = quad(-0.25f, -0.25f, 0.25f, 0.25f, 0.0f);
+    // The whole frame, its texture's top row at the top.
+    const sl_vertex_attribute textured_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                       {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const float rect[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                          -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    sl_mesh_desc rect_desc{};
+    rect_desc.vertex_count = 6;
+    rect_desc.vertex_stride = 20;
+    rect_desc.attributes = textured_attributes;
+    rect_desc.attribute_count = 2;
+    rect_desc.vertices = rect;
+    const sl_mesh whole = sl_mesh_create(&rect_desc);
+    REQUIRE(whole.id != 0);
+    const sl_material opaque = material();
+
+    // A frame copied as RGBA8 from source into a target of the display's columns, then that target drawn in the next
+    // frame by a whole-frame rectangle stretched across the display, point sampled: the second frame is the first.
+    const auto round_trip = [&](uint32_t columns, sl_rect source) {
+        sl_texture_desc texture_desc{};
+        texture_desc.width = columns;
+        texture_desc.height = 480;
+        texture_desc.format = SL_TEXTURE_RGBA8;
+        texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+        const sl_texture copied = sl_texture_create(&texture_desc);
+        REQUIRE(copied.id != 0);
+
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc wide = anchored(SL_ANCHOR_STRETCH, {}, {0, 0, 0, 1});
+        const sl_view across = sl_frame_view(frame, &wide);
+        sl_draw_desc d{};
+        d.mesh = gradient;
+        d.material = opaque;
+        d.color = {1, 1, 1, 1};
+        d.anchor = SL_ANCHOR_STRETCH;
+        REQUIRE_EQ(sl_frame_draw(frame, across, &d), SL_OK);
+        const sl_view_desc middle = view(0);
+        const sl_view frame_view = sl_frame_view(frame, &middle);
+        draw(frame, frame_view, {square, opaque, {1, 1, 0, 1}});
+        sl_copy_desc copy{};
+        copy.view = frame_view;
+        copy.source = source;
+        copy.texture = copied;
+        copy.format = SL_COPY_RGBA8;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Target first;
+        REQUIRE_EQ(first.width(), columns);
+        // The gradient's corners at the display's, the square in the middle.
+        CHECK(near(first.at(0, 0), {255, 0, 0, 255}, 8));
+        CHECK(near(first.at(columns - 1, 0), {0, 255, 0, 255}, 8));
+        CHECK(near(first.at(columns - 1, 479), {0, 0, 255, 255}, 8));
+        CHECK_PIXEL(first, columns / 2, 240, 255, 255, 0, 255);
+
+        frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view back = sl_frame_view(frame, &wide);
+        sl_texture_binding binding{};
+        binding.texture = copied;
+        binding.sampler.min_filter = binding.sampler.mag_filter = SL_FILTER_NEAREST;
+        sl_draw_desc r{};
+        r.mesh = whole;
+        r.material = opaque;
+        r.color = {1, 1, 1, 1};
+        r.textures = &binding;
+        r.texture_count = 1;
+        r.anchor = SL_ANCHOR_STRETCH;
+        REQUIRE_EQ(sl_frame_draw(frame, back, &r), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Target second;
+        REQUIRE_EQ(second.width(), columns);
+        CHECK(first.bytes() == second.bytes());
+        sl_texture_release(copied);
+    };
+
+    // 16 : 9, 854 columns: the frame's view stands at 107, and the copy reads from 107 columns left of it to the
+    // display's right edge.
+    REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
+    round_trip(854, {-107, 0, 854, 480});
+    // 4 : 3, the logical size: the frame's own columns.
+    REQUIRE_EQ(sl_render_set_aspect(4, 3), SL_OK);
+    round_trip(640, {0, 0, 640, 480});
+    sl_render_stats st;
+    sl_render_get_stats(&st);
+    CHECK_EQ(st.problems, 0u);
 }
 
 TEST_CASE("gpu render: a dither's pattern starts at the logical frame") {

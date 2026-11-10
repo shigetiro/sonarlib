@@ -3,13 +3,15 @@
 // counted cases and NULL arguments. Each expected value is worked by hand from emu64.c in the Animal Crossing
 // decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
 // run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 9c2
-// adds the anchor marker and the copy clear as a view of the whole display.
+// adds the anchor marker and the copy clear as a view of the whole display. Step 10b adds the port's memory for the
+// GX lists' copies.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -790,6 +792,7 @@ TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
     sl_emu64_snap_all(nullptr);
     sl_emu64_refresh(nullptr);
     sl_emu64_set_clear(nullptr, 0xFF000080u, 0xFFFFFFu);
+    sl_emu64_set_memory(nullptr, nullptr, nullptr);
     sl_emu64_get_stats(nullptr, nullptr);
 
     Emu e;
@@ -813,5 +816,68 @@ TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
     CHECK_EQ(s.compiles, 1u);
     CHECK_EQ(s.list_holes, 1u);
     CHECK_EQ(s.refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+namespace {
+
+// The port's memory for a copy: prbuf, 640 x 480 of RGB565, at the GameCube address copy_efb_to_texture's list
+// copies to, and nothing else in reach.
+struct CopyMemory {
+    std::vector<uint8_t> prbuf = std::vector<uint8_t>(614400);
+    static const void* read(void* user, uint32_t address, size_t size) {
+        auto& m = *static_cast<CopyMemory*>(user);
+        return address == 0x0766A520u && size <= m.prbuf.size() ? m.prbuf.data() : nullptr;
+    }
+};
+
+// copy_efb_to_texture's list (m_play.c), as record_test writes it: 11 BP writes, then GXFlush's zeros to 64 bytes.
+std::vector<uint8_t> efb_to_texture_list() {
+    const uint32_t writes[] = {0x01666666, 0x02666666, 0x03666666, 0x04666666, 0x53595000, 0x54000015,
+                               0x49000000, 0x4A077E7F, 0x4D0000A0, 0x4B3B3529, 0x52010043};
+    std::vector<uint8_t> bytes;
+    for (uint32_t value : writes) {
+        bytes.push_back(0x61);
+        for (int shift = 24; shift >= 0; shift -= 8)
+            bytes.push_back(static_cast<uint8_t>(value >> shift));
+    }
+    bytes.resize(64, 0);
+    return bytes;
+}
+
+} // namespace
+
+TEST_CASE("kit emu64: a GX list's copy is recorded once the port's memory is set, and refused until then") {
+    Library library;
+    Emu e;
+    CopyMemory memory;
+    const std::vector<uint8_t> bytes = efb_to_texture_list();
+    const std::vector<Gfx> list = {gfx(cmd(0xDE) | 2u << 16 | 64, addr(bytes.data())), end_dl};
+    add_static(e.emu, list);
+    sl_resolved_frame r;
+
+    // No memory: the list is refused, and a NULL emu's memory changes nothing.
+    task(e.emu, list.data(), r);
+    CHECK_EQ(r.copy_count, 0u);
+    CHECK_EQ(stats(e.emu).refused, 1u);
+    sl_emu64_set_memory(nullptr, CopyMemory::read, &memory);
+    task(e.emu, list.data(), r);
+    CHECK_EQ(r.copy_count, 0u);
+    CHECK_EQ(stats(e.emu).refused, 2u);
+
+    // With it, the copy, in each task after.
+    sl_emu64_set_memory(e.emu, CopyMemory::read, &memory);
+    for (int round = 0; round < 2; ++round) {
+        task(e.emu, list.data(), r);
+        CHECK_EQ(r.copy_count, 1u);
+        CHECK_EQ(r.view_count, 1u);
+        CHECK_EQ(stats(e.emu).refused, 2u);
+    }
+
+    // Set to NULL again, refused again.
+    sl_emu64_set_memory(e.emu, nullptr, nullptr);
+    task(e.emu, list.data(), r);
+    CHECK_EQ(r.copy_count, 0u);
+    CHECK_EQ(stats(e.emu).refused, 3u);
     CHECK_EQ(problems(), 0u);
 }

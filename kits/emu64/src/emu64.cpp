@@ -58,6 +58,8 @@ struct sl_emu64 {
     bool clears = false;             // set_clear was called: each task's first view clears to these
     sl_vec4 clear_color{};
     float clear_depth = 1.0f;
+    const void* (*memory)(void*, uint32_t, size_t) = nullptr; // set_memory's, for the GX lists the game builds
+    void* memory_user = nullptr;
 };
 
 sl_emu64* sl_emu64_create(uint32_t flags) {
@@ -118,6 +120,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     // emu64_taskstart.
     Recorder recorder(frame, emu->textures.textures);
     recorder.set_widening(sl_render_widening());
+    recorder.set_memory(emu->memory, emu->memory_user);
     if (emu->clears)
         recorder.set_clear(emu->clear_color, emu->clear_depth);
     if (!emu->replay.run(gfx, recorder))
@@ -160,6 +163,13 @@ void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z) {
     emu->clears = true;
     emu->clear_color = sl_vec4{byte(24), byte(16), byte(8), byte(0)};
     emu->clear_depth = static_cast<float>(z > 0xFFFFFFu ? 0xFFFFFFu : z) / static_cast<float>(0xFFFFFFu);
+}
+
+void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user, uint32_t address, size_t size), void* user) {
+    if (!emu)
+        return;
+    emu->memory = memory;
+    emu->memory_user = user;
 }
 
 void sl_emu64_refresh(sl_emu64* emu) {

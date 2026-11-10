@@ -743,6 +743,7 @@ TEST_CASE("the null sink checks each copy's texture and source against the main 
     REQUIRE_EQ(lib.started(), SL_OK);
     const sl_texture whole = make_copy_target(320, 240);
     const sl_texture small = make_copy_target(64, 64);
+    const sl_texture wide = make_copy_target(427, 240);
     const sl_texture plain = make_texture();
     // The problems the sink finds in a frame of this one copy.
     auto problems = [](const sl_copy_desc& in) {
@@ -760,10 +761,23 @@ TEST_CASE("the null sink checks each copy's texture and source against the main 
     CHECK_EQ(problems(c), 0u); // all of the target
     c.source = {300, 200, 20, 40};
     CHECK_EQ(problems(c), 0u);
+    // The columns may lie past the frame's sides while one is inside; the rows may not.
     c.source = {301, 200, 20, 40};
-    CHECK_EQ(problems(c), 1u); // past the right edge
+    CHECK_EQ(problems(c), 0u); // past the right edge
     c.source = {-1, 0, 20, 40};
+    CHECK_EQ(problems(c), 0u); // past the left
+    c.texture = wide;
+    c.source = {-53, 0, 427, 240};
+    CHECK_EQ(problems(c), 0u); // past both, as a wider display's copy
+    c.texture = whole;
+    c.source = {320, 0, 20, 40};
+    CHECK_EQ(problems(c), 1u); // no column inside
+    c.source = {-20, 0, 20, 40};
     CHECK_EQ(problems(c), 1u);
+    c.source = {0, 201, 20, 40};
+    CHECK_EQ(problems(c), 1u); // past the bottom
+    c.source = {0, -1, 20, 40};
+    CHECK_EQ(problems(c), 1u); // past the top
     c.source = {0, 0, 20, 0};
     CHECK_EQ(problems(c), 1u); // empty
     c.source = {0, 0, 1, 1};

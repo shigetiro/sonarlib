@@ -11,8 +11,10 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
+#include <sonar/gx/copy.h>
 #include <sonar/render.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -26,7 +28,7 @@ struct RecordCounts {
     uint32_t open_owners = 0;    // owners and parts finish() closed
     uint32_t singular_views = 0; // a V that cannot be inverted, replaced by the identity
     uint32_t empty_tiles = 0;    // a G_TEXRECT whose tile has a width or height of 0
-    uint32_t refused = 0;        // a zero handle or a refusal from core
+    uint32_t refused = 0;        // a zero handle or a refusal from core, and a GX list refused
     uint32_t instances = 0;      // instances core took
 };
 
@@ -47,6 +49,12 @@ bool ordinal_id(bool owned, uint64_t owner, uint64_t ordinal, uint64_t end, uint
 
 class Recorder final : public Visitor {
   public:
+    // A copy a GX list holds, and the host address of the memory it writes.
+    struct ListCopy {
+        sl_gx_copy copy;
+        const void* texels;
+    };
+
     // On a frame being recorded and the textures the replay's materials set up, which outlive it.
     Recorder(sl_frame* frame, sl_emu64_textures* textures);
     Recorder(const Recorder&) = delete;
@@ -55,6 +63,7 @@ class Recorder final : public Visitor {
     void instance(const Replay& replay, const Instance& instance) override;
     void cpu_draw(const Replay& replay, const CpuDraw& draw) override;
     void rect(const Replay& replay, const Rect& rect) override;
+    void gx_list(const Replay& replay, const GxList& list) override;
     void view(const Replay& replay) override;
     void owner(const Replay& replay, uint64_t owner) override;
     void part(const Replay& replay, uint32_t part) override;
@@ -68,6 +77,9 @@ class Recorder final : public Visitor {
     // against it where the list draws into the scene's view under a mark of the center's column. 1 until set,
     // emu64's test.
     void set_widening(float widening);
+    // The memory a GX list's copies write (sl_emu64_set_memory): size bytes at a GameCube address, or NULL out of
+    // reach. Until it is set, every list is refused.
+    void set_memory(const void* (*memory)(void* user, uint32_t address, size_t size), void* user);
     // Closes the owners and parts left open, each counted in open_owners.
     void finish();
     const RecordCounts& counts() const { return counts_; }
@@ -107,6 +119,10 @@ class Recorder final : public Visitor {
                          const Viewport& viewport, const Scissor& scissor, sl_view_desc& d);
     bool append_view(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type, const Viewport& viewport,
                      const Scissor& scissor, uint32_t mark);
+    bool clear_view();
+    bool copy_view(sl_view& out);
+    void record_copy(const ListCopy& copy);
+    bool whole_frame(const Replay& replay, float x0, float y0, float x1, float y1) const;
     bool record_lights(const Replay& replay);
     bool texture_xforms(const sl_emu64_draw_material& m, uint64_t first, uint64_t end, sl_xform* out, uint32_t& count);
     bool frame_draw(const sl_mesh_desc& mesh, uint64_t id, uint32_t ordinal, const sl_emu64_draw_material& m, bool lit,
@@ -138,6 +154,10 @@ class Recorder final : public Visitor {
     bool clear_pending_ = false;
     sl_vec4 clear_color_{};
     float clear_depth_ = 1.0f;
+    // The memory a list's copies write, and the copies of the list being decoded.
+    const void* (*memory_)(void* user, uint32_t address, size_t size) = nullptr;
+    void* memory_user_ = nullptr;
+    Vector<ListCopy> list_copies_;
 
     // The lights last recorded, and what they were recorded from: the stretch between owner markers (serial_), so
     // an owner's lights take ids of its own. Part markers start no stretch: a part's draws use its owner's lights.

@@ -1,6 +1,6 @@
-// sl-seam-audit (roadmap.md, M6 steps 6h and 10a): its scan of each translation unit's own text and of the sources it
-// includes, its policy's entries, kinds and errors, and its report, on files written below the build directory with a
-// compile_commands.json of absolute and relative entries.
+// sl-seam-audit (roadmap.md, M6 steps 6h, 10a and 10b): its scan of each translation unit's own text and of the sources
+// it includes, its policy's entries, kinds and errors, and its report, on files written below the build directory with
+// a compile_commands.json of absolute and relative entries.
 #include "audit.hpp"
 
 #include "fs_test_util.hpp"
@@ -144,7 +144,7 @@ TEST_CASE("seam audit: an unlisted use is reported at its first line, and the co
     // GXInit.c is the SDK's, x.c the glue's (by include), b.c uses nothing, o.c is outside the root and a.c counts
     // once. c.cpp's first use is GXColor on line 2: its raw string's GXBegin does not count.
     CHECK_EQ(r.out, std::string("unlisted src/c.cpp:2 GXColor\n"
-                                "seam GX transitional 2 calls 4 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+                                "seam GX transitional 2 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 1 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.err, std::string());
     CHECK_EQ(r.status, 1);
@@ -153,14 +153,14 @@ TEST_CASE("seam audit: an unlisted use is reported at its first line, and the co
 TEST_CASE("seam audit: a listed tree passes, and a transitional entry with no use is stale") {
     const Tree tree("stale");
     Result r = tree.run(policy_head + c_entry);
-    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 4 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 0 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.status, 0);
 
     // b.c names GX only in comments, literals and constants.
     r = tree.run(policy_head + c_entry + b_entry);
     CHECK_EQ(r.out, std::string("stale b src/b.c\n"
-                                "seam GX transitional 3 calls 4 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+                                "seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 0 called 0 stale 1 skipped 1\n"));
     CHECK_EQ(r.status, 1);
 
@@ -168,7 +168,7 @@ TEST_CASE("seam audit: a listed tree passes, and a transitional entry with no us
     r = tree.run(policy_head + c_entry +
                  "\n[file.gone]\npath = \"src/gone.c\"\ncategory = \"GX\"\nkind = \"transitional\"\n");
     CHECK_EQ(r.out, std::string("stale gone src/gone.c\n"
-                                "seam GX transitional 3 calls 4 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+                                "seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 0 called 0 stale 1 skipped 1\n"));
     CHECK_EQ(r.status, 1);
 }
@@ -182,13 +182,13 @@ TEST_CASE("seam audit: an include alone uses the category, and the longest path 
                                                  .size());
     Result r = tree.run(policy);
     CHECK_EQ(r.out, std::string("unlisted glue/x.c:1 dolphin/gx/GXStruct.h\n"
-                                "seam GX transitional 3 calls 4 reference 0 types 0 unsupported 0 sdk 1 glue 0 "
+                                "seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 0 "
                                 "unlisted 1 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.status, 1);
 
     // A longer directory entry under sdk/ takes GXInit.c from it, and the file entry still wins inside that.
     r = tree.run(policy_head + c_entry + "\n[file.sdk_gx]\npath = \"sdk/gx/\"\ncategory = \"GX\"\nkind = \"glue\"\n");
-    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 4 reference 0 types 0 unsupported 0 sdk 0 glue 2 "
+    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 0 glue 2 "
                                 "unlisted 0 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.status, 0);
 }
@@ -236,7 +236,7 @@ TEST_CASE("seam audit: a quoted include of a source is scanned as a file of its 
     write_host_file(policy, listed);
     Result r = audit({"--policy", policy, "--commands", commands, "--root", root});
     CHECK_EQ(r.out, std::string("unlisted src/deep.c:3 GXColor\n"
-                                "seam GX transitional 4 calls 4 reference 0 types 0 unsupported 0 sdk 0 glue 0 "
+                                "seam GX transitional 4 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 0 glue 0 "
                                 "unlisted 1 called 0 stale 0 skipped 2\n"));
     CHECK_EQ(r.err, std::string());
     CHECK_EQ(r.status, 1);
@@ -244,42 +244,45 @@ TEST_CASE("seam audit: a quoted include of a source is scanned as a file of its 
     write_host_file(policy,
                     listed + "[file.deep]\npath = \"src/deep.c\"\ncategory = \"GX\"\nkind = \"transitional\"\n");
     r = audit({"--policy", policy, "--commands", commands, "--root", root});
-    CHECK_EQ(r.out, std::string("seam GX transitional 5 calls 4 reference 0 types 0 unsupported 0 sdk 0 glue 0 "
+    CHECK_EQ(r.out, std::string("seam GX transitional 5 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 0 glue 0 "
                                 "unlisted 0 called 0 stale 0 skipped 2\n"));
     CHECK_EQ(r.status, 0);
 }
 
 namespace {
 
-// A tree of one file of each kind but the SDK's and the glue's, under a policy that lists each by its kind.
+// A tree of one file of each kind but the SDK's and the glue's, under a policy that lists each by its kind, the list
+// file as list_kind says.
 struct KindTree {
     TempDir dir;
     std::string root, policy, commands;
 
     explicit KindTree(const char* name)
         : dir(name), root(dir / "root"), policy(dir / "policy.toml"), commands(dir / "compile_commands.json") {
-        // The reference's three calls, the unsupported file's two and the transitional file's one; the types files
-        // name GXColor, and t.c includes GX's header, with no call.
+        // The reference's three calls, the unsupported file's two, the list file's two and the transitional file's
+        // one; the types files name GXColor, and t.c includes GX's header, with no call.
         write_host_file(root + "/ref/r.c", "void r(void) { GXBegin(); GXEnd(); GXFlush(); }\n");
         write_host_file(root + "/src/t.c", "#include <dolphin/gx.h>\nGXColor c;\n");
         write_host_file(root + "/src/t2.c", "int t2(GXColor c);\n");
         write_host_file(root + "/src/u.c", "void u(void) {\n    GXInit();\n    GXFlush();\n}\n");
         write_host_file(root + "/src/v.c", "void v(void) { GXSetFoo(1); }\n");
+        write_host_file(root + "/src/l.c", "void l(void) {\n    GXBegin();\n    GXEnd();\n}\n");
         std::string list = "[\n";
-        for (const char* file : {"ref/r.c", "src/t.c", "src/t2.c", "src/u.c", "src/v.c"})
+        for (const char* file : {"ref/r.c", "src/t.c", "src/t2.c", "src/u.c", "src/v.c", "src/l.c"})
             list += std::string(list.size() > 2 ? ",\n" : "") + "  {\"directory\": \"" + json_text(root) +
                     "\", \"file\": \"" + file + "\"}";
         write_host_file(commands, list + "\n]\n");
     }
 
-    Result run(const std::string& more = std::string()) const {
+    Result run(const std::string& more = std::string(), const std::string& list_kind = "list") const {
         write_host_file(policy, "[category.GX]\nnames = \"GX\"\nheaders = \"dolphin/gx.h\"\n"
                                 "[file.ref]\npath = \"ref/\"\ncategory = \"GX\"\nkind = \"reference\"\n"
                                 "[file.t]\npath = \"src/t.c\"\ncategory = \"GX\"\nkind = \"types\"\n"
                                 "[file.t2]\npath = \"src/t2.c\"\ncategory = \"GX\"\nkind = \"types\"\n"
                                 "[file.u]\npath = \"src/u.c\"\ncategory = \"GX\"\nkind = \"unsupported\"\n"
-                                "[file.v]\npath = \"src/v.c\"\ncategory = \"GX\"\nkind = \"transitional\"\n" +
-                                    more);
+                                "[file.v]\npath = \"src/v.c\"\ncategory = \"GX\"\nkind = \"transitional\"\n"
+                                "[file.l]\npath = \"src/l.c\"\ncategory = \"GX\"\nkind = \"" +
+                                    list_kind + "\"\n" + more);
         return audit({"--policy", policy, "--commands", commands, "--root", root});
     }
 };
@@ -289,7 +292,7 @@ struct KindTree {
 TEST_CASE("seam audit: each kind is counted apart, calls only in transitional files, and a types file's call fails") {
     const KindTree tree("kinds");
     Result r = tree.run();
-    CHECK_EQ(r.out, std::string("seam GX transitional 1 calls 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
+    CHECK_EQ(r.out, std::string("seam GX transitional 1 calls 1 list 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
                                 "unlisted 0 called 0 stale 0 skipped 0\n"));
     CHECK_EQ(r.err, std::string());
     CHECK_EQ(r.status, 0);
@@ -298,23 +301,39 @@ TEST_CASE("seam audit: each kind is counted apart, calls only in transitional fi
     write_host_file(tree.root + "/src/t.c", "GXColor c;\n\nvoid t(void) { GXBegin(1);\n    GXEnd(); }\n");
     r = tree.run();
     CHECK_EQ(r.out, std::string("called src/t.c:3 GXBegin\n"
-                                "seam GX transitional 1 calls 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
+                                "seam GX transitional 1 calls 1 list 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
                                 "unlisted 0 called 1 stale 0 skipped 0\n"));
     CHECK_EQ(r.status, 1);
 }
 
-TEST_CASE("seam audit: a reference, types or unsupported entry with no use is stale, and sdk and glue never are") {
+TEST_CASE("seam audit: a list file is counted apart, its calls not in calls") {
+    const KindTree tree("list");
+    // l.c's two calls are not in calls: listed as transitional, they are.
+    Result r = tree.run();
+    CHECK_EQ(r.out, std::string("seam GX transitional 1 calls 1 list 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
+                                "unlisted 0 called 0 stale 0 skipped 0\n"));
+    CHECK_EQ(r.status, 0);
+    r = tree.run(std::string(), "transitional");
+    CHECK_EQ(r.out, std::string("seam GX transitional 2 calls 3 list 0 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
+                                "unlisted 0 called 0 stale 0 skipped 0\n"));
+    CHECK_EQ(r.status, 0);
+}
+
+TEST_CASE("seam audit: a list, reference, types or unsupported entry with no use is stale, and sdk and glue never "
+          "are") {
     const KindTree tree("kinds_stale");
-    const Result r = tree.run("[file.ref2]\npath = \"ref2/\"\ncategory = \"GX\"\nkind = \"reference\"\n"
+    const Result r = tree.run("[file.l2]\npath = \"src/l2.c\"\ncategory = \"GX\"\nkind = \"list\"\n"
+                              "[file.ref2]\npath = \"ref2/\"\ncategory = \"GX\"\nkind = \"reference\"\n"
                               "[file.t3]\npath = \"src/t3.c\"\ncategory = \"GX\"\nkind = \"types\"\n"
                               "[file.sdk]\npath = \"sdk/\"\ncategory = \"GX\"\nkind = \"sdk\"\n"
                               "[file.u2]\npath = \"src/u2.c\"\ncategory = \"GX\"\nkind = \"unsupported\"\n"
                               "[file.glue]\npath = \"glue/\"\ncategory = \"GX\"\nkind = \"glue\"\n");
-    CHECK_EQ(r.out, std::string("stale ref2 ref2/\n"
+    CHECK_EQ(r.out, std::string("stale l2 src/l2.c\n"
+                                "stale ref2 ref2/\n"
                                 "stale t3 src/t3.c\n"
                                 "stale u2 src/u2.c\n"
-                                "seam GX transitional 1 calls 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
-                                "unlisted 0 called 0 stale 3 skipped 0\n"));
+                                "seam GX transitional 1 calls 1 list 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
+                                "unlisted 0 called 0 stale 4 skipped 0\n"));
     CHECK_EQ(r.status, 1);
 }
 
@@ -331,10 +350,10 @@ TEST_CASE("seam audit: wrong arguments and inputs it cannot read or parse exit 2
     CHECK_EQ(r.status, 2);
     CHECK(r.err.find(tree.policy + ":6: unknown kind seam") != std::string::npos);
 
-    // A kind a later step adds is unknown until then.
-    r = tree.run("[category.GX]\nnames = \"GX\"\n[file.a]\npath = \"src/a.c\"\ncategory = \"GX\"\nkind = \"list\"\n");
+    // A kind's name is whole: list is one, lists is not.
+    r = tree.run("[category.GX]\nnames = \"GX\"\n[file.a]\npath = \"src/a.c\"\ncategory = \"GX\"\nkind = \"lists\"\n");
     CHECK_EQ(r.status, 2);
-    CHECK(r.err.find(tree.policy + ":6: unknown kind list") != std::string::npos);
+    CHECK(r.err.find(tree.policy + ":6: unknown kind lists") != std::string::npos);
 
     r = tree.run("[stage]\nname = \"GX\"\n");
     CHECK_EQ(r.status, 2);

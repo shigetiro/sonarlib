@@ -12,7 +12,14 @@
    (sl_view_spans_width) is stretched whatever the mark, so it covers the display.
    G_CULLDL, which only draws, tests a list's volume against the display's sides in place of the frame's
    (sl_render_widening, taken once as a task begins) where the list draws into the scene's view while the mark's
-   column is the center, and as emu64 tests it everywhere else. */
+   column is the center, and as emu64 tests it everywhere else.
+   A G_DL list the game built for GX, which emu64 hands GXCallDisplayList, is decoded as data through formats/gx
+   (step 10b): its EFB copies to textures become core's copies, each in a view of its own after the frame's draws so
+   far, into a copy target kept for the copy's memory (texture.h), and the draws after it start a new view. A list
+   that does anything else, draws, sets other registers, copies to the XFB or clears, is refused whole. On a display
+   wider than the frame, a frame copy, a copy of the whole frame that is not halved, copies the display's columns,
+   and a texture rectangle of the whole frame whose tile binds it is stretched, so the copy drawn back fills the
+   display one for one. */
 #ifndef SONAR_EMU64_EMU64_H
 #define SONAR_EMU64_EMU64_H
 
@@ -20,6 +27,7 @@
 #include <sonar/emu64/gfx.h>
 #include <sonar/render.h>
 
+#include <stddef.h>
 #include <stdint.h>
 
 SL_EXTERN_C_BEGIN
@@ -36,8 +44,9 @@ typedef struct sl_emu64_stats {
     uint64_t recompiles;               /* of those, after a write or a changed hash */
     uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and lists compiled transiently */
     uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them (step 4a) */
-    uint64_t refused;                  /* step 4's other counts: aborts, bounds, stack overflows, loads past 127 */
-    uint64_t view_overflows;           /* views past max_views, the clear's view each time it is refused */
+    uint64_t refused;        /* step 4's other counts: aborts, bounds, stack overflows, loads past 127; and step 10b's
+                                GX lists refused, and copies core or the copy target refused */
+    uint64_t view_overflows; /* views past max_views, the clear's view each time it is refused */
     /* closes with nothing open, part markers outside every owner or out of range, anchor markers whose w1 is no
        anchor with or without SL_EMU64_ANCHOR_FRAME, and owners and parts left open at a task's end, which the
        recorder closes */
@@ -70,6 +79,10 @@ SL_API void sl_emu64_snap_all(sl_emu64* emu);
    wider display, and a task that draws nothing adds none. When core refuses the clear's view, the view that asked
    for it is not added either, and the task's next view tries again. Until it is called, no view clears. */
 SL_API void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z);
+/* The port's memory, for the GX lists the game builds: size bytes at a GameCube address, or NULL out of reach, as
+   sl_gx_dl_callbacks' memory gives them. Until it is set, every list is refused. */
+SL_API void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user, uint32_t address, size_t size),
+                                void* user);
 /* emu64_refresh: every program hashes its ranges again at its next use. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);
 SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);

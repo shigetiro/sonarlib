@@ -7,6 +7,7 @@
 #include <sonar/base/memory.hpp>
 #include <sonar/gx/texture_cache.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace {
@@ -18,7 +19,26 @@ constexpr uint8_t black[32] = {0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0
                                0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88,
                                0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88};
 
+constexpr uint64_t targets_kept = 30; // frames a copy target is kept unused, as converted texels are
+
 bool is_ci(uint32_t format) { return format == SL_GX_TF_CI4 || format == SL_GX_TF_CI8 || format == SL_GX_TF_CI14X2; }
+
+// The index of the copy target a tile of texels, width, height and format reads; the count when none.
+size_t find_target(const sl_emu64_textures& textures, const void* texels, uint32_t width, uint32_t height,
+                   uint32_t format) {
+    const size_t n = textures.targets.size();
+    for (size_t i = 0; i < n; ++i) {
+        const CopyTarget& t = textures.targets.data()[i];
+        if (t.texels == texels && t.width == width && t.height == height && t.format == format)
+            return i;
+    }
+    return n;
+}
+
+void release_target(const CopyTarget& t) {
+    if (t.texture.id != 0)
+        sl_texture_release(t.texture);
+}
 
 void blacken(sl_emu64_textures& textures) {
     for (Tile& t : textures.tiles)
@@ -45,6 +65,8 @@ void sl_emu64_textures_destroy(sl_emu64_textures* textures) {
         return;
     sl_gx_texture_cache_destroy(textures->cache);
     buffers_release(*textures);
+    for (const CopyTarget& t : textures->targets)
+        release_target(t);
     sonar::mem_delete(textures);
 }
 
@@ -93,7 +115,14 @@ int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_bi
     if (!f.valid || f.tile != textures->tiles[tile].serial || (ci && f.palette != p.serial) ||
         f.frame != textures->frame) {
         f = {textures->tiles[tile].serial, p.serial, textures->frame, true, {}};
-        if (d.texels) {
+        // A copy's target, in place of the memory under it; a CI format is never a copy's.
+        const size_t target =
+            ci ? textures->targets.size() : find_target(*textures, d.texels, d.width, d.height, d.format);
+        if (d.texels && target < textures->targets.size()) {
+            CopyTarget& t = textures->targets.data()[target];
+            t.used = textures->frame;
+            f.texture = t.texture;
+        } else if (d.texels) {
             sl_gx_texture level{};
             level.format = static_cast<sl_gx_texture_format>(d.format);
             level.width = d.width;
@@ -117,5 +146,47 @@ void sl_emu64_textures_frame(sl_emu64_textures* textures) {
         return;
     ++textures->frame;
     buffers_frame(*textures);
+    for (size_t i = textures->targets.size(); i-- > 0;) {
+        const CopyTarget& t = textures->targets.data()[i];
+        if (textures->frame - t.used > targets_kept) {
+            release_target(t);
+            textures->targets.swap_remove(i);
+        }
+    }
     sl_gx_texture_cache_frame(textures->cache);
+}
+
+sl_texture sonar::emu64::copy_target(sl_emu64_textures& textures, const void* texels, uint32_t width, uint32_t height,
+                                     uint32_t format, uint32_t columns) {
+    size_t i = find_target(textures, texels, width, height, format);
+    if (i == textures.targets.size() && !textures.targets.push_back({texels, width, height, format, 0, {}, 0}))
+        return {};
+    CopyTarget& t = textures.targets.data()[i];
+    if (t.columns != columns) {
+        release_target(t);
+        sl_texture_desc d{};
+        d.width = columns;
+        d.height = height;
+        d.format = SL_TEXTURE_RGBA8;
+        d.flags = SL_TEXTURE_COPY_TARGET;
+        d.debug_name = "emu64 copy target";
+        t.texture = sl_texture_create(&d);
+        t.columns = columns;
+        if (t.texture.id == 0) {
+            textures.targets.swap_remove(i);
+            return {};
+        }
+    }
+    t.used = textures.frame;
+    for (Found& f : textures.found)
+        f.valid = false;
+    return t.texture;
+}
+
+bool sonar::emu64::binds_frame_copy(const sl_emu64_textures& textures, uint32_t tile) {
+    if (tile >= SL_EMU64_TILES)
+        return false;
+    const sl_emu64_tile& d = textures.tiles[tile].desc;
+    const size_t i = find_target(textures, d.texels, d.width, d.height, d.format);
+    return d.texels && i < textures.targets.size() && textures.targets.data()[i].columns > d.width;
 }

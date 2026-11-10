@@ -344,10 +344,11 @@ class Json {
 
 // ---- the policy ----
 
-// transitional: a seam file still on the SDK; reference: a file built only into a reference program, which a test
-// draws the original through; types: a file that names the category's types or data, or includes its headers, and
+// transitional: a seam file still on the SDK; list: a file whose calls build display lists that a kit decodes, its
+// calls counted apart; reference: a file built only into a reference program, which a test draws the original
+// through; types: a file that names the category's types or data, or includes its headers, and
 // calls nothing; unsupported: a file the port builds but never runs; sdk: the SDK's own units; glue: the port's.
-enum class Kind : uint8_t { transitional, reference, types, unsupported, sdk, glue };
+enum class Kind : uint8_t { transitional, list, reference, types, unsupported, sdk, glue };
 
 struct Category {
     std::string name;
@@ -430,6 +431,8 @@ bool read_policy(const std::string& path, Policy& policy, Failure& failure) {
         } else {
             if (value == "transitional")
                 file.kind = Kind::transitional;
+            else if (value == "list")
+                file.kind = Kind::list;
             else if (value == "reference")
                 file.kind = Kind::reference;
             else if (value == "types")
@@ -920,7 +923,7 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
     };
 
     struct Counts {
-        uint32_t transitional = 0, calls = 0, reference = 0, types = 0, unsupported = 0, sdk = 0, glue = 0,
+        uint32_t transitional = 0, calls = 0, list = 0, reference = 0, types = 0, unsupported = 0, sdk = 0, glue = 0,
                  unlisted = 0, called = 0, stale = 0;
     };
     std::vector<Counts> counts(category_count);
@@ -943,6 +946,7 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
                 ++c.transitional;
                 c.calls += use.calls;
                 break;
+            case Kind::list: ++c.list; break;
             case Kind::reference: ++c.reference; break;
             case Kind::types:
                 ++c.types;
@@ -972,11 +976,11 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
         const Counts& c = counts[k];
         clean = clean && c.unlisted == 0 && c.called == 0 && c.stale == 0;
         out += "seam " + policy.categories[k].name + " transitional " + std::to_string(c.transitional) + " calls " +
-               std::to_string(c.calls) + " reference " + std::to_string(c.reference) + " types " +
-               std::to_string(c.types) + " unsupported " + std::to_string(c.unsupported) + " sdk " +
-               std::to_string(c.sdk) + " glue " + std::to_string(c.glue) + " unlisted " + std::to_string(c.unlisted) +
-               " called " + std::to_string(c.called) + " stale " + std::to_string(c.stale) + " skipped " +
-               std::to_string(skipped) + "\n";
+               std::to_string(c.calls) + " list " + std::to_string(c.list) + " reference " +
+               std::to_string(c.reference) + " types " + std::to_string(c.types) + " unsupported " +
+               std::to_string(c.unsupported) + " sdk " + std::to_string(c.sdk) + " glue " + std::to_string(c.glue) +
+               " unlisted " + std::to_string(c.unlisted) + " called " + std::to_string(c.called) + " stale " +
+               std::to_string(c.stale) + " skipped " + std::to_string(skipped) + "\n";
     }
     return clean ? 0 : 1;
 }

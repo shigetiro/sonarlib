@@ -13,8 +13,14 @@
    changes and at each frame. A palette is copied when it loads, its entries in the host's byte order (decisions.md
    D16); an N64 palette is converted from RGBA5551 to RGB5A3 as it loads. Memory is read where the commands point, as
    given, with no rounding to the console's 32-byte alignment. No tile has mipmaps, and a tile not point sampled is
-   filtered linearly. emu64's debug flags (aflags) are left clear, as the game leaves them. Game thread, as the render
-   module's textures are. */
+   filtered linearly. emu64's debug flags (aflags) are left clear, as the game leaves them.
+   A copy the kit records from a GX list (emu64.h) writes a copy target kept for the memory it copies to: a texture of
+   its own for each texel pointer, size and read format. A tile that is not CI and whose texels, size and format are a
+   target's binds that target in place of its memory, which is then never read; a copy makes every tile bind again
+   from the next draw. A target is released after 30 frames with no copy into it and no tile binding it. A frame copy
+   on a wider display keeps the display's columns, so its target is wider than the tile, and a draw other than the
+   whole frame's rectangle reads its columns squeezed into the tile's. Game thread, as the render module's textures
+   are. */
 #ifndef SONAR_EMU64_TEXTURE_H
 #define SONAR_EMU64_TEXTURE_H
 

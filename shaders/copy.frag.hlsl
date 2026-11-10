@@ -46,12 +46,12 @@ uint4 read(int2 at, int offset) {
     if ((flags & copy_depth) != 0) {
         // Point sampled at the block's center, which lands on its bottom-right pixel.
         const int2 p = half_size ? origin + at * 2 + 1 : origin + at;
-        return depth_at(min(p.x, column_max), clamp(p.y + offset, row_min, row_max));
+        return depth_at(clamp(p.x, 0, column_max), clamp(p.y + offset, row_min, row_max));
     }
     if (!half_size)
-        return color_at(origin.x + at.x, clamp(origin.y + at.y + offset, row_min, row_max));
+        return color_at(clamp(origin.x + at.x, 0, column_max), clamp(origin.y + at.y + offset, row_min, row_max));
     // Sampled linearly at the block's center: the two rows around it, or the clamp's row alone.
-    const int x0 = origin.x + at.x * 2, x1 = min(x0 + 1, column_max);
+    const int x = origin.x + at.x * 2, x0 = clamp(x, 0, column_max), x1 = clamp(x + 1, 0, column_max);
     int lo = origin.y + at.y * 2 + offset, hi = lo + 1;
     if (lo < row_min)
         lo = hi = row_min;

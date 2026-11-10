@@ -6,6 +6,9 @@
 #include "texture.hpp"
 
 #include <sonar/emu64/emu64.h>
+#include <sonar/gx/copy.h>
+#include <sonar/gx/display_list.h>
+#include <sonar/gx/material.h>
 #include <sonar/render_capture.h>
 
 #include <cmath>
@@ -37,6 +40,45 @@ constexpr sl_anchor mark_anchor(uint32_t mark) {
 constexpr uint64_t joint_end = 1u << 23, instance_end = joint_end + (1u << 22), mesh_end = 1u << 24;
 constexpr uint64_t count_end = 1u << 24;
 constexpr uint32_t part_end = 1u << 24;
+
+// The BP registers a GX list the kit takes may write: those a copy reads and no draw after it does. The copy
+// filter's sample pattern (0x01 to 0x04), the source (0x49, 0x4A), the destination and its stride (0x4B, 0x4D), the
+// copy (0x52) and its vertical filter (0x53, 0x54). Any other would set GX's state for the draws after the list.
+bool copy_register(uint32_t reg) {
+    return (reg >= 0x01 && reg <= 0x04) || reg == 0x49 || reg == 0x4A || reg == 0x4B || reg == 0x4D ||
+           (reg >= 0x52 && reg <= 0x54);
+}
+
+// A list's decode: its own register state, and the copies it holds so far.
+struct ListDecode {
+    sl_gx_register_state state;
+    const void* (*memory)(void* user, uint32_t address, size_t size);
+    void* user;
+    sonar::Vector<Recorder::ListCopy>* copies;
+};
+
+// A BP write: a copy register's, and at BP 0x52 a copy to a texture in reach that does not clear, or nonzero.
+int list_bp(void* user, uint32_t value) {
+    ListDecode& d = *static_cast<ListDecode*>(user);
+    const uint32_t reg = value >> 24;
+    if (!copy_register(reg))
+        return 1;
+    sl_gx_register_bp_write(&d.state, value);
+    if (reg != 0x52)
+        return 0;
+    sl_gx_copy copy{};
+    if (((value >> 11) & 1u) != 0 ||
+        sl_gx_copy_decode(&d.state, frame_width, frame_height, &copy) != SL_GX_COPY_TEXTURE)
+        return 1;
+    const void* texels = d.memory(d.user, copy.address, copy.bytes);
+    return texels && d.copies->push_back({copy, texels}) ? 0 : 1;
+}
+
+// Draws, CP and XF writes: nonzero, refusing the list.
+int list_draw(void*, const sl_gx_draw*) { return 1; }
+int list_cp(void*, uint32_t, uint32_t) { return 1; }
+int list_xf(void*, uint32_t, const void*, uint32_t) { return 1; }
+int list_xf_indexed(void*, uint32_t, uint32_t, uint32_t, const void*, uint32_t) { return 1; }
 
 // A draw's label: the host address of the command that drew it (sl_frame_label).
 uint64_t label(const sl_emu64_gfx* gfx) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(gfx)); }
@@ -188,6 +230,11 @@ Recorder::Recorder(sl_frame* frame, sl_emu64_textures* textures) : frame_(frame)
 
 void Recorder::set_widening(float widening) { widening_ = widening > 1.0f ? widening : 1.0f; }
 
+void Recorder::set_memory(const void* (*memory)(void* user, uint32_t address, size_t size), void* user) {
+    memory_ = memory;
+    memory_user_ = user;
+}
+
 void Recorder::set_clear(const sl_vec4& color, float depth) {
     clear_pending_ = true;
     clear_color_ = color;
@@ -271,29 +318,120 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
         if (!(mark & SL_EMU64_ANCHOR_FRAME))
             d.flags |= SL_VIEW_2D;
     }
-    // The copy clear is the display's, as GX clears the rectangle the copy reads whatever the viewport and scissor:
-    // a view of its own before the task's first, stretched, with no draws. One core refuses leaves it to the next.
-    if (clear_pending_) {
-        sl_view_desc clear{};
-        clear.target = SL_TARGET_MAIN;
-        clear.camera.view = sl_mat34_identity();
-        clear.camera.projection = sl_mat44_identity();
-        clear.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
-        clear.clear_color = clear_color_;
-        clear.clear_depth = clear_depth_;
-        clear.anchor = SL_ANCHOR_STRETCH;
-        if (sl_frame_view(frame_, &clear).id == 0) {
-            ++counts_.views_over;
-            return false;
-        }
-        clear_pending_ = false;
-    }
+    if (!clear_view())
+        return false;
     view_ = sl_frame_view(frame_, &d);
     if (view_.id == 0) {
         ++counts_.views_over;
         return false;
     }
     return true;
+}
+
+// The copy clear is the display's, as GX clears the rectangle the copy reads whatever the viewport and scissor:
+// a view of its own before the task's first, stretched, with no draws. One core refuses, counted in views_over,
+// leaves it to the next.
+bool Recorder::clear_view() {
+    if (!clear_pending_)
+        return true;
+    sl_view_desc clear{};
+    clear.target = SL_TARGET_MAIN;
+    clear.camera.view = sl_mat34_identity();
+    clear.camera.projection = sl_mat44_identity();
+    clear.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    clear.clear_color = clear_color_;
+    clear.clear_depth = clear_depth_;
+    clear.anchor = SL_ANCHOR_STRETCH;
+    if (sl_frame_view(frame_, &clear).id == 0) {
+        ++counts_.views_over;
+        return false;
+    }
+    clear_pending_ = false;
+    return true;
+}
+
+// A copy's view, after the frame's draws so far and the pending clear's: the main target, the whole display,
+// stretched, with no draws. The draws after it start a new view. False, counted in views_over, when core refuses
+// it.
+bool Recorder::copy_view(sl_view& out) {
+    out = sl_view{};
+    if (!clear_view())
+        return false;
+    sl_view_desc d{};
+    d.target = SL_TARGET_MAIN;
+    d.camera.view = sl_mat34_identity();
+    d.camera.projection = sl_mat44_identity();
+    d.anchor = SL_ANCHOR_STRETCH;
+    out = sl_frame_view(frame_, &d);
+    dirty_ = true;
+    if (out.id == 0) {
+        ++counts_.views_over;
+        return false;
+    }
+    return true;
+}
+
+// A list the game built, which emu64 hands GXCallDisplayList, read once as data (rendering.md, Retained models):
+// the GPU's bytes, its length rounded down to 32, decoded by formats/gx into a register state of the list's own,
+// emu64_init's RGBA6_Z24 pixel format its one register set. Its copies are recorded as core's, in its order, once
+// the whole list has decoded. Anything else it does refuses the whole list, recording nothing, counted in refused.
+void Recorder::gx_list(const Replay&, const GxList& list) {
+    list_copies_.clear();
+    ListDecode d{};
+    sl_gx_register_state_init(&d.state);
+    d.state.bp[0x43] = SL_GX_PF_RGBA6_Z24;
+    d.memory = memory_;
+    d.user = memory_user_;
+    d.copies = &list_copies_;
+    sl_gx_dl_callbacks callbacks{};
+    callbacks.user = &d;
+    callbacks.draw = list_draw; // before any array is read, so memory stays NULL
+    callbacks.bp = list_bp;
+    callbacks.cp = list_cp;
+    callbacks.xf = list_xf;
+    callbacks.xf_indexed = list_xf_indexed;
+    sl_gx_vertex_state vertices{};
+    if (!memory_ || !list.address ||
+        sl_gx_dl_decode(list.address, list.length & ~uint32_t{31}, &vertices, &callbacks, nullptr, 0, nullptr) !=
+            SL_GX_DL_OK) {
+        ++counts_.refused;
+        return;
+    }
+    for (const ListCopy& c : list_copies_)
+        record_copy(c);
+}
+
+// A list's copy, into its memory's copy target (texture.hpp), in a view of its own. On a wider display a frame copy,
+// a whole copy of the whole frame, copies the display's columns: its target is that wide, its source the columns
+// beside the frame's too, which its stretched view reads from the display's first column to its last.
+void Recorder::record_copy(const ListCopy& c) {
+    sl_copy_desc d = c.copy.desc;
+    uint32_t columns = c.copy.width;
+    if (widening_ > 1.0f && !(d.flags & SL_COPY_HALF) && d.source.x == 0 && d.source.y == 0 &&
+        d.source.width == frame_width && d.source.height == frame_height) {
+        const uint32_t display = static_cast<uint32_t>(std::lround(frame_width * widening_)) & ~1u;
+        if (display > frame_width) {
+            columns = display;
+            d.source.x = -static_cast<int32_t>((display - frame_width) / 2);
+            d.source.width = display;
+        }
+    }
+    if (!copy_view(d.view))
+        return;
+    d.texture = copy_target(*textures_, c.texels, c.copy.width, c.copy.height, c.copy.read_format, columns);
+    if (d.texture.id == 0 || sl_frame_copy(frame_, &d) != SL_OK)
+        ++counts_.refused;
+}
+
+// Whether a rectangle covers the whole frame in a view of the frame's whole width, which a wider display stretches.
+bool Recorder::whole_frame(const Replay& replay, float x0, float y0, float x1, float y1) const {
+    if (x0 != 0.0f || y0 != 0.0f || x1 < static_cast<float>(frame_width) || y1 < static_cast<float>(frame_height))
+        return false;
+    float ortho_mtx[4][4];
+    ortho(ortho_mtx);
+    sl_view_desc d;
+    return describe(sl_mat34_identity(), ortho_mtx, 1, replay.viewport(), replay.scissor(), d) &&
+           sl_view_spans_width(&d, frame_width);
 }
 
 // The view of V and emu64's projection, appended before the first draw after a change or an NDC view, and for a 2D
@@ -649,6 +787,10 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
         y0 = yh;
         x1 = xl;
         y1 = yl;
+        // A rectangle of the whole frame from a frame copy, the copy's own picture drawn back, is stretched whatever
+        // the mark: its texture coordinates over the tile's columns then cover the copy's, one for one.
+        if (binds_frame_copy(*textures_, tile) && whole_frame(replay, x0, y0, x1, y1))
+            mark = SL_ANCHOR_STRETCH;
     } else {
         // dl_G_FILLRECT's fill_rectangle(x1, y1, x0, y0): Gfillrect2's x1 and y1 in w1 bits 14-23 and 2-11, its x0
         // and y0 in w0's.
@@ -662,15 +804,8 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
         }
         // A fill of the whole frame, a fade or a clear, in a view of the frame's whole width covers a wider display:
         // it is stretched, whatever the mark, which the draws after it go back to.
-        if (x0 == 0.0f && y0 == 0.0f && x1 >= static_cast<float>(frame_width) &&
-            y1 >= static_cast<float>(frame_height)) {
-            float ortho_mtx[4][4];
-            ortho(ortho_mtx);
-            sl_view_desc d;
-            if (describe(sl_mat34_identity(), ortho_mtx, 1, replay.viewport(), replay.scissor(), d) &&
-                sl_view_spans_width(&d, frame_width))
-                mark = SL_ANCHOR_STRETCH;
-        }
+        if (whole_frame(replay, x0, y0, x1, y1))
+            mark = SL_ANCHOR_STRETCH;
     }
     if (!ndc_view(replay, mark))
         return;

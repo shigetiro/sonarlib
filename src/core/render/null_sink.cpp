@@ -451,7 +451,9 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         const uint32_t w = whole ? width_ : c.source.width, h = whole ? height_ : c.source.height;
         const bool half = (c.flags & SL_COPY_HALF) != 0;
         const char* problem = nullptr;
-        if (x < 0 || y < 0 || x + w > width_ || y + h > height_)
+        // The rows inside the main target; the columns may lie past the frame's sides while one is inside, for a
+        // copy of a wider display's (rendering.md, Copies).
+        if (y < 0 || y + h > height_ || x >= int64_t{width_} || x + w <= 0)
             problem = "outside the main target";
         else if (h == 0 || (half && (w < 2 || h < 2)))
             problem = "empty or too small to halve";

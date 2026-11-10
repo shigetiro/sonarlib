@@ -1138,9 +1138,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result set_aspect(uint32_t width, uint32_t height) override;
     sl_result set_ui_scale(uint32_t percent) override;
     sl_result set_safe_area(uint32_t width, uint32_t height) override;
+    // While the target follows a window, its settings choose the chain (present()). A chain set here averages
+    // nothing down: supersampling is a followed window's.
     sl_result set_post(const sl_post_desc& post) override {
+        if (following())
+            return SL_ERROR_BUSY;
         if (post_)
-            post_->set(post);
+            post_->set(post, false);
         return SL_OK;
     }
     // Each window's present: the main target into its letterbox, through the post chain. Main thread.
@@ -1420,8 +1424,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // the windows at it. False, keeping the old target, when the GPU cannot make it.
     bool apply_target(uint32_t scale, uint32_t display_width);
     // The render scale and display width that follow a window (WindowSystem::followed): the window's aspect ratio
-    // while widescreen, and its scale or, for 0, the smallest that covers the target's letterbox in the window.
-    // Both stay as they are for a window that never had a size.
+    // while widescreen, and the scale its settings ask for (window_scale, render/place.hpp). Both stay as they are
+    // for a window that never had a size.
     void follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const;
     // The widest display at a render scale: the logical width plus the even number of columns that fit.
     uint32_t widest(uint32_t scale) const { return width_ + (max_size / scale - width_) / 2 * 2; }
@@ -1953,7 +1957,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     post_ = mem_new<PostChain>(*device_);
     if (post_) {
         (void)post_->init();
-        post_->set(desc.post);
+        post_->set(desc.post, false);
     } else {
         SL_WARN("render", "the GPU sink has no post chain: windows show the target bilinear");
     }
@@ -3380,11 +3384,11 @@ void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint
         return;
     // The largest scale at which the logical size fits. init() checked the logical size, so it is at least 1.
     const uint32_t most = std::min({max_scale, max_size / width_, max_size / height_});
-    uint32_t display = window_columns(window.width, window.height, window.widescreen);
-    uint32_t wanted = window.render_scale;
-    if (!wanted) // the smallest at which the target's height covers its letterbox's in the window
-        wanted = (letterbox(display, height_, window.width, window.height).height + height_ - 1) / height_;
-    *scale = std::clamp(wanted, uint32_t{1}, most);
+    const uint32_t display = window_columns(window.width, window.height, window.widescreen);
+    // The render scale setting, the smallest that covers the letterbox, or supersampling's multiple of that, which
+    // gives way while the display's columns do not fit a target at it.
+    *scale = window_scale(height_, letterbox(display, height_, window.width, window.height).height, window.render_scale,
+                          window.supersampling, most, max_size / display);
     // The scale is kept and the aspect gives way: the window's letterbox shows bars beside a narrower target.
     *display_width = std::min(display, widest(*scale));
 }
@@ -3662,6 +3666,10 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         const bool logical = !window.safe_width && window.safe_height;
         asked_safe_width_ = logical ? width_ : window.safe_width;
         asked_safe_height_ = logical ? height_ : window.safe_height;
+        // And the post chain, with the average a supersampled target is shown through, from each window's next
+        // present: the chain is kept the same way.
+        if (post_)
+            post_->set(window.post, window.supersampling > 1);
     }
     pending_scale_ = pending_display_ = 0;
     // The 2D's place for this present and the windows' layers after it, on the display the target has now.

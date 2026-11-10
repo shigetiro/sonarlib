@@ -128,8 +128,9 @@ bool PostChain::init() {
     return ready_;
 }
 
-void PostChain::set(const sl_post_desc& post) {
+void PostChain::set(const sl_post_desc& post, bool average) {
     post_ = post;
+    average_ = average;
     if (post_.sharpen == SL_SHARPEN_NONE)
         release_intermediates();
     if (post_.antialias == SL_ANTIALIAS_NONE)
@@ -304,18 +305,21 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture*
     const bool antialias = post_.antialias != SL_ANTIALIAS_NONE;
     const bool ultra = post_.antialias == SL_ANTIALIAS_SMAA_ULTRA;
     const bool sharpen = post_.sharpen == SL_SHARPEN_RCAS;
-    if (!ready_ || (!antialias && post_.upscale == SL_UPSCALE_BILINEAR && !sharpen))
+    if (!ready_)
         return false;
     const gpu::TextureDesc& source = device_.texture_desc(image);
     const uint32_t sw = source.width, sh = source.height;
     const Letterbox box = letterbox(sw, sh, width, height);
     if (!box.width || !box.height)
         return false;
-    ++draws_;
-    // EASU only upscales.
+    // EASU only upscales, and a supersampled target is averaged down whatever the upscale.
+    const bool smaller = box.width < sw || box.height < sh;
     sl_upscale upscale = post_.upscale;
-    if (upscale == SL_UPSCALE_FSR1 && (box.width < sw || box.height < sh))
+    if (smaller && (average_ || upscale == SL_UPSCALE_FSR1))
         upscale = SL_UPSCALE_AREA;
+    if (!antialias && upscale == SL_UPSCALE_BILINEAR && !sharpen)
+        return false;
+    ++draws_;
     const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
     const gpu::Format target_format = device_.texture_desc(target).format;
 

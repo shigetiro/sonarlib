@@ -1,6 +1,9 @@
 // Synthetic scenes (validation.md, Synthetic scenes): each scene draws one targeted case through the C API into the
 // GPU sink's main target, which is read back and compared with the scene's golden, tests/scenes/goldens/<name>.png.
 //
+// A scene shown in a window (SCENE_SHOWN) is compared by what the window showed of it instead: the main target through
+// the post chain the window's settings choose, at the window's resolution.
+//
 // The backend comes from SONAR_SCENE_BACKEND: sdlgpu (the default) or gl, which is not built yet. A scene that
 // differs writes what it drew and a picture of the difference below the build's scenes/<backend>/ directory.
 // SONAR_SCENES_UPDATE=1 writes the goldens instead; a new or changed golden is reviewed by eye before it is committed.
@@ -29,6 +32,13 @@ struct Tolerance {
 // Starts sonarlib with the GPU sink at the render scale, calls draw, which must present at least once, and compares
 // the main target, scale times the logical size a side, with the golden.
 void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale = 1);
+
+// Starts sonarlib with the window system, as gpu_window does, and the GPU sink, overrides each "key=value" of
+// `settings` (sl_settings_override), and makes a virtual window of the size given, bound to the video settings. It
+// begins the window's frame, calls draw, presents the window and compares what it showed with the golden. Nothing
+// opens on the desktop: a virtual window has no platform window.
+void run_shown(const char* name, Tolerance tolerance, void (*draw)(), uint32_t window_width, uint32_t window_height,
+               std::initializer_list<const char*> settings);
 
 // ---- Drawing helpers ----------------------------------------------------------------------------------------
 
@@ -96,4 +106,14 @@ void frame(F&& record) {
 #define SCENE_SCALED(name, scale, ...)                                                                                 \
     TEST_CASE("scene " #name " x" #scale) {                                                                            \
         ::sonar::scenes::run(#name "_x" #scale, ::sonar::scenes::Tolerance{__VA_ARGS__}, &sl_scene_##name, scale);     \
+    }
+
+// Shows scene `name` in a virtual window of window_width x window_height pixels under the settings given, each a
+// "key=value" string, as the test case "scene <name> <mode>", against the golden <name>_<mode>.png: what the window
+// showed, at the tolerance a scene has when it gives none. It follows the scene's draw, static void sl_scene_<name>(),
+// in the same file.
+#define SCENE_SHOWN(name, mode, window_width, window_height, ...)                                                      \
+    TEST_CASE("scene " #name " " #mode) {                                                                              \
+        ::sonar::scenes::run_shown(#name "_" #mode, ::sonar::scenes::Tolerance{}, &sl_scene_##name, window_width,      \
+                                   window_height, {__VA_ARGS__});                                                      \
     }

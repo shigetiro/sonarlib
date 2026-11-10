@@ -99,6 +99,11 @@ constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* render_scale = "sonar.video.render_scale";
 constexpr const char* ui_scale = "sonar.video.ui_scale";
 constexpr const char* safe_area = "sonar.video.safe_area";
+constexpr const char* antialiasing = "sonar.video.antialiasing";
+constexpr const char* upscale = "sonar.video.upscale";
+constexpr const char* sharpen = "sonar.video.sharpen";
+constexpr const char* sharpness = "sonar.video.sharpness";
+constexpr const char* supersampling = "sonar.video.supersampling";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -116,6 +121,21 @@ constexpr int64_t max_ui_scale = 100;
 constexpr const char* safe_area_names[] = {"frame", "16x9", "21x9", "display"};
 constexpr uint32_t safe_area_count = std::size(safe_area_names);
 constexpr uint32_t safe_area_default = 1;
+// The picture's choices, read by name (read_choice): each list is its enum's values in order, the first its default.
+constexpr const char* antialiasing_names[] = {"off", "smaa", "smaa_ultra"};
+constexpr const char* upscale_names[] = {"bilinear", "point", "sharp_bilinear", "area", "bicubic", "fsr1"};
+constexpr const char* sharpen_names[] = {"off", "rcas"};
+static_assert(SL_ANTIALIAS_NONE == 0 && SL_ANTIALIAS_SMAA == 1 && SL_ANTIALIAS_SMAA_ULTRA == 2);
+static_assert(SL_UPSCALE_BILINEAR == 0 && SL_UPSCALE_POINT == 1 && SL_UPSCALE_SHARP_BILINEAR == 2 &&
+              SL_UPSCALE_AREA == 3 && SL_UPSCALE_BICUBIC == 4 && SL_UPSCALE_FSR1 == 5);
+static_assert(SL_SHARPEN_NONE == 0 && SL_SHARPEN_RCAS == 1);
+constexpr uint32_t antialiasing_count = std::size(antialiasing_names);
+constexpr uint32_t upscale_count = std::size(upscale_names);
+constexpr uint32_t sharpen_count = std::size(sharpen_names);
+constexpr int64_t min_sharpness = 1; // sl_post_desc's sharpness, in percent; its 0, the default, is not offered
+constexpr int64_t max_sharpness = 100;
+constexpr int64_t default_sharpness = 87;
+constexpr int64_t max_supersampling = 4; // a side
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -246,10 +266,44 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::safe_area).id)
+    if (!sl_settings_find(video_key::safe_area).id) {
+        const sl_result result =
+            register_choice(video_key::safe_area, "HUD safe area", safe_area_names, safe_area_count, safe_area_default,
+                            "How far toward the sides of a wide display the HUD's edges go");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::antialiasing).id) {
+        const sl_result result = register_choice(video_key::antialiasing, "Anti-aliasing", antialiasing_names,
+                                                 antialiasing_count, 0, "Smooths edges after the frame is drawn");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::upscale).id) {
+        const sl_result result = register_choice(video_key::upscale, "Scaling filter", upscale_names, upscale_count, 0,
+                                                 "How the frame is scaled to the window's size");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::sharpen).id) {
+        const sl_result result = register_choice(video_key::sharpen, "Sharpening", sharpen_names, sharpen_count, 0,
+                                                 "Sharpens the frame after it is scaled");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::sharpness).id) {
+        const sl_result result =
+            register_int(video_key::sharpness, "Sharpness", "The strength of sharpening, in percent", default_sharpness,
+                         min_sharpness, max_sharpness);
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::supersampling).id)
         return SL_OK;
-    return register_choice(video_key::safe_area, "HUD safe area", safe_area_names, safe_area_count, safe_area_default,
-                           "How far toward the sides of a wide display the HUD's edges go");
+    return register_int(video_key::supersampling, "Supersampling",
+                        "Draws the game at this many times the window's resolution a side and averages it down; 1 is "
+                        "off",
+                        1, 1, max_supersampling);
 }
 
 // A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
@@ -280,6 +334,17 @@ void read_safe_area(const char* name, uint32_t* width, uint32_t* height) {
         return;
     *width = w;
     *height = h;
+}
+
+// A picture setting's chosen name as its place in `names`, the mode's value: 0, the list's first, for a name that
+// is not in it and for a setting that is not registered. A port that registered the setting first may list fewer
+// modes, or list them in another order.
+uint32_t read_choice(sl_setting setting, const char* const* names, uint32_t count) {
+    const char* const name = setting.id ? sl_settings_choice_name(setting, sl_settings_get_choice(setting)) : nullptr;
+    for (uint32_t i = 0; name && i < count; ++i)
+        if (!std::strcmp(name, names[i]))
+            return i;
+    return 0;
 }
 
 // A limiter's rate in whole Hz, rounded, at most max_frame_limit; 0 for none.
@@ -982,6 +1047,7 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     apply_video_pacing();
     apply_video_interpolation();
     apply_video_resolution();
+    apply_video_picture();
     // The display, from the bind: a frame recorded before the window's first frame_begin asks for it too.
     if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height)
         set_display(now.pixel_width, now.pixel_height, widescreen_);
@@ -1001,6 +1067,12 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::ui_scale)) ||
              same(setting, sl_settings_find(video_key::safe_area)))
         apply_video_resolution();
+    else if (same(setting, sl_settings_find(video_key::antialiasing)) ||
+             same(setting, sl_settings_find(video_key::upscale)) ||
+             same(setting, sl_settings_find(video_key::sharpen)) ||
+             same(setting, sl_settings_find(video_key::sharpness)) ||
+             same(setting, sl_settings_find(video_key::supersampling)))
+        apply_video_picture();
 }
 
 void WindowSystem::apply_video_mode() {
@@ -1054,6 +1126,24 @@ void WindowSystem::apply_video_resolution() {
     read_safe_area(safe.id ? sl_settings_choice_name(safe, sl_settings_get_choice(safe))
                            : safe_area_names[safe_area_default],
                    &safe_width_, &safe_height_);
+}
+
+void WindowSystem::apply_video_picture() {
+    const sl_setting sharpness = sl_settings_find(video_key::sharpness);
+    const sl_setting factor = sl_settings_find(video_key::supersampling);
+    post_.antialias = static_cast<sl_antialias>(
+        read_choice(sl_settings_find(video_key::antialiasing), antialiasing_names, antialiasing_count));
+    post_.upscale =
+        static_cast<sl_upscale>(read_choice(sl_settings_find(video_key::upscale), upscale_names, upscale_count));
+    post_.sharpen =
+        static_cast<sl_sharpen>(read_choice(sl_settings_find(video_key::sharpen), sharpen_names, sharpen_count));
+    // A port that registered either first may give it another range.
+    post_.sharpness =
+        static_cast<float>(std::clamp<int64_t>(sharpness.id ? sl_settings_get_int(sharpness) : default_sharpness,
+                                               min_sharpness, max_sharpness)) /
+        100.0f;
+    supersampling_ =
+        factor.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(factor), 1, max_supersampling)) : 1;
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1113,6 +1203,8 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.ui_scale = ui_scale_;
         followed_.safe_width = safe_width_;
         followed_.safe_height = safe_height_;
+        followed_.post = post_;
+        followed_.supersampling = supersampling_;
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);

@@ -1,7 +1,8 @@
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
 // with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
 // gets, and the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the
-// window system's back, the pointer, and a device script's close; interpolation off, with the null sink's frames.
+// window system's back, the pointer, and a device script's close; interpolation off, with the null sink's frames;
+// and what a bound window's frames record of the settings for the GPU sink.
 // Needs no display server.
 #include "runtime/window.hpp"
 
@@ -1960,6 +1961,214 @@ TEST_CASE("window: the 2D settings") {
     CHECK_EQ(followed.ui_scale, 100u);
     CHECK_EQ(followed.safe_width, 0u);
     CHECK_EQ(followed.safe_height, 0u);
+    sl_shutdown();
+}
+
+TEST_CASE("window: the picture settings") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // The three choices, each with its first name its default, and the two numbers.
+    const char* const antialiasing_names[] = {"off", "smaa", "smaa_ultra"};
+    const char* const upscale_names[] = {"bilinear", "point", "sharp_bilinear", "area", "bicubic", "fsr1"};
+    const char* const sharpen_names[] = {"off", "rcas"};
+    const auto choice = [](const char* key, const char* label, const char* help, const char* const* names,
+                           uint32_t count) {
+        const sl_setting setting = sl_settings_find(key);
+        REQUIRE(setting.id != 0);
+        sl_setting_info info{};
+        REQUIRE_EQ(sl_settings_get_info(setting, &info), SL_OK);
+        CHECK_EQ(info.type, SL_SETTING_CHOICE);
+        CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+        CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+        CHECK_EQ(std::strcmp(info.label, label), 0);
+        CHECK_EQ(std::strcmp(info.help, help), 0);
+        REQUIRE_EQ(info.choice_count, count);
+        for (uint32_t i = 0; i < count; ++i)
+            CHECK_EQ(std::strcmp(sl_settings_choice_name(setting, i), names[i]), 0);
+        CHECK_EQ(sl_settings_get_choice(setting), 0u);
+        return setting;
+    };
+    const auto number = [](const char* key, const char* label, const char* help, int64_t least, int64_t most,
+                           int64_t initial) {
+        const sl_setting setting = sl_settings_find(key);
+        REQUIRE(setting.id != 0);
+        sl_setting_info info{};
+        REQUIRE_EQ(sl_settings_get_info(setting, &info), SL_OK);
+        CHECK_EQ(info.type, SL_SETTING_INT);
+        CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+        CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+        CHECK_EQ(std::strcmp(info.label, label), 0);
+        CHECK_EQ(std::strcmp(info.help, help), 0);
+        CHECK_EQ(info.min_int, least);
+        CHECK_EQ(info.max_int, most);
+        CHECK_EQ(sl_settings_get_int(setting), initial);
+        CHECK_EQ(sl_settings_set_int(setting, least - 1), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_settings_set_int(setting, most + 1), SL_ERROR_INVALID_ARGUMENT);
+        return setting;
+    };
+    const sl_setting antialiasing = choice("sonar.video.antialiasing", "Anti-aliasing",
+                                           "Smooths edges after the frame is drawn", antialiasing_names, 3);
+    const sl_setting upscale = choice("sonar.video.upscale", "Scaling filter",
+                                      "How the frame is scaled to the window's size", upscale_names, 6);
+    const sl_setting sharpen =
+        choice("sonar.video.sharpen", "Sharpening", "Sharpens the frame after it is scaled", sharpen_names, 2);
+    const sl_setting sharpness =
+        number("sonar.video.sharpness", "Sharpness", "The strength of sharpening, in percent", 1, 100, 87);
+    const sl_setting supersampling = number(
+        "sonar.video.supersampling", "Supersampling",
+        "Draws the game at this many times the window's resolution a side and averages it down; 1 is off", 1, 4, 1);
+
+    // What the bound window's frames record of them for the GPU sink: by default today's picture.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.post.antialias, SL_ANTIALIAS_NONE);
+    CHECK_EQ(followed.post.upscale, SL_UPSCALE_BILINEAR);
+    CHECK_EQ(followed.post.sharpen, SL_SHARPEN_NONE);
+    CHECK_EQ(followed.post.sharpness, 0.87f);
+    CHECK_EQ(followed.supersampling, 1u);
+
+    // A change is recorded by the next frame's begin, not before.
+    REQUIRE_EQ(sl_settings_set_text(antialiasing, "smaa"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(upscale, "fsr1"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sharpen, "rcas"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sharpness, 50), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(supersampling, 3), SL_OK);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.post.antialias, SL_ANTIALIAS_NONE);
+    CHECK_EQ(followed.post.upscale, SL_UPSCALE_BILINEAR);
+    CHECK_EQ(followed.post.sharpen, SL_SHARPEN_NONE);
+    CHECK_EQ(followed.post.sharpness, 0.87f);
+    CHECK_EQ(followed.supersampling, 1u);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.post.antialias, SL_ANTIALIAS_SMAA);
+    CHECK_EQ(followed.post.upscale, SL_UPSCALE_FSR1);
+    CHECK_EQ(followed.post.sharpen, SL_SHARPEN_RCAS);
+    CHECK_EQ(followed.post.sharpness, 0.5f);
+    CHECK_EQ(followed.supersampling, 3u);
+
+    // Each name is its mode.
+    const sl_antialias antialias_modes[] = {SL_ANTIALIAS_NONE, SL_ANTIALIAS_SMAA, SL_ANTIALIAS_SMAA_ULTRA};
+    for (uint32_t i = 0; i < 3; ++i) {
+        REQUIRE_EQ(sl_settings_set_text(antialiasing, antialiasing_names[i]), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.post.antialias, antialias_modes[i]);
+    }
+    const sl_upscale upscale_modes[] = {SL_UPSCALE_BILINEAR, SL_UPSCALE_POINT,   SL_UPSCALE_SHARP_BILINEAR,
+                                        SL_UPSCALE_AREA,     SL_UPSCALE_BICUBIC, SL_UPSCALE_FSR1};
+    for (uint32_t i = 0; i < 6; ++i) {
+        REQUIRE_EQ(sl_settings_set_text(upscale, upscale_names[i]), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.post.upscale, upscale_modes[i]);
+    }
+    const sl_sharpen sharpen_modes[] = {SL_SHARPEN_NONE, SL_SHARPEN_RCAS};
+    for (uint32_t i = 0; i < 2; ++i) {
+        REQUIRE_EQ(sl_settings_set_text(sharpen, sharpen_names[i]), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.post.sharpen, sharpen_modes[i]);
+    }
+    for (const int64_t factor : {1, 2, 4}) {
+        REQUIRE_EQ(sl_settings_set_int(supersampling, factor), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.supersampling, static_cast<uint32_t>(factor));
+    }
+    sl_shutdown();
+
+    // A port that registered them first keeps its own. Its modes are read by their names, in whatever order it
+    // lists them, a name of no mode as off, and as bilinear for the filter; its sharpness and its factor are held to
+    // what the chain and the target take.
+    start();
+    const auto register_choice = [](const char* key, const char* const* names, uint32_t count) {
+        sl_setting_desc mine{};
+        mine.key = key;
+        mine.type = SL_SETTING_CHOICE;
+        mine.apply = SL_SETTING_APPLY_FRAME;
+        mine.label = "Mine";
+        mine.choices = names;
+        mine.choice_count = count;
+        sl_setting registered{};
+        REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    };
+    const auto register_number = [](const char* key, int64_t most) {
+        sl_setting_desc mine{};
+        mine.key = key;
+        mine.type = SL_SETTING_INT;
+        mine.apply = SL_SETTING_APPLY_FRAME;
+        mine.label = "Mine";
+        mine.min_int = 0;
+        mine.max_int = most;
+        sl_setting registered{};
+        REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    };
+    const char* const my_antialiasing[] = {"smaa_ultra", "fxaa", "off"};
+    const char* const my_upscale[] = {"fsr1", "lanczos", "point"};
+    const char* const my_sharpen[] = {"rcas", "cas"};
+    register_choice("sonar.video.antialiasing", my_antialiasing, 3);
+    register_choice("sonar.video.upscale", my_upscale, 3);
+    register_choice("sonar.video.sharpen", my_sharpen, 2);
+    register_number("sonar.video.sharpness", 400);
+    register_number("sonar.video.supersampling", 9);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    for (const char* key : {"sonar.video.antialiasing", "sonar.video.upscale", "sonar.video.sharpen",
+                            "sonar.video.sharpness", "sonar.video.supersampling"}) {
+        sl_setting_info info{};
+        REQUIRE_EQ(sl_settings_get_info(sl_settings_find(key), &info), SL_OK);
+        CHECK_EQ(std::strcmp(info.label, "Mine"), 0);
+    }
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.upscale"), &info), SL_OK);
+    CHECK_EQ(info.choice_count, 3u);
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.sharpness"), &info), SL_OK);
+    CHECK_EQ(info.max_int, int64_t{400});
+    // The other eight are registered beside them.
+    CHECK(sl_settings_find("sonar.video.render_scale").id != 0);
+    CHECK(sl_settings_find("sonar.video.safe_area").id != 0);
+
+    // Its defaults: each list's first name, a sharpness of 0 and a factor of 0.
+    present_frame(again);
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.post.antialias, SL_ANTIALIAS_SMAA_ULTRA);
+    CHECK_EQ(followed.post.upscale, SL_UPSCALE_FSR1);
+    CHECK_EQ(followed.post.sharpen, SL_SHARPEN_RCAS);
+    CHECK_EQ(followed.post.sharpness, 0.01f);
+    CHECK_EQ(followed.supersampling, 1u);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "fxaa"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.upscale"), "lanczos"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.sharpen"), "cas"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.sharpness"), 400), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.supersampling"), 9), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.post.antialias, SL_ANTIALIAS_NONE);
+    CHECK_EQ(followed.post.upscale, SL_UPSCALE_BILINEAR);
+    CHECK_EQ(followed.post.sharpen, SL_SHARPEN_NONE);
+    CHECK_EQ(followed.post.sharpness, 1.0f);
+    CHECK_EQ(followed.supersampling, 4u);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "off"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.upscale"), "point"), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.post.antialias, SL_ANTIALIAS_NONE);
+    CHECK_EQ(followed.post.upscale, SL_UPSCALE_POINT);
     sl_shutdown();
 }
 

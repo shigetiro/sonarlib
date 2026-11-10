@@ -3,7 +3,8 @@
 // cropped to the shown rectangle and written as PPM; frames.tsv and scenes.tsv list the frames and the scenes. A
 // scene never matched ends in SL_ERROR_NOT_FOUND after a stop, and each error of open, frame and serve. A run's
 // display (sl_goldens_display), a virtual window the main target follows: a capture widened by the columns it adds,
-// kept with widescreen off, at a render scale, and where a display is refused. Needs a GPU.
+// kept with widescreen off, at a render scale, the window's own pictures, and where a display is refused. Needs a
+// GPU.
 //
 // The display's cases start the window system, whose GPU device needs a video driver with Vulkan:
 // SONAR_GPU_TEST_VIDEO_DRIVER names one, else SDL's own choice runs (SDL_VIDEO_DRIVER). No window appears either
@@ -209,10 +210,10 @@ constexpr uint32_t display_width = 96;
 const char* const display_scenes = "wide scene=1 tick=2\nmiddle scene=2\n";
 
 // One run of eight frames, the first four with the display's clear and each one's own view cut to `cut`: scene
-// "wide" is frame 2 and "middle" frame 5. With a display when display_width is not 0, after the overrides. The
-// scenes' PPMs are left in dir/out.
+// "wide" is frame 2 and "middle" frame 5. With a display of width x height when width is not 0, after the overrides.
+// The scenes' PPMs are left in dir/out.
 void run(const std::filesystem::path& dir, uint32_t width, std::initializer_list<const char*> overrides,
-         sl_golden_rect shown, sl_rect cut) {
+         sl_golden_rect shown, sl_rect cut, uint32_t height = size) {
     const std::string scenes = write_scenes(dir, display_scenes);
     Library lib(SL_RENDER_SINK_GPU, width != 0);
     const Resources resources;
@@ -220,7 +221,7 @@ void run(const std::filesystem::path& dir, uint32_t width, std::initializer_list
         REQUIRE_EQ(sl_settings_override(assignment), SL_OK);
     REQUIRE_EQ(sl_goldens_open(scenes.c_str(), (dir / "out").string().c_str()), SL_OK);
     if (width)
-        REQUIRE_EQ(sl_goldens_display(width, size), SL_OK);
+        REQUIRE_EQ(sl_goldens_display(width, height), SL_OK);
     Game game(resources, 8, shown, {4, cut});
     CHECK_EQ(sl_goldens_serve(), SL_OK);
     game.join();
@@ -455,8 +456,9 @@ TEST_CASE("gpu goldens: widescreen off in a display keeps the capture") {
 
 TEST_CASE("gpu goldens: a display's render scale") {
     const std::filesystem::path dir = case_dir("display_scale");
-    // At scale 2 the logical frame is 128 x 128 and the display adds 64 pixels: shown is in the frame's pixels.
-    const sl_golden_rect shown = {16, 8, 96, 112};
+    // At scale 2 the logical frame is 128 x 128 pixels and the display adds 64. The shown rectangle is of the logical
+    // frame, as at any scale, and the capture writes twice its columns and rows.
+    const sl_golden_rect shown = {8, 4, 48, 56};
     run(dir, display_width, {"sonar.video.render_scale=2"}, shown, {8, 4, 48, 56});
     const Ppm cleared = read_ppm(dir / "out/wide.ppm");
     REQUIRE_EQ(cleared.width, 160u);
@@ -471,7 +473,58 @@ TEST_CASE("gpu goldens: a display's render scale") {
     REQUIRE_EQ(centered.width, 160u);
     CHECK_EQ(others(centered, 0, 32, 0, 0, 0), 0u);
     CHECK_EQ(others(centered, 128, 160, 0, 0, 0), 0u);
-    CHECK_EQ(read_file(dir / "out/scenes.tsv"), std::string("wide\t2\t16\t8\t96\t112\nmiddle\t5\t16\t8\t96\t112\n"));
+    // The line keeps the rectangle as it was given.
+    CHECK_EQ(read_file(dir / "out/scenes.tsv"), std::string("wide\t2\t8\t4\t48\t56\nmiddle\t5\t8\t4\t48\t56\n"));
+}
+
+TEST_CASE("gpu goldens: a display's window pictures") {
+    const sl_golden_rect whole = {0, 0, size, size};
+    struct Scene {
+        const char* name;
+        uint32_t frame;
+    };
+    const Scene scenes[] = {{"wide", 2}, {"middle", 5}};
+    const auto frame_of = [](const std::filesystem::path& dir, const Scene& scene) {
+        return dir / "out" / (std::string(scene.name) + ".ppm");
+    };
+    const auto window_of = [](const std::filesystem::path& dir, const Scene& scene) {
+        return dir / "out" / (std::string(scene.name) + ".window.ppm");
+    };
+
+    // A display of the logical size, at the defaults: the window shows the target a pixel for a pixel, so with the
+    // whole frame shown a scene's window picture is its image.
+    const std::filesystem::path same = case_dir("window_same");
+    run(same, size, {}, whole, {});
+    for (const Scene& scene : scenes) {
+        check_frame(read_ppm(window_of(same, scene)), scene.frame, whole);
+        CHECK(read_file(window_of(same, scene)) == read_file(frame_of(same, scene)));
+    }
+
+    // A display of twice the size, the target kept at the logical size and scaled by the point filter: the window's
+    // picture is the window's size, and each of the image's pixels is four of it.
+    const std::filesystem::path doubled = case_dir("window_doubled");
+    run(doubled, 2 * size, {"sonar.video.render_scale=1", "sonar.video.upscale=point"}, whole, {}, 2 * size);
+    for (const Scene& scene : scenes) {
+        const Ppm frame = read_ppm(frame_of(doubled, scene));
+        check_frame(frame, scene.frame, whole);
+        const Ppm window = read_ppm(window_of(doubled, scene));
+        REQUIRE_EQ(window.width, 2 * size);
+        REQUIRE_EQ(window.height, 2 * size);
+        uint32_t apart = 0;
+        for (uint32_t y = 0; y < window.height; ++y)
+            for (uint32_t x = 0; x < window.width; ++x)
+                for (uint32_t c = 0; c < 3; ++c)
+                    apart += channel(window, x, y, c) != channel(frame, x / 2, y / 2, c);
+        CHECK_EQ(apart, 0u);
+    }
+
+    // No display: nothing is presented, and no window picture is written.
+    const std::filesystem::path none = case_dir("window_none");
+    run(none, 0, {}, whole, {});
+    for (const Scene& scene : scenes) {
+        CHECK(std::filesystem::exists(frame_of(none, scene)));
+        CHECK(!std::filesystem::exists(window_of(none, scene)));
+    }
 }
 
 TEST_CASE("gpu goldens: a display is refused where it cannot be made") {

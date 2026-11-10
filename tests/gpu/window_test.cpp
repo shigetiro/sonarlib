@@ -3,7 +3,7 @@
 // sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post
 // chain's upscales and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame
 // presented as it was rendered with interpolation off, and the main target following the window bound to the
-// settings: its aspect and its render scale. Needs a GPU.
+// settings: its aspect, its render scale, the post chain and supersampling. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -1062,6 +1062,177 @@ TEST_CASE("gpu window: the 2D follows the settings") {
     REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
     CHECK_EQ(layout.safe_columns, 640u);
     CHECK_EQ(layout.ui_scale, 100u);
+}
+
+namespace {
+
+// A port's main loop showing one mesh, lit on a dark ground, in a window: the window's frame begins, the sink presents
+// the frame and the window presents the sink's target.
+class Shape {
+  public:
+    Shape(sl_mesh mesh, sl_vec4 light, sl_vec4 dark) : mesh_(mesh), material_(opaque()), light_(light), dark_(dark) {}
+
+    void pass(sl_window window) const {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc main = view(dark_);
+        draw(frame, sl_frame_view(frame, &main), mesh_, material_, light_);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    }
+
+  private:
+    sl_mesh mesh_;
+    sl_material material_;
+    sl_vec4 light_, dark_;
+};
+
+// A quad of four sloped edges, wound counter-clockwise.
+sl_mesh slopes() {
+    static const sl_vertex_attribute position[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    const float v[] = {-0.8f, -0.6f, 0.5f, 0.9f, -0.2f, 0.5f, 0.3f,  0.8f, 0.5f,
+                       -0.8f, -0.6f, 0.5f, 0.3f, 0.8f,  0.5f, -0.5f, 0.4f, 0.5f};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 6;
+    desc.vertex_stride = 12;
+    desc.attributes = position;
+    desc.attribute_count = 1;
+    desc.primitive = SL_PRIMITIVE_TRIANGLES;
+    desc.vertices = v;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("gpu window: the picture follows the settings") {
+    constexpr uint32_t width = 400, height = 300; // two and a half window pixels a texel at render scale 1
+    const sl_vec4 light{1.0f, 0.8f, 0.2f, 1.0f}, dark{0.05f, 0.1f, 0.3f, 1.0f};
+    // What a window that is not bound shows of the frame: by the chain the sink starts with, and by the one the
+    // settings below ask for, set by the call. The sharpness setting's default is 87 percent.
+    std::vector<Pixels> reference;
+    {
+        Library lib;
+        Library::start_render_at(160, 120);
+        const sl_window window = virtual_window(width, height);
+        const Shape scene(slopes(), light, dark);
+        scene.pass(window);
+        reference.emplace_back(window, width, height);
+        sl_post_desc chain{};
+        chain.antialias = SL_ANTIALIAS_SMAA;
+        chain.upscale = SL_UPSCALE_FSR1;
+        chain.sharpen = SL_SHARPEN_RCAS;
+        chain.sharpness = 0.87f;
+        REQUIRE_EQ(sl_render_set_post(&chain), SL_OK);
+        scene.pass(window);
+        reference.emplace_back(window, width, height);
+    }
+    const Pixels& plain = reference[0];
+    const Pixels& chained = reference[1];
+    CHECK(!(chained == plain));
+
+    Library lib;
+    Library::start_render_at(160, 120);
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 1), SL_OK);
+    const Shape scene(slopes(), light, dark);
+    scene.pass(window);
+    CHECK_TARGET(160, 120);
+    CHECK(Pixels(window, width, height) == plain);
+
+    // Set, the three are the next frame's: the window's present before the sink's shows the old picture, and the one
+    // after it the chain's.
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "smaa"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.upscale"), "fsr1"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.sharpen"), "rcas"), SL_OK);
+    present(window);
+    CHECK(Pixels(window, width, height) == plain);
+    scene.pass(window);
+    CHECK(Pixels(window, width, height) == chained);
+
+    // While it follows the window the sink refuses the call, after its check of the chain.
+    sl_post_desc valid{};
+    valid.upscale = SL_UPSCALE_POINT;
+    CHECK_EQ(sl_render_set_post(&valid), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_post(nullptr), SL_ERROR_BUSY);
+    sl_post_desc refused{};
+    refused.sharpness = 2.0f;
+    CHECK_EQ(sl_render_set_post(&refused), SL_ERROR_INVALID_ARGUMENT);
+    scene.pass(window);
+    CHECK(Pixels(window, width, height) == chained);
+
+    // With the window gone the sink keeps the chain it followed last, which another window shows, until the call asks
+    // again.
+    const sl_window other = virtual_window(width, height);
+    sl_window_destroy(window);
+    scene.pass(other);
+    CHECK(Pixels(other, width, height) == chained);
+    CHECK_EQ(sl_render_set_post(nullptr), SL_OK);
+    scene.pass(other);
+    CHECK(Pixels(other, width, height) == plain);
+}
+
+TEST_CASE("gpu window: supersampling multiplies the window's scale and averages down") {
+    Library lib;
+    Library::start_render_at(160, 120);
+    constexpr uint32_t width = 320, height = 240; // two window pixels a logical one
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting supersampling = sl_settings_find("sonar.video.supersampling");
+    const sl_setting render_scale = sl_settings_find("sonar.video.render_scale");
+    REQUIRE(supersampling.id != 0);
+    REQUIRE(render_scale.id != 0);
+    // White from the left edge to a quarter of the way into logical column 80, on black.
+    const Shape scene(quad(-1.0f, -1.0f, 80.25f / 80.0f - 1.0f, 1.0f), {1, 1, 1, 1}, {0, 0, 0, 1});
+    const auto scale = [] {
+        sl_target_layout layout{};
+        REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+        return layout.scale;
+    };
+    // At a scale of 4 the logical column 80 is the target's 320 to 323 and the edge stands at 321. The window's pixel
+    // 160 shows the columns 320 and 321, one white and one black, and its neighbours two of a kind.
+    const auto check_average = [&] {
+        const Pixels p(window, width, height);
+        for (const uint32_t y : {0u, 120u, 239u}) {
+            CHECK_PIXEL(p, 159, y, 255, 255, 255, 255);
+            const Rgba half = p.at(160, y);
+            CHECK(std::abs(half.r - 128) <= 2);
+            CHECK_EQ(half.g, half.r);
+            CHECK_EQ(half.b, half.r);
+            CHECK_EQ(half.a, 255);
+            CHECK_PIXEL(p, 161, y, 0, 0, 0, 255);
+        }
+    };
+
+    // The factor off: the smallest scale that covers the window.
+    scene.pass(window);
+    CHECK_EQ(scale(), 2u);
+    CHECK_TARGET(320, 240);
+
+    // A factor of 2 is twice the window's rows, from the present after the frame that applied it.
+    REQUIRE_EQ(sl_settings_set_int(supersampling, 2), SL_OK);
+    CHECK_EQ(scale(), 2u);
+    scene.pass(window);
+    CHECK_EQ(scale(), 4u);
+    CHECK_TARGET(640, 480);
+    check_average();
+
+    // The window decides, whatever the render scale says.
+    REQUIRE_EQ(sl_settings_set_int(render_scale, 1), SL_OK);
+    scene.pass(window);
+    CHECK_EQ(scale(), 4u);
+    CHECK_TARGET(640, 480);
+    check_average();
+
+    // Off again, the scale is the render scale's.
+    REQUIRE_EQ(sl_settings_set_int(supersampling, 1), SL_OK);
+    scene.pass(window);
+    CHECK_EQ(scale(), 1u);
+    CHECK_TARGET(160, 120);
 }
 
 #if SONAR_TEST_UI

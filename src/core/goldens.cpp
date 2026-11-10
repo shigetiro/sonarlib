@@ -2,7 +2,8 @@
 // main thread. One mutex guards the hand-off: the game thread posts a request and waits, the main thread takes it,
 // presents, reads back and writes, then marks it done. A request taken is always finished, so the game thread never
 // submits another frame before the one asked for is read back. A run's display is a virtual window bound to the
-// video settings, whose frame each capture begins so the main target follows it.
+// video settings, whose frame each capture begins so the main target follows it, and which each capture presents
+// for the scene's window picture.
 #include "fs/host_io.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
@@ -67,7 +68,7 @@ struct Goldens {
     sl_window display{}; // sl_goldens_display's virtual window; the zero handle with none
     fs::HostFile scenes_file;
     uint64_t scenes_offset = 0;
-    ByteBuffer pixels;
+    ByteBuffer pixels; // the main target's, then the display's window's
     ByteBuffer ppm;
 };
 
@@ -249,8 +250,65 @@ sl_result write_frame_line(Goldens& g, uint64_t frame, const sl_golden_key* keys
     return SL_OK;
 }
 
-// Presents the frame submitted last at alpha 1, reads it back, and writes each scene of the request. The main thread,
-// while the game thread waits.
+// Fills g.ppm with a binary PPM of width x height pixels: `rows` holds RGBA8 rows `stride` pixels apart, and each
+// row is taken from its pixel x on.
+sl_result make_ppm(Goldens& g, const uint8_t* rows, uint32_t stride, uint32_t x, uint32_t width, uint32_t height) {
+    char header[48];
+    const int header_size = std::snprintf(header, sizeof header, "P6\n%u %u\n255\n", width, height);
+    if (!g.ppm.resize(size_t(header_size) + size_t{width} * height * 3))
+        return SL_ERROR_OUT_OF_MEMORY;
+    std::memcpy(g.ppm.data(), header, size_t(header_size));
+    uint8_t* to = g.ppm.data() + header_size;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* from = rows + (size_t{y} * stride + x) * 4;
+        for (uint32_t i = 0; i < width; ++i, from += 4, to += 3) {
+            to[0] = from[0];
+            to[1] = from[1];
+            to[2] = from[2];
+        }
+    }
+    return SL_OK;
+}
+
+// Writes g.ppm as out_dir/<scene><suffix>.
+sl_result write_ppm(const Goldens& g, const Scene& scene, std::string_view suffix) {
+    String path;
+    if (!path_in(path, g, scene.name.view(), suffix))
+        return SL_ERROR_OUT_OF_MEMORY;
+    fs::HostFile file;
+    if (file.open_write(path.c_str()) != SL_OK || file.write_at(0, g.ppm.data(), g.ppm.size()) != SL_OK) {
+        SL_ERROR("goldens", "cannot write %s", path.c_str());
+        return SL_ERROR_IO;
+    }
+    return SL_OK;
+}
+
+// Presents the display's window at alpha 1 and writes what it showed, the whole of it, as each scene's window
+// picture.
+sl_result capture_window(Goldens& g, uint64_t frame, const uint32_t* scenes, size_t count) {
+    sl_window_info info{};
+    sl_result result = sl_window_present(g.display, 1.0f);
+    if (result == SL_OK)
+        result = sl_window_get_info(g.display, &info);
+    if (result == SL_OK && !g.pixels.resize(size_t{info.pixel_width} * info.pixel_height * 4))
+        return SL_ERROR_OUT_OF_MEMORY;
+    if (result == SL_OK)
+        result = sl_window_read_pixels(g.display, g.pixels.data(), 0);
+    if (result != SL_OK) {
+        SL_ERROR("goldens", "frame %llu: the display's window picture failed: %s",
+                 static_cast<unsigned long long>(frame), sl_result_string(result));
+        return result;
+    }
+    if ((result = make_ppm(g, g.pixels.data(), info.pixel_width, 0, info.pixel_width, info.pixel_height)) != SL_OK)
+        return result;
+    for (size_t i = 0; i < count; ++i)
+        if ((result = write_ppm(g, g.scenes[scenes[i]], ".window.ppm")) != SL_OK)
+            return result;
+    return SL_OK;
+}
+
+// Presents the frame submitted last at alpha 1, reads it back, and writes each scene of the request, then with a
+// display each scene's window picture. The main thread, while the game thread waits.
 sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const uint32_t* scenes, size_t count) {
     // The display's frame: the video settings apply, and the present makes the target the display asks for.
     if (g.display.id)
@@ -264,20 +322,20 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
     sl_target_layout layout{};
     if ((result = sl_render_get_target_layout(&layout)) != SL_OK)
         return result;
-    // shown is in the logical frame, which the added columns surround: half on each side.
-    const uint32_t frame_width = layout.width * layout.scale, height = layout.height * layout.scale;
-    if (shown.x >= frame_width || shown.width > frame_width - shown.x || shown.y >= height ||
-        shown.height > height - shown.y) {
+    // shown is in the logical frame, in logical pixels, which the added columns surround: half on each side.
+    if (shown.x >= layout.width || shown.width > layout.width - shown.x || shown.y >= layout.height ||
+        shown.height > layout.height - shown.y) {
         SL_ERROR("goldens", "frame %llu: the shown rectangle %u %u %u %u is not inside the %u x %u frame",
-                 static_cast<unsigned long long>(frame), shown.x, shown.y, shown.width, shown.height, frame_width,
-                 height);
+                 static_cast<unsigned long long>(frame), shown.x, shown.y, shown.width, shown.height, layout.width,
+                 layout.height);
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    const uint32_t added = layout.added_columns * layout.scale;
-    const uint32_t width = frame_width + added;
+    // In the target's pixels, the render scale's a side for each logical one.
+    const uint32_t scale = layout.scale;
+    const uint32_t width = (layout.width + layout.added_columns) * scale, height = layout.height * scale;
     // The target's columns from shown.x: shown in the middle and half the added columns on each side, so the margin
     // shown leaves of the logical frame is left at each edge of the display.
-    const uint32_t out_width = shown.width + added;
+    const uint32_t out_width = (shown.width + layout.added_columns) * scale;
     if (!g.pixels.resize(size_t{width} * height * 4))
         return SL_ERROR_OUT_OF_MEMORY;
     if ((result = sl_render_read_pixels(g.pixels.data(), 0)) != SL_OK) {
@@ -285,33 +343,15 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
                  sl_result_string(result));
         return result;
     }
+    if ((result = make_ppm(g, g.pixels.data() + size_t{shown.y} * scale * width * 4, width, shown.x * scale, out_width,
+                           shown.height * scale)) != SL_OK)
+        return result;
 
-    char header[48];
-    const int header_size = std::snprintf(header, sizeof header, "P6\n%u %u\n255\n", out_width, shown.height);
-    const size_t rgb = size_t{out_width} * shown.height * 3;
-    if (!g.ppm.resize(size_t(header_size) + rgb))
-        return SL_ERROR_OUT_OF_MEMORY;
-    std::memcpy(g.ppm.data(), header, size_t(header_size));
-    uint8_t* to = g.ppm.data() + header_size;
-    for (uint32_t y = 0; y < shown.height; ++y) {
-        const uint8_t* from = g.pixels.data() + (size_t{shown.y + y} * width + shown.x) * 4;
-        for (uint32_t x = 0; x < out_width; ++x, from += 4, to += 3) {
-            to[0] = from[0];
-            to[1] = from[1];
-            to[2] = from[2];
-        }
-    }
-
-    String path, line;
+    String line;
     for (size_t i = 0; i < count; ++i) {
         const Scene& scene = g.scenes[scenes[i]];
-        if (!path_in(path, g, scene.name.view(), ".ppm"))
-            return SL_ERROR_OUT_OF_MEMORY;
-        fs::HostFile file;
-        if (file.open_write(path.c_str()) != SL_OK || file.write_at(0, g.ppm.data(), g.ppm.size()) != SL_OK) {
-            SL_ERROR("goldens", "cannot write %s", path.c_str());
-            return SL_ERROR_IO;
-        }
+        if ((result = write_ppm(g, scene, ".ppm")) != SL_OK)
+            return result;
         line.clear();
         if (!line.append(scene.name.view()) ||
             !append_format(line, "\t%llu\t%u\t%u\t%u\t%u\n", static_cast<unsigned long long>(frame), shown.x, shown.y,
@@ -324,7 +364,7 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
         g.scenes_offset += line.size();
         SL_INFO("goldens", "scene %s: frame %llu", scene.name.c_str(), static_cast<unsigned long long>(frame));
     }
-    return SL_OK;
+    return g.display.id ? capture_window(g, frame, scenes, count) : SL_OK;
 }
 
 sl_result open_files(Goldens& g, const char* scenes, const char* out_dir) {

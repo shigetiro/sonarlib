@@ -407,6 +407,11 @@ The library's settings so far, each registered by the call that binds it, which 
 | `sonar.video.render_scale` | 0 to 16: 0 follows the window's size, 1 is the console's resolution | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.ui_scale` | 50 to 100 percent: the size of menus, text and HUD, 100 the game's own ([rendering.md](rendering.md), UI scale and safe area) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.safe_area` | frame, 16x9, 21x9, display: how far toward the sides of a wide display the HUD's edges go, frame the console's places | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.antialiasing` | off, smaa, smaa_ultra: smooths edges after the frame is drawn ([rendering.md](rendering.md), Post-processing and upscaling) | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.upscale` | bilinear, point, sharp_bilinear, area, bicubic, fsr1: how the frame is scaled to the window's size | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.sharpen` | off, rcas: sharpens the frame after it is scaled | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.sharpness` | 1 to 100 percent, 87 by default: the strength of sharpening | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.supersampling` | 1 to 4: draws the game at this many times the window's resolution a side and averages it down, 1 off ([rendering.md](rendering.md), Supersampling) | next presented frame | `sl_window_settings_bind` |
 | `sonar.audio.volume` | 0 to 100; the output gain is its square | at once | `sl_audio_settings_bind`, after `sl_init` |
 | `sonar.input.rumble` | 0 to 100, every port's rumble strength | at once | `sl_input_settings_bind`, after `sl_input_init` |
 

@@ -2,7 +2,9 @@
 
 #include "image.hpp"
 
+#include <sonar/settings.h>
 #include <sonar/sonar.h>
+#include <sonar/window.h>
 
 #include <cmath>
 #include <cstdio>
@@ -43,16 +45,25 @@ bool updating() {
     return update && std::strcmp(update, "1") == 0;
 }
 
-// Starts sonarlib and the GPU sink for one scene; stops both on scope exit, also when the scene aborts.
+// Starts sonarlib and the GPU sink for one scene; stops both on scope exit, also when the scene aborts. With
+// `windows`, the window system starts before the sink, for a scene shown in a virtual window.
 class Library {
   public:
-    Library(sl_gpu_backend backend, uint32_t scale) {
+    Library(sl_gpu_backend backend, uint32_t scale, bool windows = false) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-scenes";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
         REQUIRE_EQ(sl_init(&init), SL_OK);
+        if (windows) {
+            // SDL's GPU device needs a video driver with Vulkan: SONAR_GPU_TEST_VIDEO_DRIVER names one, such as
+            // "offscreen" on lavapipe, else the platform's default runs.
+            sl_window_init_desc window_system{};
+            const char* driver = std::getenv("SONAR_GPU_TEST_VIDEO_DRIVER");
+            window_system.video_driver = driver && *driver ? driver : nullptr;
+            REQUIRE_EQ(sl_window_init(&window_system), SL_OK);
+        }
         sl_render_desc desc{};
         desc.sink = SL_RENDER_SINK_GPU;
         desc.backend = backend;
@@ -72,24 +83,8 @@ void fail(const char* format, const char* name, const std::string& detail) {
     ::sonar::test::fail(__FILE__, __LINE__, message);
 }
 
-} // namespace
-
-void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) {
-    const Backend backend = backend_from_environment();
-    REQUIRE(backend.known); // SONAR_SCENE_BACKEND is sdlgpu or gl
-
-    const uint32_t w = width * scale, h = height * scale;
-    Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
-    {
-        Library lib(backend.backend, scale);
-        uint32_t target_w = 0, target_h = 0;
-        REQUIRE_EQ(sl_render_get_target_size(&target_w, &target_h), SL_OK);
-        REQUIRE_EQ(target_w, w);
-        REQUIRE_EQ(target_h, h);
-        draw();
-        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
-    }
-
+// Compares what a scene drew with its golden, or writes the golden when updating.
+void check(const char* name, const Backend& backend, Tolerance tolerance, const Image& actual) {
     const std::string golden = std::string(SONAR_SCENES_GOLDEN_DIR) + "/" + name + ".png";
     if (updating()) {
         if (!save_png(golden.c_str(), actual))
@@ -103,7 +98,7 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
         fail("scene %s: no golden at %s; run with SONAR_SCENES_UPDATE=1 and review it", name, golden);
         return;
     }
-    if (expected.width != w || expected.height != h) {
+    if (expected.width != actual.width || expected.height != actual.height) {
         fail("scene %s: %s is not the scene's size", name, golden);
         return;
     }
@@ -126,6 +121,54 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
                   diff.differing, diff.share * 100.0, tolerance.share * 100.0, tolerance.channel, diff.largest,
                   out.c_str(), out.c_str());
     fail("scene %s: %s", name, std::string("on ") + backend.name + ", " + detail);
+}
+
+} // namespace
+
+void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) {
+    const Backend backend = backend_from_environment();
+    REQUIRE(backend.known); // SONAR_SCENE_BACKEND is sdlgpu or gl
+
+    const uint32_t w = width * scale, h = height * scale;
+    Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
+    {
+        Library lib(backend.backend, scale);
+        uint32_t target_w = 0, target_h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&target_w, &target_h), SL_OK);
+        REQUIRE_EQ(target_w, w);
+        REQUIRE_EQ(target_h, h);
+        draw();
+        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+    }
+    check(name, backend, tolerance, actual);
+}
+
+void run_shown(const char* name, Tolerance tolerance, void (*draw)(), uint32_t window_width, uint32_t window_height,
+               std::initializer_list<const char*> settings) {
+    const Backend backend = backend_from_environment();
+    REQUIRE(backend.known);
+
+    Image actual{window_width, window_height, std::vector<uint8_t>(size_t{window_width} * window_height * 4)};
+    {
+        Library lib(backend.backend, 1, true);
+        for (const char* assignment : settings)
+            REQUIRE_EQ(sl_settings_override(assignment), SL_OK);
+        sl_window_desc desc{};
+        desc.flags = SL_WINDOW_VIRTUAL;
+        desc.width = window_width;
+        desc.height = window_height;
+        desc.pacing = SL_PACING_IMMEDIATE;
+        const sl_window window = sl_window_create(&desc);
+        REQUIRE(window.id != 0);
+        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+        // A port's main loop, once: the window's frame records its size and settings, the scene's present makes the
+        // target they ask for and draws the frame into it, and the window's present shows it through the chain.
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        draw();
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        REQUIRE_EQ(sl_window_read_pixels(window, actual.rgba.data(), 0), SL_OK);
+    }
+    check(name, backend, tolerance, actual);
 }
 
 sl_mesh mesh(std::initializer_list<Vertex> vertices, sl_primitive primitive) { return mesh32(vertices, {}, primitive); }

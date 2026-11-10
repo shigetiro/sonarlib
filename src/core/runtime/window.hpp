@@ -24,8 +24,9 @@
 // offscreen image (SwapchainTarget::attach_offscreen), made again when set_size changes their size.
 //
 // Following. The window bound to the video settings is the one the GPU sink's main target follows: each of its
-// frame_begins records its size in pixels and the resolution settings (followed()), and the sink's next present
-// makes the target for them. No event carries a resize: the size is read each frame.
+// frame_begins records its size in pixels, the resolution settings and the picture settings (followed()), and the
+// sink's next present makes the target for them and takes their post chain. No event carries a resize: the size is
+// read each frame.
 //
 // The methods are the C API's functions without the sl_ prefix, with its arguments, results and thread rules: the
 // main thread only. Nothing allocates after init() and the first create().
@@ -36,6 +37,7 @@
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/input.h>
+#include <sonar/render.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
 #include <sonar/window.h>
@@ -100,8 +102,8 @@ class WindowSystem {
     sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
     // sl_window_frame_begin.
     uint64_t frame_begin(sl_window window);
-    // What the GPU sink's main target and its place for the game's 2D follow: the bound window's size and the
-    // resolution settings, as the window's last frame_begin read them.
+    // What the GPU sink's main target, its place for the game's 2D and its post chain follow: the bound window's
+    // size, the resolution settings and the picture settings, as the window's last frame_begin read them.
     struct Followed {
         uint32_t width, height; // in pixels: the last the window had while it has none, as when minimized; 0 if never
         bool widescreen;        // sonar.video.widescreen
@@ -110,6 +112,10 @@ class WindowSystem {
         // sonar.video.safe_area as an aspect ratio: 0 : 0 for the display, and 0 : 1 for the logical frame, whose
         // size the window system does not know.
         uint32_t safe_width, safe_height;
+        // sonar.video.antialiasing, sonar.video.upscale and sonar.video.sharpen, each read by its chosen name, and
+        // sonar.video.sharpness over 100.
+        sl_post_desc post;
+        uint32_t supersampling; // sonar.video.supersampling, 1 to 4: 1 is off
     };
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.
@@ -237,6 +243,9 @@ class WindowSystem {
     void apply_video_interpolation();
     // Reads sonar.video.widescreen and sonar.video.render_scale, for the bound window's next frame_begin.
     void apply_video_resolution();
+    // Reads the picture settings, sonar.video.antialiasing, upscale, sharpen, sharpness and supersampling, for the
+    // bound window's next frame_begin.
+    void apply_video_picture();
     // Interpolation off (wait): waits for a frame newer than the last one resolved, or a tick's end without one.
     // Either way, spends the ticks without a frame so far.
     void wait_for_frame(bool wait);
@@ -257,6 +266,8 @@ class WindowSystem {
     uint32_t render_scale_ = 0;                  // sonar.video.render_scale
     uint32_t ui_scale_ = 100;                    // sonar.video.ui_scale
     uint32_t safe_width_ = 16, safe_height_ = 9; // sonar.video.safe_area, as Followed has it
+    sl_post_desc post_ = {};                     // the picture settings' chain, as Followed has it
+    uint32_t supersampling_ = 1;                 // sonar.video.supersampling
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

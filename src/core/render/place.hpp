@@ -1,5 +1,6 @@
-// Where a display puts a view: its anchor's columns and rows, the safe area and the UI scale, as functions of
-// numbers alone (docs/rendering.md, Logical coordinates, resolution and widescreen). The GPU sink draws by them.
+// Where a display puts a view: its anchor's columns and rows, the safe area and the UI scale, and the render scale
+// a window asks for, as functions of numbers alone (docs/rendering.md, Logical coordinates, resolution and
+// widescreen). The GPU sink draws by them.
 #pragma once
 
 #include <sonar/render.h>
@@ -41,6 +42,22 @@ constexpr uint32_t safe_columns(uint32_t width, uint32_t height, uint32_t displa
         return display;
     return static_cast<uint32_t>(
         std::min<uint64_t>(display_width(width, height, aspect_width, aspect_height), display));
+}
+
+// The render scale a followed window asks for, of a logical frame `height` rows tall whose letterbox in the window
+// is `rows` pixels tall. With the supersampling factor at 1, or 0, it is the render scale setting, or for 0 the
+// smallest at which the target's rows cover the letterbox's, held to `most`, the most the logical size allows.
+// Above 1 the setting is not read: it is the smallest at which they cover the factor times the letterbox's rows,
+// held to `most` and to `fits`, the most at which the display's columns fit a target, and never below the scale
+// the window takes with the factor off, where the aspect gives way as it does then.
+constexpr uint32_t window_scale(uint32_t height, uint32_t rows, uint32_t render_scale, uint32_t supersampling,
+                                uint32_t most, uint32_t fits) {
+    const auto covering = [height, most](uint64_t covered) {
+        return static_cast<uint32_t>(std::clamp<uint64_t>((covered + height - 1) / height, 1, most));
+    };
+    if (supersampling <= 1)
+        return render_scale ? std::clamp(render_scale, uint32_t{1}, most) : covering(rows);
+    return std::max(std::min(covering(uint64_t{supersampling} * rows), fits), covering(rows));
 }
 
 // The display a view is placed on, in logical pixels.

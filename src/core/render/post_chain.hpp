@@ -9,7 +9,8 @@
 // window's present, so two windows antialias the same image twice.
 //
 // Upscales. Point, bilinear, sharp bilinear, area and bicubic are upscale.frag's filters; FSR 1 is fsr_easu.frag,
-// which only upscales: a letterbox smaller than the target in either axis takes area instead.
+// which only upscales: a letterbox smaller than the target in either axis takes area instead. So does every
+// upscale while the target is supersampled (set()'s average), which is what averages it down.
 //
 // Sharpening. RCAS (fsr_rcas.frag) reads the upscale at the letterbox's size, so a chain that sharpens upscales
 // into a texture of that size first. Those are kept by size, the 4 used last, and released when sharpening stops.
@@ -44,11 +45,12 @@ class PostChain {
 
     // Creates the shaders and the sampler. False, logged, when the device cannot: draw() then draws nothing.
     bool init();
-    // Takes a checked post chain (valid_post), for the next draw().
-    void set(const sl_post_desc& post);
+    // Takes a checked post chain (valid_post), for the next draw(). With average, a supersampled target's, a
+    // letterbox smaller than the image in either axis is drawn by area whatever the chain's upscale is.
+    void set(const sl_post_desc& post, bool average);
     // Records drawing image letterboxed into target, a window image of width x height pixels, with black bars, in
-    // cmd. False when it draws nothing, leaving it to the swapchain: the chain is bilinear without sharpening, or the
-    // device cannot make what it needs.
+    // cmd. False when it draws nothing, leaving it to the swapchain: the chain is bilinear without antialiasing or
+    // sharpening and averages nothing, or the device cannot make what it needs.
     bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height);
 
   private:
@@ -121,6 +123,7 @@ class PostChain {
     bool smaa_lookups_failed_ = false;
     uint64_t draws_ = 0;
     sl_post_desc post_{};
+    bool average_ = false; // set()'s
     bool failed_logged_ = false;
 };
 

@@ -142,8 +142,8 @@ typedef struct sl_post_desc {
     sl_antialias antialias;
     sl_upscale upscale;
     sl_sharpen sharpen;
-    /* RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: 0.87, FSR 1's default of 0.2
-       stops */
+    /* RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: FSR 1's default of 0.2 stops,
+       about 0.8706 */
     float sharpness;
 } sl_post_desc;
 
@@ -174,11 +174,11 @@ typedef struct sl_render_desc {
     uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
                                a side; 0: 1. sl_render_set_scale changes it. */
     /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
-       to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. The scale and the ratio hold
-       until a window bound to the video settings has its first frame: the target then follows that window
-       (sl_window_settings_bind, window.h). */
+       to it (sl_render_set_aspect). 0 for both: width : height, the logical size's. The scale, the ratio and the
+       post chain hold until a window bound to the video settings has its first frame: the target and the chain
+       then follow that window (sl_window_settings_bind, window.h). */
     uint32_t aspect_width, aspect_height;
-    sl_post_desc post; /* the GPU sink's post chain (sl_render_set_post) */
+    sl_post_desc post; /* the GPU sink's post chain (sl_render_set_post), until a bound window's first frame */
     /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
        most below it that it can (sl_render_get_samples). */
     uint32_t samples;
@@ -1556,9 +1556,9 @@ SL_API sl_result sl_render_get_samples(uint32_t* samples);
    do not change. Until then the target keeps its size (sl_render_get_target_size), and a later call replaces the
    pending scale. When the GPU cannot make the new target the scale stays as it was and the error is logged.
    SL_ERROR_INVALID_ARGUMENT for a scale of 0 or above 16, or one that makes the target larger than 16384 a side;
-   SL_ERROR_BUSY while the target follows a window, whose sonar.video.render_scale sets the scale
-   (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
-   stopped. Main thread. */
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.render_scale and sonar.video.supersampling
+   set the scale (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_scale(uint32_t scale);
 
 /* Sets the GPU sink's display aspect ratio, width : height, from the start of the next sl_render_present: the main
@@ -1608,9 +1608,13 @@ SL_API sl_result sl_render_set_safe_area(uint32_t width, uint32_t height);
    were. Antialiasing, sharpening, or an upscale other than bilinear, draws through the chain's shaders, which also make
    textures of the main target's size to antialias and of the letterbox's size for each window size that sharpens;
    when the GPU cannot make them, that window shows the target bilinear and the error is logged once. NULL: the
-   defaults, no antialiasing, bilinear and no sharpening.
+   defaults, no antialiasing, bilinear and no sharpening. The chain is the sink's, one for every window, and a
+   chain set here replaces it whole: it averages nothing down, as a followed window's supersampling does
+   (sl_window_settings_bind, window.h).
    SL_ERROR_INVALID_ARGUMENT for an unknown antialias, upscale or sharpen, or a sharpness that is not 0 to 1;
-   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   otherwise SL_ERROR_BUSY while the target follows a window, whose sonar.video.antialiasing, sonar.video.upscale,
+   sonar.video.sharpen and sonar.video.sharpness set the chain; SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels

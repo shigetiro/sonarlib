@@ -4251,6 +4251,46 @@ TEST_CASE("a 2D view's place on the display") {
     CHECK(!render::anchor_valid(0x80000000u | right));
 }
 
+TEST_CASE("the scale a window asks for") {
+    // Numbers alone again: a logical frame 480 rows tall, whose size allows a scale of 16 at most, and a display
+    // whose columns fit a target at any of them unless a check says otherwise.
+    namespace render = sonar::render;
+    const auto scale = [](uint32_t rows, uint32_t render_scale, uint32_t supersampling, uint32_t fits = 16) {
+        return render::window_scale(480, rows, render_scale, supersampling, 16, fits);
+    };
+
+    // With the factor off, the smallest scale at which the target's rows cover the letterbox's, or the render scale
+    // itself when it is set, held to the most.
+    CHECK_EQ(scale(480, 0, 1), 1u);
+    CHECK_EQ(scale(960, 0, 1), 2u);
+    CHECK_EQ(scale(1080, 0, 1), 3u);
+    CHECK_EQ(scale(481, 0, 1), 2u);
+    CHECK_EQ(scale(1080, 1, 1), 1u);
+    CHECK_EQ(scale(480, 5, 1), 5u);
+    CHECK_EQ(scale(480, 40, 1), 16u);
+    // The columns hold nothing back then: the scale is kept and the aspect gives way.
+    CHECK_EQ(scale(1080, 0, 1, 2), 3u);
+    CHECK_EQ(scale(480, 5, 1, 2), 5u);
+    // A factor of 0 is 1.
+    CHECK_EQ(scale(960, 0, 0), 2u);
+    CHECK_EQ(scale(1080, 4, 0), 4u);
+
+    // Above 1, the smallest at which they cover the factor times the letterbox's rows, whatever the render scale
+    // says.
+    CHECK_EQ(scale(960, 0, 2), 4u);
+    CHECK_EQ(scale(960, 1, 2), 4u);
+    CHECK_EQ(scale(1080, 0, 2), 5u); // 2400 rows cover 2160
+    CHECK_EQ(scale(1080, 0, 3), 7u); // 3360 cover 3240
+    CHECK_EQ(scale(1080, 0, 4), 9u); // 4320, exactly
+    CHECK_EQ(scale(2160, 0, 4), 16u);
+
+    // The factor gives way where the display's columns fit no larger target, and never below the scale the window
+    // takes with the factor off.
+    CHECK_EQ(scale(1920, 0, 4, 14), 14u);
+    CHECK_EQ(scale(1920, 0, 2, 14), 8u);
+    CHECK_EQ(scale(1920, 0, 4, 3), 4u);
+}
+
 TEST_CASE("a draw's place in a stretched view") {
     // Numbers alone again. The display's column a draw's clip x lands on, in a stretched view whose viewport is
     // view_width logical columns from view_x: the viewport is 1120 / 640 as wide on the display.

@@ -63,3 +63,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 9c1 | [The window followed](m6-9c1.md) |
 | 9c2 | [The 3D views widened](m6-9c2.md) |
 | 9c3 | [The culling hook](m6-9c3.md) |
+| 9d1 | [The 2D's place and scale](m6-9d1.md) |

@@ -248,6 +248,16 @@ class RenderSink {
         (void)samples;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_specialized_shaders, applied at once.
+    virtual sl_result set_specialized_shaders(bool on) {
+        (void)on;
+        return SL_ERROR_UNSUPPORTED;
+    }
+    // Any thread: sl_render_set_shader_wait.
+    virtual sl_result set_shader_wait(bool on) {
+        (void)on;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

@@ -3,7 +3,7 @@
 // sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post
 // chain's upscales and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame
 // presented as it was rendered with interpolation off, and the main target following the window bound to the
-// settings: its aspect, its render scale, the post chain and supersampling. Needs a GPU.
+// settings: its aspect, its render scale, the post chain, supersampling and specialized shaders. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -1250,6 +1250,112 @@ TEST_CASE("gpu window: the samples follow the setting") {
     scene.pass(other);
     CHECK_EQ(samples(), 1u);
     CHECK(Pixels(other, width, height) == plain);
+}
+
+TEST_CASE("gpu window: specialized shaders follow the setting") {
+    constexpr uint32_t width = 96, height = 72;
+    Library lib;
+    Library::start_render();
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting setting = sl_settings_find("sonar.video.specialized_shaders");
+    REQUIRE(setting.id != 0);
+    CHECK_EQ(sl_settings_get_bool(setting), 1);
+
+    // A classic material of one stage, three quarters of white, on the left half of a dark ground.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].konst_color = SL_KCSEL_3_4;
+    combiner.stages[0].konst_alpha = SL_KCSEL_1;
+    combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    combiner.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_material_desc material{};
+    material.combiner = &combiner;
+    const sl_material classic = sl_material_create(&material);
+    REQUIRE(classic.id != 0);
+    const sl_mesh left = quad(-1.0f, -1.0f, 0.0f, 1.0f);
+    const sl_view_desc main = view({0.05f, 0.1f, 0.3f, 1.0f});
+    const auto present_frame = [&] {
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    // A port's loop, once: the window's frame begins, the game's frame is submitted, the sink presents it and the
+    // window presents the sink's target. Its return is how many of its draws specialized pipelines drew.
+    const auto pass = [&](sl_window shown) {
+        sl_render_stats before{}, after{};
+        sl_render_get_stats(&before);
+        REQUIRE(sl_window_frame_begin(shown) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        draw(frame, sl_frame_view(frame, &main), left, classic, {1.0f, 1.0f, 1.0f, 1.0f});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(shown, 1.0f), SL_OK);
+        sl_render_get_stats(&after);
+        CHECK_EQ(after.draws - before.draws, 1u);
+        return after.draws_specialized - before.draws_specialized;
+    };
+    const auto specialized = [] {
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        return stats.draws_specialized;
+    };
+
+    // The sink takes the window's switch at its first present: the frame submitted before it asked for no
+    // specialized pipeline, and the general shader draws it. The next frame asks, waits, and is drawn by it.
+    CHECK_EQ(pass(window), 0u);
+    const Pixels general(window, width, height);
+    // The target is square in the window's middle, between bars.
+    CHECK_PIXEL(general, 20, 36, 191, 191, 191, 255);
+    CHECK_PIXEL(general, 60, 36, 13, 26, 77, 255);
+    CHECK_EQ(pass(window), 1u);
+    CHECK(Pixels(window, width, height) == general);
+    sl_render_stats stats{};
+    sl_render_get_stats(&stats);
+    CHECK_EQ(stats.pipelines_specialized, 1u);
+    CHECK_EQ(stats.pipelines_specializing, 0u);
+
+    // While it follows the window the sink refuses the call.
+    CHECK_EQ(sl_render_set_specialized_shaders(0), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_specialized_shaders(1), SL_ERROR_BUSY);
+    CHECK_EQ(pass(window), 1u);
+
+    // Set off, the switch is the window's next frame's: a present before it is still drawn by the specialized
+    // pipeline, and that frame and those after it by the general shader, the same picture.
+    REQUIRE_EQ(sl_settings_set_bool(setting, 0), SL_OK);
+    const uint64_t before = specialized();
+    present_frame();
+    CHECK_EQ(specialized() - before, 1u);
+    CHECK_EQ(pass(window), 0u);
+    CHECK(Pixels(window, width, height) == general);
+    CHECK_EQ(pass(window), 0u);
+    present_frame();
+    CHECK_EQ(specialized() - before, 1u);
+    // On again: the pipeline is made already, so the frame that applies it is drawn by it.
+    REQUIRE_EQ(sl_settings_set_bool(setting, 1), SL_OK);
+    CHECK_EQ(pass(window), 1u);
+    CHECK(Pixels(window, width, height) == general);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 0), SL_OK);
+    CHECK_EQ(pass(window), 0u);
+
+    // With the window gone the sink keeps the switch it followed last, off, until the call asks again.
+    const sl_window other = virtual_window(width, height);
+    sl_window_destroy(window);
+    CHECK_EQ(pass(other), 0u);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    CHECK_EQ(pass(other), 1u);
+    CHECK(Pixels(other, width, height) == general);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(0), SL_OK);
+    CHECK_EQ(pass(other), 0u);
+    CHECK(Pixels(other, width, height) == general);
 }
 
 TEST_CASE("gpu window: supersampling multiplies the window's scale and averages down") {

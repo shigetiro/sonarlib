@@ -217,13 +217,13 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    overlay is shown, or with no render module running.
 
    For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen,
-   sonar.video.render_scale, sonar.video.supersampling, sonar.video.msaa, sonar.video.ui_scale,
-   sonar.video.safe_area and the post chain's four, sonar.video.antialiasing, sonar.video.upscale,
-   sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to follow: the next
-   sl_render_present makes the main target again when the size, widescreen, the render scale, supersampling or
-   the samples ask for another, places the game's 2D by the UI scale and the safe area, and takes the post chain
-   for the windows' presents after it (sl_window_settings_bind). A window with no size, as when minimized, keeps
-   the last it had. */
+   sonar.video.render_scale, sonar.video.supersampling, sonar.video.msaa, sonar.video.specialized_shaders,
+   sonar.video.ui_scale, sonar.video.safe_area and the post chain's four, sonar.video.antialiasing,
+   sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to
+   follow: the next sl_render_present makes the main target again when the size, widescreen, the render scale,
+   supersampling or the samples ask for another, draws with specialized shaders or without, places the game's 2D
+   by the UI scale and the safe area, and takes the post chain for the windows' presents after it
+   (sl_window_settings_bind). A window with no size, as when minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
    (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
@@ -287,20 +287,23 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               resolution a side, and each window shows it averaged down; 1 is off
      sonar.video.msaa         choice: off, 2x, 4x, 8x: the GPU sink's main target is drawn with that many samples
                               a pixel, which smooths the edges of shapes (render.h, sl_render_set_samples)
+     sonar.video.specialized_shaders  bool, on: the GPU sink draws each classic material with a shader made for
+                              it, compiled in the background; off draws them all with one general shader,
+                              which costs the GPU more (render.h, sl_render_set_specialized_shaders)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, UI scale 100, the safe area 16x9, no antialiasing, bilinear, no sharpening,
-   a sharpness of 87, supersampling 1 and multisampling off; values the settings file or the command line hold are
-   adopted. One a port registered first is kept as it registered it: the safe area is read by its chosen name, so
-   a port may list other ratios, each side a whole number from 1 to 65535, and a name of no such form is read as
-   display; a UI scale outside 50 to 100 is drawn at the nearest of them. Antialiasing, the upscale, sharpening
-   and multisampling are read by their chosen names too, so a port may list fewer modes or counts, in another
+   a sharpness of 87, supersampling 1, multisampling off and specialized shaders on; values the settings file or
+   the command line hold are adopted. One a port registered first is kept as it registered it: the safe area is read by
+   its chosen name, so a port may list other ratios, each side a whole number from 1 to 65535, and a name of no such
+   form is read as display; a UI scale outside 50 to 100 is drawn at the nearest of them. Antialiasing, the upscale,
+   sharpening and multisampling are read by their chosen names too, so a port may list fewer modes or counts, in another
    order or with another default: a name that is no mode or count is read as off, and as bilinear for the upscale.
    A sharpness outside 1 to 100 and a supersampling outside 1 to 4 are held to the nearest. A sharpness of 87 is
    0.87, the nearest percent to the chain's own default, which a 0 in sl_post_desc asks for and no setting does.
-   Interpolation, widescreen, the render scale, the UI scale, the safe area, the post chain's four, supersampling
-   and multisampling change what is shown, never what is simulated: a recording holds none of them, and a replay
-   may set them. A window that is not bound interpolates.
+   Interpolation, widescreen, the render scale, the UI scale, the safe area, the post chain's four, supersampling,
+   multisampling and specialized shaders change what is shown or how it is drawn, never what is simulated: a
+   recording holds none of them, and a replay may set them. A window that is not bound interpolates.
 
    Every call binds the window, replacing any window bound before, and applies the first four settings' values in
    effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
@@ -342,6 +345,12 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    memory multiplies with the render scale and with supersampling; a weaker host leaves it off. A target the GPU
    cannot make at the count stays as it was, logged once, until the window or the settings ask for another size
    or count.
+   Specialized shaders. The sink draws with them while sonar.video.specialized_shaders is on, as the window's
+   frame recorded it and as sl_render_set_specialized_shaders would set it: each sl_render_present takes the
+   switch at its start. They are on by default, so a player has them, and a host without a window has the call. A
+   frame submitted while the sink's switch was off asked for no specialized pipeline, so the general shader draws
+   the bound window's first frame, and the first after the setting is turned on where a pipeline is not made
+   yet. The picture is the same whichever draws it; off costs the GPU more, at every pixel of the target.
    The post chain follows too: each sl_render_present takes it from sonar.video.antialiasing, sonar.video.upscale,
    sonar.video.sharpen and sonar.video.sharpness as the window's frame recorded them, as sl_render_set_post would,
    for the windows' presents after it. The chain is the sink's, not a window's: every window that shows the main
@@ -350,11 +359,11 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    as the window's frame recorded them, as sl_render_set_ui_scale and sl_render_set_safe_area would, so a resize
    and a change of either setting place it again in the present that shows them. With widescreen off no columns
    are added, so the safe area is the logical frame whatever its setting, and the UI scale still applies.
-   Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_ui_scale,
-   sl_render_set_safe_area and sl_render_set_post return SL_ERROR_BUSY. Afterwards the sink keeps what it followed
-   last, the count with the rest, and the calls work again: sl_render_set_post replaces the chain whole,
-   supersampling's averaging with it. Other windows show the target letterboxed, and the null sink follows
-   nothing.
+   Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_specialized_shaders,
+   sl_render_set_ui_scale, sl_render_set_safe_area and sl_render_set_post return SL_ERROR_BUSY. Afterwards the sink
+   keeps what it followed last, the count and the switch with the rest, and the calls work again: sl_render_set_post
+   replaces the chain whole, supersampling's averaging with it. Other windows show the target letterboxed, and the null
+   sink follows nothing.
 
    The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
    is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise

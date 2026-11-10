@@ -117,6 +117,8 @@ class Renderer {
     sl_result set_samples(uint32_t samples) {
         return valid_samples(samples) ? sink_->set_samples(samples) : SL_ERROR_INVALID_ARGUMENT;
     }
+    sl_result set_specialized_shaders(bool on) { return sink_->set_specialized_shaders(on); }
+    sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }
     sl_result set_ui_scale(uint32_t percent) { return sink_->set_ui_scale(percent); }

@@ -60,7 +60,12 @@ typedef struct sl_golden_rect {
    scenes.tsv are replaced. SL_ERROR_NOT_INITIALIZED while render is stopped, SL_ERROR_ALREADY_INITIALIZED while
    open, SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL scenes or out_dir, SL_ERROR_IO
    for a file it cannot read, create or write or a line it cannot parse, which it names in the log,
-   SL_ERROR_OUT_OF_MEMORY. Main thread, after sl_render_init. */
+   SL_ERROR_OUT_OF_MEMORY.
+
+   A run draws with specialized shaders, as a player's frames do, and never with one still compiling: the call
+   turns sl_render_set_shader_wait on, and sl_render_set_specialized_shaders on as that call does, so a run with a
+   display (sl_goldens_display) takes its window's sonar.video.specialized_shaders instead. Main thread, after
+   sl_render_init. */
 SL_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
 
 /* Gives the run a display of width x height pixels: a virtual window (window.h, SL_WINDOW_VIRTUAL), which opens
@@ -102,7 +107,8 @@ SL_API sl_result sl_goldens_serve(void);
 SL_API void sl_goldens_stop(void);
 
 /* Stops the captures, waits for sl_goldens_frame calls to return, closes the files and destroys the display's
-   window. sl_shutdown does this too. Main thread, not while sl_goldens_serve runs. */
+   window. It turns sl_render_set_shader_wait off and leaves specialized shaders as they are. sl_shutdown does this
+   too. Main thread, not while sl_goldens_serve runs. */
 SL_API void sl_goldens_close(void);
 
 SL_EXTERN_C_END

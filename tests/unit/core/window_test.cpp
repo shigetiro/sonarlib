@@ -2274,6 +2274,78 @@ TEST_CASE("window: the msaa setting") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the specialized shaders setting") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // A bool, on.
+    const sl_setting specialized = sl_settings_find("sonar.video.specialized_shaders");
+    REQUIRE(specialized.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(specialized, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME); // not the simulation's: a recording holds none
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Specialized shaders"), 0);
+    CHECK_EQ(std::strcmp(info.help, "Draws each material with a shader made for it, compiled in the background; off "
+                                    "draws them all with one general shader, which costs the GPU more"),
+             0);
+    CHECK_EQ(sl_settings_get_bool(specialized), 1);
+
+    // What the bound window's frames record of it for the GPU sink: on by default, and a change by the next frame's
+    // begin, not before.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK(followed.specialized_shaders);
+    REQUIRE_EQ(sl_settings_set_bool(specialized, 0), SL_OK);
+    REQUIRE(windows->followed(&followed));
+    CHECK(followed.specialized_shaders);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK(!followed.specialized_shaders);
+    REQUIRE_EQ(sl_settings_set_bool(specialized, 1), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK(followed.specialized_shaders);
+    sl_shutdown();
+
+    // A port that registered it first keeps its own, off by default here.
+    start();
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.specialized_shaders";
+    mine.type = SL_SETTING_BOOL;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Mine";
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.video.specialized_shaders"), &info), SL_OK);
+    CHECK_EQ(std::strcmp(info.label, "Mine"), 0);
+    CHECK(sl_settings_find("sonar.video.msaa").id != 0); // the others are registered beside it
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK(!followed.specialized_shaders);
+    REQUIRE_EQ(sl_settings_set_bool(registered, 1), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK(followed.specialized_shaders);
+    sl_shutdown();
+}
+
 TEST_CASE("window: a window's size") {
     CHECK_EQ(sl_window_set_size(sl_window{1}, 16, 9), SL_ERROR_NOT_INITIALIZED);
     start();

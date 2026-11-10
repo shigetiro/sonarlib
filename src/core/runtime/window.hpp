@@ -115,8 +115,9 @@ class WindowSystem {
         // sonar.video.antialiasing, sonar.video.upscale and sonar.video.sharpen, each read by its chosen name, and
         // sonar.video.sharpness over 100.
         sl_post_desc post;
-        uint32_t supersampling; // sonar.video.supersampling, 1 to 4: 1 is off
-        uint32_t samples;       // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
+        uint32_t supersampling;   // sonar.video.supersampling, 1 to 4: 1 is off
+        uint32_t samples;         // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
+        bool specialized_shaders; // sonar.video.specialized_shaders
     };
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.
@@ -270,6 +271,7 @@ class WindowSystem {
     sl_post_desc post_ = {};                     // the picture settings' chain, as Followed has it
     uint32_t supersampling_ = 1;                 // sonar.video.supersampling
     uint32_t samples_ = 1;                       // sonar.video.msaa, as Followed has it
+    bool specialized_shaders_ = true;            // sonar.video.specialized_shaders
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

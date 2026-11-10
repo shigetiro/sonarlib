@@ -131,14 +131,38 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
 
     const uint32_t w = width * scale, h = height * scale;
     Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
+    bool specialized = false;
     {
         Library lib(backend.backend, scale);
         uint32_t target_w = 0, target_h = 0;
         REQUIRE_EQ(sl_render_get_target_size(&target_w, &target_h), SL_OK);
         REQUIRE_EQ(target_w, w);
         REQUIRE_EQ(target_h, h);
+        // The golden is compared with what the specialized shaders draw (rendering.md, Shaders), each made before
+        // the frame that needs it is drawn.
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
         draw();
         REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        specialized = stats.pipelines_specialized != 0;
+    }
+    if (specialized) {
+        // And the general shader, which a sink draws with until asked, draws the same bytes.
+        Image general{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
+        {
+            Library lib(backend.backend, scale);
+            draw();
+            REQUIRE_EQ(sl_render_read_pixels(general.rgba.data(), 0), SL_OK);
+        }
+        if (general.rgba != actual.rgba) {
+            const std::string out = std::string(SONAR_SCENES_OUT_DIR) + "/" + backend.name + "/" + name;
+            save_png((out + ".specialized.png").c_str(), actual);
+            save_png((out + ".general.png").c_str(), general);
+            fail("scene %s: the specialized shaders' picture is not the general shader's. See %s", name,
+                 out + ".specialized.png and .general.png");
+        }
     }
     check(name, backend, tolerance, actual);
 }
@@ -151,6 +175,7 @@ Image show(const Backend& backend, void (*draw)(), uint32_t window_width, uint32
            std::initializer_list<const char*> settings, const char* another = nullptr, uint32_t* samples = nullptr) {
     Image actual{window_width, window_height, std::vector<uint8_t>(size_t{window_width} * window_height * 4)};
     Library lib(backend.backend, 1, true);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     for (const char* assignment : settings)
         REQUIRE_EQ(sl_settings_override(assignment), SL_OK);
     if (another)

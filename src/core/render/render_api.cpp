@@ -364,6 +364,16 @@ sl_result sl_render_set_samples(uint32_t samples) {
     return r ? r->set_samples(samples) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_set_specialized_shaders(int on) {
+    Use r;
+    return r ? r->set_specialized_shaders(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_shader_wait(int on) {
+    Use r;
+    return r ? r->set_shader_wait(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
 void sl_render_get_stats(sl_render_stats* out) {
     if (!out)
         return;

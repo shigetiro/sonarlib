@@ -30,7 +30,10 @@ struct Tolerance {
 };
 
 // Starts sonarlib with the GPU sink at the render scale, calls draw, which must present at least once, and compares
-// the main target, scale times the logical size a side, with the golden.
+// the main target, scale times the logical size a side, with the golden. The sink draws with specialized shaders, each
+// made before its frame is drawn (sl_render_set_specialized_shaders, sl_render_set_shader_wait). A scene that made one
+// is then drawn again in a library that draws with the general shader, and the two pictures must be the same byte for
+// byte: draw is called twice, each time in a library of its own.
 void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale = 1);
 
 // Starts sonarlib with the window system, as gpu_window does, and the GPU sink, overrides each "key=value" of

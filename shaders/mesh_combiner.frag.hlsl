@@ -79,27 +79,106 @@ uint4 texture_size(uint n) { return block_uint4(26u + n); }
 // the matrix in 4 from bit 9, the wraps in 3 each from bits 13 and 16, and the add at bit 19.
 uint4 stages(uint n) { return block_uint4(28u + n); }
 
+// The specialization (rendering.md, Shaders): the words of the block that a material fixes, as specialization
+// constants 0 to 75, which the GPU sink sets in a copy of the SPIR-V before it makes a material's own pipeline. With
+// bit 0 of special set the shader reads them in place of the block's, so that a driver's compiler folds the stages
+// into the few operations the material needs; without it, as built, it interprets the block. Bit 1: the material
+// has an alpha cutoff; bit 2: a constant alpha. What a draw may change stays the block's either way: the alpha
+// test's references, the cutoff's value, the constant alpha's value and its pass's bit, the view's parity, and every
+// word this list does not name. DXIL has no specialization constants: there they are plain constants of 0, and the
+// shader interprets.
+#ifdef __hlsl_dx_compiler
+#define SPECIAL(id, name) static const uint name = 0u
+#define SPECIAL_UNROLL
+#else
+#define SPECIAL(id, name) [[vk::constant_id(id)]] const uint name = 0u
+#define SPECIAL_UNROLL [unroll]
+#endif
+#define SPECIAL_STAGE(n, id)                                                                                          \
+    SPECIAL(id, special_stage##n##_x);                                                                                \
+    SPECIAL(id + 1, special_stage##n##_y);                                                                            \
+    SPECIAL(id + 2, special_stage##n##_z);                                                                            \
+    SPECIAL(id + 3, special_stage##n##_w)
+SPECIAL(0, special);
+SPECIAL(1, special_stage_count);
+SPECIAL(2, special_inputs);
+SPECIAL(3, special_swap);
+SPECIAL(4, special_alpha_test); // the compares, the op and the enable: the references stay the block's
+SPECIAL(5, special_fog);        // the fog's kind and range, the output and the write: the rest stays the block's
+SPECIAL(6, special_indirect_count);
+SPECIAL(7, special_depth_texture);
+SPECIAL(8, special_indirect0);
+SPECIAL(9, special_indirect1);
+SPECIAL(10, special_indirect2);
+SPECIAL(11, special_indirect3);
+SPECIAL_STAGE(0, 12);
+SPECIAL_STAGE(1, 16);
+SPECIAL_STAGE(2, 20);
+SPECIAL_STAGE(3, 24);
+SPECIAL_STAGE(4, 28);
+SPECIAL_STAGE(5, 32);
+SPECIAL_STAGE(6, 36);
+SPECIAL_STAGE(7, 40);
+SPECIAL_STAGE(8, 44);
+SPECIAL_STAGE(9, 48);
+SPECIAL_STAGE(10, 52);
+SPECIAL_STAGE(11, 56);
+SPECIAL_STAGE(12, 60);
+SPECIAL_STAGE(13, 64);
+SPECIAL_STAGE(14, 68);
+SPECIAL_STAGE(15, 72);
+
+#define SPECIAL_STAGE_OF(n) uint4(special_stage##n##_x, special_stage##n##_y, special_stage##n##_z, special_stage##n##_w)
+uint4 special_stage(uint n) {
+    switch (n) {
+    case 0u: return SPECIAL_STAGE_OF(0);
+    case 1u: return SPECIAL_STAGE_OF(1);
+    case 2u: return SPECIAL_STAGE_OF(2);
+    case 3u: return SPECIAL_STAGE_OF(3);
+    case 4u: return SPECIAL_STAGE_OF(4);
+    case 5u: return SPECIAL_STAGE_OF(5);
+    case 6u: return SPECIAL_STAGE_OF(6);
+    case 7u: return SPECIAL_STAGE_OF(7);
+    case 8u: return SPECIAL_STAGE_OF(8);
+    case 9u: return SPECIAL_STAGE_OF(9);
+    case 10u: return SPECIAL_STAGE_OF(10);
+    case 11u: return SPECIAL_STAGE_OF(11);
+    case 12u: return SPECIAL_STAGE_OF(12);
+    case 13u: return SPECIAL_STAGE_OF(13);
+    case 14u: return SPECIAL_STAGE_OF(14);
+    default: return SPECIAL_STAGE_OF(15);
+    }
+}
+static bool specialized; // the shader is a material's own: it reads the constants
+static bool has_cutoff;  // a fragment below alpha_cutoff is discarded: false only for a material known to have none
+
 // Reads the block's scalars, at row row.
 void load_block(uint row) {
     block_row = row;
     const uint4 r0 = block_uint4(0u), r1 = block_uint4(1u), r12 = block_uint4(12u), r13 = block_uint4(13u);
-    stage_count = r0.x;
-    inputs = r0.y;
-    swap = r0.z;
+    specialized = (special & 1u) != 0u;
+    has_cutoff = !specialized || (special & 2u) != 0u;
+    stage_count = specialized ? special_stage_count : r0.x;
+    inputs = specialized ? special_inputs : r0.y;
+    swap = specialized ? special_swap : r0.z;
     swizzles = r0.w;
     alpha_cutoff = asfloat(r1.x);
-    alpha_test = r1.y;
-    fog = r1.z;
-    indirect_count = r1.w;
+    alpha_test = specialized ? special_alpha_test | (r1.y & 0x00FFFF00u) : r1.y;
+    // The view's parity, and for a material with a constant alpha its value and its pass's bit.
+    fog = specialized ? special_fog | (r1.z & ((special & 4u) != 0u ? 0x03FF1000u : 0x03000000u)) : r1.z;
+    indirect_count = specialized ? special_indirect_count : r1.w;
     fog_a = asfloat(r12.x);
     fog_c = asfloat(r12.y);
     fog_b = r12.z;
     fog_color = r12.w;
     fog_range_center = asfloat(r13.x);
     fog_range_scale = asfloat(r13.y);
-    depth_texture = r13.z;
+    depth_texture = specialized ? special_depth_texture : r13.z;
     depth_bias = r13.w;
-    indirects = block_uint4(17u);
+    if (specialized)
+        indirects = uint4(special_indirect0, special_indirect1, special_indirect2, special_indirect3);
+    else
+        indirects = block_uint4(17u);
 }
 
 
@@ -418,8 +497,14 @@ Output main(Input input) {
     int bump = 0;
     int4 last_texel = int4(0, 0, 0, 0); // the last stage's to sample, before its swap table, as Dolphin keeps it
     const uint count = min(stage_count, 16u);
+    // Unrolled where the count is a constant, a specialized material's, so that each stage's words fold.
+    SPECIAL_UNROLL
     for (uint i = 0u; i < count; ++i) {
-        const uint4 stage = stages(i);
+        uint4 stage;
+        if (specialized)
+            stage = special_stage(i);
+        else
+            stage = stages(i);
         const uint cu = stage.x, au = stage.y, misc = stage.z, ind = stage.w;
 
         // The stage's coordinates, offset by its indirect lookup (render.h, sl_combiner_stage_indirect), as Dolphin
@@ -550,7 +635,7 @@ Output main(Input input) {
     // below. Dolphin divides by 63 instead, which can differ by 1.
     const int4 six = fogged >> 2;
     const int4 quantized = output != 0u ? (six << 2) | (six >> 4) : fogged;
-    if (float(quantized.a) / 255.0 < alpha_cutoff)
+    if (has_cutoff && float(quantized.a) / 255.0 < alpha_cutoff)
         discard;
     // The write (render.h, sl_combiner_write): the value, 0, 255 or the value inverted.
     const uint write = (fog >> 13) & 3u;

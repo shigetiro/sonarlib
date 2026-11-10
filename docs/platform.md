@@ -413,6 +413,7 @@ The library's settings so far, each registered by the call that binds it, which 
 | `sonar.video.sharpness` | 1 to 100 percent, 87 by default: the strength of sharpening | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.supersampling` | 1 to 4: draws the game at this many times the window's resolution a side and averages it down, 1 off ([rendering.md](rendering.md), Supersampling) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.msaa` | off, 2x, 4x, 8x: smooths the edges of shapes as they are drawn, with this many samples a pixel, or the most below it the GPU has ([rendering.md](rendering.md), Multisampling) | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.specialized_shaders` | on or off, on by default: draws each material with a shader made for it, compiled in the background; off draws them all with one general shader, the same picture for more of the GPU's time ([rendering.md](rendering.md), Specialized shaders) | next presented frame | `sl_window_settings_bind` |
 | `sonar.audio.volume` | 0 to 100; the output gain is its square | at once | `sl_audio_settings_bind`, after `sl_init` |
 | `sonar.input.rumble` | 0 to 100, every port's rumble strength | at once | `sl_input_settings_bind`, after `sl_input_init` |
 

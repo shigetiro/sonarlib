@@ -105,6 +105,7 @@ constexpr const char* sharpen = "sonar.video.sharpen";
 constexpr const char* sharpness = "sonar.video.sharpness";
 constexpr const char* supersampling = "sonar.video.supersampling";
 constexpr const char* msaa = "sonar.video.msaa";
+constexpr const char* specialized_shaders = "sonar.video.specialized_shaders";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -312,10 +313,18 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::msaa).id)
+    if (!sl_settings_find(video_key::msaa).id) {
+        const sl_result result =
+            register_choice(video_key::msaa, "Multisampling", msaa_names, msaa_count, 0,
+                            "Smooths the edges of shapes as they are drawn, with this many samples a pixel");
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::specialized_shaders).id)
         return SL_OK;
-    return register_choice(video_key::msaa, "Multisampling", msaa_names, msaa_count, 0,
-                           "Smooths the edges of shapes as they are drawn, with this many samples a pixel");
+    return register_bool(video_key::specialized_shaders, "Specialized shaders",
+                         "Draws each material with a shader made for it, compiled in the background; off draws them "
+                         "all with one general shader, which costs the GPU more");
 }
 
 // A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
@@ -1084,7 +1093,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::sharpen)) ||
              same(setting, sl_settings_find(video_key::sharpness)) ||
              same(setting, sl_settings_find(video_key::supersampling)) ||
-             same(setting, sl_settings_find(video_key::msaa)))
+             same(setting, sl_settings_find(video_key::msaa)) ||
+             same(setting, sl_settings_find(video_key::specialized_shaders)))
         apply_video_picture();
 }
 
@@ -1158,6 +1168,8 @@ void WindowSystem::apply_video_picture() {
     supersampling_ =
         factor.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(factor), 1, max_supersampling)) : 1;
     samples_ = msaa_samples[read_choice(sl_settings_find(video_key::msaa), msaa_names, msaa_count)];
+    const sl_setting specialized = sl_settings_find(video_key::specialized_shaders);
+    specialized_shaders_ = !specialized.id || sl_settings_get_bool(specialized) != 0;
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1220,6 +1232,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.post = post_;
         followed_.supersampling = supersampling_;
         followed_.samples = samples_;
+        followed_.specialized_shaders = specialized_shaders_;
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);

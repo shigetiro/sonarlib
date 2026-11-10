@@ -421,6 +421,10 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     }
     SL_INFO("goldens", "%u scenes from %s into %s", g.left, scenes, out_dir);
     g.open = true;
+    // A capture draws what a player's frame draws once its shaders are made, whatever the host's speed: specialized
+    // shaders on, each frame waiting for its own. A run with a display takes the switch from its window's setting.
+    (void)sl_render_set_shader_wait(1);
+    (void)sl_render_set_specialized_shaders(1);
     return SL_OK;
 }
 
@@ -561,6 +565,7 @@ void sl_goldens_close(void) {
     const sl_window display = g.display;
     reset(g);
     lock.unlock();
+    (void)sl_render_set_shader_wait(0);
     if (display.id)
         sl_window_destroy(display);
 }

@@ -3,8 +3,8 @@
 // cropped to the shown rectangle and written as PPM; frames.tsv and scenes.tsv list the frames and the scenes. A
 // scene never matched ends in SL_ERROR_NOT_FOUND after a stop, and each error of open, frame and serve. A run's
 // display (sl_goldens_display), a virtual window the main target follows: a capture widened by the columns it adds,
-// kept with widescreen off, at a render scale, the window's own pictures, and where a display is refused. Needs a
-// GPU.
+// kept with widescreen off, at a render scale, the window's own pictures, and where a display is refused. A run
+// draws with specialized shaders, each waited for. Needs a GPU.
 //
 // The display's cases start the window system, whose GPU device needs a video driver with Vulkan:
 // SONAR_GPU_TEST_VIDEO_DRIVER names one, else SDL's own choice runs (SDL_VIDEO_DRIVER). No window appears either
@@ -297,6 +297,77 @@ TEST_CASE("gpu goldens: each scene is its first matching frame, read back before
         frames += line.str();
     }
     CHECK_EQ(read_file(dir / "out/frames.tsv"), frames);
+}
+
+TEST_CASE("gpu goldens: a goldens run draws with specialized shaders") {
+    const std::filesystem::path dir = case_dir("specialized");
+    const std::string scenes = write_scenes(dir, "title scene=1 tick=3\n");
+    Library lib;
+    // The left half by a classic material of one stage, three quarters of white, whatever the draw's color.
+    Resources resources;
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].konst_color = SL_KCSEL_3_4;
+    combiner.stages[0].konst_alpha = SL_KCSEL_1;
+    combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    combiner.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_material_desc material{};
+    material.combiner = &combiner;
+    resources.opaque = sl_material_create(&material);
+    REQUIRE(resources.opaque.id != 0);
+    const auto stats = [] {
+        sl_render_stats s{};
+        sl_render_get_stats(&s);
+        return s;
+    };
+
+    // The run turns the specialized shaders on and waits for each: every frame's draw is a specialized pipeline's,
+    // the first frame's too.
+    REQUIRE_EQ(sl_goldens_open(scenes.c_str(), (dir / "out").string().c_str()), SL_OK);
+    const sl_golden_rect shown = {8, 4, 48, 40};
+    Game game(resources, 4, shown);
+    CHECK_EQ(sl_goldens_serve(), SL_OK);
+    game.join();
+    sl_goldens_close();
+    for (size_t i = 0; i < game.results.size(); ++i) {
+        CHECK(game.submitted[i]);
+        CHECK_EQ(game.results[i], SL_OK);
+    }
+    const sl_render_stats run = stats();
+    CHECK_EQ(run.pipelines_specialized, 1u);
+    CHECK_EQ(run.pipelines_specializing, 0u);
+    CHECK(run.draws_specialized >= 1);
+    CHECK_EQ(run.draws_specialized, run.draws);
+    const Ppm title = read_ppm(dir / "out/title.ppm");
+    REQUIRE_EQ(title.width, shown.width);
+    REQUIRE_EQ(title.height, shown.height);
+    CHECK(near(channel(title, 23, 20, 0), 191));
+    CHECK(near(channel(title, 23, 20, 1), 191));
+    CHECK(near(channel(title, 23, 20, 2), 191));
+    CHECK(near(channel(title, 24, 20, 1), clear_green(3)));
+
+    // Close leaves the switch on. Off, the same frame is the general shader's, and the PPM is its crop byte for
+    // byte.
+    REQUIRE_EQ(sl_render_set_specialized_shaders(0), SL_OK);
+    REQUIRE(submit(3, resources.left, resources.opaque));
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(stats().draws_specialized, run.draws_specialized);
+    CHECK_EQ(stats().draws, run.draws + 1);
+    std::vector<uint8_t> pixels(size_t{size} * size * 4);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    std::string crop;
+    for (uint32_t y = 0; y < shown.height; ++y)
+        for (uint32_t x = 0; x < shown.width; ++x)
+            for (uint32_t c = 0; c < 3; ++c)
+                crop.push_back(static_cast<char>(pixels[(size_t{shown.y + y} * size + shown.x + x) * 4 + c]));
+    CHECK(title.rgb == crop);
 }
 
 TEST_CASE("gpu goldens: a scene never matched leaves serve at the stop with SL_ERROR_NOT_FOUND") {

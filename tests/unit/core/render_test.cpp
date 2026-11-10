@@ -4458,6 +4458,25 @@ TEST_CASE("the samples call") {
         CHECK_EQ(sl_render_set_samples(samples), SL_ERROR_UNSUPPORTED);
 }
 
+TEST_CASE("the specialized shader calls") {
+    for (const int on : {0, 1}) { // stopped
+        CHECK_EQ(sl_render_set_specialized_shaders(on), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_render_set_shader_wait(on), SL_ERROR_NOT_INITIALIZED);
+    }
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The null sink draws nothing, so it has no shader to choose and none to wait for.
+    for (const int on : {0, 1}) {
+        CHECK_EQ(sl_render_set_specialized_shaders(on), SL_ERROR_UNSUPPORTED);
+        CHECK_EQ(sl_render_set_shader_wait(on), SL_ERROR_UNSUPPORTED);
+    }
+    sl_render_stats stats{};
+    sl_render_get_stats(&stats);
+    CHECK_EQ(stats.pipelines_specialized, 0u);
+    CHECK_EQ(stats.pipelines_specializing, 0u);
+    CHECK_EQ(stats.draws_specialized, 0u);
+}
+
 TEST_CASE("the widening is 1 with nothing to widen") {
     CHECK_EQ(sl_render_widening(), 1.0f); // stopped
     Library lib;

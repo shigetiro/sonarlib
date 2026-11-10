@@ -9,7 +9,9 @@
 // a transform's normal matrix, rigid and by joints, blended and in a lit batch of 40. A material's depth offset decides
 // the depth test between equal depths. The draws, draw calls, bindings and uniform pushes the sink encodes, counted in
 // sl_render_stats against counts worked by hand, retained meshes drawn from the buffers they share, and runs of draws
-// drawn by indirect calls. Needs a GPU.
+// drawn by indirect calls. Specialized shaders: the pictures they draw against the general shader's, made in the
+// background, through a change of samples, under a game thread, and with their table full. Needs a GPU.
+#include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -4319,4 +4321,602 @@ TEST_CASE("gpu render: new textures and meshes are copied to the GPU by the next
         sl_mesh_release(m);
         sl_texture_release(t);
     }
+}
+
+namespace {
+
+// A stage's unit that gives one input alone: d, with a, b and c zero.
+sl_combiner_unit color_of(uint8_t d) {
+    return {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, d, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+}
+sl_combiner_unit alpha_of(uint8_t d) {
+    return {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, d, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+}
+
+// A combiner of one stage that samples no texture and gives those inputs.
+sl_combiner_desc stage_of(uint8_t color, uint8_t alpha) {
+    sl_combiner_desc combiner = one_stage();
+    combiner.stages[0].color = color_of(color);
+    combiner.stages[0].alpha = alpha_of(alpha);
+    combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    combiner.stages[0].channel = SL_COLOR0A0;
+    return combiner;
+}
+
+sl_material classic(const sl_combiner_desc& combiner, sl_blend blend = SL_BLEND_OPAQUE, float alpha_cutoff = 0.0f) {
+    sl_material_desc desc{};
+    desc.blend = blend;
+    desc.alpha_cutoff = alpha_cutoff;
+    desc.combiner = &combiner;
+    const sl_material m = sl_material_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// What the specialized shader cases draw (rendering.md, Shaders): eleven quads, each with something a specialized
+// shader fixes, 16 pixels a side and in a cell of its own but the third, and a triangle. Every vertex is 204, 102, 51
+// with an alpha that rises from 0 at its quad's left edge to 1 at its right, and its coordinates cover a texture once.
+// Texel (x, y) of texture 0's 8 by 8 is x * 32 + 16, y * 32 + 16, 100, 255, and of texture 1's 0, 0, y * 32 + 16,
+// x * 32 + 16, which an indirect lookup reads as t and s. K0 is 200, 100, 50, 255; the fog's color is 0, 255, 128
+// and its distance the depth. The view clears to 64, 64, 128, 255.
+class SpecialScene {
+  public:
+    // A frame's draws, and the specialized pipelines they take: one for each quad, but none for the two that differ
+    // from another only in what a draw's parameters hold, the alpha test's references and the constant alpha's value,
+    // and two for the constant alpha's, which is drawn in two passes. The triangle is drawn by the third quad's.
+    static constexpr uint32_t draws = 12, keys = 10;
+
+    SpecialScene() {
+        std::vector<uint8_t> grid, bump;
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) {
+                const uint8_t s = static_cast<uint8_t>(x * 32 + 16), t = static_cast<uint8_t>(y * 32 + 16);
+                grid.insert(grid.end(), {s, t, 100, 255});
+                bump.insert(bump.end(), {0, 0, t, s});
+            }
+        bindings_[0] = texture(grid);
+        bindings_[1] = texture(bump);
+        const int16_t k0[4] = {200, 100, 50, 255};
+        std::memcpy(params_.konst[0], k0, sizeof k0);
+        params_.fog_a = 1.0f;
+        params_.fog_color[1] = 255;
+        params_.fog_color[2] = 128;
+        params_.ind_matrix[0][0][0] = 64;
+        params_.ind_matrix[0][1][1] = 64;
+
+        uint32_t n = 0;
+        const auto add = [&](uint32_t x0, uint32_t y0, uint32_t x1, float z, sl_material m) {
+            meshes_[n] = cell(x0, y0, x1, y0 + 16, z, 6);
+            materials_[n++] = m;
+        };
+        // An early depth test: the left half, which the alpha test discards, has written its depth, nearer than
+        // the third quad's.
+        sl_combiner_desc early = stage_of(SL_CC_RASC, SL_CA_RASA);
+        early.alpha_test = 1;
+        early.alpha_comp[0] = SL_COMPARE_GREATER;
+        early.alpha_ref[0] = 128;
+        early.alpha_comp[1] = SL_COMPARE_ALWAYS;
+        early.alpha_op = SL_AOP_AND;
+        early.early_depth = 1;
+        add(0, 0, 16, 0.25f, classic(early));
+        // A depth texture: texture 0's red, green and blue as the depth, from 1/16 at the left to 15/16 at the
+        // right, which the fog reads too. Its right half is behind the third quad.
+        sl_combiner_desc deep = stage_of(SL_CC_KONST, SL_CA_KONST);
+        deep.stages[0].texture = 0;
+        deep.depth_texture = SL_COMBINER_DEPTH_TEXTURE_REPLACE;
+        deep.depth_format = SL_COMBINER_DEPTH_Z24X8;
+        deep.fog = SL_FOG_LINEAR | SL_FOG_ORTHO;
+        add(16, 0, 32, 0.9f, classic(deep));
+        // One stage, K0, at depth 0.5 across the first three cells: drawn after the two it lies behind in places.
+        const sl_combiner_desc konst = stage_of(SL_CC_KONST, SL_CA_KONST);
+        add(0, 0, 48, 0.5f, classic(konst));
+        // Two stages with a texture: texture 0, then toward K0 by the rasterized alpha.
+        sl_combiner_desc two = stage_of(SL_CC_TEXC, SL_CA_TEXA);
+        two.stages[0].texture = 0;
+        two.stage_count = 2;
+        two.stages[1] = two.stages[0];
+        two.stages[1].color = {SL_CC_CPREV, SL_CC_KONST,   SL_CC_RASA, SL_CC_ZERO, SL_TEV_ADD,
+                               SL_TB_ZERO,  SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        two.stages[1].alpha = alpha_of(SL_CA_APREV);
+        two.stages[1].texture = SL_COMBINER_NO_TEXTURE;
+        add(48, 0, 64, 0.5f, classic(two));
+        // An alpha test with two references, which keeps columns 4 to 11, and the same with others, 6 to 9.
+        sl_combiner_desc tested = stage_of(SL_CC_RASC, SL_CA_RASA);
+        tested.alpha_test = 1;
+        tested.alpha_comp[0] = SL_COMPARE_GREATER;
+        tested.alpha_ref[0] = 64;
+        tested.alpha_comp[1] = SL_COMPARE_LESS;
+        tested.alpha_ref[1] = 192;
+        tested.alpha_op = SL_AOP_AND;
+        add(0, 16, 16, 0.5f, classic(tested));
+        tested.alpha_ref[0] = 100;
+        tested.alpha_ref[1] = 160;
+        add(16, 16, 32, 0.5f, classic(tested));
+        // The material's alpha cutoff, which keeps the right half.
+        add(32, 16, 48, 0.5f, classic(stage_of(SL_CC_RASC, SL_CA_RASA), SL_BLEND_OPAQUE, 0.5f));
+        // Fog, halfway to its color at depth 0.5.
+        sl_combiner_desc fogged = konst;
+        fogged.fog = SL_FOG_LINEAR | SL_FOG_ORTHO;
+        add(48, 16, 64, 0.5f, classic(fogged));
+        // A constant alpha under a blend by the source's alpha, drawn in two passes, and the same with another
+        // value.
+        sl_combiner_desc constant = stage_of(SL_CC_RASC, SL_CA_RASA);
+        constant.constant_alpha = 1;
+        constant.constant_alpha_value = 128;
+        add(0, 32, 16, 0.5f, classic(constant, SL_BLEND_ALPHA));
+        constant.constant_alpha_value = 32;
+        add(16, 32, 32, 0.5f, classic(constant, SL_BLEND_ALPHA));
+        // An indirect lookup: texture 0 at coordinates texture 1 moves.
+        sl_combiner_desc indirect = stage_of(SL_CC_TEXC, SL_CA_TEXA);
+        indirect.stages[0].texture = 0;
+        indirect.indirect_count = 1;
+        indirect.indirects[0] = {1, 0, 0, 0};
+        indirect.stages[0].indirect = {0, SL_ITF_8, SL_ITB_ST, SL_ITBA_OFF, SL_ITM_0, SL_ITW_OFF, SL_ITW_OFF, 0};
+        add(32, 32, 48, 0.5f, classic(indirect));
+        // A triangle by the third quad's material, the lower right of the last cell from its second row down: no
+        // pixel's center is on its slanted edge, which more samples smooth, so each count has a picture of its own.
+        meshes_[n] = cell(48, 33, 64, 48, 0.5f, 3);
+        materials_[n++] = materials_[2];
+        REQUIRE_EQ(n, draws);
+    }
+
+    // The frame: every quad in one view. With `extra`, one more draw by it, off the target. It checks nothing
+    // itself, so a game thread can call it.
+    sl_result submit(sl_material extra = {0}) const {
+        sl_frame* frame = sl_frame_begin();
+        if (!frame)
+            return SL_ERROR_BUSY;
+        const sl_view_desc full = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.25f, 0.25f, 0.5f, 1.0f});
+        const sl_view v = sl_frame_view(frame, &full);
+        sl_draw_desc d{};
+        d.color = {1, 1, 1, 1};
+        d.textures = bindings_;
+        d.texture_count = 2;
+        d.combiner_params = &params_;
+        sl_result result = SL_OK;
+        for (uint32_t i = 0; i < draws; ++i) {
+            d.mesh = meshes_[i];
+            d.material = materials_[i];
+            const sl_result drawn = sl_frame_draw(frame, v, &d);
+            result = result != SL_OK ? result : drawn;
+        }
+        if (extra.id) {
+            sl_view_desc beside = view(0);
+            beside.camera.view = Mat34::from_translation(Vec3{4.0f, 0.0f, 0.0f});
+            d.mesh = meshes_[2];
+            d.material = extra;
+            const sl_result drawn = sl_frame_draw(frame, sl_frame_view(frame, &beside), &d);
+            result = result != SL_OK ? result : drawn;
+        }
+        const sl_result submitted = sl_frame_submit(frame);
+        return result != SL_OK ? result : submitted;
+    }
+
+    // A material of one stage that no quad has and no other n below 2048 gives: its konst selections and one
+    // operand by n.
+    static sl_material another(uint32_t n) {
+        sl_combiner_desc combiner = stage_of(SL_CC_KONST, SL_CA_KONST);
+        combiner.stages[0].color.a = static_cast<uint8_t>(n < 1024 ? SL_CC_ZERO : SL_CC_ONE);
+        combiner.stages[0].color.b = SL_CC_HALF;
+        combiner.stages[0].konst_color = static_cast<uint8_t>(n % 32);
+        combiner.stages[0].konst_alpha = static_cast<uint8_t>(n / 32 % 32);
+        return classic(combiner);
+    }
+
+  private:
+    struct Vertex {
+        float x, y, z, r, g, b, a, u, v;
+    };
+    // The target's pixels x0 to x1 and y0 to y1, from its top-left corner, at depth z: with six vertices the quad,
+    // with three its lower right half.
+    static sl_mesh cell(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, float z, uint32_t count) {
+        const float l = static_cast<float>(x0) / 32.0f - 1.0f, r = static_cast<float>(x1) / 32.0f - 1.0f;
+        const float t = 1.0f - static_cast<float>(y0) / 32.0f, b = 1.0f - static_cast<float>(y1) / 32.0f;
+        const Vertex vertices[] = {{l, b, z, 0.8f, 0.4f, 0.2f, 0, 0, 1}, {r, b, z, 0.8f, 0.4f, 0.2f, 1, 1, 1},
+                                   {r, t, z, 0.8f, 0.4f, 0.2f, 1, 1, 0}, {l, b, z, 0.8f, 0.4f, 0.2f, 0, 0, 1},
+                                   {r, t, z, 0.8f, 0.4f, 0.2f, 1, 1, 0}, {l, t, z, 0.8f, 0.4f, 0.2f, 0, 0, 0}};
+        static const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                         {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12},
+                                                         {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 28}};
+        sl_mesh_desc desc{};
+        desc.vertex_count = count;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = attributes;
+        desc.attribute_count = 3;
+        desc.vertices = vertices;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    }
+    static sl_texture_binding texture(const std::vector<uint8_t>& texels) {
+        sl_texture_desc desc{};
+        desc.width = desc.height = 8;
+        desc.format = SL_TEXTURE_RGBA8;
+        desc.data = texels.data();
+        sl_texture_binding binding{};
+        binding.texture = sl_texture_create(&desc);
+        REQUIRE(binding.texture.id != 0);
+        binding.sampler.wrap_u = binding.sampler.wrap_v = SL_WRAP_CLAMP;
+        binding.sampler.min_filter = binding.sampler.mag_filter = binding.sampler.mip_filter = SL_FILTER_NEAREST;
+        return binding;
+    }
+
+    sl_mesh meshes_[draws] = {};
+    sl_material materials_[draws] = {};
+    sl_texture_binding bindings_[2] = {};
+    sl_combiner_params params_{};
+};
+
+// sl_render_stats' counts of the specialized pipelines, beside its draws and pipelines.
+struct Special {
+    uint32_t made, making, pipelines;
+    uint64_t drawn, draws;
+};
+Special special() {
+    sl_render_stats s{};
+    sl_render_get_stats(&s);
+    return {s.pipelines_specialized, s.pipelines_specializing, s.pipelines, s.draws_specialized, s.draws};
+}
+
+// The scene's picture at one sample, where its materials' own math gives it: what both shaders must draw.
+void check_special_picture() {
+    const Pixels p;
+    // Early depth: the left half is discarded and has written its depth, so the third quad behind it is not drawn;
+    // the right half is the vertex color with the alpha of column 12, 12.5 / 16.
+    CHECK_PIXEL(p, 2, 8, 64, 64, 128, 255);
+    CHECK_PIXEL(p, 12, 8, 204, 102, 51, 199);
+    // The depth texture: texel (0, 0) is a depth of 16/256, in front of the third quad and fogged by 16/256; texel
+    // (6, 4) is behind it.
+    CHECK_PIXEL(p, 17, 1, 187, 109, 54, 255);
+    CHECK_PIXEL(p, 28, 8, 200, 100, 50, 255);
+    // One stage: K0.
+    CHECK_PIXEL(p, 40, 8, 200, 100, 50, 255);
+    // Two stages: texel (4, 4), 144, 144, 100, toward K0 by column 8's alpha, 135.
+    CHECK_PIXEL(p, 56, 8, 174, 121, 73, 255);
+    // The alpha test keeps alphas above 64 and under 192, columns 4 to 11; with the other references, 6 to 9.
+    CHECK_PIXEL(p, 2, 24, 64, 64, 128, 255);
+    CHECK_PIXEL(p, 8, 24, 204, 102, 51, 135);
+    CHECK_PIXEL(p, 13, 24, 64, 64, 128, 255);
+    CHECK_PIXEL(p, 21, 24, 64, 64, 128, 255);
+    CHECK_PIXEL(p, 23, 24, 204, 102, 51, 120);
+    CHECK_PIXEL(p, 26, 24, 64, 64, 128, 255);
+    // The cutoff keeps the right half.
+    CHECK_PIXEL(p, 39, 24, 64, 64, 128, 255);
+    CHECK_PIXEL(p, 40, 24, 204, 102, 51, 135);
+    // Fog at depth 0.5: half K0, half the fog's color.
+    CHECK_PIXEL(p, 56, 24, 100, 177, 89, 255);
+    // The constant alpha: the vertex color over the clear by column 8's alpha, and then the value written.
+    CHECK_PIXEL(p, 8, 40, 138, 84, 87, 128);
+    CHECK_PIXEL(p, 24, 40, 138, 84, 87, 32);
+    // The indirect lookup: texel (4, 4) of texture 1 moves the coordinates one texel each way, to (5, 5).
+    CHECK_PIXEL(p, 40, 40, 176, 176, 100, 255);
+    // The triangle, and the clear above its edge and below the cells.
+    CHECK_PIXEL(p, 60, 46, 200, 100, 50, 255);
+    CHECK_PIXEL(p, 50, 36, 64, 64, 128, 255);
+    CHECK_PIXEL(p, 8, 56, 64, 64, 128, 255);
+}
+
+} // namespace
+
+TEST_CASE("gpu render: specialized shaders draw what the general shader draws") {
+    for (const uint32_t flags : {uint32_t{0}, uint32_t{SL_RENDER_MOTION_VECTORS}})
+        for (const uint32_t samples : {1u, 4u}) {
+            Library lib(SL_RENDER_SINK_GPU, "", 0, flags, samples);
+            const SpecialScene scene;
+
+            // Off, as a sink starts: the general shader draws every draw.
+            REQUIRE_EQ(scene.submit(), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            const std::vector<uint8_t> general = target_pixels();
+            const Special off = special();
+            CHECK_EQ(off.made, 0u);
+            CHECK_EQ(off.making, 0u);
+            CHECK_EQ(off.drawn, 0u);
+            CHECK_EQ(off.draws, SpecialScene::draws);
+            if (samples_now() == 1)
+                check_special_picture();
+
+            // On, each made before the submit that asks for it returns: the same frame again is the same picture,
+            // every draw by a specialized pipeline, and no pipeline of the others is made for it.
+            REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+            REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+            REQUIRE_EQ(scene.submit(), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            CHECK(target_pixels() == general);
+            const Special on = special();
+            CHECK_EQ(on.made, SpecialScene::keys);
+            CHECK_EQ(on.making, 0u);
+            CHECK_EQ(on.drawn, SpecialScene::draws);
+            CHECK_EQ(on.draws, 2 * SpecialScene::draws);
+            CHECK_EQ(on.pipelines, off.pipelines);
+
+            // Off again: the same picture by the general shader, and the specialized pipelines stay made.
+            REQUIRE_EQ(sl_render_set_specialized_shaders(0), SL_OK);
+            REQUIRE_EQ(scene.submit(), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            CHECK(target_pixels() == general);
+            const Special again = special();
+            CHECK_EQ(again.made, SpecialScene::keys);
+            CHECK_EQ(again.drawn, on.drawn);
+            CHECK_EQ(again.draws, 3 * SpecialScene::draws);
+            CHECK_EQ(again.pipelines, off.pipelines);
+        }
+}
+
+TEST_CASE("gpu render: specialized shaders are made in the background") {
+    Library lib;
+    const SpecialScene scene;
+    REQUIRE_EQ(scene.submit(), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    const std::vector<uint8_t> general = target_pixels();
+
+    // On, with no wait: the submit asks for the frame's pipelines and returns, and the general shader draws what
+    // has none yet.
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(scene.submit(), SL_OK);
+    const Special asked = special();
+    CHECK_EQ(asked.made + asked.making, SpecialScene::keys);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK(target_pixels() == general);
+
+    // Presents go on, a frame before each, until every pipeline is made and a frame has been submitted since: a
+    // frame takes the pipelines made when it is prepared.
+    const auto start = std::chrono::steady_clock::now();
+    uint32_t wrong = 0;
+    for (bool all_made = false, done = false; !done;) {
+        REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(60));
+        done = all_made;
+        all_made = special().making == 0;
+        REQUIRE_EQ(scene.submit(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        wrong += target_pixels() != general;
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK_EQ(special().made, SpecialScene::keys);
+
+    // From then every draw is a specialized pipeline's, of a new frame and of the same one again.
+    for (uint32_t present = 0; present < 3; ++present) {
+        if (present < 2)
+            REQUIRE_EQ(scene.submit(), SL_OK);
+        const Special before = special();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Special after = special();
+        CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
+        CHECK_EQ(after.draws - before.draws, SpecialScene::draws);
+        CHECK(target_pixels() == general);
+    }
+}
+
+TEST_CASE("gpu render: specialized shaders through a change of samples") {
+    // The general shader's picture in a library started at each count.
+    const auto general_at = [](uint32_t samples) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
+        const SpecialScene scene;
+        REQUIRE_EQ(scene.submit(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return std::pair<uint32_t, std::vector<uint8_t>>(samples_now(), target_pixels());
+    };
+    const auto [one_made, one] = general_at(1);
+    const auto [four_made, four] = general_at(4);
+    CHECK_EQ(one_made, 1u);
+    CHECK((four_made == 1 || four != one));
+
+    Library lib;
+    const SpecialScene scene;
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(scene.submit(), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK(target_pixels() == one);
+    CHECK_EQ(special().made, SpecialScene::keys);
+
+    // The count changes at the next present, of the same frame: its specialized pipelines are made again for the
+    // count, and counted once.
+    REQUIRE_EQ(sl_render_set_samples(4), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(samples_now(), four_made);
+    CHECK(target_pixels() == four);
+    CHECK_EQ(special().made, SpecialScene::keys);
+    CHECK_EQ(special().making, 0u);
+
+    // A frame submitted after it draws every draw with them.
+    const auto all_specialized = [&](const std::vector<uint8_t>& picture) {
+        REQUIRE_EQ(scene.submit(), SL_OK);
+        const Special before = special();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Special after = special();
+        CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
+        CHECK_EQ(after.made, SpecialScene::keys);
+        CHECK_EQ(after.making, 0u);
+        CHECK(target_pixels() == picture);
+    };
+    all_specialized(four);
+
+    // And back at one sample.
+    REQUIRE_EQ(sl_render_set_samples(1), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(samples_now(), 1u);
+    CHECK(target_pixels() == one);
+    all_specialized(one);
+}
+
+TEST_CASE("gpu render: specialized shaders under a game thread") {
+    // The general shader's picture at each count, by the count a library started at it got.
+    const uint32_t counts[] = {4, 1};
+    uint32_t made[2] = {};
+    std::vector<uint8_t> pictures[9];
+    for (uint32_t i = 0; i < 2; ++i) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, 0, counts[i]);
+        const SpecialScene scene;
+        made[i] = samples_now();
+        REQUIRE(made[i] <= 8);
+        REQUIRE_EQ(scene.submit(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        pictures[made[i]] = target_pixels();
+    }
+
+    Library lib;
+    const SpecialScene scene;
+    // Materials no quad has, made before the game thread starts: it draws with the next, off the target, in each
+    // twentieth frame while any is left, so specialized pipelines are claimed and made all the while.
+    constexpr uint32_t presents = 120, pool = 64;
+    std::vector<sl_material> states;
+    for (uint32_t n = 0; n < pool; ++n)
+        states.push_back(SpecialScene::another(n));
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+
+    std::atomic<bool> begun{false}, done{false};
+    uint32_t frames = 0, used = 0; // the game thread's, read once it has stopped
+    bool submitted = true;
+    std::thread game([&] {
+        while (!done.load()) {
+            const bool fresh = ++frames % 20 == 0 && used < pool;
+            const sl_result result = scene.submit(fresh ? states[used++] : sl_material{0});
+            submitted = submitted && result == SL_OK;
+            begun.store(true);
+        }
+    });
+    while (!begun.load())
+        std::this_thread::yield();
+
+    // The main thread presents, asks for the other count after every fifth present and turns the switch off or on,
+    // in turn, after every seventh.
+    uint32_t expected = 1, wrong_counts = 0, wrong_pictures = 0;
+    bool on = true;
+    for (uint32_t present = 1; present <= presents; ++present) {
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const uint32_t samples = samples_now();
+        wrong_counts += samples != expected;
+        wrong_pictures += samples > 8 || target_pixels() != pictures[samples];
+        if (present == presents)
+            break;
+        if (present % 5 == 0) {
+            const uint32_t ask = present / 5 - 1;
+            REQUIRE_EQ(sl_render_set_samples(counts[ask % 2]), SL_OK);
+            expected = made[ask % 2];
+        }
+        if (present % 7 == 0) {
+            on = !on;
+            REQUIRE_EQ(sl_render_set_specialized_shaders(on), SL_OK);
+        }
+    }
+    done.store(true);
+    game.join();
+    CHECK(submitted);
+    CHECK_EQ(wrong_counts, 0u);
+    CHECK_EQ(wrong_pictures, 0u);
+    CHECK(frames >= 20);
+    CHECK(used >= 1);
+
+    // With the game thread stopped, the switch on and each pipeline waited for, one more frame is drawn by the
+    // specialized shaders alone.
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(scene.submit(), SL_OK);
+    const Special before = special();
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    const Special after = special();
+    CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
+    CHECK_EQ(after.making, 0u);
+    const uint32_t samples = samples_now();
+    REQUIRE(samples <= 8);
+    CHECK(target_pixels() == pictures[samples]);
+}
+
+namespace {
+
+// Counts the render module's warnings that hold each of two texts, with the console quiet meanwhile.
+class SpecialWarnings {
+  public:
+    SpecialWarnings(const char* first, const char* second)
+        : filter_{{first, second}, {0, 0}}, sink_(sl_log_add_sink(on_record, &filter_)) {
+        sl_log_console(0);
+    }
+    ~SpecialWarnings() {
+        sl_log_console(1);
+        sl_log_remove_sink(sink_);
+    }
+    SpecialWarnings(const SpecialWarnings&) = delete;
+    SpecialWarnings& operator=(const SpecialWarnings&) = delete;
+    int count(uint32_t text) const { return filter_.counts[text]; }
+
+  private:
+    struct Filter {
+        const char* texts[2];
+        int counts[2];
+    };
+    static void on_record(void* user, const sl_log_record* record) {
+        Filter& filter = *static_cast<Filter*>(user);
+        if (record->level != SL_LOG_WARN || std::strcmp(record->module, "render") != 0)
+            return;
+        for (uint32_t t = 0; t < 2; ++t)
+            if (std::strstr(record->message, filter.texts[t]))
+                ++filter.counts[t];
+    }
+    Filter filter_;
+    int sink_;
+};
+
+} // namespace
+
+TEST_CASE("gpu render: a full specialization table") {
+    // 1100 materials of one stage, each with other konst selections or another operand, each drawing a quad of one
+    // pixel by two: more than the sink's 1024 specializations, and more specialized pipelines than it makes room
+    // for beside the others.
+    static constexpr uint32_t count = 1100;
+    struct Shown {
+        std::vector<uint8_t> pixels;
+        int full, refused;
+        Special stats;
+    };
+    const auto run = [](bool on) {
+        Library lib;
+        sl_log_set_level("render", SL_LOG_WARN);
+        const SpecialWarnings warnings("specialized shaders: materials needing another",
+                                       "draws needing another specialized one");
+        if (on)
+            REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        std::vector<Draw> quads;
+        for (uint32_t n = 0; n < count; ++n) {
+            const float x = static_cast<float>(n % size) / 32.0f - 1.0f;
+            const float y = 1.0f - static_cast<float>(n / size) / 16.0f;
+            quads.push_back({quad(x, y - 1.0f / 16.0f, x + 1.0f / 32.0f, y, 0.5f), SpecialScene::another(n)});
+        }
+        // The frame twice: the second finds no room again, and the sink has said so.
+        const sl_view_desc full = view();
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view v = sl_frame_view(frame, &full);
+            for (const Draw& q : quads)
+                draw(frame, v, q);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            const Special before = special();
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            CHECK_EQ(special().draws - before.draws, count); // every draw is drawn
+        }
+        return Shown{target_pixels(), warnings.count(0), warnings.count(1), special()};
+    };
+
+    // Off: a material's specialization is found when it is made, so the full table is said once, and nothing is
+    // claimed.
+    const Shown off = run(false);
+    CHECK_EQ(off.full, 1);
+    CHECK_EQ(off.refused, 0);
+    CHECK_EQ(off.stats.made + off.stats.making, 0u);
+    CHECK_EQ(off.stats.drawn, 0u);
+    // The picture is the materials': the first row's first quads are 255, 223 and 191, konst selections of 1, 7/8
+    // and 3/4.
+    CHECK_EQ(off.pixels[0], 255);
+    CHECK_EQ(off.pixels[4], 223);
+    CHECK_EQ(off.pixels[8], 191);
+
+    // On, with no wait: each warning once, and the same picture, by the general shader wherever the sink has no
+    // specialized pipeline, for want of room or of time.
+    const Shown on = run(true);
+    CHECK_EQ(on.full, 1);
+    CHECK_EQ(on.refused, 1);
+    CHECK(on.stats.made + on.stats.making > 0);
+    CHECK(on.stats.made + on.stats.making < 1024);
+    CHECK(on.pixels == off.pixels);
 }

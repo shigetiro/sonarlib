@@ -2,12 +2,17 @@
    static ranges, program cache and replay, and records each of emu64's tasks into a frame, for the port's emu64 glue
    to call from emu64's entry points. It is made and destroyed while the render module runs, whose materials,
    textures and models it makes. A NULL emu is ignored. Game thread, as the render module's frames are.
-   On a display wider than the frame (sl_render_set_aspect) each view the kit adds takes the anchor its shape gives
-   it at emu64's 640 columns (sl_view_wide_anchor): a perspective view of the whole frame is stretched, showing more
-   of its scene, and every other view stays in the middle. A draw's anchor is its task's, which a port's anchor
-   markers set (gfx.h, SL_EMU64_TAG_ANCHOR). G_CULLDL, which only draws, tests a list's volume against the display's
-   sides in place of the frame's (sl_render_widening, taken once as a task begins) where the list draws into a
-   stretched view under no anchor marker, and as emu64 tests it everywhere else. */
+   A view the kit adds is one of two kinds, by its shape at emu64's 640 columns (sl_view_wide_anchor). A perspective
+   view of the whole frame's columns is the scene: stretched, so a display wider than the frame
+   (sl_render_set_aspect) shows more of it. Every other is the game's 2D, an orthographic view, the rectangles' and
+   a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale inside the
+   safe area, and the anchor of the task's mark, the center until a port's anchor marker says another (gfx.h,
+   SL_EMU64_TAG_ANCHOR). A draw's anchor is the mark's too.
+   A fill rectangle of the whole frame, a fade or a clear, in a view that spans the frame's width
+   (sl_view_spans_width) is stretched whatever the mark, so it covers the display.
+   G_CULLDL, which only draws, tests a list's volume against the display's sides in place of the frame's
+   (sl_render_widening, taken once as a task begins) where the list draws into the scene's view while the mark's
+   column is the center, and as emu64 tests it everywhere else. */
 #ifndef SONAR_EMU64_EMU64_H
 #define SONAR_EMU64_EMU64_H
 
@@ -34,7 +39,8 @@ typedef struct sl_emu64_stats {
     uint64_t refused;                  /* step 4's other counts: aborts, bounds, stack overflows, loads past 127 */
     uint64_t view_overflows;           /* views past max_views, the clear's view each time it is refused */
     /* closes with nothing open, part markers outside every owner or out of range, anchor markers whose w1 is no
-       sl_anchor, and owners and parts left open at a task's end, which the recorder closes */
+       anchor with or without SL_EMU64_ANCHOR_FRAME, and owners and parts left open at a task's end, which the
+       recorder closes */
     uint64_t strays;
     uint32_t programs;  /* alive */
     uint32_t instances; /* recorded by the last task */

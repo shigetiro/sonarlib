@@ -22,7 +22,7 @@ struct RecordCounts {
     uint32_t views_over = 0;     // a view past max_views, whose draws are dropped
     uint32_t stray_closes = 0;   // an owner close with none open
     uint32_t stray_parts = 0;    // a part marker outside every owner, or with w1 from 2^24
-    uint32_t stray_anchors = 0;  // an anchor marker whose w1 is no sl_anchor
+    uint32_t stray_anchors = 0;  // an anchor marker whose w1 is no anchor, with or without the kit's bit
     uint32_t open_owners = 0;    // owners and parts finish() closed
     uint32_t singular_views = 0; // a V that cannot be inverted, replaced by the identity
     uint32_t empty_tiles = 0;    // a G_TEXRECT whose tile has a width or height of 0
@@ -65,7 +65,8 @@ class Recorder final : public Visitor {
     // colour and depth to these.
     void set_clear(const sl_vec4& color, float depth);
     // The display's widening (sl_render_widening), taken once as the task begins: G_CULLDL tests a list's volume
-    // against it where the list draws into a stretched view under no anchor marker. 1 until set, emu64's test.
+    // against it where the list draws into the scene's view under a mark of the center's column. 1 until set,
+    // emu64's test.
     void set_widening(float widening);
     // Closes the owners and parts left open, each counted in open_owners.
     void finish();
@@ -101,15 +102,15 @@ class Recorder final : public Visitor {
     void open(uint64_t owner, bool part);
     void refresh_space(const Replay& replay);
     bool world_view(const Replay& replay);
-    bool ndc_view(const Replay& replay);
+    bool ndc_view(const Replay& replay, uint32_t mark);
     static bool describe(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type,
                          const Viewport& viewport, const Scissor& scissor, sl_view_desc& d);
     bool append_view(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type, const Viewport& viewport,
-                     const Scissor& scissor);
+                     const Scissor& scissor, uint32_t mark);
     bool record_lights(const Replay& replay);
     bool texture_xforms(const sl_emu64_draw_material& m, uint64_t first, uint64_t end, sl_xform* out, uint32_t& count);
     bool frame_draw(const sl_mesh_desc& mesh, uint64_t id, uint32_t ordinal, const sl_emu64_draw_material& m, bool lit,
-                    const sl_emu64_gfx* gfx);
+                    sl_anchor anchor, const sl_emu64_gfx* gfx);
 
     sl_frame* frame_;
     sl_emu64_textures* textures_;
@@ -125,8 +126,13 @@ class Recorder final : public Visitor {
     bool dirty_ = true;
     ViewKey key_{};
     sl_view view_{};
-    // The anchor marker's, for each draw recorded: centered until a marker says another.
-    sl_anchor anchor_ = SL_ANCHOR_CENTER;
+    // The mark: the word of the task's last anchor marker, an anchor with or without SL_EMU64_ANCHOR_FRAME, and 0,
+    // the center, until one. Each draw recorded carries its anchor, and a 2D view takes it.
+    uint32_t mark_ = 0;
+    // The mark view_ was added under, and whether view_ is the scene's, stretched by its shape, which no mark
+    // touches and a new one does not end.
+    uint32_t view_mark_ = 0;
+    bool view_scene_ = false;
     float widening_ = 1.0f;
     // The copy clear, until its view is added.
     bool clear_pending_ = false;

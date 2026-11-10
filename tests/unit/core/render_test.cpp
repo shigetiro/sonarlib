@@ -4122,6 +4122,36 @@ TEST_CASE("a view's anchor on a wider display") {
     CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 0)), center);
     // The width is the caller's: the same view is a part of a wider frame.
     CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 641)), center);
+
+    // The columns' half of the rule alone, which an orthographic view passes too: no viewport and no scissor, both
+    // the whole frame, and both reaching past it.
+    const auto spans = [](const sl_view_desc& v) { return sl_view_spans_width(&v, 640); };
+    sl_view_desc flat_view = view_desc();
+    flat_view.viewport = {};
+    flat_view.scissor = {};
+    CHECK_EQ(spans(flat_view), 1);
+    flat_view.viewport = whole_viewport;
+    flat_view.scissor = whole_scissor;
+    CHECK_EQ(spans(flat_view), 1);
+    flat_view.viewport = past_viewport;
+    flat_view.scissor = past_scissor;
+    CHECK_EQ(spans(flat_view), 1);
+    // A part of the columns: the left half, a viewport that begins at column 1, and a scissor inside the frame.
+    sl_view_desc part = view_desc();
+    part.viewport = {0.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f};
+    CHECK_EQ(spans(part), 0);
+    part.viewport = {1.0f, 0.0f, 639.0f, 480.0f, 0.0f, 1.0f};
+    CHECK_EQ(spans(part), 0);
+    part.viewport = {};
+    part.scissor = {16, 0, 608, 480};
+    CHECK_EQ(spans(part), 0);
+    // A viewport of no height is the whole target.
+    part.scissor = {};
+    part.viewport = {192.0f, 112.0f, 256.0f, 0.0f, 0.0f, 1.0f};
+    CHECK_EQ(spans(part), 1);
+    // Nothing to read, and no width.
+    CHECK_EQ(sl_view_spans_width(nullptr, 640), 0);
+    CHECK_EQ(sl_view_spans_width(&flat_view, 0), 0);
 }
 
 TEST_CASE("a 2D view's place on the display") {

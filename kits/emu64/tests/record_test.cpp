@@ -96,7 +96,7 @@ Gfx call(const std::vector<Gfx>& to) { return gfx(cmd(0xDE), addr(to.data())); }
 Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); }
 // A part marker: a G_NOOP of tag SL_EMU64_TAG_PART, the part in w1; an owner marker of 0 closes it.
 Gfx part(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, id); }
-// An anchor marker: a G_NOOP of tag SL_EMU64_TAG_ANCHOR, the sl_anchor in w1.
+// An anchor marker: a G_NOOP of tag SL_EMU64_TAG_ANCHOR, the mark in w1.
 Gfx anchor(uintptr_t to) { return gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, to); }
 // gsSPCullDisplayList(first, last): each index doubled.
 Gfx cull_dl(uint32_t first, uint32_t last) { return gfx(cmd(0x03) | first * 2, last * 2); }
@@ -117,7 +117,7 @@ Gfx fill(uint32_t ulx, uint32_t uly, uint32_t lrx, uint32_t lry) {
     return gfx(cmd(0xF6) | lrx << 14 | lry << 2, ulx << 14 | uly << 2);
 }
 
-constexpr uint32_t G_CYC_COPY = 2u << 20, G_TF_BILERP = 0x2000;
+constexpr uint32_t G_CYC_COPY = 2u << 20, G_CYC_FILL = 3u << 20, G_TF_BILERP = 0x2000;
 const Gfx end_dl = gfx(cmd(0xDF));
 
 Vtx vertex(int16_t x, int16_t y, int16_t z, int8_t nx, int8_t ny, int8_t nz) {
@@ -319,7 +319,7 @@ class Scene {
 // The frame hash of the scene's marked list: the one value taken from a run. A change to the scene, the recorder or
 // the null render sink's encoding (rendering.md, Null render sink) changes it on purpose: update it in the same
 // commit.
-constexpr uint64_t final_frame = 0xe53b9aade18ccebeull;
+constexpr uint64_t final_frame = 0x1390840becc90284ull;
 
 } // namespace
 
@@ -796,16 +796,164 @@ TEST_CASE("kit emu64 record: a view's anchor is its shape's") {
         CHECK_EQ(r.draws[d].view.id, d + 1);
         CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), static_cast<int>(SL_ANCHOR_CENTER)); // no marker
     }
-    // A camera's view of a scene shows more of it on a wider display; the others are laid out against the frame.
+    // A camera's view of a scene shows more of it on a wider display, and is no 2D. The others are laid out against
+    // the frame: the game's 2D, centered under no marker.
     CHECK_EQ(static_cast<int>(r.views[0].anchor), static_cast<int>(SL_ANCHOR_STRETCH));
-    CHECK_EQ(static_cast<int>(r.views[1].anchor), static_cast<int>(SL_ANCHOR_CENTER));
-    CHECK_EQ(static_cast<int>(r.views[2].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(r.views[0].flags & SL_VIEW_2D, 0u);
+    for (uint32_t i = 1; i < 4; ++i) {
+        CHECK_EQ(static_cast<int>(r.views[i].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+        CHECK_EQ(r.views[i].flags & SL_VIEW_2D, SL_VIEW_2D);
+    }
     CHECK_EQ(r.views[3].viewport.x, 192.0f);
     CHECK_EQ(r.views[3].viewport.y, 112.0f);
     CHECK_EQ(r.views[3].viewport.width, 256.0f);
     CHECK_EQ(r.views[3].viewport.height, 256.0f);
     check_mat44(r.views[3].camera.projection, pp_view);
-    CHECK_EQ(static_cast<int>(r.views[3].anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: an anchor marker places the 2D views after it") {
+    Fixture f;
+    const N64Mtx pp = n64(pp_rows), po = n64(po_rows), v = n64(v_rows), a = n64(a_rows);
+    const std::vector<Gfx> model = {vtx(0, 3, S), tri1(0, 1, 2), end_dl};
+    const int center = SL_ANCHOR_CENTER, stretch = SL_ANCHOR_STRETCH;
+    const int right_bottom = SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM, left_top = SL_ANCHOR_LEFT | SL_ANCHOR_TOP;
+    const int left_bottom = SL_ANCHOR_LEFT | SL_ANCHOR_BOTTOM;
+    // Under an orthographic projection each mark's draws are in a view of their own, which takes the mark's anchor.
+    const std::vector<Gfx> flat = {
+        mtx(proj_load, po),
+        mtx(mv_load, a),
+        call(model),                   // draw 0, view 1: no marker, the center
+        call(model),                   // draw 1: view 1 still
+        anchor(right_bottom),          //
+        call(model),                   // draw 2, view 2
+        anchor(right_bottom),          // the same word starts no view
+        call(model),                   // draw 3: view 2 still
+        anchor(SL_EMU64_ANCHOR_FRAME), //
+        call(model),                   // draw 4, view 3: centered, and no 2D
+        anchor(stretch),               //
+        call(model),                   // draw 5, view 4: stretched, with its draw
+        anchor(center),                //
+        call(model),                   // draw 6, view 5
+        anchor(left_top),              //
+        fill(20, 10, 100, 60),         // draw 7, view 6: the rectangles'
+        end_dl,
+    };
+    // Under a perspective of the whole frame they are the scene's, in its one view, which no mark touches.
+    const std::vector<Gfx> scene = {
+        mtx(proj_load, pp),
+        mtx(proj_mul, v),
+        mtx(mv_load, a),
+        call(model),                   // draw 0: no marker
+        anchor(left_bottom),           //
+        call(model),                   // draw 1: left and bottom
+        anchor(SL_EMU64_ANCHOR_FRAME), //
+        call(model),                   // draw 2: centered, as no draw carries the kit's bit
+        anchor(center),                //
+        call(model),                   // draw 3
+        end_dl,
+    };
+    f.add_static(flat);
+    f.add_static(scene);
+    f.add_static(model);
+    f.add_static(S, 3);
+
+    sl_resolved_frame r;
+    check_counts(f.record(flat.data(), r));
+    REQUIRE_EQ(r.view_count, 6u);
+    REQUIRE_EQ(r.draw_count, 8u);
+    struct View {
+        int anchor;
+        uint32_t flag;
+    };
+    const View views[6] = {{center, SL_VIEW_2D},  {right_bottom, SL_VIEW_2D}, {center, 0},
+                           {stretch, SL_VIEW_2D}, {center, SL_VIEW_2D},       {left_top, SL_VIEW_2D}};
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK_EQ(static_cast<int>(r.views[i].anchor), views[i].anchor);
+        CHECK_EQ(r.views[i].flags & SL_VIEW_2D, views[i].flag);
+        check_mat44(r.views[i].camera.projection, i < 5 ? po_view : ndc_view);
+    }
+    const uint32_t in[8] = {1, 1, 2, 2, 3, 4, 5, 6};
+    for (uint32_t d = 0; d < 8; ++d) {
+        CHECK_EQ(r.draws[d].view.id, in[d]);
+        CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), views[in[d] - 1].anchor);
+    }
+
+    check_counts(f.record(scene.data(), r));
+    REQUIRE_EQ(r.view_count, 1u);
+    REQUIRE_EQ(r.draw_count, 4u);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), stretch);
+    CHECK_EQ(r.views[0].flags & SL_VIEW_2D, 0u);
+    const int carried[4] = {center, left_bottom, center, center};
+    for (uint32_t d = 0; d < 4; ++d) {
+        CHECK_EQ(r.draws[d].view.id, 1u);
+        CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), carried[d]);
+    }
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64 record: a rectangle that fills the frame fills the display") {
+    Fixture f;
+    uint8_t texels[256] = {}; // I8, 32 x 8, as the rectangles' case below sets it up
+    const Gfx settimg = gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 1 << 10 | 31, addr(texels));
+    const Gfx settilesize = gfx(cmd(0xF2) | 8 << 12 | 4, 0u << 24 | 132 << 12 | 32);
+    // gsSPTextureRectangle of the whole frame: xl 640 (2560 in 10.2) and yl 480 (1920), from 0, 0.
+    const std::vector<Gfx> texrect = {gfx(cmd(0xE4) | 2560 << 12 | 1920, 0), gfx(cmd(0xE1), 0),
+                                      gfx(cmd(0xF1), 1024u << 16 | 1024)};
+    // G_MV_VIEWPORT: a menu's box, 256 x 256 at 192, 112, and the whole frame again.
+    const Vp box = {{512, 512, 1023, 0}, {896, 736, 1023, 0}}, whole = {{1280, 960, 1023, 0}, {1280, 960, 1023, 0}};
+    const int right_bottom = SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM;
+    std::vector<Gfx> list = {
+        settimg,
+        gfx(cmd(0xD2)),
+        settilesize,
+        othermode(G_TF_BILERP),
+        fill(0, 0, 640, 480), // draw 0, view 1: a fade's, the frame in one-cycle mode
+        othermode(G_CYC_FILL),
+        fill(0, 0, 639, 479), // draw 1: a clear's, the frame in fill mode, where the corner is one more
+        othermode(G_TF_BILERP),
+        fill(0, 0, 640, 479), // draw 2, view 2: a row short
+        fill(0, 0, 639, 480), // draw 3: a column short
+        fill(0, 0, 639, 479), // draw 4: a row and a column short in one-cycle mode
+        fill(2, 0, 640, 480), // draw 5: two columns short
+    };
+    list.insert(list.end(), texrect.begin(), texrect.end()); // draw 6: a texture's, which is a picture of the frame
+    const std::vector<Gfx> rest = {
+        scissor(10, 20, 300, 200),        //
+        fill(0, 0, 640, 480),             // draw 7, view 3: cut by a scissor of part of the columns
+        scissor(0, 0, 640, 480),          //
+        gfx(cmd(0xDC) | 8, addr(&box)),   //
+        fill(0, 0, 640, 480),             // draw 8, view 4: in a box
+        gfx(cmd(0xDC) | 8, addr(&whole)), //
+        anchor(right_bottom),             //
+        fill(0, 0, 640, 480),             // draw 9, view 5: stretched whatever the mark
+        fill(20, 10, 100, 60),            // draw 10, view 6: the mark's again
+        end_dl,
+    };
+    list.insert(list.end(), rest.begin(), rest.end());
+    f.add_static(list);
+
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    REQUIRE_EQ(r.view_count, 6u);
+    REQUIRE_EQ(r.draw_count, 11u);
+    const int center = SL_ANCHOR_CENTER, stretch = SL_ANCHOR_STRETCH;
+    const int anchors[6] = {stretch, center, center, center, stretch, right_bottom};
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK_EQ(static_cast<int>(r.views[i].anchor), anchors[i]);
+        CHECK_EQ(r.views[i].flags & SL_VIEW_2D, SL_VIEW_2D);
+        check_mat44(r.views[i].camera.projection, ndc_view);
+    }
+    CHECK_EQ(r.views[2].scissor.x, 10);
+    CHECK_EQ(r.views[3].viewport.x, 192.0f);
+    CHECK_EQ(r.views[3].viewport.width, 256.0f);
+    CHECK_EQ(r.views[4].viewport.x, 0.0f);
+    CHECK_EQ(r.views[4].viewport.width, 640.0f);
+    const uint32_t in[11] = {1, 1, 2, 2, 2, 2, 2, 3, 4, 5, 6};
+    for (uint32_t d = 0; d < 11; ++d) {
+        CHECK_EQ(r.draws[d].view.id, in[d]);
+        CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), anchors[in[d] - 1]);
+    }
     CHECK_EQ(problems(), 0u);
 }
 
@@ -834,7 +982,9 @@ TEST_CASE("kit emu64 record: G_CULLDL takes the widening in a stretched view") {
         call(side_list),                // a perspective of the whole frame: drawn on the wider display alone
         call(past_list),                // past the wider display's side too: never
         anchor(SL_ANCHOR_STRETCH),      //
-        call(side_list),                // under a marker of another anchor, core places the draw as the game drew it
+        call(side_list),                // under a marker of another column, core places the draw as the game drew it
+        anchor(SL_ANCHOR_BOTTOM),       //
+        call(side_list),                // under a marker of a row alone, the center's column: as under none
         anchor(SL_ANCHOR_CENTER),       //
         mtx(proj_load, flat),           //
         call(in_list),                  // an orthographic view, inside: always
@@ -857,11 +1007,14 @@ TEST_CASE("kit emu64 record: G_CULLDL takes the widening in a stretched view") {
 
     check_counts(f.record(list.data(), r, 1.0f, 1.75f));
     REQUIRE_EQ(r.view_count, 2u);
-    REQUIRE_EQ(r.draw_count, 2u);
+    REQUIRE_EQ(r.draw_count, 3u);
     CHECK_EQ(static_cast<int>(r.views[0].anchor), static_cast<int>(SL_ANCHOR_STRETCH));
     CHECK_EQ(r.draws[0].view.id, 1u);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), static_cast<int>(SL_ANCHOR_CENTER));
+    CHECK_EQ(r.draws[1].view.id, 1u);
+    CHECK_EQ(static_cast<int>(r.draws[1].desc.anchor), static_cast<int>(SL_ANCHOR_BOTTOM));
     CHECK_EQ(static_cast<int>(r.views[1].anchor), static_cast<int>(SL_ANCHOR_CENTER));
-    CHECK_EQ(r.draws[1].view.id, 2u);
+    CHECK_EQ(r.draws[2].view.id, 2u);
     CHECK_EQ(problems(), 0u);
 }
 

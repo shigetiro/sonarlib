@@ -23,6 +23,13 @@ constexpr uint32_t G_CYC_COPY = 2u << 20, G_TF_BILERP = 0x2000;
 constexpr uint8_t G_TA_DOLPHIN = 1, GX_PERSPECTIVE = 0;
 constexpr uint32_t max_lights = 7;    // the count, as the materials clamp it
 constexpr uint32_t frame_width = 640; // the frame emu64 draws: the main target's logical width
+constexpr uint32_t frame_height = 480;
+
+// An anchor's column and its rows (render.h), and the anchor of a mark: the marker's word without the kit's bit.
+constexpr uint32_t anchor_column = 0xFu, anchor_rows = SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM;
+constexpr sl_anchor mark_anchor(uint32_t mark) {
+    return static_cast<sl_anchor>(mark & ~uint32_t{SL_EMU64_ANCHOR_FRAME});
+}
 
 // The ordinals of an owner's or part's transforms: joints and lights below 2^23, then its instances' texture
 // matrices, 2 a section, to 2^23 + 2^22, then its frame meshes', 2 each, to 2^24. Its instances and its frame meshes
@@ -214,8 +221,8 @@ void Recorder::refresh_space(const Replay& replay) {
     space_.inverse3 = linear(space_.inverse);
 }
 
-// The view of a camera, a projection of emu64's, a viewport and a scissor, with its anchor. False for one of no
-// area, which takes no draws.
+// The view of a camera, a projection of emu64's, a viewport and a scissor, with its shape's anchor. False for one of
+// no area, which takes no draws.
 bool Recorder::describe(const sl_mat34& camera, const float (&p)[4][4], uint8_t type, const Viewport& viewport,
                         const Scissor& scissor, sl_view_desc& d) {
     d = sl_view_desc{};
@@ -242,18 +249,28 @@ bool Recorder::describe(const sl_mat34& camera, const float (&p)[4][4], uint8_t 
     // No area takes no draws, as core would read a width of 0 as the whole target.
     if (!(d.viewport.width > 0.0f) || !(d.viewport.height > 0.0f) || scissor.width == 0 || scissor.height == 0)
         return false;
-    // On a wider display a perspective view of the whole frame shows more of its scene, and every other view stays
-    // in the middle.
+    // On a wider display a perspective view of the whole frame shows more of its scene, and every other view is
+    // laid out against the frame.
     d.anchor = sl_view_wide_anchor(&d, frame_width);
     return true;
 }
 
+// Adds the view, under a mark. The scene's, which its shape stretches, is no mark's. Every other is the game's 2D:
+// it takes the mark's anchor, and SL_VIEW_2D unless the mark keeps it out with SL_EMU64_ANCHOR_FRAME.
 bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8_t type, const Viewport& viewport,
-                           const Scissor& scissor) {
+                           const Scissor& scissor, uint32_t mark) {
     view_ = sl_view{};
+    view_mark_ = mark;
+    view_scene_ = false;
     sl_view_desc d{};
     if (!describe(camera, p, type, viewport, scissor, d))
         return false;
+    view_scene_ = d.anchor == SL_ANCHOR_STRETCH;
+    if (!view_scene_) {
+        d.anchor = mark_anchor(mark);
+        if (!(mark & SL_EMU64_ANCHOR_FRAME))
+            d.flags |= SL_VIEW_2D;
+    }
     // The copy clear is the display's, as GX clears the rectangle the copy reads whatever the viewport and scissor:
     // a view of its own before the task's first, stretched, with no draws. One core refuses leaves it to the next.
     if (clear_pending_) {
@@ -279,7 +296,8 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
     return true;
 }
 
-// The view of V and emu64's projection, appended before the first draw after a change or an NDC view.
+// The view of V and emu64's projection, appended before the first draw after a change or an NDC view, and for a 2D
+// view after a marker of another word.
 bool Recorder::world_view(const Replay& replay) {
     ViewKey key;
     std::memset(&key, 0, sizeof key);
@@ -289,29 +307,30 @@ bool Recorder::world_view(const Replay& replay) {
     key.v = replay.position_mtx();
     key.viewport = replay.viewport();
     key.scissor = replay.scissor();
-    if (kind_ == Kind::world && !dirty_ && same(key, key_))
+    if (kind_ == Kind::world && !dirty_ && same(key, key_) && (view_scene_ || view_mark_ == mark_))
         return view_.id != 0;
     kind_ = Kind::world;
     dirty_ = false;
     std::memcpy(&key_, &key, sizeof key); // padding included, for same()
-    return append_view(space_.v, key.projection.mtx, key.projection.type, key.viewport, key.scissor);
+    return append_view(space_.v, key.projection.mtx, key.projection.type, key.viewport, key.scissor, mark_);
 }
 
-// The rectangles' view: the identity camera, ortho_mtx and the current viewport and scissor, appended before the
-// first rectangle after a change or a 3D draw.
-bool Recorder::ndc_view(const Replay& replay) {
+// The rectangles' view under a mark, the task's or a rectangle's own: the identity camera, ortho_mtx and the current
+// viewport and scissor, appended before the first rectangle after a change, a 3D draw or a rectangle of another
+// mark.
+bool Recorder::ndc_view(const Replay& replay, uint32_t mark) {
     ViewKey key;
     std::memset(&key, 0, sizeof key);
     key.viewport = replay.viewport();
     key.scissor = replay.scissor();
-    if (kind_ == Kind::ndc && !dirty_ && same(key, key_))
+    if (kind_ == Kind::ndc && !dirty_ && same(key, key_) && view_mark_ == mark)
         return view_.id != 0;
     kind_ = Kind::ndc;
     dirty_ = false;
     std::memcpy(&key_, &key, sizeof key);
     float m[4][4];
     ortho(m);
-    return append_view(sl_mat34_identity(), m, 1, key.viewport, key.scissor);
+    return append_view(sl_mat34_identity(), m, 1, key.viewport, key.scissor, mark);
 }
 
 // The current lights, recorded anew when the count, a slot in use, V or the stretch between owner markers differs
@@ -395,11 +414,11 @@ bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t first, u
     return true;
 }
 
-// A frame mesh drawn with no transform in the current view, with the material's bindings and texture matrices, and
-// the current lights when lit, labeled with the address of the command that drew it. ordinal is its place in the
-// scope's frame meshes.
+// A frame mesh drawn with no transform in the current view at an anchor, with the material's bindings and texture
+// matrices, and the current lights when lit, labeled with the address of the command that drew it. ordinal is its
+// place in the scope's frame meshes.
 bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, uint32_t ordinal, const sl_emu64_draw_material& m,
-                          bool lit, const sl_emu64_gfx* gfx) {
+                          bool lit, sl_anchor anchor, const sl_emu64_gfx* gfx) {
     sl_xform xforms[2];
     uint32_t xform_count = 0;
     if (!texture_xforms(m, instance_end + uint64_t{ordinal} * 2, mesh_end, xforms, xform_count))
@@ -423,7 +442,7 @@ bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, uint32_t ordina
     d.texture_xform_count = xform_count;
     d.light_count = lit ? light_count_ : 0;
     d.lights = d.light_count != 0 ? lights_ : nullptr;
-    d.anchor = anchor_;
+    d.anchor = anchor;
     sl_frame_label(frame_, label(gfx));
     if (sl_frame_draw(frame_, view_, &d) != SL_OK) {
         ++counts_.refused;
@@ -521,7 +540,7 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
     d.joint_count = in.joint_count;
     d.sections = sections_.data();
     d.id = id;
-    d.anchor = anchor_;
+    d.anchor = mark_anchor(mark_);
     sl_frame_label(frame_, label(in.program->operations[in.program->models[in.model].first_op].gfx));
     if (sl_frame_instance(frame_, view_, &d) != SL_OK)
         ++counts_.refused;
@@ -569,7 +588,7 @@ void Recorder::cpu_draw(const Replay& replay, const CpuDraw& draw) {
     desc.primitive = SL_PRIMITIVE_TRIANGLES;
     desc.vertices = out;
     desc.debug_name = "emu64 CPU draw";
-    frame_draw(desc, id, ordinal, m, replay.light_count() != 0, draw.gfx);
+    frame_draw(desc, id, ordinal, m, replay.light_count() != 0, mark_anchor(mark_), draw.gfx);
 }
 
 void Recorder::rect(const Replay& replay, const Rect& rect) {
@@ -595,11 +614,11 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
         ++counts_.refused;
         return;
     }
-    if (!ndc_view(replay))
-        return;
 
     const TextureState state = texture_state(replay.materials());
     const bool copy = (state.othermode_high & G_CYC_COPY) != 0;
+    // The mark it is recorded under: the task's, or its own when it fills the frame.
+    uint32_t mark = mark_;
     float x0, y0, x1, y1, s0 = 0.0f, t0 = 0.0f, s1 = 0.0f, t1 = 0.0f;
     if (textured) {
         // draw_rectangle: Gtexrect2's yl and xl in w0 bits 0-11 and 12-23, yh, xh and the tile in w1's 0-11, 12-23
@@ -641,7 +660,20 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
             x1 += 1.0f;
             y1 += 1.0f;
         }
+        // A fill of the whole frame, a fade or a clear, in a view of the frame's whole width covers a wider display:
+        // it is stretched, whatever the mark, which the draws after it go back to.
+        if (x0 == 0.0f && y0 == 0.0f && x1 >= static_cast<float>(frame_width) &&
+            y1 >= static_cast<float>(frame_height)) {
+            float ortho_mtx[4][4];
+            ortho(ortho_mtx);
+            sl_view_desc d;
+            if (describe(sl_mat34_identity(), ortho_mtx, 1, replay.viewport(), replay.scissor(), d) &&
+                sl_view_spans_width(&d, frame_width))
+                mark = SL_ANCHOR_STRETCH;
+        }
     }
+    if (!ndc_view(replay, mark))
+        return;
     x0 = x0 * (1.0f / 320.0f) - 1.0f;
     y0 = y0 * -(1.0f / 240.0f) - -1.0f;
     x1 = x1 * (1.0f / 320.0f) - 1.0f;
@@ -670,7 +702,7 @@ void Recorder::rect(const Replay& replay, const Rect& rect) {
         desc.vertices = positions;
     }
     desc.debug_name = textured ? "emu64 texture rectangle" : "emu64 fill rectangle";
-    frame_draw(desc, id, ordinal, m, false, rect.commands);
+    frame_draw(desc, id, ordinal, m, false, mark_anchor(mark), rect.commands);
 }
 
 void Recorder::view(const Replay&) { dirty_ = true; }
@@ -709,19 +741,23 @@ void Recorder::part(const Replay&, uint32_t part) {
     open(sl_emu64_part(scope().owner, part), true);
 }
 
-void Recorder::anchor(const Replay&, uint32_t anchor) {
-    if (anchor > SL_ANCHOR_STRETCH) {
+// A marker's word is the mark when it is an anchor as core reads one, a column and at most one row, with or without
+// the kit's bit. Any other sets nothing.
+void Recorder::anchor(const Replay&, uint32_t word) {
+    if ((word & anchor_column) > SL_ANCHOR_STRETCH || (word & anchor_rows) == anchor_rows ||
+        (word & ~(anchor_column | anchor_rows | SL_EMU64_ANCHOR_FRAME)) != 0) {
         ++counts_.stray_anchors;
         return;
     }
-    anchor_ = static_cast<sl_anchor>(anchor);
+    mark_ = word;
 }
 
-// The display's widening where a wider display shows more at the sides of what the list draws: in the stretched
-// view its draws would go into (world_view), under no anchor marker. 1, emu64's test, in every other view and under
-// a marker of another anchor, whose draws core places as the game drew them.
+// The display's widening where a wider display shows more at the sides of what the list draws: in the scene's view,
+// which its draws would go into (world_view), while the mark's column is the center, whatever its row and the kit's
+// bit, which say nothing there. 1, emu64's test, in every other view and under a mark of another column, whose draws
+// core places as the game drew them.
 float Recorder::cull_widening(const Replay& replay) {
-    if (anchor_ != SL_ANCHOR_CENTER || !(widening_ > 1.0f))
+    if ((mark_ & anchor_column) != SL_ANCHOR_CENTER || !(widening_ > 1.0f))
         return 1.0f;
     const sl_emu64_projection p = replay.projection();
     sl_view_desc d;

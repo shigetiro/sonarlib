@@ -683,7 +683,7 @@ TEST_CASE("kit emu64: a clear view core refuses counts in view_overflows, and th
     CHECK_EQ(stats(e.emu).view_overflows, 4u);
 }
 
-// An anchor marker: a G_NOOP of tag SL_EMU64_TAG_ANCHOR, the sl_anchor in w1.
+// An anchor marker: a G_NOOP of tag SL_EMU64_TAG_ANCHOR, the mark in w1.
 Gfx anchor(uintptr_t to) { return gfx(cmd(0x00) | SL_EMU64_TAG_ANCHOR << 16, to); }
 
 TEST_CASE("kit emu64: an anchor marker sets the anchor of the draws after it") {
@@ -705,15 +705,19 @@ TEST_CASE("kit emu64: an anchor marker sets the anchor of the draws after it") {
         vtx(0, 3, moving.data()),  //
         tri1(0, 1, 2),             // draw 4: stretched
         fill(20, 10, 100, 60),     // draw 5: stretched
-        anchor(4),                 // no sl_anchor: sets nothing, and a stray
-        call(model),               // draw 6: stretched still
-        anchor(SL_ANCHOR_CENTER),  //
-        call(model),               // draw 7: centered
-        vtx(0, 3, moving.data()),  //
-        tri1(0, 1, 2),             // draw 8: centered
-        fill(20, 10, 100, 60),     // draw 9: centered
-        anchor(SL_ANCHOR_RIGHT),   //
-        call(model),               // draw 10: right, to the task's end
+        // No anchor, each a stray that sets nothing: column 4, both rows, and a bit beside the rows and the kit's.
+        anchor(4),
+        anchor(SL_ANCHOR_LEFT | SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM),
+        anchor(SL_ANCHOR_LEFT | 0x40),
+        anchor(SL_ANCHOR_LEFT | 0x200),
+        call(model),              // draw 6: stretched still
+        anchor(SL_ANCHOR_CENTER), //
+        call(model),              // draw 7: centered
+        vtx(0, 3, moving.data()), //
+        tri1(0, 1, 2),            // draw 8: centered
+        fill(20, 10, 100, 60),    // draw 9: centered
+        anchor(SL_ANCHOR_RIGHT),  //
+        call(model),              // draw 10: right, to the task's end
         end_dl,
     };
     add_static(e.emu, list);
@@ -730,17 +734,40 @@ TEST_CASE("kit emu64: an anchor marker sets the anchor of the draws after it") {
         for (uint32_t d = 0; d < 11; ++d)
             CHECK_EQ(static_cast<int>(r.draws[d].desc.anchor), static_cast<int>(expected[d]));
         const sl_emu64_stats s = stats(e.emu);
-        CHECK_EQ(s.strays, round);
+        CHECK_EQ(s.strays, 4 * round);
         CHECK_EQ(s.refused, 0u);
         CHECK_EQ(s.cpu_draws, 3 * round);
         CHECK_EQ(s.instances, 5u);
     }
-    // The marker moves no view: the world's view is stretched and the rectangles' centered, as their shapes say.
+    // The marker moves no view of the scene, which its shape stretches. The rectangles' view is 2D, and takes the
+    // anchor of the marker it is drawn under.
     for (uint32_t d = 0; d < 11; ++d) {
         const bool rectangle = d == 2 || d == 5 || d == 9;
         const sl_view_desc& v = r.views[r.draws[d].view.id - 1];
-        CHECK_EQ(static_cast<int>(v.anchor), static_cast<int>(rectangle ? SL_ANCHOR_CENTER : SL_ANCHOR_STRETCH));
+        CHECK_EQ(static_cast<int>(v.anchor), static_cast<int>(rectangle ? expected[d] : SL_ANCHOR_STRETCH));
+        CHECK_EQ(v.flags & SL_VIEW_2D, rectangle ? SL_VIEW_2D : 0u);
     }
+
+    // Every anchor is a mark, each column with no row and with either, with the kit's bit and without: no stray,
+    // and the draw after it carries the anchor without the bit.
+    std::vector<Gfx> marks = {mtx(proj_load, scene.pp), mtx(proj_mul, scene.v), mtx(mv_load, scene.a)};
+    std::vector<uint32_t> anchors;
+    for (uint32_t column = SL_ANCHOR_CENTER; column <= SL_ANCHOR_STRETCH; ++column) {
+        for (const uint32_t row : {0u, uint32_t{SL_ANCHOR_TOP}, uint32_t{SL_ANCHOR_BOTTOM}}) {
+            for (const uint32_t bit : {0u, SL_EMU64_ANCHOR_FRAME}) {
+                marks.push_back(anchor(column | row | bit));
+                marks.push_back(call(model));
+                anchors.push_back(column | row);
+            }
+        }
+    }
+    marks.push_back(end_dl);
+    add_static(e.emu, marks);
+    task(e.emu, marks.data(), r);
+    REQUIRE_EQ(r.draw_count, 24u);
+    for (uint32_t d = 0; d < 24; ++d)
+        CHECK_EQ(static_cast<uint32_t>(r.draws[d].desc.anchor), anchors[d]);
+    CHECK_EQ(stats(e.emu).strays, 8u);
     CHECK_EQ(problems(), 0u);
 }
 

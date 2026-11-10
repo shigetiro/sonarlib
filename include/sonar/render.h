@@ -1010,13 +1010,21 @@ typedef struct sl_view_desc {
     sl_anchor anchor; /* on a display wider than the logical size, and at a UI scale; 0: centered, the middle row */
 } sl_view_desc;
 
+/* Whether a view spans a logical size `width` pixels wide, as the sinks read a view's columns: 1 when its viewport
+   is the whole target, as one of no width or no height is, or begins at or left of column 0 and ends at or right of
+   column `width`, and its scissor is none, as one of no width is, or does the same. 0 otherwise, and for a NULL view
+   and a width of 0. Its projection is not read. It is for a kit's rules: what its middleware draws from edge to edge
+   of such a view, a fade's rectangle, covers the frame's width, and the kit stretches it across a wider display
+   (rendering.md, Logical coordinates, resolution and widescreen). It reads only its arguments. Any thread, with or
+   without the render module. */
+SL_API int sl_view_spans_width(const sl_view_desc* view, uint32_t width);
+
 /* The anchor of a view by its shape, for a logical size `width` pixels wide: the rule a kit marks its views by when
    its middleware says no more of a view than its projection, viewport and scissor (rendering.md, Logical
    coordinates, resolution and widescreen).
    SL_ANCHOR_STRETCH for a perspective view of the whole width: its projection's last row has a nonzero column before
-   the last, so clip w follows the position; its viewport is the whole target, or begins at or left of column 0 and
-   ends at or right of column `width`; and its scissor is none, or does the same. It is a camera's view of a scene,
-   which has more to show at the sides.
+   the last, so clip w follows the position, and it spans the width (sl_view_spans_width). It is a camera's view of a
+   scene, which has more to show at the sides.
    SL_ANCHOR_CENTER for every other view: an orthographic one, laid out against the frame in its pixels, and a view
    of part of the width, which sits among what is drawn around it. Also for a NULL view and a width of 0.
    It is a default: a kit that knows what a view is for sets the anchor from that. It reads only its arguments. Any

@@ -70,3 +70,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 12a | [Specialized shaders](m6-12a.md) |
 | 10a to 10e | [The port's build links no GX front end](m6-10a-to-10e.md), the overview |
 | 10a | [The reference's own program](m6-10a.md) |
+| 10b | [`m_play`'s copies through the emu64 kit](m6-10b.md) |

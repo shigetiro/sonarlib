@@ -6,9 +6,9 @@ Each milestone has exit criteria that a test or a measurement can check. A miles
 
 The work is in M6, the first port, built one step at a time ([M6's steps](#steps)):
 
-- **Built:** steps 1 to 7h, 9a, 9b, 11a to 11d, 9f0 to 9f3b and 9c1, in that order.
-- **Being built:** 9c2, the 3D views widened ([its spec](steps/m6-9c2.md)).
-- **Next, in this order:** 9c3, the culling hook; 9d, menu and HUD scaling; 9e, upscaling, anti-aliasing and dynamic resolution; 9f4, the identity and marks left to the town replay; 10, the last uses of the GX front end.
+- **Built:** steps 1 to 7h, 9a, 9b, 11a to 11d, 9f0 to 9f3b, 9c1 and 9c2, in that order.
+- **Being specified:** 9c3, the culling hook. Its spec comes before the step starts ([How a step is built](#how-a-step-is-built)).
+- **Next, in this order:** 9d, menu and HUD scaling; 9e, upscaling, anti-aliasing and dynamic resolution; 9f4, the identity and marks left to the town replay; 10, the last uses of the GX front end.
 
 M6's other work and its exit are under [M6](#m6-first-port-animal-crossing).
 
@@ -205,7 +205,7 @@ M6 is built in the order of this table, from the top, each step as [How a step i
 | [9f3a](steps/m6-9f3a.md) (done) | Interpolation off: `sonar.video.interpolation`, a library setting that turns a window's interpolation off, and `sl_window_alpha`, a port's alpha by the setting | With the setting off, a window presents each frame once, at alpha 1, bit-identical to the frame, and nothing between; the title replay in a window with the setting off gives its headless line |
 | [9f3b](steps/m6-9f3b.md) (done) | State hashes and dumps: `sl_state_add` and a hash of the registered state at each tick boundary, the port's registrations, `--state-hashes`, `--dump`, `--dump-tick` and a symbol manifest, and `--measure` with `--replay` | The town replay's state hashes the same headless, in a window uncapped and with interpolation off, and over its first 3000 ticks measured at 144 Hz and 360 Hz; a planted change found at its tick and named by its variable |
 | [9c1](steps/m6-9c1.md) (done) | The window followed: the main target's aspect and render scale following the bound window live, through resizes, drags, fullscreen and pixel density; `sonar.video.widescreen`, the off switch back to the original 4:3, and `sonar.video.render_scale`; `sl_window_set_size`; the port's `--resize` | A virtual window and an offscreen SDL window resized between 4:3, 16:9 and 21:9, the main target following from the next present; the town replay in a window resized between them, its replay line and state hashes (9f3b) the headless run's; the goldens unchanged |
-| [9c2](steps/m6-9c2.md) | The 3D views widened: kits' anchors for their views, the port's for HUD it draws in 3D views, and the widescreen goldens | Goldens at 16:9 and 21:9; with widescreen off in a 16:9 window, the 1x goldens' frames; the 1x goldens' frames unchanged |
+| [9c2](steps/m6-9c2.md) (done) | The 3D views widened: kits' anchors for their views, the port's for HUD it draws in 3D views, and the widescreen goldens | Goldens at 16:9 and 21:9; with widescreen off in a 16:9 window, the 1x goldens' frames; the 1x goldens' frames unchanged |
 | 9c3 | The culling hook ([decisions.md](decisions.md) D40): objects at the widened edges drawn, with the game's own cull results unchanged | Goldens at 16:9 and 21:9 with the edges drawn; the town replay's state hashes and simulation lines unchanged with widescreen on and off |
 | 9d | Menu and HUD scaling: the 2D layer's anchors at any resolution and aspect, placed again as the window changes, the UI scale, the ultrawide safe area and their settings, generic in the library and set by kits for their middleware | Goldens at 16:9 and 21:9, at two UI scales, with the safe area on and off; with widescreen off, every element at its 4:3 place |
 | 9e | Upscaling, anti-aliasing and dynamic resolution: every upscaler and anti-aliasing mode, supersampling among them, switched at runtime from the settings menus, and dynamic resolution through them | A golden at each tier, supersampling's among them; dynamic resolution holding its target on a measured run |

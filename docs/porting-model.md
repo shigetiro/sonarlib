@@ -53,6 +53,8 @@ Middleware versions drift between games. JSystem in Twilight Princess is not ide
 - **Format-level code.** It converts BMD/BDL blocks, J2D layouts, or HSD object descriptions into native objects. Formats are stable across versions, so this part is shared.
 - **Per-game call-site glue.** It lives in the port and adapts to the game's version of the middleware's classes.
 
+J2D is the pattern. `kits/jsys`'s J2D (`sonar/jsys/j2d.h`) takes what J2D's drawing means, a port of a viewport, a scissor and an orthographic projection, and quads and lines in colors, through calls that know no game's version of its classes. Animal Crossing's seam file, `port/adapter/jsys_j2d.cpp`, substitutes the game's `J2DGrafContext.cpp` and `J2DOrthoGraph.cpp`: it defines every member of the two classes against the game's own header, keeps the game's arithmetic and members, and hands the kit what GX was handed, naming no GX itself. So the seam audit lists neither file, and the game's code, which calls J2D as before, calls no kit (M6 step 10c).
+
 ### 2. Game seam files
 
 Some games issue console calls directly from game code, outside any middleware. Each such file is either:

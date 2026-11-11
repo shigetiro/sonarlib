@@ -1,0 +1,23 @@
+/* Compiled as C11: jsys/j2d.h must be valid C. Runs with the render module stopped. */
+#include <sonar/jsys/j2d.h>
+
+#include <stddef.h>
+
+int sl_test_jsys_j2d_c(void);
+
+int sl_test_jsys_j2d_c(void) {
+    if (sl_jsys_j2d_create(640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER) != NULL)
+        return 1;
+    sl_jsys_j2d_vertex corners[4] = {{0.0f, 0.0f, 0.0f, {0, 0, 0, 255}}};
+    sl_mat34 position = {{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}}};
+    if (sl_jsys_j2d_quad(NULL, NULL, &position, corners, SL_JSYS_J2D_BLEND) != SL_ERROR_INVALID_ARGUMENT)
+        return 2;
+    if (sl_jsys_j2d_lines(NULL, NULL, &position, corners, 2, 0, SL_JSYS_J2D_OPAQUE) != SL_ERROR_INVALID_ARGUMENT)
+        return 3;
+    sl_jsys_j2d_set_bounds(NULL, 0.0f, 0.0f, 640.0f, 480.0f, 0, 0, 640, 479);
+    sl_jsys_j2d_set_ortho(NULL, 0.0f, 0.0f, 640.0f, 480.5f, -1.0f, 1.0f);
+    sl_jsys_j2d_stats stats = {1, 1, 1};
+    sl_jsys_j2d_get_stats(NULL, &stats);
+    sl_jsys_j2d_destroy(NULL);
+    return stats.draws == 0 && stats.empty == 0 && stats.refused == 0 ? 0 : 4;
+}

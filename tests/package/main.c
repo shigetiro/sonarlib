@@ -1,8 +1,9 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
    the memory card kit, not started, for a slot's result, asks the emu64 kit for a culled draw's material and a
-   tile's native texture, renders a frame of the JAudio DSP kit, not started, asks the video kit for the retrace
-   count and the pad kit for a read of nothing, neither started, and shuts down. */
+   tile's native texture, renders a frame of the JAudio DSP kit, not started, asks the J2D kit for a quad in a port
+   of no area, asks the video kit for the retrace count and the pad kit for a read of nothing, neither started, and
+   shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
@@ -11,6 +12,7 @@
 #include <sonar/emu64/texture.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
+#include <sonar/jsys/j2d.h>
 #include <sonar/pad/pad.h>
 #include <sonar/sonar.h>
 #include <sonar/vi/vi.h>
@@ -64,6 +66,16 @@ int main(void) {
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;
+    sl_jsys_j2d* j2d = sl_jsys_j2d_create(640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER);
+    sl_frame* frame = sl_frame_begin();
+    static const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    static const sl_jsys_j2d_vertex corners[4] = {{0}};
+    sl_jsys_j2d_stats j2d_stats;
+    failed = failed || j2d == NULL || frame == NULL ||
+             sl_jsys_j2d_quad(j2d, frame, &identity, corners, SL_JSYS_J2D_OPAQUE) != SL_OK;
+    sl_jsys_j2d_get_stats(j2d, &j2d_stats);
+    failed = failed || j2d_stats.empty != 1 || sl_frame_submit(frame) != SL_OK;
+    sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;
 #if PACKAGE_TEST_UI

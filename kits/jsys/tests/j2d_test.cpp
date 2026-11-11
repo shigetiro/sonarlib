@@ -13,6 +13,8 @@
 #include <cstring>
 
 extern "C" int sl_test_jsys_j2d_c(void);
+extern "C" void sl_test_jsys_j2d_unknown_blend(sl_jsys_j2d* j2d, sl_frame* frame, const sl_mat34* position,
+                                               const sl_jsys_j2d_vertex corners[4], sl_result results[2]);
 
 namespace {
 
@@ -395,12 +397,11 @@ TEST_CASE("kit jsys j2d: each blend draws in its material; an unknown one is ref
     REQUIRE_EQ(sl_jsys_j2d_quad(f.j2d, f.frame, &m, b.v, SL_JSYS_J2D_OPAQUE), SL_OK);
     const sl_jsys_j2d_vertex pair[2] = {vertex(0, 0), vertex(1, 1)};
     REQUIRE_EQ(sl_jsys_j2d_lines(f.j2d, f.frame, &m, pair, 2, 0, SL_JSYS_J2D_BLEND), SL_OK);
-    // A value past the enum's, as C code can pass one.
-    const int two = 2;
-    sl_jsys_j2d_blend unknown;
-    std::memcpy(&unknown, &two, sizeof two);
-    CHECK_EQ(sl_jsys_j2d_quad(f.j2d, f.frame, &m, b.v, unknown), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_jsys_j2d_lines(f.j2d, f.frame, &m, pair, 2, 0, unknown), SL_ERROR_INVALID_ARGUMENT);
+    // A value past the enum's two, passed from C, which can pass one: in C++ its load is undefined.
+    sl_result unknown[2] = {SL_OK, SL_OK};
+    sl_test_jsys_j2d_unknown_blend(f.j2d, f.frame, &m, b.v, unknown);
+    CHECK_EQ(unknown[0], SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(unknown[1], SL_ERROR_INVALID_ARGUMENT);
     sl_resolved_frame r;
     f.present(r);
     REQUIRE_EQ(r.draw_count, 3u);

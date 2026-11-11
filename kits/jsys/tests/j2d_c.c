@@ -4,6 +4,8 @@
 #include <stddef.h>
 
 int sl_test_jsys_j2d_c(void);
+void sl_test_jsys_j2d_unknown_blend(sl_jsys_j2d* j2d, sl_frame* frame, const sl_mat34* position,
+                                    const sl_jsys_j2d_vertex corners[4], sl_result results[2]);
 
 int sl_test_jsys_j2d_c(void) {
     if (sl_jsys_j2d_create(640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER) != NULL)
@@ -20,4 +22,13 @@ int sl_test_jsys_j2d_c(void) {
     sl_jsys_j2d_get_stats(NULL, &stats);
     sl_jsys_j2d_destroy(NULL);
     return stats.draws == 0 && stats.empty == 0 && stats.refused == 0 ? 0 : 4;
+}
+
+/* A quad and two lines of the corners in a blend past the enum's two, which C can pass and C++ cannot: their results
+   in results[0] and results[1]. */
+void sl_test_jsys_j2d_unknown_blend(sl_jsys_j2d* j2d, sl_frame* frame, const sl_mat34* position,
+                                    const sl_jsys_j2d_vertex corners[4], sl_result results[2]) {
+    const sl_jsys_j2d_blend unknown = (sl_jsys_j2d_blend)2;
+    results[0] = sl_jsys_j2d_quad(j2d, frame, position, corners, unknown);
+    results[1] = sl_jsys_j2d_lines(j2d, frame, position, corners, 2, 0, unknown);
 }

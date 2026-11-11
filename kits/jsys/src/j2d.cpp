@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -63,7 +64,15 @@ Vertex transform(const sl_mat34& m, const sl_jsys_j2d_vertex& v) {
     return out;
 }
 
-bool known(sl_jsys_j2d_blend blend) { return blend == SL_JSYS_J2D_OPAQUE || blend == SL_JSYS_J2D_BLEND; }
+// Whether the blend is one of the two, read as its bits: C can pass any value, and a C++ load of one past the enum's
+// two is undefined, so a compiler may take every value for a known one.
+bool known(const sl_jsys_j2d_blend& blend) {
+    unsigned int value = 0;
+    static_assert(sizeof value == sizeof blend, "a blend is an unsigned int's size");
+    std::memcpy(&value, &blend, sizeof value);
+    return value == static_cast<unsigned int>(SL_JSYS_J2D_OPAQUE) ||
+           value == static_cast<unsigned int>(SL_JSYS_J2D_BLEND);
+}
 
 } // namespace
 

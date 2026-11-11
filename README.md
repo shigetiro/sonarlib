@@ -38,7 +38,7 @@ sonarlib is a modern runtime that decompiled games run on natively. It is not a 
    - the SDK's OS, video and pad objects are bound to core once, for every GameCube game (D41, D44).
 
    Decoding at runtime is left to data the game builds itself, and that is cached by content.
-3. **Performance by design.** Without the console's call order and per-draw state, the library decides how work runs. It batches, sorts and instances draws, gives each material a specialized shader, prepares frames on worker threads, keeps copies on the GPU, and moves the middleware's draw-only work to the GPU (D32). The game thread does what the console's CPU did, once a tick. Work that grows with display rate, resolution or effects belongs to the library. The aim is high frame rates at high resolutions now, and room for weaker hosts later.
+3. **Performance by design.** Without the console's call order and per-draw state, the library decides how work runs. It batches, sorts and instances draws, compiles each material into shaders of its own rather than interpreting it on the GPU (D47), prepares frames on worker threads, keeps copies on the GPU, and moves the middleware's draw-only work to the GPU (D32). The game thread does what the console's CPU did, once a tick. Work that grows with display rate, resolution or effects belongs to the library. The aim is high frame rates at high resolutions now, and room for weaker hosts later.
 4. **Enhancements from the model, each with an off switch.** The library sees objects, cameras, lights and passes, so it gives every port the same enhancements as library features, with default rules in core:
    - interpolation to any frame rate, with motion vectors;
    - render scale and dynamic resolution;

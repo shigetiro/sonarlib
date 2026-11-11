@@ -86,9 +86,9 @@ A milestone with a step table is built one step at a time, by a person or an age
   - display-list decoding and de-indexing;
   - materials from register state;
   - the `.dff` reader.
-- `gx-frontend`, the transitional GX front end.
-- `tools/capture` for FIFO logs; `tools/import`, the import framework; the shader bake.
-- Classic materials: specialized variants and the ubershader.
+- `gx-frontend`, the transitional GX front end: scaffolding for the tests and for a port's first boot; a finished port's build links none ([decisions.md](decisions.md) D20).
+- `tools/capture` for FIFO logs; `tools/import`, the import framework.
+- Classic materials on the GPU: a general shader that draws any of them. M6's steps 13b to 13f replace it with each material's own shaders, and it is their oracle until 13f deletes it ([decisions.md](decisions.md) D47).
 - The FIFO-log oracle and the synthetic scene suite.
 
 **Exit:**
@@ -128,7 +128,7 @@ Animal Crossing is the first test platform ([decisions.md](decisions.md) D21). A
 
 Work:
 
-- **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, import and the shader bake. `foresta.rel` linked statically.
+- **Build:** the bring-your-own build ([porting-model.md](porting-model.md)): disc verification for the supported revisions, `formats/disc`, extraction of the data linked into the executable, and import. `foresta.rel` linked statically.
 - **`kits/emu64`:** a native replacement for emu64, Animal Crossing's F3DEX2 interpreter: static display lists compiled into core models, each frame's lists recorded as instances of them, and materials built from combine modes ([decisions.md](decisions.md) D43).
 - **Retained models in core:** skinning on the GPU, models and instances, depth offsets, normal matrices and merging ([rendering.md](rendering.md), Retained models). They are generic: J3D, HSD, Ninja and grlib use the same path.
 - **`kits/jsys`, first part:** J2D, JKR and JUT, as Animal Crossing uses them.
@@ -234,7 +234,16 @@ M6 is built in the order of this table, from the top, each step as [How a step i
 
 **Specs.** A step's number in the table links to its spec, a file of its own in [steps/](steps/README.md). Step 1 was done when the table was written, and has none. Steps 13b to 13g, 9f4b and 9f4c are specified the same way, each in a document change of its own, before it starts; until then their rows say only what they must prove. Six groups of steps have an overview, which says why the step was split and what was found and decided for the group, its steps not yet specified among them: [6b to 6n](steps/m6-6b-to-6n.md), [7a to 7h](steps/m6-7a-to-7h.md), [9a to 9f](steps/m6-9a-to-9f.md), [11a to 11d](steps/m6-11a-to-11d.md), [10a to 10e](steps/m6-10a-to-10e.md) and [13a to 13g](steps/m6-13a-to-13g.md).
 
-**Order.** The table is in the order the steps are built: the steps built, then the one being built, then those to come, as [Active work](#active-work) names them. A step's number names it and does not place it: steps 11a to 11d were built after 9b ([Steps 11a to 11d](steps/m6-11a-to-11d.md)), 9f0 to 9f3b after them and before 9c1, and 9f4 comes after 9e. Its survey found it three steps, 9f4a to 9f4c, built in that order ([Steps 9a to 9f](steps/m6-9a-to-9f.md)). Steps 12a and 12b were put before 9e3 once a bound window's resolution showed what the general shader costs the GPU ([Step 12a](steps/m6-12a.md)). Step 10 was then put after 12a, before 12b, 9e3 and 9f4: the GX front end is a test reference only, and the port's build is to link none before those are built. It was split into 10a to 10e once its survey found the reference to move into a program of its own and four pieces of drawing left to convert ([Steps 10a to 10e](steps/m6-10a-to-10e.md)). Step 10b2 was put after 10c, before 10d: 10b found that the GPU sink runs a frame's copies only when it presents that frame, so a frame dropped before a present leaves its copies' targets unfilled ([Step 10b](steps/m6-10b.md), Leaves out). Step 9f3c was put after 10d, before 10e: the port's state test failed once at 10d's gate, on two dumps whose only difference was texture bytes that one run's image lay under ([Step 9f3c](steps/m6-9f3c.md)). Step 8 was dropped after 7h ([Step 8](steps/m6-8.md)): the lists compile at first use, and the kit keeps each program by its list. Steps 13a to 13g were put after 9f4a, before 9f4b: the player's build ran no better than the GX front end had, and an audit found the GPU interpreting every classic material, the part of a translation layer D43 was to leave behind, and a followed window drawing past its size. The GPU's cost is what a player feels first, and the replay and goldens of 9f4b and 9f4c are measured on the renderer the port keeps ([Steps 13a to 13g](steps/m6-13a-to-13g.md)).
+**Order.** The table is in the order the steps are built: the steps built, then the one being built, then those to come, as [Active work](#active-work) names them. A step's number names it and does not place it. The steps out of their numbers' order, in the order they are built:
+
+- **Step 8** was dropped after 7h ([Step 8](steps/m6-8.md)): the lists compile at first use, and the kit keeps each program by its list.
+- **Steps 11a to 11d** were built after 9b ([Steps 11a to 11d](steps/m6-11a-to-11d.md)), and 9f0 to 9f3b after them and before 9c1.
+- **Steps 12a and 12b** were put before 9e3 once a bound window's resolution showed what the general shader costs the GPU ([Step 12a](steps/m6-12a.md)).
+- **Step 10** was then put after 12a, before 12b, 9e3 and 9f4: the GX front end is a test reference only, and the port's build is to link none before those are built. It was split into 10a to 10e once its survey found the reference to move into a program of its own and four pieces of drawing left to convert ([Steps 10a to 10e](steps/m6-10a-to-10e.md)).
+- **Step 10b2** was put after 10c, before 10d: 10b found that the GPU sink runs a frame's copies only when it presents that frame, so a frame dropped before a present leaves its copies' targets unfilled ([Step 10b](steps/m6-10b.md), Leaves out).
+- **Step 9f3c** was put after 10d, before 10e: the port's state test failed once at 10d's gate, on two dumps whose only difference was texture bytes that one run's image lay under ([Step 9f3c](steps/m6-9f3c.md)).
+- **Step 9f4** comes after 9e. Its survey found it three steps, 9f4a to 9f4c, built in that order ([Steps 9a to 9f](steps/m6-9a-to-9f.md)).
+- **Steps 13a to 13g** were put after 9f4a, before 9f4b: the player's build ran no better than the GX front end had, and an audit found the GPU interpreting every classic material, the part of a translation layer D43 was to leave behind, and a followed window drawing past its size. The GPU's cost is what a player feels first, and the replay and goldens of 9f4b and 9f4c are measured on the renderer the port keeps ([Steps 13a to 13g](steps/m6-13a-to-13g.md)).
 
 Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work above runs beside these steps, each item with its own tests.
 
@@ -318,7 +327,7 @@ Wii games draw through the same GPU pipeline as the GameCube, so `formats/gx`, c
 
 - `kits/sead`: a sead platform layer on sonarlib, for games built on sead.
 - `kits/mldev`: the `ml::Dev*` devices and grlib, for Xenoblade 2. grlib's models become core models at import, recorded as instances with the same identity and merging as the GameCube kits ([decisions.md](decisions.md) D43). Its distance and detail hooks, the fades and pop-in that Xenoblade 2 shows among them, feed M8's settings ([rendering.md](rendering.md), Distance and detail).
-- Programmable materials fed by offline Maxwell shader translation, or by rewritten shaders.
+- Programmable materials: the game's Maxwell shaders translated into core's material IR, with the control flow it gains here, by a separate tool on the player's machine ([decisions.md](decisions.md) R9), and written for each backend as classic materials are (D47); or shaders rewritten by hand.
 - The real-thread and fiber model.
 
 **Exit:** set when the entry criterion is met and the seam is measured.

@@ -51,7 +51,7 @@ kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os bi
                     the SDK's video library on the runtime's retrace clock (sonar::kit_vi); pad puts its pad
                     library on input (sonar::kit_pad)
 shaders/            HLSL sources, compiled offline for every backend
-tools/              shader bake, import framework (sonar::import), Dolphin capture, seam audit, schema converter
+tools/              import framework (sonar::import), Dolphin capture, seam audit, schema converter
                     (sl-schema), package list, verify and extract (sl-package), symbol manifest (sl-symbols),
                     state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), input recordings
                     built from replay scripts and shown as text (sl-replay), save converter, draw-class rule

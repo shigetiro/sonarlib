@@ -55,6 +55,8 @@ Middleware versions drift between games. JSystem in Twilight Princess is not ide
 
 J2D is the pattern. `kits/jsys`'s J2D (`sonar/jsys/j2d.h`) takes what J2D's drawing means, a port of a viewport, a scissor and an orthographic projection, and quads and lines in colors, through calls that know no game's version of its classes. Animal Crossing's seam file, `port/adapter/jsys_j2d.cpp`, substitutes the game's `J2DGrafContext.cpp` and `J2DOrthoGraph.cpp`: it defines every member of the two classes against the game's own header, keeps the game's arithmetic and members, and hands the kit what GX was handed, naming no GX itself. So the seam audit lists neither file, and the game's code, which calls J2D as before, calls no kit (M6 step 10c).
 
+J2D's font is the same pattern (`sonar/jsys/font.h`, M6 step 10d). The seam file `port/adapter/jsys_font.cpp`, beside J2D's, substitutes the game's `JUTResFont.cpp`: it copies every member that uses no GX unchanged, keeps `loadImage`'s and `drawChar_scale`'s arithmetic, and gives the kit each glyph's corners, its page in the console's bytes and the position matrix J2D's seam last gave. The kit holds the glyphs drawn one after another as an open run and records it as one draw when something closes it. So the port's glue closes the run, through the kit's flush, before it records anything else into the frame, and at the frame's end before it submits: the text keeps its place among the frame's draws. The audit lists the font's seam as naming GX's texture map type in the game's signatures, and nothing of GX called.
+
 ### 2. Game seam files
 
 Some games issue console calls directly from game code, outside any middleware. Each such file is either:

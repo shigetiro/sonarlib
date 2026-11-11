@@ -12,6 +12,7 @@
 #include <sonar/emu64/texture.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
+#include <sonar/jsys/font.h>
 #include <sonar/jsys/j2d.h>
 #include <sonar/pad/pad.h>
 #include <sonar/sonar.h>
@@ -70,11 +71,17 @@ int main(void) {
     sl_frame* frame = sl_frame_begin();
     static const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
     static const sl_jsys_j2d_vertex corners[4] = {{0}};
+    /* An 8 x 8 I4 page, in a port of no area as the quad's: nothing recorded. */
+    static const uint8_t texels[32] = {0};
+    const sl_gx_texture page = {SL_GX_TF_I4, 8, 8, texels, sizeof texels, NULL, SL_GX_TL_IA8, 0};
+    static const sl_jsys_glyph_vertex glyph[4] = {{0}};
     sl_jsys_j2d_stats j2d_stats;
     failed = failed || j2d == NULL || frame == NULL ||
-             sl_jsys_j2d_quad(j2d, frame, &identity, corners, SL_JSYS_J2D_OPAQUE) != SL_OK;
+             sl_jsys_j2d_quad(j2d, frame, &identity, corners, SL_JSYS_J2D_OPAQUE) != SL_OK ||
+             sl_jsys_font_glyph(j2d, frame, &identity, &page, glyph) != SL_OK || sl_jsys_j2d_flush(j2d) != SL_OK;
+    sl_jsys_j2d_end_frame(j2d);
     sl_jsys_j2d_get_stats(j2d, &j2d_stats);
-    failed = failed || j2d_stats.empty != 1 || sl_frame_submit(frame) != SL_OK;
+    failed = failed || j2d_stats.empty != 2 || j2d_stats.glyphs != 0 || sl_frame_submit(frame) != SL_OK;
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;

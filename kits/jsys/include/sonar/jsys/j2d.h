@@ -19,6 +19,10 @@
    SL_COMBINER_OUTPUT_RGBA8 they are plain materials, and for RGBA6 and RGBA6_DITHER each has a combiner of one stage
    that passes the vertex color and alpha at that output (rendering.md, Exact tier). A port reads the output where
    the game sets its pixel format and dither. A line is one pixel of the main target wide, as core's lines are.
+   The object also draws JUTResFont's glyphs (jsys/font.h) under the same port. Glyphs are held in an open run and
+   recorded when it closes: a quad or lines closes it before its own view, so the frame keeps their order, and
+   whoever records into the frame by other means calls sl_jsys_j2d_flush first. Every frame ends with
+   sl_jsys_j2d_end_frame, before it is submitted.
    A NULL j2d is ignored. Game thread, as the render module's frames are. */
 #ifndef SONAR_JSYS_J2D_H
 #define SONAR_JSYS_J2D_H
@@ -44,21 +48,27 @@ typedef struct sl_jsys_j2d_vertex {
 } sl_jsys_j2d_vertex;
 
 typedef struct sl_jsys_j2d_stats {
-    uint64_t draws;   /* quads and lines recorded */
-    uint64_t empty;   /* drawn into a port of no area, or before any projection: nothing recorded */
-    uint64_t refused; /* core refused the view, the mesh or the draw */
+    uint64_t draws; /* quads and lines recorded */
+    /* quads, lines and glyphs drawn into a port of no area, or before any projection: nothing recorded */
+    uint64_t empty;
+    /* core refused a quad's or lines' view, mesh or draw, a run's, or a glyph's page as a texture */
+    uint64_t refused;
+    uint64_t glyphs; /* glyphs taken into runs */
+    uint64_t runs;   /* runs recorded */
 } sl_jsys_j2d_stats;
 
-/* Makes the kit's object for a logical frame of frame_width x frame_height pixels, the main target's, and its two
-   materials at output. No port is set: draws record nothing until a projection is. NULL when the render module is
-   not running, for an unknown output, or when core refuses a material. */
+/* Makes the kit's object for a logical frame of frame_width x frame_height pixels, the main target's, its two
+   materials and the font's at output, and the font's page cache. No port is set: draws record nothing until a
+   projection is. NULL when the render module is not running, for an unknown output, when core refuses a material,
+   or out of memory. */
 SL_API sl_jsys_j2d* sl_jsys_j2d_create(uint32_t frame_width, uint32_t frame_height, sl_combiner_output output);
-/* Releases the materials and frees the object, before the render module stops. */
+/* Releases the materials and the font's pages, and frees the object, before the render module stops. An open run is
+   dropped. */
 SL_API void sl_jsys_j2d_destroy(sl_jsys_j2d* j2d);
 
 /* J2DGrafContext::setPort's: the viewport x, y, width x height in the frame's pixels, its depth 0 to 1, and the
    scissor, as GXSetScissor took it. A viewport or scissor of no area draws nothing, where core would read either as
-   the whole target. */
+   the whole target. A change closes the font's open run; the same values leave it open. */
 SL_API void sl_jsys_j2d_set_bounds(sl_jsys_j2d* j2d, float x, float y, float width, float height, uint32_t scissor_x,
                                    uint32_t scissor_y, uint32_t scissor_width, uint32_t scissor_height);
 /* J2DOrthoGraph::setPort's projection, the box as C_MTXOrtho takes it: left, top, right and bottom, near and far.
@@ -67,7 +77,8 @@ SL_API void sl_jsys_j2d_set_bounds(sl_jsys_j2d* j2d, float x, float y, float wid
        [ 0        2/(t-b)  0         -(t+b)/(t-b) ]
        [ 0        0        -1/(f-n)  -n/(f-n)     ]
        [ 0        0        0         1            ]
-   A box of no width, height or depth draws nothing. */
+   A box of no width, height or depth draws nothing. A change closes the font's open run; the same values leave it
+   open. */
 SL_API void sl_jsys_j2d_set_ortho(sl_jsys_j2d* j2d, float left, float top, float right, float bottom, float z_near,
                                   float z_far);
 
@@ -84,6 +95,13 @@ SL_API sl_result sl_jsys_j2d_quad(sl_jsys_j2d* j2d, sl_frame* frame, const sl_ma
 SL_API sl_result sl_jsys_j2d_lines(sl_jsys_j2d* j2d, sl_frame* frame, const sl_mat34* position,
                                    const sl_jsys_j2d_vertex* vertices, uint32_t count, int strip,
                                    sl_jsys_j2d_blend blend);
+
+/* Closes the font's open run, recording it into its frame. SL_OK, also when no run is open; SL_ERROR_BUSY when core
+   refused the run's view, mesh or draw (counted in refused); SL_ERROR_INVALID_ARGUMENT for a NULL j2d. */
+SL_API sl_result sl_jsys_j2d_flush(sl_jsys_j2d* j2d);
+/* Ends the frame: closes the open run, as sl_jsys_j2d_flush does, and starts the next frame of the font's page
+   cache, whose textures nothing has drawn for 30 frames are released. Once per frame, before it is submitted. */
+SL_API void sl_jsys_j2d_end_frame(sl_jsys_j2d* j2d);
 
 /* The counts since create. A NULL out is ignored; a NULL j2d gives zeros. */
 SL_API void sl_jsys_j2d_get_stats(const sl_jsys_j2d* j2d, sl_jsys_j2d_stats* out);

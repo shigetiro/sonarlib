@@ -1,4 +1,5 @@
-/* Compiled as C11: jsys/j2d.h must be valid C. Runs with the render module stopped. */
+/* Compiled as C11: jsys/j2d.h and jsys/font.h must be valid C. Runs with the render module stopped. */
+#include <sonar/jsys/font.h>
 #include <sonar/jsys/j2d.h>
 
 #include <stddef.h>
@@ -18,10 +19,19 @@ int sl_test_jsys_j2d_c(void) {
         return 3;
     sl_jsys_j2d_set_bounds(NULL, 0.0f, 0.0f, 640.0f, 480.0f, 0, 0, 640, 479);
     sl_jsys_j2d_set_ortho(NULL, 0.0f, 0.0f, 640.0f, 480.5f, -1.0f, 1.0f);
-    sl_jsys_j2d_stats stats = {1, 1, 1};
+    sl_jsys_glyph_vertex glyph[4] = {{0.0f, 0.0f, 0.0f, {255, 255, 255, 255}, 0.0f, 0.0f}};
+    sl_gx_texture page = {SL_GX_TF_I4, 8, 8, NULL, 32, NULL, SL_GX_TL_IA8, 0};
+    if (sl_jsys_font_glyph(NULL, NULL, &position, &page, glyph) != SL_ERROR_INVALID_ARGUMENT)
+        return 4;
+    if (sl_jsys_j2d_flush(NULL) != SL_ERROR_INVALID_ARGUMENT)
+        return 5;
+    const uint8_t black[4] = {0, 0, 0, 0}, white[4] = {255, 255, 255, 255};
+    sl_jsys_font_colors(NULL, black, white);
+    sl_jsys_j2d_end_frame(NULL);
+    sl_jsys_j2d_stats stats = {1, 1, 1, 1, 1};
     sl_jsys_j2d_get_stats(NULL, &stats);
     sl_jsys_j2d_destroy(NULL);
-    return stats.draws == 0 && stats.empty == 0 && stats.refused == 0 ? 0 : 4;
+    return stats.draws == 0 && stats.empty == 0 && stats.refused == 0 && stats.glyphs == 0 && stats.runs == 0 ? 0 : 6;
 }
 
 /* A quad and two lines of the corners in a blend past the enum's two, which C can pass and C++ cannot: their results

@@ -229,6 +229,8 @@ TEST_CASE("kit jsys j2d: a quad is a 2D view, a frame mesh of its two triangles 
     CHECK_EQ(s.draws, 1u);
     CHECK_EQ(s.empty, 0u);
     CHECK_EQ(s.refused, 0u);
+    CHECK_EQ(s.glyphs, 0u);
+    CHECK_EQ(s.runs, 0u);
     CHECK_EQ(problems(), 0u);
 }
 
@@ -561,11 +563,13 @@ TEST_CASE("kit jsys j2d: NULLs, counts of lines it cannot draw and unknown blend
     sl_jsys_j2d_set_bounds(nullptr, 0, 0, 1, 1, 0, 0, 1, 1);
     sl_jsys_j2d_set_ortho(nullptr, 0, 0, 1, 1, -1, 1);
     sl_jsys_j2d_get_stats(f.j2d, nullptr);
-    sl_jsys_j2d_stats zero{1, 1, 1};
+    sl_jsys_j2d_stats zero{1, 1, 1, 1, 1};
     sl_jsys_j2d_get_stats(nullptr, &zero);
     CHECK_EQ(zero.draws, 0u);
     CHECK_EQ(zero.empty, 0u);
     CHECK_EQ(zero.refused, 0u);
+    CHECK_EQ(zero.glyphs, 0u);
+    CHECK_EQ(zero.runs, 0u);
     const sl_jsys_j2d_stats s = f.stats();
     CHECK_EQ(s.draws, 1u);
     CHECK_EQ(s.empty, 0u);

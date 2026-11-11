@@ -81,6 +81,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 15c | [The town replay extended](m6-15c.md) |
 | 16a to 16g | [The native renderer](m6-16a-to-16g.md), the overview |
 | 16a | [Follow mode exact](m6-16a.md) |
+| 16b | [The IR and its SPIR-V writer](m6-16b.md) |
 
 ## Numbers before 2026-11-11
 

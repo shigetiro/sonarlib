@@ -4592,7 +4592,9 @@ TEST_CASE("the specialized shader calls") {
     sl_render_get_stats(&stats);
     CHECK_EQ(stats.pipelines_specialized, 0u);
     CHECK_EQ(stats.pipelines_specializing, 0u);
+    CHECK_EQ(stats.pipelines_specialized_warmed, 0u);
     CHECK_EQ(stats.draws_specialized, 0u);
+    CHECK_EQ(stats.draws_unspecialized, 0u);
 }
 
 TEST_CASE("the widening is 1 with nothing to widen") {

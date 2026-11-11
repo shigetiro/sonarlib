@@ -11,8 +11,11 @@
 // of 40. A material's depth offset decides the depth test between equal depths. The draws, draw calls, bindings and
 // uniform pushes the sink encodes, counted in sl_render_stats against counts worked by hand, retained meshes drawn from
 // the buffers they share, and runs of draws drawn by indirect calls. Specialized shaders: the pictures they draw
-// against the general shader's, made in the background, through a change of samples, under a game thread, and with
-// their table full. Needs a GPU.
+// against the general shader's, made in the background, through a change of samples, under a game thread started
+// from a list, and with their table full; made from the pipeline list before a scene asks, kept in it with the
+// switch off, and a list's records naming no valid specialization refused. Needs a GPU.
+#include <sonar/base/endian.h>
+#include <sonar/base/hash.h>
 #include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
@@ -33,6 +36,7 @@
 #include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <thread>
@@ -994,14 +998,12 @@ TEST_CASE("gpu render: the pipeline list is written while the sink runs, 120 fra
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return written();
     };
-    // The records a list holds, from its header.
+    // The keys a list holds, from its header: the count of its second table, at bytes 28 to 31.
     const auto records = [](const std::string& file) {
         std::ifstream in(file, std::ios::binary);
-        uint8_t header[20] = {};
+        uint8_t header[32] = {};
         in.read(reinterpret_cast<char*>(header), sizeof header);
-        return in ? uint32_t{header[16]} | uint32_t{header[17]} << 8 | uint32_t{header[18]} << 16 |
-                        uint32_t{header[19]} << 24
-                  : 0u;
+        return in ? sl_load_le32(header + 28) : 0u;
     };
     // The pipelines a sink started from the list makes at init.
     const auto warmed = [](const std::string& file) {
@@ -4779,15 +4781,17 @@ class SpecialScene {
     sl_combiner_params params_{};
 };
 
-// sl_render_stats' counts of the specialized pipelines, beside its draws and pipelines.
+// sl_render_stats' counts of the specialized pipelines, of them those the list named, beside its draws and
+// pipelines.
 struct Special {
-    uint32_t made, making, pipelines;
-    uint64_t drawn, draws;
+    uint32_t made, making, listed, pipelines, warmed;
+    uint64_t drawn, unspecialized, draws;
 };
 Special special() {
     sl_render_stats s{};
     sl_render_get_stats(&s);
-    return {s.pipelines_specialized, s.pipelines_specializing, s.pipelines, s.draws_specialized, s.draws};
+    return {s.pipelines_specialized, s.pipelines_specializing, s.pipelines_specialized_warmed, s.pipelines,
+            s.pipelines_warmed,      s.draws_specialized,      s.draws_unspecialized,          s.draws};
 }
 
 // The scene's picture at one sample, where its materials' own math gives it: what both shaders must draw.
@@ -4844,6 +4848,7 @@ TEST_CASE("gpu render: specialized shaders draw what the general shader draws") 
             CHECK_EQ(off.made, 0u);
             CHECK_EQ(off.making, 0u);
             CHECK_EQ(off.drawn, 0u);
+            CHECK_EQ(off.unspecialized, 0u);
             CHECK_EQ(off.draws, SpecialScene::draws);
             if (samples_now() == 1)
                 check_special_picture();
@@ -4859,6 +4864,8 @@ TEST_CASE("gpu render: specialized shaders draw what the general shader draws") 
             CHECK_EQ(on.made, SpecialScene::keys);
             CHECK_EQ(on.making, 0u);
             CHECK_EQ(on.drawn, SpecialScene::draws);
+            CHECK_EQ(on.unspecialized, 0u);
+            CHECK_EQ(on.listed, 0u);
             CHECK_EQ(on.draws, 2 * SpecialScene::draws);
             CHECK_EQ(on.pipelines, off.pipelines);
 
@@ -4870,6 +4877,7 @@ TEST_CASE("gpu render: specialized shaders draw what the general shader draws") 
             const Special again = special();
             CHECK_EQ(again.made, SpecialScene::keys);
             CHECK_EQ(again.drawn, on.drawn);
+            CHECK_EQ(again.unspecialized, 0u);
             CHECK_EQ(again.draws, 3 * SpecialScene::draws);
             CHECK_EQ(again.pipelines, off.pipelines);
         }
@@ -4888,22 +4896,30 @@ TEST_CASE("gpu render: specialized shaders are made in the background") {
     REQUIRE_EQ(scene.submit(), SL_OK);
     const Special asked = special();
     CHECK_EQ(asked.made + asked.making, SpecialScene::keys);
+    CHECK_EQ(asked.unspecialized, 0u);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     CHECK(target_pixels() == general);
+    // Its classic draws that no specialized pipeline drew are counted.
+    const Special first = special();
+    CHECK_EQ(first.drawn + first.unspecialized, SpecialScene::draws);
 
     // Presents go on, a frame before each, until every pipeline is made and a frame has been submitted since: a
-    // frame takes the pipelines made when it is prepared.
+    // frame takes the pipelines made when it is prepared. Each draw is drawn specialized or counted as not.
     const auto start = std::chrono::steady_clock::now();
-    uint32_t wrong = 0;
+    uint32_t wrong = 0, uncounted = 0;
     for (bool all_made = false, done = false; !done;) {
         REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(60));
         done = all_made;
-        all_made = special().making == 0;
+        const Special before = special();
+        all_made = before.making == 0;
         REQUIRE_EQ(scene.submit(), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         wrong += target_pixels() != general;
+        const Special after = special();
+        uncounted += after.drawn - before.drawn + (after.unspecialized - before.unspecialized) != SpecialScene::draws;
     }
     CHECK_EQ(wrong, 0u);
+    CHECK_EQ(uncounted, 0u);
     CHECK_EQ(special().made, SpecialScene::keys);
 
     // From then every draw is a specialized pipeline's, of a new frame and of the same one again.
@@ -4914,6 +4930,7 @@ TEST_CASE("gpu render: specialized shaders are made in the background") {
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         const Special after = special();
         CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
+        CHECK_EQ(after.unspecialized, before.unspecialized);
         CHECK_EQ(after.draws - before.draws, SpecialScene::draws);
         CHECK(target_pixels() == general);
     }
@@ -4973,6 +4990,20 @@ TEST_CASE("gpu render: specialized shaders through a change of samples") {
 }
 
 TEST_CASE("gpu render: specialized shaders under a game thread") {
+    // A list naming the specialized pipelines of the scene's frame, which the library below starts from and holds.
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_game_thread";
+    std::filesystem::remove_all(dir);
+    const std::string path = (dir / "pipelines.slpc").string();
+    {
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        const SpecialScene scene;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(scene.submit(), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(special().made, SpecialScene::keys);
+    }
+
     // The general shader's picture at each count, by the count a library started at it got.
     const uint32_t counts[] = {4, 1};
     uint32_t made[2] = {};
@@ -4987,15 +5018,15 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
         pictures[made[i]] = target_pixels();
     }
 
-    Library lib;
+    Library lib(SL_RENDER_SINK_GPU, path.c_str());
     const SpecialScene scene;
+    REQUIRE_EQ(special().making, SpecialScene::keys);
     // Materials no quad has, made before the game thread starts: it draws with the next, off the target, in each
     // twentieth frame while any is left, so specialized pipelines are claimed and made all the while.
     constexpr uint32_t presents = 120, pool = 64;
     std::vector<sl_material> states;
     for (uint32_t n = 0; n < pool; ++n)
         states.push_back(SpecialScene::another(n));
-    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
 
     std::atomic<bool> begun{false}, done{false};
     uint32_t frames = 0, used = 0; // the game thread's, read once it has stopped
@@ -5010,6 +5041,8 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
     });
     while (!begun.load())
         std::this_thread::yield();
+    // The switch's first turn on, while the game thread submits, queues the held pipelines.
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
 
     // The main thread presents, asks for the other count after every fifth present and turns the switch off or on,
     // in turn, after every seventh.
@@ -5050,6 +5083,7 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
     const Special after = special();
     CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
     CHECK_EQ(after.making, 0u);
+    CHECK_EQ(after.listed, SpecialScene::keys);
     const uint32_t samples = samples_now();
     REQUIRE(samples <= 8);
     CHECK(target_pixels() == pictures[samples]);
@@ -5151,4 +5185,292 @@ TEST_CASE("gpu render: a full specialization table") {
     CHECK(on.stats.made + on.stats.making > 0);
     CHECK(on.stats.made + on.stats.making < 1024);
     CHECK(on.pixels == off.pixels);
+}
+
+namespace {
+
+// A pipeline list's file as its format lays it out (rendering.md, Pipeline list): "SLPL", the format, the key version
+// and the table count, each table's record size and count, the tables' records, and sl_hash64 of all before, seeded
+// "SLPL". The GPU sink's tables: 0, the specializations, 79 words each; 1, the keys, a key of 60 bytes, whose byte 7
+// is its combiner shader, and the specialization it names at 60, from 1, or 0.
+struct ListFile {
+    static constexpr uint64_t seed = 0x534c504c;
+    uint32_t format = 0, key_version = 0;
+    std::vector<uint32_t> sizes;
+    std::vector<std::vector<uint8_t>> tables;
+
+    explicit ListFile(const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        REQUIRE(bytes.size() >= 24);
+        REQUIRE(std::memcmp(bytes.data(), "SLPL", 4) == 0);
+        const size_t end = bytes.size() - 8;
+        REQUIRE(sl_load_le64(bytes.data() + end) == sl_hash64(bytes.data(), end, seed));
+        format = sl_load_le32(bytes.data() + 4);
+        key_version = sl_load_le32(bytes.data() + 8);
+        const uint32_t count = sl_load_le32(bytes.data() + 12);
+        REQUIRE(16 + size_t{8} * count <= end);
+        size_t at = 16 + size_t{8} * count;
+        for (uint32_t t = 0; t < count; ++t) {
+            const uint32_t record_size = sl_load_le32(bytes.data() + 16 + 8 * t);
+            const size_t length = size_t{record_size} * sl_load_le32(bytes.data() + 20 + 8 * t);
+            REQUIRE(record_size != 0);
+            REQUIRE(at + length <= end);
+            sizes.push_back(record_size);
+            tables.emplace_back(bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                                bytes.begin() + static_cast<std::ptrdiff_t>(at + length));
+            at += length;
+        }
+        REQUIRE_EQ(at, end);
+    }
+
+    uint32_t count(uint32_t table) const { return static_cast<uint32_t>(tables[table].size() / sizes[table]); }
+    uint8_t* record(uint32_t table, uint32_t n) { return tables[table].data() + size_t{n} * sizes[table]; }
+    // Word w of specialization record n, from 0.
+    uint32_t word(uint32_t n, uint32_t w) { return sl_load_le32(record(0, n) + 4 * w); }
+    void set_word(uint32_t n, uint32_t w, uint32_t value) { sl_store_le32(record(0, n) + 4 * w, value); }
+    // The specialization key n names, from 1, or 0.
+    uint16_t named(uint32_t n) { return sl_load_le16(record(1, n) + 60); }
+    void name(uint32_t n, uint16_t special) { sl_store_le16(record(1, n) + 60, special); }
+    uint32_t naming(uint16_t special) {
+        uint32_t keys = 0;
+        for (uint32_t n = 0; n < count(1); ++n)
+            keys += named(n) == special;
+        return keys;
+    }
+
+    void write(const std::string& path) const {
+        std::vector<uint8_t> bytes(16 + 8 * sizes.size());
+        std::memcpy(bytes.data(), "SLPL", 4);
+        sl_store_le32(bytes.data() + 4, format);
+        sl_store_le32(bytes.data() + 8, key_version);
+        sl_store_le32(bytes.data() + 12, static_cast<uint32_t>(sizes.size()));
+        for (size_t t = 0; t < sizes.size(); ++t) {
+            sl_store_le32(bytes.data() + 16 + 8 * t, sizes[t]);
+            sl_store_le32(bytes.data() + 20 + 8 * t, static_cast<uint32_t>(tables[t].size() / sizes[t]));
+            bytes.insert(bytes.end(), tables[t].begin(), tables[t].end());
+        }
+        uint8_t hash[8];
+        sl_store_le64(hash, sl_hash64(bytes.data(), bytes.size(), seed));
+        bytes.insert(bytes.end(), hash, hash + 8);
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        REQUIRE(out.good());
+    }
+};
+
+std::vector<uint8_t> file_bytes(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// The list cases' first library, A: from no list, in a directory made new, the scene's frame and a plain material's
+// draw beside it, off the target, drawn by the specialized shaders, each waited for. Its counts and its picture; its
+// shutdown writes the list.
+struct Listed {
+    Special stats;
+    std::vector<uint8_t> picture;
+};
+Listed list_scene(const std::string& path) {
+    std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+    Library lib(SL_RENDER_SINK_GPU, path.c_str());
+    const SpecialScene scene;
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(scene.submit(material()), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    Listed listed{special(), target_pixels()};
+    REQUIRE_EQ(listed.stats.made, SpecialScene::keys);
+    REQUIRE_EQ(listed.stats.drawn, SpecialScene::draws);
+    return listed;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: specialized pipelines are made from the list before a scene asks") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list";
+    const std::string path = (dir / "pipelines.slpc").string();
+    const Listed a = list_scene(path);
+    const std::vector<uint8_t> file = file_bytes(path);
+    REQUIRE(!file.empty());
+    {
+        // At init the general pipelines are made, and the specialized ones held for specialized shaders.
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        const Special init = special();
+        CHECK_EQ(init.warmed, a.stats.pipelines);
+        CHECK_EQ(init.making, a.stats.made);
+        CHECK_EQ(init.made, 0u);
+        const SpecialScene scene;
+
+        // Off: the general shader draws the frame, and they stay held.
+        REQUIRE_EQ(scene.submit(material()), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Special off = special();
+        CHECK_EQ(off.drawn, 0u);
+        CHECK_EQ(off.unspecialized, 0u);
+        CHECK_EQ(off.making, a.stats.made);
+        CHECK_EQ(off.made, 0u);
+        CHECK_EQ(off.pipelines, a.stats.pipelines);
+
+        // On, with no wait and no frame since: they are made in the background.
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        const auto start = std::chrono::steady_clock::now();
+        while (special().making != 0) {
+            REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(60));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const Special made = special();
+        CHECK_EQ(made.made, a.stats.made);
+        CHECK_EQ(made.listed, a.stats.made);
+
+        // The frame then drawn: every classic draw by a specialized pipeline, none made at its submit, and A's
+        // picture.
+        REQUIRE_EQ(scene.submit(material()), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Special drawn = special();
+        CHECK_EQ(drawn.drawn, SpecialScene::draws);
+        CHECK_EQ(drawn.unspecialized, 0u);
+        CHECK_EQ(drawn.made, a.stats.made);
+        CHECK_EQ(drawn.making, 0u);
+        CHECK_EQ(drawn.pipelines, a.stats.pipelines);
+        CHECK(target_pixels() == a.picture);
+    }
+    // The list was current: the shutdown left A's.
+    CHECK(file_bytes(path) == file);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("gpu render: the list keeps specialized pipelines with the switch off") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_off";
+    const std::string path = (dir / "pipelines.slpc").string();
+    const Listed a = list_scene(path);
+    {
+        // C: the switch never on, and a material A had not, whose pipeline makes the list stale.
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        const SpecialScene scene;
+        REQUIRE_EQ(scene.submit(material(SL_BLEND_ADD)), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        const Special c = special();
+        CHECK_EQ(c.pipelines, a.stats.pipelines + 1);
+        CHECK_EQ(c.making, a.stats.made);
+        CHECK_EQ(c.made, 0u);
+        CHECK_EQ(c.drawn, 0u);
+    }
+    // C's shutdown wrote the held keys beside the new material's.
+    ListFile list(path);
+    CHECK_EQ(list.count(1), a.stats.pipelines + 1 + a.stats.made);
+    Library lib(SL_RENDER_SINK_GPU, path.c_str());
+    const Special d = special();
+    CHECK_EQ(d.warmed, a.stats.pipelines + 1);
+    CHECK_EQ(d.making, a.stats.made);
+}
+
+TEST_CASE("gpu render: a record naming no valid specialization is refused") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_refused";
+    const std::string path = (dir / "pipelines.slpc").string(), altered = (dir / "altered.slpc").string();
+    const Listed a = list_scene(path);
+    const ListFile list(path);
+    REQUIRE_EQ(list.format, 2u);
+    REQUIRE_EQ(list.key_version, 10u);
+    REQUIRE_EQ(list.sizes.size(), size_t{2});
+    REQUIRE_EQ(list.sizes[0], 316u);
+    REQUIRE_EQ(list.sizes[1], 62u);
+    REQUIRE_EQ(list.count(1), a.stats.pipelines + a.stats.made);
+
+    // Each way a file is altered, and the specialized keys and the general ones it has the sink refuse.
+    struct Refused {
+        uint32_t specialized, general;
+    };
+    struct Alteration {
+        const char* what;
+        std::function<Refused(ListFile&)> alter;
+    };
+    // The first key of `combiner`'s shader that names a specialization, or that names none.
+    const auto key_of = [](ListFile& l, uint8_t combiner, bool specialized) {
+        uint32_t n = 0;
+        while (n < l.count(1) && (l.record(1, n)[7] != combiner || (l.named(n) != 0) != specialized))
+            ++n;
+        REQUIRE(n < l.count(1));
+        return n;
+    };
+    const std::vector<Alteration> alterations = {
+        {"a key naming a record past table 0",
+         [&](ListFile& l) {
+             l.name(key_of(l, 1, true), static_cast<uint16_t>(l.count(0) + 1));
+             return Refused{1, 0};
+         }},
+        {"a stage's alpha input of 8",
+         [](ListFile& l) {
+             l.set_word(0, 13, (l.word(0, 13) & ~15u) | 8u);
+             return Refused{l.naming(1), 0};
+         }},
+        {"bit 3 of the flags",
+         [](ListFile& l) {
+             l.set_word(0, 0, l.word(0, 0) | 8u);
+             return Refused{l.naming(1), 0};
+         }},
+        {"a nonzero inputs word",
+         [](ListFile& l) {
+             l.set_word(0, 2, 1);
+             return Refused{l.naming(1), 0};
+         }},
+        {"a specialized number on a key without a combiner",
+         [&](ListFile& l) {
+             l.name(key_of(l, 0, false), 1);
+             return Refused{0, 1};
+         }},
+        {"a depth-writing shader for a specialization with no depth texture",
+         [](ListFile& l) {
+             uint32_t n = 0;
+             while (n < l.count(1) && (l.record(1, n)[7] != 1 || l.named(n) == 0 || (l.word(l.named(n) - 1u, 7) & 3u)))
+                 ++n;
+             REQUIRE(n < l.count(1));
+             l.record(1, n)[7] = 3;
+             return Refused{1, 0};
+         }},
+    };
+
+    sl_log_set_level("render", SL_LOG_WARN);
+    for (const Alteration& alteration : alterations) {
+        const int failures = ::sonar::test::case_failures();
+        ListFile changed = list;
+        const Refused refused = alteration.alter(changed);
+        REQUIRE(refused.specialized + refused.general > 0);
+        changed.write(altered);
+        {
+            // It starts holding the keys not refused, and says so once.
+            const SpecialWarnings warnings("records the GPU sink refuses", "could not be written");
+            Library lib(SL_RENDER_SINK_GPU, altered.c_str());
+            const Special init = special();
+            CHECK_EQ(init.making, a.stats.made - refused.specialized);
+            CHECK_EQ(init.warmed, a.stats.pipelines - refused.general);
+            CHECK_EQ(warnings.count(0), 1);
+            // A's frame with the wait and the switch on: A's picture, by the specialized shaders.
+            const SpecialScene scene;
+            REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+            REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+            REQUIRE_EQ(scene.submit(material()), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            CHECK(target_pixels() == a.picture);
+            const Special drawn = special();
+            CHECK_EQ(drawn.drawn, SpecialScene::draws);
+            CHECK_EQ(drawn.made, a.stats.made);
+            CHECK_EQ(drawn.listed, a.stats.made - refused.specialized);
+            CHECK_EQ(drawn.pipelines, a.stats.pipelines);
+            CHECK_EQ(warnings.count(1), 0);
+        }
+        {
+            // Its shutdown rewrote the list: read with every key held and nothing refused.
+            const SpecialWarnings warnings("records the GPU sink refuses", "could not be written");
+            Library lib(SL_RENDER_SINK_GPU, altered.c_str());
+            const Special init = special();
+            CHECK_EQ(init.making, a.stats.made);
+            CHECK_EQ(init.warmed, a.stats.pipelines);
+            CHECK_EQ(warnings.count(0), 0);
+        }
+        if (::sonar::test::case_failures() != failures)
+            std::fprintf(stderr, "  the list altered with %s\n", alteration.what);
+    }
+    sl_log_set_level("render", SL_LOG_DEFAULT);
+    std::filesystem::remove_all(dir);
 }

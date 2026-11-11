@@ -76,7 +76,11 @@ typedef struct sl_measure_stats {
 /* Starts measuring, keeping up to max_frames of each time for the medians, allocated now: nothing allocates after.
    SL_ERROR_NOT_INITIALIZED while render is stopped, SL_ERROR_ALREADY_INITIALIZED while open, SL_ERROR_UNSUPPORTED on
    the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL desc, a max_frames of 0 or a present rate neither {0, 0} nor
-   valid, SL_ERROR_OUT_OF_MEMORY. Main thread, after sl_render_init. */
+   valid, SL_ERROR_OUT_OF_MEMORY. Once open, it turns the shader wait on and then specialized shaders on
+   (sl_render_set_shader_wait, sl_render_set_specialized_shaders), the latter's result ignored, so a measured run draws
+   what a player's draws once its shaders are made: it returns once the pipeline list's specialized pipelines are
+   made, and each frame waits for its own. A host measuring the general shader turns the switch off after. Main
+   thread, after sl_render_init. */
 SL_API sl_result sl_measure_open(const sl_measure_desc* desc);
 
 /* The frame submitted last: waits until sl_measure_serve has presented it. After a stop it returns SL_OK at once,
@@ -98,8 +102,9 @@ SL_API void sl_measure_stop(void);
 /* The times so far. SL_ERROR_NOT_INITIALIZED while not open, SL_ERROR_INVALID_ARGUMENT for a NULL out. Any thread. */
 SL_API sl_result sl_measure_get_stats(sl_measure_stats* out);
 
-/* Stops measuring, waits for sl_measure_frame calls to return and frees what open allocated. sl_shutdown does this
-   too, before the renderer. Main thread, not while sl_measure_serve runs. */
+/* Stops measuring, waits for sl_measure_frame calls to return and frees what open allocated, then turns the shader
+   wait off and leaves specialized shaders as they are. sl_shutdown does this too, before the renderer. Main thread,
+   not while sl_measure_serve runs. */
 SL_API void sl_measure_close(void);
 
 SL_EXTERN_C_END

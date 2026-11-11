@@ -4,7 +4,9 @@
 // first max_frames frames while counts, totals and maxima cover all. At a display's rate, on a deterministic runtime,
 // each frame is presented at the display's times in its tick at the clock's alpha, the times passed are late, a frame
 // from a tick before is held, a frame left no time is dropped, and snaps are counted once a pair. A frame waiting at a
-// stop returns untimed, and each error of open, frame, serve and stats. Needs a GPU.
+// stop returns untimed, and each error of open, frame, serve and stats. Open turns the shader wait and specialized
+// shaders on, so a classic draw measured is drawn specialized from its first present, and close leaves the switch on.
+// Needs a GPU.
 #include <sonar/base/math.hpp>
 #include <sonar/measure.h>
 #include <sonar/render.h>
@@ -69,6 +71,8 @@ struct Resources {
     sl_mesh quad;  // the target
     sl_mesh strip; // 8 pixels wide and the target's height, about the origin
     sl_material opaque;
+    sl_material classic; // one combiner stage, its output the konst color K0
+    sl_combiner_params params{};
     Resources() {
         quad = make_rectangle(1.0f);
         REQUIRE(quad.id != 0);
@@ -77,11 +81,32 @@ struct Resources {
         sl_material_desc material{};
         opaque = sl_material_create(&material);
         REQUIRE(opaque.id != 0);
+        sl_combiner_desc combiner{};
+        combiner.stage_count = 1;
+        sl_combiner_stage& stage = combiner.stages[0];
+        stage.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                       SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                       SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        stage.texture = SL_COMBINER_NO_TEXTURE;
+        stage.channel = SL_COLOR0A0;
+        stage.konst_color = SL_KCSEL_K0;
+        stage.konst_alpha = SL_KCSEL_K0_A;
+        for (uint8_t t = 0; t < 4; ++t)
+            for (uint8_t c = 0; c < 4; ++c)
+                combiner.swap[t][c] = c;
+        material.combiner = &combiner;
+        classic = sl_material_create(&material);
+        REQUIRE(classic.id != 0);
+        const int16_t k0[4] = {255, 128, 0, 255};
+        for (uint32_t c = 0; c < 4; ++c)
+            params.konst[0][c] = k0[c];
     }
 };
 
-// A frame of three draws of the mesh in one view, by the transform when one is given. Game thread.
-bool submit(const Resources& r, sl_mesh mesh, const Mat34* world = nullptr, uint32_t flags = 0) {
+// A frame of three draws of the mesh in one view, by the transform when one is given, of the opaque material or the
+// classic one. Game thread.
+bool submit(const Resources& r, sl_mesh mesh, const Mat34* world = nullptr, uint32_t flags = 0, bool classic = false) {
     sl_frame* frame = sl_frame_begin();
     if (!frame)
         return false;
@@ -96,7 +121,8 @@ bool submit(const Resources& r, sl_mesh mesh, const Mat34* world = nullptr, uint
     for (int i = 0; i < 3; ++i) {
         sl_draw_desc draw{};
         draw.mesh = mesh;
-        draw.material = r.opaque;
+        draw.material = classic ? r.classic : r.opaque;
+        draw.combiner_params = classic ? &r.params : nullptr;
         draw.color = {1.0f, 1.0f, 1.0f, 1.0f};
         draw.xforms = world ? &xform : nullptr;
         draw.xform_count = world ? 1 : 0;
@@ -274,6 +300,54 @@ TEST_CASE("gpu measure: a frame waiting at the stop returns untimed, later ones 
     REQUIRE_EQ(sl_measure_get_stats(&stats), SL_OK);
     CHECK_EQ(stats.frames, uint64_t{0});
     sl_measure_close();
+}
+
+TEST_CASE("gpu measure: open turns specialized shaders on") {
+    Library lib;
+    const Resources resources;
+    REQUIRE_EQ(open(8), SL_OK);
+    // Two frames of the classic draws: under the shader wait each submit returns with its specialized pipeline made,
+    // so the first present draws with it.
+    bool submitted = true;
+    std::vector<sl_result> results;
+    std::thread game([&] {
+        for (int n = 0; n < 2; ++n) {
+            submitted = submit(resources, resources.quad, nullptr, 0, true) && submitted;
+            results.push_back(sl_measure_frame());
+        }
+        sl_measure_stop();
+    });
+    CHECK_EQ(sl_measure_serve(), SL_OK);
+    game.join();
+    CHECK(submitted);
+    REQUIRE_EQ(results.size(), size_t{2});
+    for (const sl_result result : results)
+        CHECK_EQ(result, SL_OK);
+    sl_render_stats render{};
+    sl_render_get_stats(&render);
+    CHECK_EQ(render.frames_presented, uint64_t{2});
+    CHECK_EQ(render.draws, uint64_t{6});
+    CHECK_EQ(render.draws_specialized, uint64_t{6});
+    CHECK_EQ(render.draws_unspecialized, uint64_t{0});
+    CHECK_EQ(render.pipelines_specialized, 1u);
+    CHECK_EQ(render.pipelines_specializing, 0u);
+    CHECK_EQ(render.pipelines_specialized_warmed, 0u);
+    sl_measure_close();
+
+    // Close turns the wait off and leaves the switch: a frame after it is drawn specialized, by the pipeline made.
+    REQUIRE(submit(resources, resources.quad, nullptr, 0, true));
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    sl_render_get_stats(&render);
+    CHECK_EQ(render.draws, uint64_t{9});
+    CHECK_EQ(render.draws_specialized, uint64_t{9});
+    CHECK_EQ(render.draws_unspecialized, uint64_t{0});
+    CHECK_EQ(render.pipelines_specialized, 1u);
+    std::vector<uint8_t> pixels(size_t{size} * size * 4);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    const uint8_t* middle = &pixels[(size_t{size / 2} * size + size / 2) * 4];
+    CHECK_EQ(middle[0], 255);
+    CHECK_EQ(middle[1], 128);
+    CHECK_EQ(middle[2], 0);
 }
 
 TEST_CASE("gpu measure: open, frame, serve and stats refuse what they cannot do") {

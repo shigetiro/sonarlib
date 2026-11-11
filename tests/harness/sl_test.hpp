@@ -23,6 +23,8 @@ void register_case(Case* c);
 void fail(const char* file, int line, const char* message);
 [[noreturn]] void abort_case();
 bool case_failed();
+// The running case's failures so far, so that a case checking several inputs in turn can name the one that failed.
+int case_failures();
 
 struct Registrar {
     explicit Registrar(Case* c) { register_case(c); }

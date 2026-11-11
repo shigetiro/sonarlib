@@ -6,11 +6,13 @@
 // own work, apart from any wait for the worker or, on the GPU sink, for the GPU. Then a paced run, the game thread
 // ticking on a thread of its own while this thread presents faster, shows how often each side waits when the two
 // overlap as in a game. Built twice: on the null sink, and as gpu_render_budget on the GPU sink, headless, where
-// presenting also encodes and submits the frame. Every build measures and prints the medians; only a build configured
-// with SONAR_PERF_BUDGETS, the reference machine profile, fails when one is exceeded. gpu_render_budget also prints
-// what the sink encodes a present, the draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks
-// the draws, draw calls, buffer and storage buffer bindings and uniform pushes; and it prints the presents that waited
-// for the GPU, and how long.
+// presenting also encodes and submits the frame, with the shader wait and specialized shaders on, as a player's run
+// draws. Every build measures and prints the medians; only a build configured with SONAR_PERF_BUDGETS, the reference
+// machine profile, fails when one is exceeded. gpu_render_budget also prints what the sink encodes a present, the
+// draws, draw calls, bindings and uniform pushes in sl_render_stats, and checks the draws, draw calls, buffer and
+// storage buffer bindings and uniform pushes; that every classic draw is drawn by the specialized shaders, none by
+// the general one, and no pipeline is made over the timed presents, the ubershader and blocking-compile rows; and it
+// prints the presents that waited for the GPU, and how long.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -131,6 +133,12 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
     desc.max_draws = draws;
     desc.max_xforms = draws;
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    // Each classic draw by its specialized pipeline, made at the warm-up's first submit, as the GPU sink draws a
+    // player's.
+    if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    }
 
     sl_mesh mesh[meshes];
     for (sl_mesh& m : mesh) {
@@ -226,12 +234,18 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             // pipeline, the vertex and index buffers and, with classic materials, a texture; each view binding one
             // vertex and one index buffer, which its meshes share, and its records to both stages, with nothing
             // pushed.
+            // Every classic draw by the specialized shaders, and no pipeline made: the ubershader and blocking-compile
+            // rows.
             if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
                 CHECK_EQ(counts[0], uint64_t{draws});
                 CHECK_EQ(counts[1], uint64_t{views});
                 CHECK_EQ(counts[3], uint64_t{8});
                 CHECK_EQ(counts[5], uint64_t{8});
                 CHECK_EQ(counts[6], uint64_t{0});
+                CHECK_EQ(after.draws_specialized - before.draws_specialized, set.classic ? uint64_t{draws} : 0u);
+                CHECK_EQ(after.draws_unspecialized, before.draws_unspecialized);
+                CHECK_EQ(after.pipelines, before.pipelines);
+                CHECK_EQ(after.pipelines_specialized, before.pipelines_specialized);
             }
         }
         const double recorded = median(record_ms, samples);

@@ -2,6 +2,7 @@
 #include "render/gpu_sink.hpp"
 #include "render/null_sink.hpp"
 #include "render/render.hpp"
+#include "render/valid_combiner.hpp"
 #include "runtime/window.hpp"
 
 #include <sonar/base/hash.h>
@@ -130,8 +131,8 @@ bool valid_lighting(const sl_combiner_lighting& l) {
            l.diffuse <= SL_DIFFUSE_CLAMP && l.attenuation <= SL_ATTENUATION_NONE;
 }
 
-// The stages up to the count, the indirect lookups and generators up to theirs and the swap tables; a konst
-// selection may be one of the values that read 0.
+} // namespace
+
 bool valid_combiner(const sl_combiner_desc& c) {
     if (c.stage_count == 0 || c.stage_count > SL_COMBINER_MAX_STAGES || c.indirect_count > SL_COMBINER_MAX_INDIRECTS ||
         c.texgen_count > SL_COMBINER_MAX_TEXGENS || c.channel_count > 2)
@@ -168,6 +169,8 @@ bool valid_combiner(const sl_combiner_desc& c) {
     return c.alpha_test == 0 || (c.alpha_test == 1 && c.alpha_comp[0] <= SL_COMPARE_ALWAYS &&
                                  c.alpha_comp[1] <= SL_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
 }
+
+namespace {
 
 bool valid_equation(const sl_blend_equation& e) {
     return e.color_src <= SL_BLEND_FACTOR_INV_DST_ALPHA && e.color_dst <= SL_BLEND_FACTOR_INV_DST_ALPHA &&

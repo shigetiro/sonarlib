@@ -153,7 +153,7 @@ sl_result sl_measure_open(const sl_measure_desc* desc) {
     if (!sl_render_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
     Measure& m = measure();
-    std::lock_guard lock(m.mutex);
+    std::unique_lock lock(m.mutex);
     if (m.open)
         return SL_ERROR_ALREADY_INITIALIZED;
     uint32_t width = 0, height = 0;
@@ -172,6 +172,12 @@ sl_result sl_measure_open(const sl_measure_desc* desc) {
     }
     m.present_rate = rate;
     m.open = true;
+    lock.unlock();
+    // A measured run draws what a player's draws once its shaders are made, whatever the host's speed: the wait on,
+    // then specialized shaders, so that open returns once the pipeline list's are made and each frame waits for its
+    // own. A host measuring the general shader turns the switch off after.
+    (void)sl_render_set_shader_wait(1);
+    (void)sl_render_set_specialized_shaders(1);
     return SL_OK;
 }
 
@@ -354,6 +360,9 @@ void sl_measure_close(void) {
     m.changed.notify_all();
     m.changed.wait(lock, [&] { return m.in_frame == 0; });
     reset(m);
+    lock.unlock();
+    // The wait open turned on; the switch stays.
+    (void)sl_render_set_shader_wait(0);
 }
 
 } // extern "C"

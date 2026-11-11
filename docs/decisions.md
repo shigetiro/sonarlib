@@ -97,7 +97,7 @@ Each risk names how the plan covers it.
 | R8 | Middleware versions differ between games | Kits split into shared format-level code and per-game glue |
 | R9 | Switch shaders exist only as compiled binaries. Translation tools carry legal and license risk. | D23; offline translation in a separate tool under `tools/`, run on the player's machine (D38), never in the runtime library |
 | R10 | FIFO logs and captures contain copyrighted game data | Corpus tier: local and private only. Public CI uses synthetic scenes. |
-| R11 | Shader and pipeline permutations cause stutter | D11 and the pipeline cache; budgets check for blocking compiles |
+| R11 | Shader and pipeline permutations cause stutter | D11 and the pipeline list, which keeps the general and specialized pipelines from run to run ([rendering.md](rendering.md), Pipeline list); `gpu_render_budget` and a port's measured runs count blocking compiles and draws by the ubershader |
 | R12 | SDL_GPU is young and missing features | Workarounds in [rendering.md](rendering.md); upstream fixes where possible |
 | R13 | Port branches drift from upstream decompilations | Per-file substitution, minimal edits, edits tagged by kind |
 | R14 | The scope is large for a small team | Risk-first milestone order; the oracle in M3 before any port |

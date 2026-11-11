@@ -30,6 +30,7 @@ void fail(const char* file, int line, const char* message) {
 void abort_case() { throw AbortCase{}; }
 
 bool case_failed() { return failures_in_case != 0; }
+int case_failures() { return failures_in_case; }
 
 void print_string(char* out, size_t size, const char* value) {
     std::snprintf(out, size, value ? "\"%s\"" : "%s", value ? value : "(null)");

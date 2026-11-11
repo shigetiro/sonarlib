@@ -188,8 +188,9 @@ typedef struct sl_render_desc {
        and moves further than this, times the larger of 1 and its largest scale, snaps; orthographic views snap only
        by turn, marks and identity; 0: never by distance */
     float snap_distance;
-    const char* pipeline_cache; /* the GPU sink's pipeline list, a host path (rendering.md, Pipelines); NULL:
-                                   "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
+    const char* pipeline_cache; /* the GPU sink's pipeline list, a host path (rendering.md, Pipeline list), of the
+                                   general and specialized pipelines made; NULL: "pipelines.slpc" in
+                                   SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
     uint32_t max_models;        /* live and pending release at once; 0: 4096 */
 } sl_render_desc;
 
@@ -1511,9 +1512,14 @@ typedef struct sl_render_stats {
     uint32_t pipeline_lists_written;
     /* The GPU sink's specialized pipelines (sl_render_set_specialized_shaders). pipelines and pipelines_warmed
        above count the general ones. 0 on the null sink and where the device takes none. */
-    uint32_t pipelines_specialized;  /* made, each once however often a change of samples made it again */
-    uint32_t pipelines_specializing; /* asked for and not made yet */
-    uint64_t draws_specialized;      /* of draws, those drawn with specialized pipelines */
+    uint32_t pipelines_specialized;        /* made, each once however often a change of samples made it again */
+    uint32_t pipelines_specializing;       /* asked for or read from the pipeline list, and not made yet */
+    uint32_t pipelines_specialized_warmed; /* of pipelines_specialized, those the pipeline list named */
+    uint64_t draws_specialized;            /* of draws, those drawn with specialized pipelines */
+    /* Of draws, those of a combiner material drawn by the general shader while specialized shaders are on: its
+       specialized pipeline not made yet, failed or refused, or its material past the 1024 specializations. With the
+       draws of a run's own frames counted from its list, what remains is what its list did not name. */
+    uint64_t draws_unspecialized;
     /* Frames drawn unpresented so their copies run: each frame with a copy the sink took, never the current frame of
        a present, is drawn once into the main target, by the present that blends from it or by the sl_frame_submit
        that replaces it (rendering.md, Copies). Counted on every sink. */
@@ -1588,13 +1594,16 @@ SL_API sl_result sl_render_set_samples(uint32_t samples);
    and a draw takes them once each of its passes' is made, the general ones until then and when one cannot be made.
    Both draw the same pixels; the specialized ones cost the GPU less, the more the larger the target. Nothing is
    compiled from source: the shaders are the library's own with other constants (rendering.md, Shaders). Off, every
-   draw takes the general shader again and the specialized pipelines made stay made. Frames, their hashes, the
-   pipeline list and sl_render_stats.pipelines and draws do not change, on or off. While on, draw_calls and
-   pipeline_binds may grow: calls of two materials that shared a general pipeline take one each, and so are no
-   longer one indirect call. pipelines_specialized, pipelines_specializing and draws_specialized count what this
-   adds. The sink holds 1024 specializations, a
-   material beyond them keeping the general shader, logged once. Where the device takes no shader that carries the
-   constants (today any but Vulkan) the call succeeds and changes nothing.
+   draw takes the general shader again and the specialized pipelines made stay made. Frames, their hashes and
+   sl_render_stats.pipelines and draws do not change, on or off. While on, draw_calls and pipeline_binds may grow:
+   calls of two materials that shared a general pipeline take one each, and so are no longer one indirect call.
+   pipelines_specialized, pipelines_specializing, pipelines_specialized_warmed, draws_specialized and
+   draws_unspecialized count what this adds. The pipeline list keeps the specialized pipelines beside the general
+   ones: those it names are read at sl_render_init, held while the switch is off and kept in the lists written
+   then, and made in the background from the first time it is on, so a later start draws with them from its first
+   frames; with the shader wait on, that call, or the present taking a window's setting, returns once they are
+   made. The sink holds 1024 specializations, a material beyond them keeping the general shader, logged once. Where the
+   device takes no shader that carries the constants (today any but Vulkan) the call succeeds and changes nothing.
    SL_ERROR_BUSY while the target follows a window, whose sonar.video.specialized_shaders sets it
    (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
    stopped. Main thread. */

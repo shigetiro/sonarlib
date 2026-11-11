@@ -327,19 +327,24 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    sl_render_set_aspect widens it, and the logical size's while it is off. Its render scale is
    sonar.video.render_scale, or for 0 the smallest whole scale at which the target's height covers its letterbox's
    height in the window: a logical 640 x 480 takes 2 in a window of 1280 x 960 pixels and 3 in one of 1920 x 1080.
+   That is the whole scale copies are made at (render.h, sl_target_layout). At 0 the target is the window's box
+   itself, the display letterboxed in the window at its own size, so it draws what the window shows: 1920 x 1079 in
+   the window of 1920 x 1080. A box smaller than the display keeps the whole scale's target, at 1x. A render scale
+   set draws its whole scale's target, which the window's present filters into the box.
    A scale is at most the largest at which the logical size fits 16384 pixels a side; a target that would be
    wider than that at its scale is made at the widest display that fits, with bars beside it in the window.
    Supersampling. With sonar.video.supersampling above 1 the render scale's setting is not read: the scale is the
-   smallest whole one at which the target's height covers the factor times its letterbox's height in the window,
-   so at a factor of 2 the window of 1280 x 960 takes 4 and the one of 1920 x 1080 takes 5, whose 2400 rows cover
-   twice 1080. Here the factor gives way before the aspect does: that scale is also held to the largest at which
-   the display's columns fit 16384 pixels, and never below the scale the window takes with the factor off, so a
-   very wide or very large window keeps its ratio and loses part of the factor. While the factor is above 1, a
-   window whose letterbox is smaller than the target on either side shows it averaged down, by SL_UPSCALE_AREA
-   whichever filter is chosen; a letterbox that is not smaller takes the chosen filter. It costs the square of the
-   factor in pixels drawn and in the target's memory, and a target the GPU cannot make for it stays as it was,
-   logged once, until the window or the settings ask for another. No call sets the factor: a host without a
-   window has sl_render_set_scale and SL_UPSCALE_AREA.
+   smallest whole one at which the target's height covers the factor times its letterbox's height in the window, so at a
+   factor of 2 the window of 1280 x 960 takes 4 and the one of 1920 x 1080 takes 5, whose 2400 rows cover twice 1080.
+   Here the factor gives way before the aspect does: that scale is also held to the largest at which the display's
+   columns fit 16384 pixels, and never below the scale the window takes with the factor off, so a very wide or very
+   large window keeps its ratio and loses part of the factor. The target is the factor times the box, 3840 x 2158 in the
+   window of 1920 x 1080, or where the scale gave way a lower multiple: the largest whose rows the scale covers and
+   whose columns fit 16384 pixels. While the factor is above 1, a window whose letterbox is smaller than the target on
+   either side shows it averaged down, by SL_UPSCALE_AREA whichever filter is chosen; a letterbox that is not smaller
+   takes the chosen filter. It costs the square of the factor in pixels drawn and in the target's memory, and a target
+   the GPU cannot make for it stays as it was, logged once, until the window or the settings ask for another. No call
+   sets the factor: a host without a window has sl_render_set_scale and SL_UPSCALE_AREA.
    Multisampling. The target's samples a pixel follow sonar.video.msaa as the window's frame recorded it, 1, 2, 4
    or 8, as sl_render_set_samples would set them: a present whose count differs from the one asked for last makes
    the target, its clears and its pipelines again at it, as one change with the size's, and where the GPU cannot

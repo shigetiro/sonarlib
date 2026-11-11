@@ -11,6 +11,7 @@
 // swap_immediate is present_immediate. Main thread.
 #pragma once
 
+#include "runtime/letterbox.hpp"
 #include "runtime/pacer.hpp"
 
 #include <sonar/sonar.h>
@@ -24,13 +25,6 @@ struct Texture;
 } // namespace sonar::gpu
 
 namespace sonar {
-
-// Where an image of src_width x src_height lands, scaled to fit a window of dst_width x dst_height with its
-// aspect ratio kept and centered: the black bars are the rest. Zero sizes give an empty rectangle.
-struct Letterbox {
-    uint32_t x, y, width, height;
-};
-Letterbox letterbox(uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height);
 
 // What a swapchain draws over its image each present, and may draw the image with. Main thread.
 class SwapchainOverlay {

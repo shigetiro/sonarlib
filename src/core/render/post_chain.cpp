@@ -301,6 +301,8 @@ bool PostChain::record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass
 }
 
 sl_upscale PostChain::upscale_into(uint32_t image_width, uint32_t image_height, const Letterbox& box) const {
+    if (box.width == image_width && box.height == image_height)
+        return SL_UPSCALE_BILINEAR; // at 1:1 there is nothing to scale: the swapchain's blit copies it
     const bool smaller = box.width < image_width || box.height < image_height;
     if (smaller && (average_ || post_.upscale == SL_UPSCALE_FSR1))
         return SL_UPSCALE_AREA;

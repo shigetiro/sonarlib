@@ -249,7 +249,8 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_window TIER gpu SOURCES gpu/window_test.cpp LIBRARIES sonar::core)
     if(TARGET gpu_window)
         target_compile_definitions(gpu_window PRIVATE
-            SONAR_TEST_UI=$<AND:$<BOOL:${SONAR_WITH_UI}>,$<BOOL:${SONAR_BUILD_SHADERS}>>)
+            SONAR_TEST_UI=$<AND:$<BOOL:${SONAR_WITH_UI}>,$<BOOL:${SONAR_BUILD_SHADERS}>>
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_window")
     endif()
     # The overlay's renderer, drawing into an offscreen target as it draws over a swapchain image.
     if(SONAR_WITH_UI AND SONAR_BUILD_SHADERS)

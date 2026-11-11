@@ -122,7 +122,7 @@ class Renderer {
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
     sl_result set_dynamic_resolution(uint64_t target_ns) { return sink_->set_dynamic_resolution(target_ns); }
-    void hold_draw_scale(bool hold) { sink_->hold_draw_scale(hold); }
+    void hold_whole_scale(bool hold) { sink_->hold_whole_scale(hold); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }
     sl_result set_ui_scale(uint32_t percent) { return sink_->set_ui_scale(percent); }
     sl_result set_safe_area(uint32_t width, uint32_t height) { return sink_->set_safe_area(width, height); }
@@ -314,9 +314,10 @@ namespace sonar {
 
 // The library's renderer, for sl_shutdown: shuts it down before the window system.
 void render_shutdown();
-// The goldens library's: holds the GPU sink's draw scale at the render scale from the next present, whatever dynamic
-// resolution or a fixed draw scale asks, while `hold`. Nothing while stopped. Any thread.
-void render_hold_draw_scale(bool hold);
+// The goldens library's: holds the GPU sink at the whole render scale from the next present while `hold`: a followed
+// window's target at the whole scale, not at the window's box, and the draw scale at its ceiling, whatever dynamic
+// resolution or a fixed draw scale asks. Nothing while stopped. Any thread.
+void render_hold_whole_scale(bool hold);
 // The runtime's tick boundary: stamps the frames submitted from now on with the tick's simulation time, which the
 // history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.
 void render_tick_boundary(uint64_t sim_ns, bool latch = false);

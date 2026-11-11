@@ -5,9 +5,10 @@
 // the format keeps, as a texture of that format samples it. Fragment uniform buffer 0 holds the copy (gpu_sink.cpp,
 // CopyUniforms); fragment textures 0 and 1 are the main target's color and depth.
 //
-// Below the render scale (rendering.md, Dynamic resolution) the target's top-left holds the frame at the draw
-// scale: each pixel read, in the render scale's pixels, is mapped into that drawn region, its color sampled
-// linearly with the position kept to the region's outer pixel centers, its depth at the drawn pixel it falls in.
+// Below the render scale (rendering.md, Dynamic resolution), or at a followed window's box, the target's top-left
+// holds the frame in a drawn region that is not the render scale's size: each pixel read, in the render scale's
+// pixels, is mapped into that region, its color sampled linearly with the position kept to the region's outer pixel
+// centers, its depth at the drawn pixel it falls in.
 #include "fullscreen.hlsli"
 
 cbuffer Copy : register(b0, space3) {
@@ -16,10 +17,10 @@ cbuffer Copy : register(b0, space3) {
     uint flags;      // sl_copy_desc.flags
     int row_min;     // the filter's rows clamp to these
     int row_max;
-    int column_max;  // the target's last column
+    int column_max;  // the render scale's last column
     float gamma_rcp; // 1 / gamma
     uint3 filter;    // the rows above, at and below, in 64ths
-    uint lowered;    // nonzero: drawn below the render scale, and color_sampler is linear
+    uint lowered;    // nonzero: the drawn region is not the render scale's size, and color_sampler is linear
     float2 texel;    // 1 / the target's width and height
     float2 ratio;    // lowered: the drawn region's pixels a pixel of the render scale, across and down
     float2 drawn;    // lowered: the drawn region's width and height in pixels

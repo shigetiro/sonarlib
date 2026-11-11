@@ -2,8 +2,8 @@
 // scale, the GPU clock's polls, spans and reports, and the controller that takes the reports and the target and gives
 // the next draw scale. The GPU sink draws by them, and its clock reports by them.
 //
-// A draw scale is n sixteenths of a logical pixel, from 16, 1x, the floor, to 16 times the render scale, the
-// ceiling. Times are nanoseconds.
+// A draw scale is n sixteenths of a logical pixel, from 16, 1x, the floor, to the ceiling, 16 times the render scale
+// or less at a followed window's box (draw_scale_ceiling). Times are nanoseconds.
 #pragma once
 
 #include <algorithm>
@@ -19,6 +19,15 @@ constexpr uint64_t report_most = uint64_t{1} << 40;         // a report is taken
 // The pixels `logical` columns or rows are drawn in at n sixteenths: the nearest pixel, halves up.
 constexpr uint32_t drawn_pixels(uint32_t logical, uint32_t n) {
     return static_cast<uint32_t>((uint64_t{logical} * n + 8) / 16);
+}
+
+// The ceiling of a target of target_width x target_height pixels holding a display of `display` x `height` logical
+// pixels: the draw scale at which the whole target is drawn, 16 times each side's pixels over its logical pixels,
+// rounded down, the lesser of the two. 16 times the scale at a whole scale, and less at a followed window's box,
+// whose drawn region at it is the whole target, up to a sixteenth of a logical pixel more than drawn_pixels gives.
+constexpr uint32_t draw_scale_ceiling(uint32_t display, uint32_t height, uint32_t target_width,
+                                      uint32_t target_height) {
+    return std::min(16 * target_width / display, 16 * target_height / height);
 }
 
 // The clock polls a fence a 32nd of the target apart, 50 us to 1 ms, and waits for one still not done after 8

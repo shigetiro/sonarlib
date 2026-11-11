@@ -44,8 +44,7 @@ namespace {
 
 constexpr uint32_t default_width = 640;
 constexpr uint32_t default_height = 480;
-constexpr uint32_t max_size = 16384; // the main target's largest side, which every backend can make
-constexpr uint32_t max_scale = 16;   // the largest render scale
+constexpr uint32_t max_scale = 16; // the largest render scale
 constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
@@ -665,7 +664,7 @@ struct CopyUniforms {
     int32_t column_max;
     float gamma_rcp;
     uint32_t filter[3];
-    uint32_t lowered; // nonzero: drawn below the render scale (rendering.md, Dynamic resolution)
+    uint32_t lowered; // nonzero: the drawn region is not the render scale's size (rendering.md, Dynamic resolution)
     float texel[2];
     float ratio[2]; // lowered: the drawn region's pixels a pixel of the render scale
     float drawn[2]; // lowered: the drawn region's size
@@ -1502,7 +1501,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     sl_result set_draw_scale(uint32_t sixteenths) override;
     sl_result set_dynamic_resolution(uint64_t target_ns) override;
-    void hold_draw_scale(bool hold) override { hold_draw_scale_.store(hold, std::memory_order_relaxed); }
+    void hold_whole_scale(bool hold) override { hold_whole_scale_.store(hold, std::memory_order_relaxed); }
     // Each window's present: the main target into its letterbox, through the post chain; below the render scale,
     // its drawn region into the same letterbox (rendering.md, Dynamic resolution). Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
@@ -1522,20 +1521,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         draw_mutex_.unlock();
     }
     bool target_size(uint32_t& width, uint32_t& height) const override {
-        sl_target_layout layout{};
-        (void)target_layout(layout);
-        width = (layout.width + layout.added_columns) * layout.scale;
-        height = layout.height * layout.scale;
+        const sl_target_layout layout = published_layout();
+        width = layout.target_width;
+        height = layout.target_height;
         return true;
     }
     bool target_layout(sl_target_layout& layout) const override {
-        const uint64_t made = layout_.load(std::memory_order_acquire);
-        const auto field = [made](uint32_t shift, uint32_t mask) {
-            return static_cast<uint32_t>(made >> shift) & mask;
-        };
-        const uint32_t display = field(0, 0xFFFF), n = field(48, 0x1FF);
-        layout = {width_,          height_, display - width_,         field(32, 0xFF),         field(16, 0xFFFF),
-                  field(40, 0xFF), n,       drawn_pixels(display, n), drawn_pixels(height_, n)};
+        layout = published_layout();
         return true;
     }
     float widening() const override;
@@ -1563,7 +1555,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.gpu_present_ns = gpu_present_ns_.load(std::memory_order_relaxed);
         out.resolution_target_ns = resolution_target_ns_.load(std::memory_order_relaxed);
         out.draw_scale_changes = draw_scale_changes_.load(std::memory_order_relaxed);
-        out.draw_scale = static_cast<uint32_t>(layout_.load(std::memory_order_acquire) >> 48) & 0x1FF;
+        out.draw_scale = published_layout().draw_scale;
     }
 
   private:
@@ -1844,16 +1836,22 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
     // Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32_t offset);
-    // Main thread, at the start of a present: makes the main target at a render scale and display width, with the
-    // most samples a pixel the GPU can of those asked for, and points the windows at it. Where the count changes,
-    // its clears and every pipeline that draws to it are made again too and the frames' preparations forgotten,
-    // alone under change_lock_; an ask that gives the count and size the target has makes nothing. False, keeping
-    // the old target, count and pipelines, when the GPU cannot make the target or a clear.
-    bool apply_target(uint32_t scale, uint32_t display_width, uint32_t asked_samples);
-    // The render scale and display width that follow a window (WindowSystem::followed): the window's aspect ratio
-    // while widescreen, and the scale its settings ask for (window_scale, render/place.hpp). Both stay as they are
-    // for a window that never had a size.
-    void follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const;
+    // Main thread, at the start of a present: makes the main target at a render scale and display width, of
+    // target_width x target_height pixels, the whole scale's or a followed window's box (followed_target,
+    // render/place.hpp), with the most samples a pixel the GPU can of those asked for, and points the windows at it.
+    // Where the count changes, its clears and every pipeline that draws to it are made again too and the frames'
+    // preparations forgotten, alone under change_lock_; an ask that gives the count, scale, display and size the
+    // target has makes nothing. False, keeping the old target, count and pipelines, when the GPU cannot make the
+    // target or a clear.
+    bool apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
+                      uint32_t asked_samples);
+    // The render scale, display width and target that follow a window (WindowSystem::followed): the window's aspect
+    // ratio while widescreen, the scale its settings ask for (window_scale, render/place.hpp), and at the render
+    // scale 0 or with supersampling the window's box or a whole multiple of it (followed_target), else the whole
+    // scale's target, as while the goldens library holds the whole scale. All stay as they are for a window that
+    // never had a size.
+    void follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width,
+                TargetSize* target) const;
     // The widest display at a render scale: the logical width plus the even number of columns that fit.
     uint32_t widest(uint32_t scale) const { return width_ + (max_size / scale - width_) / 2 * 2; }
     // The display width a window of a size in pixels asks for: its aspect ratio's while widescreen, held to the
@@ -1881,22 +1879,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // Where the display's logical pixels land in a target being drawn: column c of the display_width_ at
     // x0 + c * x_num / x_den, row r at y0 + r * y_num / y_den. The main target's are its drawn region's, scale_
-    // pixels a side at the ceiling; a window's 2D layer takes the place of the main target letterboxed in it.
+    // pixels a side at a whole scale's ceiling; a window's 2D layer takes the place of the main target letterboxed
+    // in it.
     struct Mapping {
         int64_t x0 = 0, y0 = 0;
         int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
     };
-    // Below the ceiling the region drawn_width() x drawn_height() at the top-left, each fraction reduced.
+    // The region drawn_width() x drawn_height() at the top-left, each fraction reduced: at a whole scale's ceiling
+    // {0, 0, scale_, 1, scale_, 1}.
     Mapping main_mapping() const {
-        if (draw_scale_ >= draw_scale_floor * scale_)
-            return {0, 0, scale_, 1, scale_, 1};
         const uint32_t w = drawn_width(draw_scale_), h = drawn_height(draw_scale_);
         const uint32_t g = std::gcd(w, display_width_), k = std::gcd(h, height_);
         return {0, 0, w / g, display_width_ / g, h / k, height_ / k};
     }
-    // The main target's region drawn at a draw scale, at its top-left: the display at n sixteenths of a pixel.
-    uint32_t drawn_width(uint32_t n) const { return drawn_pixels(display_width_, n); }
-    uint32_t drawn_height(uint32_t n) const { return drawn_pixels(height_, n); }
+    // The main target's region drawn at a draw scale, at its top-left: the display at n sixteenths of a pixel, and at
+    // the ceiling the whole target.
+    uint32_t drawn_width(uint32_t n) const { return n >= ceiling_ ? target_width_ : drawn_pixels(display_width_, n); }
+    uint32_t drawn_height(uint32_t n) const { return n >= ceiling_ ? target_height_ : drawn_pixels(height_, n); }
     // A logical column and row of a view at a place, mapped: the column as the place puts it, or stretched across
     // the display.
     double map_column(const Place& at, const Mapping& map, double x) const {
@@ -1970,11 +1969,27 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // shrinks by width_ / display_width_ and moves by the draw's anchor, and a left or right draw takes the safe
     // area and the UI scale (render/place.hpp, draw_place).
     void draw_columns(Mat44& clip, uint32_t anchor, const sl_viewport& viewport) const;
-    // Publishes the layout for sl_render_get_target_layout. Main thread.
+    // Publishes the layout and the target's size for sl_render_get_target_layout and sl_render_get_target_size.
+    // Main thread.
     void store_layout() {
-        layout_.store(display_width_ | uint64_t{safe_columns_} << 16 | uint64_t{scale_} << 32 |
-                          uint64_t{ui_scale_} << 40 | uint64_t{draw_scale_} << 48,
-                      std::memory_order_release);
+        const sl_target_layout layout{width_,
+                                      height_,
+                                      display_width_ - width_,
+                                      scale_,
+                                      safe_columns_,
+                                      ui_scale_,
+                                      draw_scale_,
+                                      drawn_width(draw_scale_),
+                                      drawn_height(draw_scale_),
+                                      target_width_,
+                                      target_height_};
+        const std::lock_guard<std::mutex> lock(layout_mutex_);
+        layout_ = layout;
+    }
+    // The layout as the latest present published it. Any thread.
+    sl_target_layout published_layout() const {
+        const std::lock_guard<std::mutex> lock(layout_mutex_);
+        return layout_;
     }
     // Dynamic resolution at each present's fit (rendering.md, Dynamic resolution): takes the GPU clock's reports,
     // runs or stops the clock, and sets the draw scale the present draws at. Main thread, holding draw_mutex_.
@@ -2022,18 +2037,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t asked_samples_ = 1;             // the count asked for last that the target took: samples_ or above
     uint32_t pending_samples_ = 0;           // sl_render_set_samples', for the next present; 0: none
     uint32_t failed_samples_ = 0;            // asked for with the followed target the GPU could not make
+    TargetSize failed_target_;               // the followed target's size the GPU could not make; 0: none
     bool depth_samplable_ = false;           // set by init: depth_format_ can be sampled, at one sample
     bool motion_vectors_ = false;            // set by init: main-target pipelines then write motion_ too
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
     uint32_t display_width_ = 0; // logical, widened to the display's aspect ratio: width_ plus an even number
-    uint32_t scale_ = 1;         // the render scale: the main target's and copies' pixels a side per logical pixel
-    uint32_t target_width_ = 0;  // display_width_ * scale_
+    // The render scale, whole: the copies' pixels a side per logical pixel, and the main target's but at a followed
+    // window's box.
+    uint32_t scale_ = 1;
+    // The main target's size: display_width_ * scale_ by height_ * scale_ at a whole scale, or a followed window's
+    // box or a whole multiple of it (followed_target).
+    uint32_t target_width_ = 0;
     uint32_t target_height_ = 0;
-    // display_width_, safe_columns_ from bit 16, scale_ from bit 32, ui_scale_ from bit 40 and draw_scale_ from bit
-    // 48, as one value for any thread: max_size fits 16 bits, max_scale and max_ui_scale 8, and draw_scale_most 9.
-    std::atomic<uint64_t> layout_{0};
+    // The layout and the target's size as store_layout published them, for any thread.
+    mutable std::mutex layout_mutex_;
+    sl_target_layout layout_{};
     // The game's 2D, as the latest present placed it: the safe area's logical columns, width_ to display_width_,
     // and the UI scale in percent.
     uint32_t safe_columns_ = 0;
@@ -2049,17 +2069,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
     uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
     uint32_t failed_display_ = 0;
-    // Dynamic resolution (rendering.md, Dynamic resolution). The draw scale in sixteenths of a logical pixel, from
-    // draw_scale_floor to the ceiling, draw_scale_floor * scale_: what the present's views are drawn at
-    // (main_mapping), set at each fit_target. Holding draw_mutex_.
+    // Dynamic resolution (rendering.md, Dynamic resolution). The ceiling, the draw scale at which the whole target
+    // is drawn (draw_scale_ceiling): draw_scale_floor * scale_ at a whole scale, and less at a followed window's box.
+    // Set where the target is.
+    uint32_t ceiling_ = draw_scale_floor;
+    // The draw scale in sixteenths of a logical pixel, from draw_scale_floor to ceiling_: what the present's views
+    // are drawn at (main_mapping), set at each fit_target. Holding draw_mutex_.
     uint32_t draw_scale_ = draw_scale_floor;
     // What the main target holds: the draw scale it was drawn at last, or the ceiling a new target is made at,
     // which each window's present shows. Holding draw_mutex_.
     uint32_t drawn_scale_ = draw_scale_floor;
-    uint32_t fixed_draw_scale_ = 0;            // main thread: sl_render_set_draw_scale's; 0: the ceiling
-    uint64_t asked_resolution_ns_ = 0;         // main thread: sl_render_set_dynamic_resolution's target; 0: off
-    uint64_t resolution_ns_ = 0;               // the target the present is timed against; 0: not timed
-    std::atomic<bool> hold_draw_scale_{false}; // the goldens library's: the ceiling, whatever is asked
+    uint32_t fixed_draw_scale_ = 0;    // main thread: sl_render_set_draw_scale's; 0: the ceiling
+    uint64_t asked_resolution_ns_ = 0; // main thread: sl_render_set_dynamic_resolution's target; 0: off
+    uint64_t resolution_ns_ = 0;       // the target the present is timed against; 0: not timed
+    // The goldens library's: a followed window's target at the whole scale, and the ceiling, whatever is asked.
+    std::atomic<bool> hold_whole_scale_{false};
     bool resolution_logged_ = false; // dynamic resolution could not time the GPU, and said so: its clock is not
                                      // started again
     ResolutionController controller_;
@@ -2413,7 +2437,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     display_width_ = static_cast<uint32_t>(display);
     target_width_ = display_width_ * scale_;
     target_height_ = height_ * scale_;
-    draw_scale_ = drawn_scale_ = draw_scale_floor * scale_;
+    ceiling_ = draw_scale_floor * scale_;
+    draw_scale_ = drawn_scale_ = ceiling_;
     safe_columns_ = display_width_;
     store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
@@ -4255,7 +4280,8 @@ float GpuSink::widening() const {
     return static_cast<float>(columns) / static_cast<float>(width_);
 }
 
-void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width) const {
+void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint32_t* display_width,
+                     TargetSize* target) const {
     if (!window.width || !window.height)
         return;
     // The largest scale at which the logical size fits. init() checked the logical size, so it is at least 1.
@@ -4267,9 +4293,17 @@ void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint
                           window.supersampling, most, max_size / display);
     // The scale is kept and the aspect gives way: the window's letterbox shows bars beside a narrower target.
     *display_width = std::min(display, widest(*scale));
+    // At the render scale 0, or with supersampling, the window's box or a whole multiple of it; at a render scale
+    // set, and while the goldens library holds it, the whole scale's.
+    const bool whole =
+        (window.render_scale && window.supersampling <= 1) || hold_whole_scale_.load(std::memory_order_relaxed);
+    *target = whole
+                  ? TargetSize{*display_width * *scale, height_ * *scale}
+                  : followed_target(*display_width, height_, window.width, window.height, window.supersampling, *scale);
 }
 
-bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t asked_samples) {
+bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
+                           uint32_t asked_samples) {
     // An ask the target has not taken yet gives the count the GPU can, said once: the ask is kept below.
     uint32_t samples = samples_;
     if (asked_samples != asked_samples_) {
@@ -4279,7 +4313,8 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t aske
     }
     const uint32_t old_samples = samples_;
     const bool resampled = samples != old_samples;
-    if (!resampled && scale == scale_ && display_width == display_width_) {
+    if (!resampled && scale == scale_ && display_width == display_width_ && target_width == target_width_ &&
+        target_height == target_height_) {
         asked_samples_ = asked_samples; // the count and size the target has: nothing is made again
         return true;
     }
@@ -4293,7 +4328,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t aske
     const Targets old = targets();
     Targets made;
     gpu::GraphicsPipeline* clears[clear_kinds] = {};
-    bool ok = create_targets(display_width * scale, height_ * scale, made);
+    bool ok = create_targets(target_width, target_height, made);
     for (uint32_t k = 0; ok && resampled && k < clear_kinds; ++k)
         ok = (clears[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)) != nullptr;
     if (ok) {
@@ -4309,7 +4344,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t aske
             use_samples(old_samples);
         SL_ERROR("render",
                  "the GPU cannot make a target of %u x %u with %u samples a pixel: it stays at %u x %u with %u",
-                 display_width * scale, height_ * scale, samples, target_width_, target_height_, old_samples);
+                 target_width, target_height, samples, target_width_, target_height_, old_samples);
         return false;
     }
     release(old);
@@ -4334,9 +4369,10 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t aske
     }
     scale_ = scale;
     display_width_ = display_width;
-    target_width_ = display_width * scale;
-    target_height_ = height_ * scale;
-    drawn_scale_ = draw_scale_floor * scale; // cleared whole
+    target_width_ = target_width;
+    target_height_ = target_height;
+    ceiling_ = draw_scale_ceiling(display_width, height_, target_width, target_height);
+    drawn_scale_ = ceiling_; // cleared whole
     // The present that asked for the target publishes its layout, with the safe area this display gives.
     if (WindowSystem* windows = window_system())
         windows->set_gpu_image(device_, color_, overlay());
@@ -4497,23 +4533,26 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     u.origin[1] = y;
     u.format = static_cast<uint32_t>(copy.format);
     u.flags = copy.flags;
+    // The whole scale's pixels, which a copy reads in whatever the target's size.
+    const uint32_t whole_width = display_width_ * scale_, whole_height = height_ * scale_;
     u.row_min = (copy.flags & SL_COPY_CLAMP_TOP) ? y : 0;
-    u.row_max = (copy.flags & SL_COPY_CLAMP_BOTTOM) ? y + static_cast<int32_t>(h) - 1
-                                                    : static_cast<int32_t>(target_height_) - 1;
-    u.column_max = static_cast<int32_t>(target_width_) - 1;
+    u.row_max =
+        (copy.flags & SL_COPY_CLAMP_BOTTOM) ? y + static_cast<int32_t>(h) - 1 : static_cast<int32_t>(whole_height) - 1;
+    u.column_max = static_cast<int32_t>(whole_width) - 1;
     u.gamma_rcp = copy.gamma > 0.0f ? 1.0f / copy.gamma : 1.0f;
     const bool filtered = (copy.flags & SL_COPY_FILTER) != 0;
     for (uint32_t i = 0; i < 3; ++i)
         u.filter[i] = filtered ? copy.filter[i] : (i == 1 ? 64u : 0u);
     u.texel[0] = 1.0f / static_cast<float>(target_width_);
     u.texel[1] = 1.0f / static_cast<float>(target_height_);
-    // Below the ceiling each pixel read is mapped into the drawn region, its color sampled linearly there.
-    const bool lowered = draw_scale_ < draw_scale_floor * scale_;
+    // Where the drawn region is not the whole scale's size, below the ceiling or at a followed window's box, each
+    // pixel read is mapped into it, its color sampled linearly there.
+    const uint32_t dw = drawn_width(draw_scale_), dh = drawn_height(draw_scale_);
+    const bool lowered = dw != whole_width || dh != whole_height;
     if (lowered) {
-        const uint32_t dw = drawn_width(draw_scale_), dh = drawn_height(draw_scale_);
         u.lowered = 1;
-        u.ratio[0] = static_cast<float>(dw) / static_cast<float>(target_width_);
-        u.ratio[1] = static_cast<float>(dh) / static_cast<float>(target_height_);
+        u.ratio[0] = static_cast<float>(dw) / static_cast<float>(whole_width);
+        u.ratio[1] = static_cast<float>(dh) / static_cast<float>(whole_height);
         u.drawn[0] = static_cast<float>(dw);
         u.drawn[1] = static_cast<float>(dh);
     }
@@ -4598,21 +4637,30 @@ void GpuSink::fit_target() {
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
-    // A bound window's size and settings decide all three from its first frame. A target the GPU could not make
+    // A scale or display set makes the whole scale's target; with neither the target keeps its size, a box a window
+    // followed last included.
+    const TargetSize target{target_width_, target_height_};
+    TargetSize next_target =
+        pending_scale_ || pending_display_ ? TargetSize{next_display * next_scale, height_ * next_scale} : target;
+    // A bound window's size and settings decide them all from its first frame. A target the GPU could not make
     // for them is not tried at every present, only once they ask for another.
     WindowSystem::Followed window;
     const WindowSystem* windows = window_system();
     const bool followed = windows && windows->followed(&window);
     if (followed) {
-        follow(window, &next_scale, &next_display);
+        follow(window, &next_scale, &next_display, &next_target);
         next_samples = window.samples;
     }
-    const bool failed =
-        followed && next_scale == failed_scale_ && next_display == failed_display_ && next_samples == failed_samples_;
-    if ((next_scale != scale_ || next_display != display_width_ || next_samples != asked_samples_) && !failed) {
-        const bool made = apply_target(next_scale, next_display, next_samples); // logs a failure
+    const bool failed = followed && next_scale == failed_scale_ && next_display == failed_display_ &&
+                        next_target == failed_target_ && next_samples == failed_samples_;
+    if ((next_scale != scale_ || next_display != display_width_ || next_target != target ||
+         next_samples != asked_samples_) &&
+        !failed) {
+        const bool made = apply_target(next_scale, next_display, next_target.width, next_target.height,
+                                       next_samples); // logs a failure
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
+        failed_target_ = made ? TargetSize{} : next_target;
         failed_samples_ = made ? 0 : next_samples;
     }
     if (followed) { // what the target keeps, and widening() gives, once the window is gone
@@ -4701,8 +4749,8 @@ sl_result GpuSink::set_dynamic_resolution(uint64_t target_ns) {
 }
 
 void GpuSink::fit_draw_scale(bool followed, const WindowSystem::Followed& window) {
-    const uint32_t ceiling = draw_scale_floor * scale_;
-    const bool hold = hold_draw_scale_.load(std::memory_order_relaxed);
+    const uint32_t ceiling = ceiling_;
+    const bool hold = hold_whole_scale_.load(std::memory_order_relaxed);
     const uint64_t target = hold ? 0 : followed ? window.dynamic_resolution_ns : asked_resolution_ns_;
     // Timed on a device whose fence queries take no lock a submit takes, by a clock the host lets run. A clock that
     // failed to start is not tried again.
@@ -4751,14 +4799,9 @@ void GpuSink::fit_draw_scale(bool followed, const WindowSystem::Followed& window
 void GpuSink::close_span(bool window, uint64_t start, bool ok) {
     if (!clock_ || !clock_->running())
         return;
-    GpuClock::Close close{nullptr,
-                          window,
-                          clock_followed_,
-                          clock_present_,
-                          window ? drawn_scale_ : draw_scale_,
-                          draw_scale_floor * scale_,
-                          resolution_ns_,
-                          start};
+    GpuClock::Close close{
+        nullptr,        window, clock_followed_, clock_present_, window ? drawn_scale_ : draw_scale_, ceiling_,
+        resolution_ns_, start};
     if (ok && clock_->open())
         if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer())
             close.fence = device_->submit_with_fence(cmd);
@@ -4798,7 +4841,8 @@ gpu::Texture* GpuSink::crop_texture(uint32_t width, uint32_t height) {
 
 bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
                          uint32_t height) {
-    if (drawn_scale_ >= draw_scale_floor * scale_)
+    // At the ceiling the whole target: at a followed window's box it is the box's size, so drawn 1:1.
+    if (drawn_scale_ >= ceiling_)
         return post_ && post_->draw(cmd, image, target_width_, target_height_, target, width, height);
     // Below the ceiling the drawn region, at the top-left, goes where the whole target's letterbox is, so the box
     // and the 2D layer stay put. It is copied to a texture of its size first, so filters clamp at its edges rather

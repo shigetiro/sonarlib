@@ -194,8 +194,10 @@ SCENE_SHOWN(picture, smaa, 400, 300, "sonar.video.render_scale=1", "sonar.video.
 SCENE_SHOWN(picture, smaa_ultra, 400, 300, "sonar.video.render_scale=1", "sonar.video.antialiasing=smaa_ultra")
 // A target of 640 x 480 averaged down by the filter a player chooses for it.
 SCENE_SHOWN(picture, area, 400, 300, "sonar.video.render_scale=4", "sonar.video.upscale=area")
-// Every setting at its default: the scale of 3 the window asks for, 480 x 360, through the swapchain's blit.
+// Every setting at its default: the target is the window's box, 400 x 300, drawn at its own size.
 SCENE_SHOWN(picture, default, 400, 300)
+// A render scale of 3, the default's picture before the target followed the box: 480 x 360 filtered into the window.
+SCENE_SHOWN(picture, scale3, 400, 300, "sonar.video.render_scale=3")
 // A factor of 2: a scale of 5, 800 x 600, averaged to the window's 400 x 300.
 SCENE_SHOWN(picture, supersampled, 400, 300, "sonar.video.supersampling=2")
 // At render scale 1 again, with 2, 4 and 8 samples a pixel: the shapes' edges are smoothed in the 160 x 120 target,

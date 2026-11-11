@@ -6,12 +6,15 @@
 // third of them, the main target following the window bound to the settings: its aspect, its render scale, the post
 // chain, supersampling and specialized shaders, and a draw scale below the render scale shown where the whole target
 // is, through the blit and the post chain, with dynamic resolution following the bound window's setting, and a
-// window not bound timed once a present. Needs a GPU, and for dynamic resolution one whose fence queries take no
-// lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's backends does.
+// window not bound timed once a present, and a followed window's target at its box: presented pixel for pixel,
+// supersampled, copied, at a draw scale below its ceiling, resized, and held at the whole scale for the goldens
+// library. Needs a GPU, and for dynamic resolution one whose fence queries take no lock its submits take
+// (gpu::Caps::query_beside_submit), as each of SDL 3.4's backends does.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
 // none.
+#include <sonar/goldens.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -32,6 +35,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -106,6 +111,7 @@ class Pixels {
         return {p[0], p[1], p[2], p[3]};
     }
     bool operator==(const Pixels& other) const { return data_ == other.data_; }
+    const std::vector<uint8_t>& bytes() const { return data_; }
 
   private:
     uint32_t width_;
@@ -977,7 +983,7 @@ TEST_CASE("gpu window: the render scale follows the window") {
         const sl_setting scale = sl_settings_find("sonar.video.render_scale");
         REQUIRE(scale.id != 0);
         const Middle scene;
-        // 0, the default: the smallest whole scale that covers the window.
+        // 0, the default: the window's box, here twice the logical size.
         scene.pass(window);
         CHECK_TARGET(1280, 960);
         // A fixed scale, below the window's and above it.
@@ -992,14 +998,15 @@ TEST_CASE("gpu window: the render scale follows the window") {
         REQUIRE_EQ(sl_window_set_size(window, 1708, 960), SL_OK);
         scene.pass(window);
         CHECK_TARGET(1708, 960);
-        // The letterbox's height decides: a row short of twice the logical height still takes 2, and a row past it
-        // takes 3, unless the width binds and the letterbox ends at 960 rows.
+        // The target is the box at its own size, not a whole multiple: a row short of twice the logical height draws
+        // 1279 x 959 at the scale 2, and a row past it 1281 x 961 at 3, unless the width binds and the box ends at 960
+        // rows.
         REQUIRE_EQ(sl_window_set_size(window, 1280, 959), SL_OK);
         scene.pass(window);
-        CHECK_TARGET(1280, 960);
+        CHECK_TARGET(1279, 959);
         REQUIRE_EQ(sl_window_set_size(window, 1282, 961), SL_OK);
         scene.pass(window);
-        CHECK_TARGET(1920, 1440);
+        CHECK_TARGET(1281, 961);
         REQUIRE_EQ(sl_window_set_size(window, 1280, 961), SL_OK);
         scene.pass(window);
         CHECK_TARGET(1280, 960);
@@ -1784,6 +1791,344 @@ TEST_CASE("gpu window: supersampling multiplies the window's scale and averages 
     scene.pass(window);
     CHECK_EQ(scale(), 1u);
     CHECK_TARGET(160, 120);
+}
+
+// ---- The target at the window's box ---------------------------------------------------------------------------------
+
+namespace {
+
+// A row past twice the logical 640 x 480: the window's box is 1281 x 961 at its top-left, the scale 3.
+constexpr uint32_t past_width = 1282, past_height = 961;
+
+sl_target_layout target_layout() {
+    sl_target_layout layout{};
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    return layout;
+}
+
+// The display letterboxed in a window, as the window's present places it (rendering.md, The window followed): the
+// side that binds is the window's, the other rounded to the nearest pixel, halves up, and the box centered.
+struct Box {
+    uint32_t x, y, width, height;
+};
+Box box_of(uint32_t display, uint32_t height, uint32_t window_width, uint32_t window_height) {
+    const uint64_t wide = uint64_t{window_width} * height, tall = uint64_t{window_height} * display;
+    uint32_t w = window_width, h = window_height;
+    if (wide > tall)
+        w = static_cast<uint32_t>((tall + height / 2) / height);
+    else if (tall > wide)
+        h = static_cast<uint32_t>((wide + display / 2) / display);
+    return {(window_width - w) / 2, (window_height - h) / 2, w, h};
+}
+
+// The window's pixels in the box at x, y are the main target's, byte for byte.
+bool box_is_target(const Pixels& shown, uint32_t window_width, uint32_t x, uint32_t y) {
+    const TargetSize s = target_size();
+    const std::vector<uint8_t> target = target_pixels();
+    for (uint32_t row = 0; row < s.height; ++row) {
+        const uint8_t* t = target.data() + size_t{row} * s.width * 4;
+        const uint8_t* p = shown.bytes().data() + (size_t{y + row} * window_width + x) * 4;
+        if (!std::equal(t, t + size_t{s.width} * 4, p))
+            return false;
+    }
+    return true;
+}
+
+// A flat red frame stretched across the display, and Layered's 2D layer over it: green over logical 40 to 120 a
+// side, blue over the left half of that. What a window shows of it is the box and the layer's place alone, whatever
+// the main target's size and draw scale.
+class FlatLayered {
+  public:
+    FlatLayered() : left_(quad(-1.0f, -1.0f, 0.0f, 1.0f)), material_(opaque()) {}
+
+    // Two passes of a port's loop, the first submit making the pipeline, and the window's pixels.
+    Pixels shown(sl_window window, uint32_t width, uint32_t height) const {
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(sl_window_frame_begin(window) != 0);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            sl_view_desc main = view({1.0f, 0.0f, 0.0f, 1.0f});
+            main.anchor = SL_ANCHOR_STRETCH;
+            (void)sl_frame_view(frame, &main);
+            sl_view_desc layer = view({0.0f, 1.0f, 0.0f, 1.0f}, SL_TARGET_LAYER);
+            layer.viewport = {40.0f, 40.0f, 80.0f, 80.0f, 0.0f, 0.0f};
+            draw(frame, sl_frame_view(frame, &layer), left_, material_, {0.0f, 0.0f, 1.0f, 1.0f});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        }
+        return Pixels(window, width, height);
+    }
+
+  private:
+    sl_mesh left_;
+    sl_material material_;
+};
+
+} // namespace
+
+TEST_CASE("gpu window: a followed window's target is its box, presented pixel for pixel") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(past_width, past_height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Middle scene;
+    scene.pass(window);
+    scene.pass(window);
+    // The box, 1281 x 961, drawn whole at the scale 3's copies, at the ceiling of 32 sixteenths: 16 * 1281 / 640.
+    CHECK_TARGET(1281, 961);
+    const sl_target_layout layout = target_layout();
+    CHECK_EQ(layout.target_width, 1281u);
+    CHECK_EQ(layout.target_height, 961u);
+    CHECK_EQ(layout.drawn_width, 1281u);
+    CHECK_EQ(layout.drawn_height, 961u);
+    CHECK_EQ(layout.scale, 3u);
+    CHECK_EQ(layout.draw_scale, 32u);
+    CHECK_EQ(draw_scale(), 32u);
+
+    // At 1:1 the present copies the target into the box, whatever upscale is chosen: there is nothing to scale.
+    CHECK(box_is_target(Pixels(window, past_width, past_height), past_width, 0, 0));
+    const sl_setting upscale = sl_settings_find("sonar.video.upscale");
+    REQUIRE(upscale.id != 0);
+    for (const char* name : {"fsr1", "bicubic"}) {
+        REQUIRE_EQ(sl_settings_set_text(upscale, name), SL_OK);
+        scene.pass(window);
+        CHECK(box_is_target(Pixels(window, past_width, past_height), past_width, 0, 0));
+    }
+
+    // The 2D layer stands where it does at the whole scale's 1920 x 1440, filtered into the same box: in window pixels
+    // blue from column 80 and green from 160 to 240, rows 80 to 240, and the bar past the box's last column.
+    REQUIRE_EQ(sl_settings_set_text(upscale, "bilinear"), SL_OK);
+    const FlatLayered layered;
+    const Pixels box = layered.shown(window, past_width, past_height);
+    CHECK_PIXEL(box, 79, 160, 255, 0, 0, 255);
+    CHECK_PIXEL(box, 82, 160, 0, 0, 255, 255);
+    CHECK_PIXEL(box, 200, 160, 0, 255, 0, 255);
+    CHECK_PIXEL(box, 242, 160, 255, 0, 0, 255);
+    CHECK_PIXEL(box, 1280, 960, 255, 0, 0, 255);
+    CHECK_PIXEL(box, 1281, 480, 0, 0, 0, 255);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 3), SL_OK);
+    const Pixels whole = layered.shown(window, past_width, past_height);
+    CHECK_TARGET(1920, 1440);
+    CHECK(whole == box);
+}
+
+TEST_CASE("gpu window: supersampling a followed window's box averages whole blocks of the target") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(past_width, past_height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.supersampling"), 2), SL_OK);
+    const Shape scene(slopes(), {1.0f, 0.8f, 0.2f, 1.0f}, {0.05f, 0.1f, 0.3f, 1.0f});
+    scene.pass(window);
+    scene.pass(window);
+    // Twice the box a side at the scale 5, where the whole scale's target would be 3200 x 2400.
+    CHECK_TARGET(2562, 1922);
+    const sl_target_layout layout = target_layout();
+    CHECK_EQ(layout.scale, 5u);
+    CHECK_EQ(layout.draw_scale, 64u);
+
+    // Each of the box's pixels is the average of its 2 x 2 block of the target, worked here, to within 1.
+    const Pixels shown(window, past_width, past_height);
+    const std::vector<uint8_t> target = target_pixels();
+    const auto texel = [&](uint32_t x, uint32_t y, uint32_t c) { return int{target[(size_t{y} * 2562 + x) * 4 + c]}; };
+    uint64_t wrong = 0;
+    for (uint32_t y = 0; y < 961; ++y)
+        for (uint32_t x = 0; x < 1281; ++x) {
+            const uint8_t* p = shown.bytes().data() + (size_t{y} * past_width + x) * 4;
+            for (uint32_t c = 0; c < 4; ++c) {
+                const int sum = texel(2 * x, 2 * y, c) + texel(2 * x + 1, 2 * y, c) + texel(2 * x, 2 * y + 1, c) +
+                                texel(2 * x + 1, 2 * y + 1, c);
+                if (std::abs(4 * int{p[c]} - sum) > 4) {
+                    ++wrong;
+                    break;
+                }
+            }
+        }
+    CHECK_EQ(wrong, uint64_t{0});
+}
+
+TEST_CASE("gpu window: copies at a followed window's box keep their size and read the drawn region alone") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(past_width, past_height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const CopyScene scene = copy_scene(); // its 16 x 16 copy target takes the frame's bottom-right corner
+    const auto copy_target = [](uint32_t width, uint32_t height) {
+        sl_texture_desc desc{};
+        desc.width = width;
+        desc.height = height;
+        desc.format = SL_TEXTURE_RGBA8;
+        desc.flags = SL_TEXTURE_COPY_TARGET;
+        const sl_texture texture = sl_texture_create(&desc);
+        REQUIRE(texture.id != 0);
+        return texture;
+    };
+    const sl_texture whole = copy_target(640, 480), half = copy_target(320, 240);
+    const Rgba flat{192, 64, 128, 255};
+    const sl_vec4 color{192.0f / 255.0f, 64.0f / 255.0f, 128.0f / 255.0f, 1.0f};
+    // A frame of the flat color, its view copied whole, at half size, and at its bottom-right 16 x 16, whose last row
+    // and column are the drawn region's.
+    const auto copy_flat = [&] {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc main = view(color);
+        sl_copy_desc copy{};
+        copy.view = sl_frame_view(frame, &main);
+        copy.format = SL_COPY_RGBA8;
+        copy.texture = whole;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        copy.texture = half;
+        copy.flags = SL_COPY_HALF;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        copy.texture = scene.copied;
+        copy.flags = 0;
+        copy.source = {624, 464, 16, 16};
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    // A copy drawn back across the frame on black, point sampled, twice, the first submit making the pipeline: the
+    // pixels of the drawn region that are not the flat color.
+    const auto off_flat = [&](sl_texture texture) {
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(sl_window_frame_begin(window) != 0);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc main = view({0.0f, 0.0f, 0.0f, 1.0f});
+            sl_texture_binding binding{};
+            binding.texture = texture;
+            binding.sampler.min_filter = binding.sampler.mag_filter = SL_FILTER_NEAREST;
+            sl_draw_desc desc{};
+            desc.mesh = scene.whole;
+            desc.material = scene.material;
+            desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+            desc.textures = &binding;
+            desc.texture_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &main), &desc), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        }
+        const sl_target_layout layout = target_layout();
+        const std::vector<uint8_t> pixels = target_pixels();
+        uint64_t off = 0;
+        for (uint32_t y = 0; y < layout.drawn_height; ++y)
+            for (uint32_t x = 0; x < layout.drawn_width; ++x) {
+                const uint8_t* p = pixels.data() + (size_t{y} * layout.target_width + x) * 4;
+                off += !near({p[0], p[1], p[2], p[3]}, flat);
+            }
+        return off;
+    };
+
+    // At the ceiling the drawn region is the whole 1281 x 961 target; at 24 sixteenths it is the top-left 960 x 720,
+    // with black past it, which a copy at its edge must not read.
+    for (const uint32_t sixteenths : {0u, 24u}) {
+        REQUIRE_EQ(sl_render_set_draw_scale(sixteenths), SL_OK);
+        copy_flat();
+        const sl_target_layout layout = target_layout();
+        CHECK_TARGET(1281, 961);
+        CHECK_EQ(layout.scale, 3u);
+        CHECK_EQ(layout.drawn_width, sixteenths ? 960u : 1281u);
+        CHECK_EQ(layout.drawn_height, sixteenths ? 720u : 961u);
+        for (const sl_texture texture : {whole, half, scene.copied}) {
+            copy_flat();
+            CHECK_EQ(off_flat(texture), uint64_t{0});
+        }
+    }
+    sl_texture_release(whole);
+    sl_texture_release(half);
+    sl_texture_release(scene.copied);
+}
+
+TEST_CASE("gpu window: a fixed draw scale at a followed window's box keeps the box and the 2D layer") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    constexpr uint32_t width = 1920, height = 1080; // an 854-column display, its box 1920 x 1079 at the top
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const FlatLayered scene;
+    const auto check_drawn = [](uint32_t sixteenths, uint32_t drawn_width, uint32_t drawn_height) {
+        const sl_target_layout layout = target_layout();
+        CHECK_EQ(layout.width + layout.added_columns, 854u);
+        CHECK_EQ(layout.scale, 3u);
+        CHECK_EQ(layout.target_width, 1920u);
+        CHECK_EQ(layout.target_height, 1079u);
+        CHECK_EQ(layout.draw_scale, sixteenths);
+        CHECK_EQ(layout.drawn_width, drawn_width);
+        CHECK_EQ(layout.drawn_height, drawn_height);
+        CHECK_EQ(draw_scale(), sixteenths);
+    };
+
+    // 0 draws the whole target, at the ceiling of 35 sixteenths: 16 * 1079 / 480.
+    const Pixels ceiling = scene.shown(window, width, height);
+    CHECK_TARGET(1920, 1079);
+    check_drawn(35, 1920, 1079);
+    CHECK_PIXEL(ceiling, 960, 1078, 255, 0, 0, 255);
+    CHECK_PIXEL(ceiling, 960, 1079, 0, 0, 0, 255);
+    // 34 draws the top-left 1815 x 1020, shown in the same box with the layer in the same place.
+    REQUIRE_EQ(sl_render_set_draw_scale(34), SL_OK);
+    const Pixels lowered = scene.shown(window, width, height);
+    check_drawn(34, 1815, 1020);
+    CHECK(lowered == ceiling);
+    // A draw scale past the ceiling is held to it.
+    REQUIRE_EQ(sl_render_set_draw_scale(48), SL_OK);
+    CHECK(scene.shown(window, width, height) == ceiling);
+    check_drawn(35, 1920, 1079);
+}
+
+TEST_CASE("gpu window: the target follows a window resized between whole multiples") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(640, 480);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Middle scene;
+    scene.pass(window);
+    // Twenty sizes from 640 x 480 to 1919 x 1441, a few wider than the logical ratio and a few taller: each present
+    // makes the target again at the window's box.
+    uint32_t width = 0, height = 0;
+    Box box{};
+    for (uint32_t i = 0; i < 20; ++i) {
+        width = 640 + 1279 * i / 19;
+        height = 480 + 961 * i / 19;
+        REQUIRE_EQ(sl_window_set_size(window, width, height), SL_OK);
+        scene.pass(window);
+        const sl_target_layout layout = target_layout();
+        box = box_of(layout.width + layout.added_columns, layout.height, width, height);
+        CHECK(target_size() == (TargetSize{box.width, box.height}));
+        CHECK_EQ(layout.target_width, box.width);
+        CHECK_EQ(layout.target_height, box.height);
+    }
+    CHECK_TARGET(1919, 1439);
+    CHECK(box_is_target(Pixels(window, width, height), width, box.x, box.y));
+}
+
+TEST_CASE("gpu window: the goldens library holds a followed window's target at the whole scale") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(past_width, past_height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Middle scene;
+    scene.pass(window);
+    CHECK_TARGET(1281, 961);
+    // Open with no scenes, so no frame waits: the hold is on until it closes, and the target is the scale 3's.
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "hold";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "scenes.txt", std::ios::binary) << "# none\n";
+    REQUIRE_EQ(sl_goldens_open((dir / "scenes.txt").string().c_str(), (dir / "out").string().c_str()), SL_OK);
+    scene.pass(window);
+    CHECK_TARGET(1920, 1440);
+    const sl_target_layout layout = target_layout();
+    CHECK_EQ(layout.scale, 3u);
+    CHECK_EQ(layout.draw_scale, 48u);
+    CHECK_EQ(layout.drawn_width, 1920u);
+    CHECK_EQ(layout.drawn_height, 1440u);
+    sl_goldens_close();
+    scene.pass(window);
+    CHECK_TARGET(1281, 961);
 }
 
 #if SONAR_TEST_UI

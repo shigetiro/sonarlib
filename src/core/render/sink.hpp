@@ -281,8 +281,9 @@ class RenderSink {
         (void)target_ns;
         return SL_ERROR_UNSUPPORTED;
     }
-    // Any thread: the goldens library's hold of the draw scale at the render scale, applied at the next present.
-    virtual void hold_draw_scale(bool hold) { (void)hold; }
+    // Any thread: the goldens library's hold of the whole render scale, applied at the next present: a followed
+    // window's target at it, and the draw scale at its ceiling.
+    virtual void hold_whole_scale(bool hold) { (void)hold; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

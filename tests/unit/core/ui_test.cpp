@@ -207,8 +207,12 @@ class StubStats final : public sonar::ui::StatsSource {
     bool target_layout(sl_target_layout& out) override {
         ++layout_calls;
         out = sl_target_layout{};
+        out.width = 640;
+        out.height = 480;
         out.scale = 2;
         out.draw_scale = 24;
+        out.target_width = 1280;
+        out.target_height = 960;
         return true;
     }
     uint32_t heaps(sonar::ui::HeapRow* out, uint32_t capacity, bool& more) override {

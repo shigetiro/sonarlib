@@ -1,6 +1,7 @@
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
 // capacities, the null sink's checks and hashes, matching and blending by identity, and the two threads meeting
 // only at submission. Also the GPU sink's texture conversions, which need no GPU.
+#include "render/dynamic_resolution.hpp"
 #include "render/place.hpp"
 #include "render/render.hpp"
 #include "render/texture_convert.hpp"
@@ -10,8 +11,10 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
@@ -4407,6 +4410,107 @@ TEST_CASE("the scale a window asks for") {
     CHECK_EQ(scale(1920, 0, 4, 14), 14u);
     CHECK_EQ(scale(1920, 0, 2, 14), 8u);
     CHECK_EQ(scale(1920, 0, 4, 3), 4u);
+}
+
+TEST_CASE("the target a followed window asks for") {
+    // Numbers alone again: the target a followed window asks for at the render scale 0, with the scale and the
+    // display worked as the sink's follow works them, and the ceiling at that target.
+    namespace render = sonar::render;
+    using render::TargetSize;
+    struct Followed {
+        uint32_t scale, display;
+        TargetSize target;
+        uint32_t ceiling;
+    };
+    const auto follow = [](uint32_t width, uint32_t height, uint32_t display, uint32_t window_width,
+                           uint32_t window_height, uint32_t supersampling) {
+        const uint32_t most = std::min({uint32_t{16}, render::max_size / width, render::max_size / height});
+        const uint32_t rows = sonar::letterbox(display, height, window_width, window_height).height;
+        const uint32_t scale = render::window_scale(height, rows, 0, supersampling, most, render::max_size / display);
+        const uint32_t widest = width + (render::max_size / scale - width) / 2 * 2;
+        const uint32_t shown = std::min(display, widest);
+        const TargetSize target =
+            render::followed_target(shown, height, window_width, window_height, supersampling, scale);
+        return Followed{scale, shown, target, render::draw_scale_ceiling(shown, height, target.width, target.height)};
+    };
+
+    // Worked by hand: the box, a whole multiple of it, or the whole scale's target under 1x.
+    struct Row {
+        uint32_t width, height, display, window_width, window_height, supersampling;
+        uint32_t scale, target_width, target_height, ceiling;
+    };
+    constexpr Row rows[] = {
+        {640, 480, 854, 1920, 1080, 1, 3, 1920, 1079, 35}, // today 2562 x 1440
+        {640, 480, 640, 1280, 959, 1, 2, 1279, 959, 31},   // today 1280 x 960
+        {640, 480, 640, 1282, 961, 1, 3, 1281, 961, 32},   // today 1920 x 1440
+        {640, 480, 640, 1280, 961, 1, 2, 1280, 960, 32},   // a whole multiple, as today
+        {640, 480, 854, 1708, 960, 1, 2, 1708, 960, 32},
+        {640, 480, 854, 3840, 2160, 1, 5, 3840, 2158, 71}, // today 4270 x 2400
+        {640, 480, 854, 1920, 1080, 2, 5, 3840, 2158, 71}, // twice the box, today 4270 x 2400
+        {640, 480, 640, 1282, 961, 2, 5, 2562, 1922, 64},  // today 3200 x 2400
+        {160, 120, 160, 320, 240, 2, 4, 640, 480, 64},
+        {640, 480, 854, 640, 360, 1, 1, 854, 480, 16}, // under 1x: the whole scale's, as today
+    };
+    for (const Row& row : rows) {
+        const Followed got =
+            follow(row.width, row.height, row.display, row.window_width, row.window_height, row.supersampling);
+        CHECK_EQ(got.scale, row.scale);
+        CHECK_EQ(got.target.width, row.target_width);
+        CHECK_EQ(got.target.height, row.target_height);
+        CHECK_EQ(got.ceiling, row.ceiling);
+    }
+    // At a whole-scale target the ceiling is 16 times the scale.
+    CHECK_EQ(render::draw_scale_ceiling(854, 480, 2562, 1440), 48u);
+    CHECK_EQ(render::draw_scale_ceiling(640, 480, 640, 480), 16u);
+
+    // Every window from 1 x 1 to 2560 x 1600, and the table's larger ones, at displays of 640, 854 and 1120 columns
+    // and factors from 1 to 4.
+    const auto same = [](const sonar::Letterbox& a, const sonar::Letterbox& b) {
+        return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+    };
+    int named = 0;
+    uint64_t wrong = 0;
+    const auto check_window = [&](uint32_t display, uint32_t supersampling, uint32_t window_width,
+                                  uint32_t window_height) {
+        const Followed got = follow(640, 480, display, window_width, window_height, supersampling);
+        const sonar::Letterbox box = sonar::letterbox(got.display, 480, window_width, window_height);
+        const TargetSize whole{got.display * got.scale, 480 * got.scale};
+        // The target's letterbox is the box, at its place, and so is the whole scale's.
+        bool right = same(sonar::letterbox(got.target.width, got.target.height, window_width, window_height), box) &&
+                     same(sonar::letterbox(whole.width, whole.height, window_width, window_height), box);
+        // A multiple of the box from 1 to the factor, or the whole scale's, and never under the display.
+        const uint32_t multiple = box.width ? got.target.width / box.width : 0;
+        right =
+            right && (got.target == whole || (multiple >= 1 && multiple <= supersampling &&
+                                              got.target == TargetSize{multiple * box.width, multiple * box.height}));
+        right = right && got.target.width >= got.display && got.target.height >= 480;
+        // The ceiling is from 16 to 16 times the scale. The drawn region grows with the draw scale, so where the
+        // largest below the ceiling fits within the target, every one does; so does drawn_pixels' at the ceiling.
+        right = right && got.ceiling >= 16 && got.ceiling <= 16 * got.scale;
+        for (const uint32_t n : {got.ceiling - 1, got.ceiling})
+            if (n >= 16)
+                right = right && render::drawn_pixels(got.display, n) <= got.target.width &&
+                        render::drawn_pixels(480, n) <= got.target.height;
+        if (!right) {
+            ++wrong;
+            if (named++ < 4) {
+                char message[160];
+                std::snprintf(message, sizeof(message),
+                              "display %u, factor %u, window %u x %u: target %u x %u at scale %u, ceiling %u", display,
+                              supersampling, window_width, window_height, got.target.width, got.target.height,
+                              got.scale, got.ceiling);
+                ::sonar::test::fail(__FILE__, __LINE__, message);
+            }
+        }
+    };
+    for (const uint32_t display : {640u, 854u, 1120u})
+        for (uint32_t supersampling = 1; supersampling <= 4; ++supersampling) {
+            for (uint32_t window_width = 1; window_width <= 2560; ++window_width)
+                for (uint32_t window_height = 1; window_height <= 1600; ++window_height)
+                    check_window(display, supersampling, window_width, window_height);
+            check_window(display, supersampling, 3840, 2160);
+        }
+    CHECK_EQ(wrong, uint64_t{0});
 }
 
 TEST_CASE("a draw's place in a stretched view") {

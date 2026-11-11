@@ -79,9 +79,9 @@ void render_tick_boundary(uint64_t sim_ns, bool latch) {
         r->tick(sim_ns, latch);
 }
 
-void render_hold_draw_scale(bool hold) {
+void render_hold_whole_scale(bool hold) {
     if (Use r; r)
-        r->hold_draw_scale(hold);
+        r->hold_whole_scale(hold);
 }
 
 } // namespace sonar

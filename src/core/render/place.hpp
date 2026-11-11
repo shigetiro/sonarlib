@@ -1,7 +1,9 @@
 // Where a display puts a view: its anchor's columns and rows, the safe area and the UI scale, and the render scale
-// a window asks for, as functions of numbers alone (docs/rendering.md, Logical coordinates, resolution and
-// widescreen). The GPU sink draws by them.
+// and target a window asks for, as functions of numbers alone (docs/rendering.md, Logical coordinates, resolution
+// and widescreen). The GPU sink draws by them.
 #pragma once
+
+#include "runtime/letterbox.hpp"
 
 #include <sonar/render.h>
 
@@ -12,6 +14,7 @@ namespace sonar::render {
 
 constexpr uint32_t min_ui_scale = 50; // percent
 constexpr uint32_t max_ui_scale = 100;
+constexpr uint32_t max_size = 16384; // the main target's largest side, which every backend can make
 
 // An anchor's column, SL_ANCHOR_CENTER to SL_ANCHOR_STRETCH in a valid one, and its rows.
 constexpr uint32_t anchor_column(uint32_t anchor) { return anchor & 0xFu; }
@@ -58,6 +61,28 @@ constexpr uint32_t window_scale(uint32_t height, uint32_t rows, uint32_t render_
     if (supersampling <= 1)
         return render_scale ? std::clamp(render_scale, uint32_t{1}, most) : covering(rows);
     return std::max(std::min(covering(uint64_t{supersampling} * rows), fits), covering(rows));
+}
+
+// The main target a followed window asks for at the render scale 0 or with supersampling, of a display of `display`
+// logical columns and `height` rows at the whole scale `scale` window_scale gave: the window's box, the display
+// letterboxed in it, at the box's own size, or with supersampling the largest whole multiple of it, from the factor
+// down, whose rows are within the scale's and whose columns are within max_size. The whole-scale target,
+// display * scale by height * scale, when the box is smaller than the display on either side or no multiple fits.
+// The box is the target's letterbox in the window as well, at the same place.
+struct TargetSize {
+    uint32_t width = 0, height = 0;
+    bool operator==(const TargetSize&) const = default;
+};
+inline TargetSize followed_target(uint32_t display, uint32_t height, uint32_t window_width, uint32_t window_height,
+                                  uint32_t supersampling, uint32_t scale) {
+    const TargetSize whole{display * scale, height * scale};
+    const Letterbox box = letterbox(display, height, window_width, window_height);
+    if (box.width < display || box.height < height)
+        return whole;
+    for (uint32_t f = std::max(supersampling, uint32_t{1}); f >= 1; --f)
+        if (uint64_t{f} * box.height <= uint64_t{height} * scale && uint64_t{f} * box.width <= max_size)
+            return {f * box.width, f * box.height};
+    return whole;
 }
 
 // The display a view is placed on, in logical pixels.

@@ -256,7 +256,8 @@ TEST_CASE("gpu present: the main target follows a platform window") {
     pass();
     CHECK(target_is(854, 480));
 
-    // Borderless fullscreen, which the next frame applies: the display's 1024 x 768, 4:3 at the automatic scale 2.
+    // Borderless fullscreen, which the next frame applies: the display's 1024 x 768, whose box the target follows at
+    // its own size.
     const sl_setting mode = sl_settings_find("sonar.video.mode");
     REQUIRE(mode.id != 0);
     REQUIRE_EQ(sl_settings_set_choice(mode, SL_WINDOW_BORDERLESS), SL_OK);
@@ -264,7 +265,7 @@ TEST_CASE("gpu present: the main target follows a platform window") {
         pass();
     REQUIRE(has(1024, 768));
     pass();
-    CHECK(target_is(1280, 960));
+    CHECK(target_is(1024, 768));
 
     sl_shutdown();
 }

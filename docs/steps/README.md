@@ -78,3 +78,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 10e | [The frame without the front end](m6-10e.md) |
 | 12b | [Specialized pipelines in the pipeline list](m6-12b.md) |
 | 9e3 | [Dynamic resolution](m6-9e3.md) |
+| 9f4a | [The town replay extended](m6-9f4a.md) |

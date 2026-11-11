@@ -79,3 +79,5 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 12b | [Specialized pipelines in the pipeline list](m6-12b.md) |
 | 9e3 | [Dynamic resolution](m6-9e3.md) |
 | 9f4a | [The town replay extended](m6-9f4a.md) |
+| 13a to 13g | [The native renderer](m6-13a-to-13g.md), the overview |
+| 13a | [Follow mode exact](m6-13a.md) |

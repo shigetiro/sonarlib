@@ -796,6 +796,66 @@ TEST_CASE("a pointer into a stack on one side only differs, even with equal bits
     CHECK_EQ(neither.differences.size(), size_t{0});
 }
 
+TEST_CASE("equal bits that point into one dump only are data when the other holds that place elsewhere") {
+    constexpr uint64_t bias_a = 0x555500000000, bias_b = 0x5a5a00000000;
+    constexpr uint64_t arena_a = 0x7f0000000000, arena_b = 0x7e0000100000;
+    constexpr uint64_t anchor_a = 0x7ffd00100000, anchor_b = 0x7ffc00080000;
+    Synthetic a, b;
+    a.build(0x2000, false);
+    a.load(bias_a, arena_a);
+    a.stack(0x7ffd00000000, anchor_a, 5, 0x40);
+    b.build(0x2000, false);
+    b.load(bias_b, arena_b);
+    b.stack(0x7ffc00000000, anchor_b, 5, 0x40);
+    Error error;
+
+    // Two processes: into A's image, B's image, A's arena and A's stack, each held elsewhere by the other dump.
+    const uint64_t data[] = {bias_a + 0x2000 + 4, bias_b + 0x2000 + 4, arena_a + 40, anchor_a - 0x40};
+    for (uint64_t word : data) {
+        sl_store_le64(a.image, word);
+        sl_store_le64(b.image, word);
+        CompareReport report;
+        REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, report, error));
+        CHECK_EQ(report.differences.size(), size_t{0});
+        CHECK_EQ(report.variables, uint64_t{4});
+    }
+
+    // Unequal bits compare by target, as before.
+    sl_store_le64(a.image, bias_a + 0x2000 + 4);
+    sl_store_le64(b.image, 42);
+    CompareReport unequal;
+    REQUIRE(compare_dumps(a.dump, a.symbols, b.dump, a.symbols, CompareOptions{}, unequal, error));
+    REQUIRE_EQ(unequal.differences.size(), size_t{1});
+    CHECK_EQ(unequal.differences[0].name.c_str(), "value");
+
+    // No counterpart: B has no stack of thread 5.
+    Synthetic c;
+    c.build(0x2000, false);
+    c.load(bias_b, arena_b);
+    sl_store_le64(a.image, anchor_a - 0x40);
+    sl_store_le64(c.image, anchor_a - 0x40);
+    sl_store_le64(a.arena + 32, 0);
+    CompareReport alone;
+    REQUIRE(compare_dumps(a.dump, a.symbols, c.dump, a.symbols, CompareOptions{}, alone, error));
+    REQUIRE_EQ(alone.differences.size(), size_t{1});
+    CHECK_EQ(alone.differences[0].name.c_str(), "value");
+    CHECK(contains(alone.differences[0].value_a, "-> stack 'worker'-0x40"));
+
+    // One process: the same load bias, B's arena moved. A stale pointer into the arena's old place still differs.
+    Synthetic d, e;
+    d.build(0x2000, false);
+    d.load(bias_a, arena_a);
+    e.build(0x2000, false);
+    e.load(bias_a, arena_b);
+    sl_store_le64(d.image, arena_a + 40);
+    sl_store_le64(e.image, arena_a + 40);
+    CompareReport one;
+    REQUIRE(compare_dumps(d.dump, d.symbols, e.dump, d.symbols, CompareOptions{}, one, error));
+    REQUIRE_EQ(one.differences.size(), size_t{1});
+    CHECK_EQ(one.differences[0].name.c_str(), "value");
+    CHECK(contains(one.differences[0].value_a, "-> arena 'main'+0x28"));
+}
+
 TEST_CASE("a manifest keeps the symbols, the filter and the layout") {
     Synthetic a;
     a.build(0x2000, false);

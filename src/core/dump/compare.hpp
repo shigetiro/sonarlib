@@ -110,8 +110,9 @@ struct CompareReport {
 // one build). Pointers compare by what they point to: the same variable and offset, the same place in the image,
 // the same arena and offset, or the same game thread's stack. Into a stack they compare by thread and offset below
 // the anchor within one build, and by thread alone across two, as a frame's layout is the compiler's. A pointer
-// into the image, an arena or a stack on one side only differs; any other compares by value. False only for dumps
-// that cannot be compared, such as a pointer size mismatch.
+// into the image, an arena or a stack on one side only differs, except equal bits from two processes (two load
+// biases) when the other dump holds that place at another address: those are data that looks like a pointer. Any
+// other word compares by value. False only for dumps that cannot be compared, such as a pointer size mismatch.
 bool compare_dumps(const DumpView& a, const SymbolTable& symbols_a, const DumpView& b, const SymbolTable& symbols_b,
                    const CompareOptions& options, CompareReport& report, Error& error);
 

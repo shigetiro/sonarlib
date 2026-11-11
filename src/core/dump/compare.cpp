@@ -240,6 +240,8 @@ class Comparer {
         for (size_t i = 0; identical_ && i < da.stacks.size(); ++i)
             identical_ = da.stacks[i].low == db.stacks[i].low && da.stacks[i].anchor == db.stacks[i].anchor &&
                          da.stacks[i].id == db.stacks[i].id;
+        // A process's image does not move, so dumps at two load biases come from two processes.
+        two_processes_ = da.load_bias != db.load_bias;
         pointer_size_ = da.pointer_size;
         report.same_build = same_build_;
     }
@@ -260,9 +262,34 @@ class Comparer {
         return a_.symbols.name(x) == b_.symbols.name(y) && a_.symbols.file(x) == b_.symbols.file(y);
     }
 
+    // Whether `other` holds the place t resolved to in `own` at another address: its image at another load bias, the
+    // arena of the same index at another base, or the stack of the same thread with another anchor.
+    static bool elsewhere(const Target& t, const Side& own, const Side& other) {
+        switch (t.kind) {
+        case Target::Kind::image: return own.dump.load_bias != other.dump.load_bias;
+        case Target::Kind::arena:
+            return t.arena < other.dump.arenas.size() &&
+                   other.dump.arenas[t.arena].base != own.dump.arenas[t.arena].base;
+        case Target::Kind::stack:
+            for (size_t i = 0; i < other.dump.stacks.size(); ++i)
+                if (other.dump.stacks[i].id == own.dump.stacks[t.stack].id)
+                    return other.dump.stacks[i].anchor != own.dump.stacks[t.stack].anchor;
+            return false;
+        case Target::Kind::none: break;
+        }
+        return false;
+    }
+
     bool same_target(const Target& x, const Target& y, uint64_t vx, uint64_t vy) const {
-        // A word that points into a dump's image, arenas or game threads' stacks on one side only differs, even with
-        // equal bits: a stale pointer into a freed arena keeps its old value.
+        // Equal bits from two processes that point into a place in one dump only, which the other dump holds at
+        // another address, are data: the other process put that place elsewhere, so they are not its pointer there,
+        // and they point at nothing it dumped. Data looks like an address by chance, as texture bytes do that one
+        // run's image happens to lie under.
+        const bool x_none = x.kind == Target::Kind::none, y_none = y.kind == Target::Kind::none;
+        if (vx == vy && two_processes_ && x_none != y_none)
+            return x_none ? elsewhere(y, b_, a_) : elsewhere(x, a_, b_);
+        // Otherwise a word that points into a dump's image, arenas or game threads' stacks on one side only differs,
+        // even with equal bits: a stale pointer into a freed or moved arena keeps its old value.
         if (x.kind != y.kind)
             return false;
         if (x.kind == Target::Kind::none)
@@ -425,6 +452,7 @@ class Comparer {
     CompareReport& report_;
     bool same_build_ = false;
     bool identical_ = false;
+    bool two_processes_ = false;
     uint8_t pointer_size_ = 8;
     bool ok_ = true;
 };

@@ -73,3 +73,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 10b | [`m_play`'s copies through the emu64 kit](m6-10b.md) |
 | 10c | [J2D through `kits/jsys`](m6-10c.md) |
 | 10b2 | [A dropped frame's copies](m6-10b2.md) |
+| 10d | [`JUTResFont` through `kits/jsys`](m6-10d.md) |

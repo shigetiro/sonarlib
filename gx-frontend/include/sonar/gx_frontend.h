@@ -56,12 +56,16 @@ SL_EXTERN_C_BEGIN
 
 typedef struct sl_gxf sl_gxf;
 
+/* A frame's first record (sl_gxf_record) adds no clear: another recorder clears the frame, such as a port's kit. */
+#define SL_GXF_NO_CLEAR 0x1u
+
 typedef struct sl_gxf_desc {
     /* GameCube memory, for the stream's arrays, indexed loads and textures; as sl_gx_dl_callbacks.memory. The bytes
        it returns stay valid until sl_gxf_commands returns: a texture's levels are read together. */
     void* user;
     const void* (*memory)(void* user, uint32_t address, size_t size);
     uint32_t max_vertices; /* one decoded draw's; 0: 65535, the most a GX draw holds */
+    uint32_t flags;        /* SL_GXF_*; 0 for none */
 } sl_gxf_desc;
 
 /* A front end with every register 0 and no BP mask, or NULL when out of memory. */
@@ -112,8 +116,9 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
    SL_ANCHOR_STRETCH, an identity camera and projection and no draws, which clears color and depth to the EFB
    copy's clear values, as the copy clears the rectangle it reads whatever the viewport and scissor. The views
    after it clear nothing. With nothing gathered it is the only view added, so a frame whose draws are all another
-   recorder's is cleared. The meshes of the frame recorded before are released, so make it each frame's first
-   record. Each call is a frame by which textures age.
+   recorder's is cleared. With SL_GXF_NO_CLEAR in the desc's flags no clear is added, and with nothing gathered
+   nothing is. The meshes of the frame recorded before are released, so make it each frame's first record. Each call
+   is a frame by which textures age.
    SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw: what it took is
    recorded. SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */
 SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);

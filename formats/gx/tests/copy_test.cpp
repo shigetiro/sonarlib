@@ -208,6 +208,49 @@ TEST_CASE("gx copy: each flag of the copy register") {
     CHECK(near(c.desc.clear_depth, 0x800080 / 16777215.0f)); // its top 8 bits repeated below its 16
 }
 
+TEST_CASE("gx copy: a clear's values are the EFB's at its pixel format") {
+    // sl_gx_clear_values is sl_gx_efb_values for BP 0x4F to 0x51 and BP 0x43's format: red 0x47, green 0x93, blue
+    // 0x2C, alpha 0x5E, z 0x123456.
+    for (const sl_gx_pixel_format format : {SL_GX_PF_RGB8_Z24, SL_GX_PF_RGBA6_Z24, SL_GX_PF_RGB565_Z16}) {
+        sl_gx_register_state s = starting_state(format);
+        for (uint32_t v : {bp(0x4F, 0x5E47), bp(0x50, 0x932C), bp(0x51, 0x123456)})
+            sl_gx_register_bp_write(&s, v);
+        sl_vec4 from_registers{}, from_values{};
+        float depth_from_registers = -1.0f, depth_from_values = -1.0f;
+        sl_gx_clear_values(&s, &from_registers, &depth_from_registers);
+        const uint8_t color[4] = {0x47, 0x93, 0x2C, 0x5E};
+        sl_gx_efb_values(format, color, 0x123456, &from_values, &depth_from_values);
+        CHECK_EQ(from_registers.x, from_values.x);
+        CHECK_EQ(from_registers.y, from_values.y);
+        CHECK_EQ(from_registers.z, from_values.z);
+        CHECK_EQ(from_registers.w, from_values.w);
+        CHECK_EQ(depth_from_registers, depth_from_values);
+    }
+    // Worked by hand: RGBA6 keeps 0x44 | 0x01 of 0x47 and 0x5C | 0x01 of 0x5E; RGB565 keeps 0x40 | 0x02 of 0x47
+    // and 0x28 | 0x01 of 0x2C, and repeats z's top byte below its 16 bits.
+    const uint8_t color[4] = {0x47, 0x93, 0x2C, 0x5E};
+    sl_vec4 c{};
+    float depth = -1.0f;
+    sl_gx_efb_values(SL_GX_PF_RGBA6_Z24, color, 0x123456, &c, &depth);
+    CHECK_EQ(c.x, 0x45 / 255.0f);
+    CHECK_EQ(c.w, 0x5D / 255.0f);
+    CHECK_EQ(depth, 0x123456 / 16777215.0f);
+    sl_gx_efb_values(SL_GX_PF_RGB565_Z16, color, 0x123456, &c, &depth);
+    CHECK_EQ(c.x, 0x42 / 255.0f);
+    CHECK_EQ(c.z, 0x29 / 255.0f);
+    CHECK_EQ(c.w, 1.0f);
+    CHECK_EQ(depth, 0x123412 / 16777215.0f);
+    // The bits above z's 24 are ignored, and either output may be NULL; a NULL color leaves the color as it is.
+    sl_gx_efb_values(SL_GX_PF_RGB8_Z24, color, 0x89123456u, nullptr, &depth);
+    CHECK_EQ(depth, 0x123456 / 16777215.0f);
+    c = {0.5f, 0.5f, 0.5f, 0.5f};
+    sl_gx_efb_values(SL_GX_PF_RGB8_Z24, nullptr, 0, &c, nullptr);
+    CHECK_EQ(c.x, 0.5f);
+    sl_gx_efb_values(SL_GX_PF_RGB8_Z24, color, 0, &c, nullptr);
+    CHECK_EQ(c.y, 0x93 / 255.0f);
+    CHECK_EQ(c.w, 1.0f);
+}
+
 TEST_CASE("gx copy: each format and the format it is read back as") {
     struct Case {
         uint32_t bits; // bits 3 to 6 of the copy register

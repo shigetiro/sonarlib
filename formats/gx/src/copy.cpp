@@ -85,14 +85,10 @@ sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t ef
     return SL_GX_COPY_TEXTURE;
 }
 
-void sl_gx_clear_values(const sl_gx_register_state* state, sl_vec4* color, float* depth) {
-    if (!state)
-        return;
-    const sl_gx_register_state& r = *state;
-    const uint32_t pixel_format = r.bp[0x43] & 7u;
-    if (color) {
-        const uint32_t ar = r.bp[0x4F], gb = r.bp[0x50];
-        uint32_t c[4] = {ar & 0xFFu, (gb >> 8) & 0xFFu, gb & 0xFFu, (ar >> 8) & 0xFFu};
+void sl_gx_efb_values(sl_gx_pixel_format pixel_format, const uint8_t color[4], uint32_t z, sl_vec4* out_color,
+                      float* out_depth) {
+    if (color && out_color) {
+        uint32_t c[4] = {color[0], color[1], color[2], color[3]};
         const auto keep = [](uint32_t v, uint32_t bits) { return (v >> (8 - bits) << (8 - bits)) | v >> bits; };
         if (pixel_format == SL_GX_PF_RGBA6_Z24)
             for (uint32_t& v : c)
@@ -104,13 +100,23 @@ void sl_gx_clear_values(const sl_gx_register_state* state, sl_vec4* color, float
             c[1] = keep(c[1], 6);
             c[2] = keep(c[2], 5);
         }
-        *color = {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f,
-                  static_cast<float>(c[2]) / 255.0f, static_cast<float>(c[3]) / 255.0f};
+        *out_color = {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f,
+                      static_cast<float>(c[2]) / 255.0f, static_cast<float>(c[3]) / 255.0f};
     }
-    if (depth) {
-        uint32_t z = r.bp[0x51] & 0xFFFFFFu;
+    if (out_depth) {
+        z &= 0xFFFFFFu;
         if (pixel_format == SL_GX_PF_RGB565_Z16)
             z = (z & 0xFFFF00u) | z >> 16;
-        *depth = static_cast<float>(z) / depth_scale;
+        *out_depth = static_cast<float>(z) / depth_scale;
     }
+}
+
+void sl_gx_clear_values(const sl_gx_register_state* state, sl_vec4* color, float* depth) {
+    if (!state)
+        return;
+    const sl_gx_register_state& r = *state;
+    const uint32_t ar = r.bp[0x4F], gb = r.bp[0x50];
+    const uint8_t c[4] = {static_cast<uint8_t>(ar), static_cast<uint8_t>(gb >> 8), static_cast<uint8_t>(gb),
+                          static_cast<uint8_t>(ar >> 8)};
+    sl_gx_efb_values(static_cast<sl_gx_pixel_format>(r.bp[0x43] & 7u), c, r.bp[0x51], color, depth);
 }

@@ -46,10 +46,10 @@ kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os bi
                     file a GCI in the save store (sonar::kit_card); emu64 keeps the N64 state Animal Crossing's
                     emu64 keeps, gives each draw the cached native material emu64's GX state draws as, and
                     keeps its tiles and palettes as native textures (sonar::kit_emu64); jsys records JSystem's
-                    J2D and JUTResFont's text as core's views and frame meshes (sonar::kit_jsys);
-                    jaudio renders the JAudio DSP microcode (sonar::kit_jaudio); vi puts the SDK's video library
-                    on the runtime's retrace clock (sonar::kit_vi); pad puts its pad library on input
-                    (sonar::kit_pad)
+                    J2D and JUTResFont's text as core's views and frame meshes, and JFWDisplay's clear as a
+                    view (sonar::kit_jsys); jaudio renders the JAudio DSP microcode (sonar::kit_jaudio); vi puts
+                    the SDK's video library on the runtime's retrace clock (sonar::kit_vi); pad puts its pad
+                    library on input (sonar::kit_pad)
 shaders/            HLSL sources, compiled offline for every backend
 tools/              shader bake, import framework (sonar::import), Dolphin capture, seam audit, schema converter
                     (sl-schema), package list, verify and extract (sl-package), symbol manifest (sl-symbols),
@@ -86,7 +86,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
 | `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |
 | `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
-| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card, `kits/dolphin_os` binds the SDK's OS objects to core `os` (D41), `kits/vi` puts the SDK's video library on the runtime's retrace clock and `kits/pad` its pad library on `input` (D44), `kits/emu64` keeps emu64's combine mode, othermode, geometry mode, colors, fog and lights and gives each draw the native material emu64's GX state draws as, through core's material cache, and keeps its tiles and palettes as native textures through `formats/gx`'s texture cache, `kits/jsys` records JSystem's J2D, its port and its quads and lines, and `JUTResFont`'s glyphs, in runs on their pages, as core's views and frame meshes in materials of its own, the pages native textures through `formats/gx`'s texture cache, a format module it declares, and `kits/jaudio` renders the DSP microcode JAudio drove. | The middleware's own logic, which stays as the decompilation wrote it |
+| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card, `kits/dolphin_os` binds the SDK's OS objects to core `os` (D41), `kits/vi` puts the SDK's video library on the runtime's retrace clock and `kits/pad` its pad library on `input` (D44), `kits/emu64` keeps emu64's combine mode, othermode, geometry mode, colors, fog and lights and gives each draw the native material emu64's GX state draws as, through core's material cache, and keeps its tiles and palettes as native textures through `formats/gx`'s texture cache, `kits/jsys` records JSystem's J2D, its port and its quads and lines, and `JUTResFont`'s glyphs, in runs on their pages, as core's views and frame meshes in materials of its own, the pages native textures through `formats/gx`'s texture cache, a format module it declares, and `JFWDisplay`'s clear of the frame as a view at the EFB format's precision, and `kits/jaudio` renders the DSP microcode JAudio drove. | The middleware's own logic, which stays as the decompilation wrote it |
 
 ## Public API conventions
 

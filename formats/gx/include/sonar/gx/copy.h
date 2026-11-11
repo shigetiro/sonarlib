@@ -49,11 +49,16 @@ typedef struct sl_gx_copy {
 SL_API sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t efb_width, uint32_t efb_height,
                                          sl_gx_copy* out);
 
-/* The color and depth a clear writes, BP 0x4F to 0x51, at the precision of the pixel format (BP 0x43) as Dolphin's
-   ClearScreen keeps them: 6 bits a channel for RGBA6_Z24, and RGB565's bits and 16 bits of depth for RGB565_Z16,
-   each read back with its top bits repeated below. A format without alpha keeps an alpha of 255, which Dolphin's
-   EFB holds for it and never writes. Depth runs from 0 (near) to 1 (far). A copy's clear and a frame's use them.
-   Either output may be NULL. */
+/* The color and depth the EFB holds after a clear to color (red, green, blue and alpha) and z (24 bits; the bits
+   above are ignored), at pixel_format's precision as Dolphin's ClearScreen keeps them: 6 bits a channel for
+   RGBA6_Z24, and RGB565's bits and 16 bits of depth for RGB565_Z16, each read back with its top bits repeated below.
+   A format without alpha keeps an alpha of 255, which Dolphin's EFB holds for it and never writes. Depth runs from 0
+   (near) to 1 (far). Either output may be NULL; a NULL color leaves out_color as it is. */
+SL_API void sl_gx_efb_values(sl_gx_pixel_format pixel_format, const uint8_t color[4], uint32_t z, sl_vec4* out_color,
+                             float* out_depth);
+
+/* The color and depth a clear writes, BP 0x4F to 0x51, at the precision of the pixel format (BP 0x43):
+   sl_gx_efb_values for the registers' values. A copy's clear and a frame's use them. Either output may be NULL. */
 SL_API void sl_gx_clear_values(const sl_gx_register_state* state, sl_vec4* color, float* depth);
 
 SL_EXTERN_C_END

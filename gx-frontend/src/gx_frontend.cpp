@@ -1217,8 +1217,9 @@ struct sl_gxf {
     // A frame's first record (sl_gxf_record) or a later one (sl_gxf_record_more).
     sl_result record(sl_frame* frame, bool first) {
         bool refused = false;
-        if (first) {
+        if (first)
             release_meshes();
+        if (first && !(desc.flags & SL_GXF_NO_CLEAR)) {
             // The frame's clear is the display's, as the EFB copy clears the rectangle it copies whatever the
             // viewport and scissor: a view of its own with no draws, stretched, so a widened display is cleared to
             // its edges, and a frame whose draws are all another recorder's is still cleared.
@@ -1230,7 +1231,7 @@ struct sl_gxf {
             sl_gx_clear_values(&registers, &d.clear_color, &d.clear_depth);
             d.anchor = SL_ANCHOR_STRETCH;
             refused = !sl_frame_view(frame, &d).id;
-        } else if (views.empty()) {
+        } else if (!first && views.empty()) {
             return SL_OK; // nothing gathered
         }
         sl_mesh created[mesh_kind_count]{};

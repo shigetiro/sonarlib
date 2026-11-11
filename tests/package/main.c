@@ -1,9 +1,9 @@
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
    the memory card kit, not started, for a slot's result, asks the emu64 kit for a culled draw's material and a
-   tile's native texture, renders a frame of the JAudio DSP kit, not started, asks the J2D kit for a quad in a port
-   of no area, asks the video kit for the retrace count and the pad kit for a read of nothing, neither started, and
-   shuts down. */
+   tile's native texture, renders a frame of the JAudio DSP kit, not started, asks the JSystem kit for JFWDisplay's
+   clear and a quad in a port of no area, asks the video kit for the retrace count and the pad kit for a read of
+   nothing, neither started, and shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
@@ -12,6 +12,7 @@
 #include <sonar/emu64/texture.h>
 #include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
+#include <sonar/jsys/display.h>
 #include <sonar/jsys/font.h>
 #include <sonar/jsys/j2d.h>
 #include <sonar/pad/pad.h>
@@ -75,8 +76,10 @@ int main(void) {
     static const uint8_t texels[32] = {0};
     const sl_gx_texture page = {SL_GX_TF_I4, 8, 8, texels, sizeof texels, NULL, SL_GX_TL_IA8, 0};
     static const sl_jsys_glyph_vertex glyph[4] = {{0}};
+    static const uint8_t black[4] = {0};
     sl_jsys_j2d_stats j2d_stats;
     failed = failed || j2d == NULL || frame == NULL ||
+             sl_jsys_display_clear(frame, SL_GX_PF_RGBA6_Z24, black, 0xFFFFFFu) != SL_OK ||
              sl_jsys_j2d_quad(j2d, frame, &identity, corners, SL_JSYS_J2D_OPAQUE) != SL_OK ||
              sl_jsys_font_glyph(j2d, frame, &identity, &page, glyph) != SL_OK || sl_jsys_j2d_flush(j2d) != SL_OK;
     sl_jsys_j2d_end_frame(j2d);

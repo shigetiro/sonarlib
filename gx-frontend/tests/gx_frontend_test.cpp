@@ -1623,13 +1623,21 @@ TEST_CASE("gx front end: texture coordinates generate as the XF unit generates t
     sl_gxf_texcoord(&m, nullptr, xf.data(), &v, 0, nullptr);
 }
 
-TEST_CASE("gx front end: a stage that reads a texture binds it, made once for each content") {
-    Library library;
-    // Three 4 x 4 I8 textures of one tile each from 0x8000: the second a copy of the first, the third different.
+namespace {
+
+// Three 4 x 4 I8 textures of one tile each from 0x8000: the second a copy of the first, the third different.
+std::vector<uint8_t> texture_memory() {
     std::vector<uint8_t> memory(0x60, 0x55);
     for (size_t i = 0; i < 0x40; ++i)
         memory[i] = static_cast<uint8_t>(i % 32 * 8);
+    return memory;
+}
+
+// A front end of the desc's flags over memory, whose stage 0 reads map 0, the 4 x 4 I8 texture at 0x8000, at
+// coordinates 0 of a regular generator, and modulates the rasterized color by it.
+sl_gxf* textured_frontend(std::vector<uint8_t>& memory, uint32_t flags = 0) {
     sl_gxf_desc desc{};
+    desc.flags = flags;
     desc.user = &memory;
     desc.memory = [](void* user, uint32_t address, size_t size) -> const void* {
         const std::vector<uint8_t>& bytes = *static_cast<std::vector<uint8_t>*>(user);
@@ -1656,6 +1664,15 @@ TEST_CASE("gx front end: a stage that reads a texture binds it, made once for ea
     std::vector<uint32_t> xf = standard_xf_memory();
     set_matrix(xf, 120, {1, 0, 0, 0, 0, 1, 0, 0});
     sl_gxf_set_state(gxf, &r, &v, xf.data());
+    return gxf;
+}
+
+} // namespace
+
+TEST_CASE("gx front end: a stage that reads a texture binds it, made once for each content") {
+    Library library;
+    std::vector<uint8_t> memory = texture_memory();
+    sl_gxf* gxf = textured_frontend(memory);
 
     const auto triangle = [](List& list) {
         list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0x11223380).f32(0).f32(0);
@@ -1725,6 +1742,51 @@ TEST_CASE("gx front end: a stage that reads a texture binds it, made once for ea
     for (uint32_t i = 0; i < 4; ++i)
         frame_of_records();
     CHECK_EQ(stats().textures, 0u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gxf_destroy(gxf);
+}
+
+TEST_CASE("gx front end: with SL_GXF_NO_CLEAR a frame's first record adds no clear, and still releases and ages") {
+    Library library;
+    std::vector<uint8_t> memory = texture_memory();
+    sl_gxf* gxf = textured_frontend(memory, SL_GXF_NO_CLEAR);
+    // A textured triangle in the standard view, then an untextured one under an orthographic projection.
+    List list;
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xFFFFFFFF).f32(0).f32(0);
+    list.vertex(1, 0, 0, 0xFFFFFFFF).f32(1).f32(0);
+    list.vertex(0, 1, 0, 0xFFFFFFFF).f32(0).f32(1);
+    list.bp(0x28u << 24);
+    list.xf(0x1026, {std::bit_cast<float>(1u)});
+    list.draw(SL_GX_TRIANGLES, 3).vertex(0, 0, 0, 0xFFFFFFFF).f32(0).f32(0);
+    list.vertex(1, 0, 0, 0xFFFFFFFF).f32(0).f32(0);
+    list.vertex(0, 1, 0, 0xFFFFFFFF).f32(0).f32(0);
+    REQUIRE_EQ(run(gxf, list), SL_GX_DL_OK);
+
+    // Only the gathered draws' views: neither clears.
+    sl_resolved_frame f = record(gxf);
+    REQUIRE_EQ(f.view_count, 2u);
+    CHECK_EQ(f.views[0].flags, 0u);
+    CHECK_EQ(f.views[1].flags, 0u);
+    CHECK_EQ(f.views[0].viewport.width, 640.0f);
+    REQUIRE_EQ(f.draw_count, 2u);
+    CHECK_EQ(f.draws[0].view.id, 1u);
+    CHECK_EQ(f.draws[1].view.id, 2u);
+    CHECK_EQ(stats().meshes, 1u);
+    CHECK_EQ(stats().textures, 1u);
+
+    // With nothing gathered a first record adds nothing, releases the meshes of the frame before and ages the
+    // texture: one no draw binds for 30 frames is released, as without the flag.
+    for (uint32_t i = 1; i < 30; ++i) {
+        f = record(gxf);
+        CHECK_EQ(f.view_count, 0u);
+        CHECK_EQ(f.draw_count, 0u);
+    }
+    CHECK_EQ(stats().meshes, 0u);
+    CHECK_EQ(stats().textures, 1u);
+    for (uint32_t i = 0; i < 4; ++i)
+        record(gxf);
+    CHECK_EQ(stats().textures, 0u);
+    CHECK_EQ(stats().frames_invalid, 0u);
     CHECK_EQ(stats().problems, 0u);
     sl_gxf_destroy(gxf);
 }

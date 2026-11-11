@@ -81,6 +81,20 @@ TEST_CASE("pacer: each mode's plan, and its fallbacks") {
     CHECK(same(p.limit, hz60));
 }
 
+TEST_CASE("pacer: a frame's period, dynamic resolution's target") {
+    using P = Pacer;
+    constexpr sl_rate hz30 = {30, 1};
+    // A 144 Hz limiter, whatever the refresh.
+    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_LIMITER, all, hz144, hz60), hz60, none), uint64_t{6944444});
+    // FIFO at a 60 Hz refresh, and at an unknown one, taken as 60 Hz.
+    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, hz60), hz60, none), uint64_t{16666666});
+    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, none), none, none), uint64_t{16666666});
+    // Interpolation off, 30 Hz ticks at a 60 Hz refresh: a frame a tick.
+    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, hz60), hz60, hz30), uint64_t{33333333});
+    // Ticks faster than the display leave the display's period.
+    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, hz60), hz60, hz144), uint64_t{16666666});
+}
+
 TEST_CASE("pacer: without a limiter frames begin at once") {
     FakeClock fake;
     Pacer pacer(fake.clock());

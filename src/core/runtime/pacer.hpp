@@ -57,6 +57,10 @@ class Pacer {
     //   Limiter    immediate, else mailbox, else FIFO, limited to `limit`.
     // A target supporting nothing gets immediate: presenting without a swap mode waits for nothing.
     static Plan plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate refresh);
+    // The period a frame is presented in under a plan, in nanoseconds rounded down: the limiter's when the plan has
+    // one, else the refresh's ({0, 0} unknown, taken as 60 Hz); and at least the period of `ticks`, the tick rate
+    // frames are held to while interpolation is off ({0, 0} while it is on). Dynamic resolution's target.
+    static uint64_t frame_ns(const Plan& plan, sl_rate refresh, sl_rate ticks);
 
     explicit Pacer(const Clock& clock = {}) : clock_(clock) {}
 

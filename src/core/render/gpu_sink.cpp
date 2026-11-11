@@ -3,6 +3,8 @@
 #include "fs/path.hpp"
 #include "gpu/device.hpp"
 #include "render/buffer_ranges.hpp"
+#include "render/dynamic_resolution.hpp"
+#include "render/gpu_clock.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/place.hpp"
@@ -663,11 +665,13 @@ struct CopyUniforms {
     int32_t column_max;
     float gamma_rcp;
     uint32_t filter[3];
-    uint32_t pad;
+    uint32_t lowered; // nonzero: drawn below the render scale (rendering.md, Dynamic resolution)
     float texel[2];
-    float pad2[2];
+    float ratio[2]; // lowered: the drawn region's pixels a pixel of the render scale
+    float drawn[2]; // lowered: the drawn region's size
+    float pad[2];
 };
-static_assert(sizeof(CopyUniforms) == 64);
+static_assert(sizeof(CopyUniforms) == 80);
 
 // mesh_combiner.frag's uniform buffer, laid out as the shader declares it.
 struct CombinerUniforms {
@@ -1496,11 +1500,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         shader_wait_.store(on, std::memory_order_relaxed);
         return SL_OK;
     }
-    // Each window's present: the main target into its letterbox, through the post chain. Main thread.
+    sl_result set_draw_scale(uint32_t sixteenths) override;
+    sl_result set_dynamic_resolution(uint64_t target_ns) override;
+    void hold_draw_scale(bool hold) override { hold_draw_scale_.store(hold, std::memory_order_relaxed); }
+    // Each window's present: the main target into its letterbox, through the post chain; below the render scale,
+    // its drawn region into the same letterbox (rendering.md, Dynamic resolution). Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                    uint32_t height) override {
-        return post_ && post_->draw(cmd, image, target, width, height);
-    }
+                    uint32_t height) override;
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
     void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
@@ -1508,9 +1514,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // cycle when a main pass begins, and draw_layer shares the records, the staging and view_draws_ with the draws.
     // Main thread.
     void begin_draw() override { draw_mutex_.lock(); }
-    // The window's command buffer, holding any copies draw_layer recorded, was submitted or not. Main thread.
+    // The window's command buffer, holding any copies draw_layer recorded, was submitted or not; while the GPU
+    // clock runs, the window's span is closed. Main thread.
     void submitted(bool ok) override {
         staged_done(ok);
+        close_span(true, sl_time_now_ns(), ok);
         draw_mutex_.unlock();
     }
     bool target_size(uint32_t& width, uint32_t& height) const override {
@@ -1525,7 +1533,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const auto field = [made](uint32_t shift, uint32_t mask) {
             return static_cast<uint32_t>(made >> shift) & mask;
         };
-        layout = {width_, height_, field(0, 0xFFFF) - width_, field(32, 0xFF), field(16, 0xFFFF), field(40, 0xFF)};
+        const uint32_t display = field(0, 0xFFFF), n = field(48, 0x1FF);
+        layout = {width_,          height_, display - width_,         field(32, 0xFF),         field(16, 0xFFFF),
+                  field(40, 0xFF), n,       drawn_pixels(display, n), drawn_pixels(height_, n)};
         return true;
     }
     float widening() const override;
@@ -1548,6 +1558,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.uniform_pushes = uniform_pushes_.load(std::memory_order_relaxed);
         out.gpu_waits = gpu_waits_.load(std::memory_order_relaxed);
         out.gpu_wait_ns = gpu_wait_ns_.load(std::memory_order_relaxed);
+        out.presents_timed = presents_timed_.load(std::memory_order_relaxed);
+        out.presents_over = presents_over_.load(std::memory_order_relaxed);
+        out.gpu_present_ns = gpu_present_ns_.load(std::memory_order_relaxed);
+        out.resolution_target_ns = resolution_target_ns_.load(std::memory_order_relaxed);
+        out.draw_scale_changes = draw_scale_changes_.load(std::memory_order_relaxed);
+        out.draw_scale = static_cast<uint32_t>(layout_.load(std::memory_order_acquire) >> 48) & 0x1FF;
     }
 
   private:
@@ -1864,13 +1880,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                              !stretched && (view.flags & SL_VIEW_2D) != 0);
     }
     // Where the display's logical pixels land in a target being drawn: column c of the display_width_ at
-    // x0 + c * x_num / x_den, row r at y0 + r * y_num / y_den. The main target's are scale_ pixels a side; a
-    // window's 2D layer takes the place of the main target letterboxed in it.
+    // x0 + c * x_num / x_den, row r at y0 + r * y_num / y_den. The main target's are its drawn region's, scale_
+    // pixels a side at the ceiling; a window's 2D layer takes the place of the main target letterboxed in it.
     struct Mapping {
         int64_t x0 = 0, y0 = 0;
         int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
     };
-    Mapping main_mapping() const { return {0, 0, scale_, 1, scale_, 1}; }
+    // Below the ceiling the region drawn_width() x drawn_height() at the top-left, each fraction reduced.
+    Mapping main_mapping() const {
+        if (draw_scale_ >= draw_scale_floor * scale_)
+            return {0, 0, scale_, 1, scale_, 1};
+        const uint32_t w = drawn_width(draw_scale_), h = drawn_height(draw_scale_);
+        const uint32_t g = std::gcd(w, display_width_), k = std::gcd(h, height_);
+        return {0, 0, w / g, display_width_ / g, h / k, height_ / k};
+    }
+    // The main target's region drawn at a draw scale, at its top-left: the display at n sixteenths of a pixel.
+    uint32_t drawn_width(uint32_t n) const { return drawn_pixels(display_width_, n); }
+    uint32_t drawn_height(uint32_t n) const { return drawn_pixels(height_, n); }
     // A logical column and row of a view at a place, mapped: the column as the place puts it, or stretched across
     // the display.
     double map_column(const Place& at, const Mapping& map, double x) const {
@@ -1947,9 +1973,25 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Publishes the layout for sl_render_get_target_layout. Main thread.
     void store_layout() {
         layout_.store(display_width_ | uint64_t{safe_columns_} << 16 | uint64_t{scale_} << 32 |
-                          uint64_t{ui_scale_} << 40,
+                          uint64_t{ui_scale_} << 40 | uint64_t{draw_scale_} << 48,
                       std::memory_order_release);
     }
+    // Dynamic resolution at each present's fit (rendering.md, Dynamic resolution): takes the GPU clock's reports,
+    // runs or stops the clock, and sets the draw scale the present draws at. Main thread, holding draw_mutex_.
+    void fit_draw_scale(bool followed, const WindowSystem::Followed& window);
+    // While the GPU clock runs, closes a span by an empty submit with a fence: a present's draw from `start`, its
+    // first submit, or a window's present of it from its submit. A close not ok, its own submit failed, is taken
+    // as refused. Main thread, holding draw_mutex_.
+    void close_span(bool window, uint64_t start, bool ok);
+    // A present's draw close, numbering the present. Main thread, holding draw_mutex_.
+    void close_present(bool ok) {
+        ++clock_present_;
+        close_span(false, present_start_, ok);
+        present_open_ = false;
+    }
+    // A texture of width x height that a window's present copies the drawn region into for the post chain, the
+    // last crop_count sizes kept; null when it cannot be made. Main thread, holding draw_mutex_.
+    gpu::Texture* crop_texture(uint32_t width, uint32_t height);
     // Main thread, outside any pass: makes each copy target the frame uses again at the render scale where it is at
     // another, its texels resampled to the nearest, and forgets those of destroyed textures.
     void rescale_copy_targets(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
@@ -1989,8 +2031,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t scale_ = 1;         // the render scale: the main target's and copies' pixels a side per logical pixel
     uint32_t target_width_ = 0;  // display_width_ * scale_
     uint32_t target_height_ = 0;
-    // display_width_, safe_columns_ from bit 16, scale_ from bit 32 and ui_scale_ from bit 40, as one value for any
-    // thread: max_size fits 16 bits, and max_scale and max_ui_scale 8.
+    // display_width_, safe_columns_ from bit 16, scale_ from bit 32, ui_scale_ from bit 40 and draw_scale_ from bit
+    // 48, as one value for any thread: max_size fits 16 bits, max_scale and max_ui_scale 8, and draw_scale_most 9.
     std::atomic<uint64_t> layout_{0};
     // The game's 2D, as the latest present placed it: the safe area's logical columns, width_ to display_width_,
     // and the UI scale in percent.
@@ -2007,6 +2049,46 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
     uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
     uint32_t failed_display_ = 0;
+    // Dynamic resolution (rendering.md, Dynamic resolution). The draw scale in sixteenths of a logical pixel, from
+    // draw_scale_floor to the ceiling, draw_scale_floor * scale_: what the present's views are drawn at
+    // (main_mapping), set at each fit_target. Holding draw_mutex_.
+    uint32_t draw_scale_ = draw_scale_floor;
+    // What the main target holds: the draw scale it was drawn at last, or the ceiling a new target is made at,
+    // which each window's present shows. Holding draw_mutex_.
+    uint32_t drawn_scale_ = draw_scale_floor;
+    uint32_t fixed_draw_scale_ = 0;            // main thread: sl_render_set_draw_scale's; 0: the ceiling
+    uint64_t asked_resolution_ns_ = 0;         // main thread: sl_render_set_dynamic_resolution's target; 0: off
+    uint64_t resolution_ns_ = 0;               // the target the present is timed against; 0: not timed
+    std::atomic<bool> hold_draw_scale_{false}; // the goldens library's: the ceiling, whatever is asked
+    bool resolution_logged_ = false; // dynamic resolution could not time the GPU, and said so: its clock is not
+                                     // started again
+    ResolutionController controller_;
+    // The GPU clock, made at init and running only while presents are timed, and what its closes take: from
+    // fit_target to the present's draw close, whether its first submit is still to come (present_open_) and when
+    // it was (present_start_); the presents closed, which number them; and whether the present's target follows a
+    // window, so is reported at the window's close. Holding draw_mutex_.
+    GpuClock* clock_ = nullptr;
+    bool present_open_ = false;
+    uint64_t present_start_ = 0;
+    uint64_t clock_present_ = 0;
+    bool clock_followed_ = false;
+    // The textures a window's present copies the drawn region into for the post chain, by size, the least recently
+    // used replaced. Holding draw_mutex_.
+    static constexpr uint32_t crop_count = 4;
+    struct Crop {
+        gpu::Texture* texture = nullptr;
+        uint32_t width = 0, height = 0;
+        uint64_t used = 0;
+    };
+    Crop crops_[crop_count];
+    uint64_t crop_uses_ = 0;
+    bool crop_logged_ = false;
+    // Dynamic resolution's counts (sl_render_stats); the draw scale is the layout's.
+    std::atomic<uint64_t> presents_timed_{0};
+    std::atomic<uint64_t> presents_over_{0};
+    std::atomic<uint64_t> gpu_present_ns_{0};
+    std::atomic<uint64_t> resolution_target_ns_{0};
+    std::atomic<uint64_t> draw_scale_changes_{0};
     std::atomic<uint32_t> copy_scale_{1}; // the scale the game thread makes copy targets at
     std::atomic<bool> rescaled_{false};   // the scale changed since init, so copy targets may be rescaled
     Vector<ScaledCopy> scaled_copies_;    // by handle index; main thread
@@ -2043,6 +2125,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::Shader* shaders_[shader_count] = {};
     gpu::Texture* white_ = nullptr;
     gpu::Sampler* white_sampler_ = nullptr;
+    gpu::Sampler* linear_sampler_ = nullptr; // linear and clamped, as a copy below the render scale reads color
     gpu::GraphicsPipeline* clear_pipelines_[clear_kinds] = {};
     static constexpr uint32_t format_count = static_cast<uint32_t>(gpu::Format::count);
     gpu::GraphicsPipeline* layer_clears_[format_count] = {}; // by window format; main thread
@@ -2249,6 +2332,9 @@ GpuSink::~GpuSink() {
     special_jobs_.stop();
     if (!device_)
         return;
+    // The clock's thread waits for at most a frame of GPU work; then its fences are released.
+    mem_delete(clock_);
+    clock_ = nullptr;
     save_pipelines();
 #if SONAR_WITH_UI
     // The overlay forgets the renderer, destroying its textures there, before the renderer goes.
@@ -2296,6 +2382,9 @@ GpuSink::~GpuSink() {
         device_->release(t);
     device_->release(white_);
     device_->release(white_sampler_);
+    device_->release(linear_sampler_);
+    for (Crop& c : crops_)
+        device_->release(c.texture);
     for (SamplerSlot& slot : samplers_)
         if (slot.used.load(std::memory_order_acquire))
             device_->release(slot.sampler);
@@ -2324,6 +2413,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     display_width_ = static_cast<uint32_t>(display);
     target_width_ = display_width_ * scale_;
     target_height_ = height_ * scale_;
+    draw_scale_ = drawn_scale_ = draw_scale_floor * scale_;
     safe_columns_ = display_width_;
     store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
@@ -2445,6 +2535,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     if (!list_path_.empty())
         (void)list_writer_.start(1, 1);
 
+    // Dynamic resolution's, started while presents are timed; without it they are not.
+    clock_ = mem_new<GpuClock>(*device_);
     // Without it windows show the target bilinear, as they do when its parts cannot be made.
     post_ = mem_new<PostChain>(*device_);
     if (post_) {
@@ -3466,7 +3558,11 @@ bool GpuSink::create_white() {
     s.address_w = gpu::AddressMode::clamp_to_edge;
     s.debug_name = "white";
     white_sampler_ = device_->create_sampler(s);
-    return white_sampler_ != nullptr;
+    s.min_filter = gpu::Filter::linear;
+    s.mag_filter = gpu::Filter::linear;
+    s.debug_name = "linear";
+    linear_sampler_ = device_->create_sampler(s);
+    return white_sampler_ != nullptr && linear_sampler_ != nullptr;
 }
 
 gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth) {
@@ -4240,6 +4336,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t aske
     display_width_ = display_width;
     target_width_ = display_width * scale;
     target_height_ = height_ * scale;
+    drawn_scale_ = draw_scale_floor * scale; // cleared whole
     // The present that asked for the target publishes its layout, with the safe area this display gives.
     if (WindowSystem* windows = window_system())
         windows->set_gpu_image(device_, color_, overlay());
@@ -4254,6 +4351,21 @@ void GpuSink::draw_clear(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::Gr
     device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, vs, sizeof vs);
     device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, fs, sizeof fs);
     device_->draw(pass, 3, 1, 0, 0);
+}
+
+// The pixels of a scissor whose centers a viewport covers: from the first center on or past its left and top edges
+// to the last before its right and bottom, as a triangle's edges along them cover. Empty when none.
+static gpu::Rect covered_pixels(const gpu::Viewport& vp, const gpu::Rect& scissor) {
+    // Clamped before the cast, which is undefined past int64_t; past int32_t the scissor decides.
+    const auto first = [](double edge) {
+        return static_cast<int64_t>(std::clamp(std::ceil(edge - 0.5), -0x1p32, 0x1p32));
+    };
+    const int64_t x0 = std::max<int64_t>(scissor.x, first(vp.x));
+    const int64_t y0 = std::max<int64_t>(scissor.y, first(vp.y));
+    const int64_t x1 = std::min<int64_t>(int64_t{scissor.x} + scissor.width, first(double{vp.x} + vp.width));
+    const int64_t y1 = std::min<int64_t>(int64_t{scissor.y} + scissor.height, first(double{vp.y} + vp.height));
+    return {static_cast<int32_t>(x0), static_cast<int32_t>(y0), static_cast<int32_t>(std::max<int64_t>(x1 - x0, 0)),
+            static_cast<int32_t>(std::max<int64_t>(y1 - y0, 0))};
 }
 
 gpu::Rect GpuSink::columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const {
@@ -4395,6 +4507,16 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
         u.filter[i] = filtered ? copy.filter[i] : (i == 1 ? 64u : 0u);
     u.texel[0] = 1.0f / static_cast<float>(target_width_);
     u.texel[1] = 1.0f / static_cast<float>(target_height_);
+    // Below the ceiling each pixel read is mapped into the drawn region, its color sampled linearly there.
+    const bool lowered = draw_scale_ < draw_scale_floor * scale_;
+    if (lowered) {
+        const uint32_t dw = drawn_width(draw_scale_), dh = drawn_height(draw_scale_);
+        u.lowered = 1;
+        u.ratio[0] = static_cast<float>(dw) / static_cast<float>(target_width_);
+        u.ratio[1] = static_cast<float>(dh) / static_cast<float>(target_height_);
+        u.drawn[0] = static_cast<float>(dw);
+        u.drawn[1] = static_cast<float>(dh);
+    }
 
     gpu::RenderPassDesc desc{};
     desc.color[0] = {device_texture(t), 0, 0, gpu::LoadOp::load, gpu::StoreOp::store, {}, nullptr, false, false};
@@ -4405,7 +4527,7 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     device_->bind_pipeline(pass, copy_pipeline_);
     device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(out_w), static_cast<float>(out_h), 0.0f, 1.0f});
     device_->set_scissor(pass, {0, 0, static_cast<int32_t>(out_w), static_cast<int32_t>(out_h)});
-    const gpu::TextureSamplerBinding sources[2] = {{color_, white_sampler_},
+    const gpu::TextureSamplerBinding sources[2] = {{color_, lowered ? linear_sampler_ : white_sampler_},
                                                    {depth_sampled_ ? depth_
                                                     : depth_color_ ? depth_color_
                                                                    : white_,
@@ -4512,6 +4634,7 @@ void GpuSink::fit_target() {
     // The 2D's place for this present and the windows' layers after it, on the display the target has now.
     ui_scale_ = asked_ui_scale_;
     safe_columns_ = safe_columns(width_, height_, display_width_, asked_safe_width_, asked_safe_height_);
+    fit_draw_scale(followed, window);
     store_layout();
     if (rescaled_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
@@ -4555,6 +4678,155 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     blend_ = blend;
 }
 
+sl_result GpuSink::set_draw_scale(uint32_t sixteenths) {
+    if (sixteenths && (sixteenths < draw_scale_floor || sixteenths > draw_scale_most))
+        return SL_ERROR_INVALID_ARGUMENT;
+    WindowSystem::Followed window;
+    const WindowSystem* windows = window_system();
+    if (asked_resolution_ns_ || (windows && windows->followed(&window) && window.dynamic_resolution_ns))
+        return SL_ERROR_BUSY;
+    fixed_draw_scale_ = sixteenths;
+    return SL_OK;
+}
+
+sl_result GpuSink::set_dynamic_resolution(uint64_t target_ns) {
+    if (!device_->caps().query_beside_submit)
+        return SL_ERROR_UNSUPPORTED;
+    if (following())
+        return SL_ERROR_BUSY;
+    if (target_ns > resolution_target_most)
+        return SL_ERROR_INVALID_ARGUMENT;
+    asked_resolution_ns_ = target_ns;
+    return SL_OK;
+}
+
+void GpuSink::fit_draw_scale(bool followed, const WindowSystem::Followed& window) {
+    const uint32_t ceiling = draw_scale_floor * scale_;
+    const bool hold = hold_draw_scale_.load(std::memory_order_relaxed);
+    const uint64_t target = hold ? 0 : followed ? window.dynamic_resolution_ns : asked_resolution_ns_;
+    // Timed on a device whose fence queries take no lock a submit takes, by a clock the host lets run. A clock that
+    // failed to start is not tried again.
+    bool timed = false;
+    if (target && !device_->caps().query_beside_submit) {
+        if (!resolution_logged_)
+            SL_WARN("render", "the GPU cannot be timed beside its submits: dynamic resolution holds the render scale");
+        resolution_logged_ = true;
+    } else if (target) {
+        timed = clock_ && (clock_->running() || (!resolution_logged_ && clock_->start()));
+        if (!timed && !resolution_logged_)
+            SL_WARN("render", "the GPU sink cannot start its GPU clock: dynamic resolution holds the render scale");
+        resolution_logged_ = resolution_logged_ || !timed;
+    }
+    // The reports since the last present, each with the scale, ceiling and target it was drawn under.
+    if (clock_ && clock_->running()) {
+        GpuClock::Report reports[GpuClock::capacity];
+        const uint32_t count = clock_->take(reports, GpuClock::capacity);
+        for (uint32_t i = 0; i < count; ++i) {
+            const GpuClock::Report& r = reports[i];
+            if (!r.gap) {
+                presents_timed_.fetch_add(1, std::memory_order_relaxed);
+                if (r.ns > r.target)
+                    presents_over_.fetch_add(1, std::memory_order_relaxed);
+                gpu_present_ns_.store(r.ns, std::memory_order_relaxed);
+            }
+            if (controller_.report(r.ns, r.target, r.scale, r.ceiling, r.gap))
+                draw_scale_changes_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (!timed && clock_ && clock_->running())
+        clock_->stop();
+    if (timed && (!resolution_ns_ || controller_.ceiling() != ceiling))
+        controller_.start(ceiling);
+    resolution_ns_ = timed ? target : 0;
+    resolution_target_ns_.store(resolution_ns_, std::memory_order_relaxed);
+    draw_scale_ = hold                ? ceiling
+                  : target            ? (timed ? controller_.scale() : ceiling)
+                  : fixed_draw_scale_ ? std::min(fixed_draw_scale_, ceiling)
+                                      : ceiling;
+    clock_followed_ = followed;
+    present_open_ = true;
+    present_start_ = 0;
+}
+
+void GpuSink::close_span(bool window, uint64_t start, bool ok) {
+    if (!clock_ || !clock_->running())
+        return;
+    GpuClock::Close close{nullptr,
+                          window,
+                          clock_followed_,
+                          clock_present_,
+                          window ? drawn_scale_ : draw_scale_,
+                          draw_scale_floor * scale_,
+                          resolution_ns_,
+                          start};
+    if (ok && clock_->open())
+        if (gpu::CommandBuffer* cmd = device_->acquire_command_buffer())
+            close.fence = device_->submit_with_fence(cmd);
+    clock_->close(close); // a null fence is a refused close
+}
+
+gpu::Texture* GpuSink::crop_texture(uint32_t width, uint32_t height) {
+    ++crop_uses_;
+    Crop* oldest = &crops_[0];
+    for (Crop& c : crops_) {
+        if (c.texture && c.width == width && c.height == height) {
+            c.used = crop_uses_;
+            return c.texture;
+        }
+        if (!c.texture || (oldest->texture && c.used < oldest->used))
+            oldest = &c;
+    }
+    // The device defers the release until the GPU is done with it.
+    device_->release(oldest->texture);
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = color_format;
+    desc.usage = gpu::texture_sampler;
+    desc.width = width;
+    desc.height = height;
+    desc.debug_name = "drawn region";
+    *oldest = {device_->create_texture(desc), width, height, crop_uses_};
+    if (!oldest->texture) {
+        *oldest = {};
+        if (!crop_logged_)
+            SL_WARN("render", "the GPU sink cannot copy the drawn region: windows show it filtered with the black past "
+                              "its edges, and bilinear");
+        crop_logged_ = true;
+    }
+    return oldest->texture;
+}
+
+bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
+                         uint32_t height) {
+    if (drawn_scale_ >= draw_scale_floor * scale_)
+        return post_ && post_->draw(cmd, image, target_width_, target_height_, target, width, height);
+    // Below the ceiling the drawn region, at the top-left, goes where the whole target's letterbox is, so the box
+    // and the 2D layer stay put. It is copied to a texture of its size first, so filters clamp at its edges rather
+    // than reading the black past them: then drawn through the post chain, or linearly here when the chain has
+    // nothing to do.
+    const uint32_t w = drawn_width(drawn_scale_), h = drawn_height(drawn_scale_);
+    const Letterbox box = letterbox(target_width_, target_height_, width, height);
+    if (!box.width || !box.height)
+        return false;
+    gpu::Texture* source = image;
+    if (gpu::Texture* crop = crop_texture(w, h))
+        if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
+            const bool copied = device_->copy(pass, {image, 0, 0, 0, 0, 0, w, h, 1}, {crop, 0, 0, 0, 0, 0}, true);
+            device_->end_copy_pass(pass);
+            source = copied ? crop : image;
+        }
+    if (source != image && post_ && post_->draws(w, h, target_width_, target_height_, width, height) &&
+        post_->draw(cmd, source, target_width_, target_height_, target, width, height))
+        return true;
+    gpu::BlitDesc blit{};
+    blit.source = {source, 0, 0, 0, 0, 0, w, h, 1};
+    blit.destination = {target, 0, 0, box.x, box.y, 0, box.width, box.height, 1};
+    blit.filter = gpu::Filter::linear;
+    blit.load = gpu::LoadOp::clear; // the bars
+    blit.clear = {0.0f, 0.0f, 0.0f, 1.0f};
+    return device_->blit(cmd, blit);
+}
+
 void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
                         bool presented) {
     skin_transforms_.ready = false; // until this draw copies the frame's
@@ -4596,17 +4868,22 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         pass = begin_main_pass(cmd, true, keep);
         if (!pass)
             device_->cancel(cmd);
+        else
+            drawn_scale_ = draw_scale_; // the pass clears the whole target
     }
     if (!pass) {
         if (!present_failed_logged_)
             SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
         present_failed_logged_ = true;
         staged_done(false);
+        if (presented)
+            close_present(false);
         release_retired();
         return;
     }
 
-    const float full_h = static_cast<float>(target_height_);
+    const float drawn_w = static_cast<float>(drawn_width(draw_scale_)),
+                drawn_h = static_cast<float>(drawn_height(draw_scale_));
     for (uint32_t v = 0; v < views; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
@@ -4627,7 +4904,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
             if (pass && after) {
                 const bool whole = copy.source.width == 0;
-                device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(target_width_), full_h, 0.0f, 1.0f});
+                device_->set_viewport(pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
                 device_->set_scissor(pass, whole ? columns(copied, map, 0, 0, width_, height_)
                                                  : columns(copied, map, copy.source.x, copy.source.y,
                                                            int64_t{copy.source.x} + copy.source.width,
@@ -4651,6 +4928,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     // Numbered, each with a fence in the place finish_presents emptied: the GPU runs the work in the order it is
     // submitted, so a present finished means every one before it, and every window's present, finished too.
     const uint64_t number = presents_.load(std::memory_order_relaxed) + 1;
+    if (present_open_ && !present_start_)
+        present_start_ = sl_time_now_ns(); // the present's first submit, this one or draw_unpresented's
     gpu::Fence* fence = device_->submit_with_fence(cmd);
     in_flight_[number % presents_in_flight] = {fence, number};
     staged_done(fence != nullptr);
@@ -4661,6 +4940,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         SL_ERROR("render", "the GPU sink could not submit a frame");
         present_failed_logged_ = true;
     }
+    if (presented)
+        close_present(fence != nullptr);
     release_retired();
 }
 
@@ -5190,16 +5471,21 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     device_->set_scissor(pass, records.area.scissor);
 
     // The view's clear covers its viewport and scissor, at the clear depth itself: the viewport's depth range does
-    // not apply to it. The 2D layer's clears color alone.
+    // not apply to it. It is a triangle past the viewport, which some GPUs cut at its edges rounded out to whole
+    // pixels (NVIDIA's do): its scissor keeps it to the pixels whose centers the viewport covers, as a draw's edges
+    // along the viewport's would. The 2D layer's clears color alone.
     const uint32_t clears = view.flags & (target ? SL_VIEW_CLEAR_COLOR : SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
     gpu::GraphicsPipeline* clear = !clears  ? nullptr
                                    : target ? layer_clear(static_cast<gpu::Format>(target))
                                             : clear_pipelines_[clears == SL_VIEW_CLEAR_COLOR   ? clear_color
                                                                : clears == SL_VIEW_CLEAR_DEPTH ? clear_depth
                                                                                                : clear_both];
-    if (clear) {
+    const gpu::Rect cleared = clear ? covered_pixels(vp, records.area.scissor) : gpu::Rect{};
+    if (cleared.width > 0 && cleared.height > 0) {
+        device_->set_scissor(pass, cleared);
         device_->set_viewport(pass, {vp.x, vp.y, vp.width, vp.height, 0.0f, 1.0f});
         draw_clear(cmd, pass, clear, view.clear_depth, view.clear_color);
+        device_->set_scissor(pass, records.area.scissor);
     }
     device_->set_viewport(pass, vp);
 

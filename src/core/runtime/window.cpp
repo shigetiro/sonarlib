@@ -97,6 +97,7 @@ constexpr const char* frame_limit = "sonar.video.frame_limit";
 constexpr const char* interpolation = "sonar.video.interpolation";
 constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* render_scale = "sonar.video.render_scale";
+constexpr const char* dynamic_resolution = "sonar.video.dynamic_resolution";
 constexpr const char* ui_scale = "sonar.video.ui_scale";
 constexpr const char* safe_area = "sonar.video.safe_area";
 constexpr const char* antialiasing = "sonar.video.antialiasing";
@@ -186,15 +187,15 @@ sl_result register_choice(const char* key, const char* label, const char* const*
     return sl_settings_register(&desc, &setting);
 }
 
-// Registers a video setting that is on by default.
-sl_result register_bool(const char* key, const char* label, const char* help) {
+// Registers a video setting that is on or off.
+sl_result register_bool(const char* key, const char* label, const char* help, bool on = true) {
     sl_setting_desc desc{};
     desc.key = key;
     desc.type = SL_SETTING_BOOL;
     desc.apply = SL_SETTING_APPLY_FRAME;
     desc.label = label;
     desc.help = help;
-    desc.default_int = 1;
+    desc.default_int = on ? 1 : 0;
     sl_setting setting;
     return sl_settings_register(&desc, &setting);
 }
@@ -263,6 +264,14 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         const sl_result result =
             register_int(video_key::render_scale, "Render scale",
                          "0 follows the window's size; 1 is the console's resolution", 0, 0, max_render_scale);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::dynamic_resolution).id) {
+        const sl_result result = register_bool(video_key::dynamic_resolution, "Dynamic resolution",
+                                               "Lowers the resolution while the GPU cannot keep up with the display, "
+                                               "and raises it back as it can, never above the render scale",
+                                               false);
         if (result != SL_OK)
             return result;
     }
@@ -1085,6 +1094,7 @@ void WindowSystem::video_changed(sl_setting setting) {
         apply_video_interpolation();
     else if (same(setting, sl_settings_find(video_key::widescreen)) ||
              same(setting, sl_settings_find(video_key::render_scale)) ||
+             same(setting, sl_settings_find(video_key::dynamic_resolution)) ||
              same(setting, sl_settings_find(video_key::ui_scale)) ||
              same(setting, sl_settings_find(video_key::safe_area)))
         apply_video_resolution();
@@ -1141,6 +1151,8 @@ void WindowSystem::apply_video_resolution() {
     // A port that registered the setting first may give it another range.
     render_scale_ =
         scale.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(scale), 0, max_render_scale)) : 0;
+    const sl_setting dynamic = sl_settings_find(video_key::dynamic_resolution);
+    dynamic_resolution_ = dynamic.id && sl_settings_get_bool(dynamic) != 0;
     const sl_setting ui = sl_settings_find(video_key::ui_scale);
     const sl_setting safe = sl_settings_find(video_key::safe_area);
     ui_scale_ = ui.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(ui), min_ui_scale, max_ui_scale))
@@ -1233,6 +1245,12 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.supersampling = supersampling_;
         followed_.samples = samples_;
         followed_.specialized_shaders = specialized_shaders_;
+        // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
+        // a tick's, as each frame then waits for one.
+        followed_.dynamic_resolution_ns =
+            dynamic_resolution_
+                ? Pacer::frame_ns(w->pacer.plan(), w->refresh, interpolates(window) ? sl_rate{0, 0} : sl_clock_rate())
+                : 0;
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);

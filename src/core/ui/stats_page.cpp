@@ -57,6 +57,7 @@ class LiveStats final : public StatsSource {
         return window.id ? sl_window_frame_records(window, out, capacity) : 0;
     }
     void render_stats(sl_render_stats& out) override { sl_render_get_stats(&out); }
+    bool target_layout(sl_target_layout& out) override { return sl_render_get_target_layout(&out) == SL_OK; }
     uint32_t heaps(HeapRow* out, uint32_t capacity, bool& more) override {
         HeapCollector collector(out, capacity);
         (void)mem::visit_arenas(collector);
@@ -132,6 +133,12 @@ void StatsPage::draw(StatsSource& source, sl_window window, const uint32_t* snap
                 stats.frames_submitted ? ms(stats.prepare_ns) / static_cast<double>(stats.frames_submitted) : 0.0);
     ImGui::Text("Waits for it: %" PRIu64 " presents, %.2f ms in all; %" PRIu64 " begins, %.2f ms in all",
                 stats.present_waits, ms(stats.present_wait_ns), stats.begin_waits, ms(stats.begin_wait_ns));
+    // Dynamic resolution, while on: the draw scale against the render scale's, as percentages of a logical pixel.
+    sl_target_layout layout{};
+    if (stats.resolution_target_ns && source.target_layout(layout))
+        ImGui::Text("Dynamic resolution: %u%% of %u%%, GPU %.2f ms of %.2f ms, %" PRIu64 " of %" PRIu64 " over",
+                    layout.draw_scale * 100 / 16, layout.scale * 100, ms(stats.gpu_present_ns),
+                    ms(stats.resolution_target_ns), stats.presents_over, stats.presents_timed);
 
     ImGui::SeparatorText("Snaps in the last presented frame");
     if (!snap_counts) {

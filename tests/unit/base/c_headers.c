@@ -28,6 +28,7 @@ int sl_test_base_c_headers(void) {
         return 4;
     const uint64_t now = sl_time_now_ns();
     sl_time_sleep_until_ns(now);
+    sl_time_sleep_ns(0);
     if (sl_time_now_ns() < now)
         return 5;
     const int16_t coefs[16] = {0};

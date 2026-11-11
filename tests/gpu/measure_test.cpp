@@ -6,7 +6,10 @@
 // from a tick before is held, a frame left no time is dropped, and snaps are counted once a pair. A frame waiting at a
 // stop returns untimed, and each error of open, frame, serve and stats. Open turns the shader wait and specialized
 // shaders on, so a classic draw measured is drawn specialized from its first present, and close leaves the switch on.
-// Needs a GPU.
+// Dynamic resolution holds a target the GPU misses at the render scale, counted in presents: it lowers the draw scale
+// soon, holds it with few presents over, and raises it back once the target is loose. Needs a GPU, and for dynamic
+// resolution one whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL
+// 3.4's backends does.
 #include <sonar/base/math.hpp>
 #include <sonar/measure.h>
 #include <sonar/render.h>
@@ -15,8 +18,10 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <thread>
 #include <vector>
 
@@ -31,7 +36,7 @@ constexpr float pi = 3.14159265f;
 
 class Library {
   public:
-    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU) {
+    explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, uint32_t width = size, uint32_t height = size) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-measure-test";
@@ -40,7 +45,8 @@ class Library {
         REQUIRE_EQ(sl_init(&init), SL_OK);
         sl_render_desc desc{};
         desc.sink = sink;
-        desc.width = desc.height = size;
+        desc.width = width;
+        desc.height = height;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -212,6 +218,88 @@ void check_once(const sl_measure_stats& stats) {
     CHECK_EQ(stats.late, uint64_t{0});
     CHECK_EQ(stats.dropped, uint64_t{0});
     CHECK_EQ(stats.backward, uint64_t{0});
+}
+
+// Full-target layers blended over each other: GPU time in proportion to the pixels drawn, with little else.
+class Layers {
+  public:
+    Layers() : quad_(make_rectangle(1.0f)) {
+        REQUIRE(quad_.id != 0);
+        sl_material_desc desc{};
+        desc.blend = SL_BLEND_ALPHA;
+        material_ = sl_material_create(&desc);
+        REQUIRE(material_.id != 0);
+    }
+
+    // A frame of `count` layers. Game thread.
+    bool submit(uint32_t count) const {
+        sl_frame* frame = sl_frame_begin();
+        if (!frame)
+            return false;
+        sl_view_desc desc{};
+        desc.camera.view = Mat34{};
+        desc.camera.projection = Mat44{};
+        desc.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        desc.clear_depth = 1.0f;
+        const sl_view view = sl_frame_view(frame, &desc);
+        bool ok = true;
+        for (uint32_t i = 0; i < count; ++i) {
+            sl_draw_desc draw{};
+            draw.mesh = quad_;
+            draw.material = material_;
+            draw.color = {static_cast<float>(i % 3) / 2.0f, static_cast<float>(i % 5) / 4.0f, 1.0f, 0.5f};
+            ok = sl_frame_draw(frame, view, &draw) == SL_OK && ok;
+        }
+        return sl_frame_submit(frame) == SL_OK && ok;
+    }
+
+  private:
+    sl_mesh quad_;
+    sl_material material_;
+};
+
+// The render stats after a measured frame's present.
+struct Sample {
+    uint32_t draw_scale;
+    uint64_t timed, over, changes, gpu_ns;
+};
+
+// A measured run of `count` frames of `layers` layers, dynamic resolution's target `target_ns`, and the stats after
+// each frame. The draw scale and the controller carry over from the run before: the target alone changes.
+std::vector<Sample> run_layers(const Layers& scene, uint32_t layers, uint32_t count, uint64_t target_ns) {
+    REQUIRE_EQ(open(count), SL_OK);
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(target_ns), SL_OK);
+    std::vector<Sample> samples;
+    bool ok = true;
+    std::thread game([&] {
+        for (uint32_t i = 0; i < count; ++i) {
+            ok = scene.submit(layers) && ok;
+            ok = sl_measure_frame() == SL_OK && ok;
+            sl_render_stats st{};
+            sl_render_get_stats(&st);
+            samples.push_back(
+                {st.draw_scale, st.presents_timed, st.presents_over, st.draw_scale_changes, st.gpu_present_ns});
+        }
+        sl_measure_stop();
+    });
+    CHECK_EQ(sl_measure_serve(), SL_OK);
+    game.join();
+    sl_measure_close();
+    CHECK(ok);
+    REQUIRE_EQ(samples.size(), size_t{count});
+    return samples;
+}
+
+// The median of the reports taken in samples from `first` on, each once: those after which presents_timed grew.
+uint64_t median_report(const std::vector<Sample>& samples, size_t first) {
+    std::vector<uint64_t> reports;
+    for (size_t i = std::max<size_t>(first, 1); i < samples.size(); ++i)
+        if (samples[i].timed > samples[i - 1].timed)
+            reports.push_back(samples[i].gpu_ns);
+    if (reports.empty())
+        return 0;
+    std::sort(reports.begin(), reports.end());
+    return reports[reports.size() / 2];
 }
 
 } // namespace
@@ -483,4 +571,58 @@ TEST_CASE("gpu measure: snaps are counted once a pair, unexplained apart from ma
         CHECK_EQ(stats.unexplained, uint64_t{1});
         sl_measure_close();
     }
+}
+
+TEST_CASE("gpu measure: dynamic resolution holds a target the render scale misses, and raises back as it is loose") {
+    // 320 x 240 at 8x: 2560 x 1920 at the ceiling of 128 sixteenths, 320 x 240 at the floor of 16.
+    Library lib(SL_RENDER_SINK_GPU, 320, 240);
+    REQUIRE_EQ(sl_render_set_scale(8), SL_OK);
+    const Layers scene;
+    constexpr uint64_t loose = 10'000'000'000; // 10 s: every report under L
+    constexpr uint32_t ceiling = 128;
+
+    // Layers doubled from 8 until the median report at the ceiling, past the first frames, is 2 ms or more and at
+    // least 7/4 of the median at half the layers: the reports then follow the pixels drawn, a cost the draw scale
+    // does not move, such as another program's work on the GPU, being at most a third of the layers'. A run under
+    // ASan once took 13 ms at 8 layers, which drew in a fiftieth of that.
+    uint32_t layers = 8;
+    uint64_t median = 0, half = 0;
+    for (;; layers *= 2) {
+        REQUIRE(layers <= 512);
+        const std::vector<Sample> at = run_layers(scene, layers, 24, loose);
+        CHECK_EQ(at.back().draw_scale, ceiling);
+        CHECK_EQ(at.back().changes, uint64_t{0});
+        median = median_report(at, 8);
+        REQUIRE(median > 0);
+        if (median >= 2 * ms && half && median * 4 >= half * 7)
+            break;
+        half = median;
+    }
+    std::printf("gpu measure: %u layers, median report %llu ns at the ceiling\n", layers,
+                static_cast<unsigned long long>(median));
+
+    // Half that: the draw scale falls within 30 presents, and over the 240 after its first fall at most 1 in 8 is
+    // over the target, with at most 8 changes. The controller run over reports recorded on NVIDIA, lavapipe and an
+    // ASan build, 4221 times, never passed 6 changes or 1 in 14 over.
+    const uint64_t tight = median / 2;
+    const std::vector<Sample> held = run_layers(scene, layers, 30 + 240, tight);
+    size_t fell = 0;
+    while (fell < held.size() && held[fell].draw_scale >= ceiling)
+        ++fell;
+    REQUIRE(fell < 30);
+    const Sample& from = held[fell];
+    const Sample& to = held[fell + 240 - 1];
+    const uint64_t timed = to.timed - from.timed, over = to.over - from.over;
+    std::printf("gpu measure: fell at present %zu to %u; then %llu timed, %llu over, %llu changes, ending at %u\n",
+                fell, from.draw_scale, static_cast<unsigned long long>(timed), static_cast<unsigned long long>(over),
+                static_cast<unsigned long long>(to.changes - from.changes), to.draw_scale);
+    CHECK(timed >= 200u);
+    CHECK(over * 8 <= timed);
+    CHECK(to.changes - from.changes <= 8u);
+    CHECK(to.draw_scale < ceiling);
+    CHECK(to.draw_scale >= 16u);
+
+    // Loose again: back at the ceiling within 40 presents, 32 reports under L at the scale and the clock's lag.
+    const std::vector<Sample> raised = run_layers(scene, layers, 40, loose);
+    CHECK_EQ(raised.back().draw_scale, ceiling);
 }

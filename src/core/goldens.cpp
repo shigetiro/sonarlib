@@ -5,6 +5,7 @@
 // video settings, whose frame each capture begins so the main target follows it, and which each capture presents
 // for the scene's window picture.
 #include "fs/host_io.hpp"
+#include "render/render.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/log.h>
@@ -423,8 +424,10 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     g.open = true;
     // A capture draws what a player's frame draws once its shaders are made, whatever the host's speed: specialized
     // shaders on, each frame waiting for its own. A run with a display takes the switch from its window's setting.
+    // It is drawn at the render scale, whatever dynamic resolution asks.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
+    sonar::render_hold_draw_scale(true);
     return SL_OK;
 }
 
@@ -566,6 +569,7 @@ void sl_goldens_close(void) {
     reset(g);
     lock.unlock();
     (void)sl_render_set_shader_wait(0);
+    sonar::render_hold_draw_scale(false);
     if (display.id)
         sl_window_destroy(display);
 }

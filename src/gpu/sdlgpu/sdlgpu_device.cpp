@@ -287,6 +287,12 @@ class SdlDevice final : public Device {
                            supports_format(Format::bc3_unorm, TextureType::tex2d, texture_sampler);
         caps_.texture_b5g6r5 = supports_format(Format::b5g6r5_unorm, TextureType::tex2d, texture_sampler);
         caps_.depth24_stencil8 = supports_format(Format::d24_unorm_s8_uint, TextureType::tex2d, texture_depth_target);
+        // SDL 3.4 queries a fence without a lock on each backend: vkGetFenceStatus, the Direct3D 12 fence's
+        // completed value, the Metal command buffer's status. Its waits do lock: Direct3D 12's while it waits,
+        // Vulkan's once the fence signals.
+        caps_.query_beside_submit = std::strcmp(caps_.driver, "vulkan") == 0 ||
+                                    std::strcmp(caps_.driver, "direct3d12") == 0 ||
+                                    std::strcmp(caps_.driver, "metal") == 0;
     }
 
     void destroy() override {

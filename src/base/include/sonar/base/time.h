@@ -18,6 +18,11 @@ SL_API uint64_t sl_time_now_ns(void);
    Returns at once for a deadline already past. Any thread. */
 SL_API void sl_time_sleep_until_ns(uint64_t deadline_ns);
 
+/* Sleeps about ns with the OS's high-resolution sleep, with no spin, so it may return early or late: for a thread
+   that polls. On Windows without a high-resolution timer (before Windows 10 1803) it sleeps whole milliseconds, a
+   shorter sleep only yielding. Returns at once for 0. Any thread. */
+SL_API void sl_time_sleep_ns(uint64_t ns);
+
 SL_EXTERN_C_END
 
 #endif

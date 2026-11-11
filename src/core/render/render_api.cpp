@@ -79,6 +79,11 @@ void render_tick_boundary(uint64_t sim_ns, bool latch) {
         r->tick(sim_ns, latch);
 }
 
+void render_hold_draw_scale(bool hold) {
+    if (Use r; r)
+        r->hold_draw_scale(hold);
+}
+
 } // namespace sonar
 
 using namespace sonar;
@@ -292,6 +297,16 @@ sl_result sl_render_wait_gpu(uint64_t* gpu_ns) {
 sl_result sl_render_set_scale(uint32_t scale) {
     Use r;
     return r ? r->set_scale(scale) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_draw_scale(uint32_t sixteenths) {
+    Use r;
+    return r ? r->set_draw_scale(sixteenths) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_dynamic_resolution(uint64_t target_ns) {
+    Use r;
+    return r ? r->set_dynamic_resolution(target_ns) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_set_aspect(uint32_t width, uint32_t height) {

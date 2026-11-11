@@ -156,7 +156,7 @@ The runtime owns the tick clock, so time controls work for every game:
 - **Any window size and aspect.** A window dragged or resized to 4:3, 16:9, ultrawide or any size between, or switched to fullscreen, lays out again from the next present: the 3D views widen with their vertical field of view kept, and menus, text and HUD keep their anchored places. A setting keeps the original 4:3, pillarboxed ([rendering.md](rendering.md), Logical coordinates, resolution and widescreen).
 - **UI scale and safe area.** Menus, text and HUD scale apart from the 3D view, by a setting, and on an ultrawide display a safe area keeps what is anchored to an edge within reach.
 - **Render scale** with copies that scale: the copy graph says which copies are screen-sized.
-- **Dynamic resolution** against a GPU frame-time target.
+- **Dynamic resolution** against the display's frame time, measured by fences. As built, the draw scale falls between whole numbers from the render scale while the GPU misses the window's rate, and rises back as it can; `sonar.video.dynamic_resolution`, off by default, is the render scale's picture byte for byte ([rendering.md](rendering.md), Dynamic resolution).
 - **Spatial upscalers** and sharpening.
 - **Temporal anti-aliasing and upscaling** from motion vectors. Identity gives every tagged draw its previous transform, so motion vectors need no game code. The 2D layer composites after upscaling and is never smeared.
 - **Vendor upscalers** (DLSS, XeSS, FSR 4) load as plugins under the license permission in [decisions.md](decisions.md) D28.

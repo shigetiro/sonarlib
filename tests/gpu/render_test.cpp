@@ -13,7 +13,11 @@
 // the buffers they share, and runs of draws drawn by indirect calls. Specialized shaders: the pictures they draw
 // against the general shader's, made in the background, through a change of samples, under a game thread started
 // from a list, and with their table full; made from the pipeline list before a scene asks, kept in it with the
-// switch off, and a list's records naming no valid specialization refused. Needs a GPU.
+// switch off, and a list's records naming no valid specialization refused. Draw scales below the render scale: the
+// frame in the target's top-left at a fraction of a pixel a logical pixel, its hashes unchanged, views, scissors and
+// clears on the drawn region's pixels, copies and motion vectors read from it, and dynamic resolution's clock
+// lowering it for a target the presents miss and raising it back. Needs a GPU, and for dynamic resolution one
+// whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's do.
 #include <sonar/base/endian.h>
 #include <sonar/base/hash.h>
 #include <sonar/base/log.h>
@@ -332,27 +336,35 @@ TEST_CASE("gpu render: blend modes and the alpha cutoff") {
 }
 
 // Three views: a blue clear of the target, then the top-right quadrant by viewport cleared red with the right half
-// of it drawn white, then the bottom-left quadrant by scissor cleared green.
-void present_quadrants() {
-    const sl_mesh right_half = quad(0.0f, -1.0f, 1.0f, 1.0f, 0.5f);
-    const sl_material opaque = material();
+// of it drawn white, then the bottom-left quadrant by scissor cleared green. The logical size is width x height. Its
+// mesh is made once, so that the frames one presents hash the same.
+struct Quadrants {
+    sl_mesh right_half = quad(0.0f, -1.0f, 1.0f, 1.0f, 0.5f);
+    sl_material opaque = material();
 
+    void present(uint32_t width = size, uint32_t height = size) const;
+};
+
+void Quadrants::present(uint32_t width, uint32_t height) const {
     sl_frame* frame = sl_frame_begin();
     REQUIRE(frame != nullptr);
     const sl_view_desc blue = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 1, 1});
     sl_frame_view(frame, &blue);
     // The top-right quadrant: cleared red, and the right half of it drawn white.
     sl_view_desc corner = view(SL_VIEW_CLEAR_COLOR, {1, 0, 0, 1});
-    corner.viewport = {32, 0, 32, 32, 0, 1};
+    const float half_w = static_cast<float>(width / 2), half_h = static_cast<float>(height / 2);
+    corner.viewport = {half_w, 0, half_w, half_h, 0, 1};
     const sl_view v = sl_frame_view(frame, &corner);
     draw(frame, v, {right_half, opaque});
     // The bottom-left quadrant by scissor: cleared green.
     sl_view_desc scissored = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
-    scissored.scissor = {0, 32, 32, 32};
+    scissored.scissor = {0, static_cast<int32_t>(height / 2), width / 2, height / 2};
     sl_frame_view(frame, &scissored);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
 }
+
+void present_quadrants(uint32_t width = size, uint32_t height = size) { Quadrants().present(width, height); }
 
 TEST_CASE("gpu render: views keep to their viewports and scissors, clears included") {
     Library lib;
@@ -2813,6 +2825,464 @@ TEST_CASE("gpu render: the main target's layout") {
     REQUIRE_EQ(sl_render_set_aspect(0, 0), SL_OK);
     present_once();
     check(0, 2);
+}
+
+namespace {
+
+// sl_init and sl_render_init on the GPU sink at width x height and a render scale, hashing frames, for the draw
+// scale's cases that name a GameCube frame's pixels.
+class LibraryAt {
+  public:
+    LibraryAt(uint32_t width, uint32_t height, uint32_t scale) {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "gpu-render-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.width = width;
+        desc.height = height;
+        desc.flags = SL_RENDER_HASH_FRAMES;
+        desc.render_scale = scale;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~LibraryAt() { sl_shutdown(); }
+    LibraryAt(const LibraryAt&) = delete;
+    LibraryAt& operator=(const LibraryAt&) = delete;
+};
+
+// The draw scale the latest present drew at, in the layout and the stats, and the region it drew at the top-left.
+void check_drawn(uint32_t draw_scale, uint32_t width, uint32_t height) {
+    sl_target_layout layout{};
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    CHECK_EQ(layout.draw_scale, draw_scale);
+    CHECK_EQ(layout.drawn_width, width);
+    CHECK_EQ(layout.drawn_height, height);
+    sl_render_stats stats{};
+    sl_render_get_stats(&stats);
+    CHECK_EQ(stats.draw_scale, draw_scale);
+}
+
+// The pixels of a target in [x0, x1) x [y0, y1) that are exactly `color`.
+uint32_t exactly(const Target& t, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, Rgba color) {
+    uint32_t n = 0;
+    for (uint32_t y = y0; y < y1; ++y)
+        for (uint32_t x = x0; x < x1; ++x)
+            n += near(t.at(x, y), color, 0) ? 1 : 0;
+    return n;
+}
+
+// A full-target mesh with texture coordinates, the texture's top row at the top.
+sl_mesh textured_mesh() {
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                              -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 6;
+    desc.vertex_stride = 20;
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.vertices = vertices;
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+const Rgba blue8{0, 0, 255, 255}, green8{0, 255, 0, 255}, red8{255, 0, 0, 255}, white8{255, 255, 255, 255};
+
+} // namespace
+
+TEST_CASE("gpu render: below the render scale the frame is drawn in the target's top-left, and hashes the same") {
+    LibraryAt lib(640, 480, 2);
+    const Quadrants quadrants;
+    quadrants.present(640, 480);
+    check_drawn(32, 1280, 960);
+    const uint64_t hash = sl_render_frame_hash();
+    const Target ceiling;
+    // A draw scale is the next present's.
+    REQUIRE_EQ(sl_render_set_draw_scale(24), SL_OK);
+    check_drawn(32, 1280, 960);
+    quadrants.present(640, 480);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    check_drawn(24, 960, 720);
+    {
+        // 1.5 pixels a logical pixel in the top-left 960 x 720 of the 1280 x 960 target: the corner's viewport is
+        // columns [480, 960) and rows [0, 360), its right half drawn white from column 720; the scissor columns
+        // [0, 480) and rows [360, 720).
+        const Target t;
+        REQUIRE_EQ(t.width(), 1280u);
+        CHECK_PIXEL(t, 479, 0, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 480, 0, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 719, 0, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 720, 0, 255, 255, 255, 255);
+        CHECK_PIXEL(t, 959, 359, 255, 255, 255, 255);
+        CHECK_PIXEL(t, 959, 360, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 479, 360, 0, 255, 0, 255);
+        CHECK_PIXEL(t, 480, 360, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 0, 719, 0, 255, 0, 255);
+        CHECK_PIXEL(t, 0, 359, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 960, 0, 0, 0, 0, 255);
+        CHECK_PIXEL(t, 0, 720, 0, 0, 0, 255);
+        CHECK_PIXEL(t, 1279, 959, 0, 0, 0, 255);
+        // Every pixel of the region is one of the four, in the areas above, and every one past it black.
+        CHECK_EQ(exactly(t, 0, 0, 960, 720, red8), 240u * 360u);
+        CHECK_EQ(exactly(t, 0, 0, 960, 720, white8), 240u * 360u);
+        CHECK_EQ(exactly(t, 0, 0, 960, 720, green8), 480u * 360u);
+        CHECK_EQ(exactly(t, 0, 0, 960, 720, blue8), 960u * 720u - 4u * 240u * 360u);
+        CHECK_EQ(exactly(t, 0, 0, 1280, 960, black), 1280u * 960u - 960u * 720u);
+    }
+
+    // Held to the render scale's at each present: above it the ceiling, and a render scale set later moves it.
+    REQUIRE_EQ(sl_render_set_draw_scale(40), SL_OK);
+    quadrants.present(640, 480);
+    check_drawn(32, 1280, 960);
+    CHECK(Target().bytes() == ceiling.bytes());
+    REQUIRE_EQ(sl_render_set_scale(3), SL_OK);
+    quadrants.present(640, 480);
+    check_drawn(40, 1600, 1200);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    {
+        // 2.5 pixels a logical pixel in the top-left 1600 x 1200 of 1920 x 1440.
+        const Target t;
+        REQUIRE_EQ(t.width(), 1920u);
+        CHECK_PIXEL(t, 799, 0, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 800, 0, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 1200, 599, 255, 255, 255, 255);
+        CHECK_PIXEL(t, 1200, 600, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 1600, 0, 0, 0, 0, 255);
+        CHECK_PIXEL(t, 0, 1200, 0, 0, 0, 255);
+    }
+    REQUIRE_EQ(sl_render_set_scale(1), SL_OK);
+    quadrants.present(640, 480);
+    check_drawn(16, 640, 480);
+    REQUIRE_EQ(sl_render_set_scale(2), SL_OK);
+    REQUIRE_EQ(sl_render_set_draw_scale(0), SL_OK);
+    quadrants.present(640, 480);
+    check_drawn(32, 1280, 960);
+    CHECK(Target().bytes() == ceiling.bytes());
+}
+
+TEST_CASE("gpu render: below the render scale views, scissors and clears land on the drawn region's pixels") {
+    LibraryAt lib(640, 480, 2);
+    const sl_material opaque = material();
+    REQUIRE_EQ(sl_render_set_draw_scale(20), SL_OK);
+    {
+        // 1.25 pixels a logical pixel. A scissor's edges go outward to whole pixels: logical [3, 5) is
+        // [3.75, 6.25), so pixels [3, 7) cleared green. A viewport's edges are where they fall, and its draw covers
+        // the pixels whose centers it covers: [4, 6) white.
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc blue = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 1, 1});
+        sl_frame_view(frame, &blue);
+        sl_view_desc scissored = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
+        scissored.scissor = {3, 3, 2, 2};
+        sl_frame_view(frame, &scissored);
+        sl_view_desc small = view(0);
+        small.viewport = {3, 3, 2, 2, 0, 1};
+        draw(frame, sl_frame_view(frame, &small), {fullscreen(), opaque});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+    check_drawn(20, 800, 600);
+    {
+        const Target t;
+        const Rgba from_2[] = {blue8, green8, white8, white8, green8, blue8};
+        for (uint32_t i = 0; i < 6; ++i) {
+            CHECK(near(t.at(2 + i, 4), from_2[i], 0));
+            CHECK(near(t.at(4, 2 + i), from_2[i], 0));
+        }
+        CHECK_PIXEL(t, 799, 599, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 800, 0, 0, 0, 0, 255);
+        CHECK_PIXEL(t, 0, 600, 0, 0, 0, 255);
+    }
+
+    // At 16 : 9 the display is 854 columns, drawn in 1067.5 pixels to the nearest, 1068: 534 for each 427. The
+    // centered frame begins at column 107, pixel 133.81, and ends at 747, 934.19, so its clear covers pixels
+    // [134, 934) and its draw over the left half [134, 534). A stretched view's scissor at logical column 320 is
+    // display columns [427, 428.33), pixels [534, 535.67) outward to [534, 536), and rows [400, 480) are [500, 600).
+    REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
+    {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc wide = anchored(SL_ANCHOR_STRETCH, {}, {0, 0, 1, 1});
+        sl_frame_view(frame, &wide);
+        const sl_view_desc middle = anchored(SL_ANCHOR_CENTER, {}, {1, 0, 0, 1});
+        draw(frame, sl_frame_view(frame, &middle), {quad(-1.0f, -1.0f, 0.0f, 1.0f, 0.5f), opaque});
+        sl_view_desc strip = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
+        strip.anchor = SL_ANCHOR_STRETCH;
+        strip.scissor = {320, 400, 1, 80};
+        sl_frame_view(frame, &strip);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+    check_drawn(20, 1068, 600);
+    const Target t;
+    REQUIRE_EQ(t.width(), 1708u);
+    const struct {
+        uint32_t x, y;
+        Rgba color;
+    } expected[] = {
+        {0, 100, blue8},    {133, 100, blue8},  {134, 100, white8}, {533, 100, white8}, {534, 100, red8},
+        {933, 100, red8},   {934, 100, blue8},  {1067, 100, blue8}, {1068, 100, black}, {533, 550, white8},
+        {534, 550, green8}, {535, 550, green8}, {536, 550, red8},   {534, 499, red8},   {534, 500, green8},
+        {134, 599, white8}, {134, 600, black},  {1707, 959, black},
+    };
+    for (const auto& e : expected) {
+        const Rgba p = t.at(e.x, e.y);
+        if (!near(p, e.color, 0))
+            std::fprintf(stderr, "(%u, %u) is (%d, %d, %d, %d)\n", e.x, e.y, p.r, p.g, p.b, p.a);
+        CHECK(near(p, e.color, 0));
+    }
+}
+
+TEST_CASE("gpu render: copies below the render scale read the drawn region, at their own size") {
+    Library lib(SL_RENDER_SINK_GPU, "", 2);
+    const sl_material opaque = material();
+    const sl_mesh textured = textured_mesh();
+    const auto copy_target = [](uint32_t side) {
+        sl_texture_desc desc{};
+        desc.width = desc.height = side;
+        desc.format = SL_TEXTURE_RGBA8;
+        desc.flags = SL_TEXTURE_COPY_TARGET;
+        const sl_texture t = sl_texture_create(&desc);
+        REQUIRE(t.id != 0);
+        return t;
+    };
+    const sl_texture whole = copy_target(size), half = copy_target(size / 2), corner = copy_target(size / 2),
+                     depth = copy_target(size);
+    // The texture drawn over the whole target, and the target read back.
+    const auto shown = [&](sl_texture texture) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        sl_texture_binding binding{};
+        binding.texture = texture;
+        sl_draw_desc d{};
+        d.mesh = textured;
+        d.material = opaque;
+        d.color = {1, 1, 1, 1};
+        d.textures = &binding;
+        d.texture_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &full), &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return Target();
+    };
+    // A red view, then its right half by viewport cleared green, copied whole after it.
+    const auto present_split = [&] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc red = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {1, 0, 0, 1});
+        sl_frame_view(frame, &red);
+        sl_view_desc right = view(SL_VIEW_CLEAR_COLOR, {0, 1, 0, 1});
+        right.viewport = {32, 0, 32, 64, 0, 1};
+        sl_copy_desc copy{};
+        copy.view = sl_frame_view(frame, &right);
+        copy.texture = whole;
+        copy.format = SL_COPY_RGBA8;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    // A view cleared green at depth 0.75, copied whole, halved, from its bottom-right quarter and of its depth.
+    const auto copy_flat = [&] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc green = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 1, 0, 1});
+        green.clear_depth = 0.75f;
+        sl_copy_desc copy{};
+        copy.view = sl_frame_view(frame, &green);
+        copy.format = SL_COPY_RGBA8;
+        copy.texture = whole;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        copy.texture = half;
+        copy.flags = SL_COPY_HALF;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        copy.texture = corner;
+        copy.flags = 0;
+        copy.source = {32, 32, 32, 32};
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        copy.texture = depth;
+        copy.flags = SL_COPY_DEPTH;
+        copy.source = {};
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+
+    // At the ceiling, by default or asked, or asked above it, the same target and the same copy.
+    present_split();
+    check_drawn(32, 128, 128);
+    const Target split;
+    const Target split_shown = shown(whole);
+    for (const uint32_t n : {32u, 256u}) {
+        REQUIRE_EQ(sl_render_set_draw_scale(n), SL_OK);
+        present_split();
+        check_drawn(32, 128, 128);
+        CHECK(Target().bytes() == split.bytes());
+        CHECK(shown(whole).bytes() == split_shown.bytes());
+    }
+    REQUIRE_EQ(sl_render_set_draw_scale(0), SL_OK);
+
+    const sl_texture flat[] = {whole, half, corner, depth};
+    copy_flat();
+    std::vector<Target> at_ceiling;
+    for (const sl_texture t : flat)
+        at_ceiling.push_back(shown(t));
+    CHECK_PIXEL(at_ceiling[0], 64, 64, 0, 255, 0, 255);
+    CHECK_PIXEL(at_ceiling[2], 127, 127, 0, 255, 0, 255);
+    CHECK_PIXEL(at_ceiling[3], 0, 0, 191, 255, 255, 255); // 0.75 is 0xBFFFFF of 24 bits
+    CHECK_PIXEL(at_ceiling[3], 127, 127, 191, 255, 255, 255);
+    // At 20 sixteenths the region is the top-left 80 x 80 of the 128 x 128 target and black past it. Each copy reads
+    // the region alone, so holds what it held at the ceiling, color and depth.
+    REQUIRE_EQ(sl_render_set_draw_scale(20), SL_OK);
+    copy_flat();
+    check_drawn(20, 80, 80);
+    REQUIRE_EQ(sl_render_set_draw_scale(0), SL_OK);
+    for (size_t i = 0; i < std::size(flat); ++i)
+        CHECK(shown(flat[i]).bytes() == at_ceiling[i].bytes());
+
+    // At 24, 0.75 of a drawn pixel a texel: the split at drawn column 48 reads as a linear blend in the texels whose
+    // samples straddle it. Texel 63 samples drawn column 47.625, an eighth of the way into column 48's green, and
+    // texel 64 48.375, seven eighths; the copy's own texels are shown a target pixel each.
+    REQUIRE_EQ(sl_render_set_draw_scale(24), SL_OK);
+    present_split();
+    check_drawn(24, 96, 96);
+    REQUIRE_EQ(sl_render_set_draw_scale(0), SL_OK);
+    const Target blended = shown(whole);
+    for (const uint32_t y : {0u, 64u, 127u}) {
+        CHECK_PIXEL(blended, 0, y, 255, 0, 0, 255);
+        CHECK_PIXEL(blended, 62, y, 255, 0, 0, 255);
+        CHECK(near(blended.at(63, y), {223, 32, 0, 255}, 2));
+        CHECK(near(blended.at(64, y), {32, 223, 0, 255}, 2));
+        CHECK_PIXEL(blended, 65, y, 0, 255, 0, 255);
+        CHECK_PIXEL(blended, 127, y, 0, 255, 0, 255);
+    }
+    for (const sl_texture t : flat)
+        sl_texture_release(t);
+    present(view(), {});
+}
+
+TEST_CASE("gpu render: motion vectors below the render scale are in the drawn region's pixels") {
+    Library lib(SL_RENDER_SINK_GPU, "", 2, SL_RENDER_MOTION_VECTORS);
+    REQUIRE_EQ(sl_render_set_draw_scale(24), SL_OK);
+    const sl_mesh small = quad(-0.1f, -0.1f, 0.1f, 0.1f, 0.5f);
+    const sl_material opaque = material();
+    for (const Vec3 at : {Vec3{-0.5f, 0.0f, 0.0f}, Vec3{0.5f, 0.5f, 0.0f}}) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc full = view();
+        const Mat34 world = Mat34::from_translation(at);
+        draw(frame, sl_frame_view(frame, &full), {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+    check_drawn(24, 96, 96);
+    // From logical (16, 32) to (48, 16), at 1.5 pixels a logical pixel drawn (24, 48) to (72, 24).
+    const uint32_t side = size * 2;
+    std::vector<float> motion(size_t{side} * side * 2);
+    REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+    const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
+        const float* m = &motion[(size_t{y} * side + x) * 2];
+        return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
+    };
+    CHECK_PIXEL(Target(), 72, 24, 255, 255, 255, 255);
+    CHECK(moved(72, 24, -48.0f, 24.0f));
+    CHECK(moved(10, 10, 0.0f, 0.0f));
+    CHECK(moved(100, 100, 0.0f, 0.0f)); // past the region
+}
+
+TEST_CASE("gpu render: the draw scale and dynamic resolution are checked") {
+    Library lib(SL_RENDER_SINK_GPU, "", 2);
+    for (const uint32_t n : {1u, 15u, 257u})
+        CHECK_EQ(sl_render_set_draw_scale(n), SL_ERROR_INVALID_ARGUMENT);
+    for (const uint32_t n : {16u, 256u, 0u})
+        CHECK_EQ(sl_render_set_draw_scale(n), SL_OK);
+    CHECK_EQ(sl_render_set_dynamic_resolution(10'000'000'001), SL_ERROR_INVALID_ARGUMENT);
+    // Each of SDL 3.4's backends queries fences without a lock its submits take.
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(10'000'000'000), SL_OK);
+    // While it is on the draw scale is its own.
+    CHECK_EQ(sl_render_set_draw_scale(24), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_draw_scale(0), SL_ERROR_BUSY);
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(0), SL_OK);
+    CHECK_EQ(sl_render_set_draw_scale(24), SL_OK);
+    present_quadrants();
+    check_drawn(24, 96, 96);
+}
+
+TEST_CASE("gpu render: dynamic resolution lowers the draw scale while presents take longer than the target") {
+    Library lib(SL_RENDER_SINK_GPU, "", 2);
+    const Quadrants quadrants;
+    quadrants.present();
+    const Target off;
+    const uint64_t hash = sl_render_frame_hash();
+    const auto stats = [] {
+        sl_render_stats s{};
+        sl_render_get_stats(&s);
+        return s;
+    };
+    // Presents until `done`, at most `most` times, a millisecond apart so that the clock finds its fences; how
+    // many it took, past `most` when never.
+    const auto present_until = [&stats, &quadrants](uint32_t most, bool (*done)(const sl_render_stats&)) {
+        for (uint32_t i = 1; i <= most; ++i) {
+            quadrants.present();
+            if (done(stats()))
+                return i;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return most + 1;
+    };
+
+    // A target of 10 s: every present is under L, and the draw scale stays at the ceiling.
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(10'000'000'000), SL_OK);
+    CHECK(present_until(100, [](const sl_render_stats& st) { return st.presents_timed > 0; }) <= 100u);
+    sl_render_stats s = stats();
+    CHECK_EQ(s.presents_over, 0u);
+    CHECK_EQ(s.resolution_target_ns, uint64_t{10'000'000'000});
+    CHECK_EQ(s.draw_scale, 32u);
+    CHECK_EQ(s.draw_scale_changes, 0u);
+    CHECK(Target().bytes() == off.bytes());
+    CHECK_EQ(sl_render_frame_hash(), hash);
+
+    // 1 ns: every present is over H, 0, and two in a row lower it to the floor, 1x, drawn in the top-left 64 x 64.
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(1), SL_OK);
+    CHECK(present_until(30, [](const sl_render_stats& st) { return st.draw_scale == 16; }) <= 30u);
+    s = stats();
+    CHECK(s.draw_scale_changes >= 1u);
+    CHECK(s.presents_over > 0u);
+    CHECK_EQ(s.resolution_target_ns, uint64_t{1});
+    check_drawn(16, 64, 64);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    {
+        const Target t;
+        CHECK_PIXEL(t, 8, 8, 0, 0, 255, 255);
+        CHECK_PIXEL(t, 40, 8, 255, 0, 0, 255);
+        CHECK_PIXEL(t, 56, 8, 255, 255, 255, 255);
+        CHECK_PIXEL(t, 8, 48, 0, 255, 0, 255);
+        CHECK_PIXEL(t, 64, 0, 0, 0, 0, 255);
+        CHECK_PIXEL(t, 127, 127, 0, 0, 0, 255);
+    }
+
+    // Back to 10 s: 32 reports in a row under L raise it to the ceiling in one step.
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(10'000'000'000), SL_OK);
+    const uint64_t changes = stats().draw_scale_changes;
+    CHECK(present_until(40, [](const sl_render_stats& st) { return st.draw_scale == 32; }) <= 40u);
+    CHECK_EQ(stats().draw_scale_changes, changes + 1);
+    CHECK(Target().bytes() == off.bytes());
+
+    // Off: the ceiling, and once the reports in flight are taken nothing more is timed.
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(0), SL_OK);
+    quadrants.present();
+    s = stats();
+    CHECK_EQ(s.resolution_target_ns, uint64_t{0});
+    CHECK_EQ(s.draw_scale, 32u);
+    quadrants.present();
+    quadrants.present();
+    CHECK_EQ(stats().presents_timed, s.presents_timed);
+    CHECK(Target().bytes() == off.bytes());
 }
 
 TEST_CASE("gpu render: 2D views keep to the safe area and scale about their anchors") {

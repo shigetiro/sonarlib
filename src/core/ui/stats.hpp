@@ -23,6 +23,8 @@ class StatsSource {
     // The window's latest presented frames, oldest first, at most `capacity`; returns how many.
     virtual uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) = 0;
     virtual void render_stats(sl_render_stats& out) = 0;
+    // The GPU sink's main target's layout; false without one.
+    virtual bool target_layout(sl_target_layout& out) = 0;
     // Every registered heap, at most `capacity`; returns how many, and sets `more` when some were left out.
     virtual uint32_t heaps(HeapRow* out, uint32_t capacity, bool& more) = 0;
 

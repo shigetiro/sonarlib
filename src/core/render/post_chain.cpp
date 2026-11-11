@@ -300,25 +300,33 @@ bool PostChain::record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass
     return true;
 }
 
-bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                     uint32_t height) {
+sl_upscale PostChain::upscale_into(uint32_t image_width, uint32_t image_height, const Letterbox& box) const {
+    const bool smaller = box.width < image_width || box.height < image_height;
+    if (smaller && (average_ || post_.upscale == SL_UPSCALE_FSR1))
+        return SL_UPSCALE_AREA;
+    return post_.upscale;
+}
+
+bool PostChain::draws(uint32_t image_width, uint32_t image_height, uint32_t box_width, uint32_t box_height,
+                      uint32_t width, uint32_t height) const {
+    const Letterbox box = letterbox(box_width, box_height, width, height);
+    if (!ready_ || !image_width || !image_height || !box.width || !box.height)
+        return false;
+    return post_.antialias != SL_ANTIALIAS_NONE || post_.sharpen == SL_SHARPEN_RCAS ||
+           upscale_into(image_width, image_height, box) != SL_UPSCALE_BILINEAR;
+}
+
+bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_width, uint32_t box_height,
+                     gpu::Texture* target, uint32_t width, uint32_t height) {
     const bool antialias = post_.antialias != SL_ANTIALIAS_NONE;
     const bool ultra = post_.antialias == SL_ANTIALIAS_SMAA_ULTRA;
     const bool sharpen = post_.sharpen == SL_SHARPEN_RCAS;
-    if (!ready_)
-        return false;
     const gpu::TextureDesc& source = device_.texture_desc(image);
     const uint32_t sw = source.width, sh = source.height;
-    const Letterbox box = letterbox(sw, sh, width, height);
-    if (!box.width || !box.height)
+    if (!draws(sw, sh, box_width, box_height, width, height))
         return false;
-    // EASU only upscales, and a supersampled target is averaged down whatever the upscale.
-    const bool smaller = box.width < sw || box.height < sh;
-    sl_upscale upscale = post_.upscale;
-    if (smaller && (average_ || upscale == SL_UPSCALE_FSR1))
-        upscale = SL_UPSCALE_AREA;
-    if (!antialias && upscale == SL_UPSCALE_BILINEAR && !sharpen)
-        return false;
+    const Letterbox box = letterbox(box_width, box_height, width, height);
+    const sl_upscale upscale = upscale_into(sw, sh, box);
     ++draws_;
     const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
     const gpu::Format target_format = device_.texture_desc(target).format;

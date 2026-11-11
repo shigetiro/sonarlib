@@ -23,6 +23,14 @@ TEST_CASE("sleep_until never wakes before its deadline") {
     }
 }
 
+TEST_CASE("sleep returns, at once for 0") {
+    // Lenient, as above: a sleep may end early or late, so only that it returns, within a second.
+    const uint64_t start = sl_time_now_ns();
+    sl_time_sleep_ns(0);
+    sl_time_sleep_ns(1'000'000);
+    CHECK(sl_time_now_ns() - start < 1'000'000'000u);
+}
+
 TEST_CASE("sleep_until wakes soon after its deadline") {
     // Lenient so a loaded machine or a sanitizer build cannot fail it: the best of several 2 ms waits must end
     // within 2 ms of the deadline, and none may take more than a second longer. On an idle machine the lateness is

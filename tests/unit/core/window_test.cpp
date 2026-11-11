@@ -2346,6 +2346,72 @@ TEST_CASE("window: the specialized shaders setting") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the dynamic resolution setting") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // A bool, off, registered right after the render scale.
+    const sl_setting dynamic = sl_settings_find("sonar.video.dynamic_resolution");
+    REQUIRE(dynamic.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(dynamic, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Dynamic resolution"), 0);
+    CHECK_EQ(std::strcmp(info.help, "Lowers the resolution while the GPU cannot keep up with the display, and raises "
+                                    "it back as it can, never above the render scale"),
+             0);
+    CHECK_EQ(sl_settings_get_bool(dynamic), 0);
+    const sl_setting scale = sl_settings_find("sonar.video.render_scale");
+    uint32_t scale_at = ~0u, dynamic_at = ~0u;
+    for (uint32_t i = 0; i < sl_settings_count(); ++i) {
+        if (sl_settings_at(i).id == scale.id)
+            scale_at = i;
+        if (sl_settings_at(i).id == dynamic.id)
+            dynamic_at = i;
+    }
+    REQUIRE(scale_at != ~0u);
+    CHECK_EQ(dynamic_at, scale_at + 1);
+
+    // What the bound window's frames record of it: 0 while off; on, the window's frame period, from the next
+    // frame's begin, following its pacing: the 1000 Hz refresh, then a 144 Hz limiter, then the refresh again.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.dynamic_resolution_ns, uint64_t{0});
+    REQUIRE_EQ(sl_settings_set_bool(dynamic, 1), SL_OK);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.dynamic_resolution_ns, uint64_t{0});
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.dynamic_resolution_ns, uint64_t{1000000});
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.pacing"), "limiter"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.frame_limit"), 144), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.dynamic_resolution_ns, uint64_t{6944444});
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.pacing"), "vsync"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.frame_limit"), 0), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.dynamic_resolution_ns, uint64_t{1000000});
+    REQUIRE_EQ(sl_settings_set_bool(dynamic, 0), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.dynamic_resolution_ns, uint64_t{0});
+    sl_shutdown();
+}
+
 TEST_CASE("window: a window's size") {
     CHECK_EQ(sl_window_set_size(sl_window{1}, 16, 9), SL_ERROR_NOT_INITIALIZED);
     start();

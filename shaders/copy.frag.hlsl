@@ -4,6 +4,10 @@
 // red, green and blue across the rows above and below; applies the gamma and the YUV conversion; and keeps what
 // the format keeps, as a texture of that format samples it. Fragment uniform buffer 0 holds the copy (gpu_sink.cpp,
 // CopyUniforms); fragment textures 0 and 1 are the main target's color and depth.
+//
+// Below the render scale (rendering.md, Dynamic resolution) the target's top-left holds the frame at the draw
+// scale: each pixel read, in the render scale's pixels, is mapped into that drawn region, its color sampled
+// linearly with the position kept to the region's outer pixel centers, its depth at the drawn pixel it falls in.
 #include "fullscreen.hlsli"
 
 cbuffer Copy : register(b0, space3) {
@@ -15,7 +19,10 @@ cbuffer Copy : register(b0, space3) {
     int column_max;  // the target's last column
     float gamma_rcp; // 1 / gamma
     uint3 filter;    // the rows above, at and below, in 64ths
+    uint lowered;    // nonzero: drawn below the render scale, and color_sampler is linear
     float2 texel;    // 1 / the target's width and height
+    float2 ratio;    // lowered: the drawn region's pixels a pixel of the render scale, across and down
+    float2 drawn;    // lowered: the drawn region's width and height in pixels
 };
 
 Texture2D<float4> color_texture : register(t0, space2);
@@ -29,13 +36,17 @@ static const uint copy_intensity = 0x4u;
 static const uint copy_no_alpha = 0x8u;
 
 uint4 color_at(int x, int y) {
-    const float2 uv = (float2(x, y) + 0.5) * texel;
-    return uint4(round(color_texture.SampleLevel(color_sampler, uv, 0.0) * 255.0));
+    float2 at = float2(x, y) + 0.5;
+    if (lowered != 0u)
+        at = clamp(at * ratio, 0.5, drawn - 0.5);
+    return uint4(round(color_texture.SampleLevel(color_sampler, at * texel, 0.0) * 255.0));
 }
 
 uint4 depth_at(int x, int y) {
-    const float2 uv = (float2(x, y) + 0.5) * texel;
-    const float d = saturate(depth_texture.SampleLevel(depth_sampler, uv, 0.0).r);
+    float2 at = float2(x, y) + 0.5;
+    if (lowered != 0u)
+        at = min(floor(at * ratio), drawn - 1.0) + 0.5;
+    const float d = saturate(depth_texture.SampleLevel(depth_sampler, at * texel, 0.0).r);
     const uint z = uint(min(round(d * 16777215.0), 16777215.0));
     return uint4((z >> 16) & 255u, (z >> 8) & 255u, z & 255u, 255u);
 }

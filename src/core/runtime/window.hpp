@@ -118,6 +118,9 @@ class WindowSystem {
         uint32_t supersampling;   // sonar.video.supersampling, 1 to 4: 1 is off
         uint32_t samples;         // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
         bool specialized_shaders; // sonar.video.specialized_shaders
+        // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
+        // Pacer::frame_ns. 0 while it is off.
+        uint64_t dynamic_resolution_ns;
     };
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.
@@ -266,6 +269,7 @@ class WindowSystem {
     bool interpolate_ = true;                    // sonar.video.interpolation, for the bound window
     bool widescreen_ = true;                     // sonar.video.widescreen
     uint32_t render_scale_ = 0;                  // sonar.video.render_scale
+    bool dynamic_resolution_ = false;            // sonar.video.dynamic_resolution
     uint32_t ui_scale_ = 100;                    // sonar.video.ui_scale
     uint32_t safe_width_ = 16, safe_height_ = 9; // sonar.video.safe_area, as Followed has it
     sl_post_desc post_ = {};                     // the picture settings' chain, as Followed has it

@@ -24,6 +24,9 @@
 
 #include <cstdint>
 
+namespace sonar {
+struct Letterbox;
+}
 namespace sonar::gpu {
 class Device;
 }
@@ -48,10 +51,16 @@ class PostChain {
     // Takes a checked post chain (valid_post), for the next draw(). With average, a supersampled target's, a
     // letterbox smaller than the image in either axis is drawn by area whatever the chain's upscale is.
     void set(const sl_post_desc& post, bool average);
-    // Records drawing image letterboxed into target, a window image of width x height pixels, with black bars, in
-    // cmd. False when it draws nothing, leaving it to the swapchain: the chain is bilinear without antialiasing or
-    // sharpening and averages nothing, or the device cannot make what it needs.
-    bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height);
+    // Records drawing image into target, a window image of width x height pixels, with black bars, in cmd: into
+    // the letterbox of an image of box_width x box_height, the image's own size or, for the drawn region of a
+    // target below its render scale, the target's (rendering.md, Dynamic resolution). False when it draws nothing,
+    // leaving it to the swapchain or the sink: draws() is false, or the device cannot make what it needs.
+    bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_width, uint32_t box_height,
+              gpu::Texture* target, uint32_t width, uint32_t height);
+    // Whether draw() would draw an image of image_width x image_height so: the chain antialiases, sharpens,
+    // averages a supersampled target or upscales other than bilinearly, and the letterbox is not empty.
+    bool draws(uint32_t image_width, uint32_t image_height, uint32_t box_width, uint32_t box_height, uint32_t width,
+               uint32_t height) const;
 
   private:
     enum Stage : uint32_t {
@@ -94,6 +103,9 @@ class PostChain {
         uint32_t uniform_size;
     };
 
+    // The upscale an image of image_width x image_height takes into a letterbox: EASU only upscales, and a
+    // supersampled target is averaged down whatever the upscale.
+    sl_upscale upscale_into(uint32_t image_width, uint32_t image_height, const Letterbox& box) const;
     // The stage's pipeline for a target of the format, made on first use; null when it cannot be made.
     gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format);
     // A texture of width x height to upscale into before sharpening; null when it cannot be made.

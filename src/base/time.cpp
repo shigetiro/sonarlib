@@ -119,4 +119,9 @@ void sl_time_sleep_until_ns(uint64_t deadline_ns) {
         SL_CPU_RELAX();
 }
 
+void sl_time_sleep_ns(uint64_t ns) {
+    if (ns)
+        os_sleep_ns(ns);
+}
+
 } // extern "C"

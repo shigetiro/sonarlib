@@ -199,6 +199,17 @@ class StubStats final : public sonar::ui::StatsSource {
         out = sl_render_stats{};
         out.frames_submitted = 42;
         out.meshes = 7;
+        out.resolution_target_ns = 16'666'666;
+        out.gpu_present_ns = 12'000'000;
+        out.presents_timed = 9;
+        out.presents_over = 2;
+    }
+    bool target_layout(sl_target_layout& out) override {
+        ++layout_calls;
+        out = sl_target_layout{};
+        out.scale = 2;
+        out.draw_scale = 24;
+        return true;
     }
     uint32_t heaps(sonar::ui::HeapRow* out, uint32_t capacity, bool& more) override {
         ++heap_calls;
@@ -215,7 +226,7 @@ class StubStats final : public sonar::ui::StatsSource {
         return count;
     }
 
-    int frame_calls = 0, render_calls = 0, heap_calls = 0;
+    int frame_calls = 0, render_calls = 0, heap_calls = 0, layout_calls = 0;
 };
 
 // Records what the overlay hands a renderer.
@@ -556,6 +567,7 @@ TEST_CASE("the statistics page reads its source") {
     CHECK(stats.frame_calls >= 4);
     CHECK(stats.render_calls >= 4);
     CHECK(stats.heap_calls >= 4);
+    CHECK(stats.layout_calls >= 4); // the dynamic resolution line, its target set
     CHECK(sonar::ui_draw_data().vertex_count > 0);
 
     // The live source, with no window, renderer or heaps, draws too.

@@ -3,8 +3,11 @@
 // layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post chain's upscales
 // and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame presented as it was
 // rendered with interpolation off, a game thread's frames that copy running their copies while the window presents a
-// third of them, and the main target following the window bound to the settings: its aspect, its render scale, the post
-// chain, supersampling and specialized shaders. Needs a GPU.
+// third of them, the main target following the window bound to the settings: its aspect, its render scale, the post
+// chain, supersampling and specialized shaders, and a draw scale below the render scale shown where the whole target
+// is, through the blit and the post chain, with dynamic resolution following the bound window's setting, and a
+// window not bound timed once a present. Needs a GPU, and for dynamic resolution one whose fence queries take no
+// lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's backends does.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -1110,6 +1113,225 @@ TEST_CASE("gpu window: following refuses the explicit calls") {
     CHECK_EQ(sl_render_set_aspect(0, 0), SL_OK);
     scene.pass(window);
     CHECK_TARGET(1280, 960);
+}
+
+namespace {
+
+// Middle's frame with a 2D layer view over its top-left: green over logical 40 to 120 a side, blue over the left half
+// of that. In a 1600 x 960 window showing a 640 x 480 frame at two window pixels a logical one from column 160: the
+// main view's blue quad at columns 480 to 1120 and rows 240 to 720, the layer's blue at columns 240 to 320 and green to
+// 400, rows 80 to 240.
+class Layered {
+  public:
+    static constexpr uint32_t width = 1600, height = 960;
+
+    Layered() : middle_(quad(-0.5f, -0.5f, 0.5f, 0.5f)), left_(quad(-1.0f, -1.0f, 0.0f, 1.0f)), material_(opaque()) {}
+
+    // Two passes of a port's loop, the first submit making the pipelines, and the window's pixels.
+    Pixels shown(sl_window window) const {
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(sl_window_frame_begin(window) != 0);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc main = view({1.0f, 0.0f, 0.0f, 1.0f});
+            draw(frame, sl_frame_view(frame, &main), middle_, material_, {0.0f, 0.0f, 1.0f, 1.0f});
+            sl_view_desc layer = view({0.0f, 1.0f, 0.0f, 1.0f}, SL_TARGET_LAYER);
+            layer.viewport = {40.0f, 40.0f, 80.0f, 80.0f, 0.0f, 0.0f};
+            draw(frame, sl_frame_view(frame, &layer), left_, material_, {0.0f, 0.0f, 1.0f, 1.0f});
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        }
+        return Pixels(window, width, height);
+    }
+
+  private:
+    sl_mesh middle_, left_;
+    sl_material material_;
+};
+
+// What any draw scale shows of Layered's frame: the bars, the flat colors 3 window pixels or more from an edge of
+// the main view's, and the layer's every pixel, drawn at the window's resolution whatever the main target's.
+void check_layered(const Pixels& p) {
+    CHECK_PIXEL(p, 0, 0, 0, 0, 0, 255);
+    CHECK_PIXEL(p, 159, 480, 0, 0, 0, 255);
+    CHECK_PIXEL(p, 1440, 480, 0, 0, 0, 255);
+    CHECK_PIXEL(p, 1599, 959, 0, 0, 0, 255);
+    // The frame's corners, filtered with none of the black past the drawn region.
+    CHECK_PIXEL(p, 160, 0, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 1439, 0, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 160, 959, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 1439, 959, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 476, 480, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 483, 480, 0, 0, 255, 255);
+    CHECK_PIXEL(p, 800, 243, 0, 0, 255, 255);
+    CHECK_PIXEL(p, 1116, 716, 0, 0, 255, 255);
+    CHECK_PIXEL(p, 1123, 480, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 800, 723, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 240, 80, 0, 0, 255, 255);
+    CHECK_PIXEL(p, 319, 239, 0, 0, 255, 255);
+    CHECK_PIXEL(p, 320, 80, 0, 255, 0, 255);
+    CHECK_PIXEL(p, 399, 239, 0, 255, 0, 255);
+    CHECK_PIXEL(p, 236, 160, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 403, 160, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 300, 76, 255, 0, 0, 255);
+    CHECK_PIXEL(p, 300, 243, 255, 0, 0, 255);
+}
+
+bool within(Rgba a, Rgba b, int tolerance) {
+    return std::abs(a.r - b.r) <= tolerance && std::abs(a.g - b.g) <= tolerance && std::abs(a.b - b.b) <= tolerance &&
+           std::abs(a.a - b.a) <= tolerance;
+}
+
+uint32_t draw_scale() {
+    sl_render_stats st;
+    sl_render_get_stats(&st);
+    return st.draw_scale;
+}
+
+} // namespace
+
+TEST_CASE("gpu window: below the render scale the window shows the drawn region where it shows the whole target") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    REQUIRE_EQ(sl_render_set_scale(2), SL_OK); // 1280 x 960, a window pixel a target pixel at the render scale
+    const sl_window window = virtual_window(Layered::width, Layered::height);
+    const Layered scene;
+
+    // The blit: at the render scale the target as it is.
+    const Pixels ceiling = scene.shown(window);
+    CHECK_EQ(draw_scale(), 32u);
+    check_layered(ceiling);
+    CHECK_PIXEL(ceiling, 479, 480, 255, 0, 0, 255);
+    CHECK_PIXEL(ceiling, 480, 480, 0, 0, 255, 255);
+    CHECK_PIXEL(ceiling, 800, 239, 255, 0, 0, 255);
+    CHECK_PIXEL(ceiling, 800, 240, 0, 0, 255, 255);
+    // At 1.5x the 960 x 720 drawn region is scaled by 4/3 into the same box: window column 479 samples the region at
+    // 239.625, an eighth of the way from the last red column's center to the first blue's, and 480 at 240.375.
+    REQUIRE_EQ(sl_render_set_draw_scale(24), SL_OK);
+    const Pixels lowered = scene.shown(window);
+    CHECK_EQ(draw_scale(), 24u);
+    sl_target_layout layout{};
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    CHECK_EQ(layout.drawn_width, 960u);
+    CHECK_EQ(layout.drawn_height, 720u);
+    check_layered(lowered);
+    CHECK(within(lowered.at(479, 480), {223, 0, 32, 255}, 3));
+    CHECK(within(lowered.at(480, 480), {32, 0, 223, 255}, 3));
+    CHECK(within(lowered.at(800, 239), {223, 0, 32, 255}, 3));
+    CHECK(within(lowered.at(800, 240), {32, 0, 223, 255}, 3));
+    CHECK(!(lowered == ceiling));
+    // The render scale's own, and 0, are the render scale's frame.
+    REQUIRE_EQ(sl_render_set_draw_scale(32), SL_OK);
+    CHECK(scene.shown(window) == ceiling);
+    REQUIRE_EQ(sl_render_set_draw_scale(0), SL_OK);
+    CHECK(scene.shown(window) == ceiling);
+
+    // The post chain, from a copy of the drawn region. Point maps window column x to the region's column
+    // floor((x - 160 + 0.5) * 3 / 4), so edges on whole logical pixels at 1.5x land where they do at 2x: here every
+    // pixel is the render scale's.
+    set_post(SL_UPSCALE_POINT);
+    const Pixels point = scene.shown(window);
+    CHECK(point == ceiling);
+    REQUIRE_EQ(sl_render_set_draw_scale(24), SL_OK);
+    CHECK(scene.shown(window) == ceiling);
+    // Catmull-Rom keeps the flat colors and steepens the edge past bilinear's.
+    set_post(SL_UPSCALE_BICUBIC);
+    const Pixels bicubic = scene.shown(window);
+    check_layered(bicubic);
+    CHECK(bicubic.at(479, 480).r > lowered.at(479, 480).r);
+    CHECK(bicubic.at(480, 480).r < lowered.at(480, 480).r);
+    // The bilinear chain is the blit's again.
+    set_post(SL_UPSCALE_BILINEAR);
+    CHECK(scene.shown(window) == lowered);
+}
+
+TEST_CASE("gpu window: dynamic resolution follows the bound window's setting") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(1280, 960);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting dynamic = sl_settings_find("sonar.video.dynamic_resolution");
+    REQUIRE(dynamic.id != 0);
+    CHECK_EQ(sl_settings_get_bool(dynamic), 0);
+    // A 20 Hz limiter, so the target is 50 ms: far past a light frame on any GPU, however loaded the host.
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.pacing"), "limiter"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.frame_limit"), 20), SL_OK);
+    const Middle scene;
+    auto stats = [] {
+        sl_render_stats st;
+        sl_render_get_stats(&st);
+        return st;
+    };
+
+    // Off: the render scale's frame, with nothing timed.
+    for (int i = 0; i < 2; ++i)
+        scene.pass(window);
+    CHECK_TARGET(1280, 960);
+    const Pixels off_window(window, 1280, 960);
+    CHECK_PIXEL(off_window, 0, 0, 255, 0, 0, 255);
+    CHECK_PIXEL(off_window, 319, 480, 255, 0, 0, 255);
+    CHECK_PIXEL(off_window, 320, 240, 0, 0, 255, 255);
+    CHECK_PIXEL(off_window, 959, 719, 0, 0, 255, 255);
+    CHECK_PIXEL(off_window, 960, 480, 255, 0, 0, 255);
+    const std::vector<uint8_t> off = target_pixels();
+    CHECK_EQ(stats().resolution_target_ns, uint64_t{0});
+    CHECK_EQ(stats().presents_timed, uint64_t{0});
+    CHECK_EQ(stats().draw_scale, 32u);
+    // A host's fixed draw scale holds while the window is followed and the setting is off; its own target does not:
+    // the window's pacing gives it.
+    CHECK_EQ(sl_render_set_draw_scale(20), SL_OK);
+    scene.pass(window);
+    CHECK_EQ(stats().draw_scale, 20u);
+    CHECK_EQ(sl_render_set_draw_scale(0), SL_OK);
+    CHECK_EQ(sl_render_set_dynamic_resolution(1000000), SL_ERROR_BUSY);
+    scene.pass(window);
+    CHECK_EQ(stats().draw_scale, 32u);
+
+    // On, from the window's next frame: its period is the target, the clock times each present, and a light frame
+    // fits at the render scale, drawn as it is with the setting off.
+    REQUIRE_EQ(sl_settings_set_bool(dynamic, 1), SL_OK);
+    for (int i = 0; i < 8; ++i)
+        scene.pass(window);
+    const sl_render_stats on = stats();
+    CHECK_EQ(on.resolution_target_ns, uint64_t{50000000});
+    CHECK(on.presents_timed > 0u);
+    CHECK(on.gpu_present_ns > 0u);
+    CHECK_EQ(on.draw_scale_changes, uint64_t{0});
+    CHECK_EQ(on.draw_scale, 32u);
+    CHECK(target_pixels() == off);
+    CHECK(Pixels(window, 1280, 960) == off_window);
+    CHECK_EQ(sl_render_set_draw_scale(20), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_dynamic_resolution(0), SL_ERROR_BUSY);
+
+    // Off again: the clock stops from the next frame, and a fixed draw scale is the host's again.
+    REQUIRE_EQ(sl_settings_set_bool(dynamic, 0), SL_OK);
+    scene.pass(window);
+    CHECK_EQ(stats().resolution_target_ns, uint64_t{0});
+    const uint64_t timed = stats().presents_timed;
+    scene.pass(window);
+    scene.pass(window);
+    CHECK_EQ(stats().presents_timed, timed);
+    CHECK_EQ(sl_render_set_draw_scale(20), SL_OK);
+}
+
+TEST_CASE("gpu window: dynamic resolution times a window not bound once a present") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    const sl_window window = virtual_window(640, 480);
+    // The host's target, no window followed: each present is reported at its draw's close, and the window's present
+    // of it, closed too, is passed over.
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(1'000'000'000), SL_OK);
+    const Middle scene;
+    for (int i = 0; i < 24; ++i)
+        scene.pass(window);
+    sl_render_stats st;
+    sl_render_get_stats(&st);
+    CHECK_EQ(st.resolution_target_ns, uint64_t{1'000'000'000});
+    CHECK(st.presents_timed > 0u);
+    CHECK(st.presents_timed <= 24u);
+    CHECK_EQ(st.draw_scale_changes, uint64_t{0});
+    REQUIRE_EQ(sl_render_set_dynamic_resolution(0), SL_OK);
 }
 
 TEST_CASE("gpu window: the 2D follows the settings") {

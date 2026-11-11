@@ -27,6 +27,12 @@ Pacer::Plan Pacer::plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate r
     }
 }
 
+uint64_t Pacer::frame_ns(const Plan& plan, sl_rate refresh, sl_rate ticks) {
+    const sl_rate display = sl_rate_is_valid(refresh) ? refresh : sl_rate{60, 1};
+    const uint64_t frame = sl_rate_period_ns(sl_rate_is_valid(plan.limit) ? plan.limit : display);
+    return sl_rate_is_valid(ticks) ? std::max(frame, sl_rate_period_ns(ticks)) : frame;
+}
+
 void Pacer::set_plan(const Plan& plan) {
     if (!sl_rate_equal(plan.limit, plan_.limit) || sl_rate_is_valid(plan.limit) != sl_rate_is_valid(plan_.limit))
         started_ = false;

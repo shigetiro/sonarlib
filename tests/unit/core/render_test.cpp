@@ -4597,6 +4597,26 @@ TEST_CASE("the specialized shader calls") {
     CHECK_EQ(stats.draws_unspecialized, 0u);
 }
 
+TEST_CASE("the dynamic resolution calls") {
+    CHECK_EQ(sl_render_set_draw_scale(24), SL_ERROR_NOT_INITIALIZED); // stopped
+    CHECK_EQ(sl_render_set_dynamic_resolution(16'000'000), SL_ERROR_NOT_INITIALIZED);
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The null sink draws nothing, so it has no scale to draw at and no GPU to time.
+    for (const uint32_t n : {0u, 16u, 24u, 256u})
+        CHECK_EQ(sl_render_set_draw_scale(n), SL_ERROR_UNSUPPORTED);
+    for (const uint64_t ns : {uint64_t{0}, uint64_t{16'000'000}})
+        CHECK_EQ(sl_render_set_dynamic_resolution(ns), SL_ERROR_UNSUPPORTED);
+    sl_render_stats stats{};
+    sl_render_get_stats(&stats);
+    CHECK_EQ(stats.presents_timed, 0u);
+    CHECK_EQ(stats.presents_over, 0u);
+    CHECK_EQ(stats.gpu_present_ns, 0u);
+    CHECK_EQ(stats.resolution_target_ns, 0u);
+    CHECK_EQ(stats.draw_scale_changes, 0u);
+    CHECK_EQ(stats.draw_scale, 0u);
+}
+
 TEST_CASE("the widening is 1 with nothing to widen") {
     CHECK_EQ(sl_render_widening(), 1.0f); // stopped
     Library lib;

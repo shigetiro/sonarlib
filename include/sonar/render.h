@@ -1524,6 +1524,17 @@ typedef struct sl_render_stats {
        a present, is drawn once into the main target, by the present that blends from it or by the sl_frame_submit
        that replaces it (rendering.md, Copies). Counted on every sink. */
     uint64_t frames_drawn_unpresented;
+    /* Dynamic resolution (sl_render_set_dynamic_resolution, sonar.video.dynamic_resolution in window.h): what the
+       GPU clock timed and the controller did (rendering.md, Dynamic resolution). 0 on the null sink. */
+    uint64_t presents_timed;       /* presents whose GPU time the clock reported */
+    uint64_t presents_over;        /* of presents_timed, those over their target */
+    uint64_t gpu_present_ns;       /* the latest report: a present's draw, with a window's present of it */
+    uint64_t resolution_target_ns; /* the target followed or set, 0 while off */
+    uint64_t draw_scale_changes;   /* the controller's changes of the draw scale */
+    /* The draw scale the latest sl_render_present drew at, in sixteenths of a logical pixel
+       (sl_render_set_draw_scale): 16 times the render scale but while dynamic resolution lowers it or a host fixes
+       it. 0 on the null sink. */
+    uint32_t draw_scale;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1535,7 +1546,10 @@ SL_API void sl_render_get_stats(sl_render_stats* out);
 SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
 
 /* How the GPU sink's main target is laid out. The target is (width + added_columns) * scale pixels wide and
-   height * scale high, and the logical frame begins added_columns / 2 * scale pixels from its left edge. */
+   height * scale high, and the logical frame begins added_columns / 2 * scale pixels from its left edge. Below the
+   render scale (draw_scale under 16 * scale) the frame is drawn in the target's top-left drawn_width x drawn_height
+   pixels alone, at draw_scale / 16 pixels a logical pixel: there it begins added_columns / 2 * drawn_width /
+   (width + added_columns) pixels from the left edge. */
 typedef struct sl_target_layout {
     uint32_t width, height; /* the logical size */
     /* The logical columns the display adds (sl_render_set_aspect, or the bound window followed), half on each side:
@@ -1546,6 +1560,11 @@ typedef struct sl_target_layout {
        of the display: it begins (width + added_columns - safe_columns) / 2 logical columns from the left edge. */
     uint32_t safe_columns;
     uint32_t ui_scale; /* the UI scale in percent (sl_render_set_ui_scale) */
+    /* The draw scale in sixteenths of a logical pixel (sl_render_set_draw_scale), 16 * scale at the render scale,
+       and the region drawn at it: (width + added_columns) * draw_scale / 16 by height * draw_scale / 16 pixels, each
+       to the nearest, halves up. */
+    uint32_t draw_scale;
+    uint32_t drawn_width, drawn_height;
 } sl_target_layout;
 
 /* The main target's layout as the latest sl_render_present left it, or sl_render_init before the first: what
@@ -1626,6 +1645,29 @@ SL_API sl_result sl_render_set_shader_wait(int on);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_scale(uint32_t scale);
 
+/* Fixes the GPU sink's draw scale, in sixteenths of a logical pixel, from the next sl_render_present: 16 to 256,
+   1x to 16x, held to the render scale's at each present (16 * scale), so a render scale set later lowers or raises
+   it; 0 follows the render scale, as at sl_render_init. Below the render scale the main target keeps its size and
+   the frame is drawn in its top-left (sl_target_layout's drawn_width and drawn_height); copy targets keep their
+   size and read the drawn region, a window shows it where it shows the whole target, and frames and their hashes do
+   not change. It is for a host or a test that wants a scale between whole numbers that holds still; dynamic
+   resolution moves it on its own (sl_render_set_dynamic_resolution). SL_ERROR_INVALID_ARGUMENT for 1 to 15 or above
+   256; SL_ERROR_BUSY while dynamic resolution is on, by that call or a window's sonar.video.dynamic_resolution;
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_draw_scale(uint32_t sixteenths);
+
+/* Turns the GPU sink's dynamic resolution on, with a target in nanoseconds, or off with 0, as at sl_render_init,
+   from the next sl_render_present. On, a thread of the sink's times each present's GPU work by its fences, and the
+   draw scale falls from the render scale's while the presents take longer than the target and rises back, never
+   above it, as they fit again (rendering.md, Dynamic resolution); sl_render_stats counts what it does. Off, the draw
+   scale is the render scale's, or the one sl_render_set_draw_scale fixed. It is for a host with no window followed:
+   a window's sonar.video.dynamic_resolution takes the target from its pacing. Frames and their hashes do not change.
+   It costs a thread that polls the fences, one or two empty submits a present, and while lowered a copy of the drawn
+   region for each window's present of it. SL_ERROR_INVALID_ARGUMENT for a target past 10 s; SL_ERROR_BUSY while the
+   target follows a window; SL_ERROR_UNSUPPORTED on the null sink and on a GPU whose fences cannot be queried beside
+   its submits (none of SDL 3.4's), SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_dynamic_resolution(uint64_t target_ns);
+
 /* Sets the GPU sink's display aspect ratio, width : height, from the start of the next sl_render_present: the main
    target is made again with as many logical columns as that ratio needs at the logical height, added in equal
    numbers on both sides, so the width grows by an even number. Each view is then placed by its anchor
@@ -1684,7 +1726,8 @@ SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
    (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).
-   On a display wider than the logical size they hold the added columns too (sl_render_get_target_layout).
+   On a display wider than the logical size they hold the added columns too (sl_render_get_target_layout). Below
+   the render scale the frame is in the drawn region at the top-left, and the rest of the target is black.
    Black before the first present. It waits for the GPU, so it is for captures and tests, not every frame.
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4,
    SL_ERROR_IO when the GPU fails. Main thread. */
@@ -1693,10 +1736,10 @@ SL_API sl_result sl_render_read_pixels(void* out, uint32_t row_bytes);
 /* Copies the GPU sink's motion vectors, as the latest sl_render_present left them, to out: for each pixel of the
    main target, two floats, x then y, from the top row down, row_bytes apart (0: width * 8). Each is how far the
    surface the pixel shows moved back since the previous present: where it was, less where it is, in the target's
-   pixels, y down. Draws that blend nothing and write color and depth write them; the rest leave them, and clears
-   and pixels nothing drew have none (0, 0). A transform without history (sl_resolved_frame) moves with its view's
-   camera alone, and a view without history not at all.
-   Like sl_render_read_pixels, it waits for the GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU
+   pixels, y down; below the render scale, in the drawn region's pixels, at its top-left. Draws that blend nothing
+   and write color and depth write them; the rest leave them, and clears and pixels nothing drew have none (0, 0). A
+   transform without history (sl_resolved_frame) moves with its view's camera alone, and a view without history not at
+   all. Like sl_render_read_pixels, it waits for the GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU
    that draws them, or on the null sink; SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 8;
    SL_ERROR_IO when the GPU fails. Main thread. */
 SL_API sl_result sl_render_read_motion(void* out, uint32_t row_bytes);

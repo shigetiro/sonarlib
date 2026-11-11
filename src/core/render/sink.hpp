@@ -271,6 +271,18 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_draw_scale, applied at the next present.
+    virtual sl_result set_draw_scale(uint32_t sixteenths) {
+        (void)sixteenths;
+        return SL_ERROR_UNSUPPORTED;
+    }
+    // Main thread: sl_render_set_dynamic_resolution, applied at the next present.
+    virtual sl_result set_dynamic_resolution(uint64_t target_ns) {
+        (void)target_ns;
+        return SL_ERROR_UNSUPPORTED;
+    }
+    // Any thread: the goldens library's hold of the draw scale at the render scale, applied at the next present.
+    virtual void hold_draw_scale(bool hold) { (void)hold; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

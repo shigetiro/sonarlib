@@ -1,4 +1,4 @@
-// sl-schema (roadmap.md, M6 steps 6b and 11b): the converters it writes from schema_test.schema into schema_test.h's
+// sl-schema (roadmap.md, M6 steps 6b and 10b): the converters it writes from schema_test.schema into schema_test.h's
 // structures, its parser's errors, and its output's determinism.
 #include "schema.hpp"
 

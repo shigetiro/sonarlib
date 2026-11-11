@@ -2,8 +2,8 @@
 // kept over tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the
 // counted cases and NULL arguments. Each expected value is worked by hand from emu64.c in the Animal Crossing
 // decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
-// run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 9c2
-// adds the anchor marker and the copy clear as a view of the whole display. Step 10b adds the port's memory for the
+// run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 12b
+// adds the anchor marker and the copy clear as a view of the whole display. Step 14b adds the port's memory for the
 // GX lists' copies.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>

@@ -1,4 +1,4 @@
-// sl-seam-audit (roadmap.md, M6 steps 6h, 10a and 10b): its scan of each translation unit's own text and of the sources
+// sl-seam-audit (roadmap.md, M6 steps 6h, 14a and 14b): its scan of each translation unit's own text and of the sources
 // it includes, its policy's entries, kinds and errors, and its report, on files written below the build directory with
 // a compile_commands.json of absolute and relative entries.
 #include "audit.hpp"

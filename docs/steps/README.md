@@ -1,14 +1,14 @@
 # Step specs
 
-A milestone with a step table is built one step at a time ([roadmap.md](../roadmap.md), How a step is built), and each step's spec is a file here, named by its milestone and step: `m6-9c2.md` is M6's step 9c2. A step's row in the roadmap's table is part of its spec, and links to its file. A spec is written before its step starts, in a document change of its own, and a gap its build finds is settled in the file.
+A milestone with a step table is built one step at a time ([roadmap.md](../roadmap.md), How a step is built), and each step's spec is a file here, named by its milestone and step: `m6-12b.md` is M6's step 12b. An overview of a group of steps is named by its first and last steps, as `m6-7a-to-7h.md` is, or by its topic where its steps are not one run, as `m6-presentation.md` is. A step's row in the roadmap's table is part of its spec, and links to its file. A spec is written before its step starts, in a document change of its own, and a gap its build finds is settled in the file.
 
-A built step's spec stays as it was built. It says what the step was to do and prove, not what the library does today: that is in the other documents, which each step changes in its own commit.
+A built step's spec stays as it was built, but for its step numbers ([Numbers before 2026-11-11](#numbers-before-2026-11-11)). It says what the step was to do and prove, not what the library does today: that is in the other documents, which each step changes in its own commit.
 
 Each spec is the whole of its step ([How a step is built](../roadmap.md#how-a-step-is-built)). "As emu64 does" names the function of that name in the decompilation's `src/static/libforest/emu64/emu64.c` (`seg2k0` is in `emu64_utility.c` beside it), on ac-decomp-sonar's `port` branch, which the step follows as its source reads; a test's expected values are worked out by hand from that source, never taken from a run of the code under test. Paths are sonarlib's unless they say otherwise.
 
 ## M6: first port, Animal Crossing
 
-The steps' rows, which say what each step proves and which are built, are in the table of steps in [roadmap.md](../roadmap.md#steps). An overview covers a group of steps: why the step was split, and what was found and decided for all of them. This list is in the order the steps are built, as that table is. A step it does not list is not specified yet: that table has its row, and its group's overview, if it has one, has what is decided for it so far.
+The steps' rows, which say what each step proves and which are built, are in the table of steps in [roadmap.md](../roadmap.md#steps). An overview covers a group of steps: why the step was split, and what was found and decided for all of them. Steps are numbered in the order they are built, and this list is in that order, as that table is. A step it does not list is not specified yet: that table has its row, and its group's overview, if it has one, has what is decided for it so far.
 
 | Step | Spec |
 |---|---|
@@ -45,39 +45,56 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 7g | [Indirect draws](m6-7g.md) |
 | 7h | [Uploads in the present's command buffer](m6-7h.md) |
 | 8 | [Compiling at import (dropped)](m6-8.md) |
-| 9a to 9f | [Presentation](m6-9a-to-9f.md), the overview |
+| 9a, 9b, 11a to 12g, 15b, 15c, 17a, 17b | [Presentation](m6-presentation.md), the overview |
 | 9a | [A frame's time at its submit, and measured runs at a display's rate](m6-9a.md) |
 | 9b | [Animal Crossing's identity and marks](m6-9b.md) |
-| 11a to 11d | [Playing and saving](m6-11a-to-11d.md), the overview |
-| 11a | [The player's platform](m6-11a.md) |
-| 11b | [Card files in the console's bytes](m6-11b.md) |
-| 11c | [Animal Crossing's saves](m6-11c.md) |
-| 11d | [Moving saves between the port and Dolphin](m6-11d.md) |
-| 9f0 | [The port's known faults](m6-9f0.md) |
-| 9f1 | [Replay scripts and the town replay](m6-9f1.md) |
-| 9f2a | [Deterministic windows](m6-9f2a.md) |
-| 9f2b | [Recording live input](m6-9f2b.md) |
-| 9f2c | [Saves in replays](m6-9f2c.md) |
-| 9f3a | [Interpolation off](m6-9f3a.md) |
-| 9f3b | [State hashes and dumps](m6-9f3b.md) |
-| 9c1 | [The window followed](m6-9c1.md) |
-| 9c2 | [The 3D views widened](m6-9c2.md) |
-| 9c3 | [The culling hook](m6-9c3.md) |
-| 9d1 | [The 2D's place and scale](m6-9d1.md) |
-| 9d2 | [The 2D marked](m6-9d2.md) |
-| 9e1 | [The picture's settings and supersampling](m6-9e1.md) |
-| 9e2 | [Samples at runtime](m6-9e2.md) |
-| 12a | [Specialized shaders](m6-12a.md) |
-| 10a to 10e | [The port's build links no GX front end](m6-10a-to-10e.md), the overview |
-| 10a | [The reference's own program](m6-10a.md) |
-| 10b | [`m_play`'s copies through the emu64 kit](m6-10b.md) |
-| 10c | [J2D through `kits/jsys`](m6-10c.md) |
-| 10b2 | [A dropped frame's copies](m6-10b2.md) |
-| 10d | [`JUTResFont` through `kits/jsys`](m6-10d.md) |
-| 9f3c | [Data that looks like a pointer](m6-9f3c.md) |
-| 10e | [The frame without the front end](m6-10e.md) |
-| 12b | [Specialized pipelines in the pipeline list](m6-12b.md) |
-| 9e3 | [Dynamic resolution](m6-9e3.md) |
-| 9f4a | [The town replay extended](m6-9f4a.md) |
-| 13a to 13g | [The native renderer](m6-13a-to-13g.md), the overview |
-| 13a | [Follow mode exact](m6-13a.md) |
+| 10a to 10d | [Playing and saving](m6-10a-to-10d.md), the overview |
+| 10a | [The player's platform](m6-10a.md) |
+| 10b | [Card files in the console's bytes](m6-10b.md) |
+| 10c | [Animal Crossing's saves](m6-10c.md) |
+| 10d | [Moving saves between the port and Dolphin](m6-10d.md) |
+| 11a | [The port's known faults](m6-11a.md) |
+| 11b | [Replay scripts and the town replay](m6-11b.md) |
+| 11c | [Deterministic windows](m6-11c.md) |
+| 11d | [Recording live input](m6-11d.md) |
+| 11e | [Saves in replays](m6-11e.md) |
+| 11f | [Interpolation off](m6-11f.md) |
+| 11g | [State hashes and dumps](m6-11g.md) |
+| 12a | [The window followed](m6-12a.md) |
+| 12b | [The 3D views widened](m6-12b.md) |
+| 12c | [The culling hook](m6-12c.md) |
+| 12d | [The 2D's place and scale](m6-12d.md) |
+| 12e | [The 2D marked](m6-12e.md) |
+| 12f | [The picture's settings and supersampling](m6-12f.md) |
+| 12g | [Samples at runtime](m6-12g.md) |
+| 13 | [Specialized shaders](m6-13.md) |
+| 14a to 14g | [The port's build links no GX front end](m6-14a-to-14g.md), the overview |
+| 14a | [The reference's own program](m6-14a.md) |
+| 14b | [`m_play`'s copies through the emu64 kit](m6-14b.md) |
+| 14c | [J2D through `kits/jsys`](m6-14c.md) |
+| 14d | [A dropped frame's copies](m6-14d.md) |
+| 14e | [`JUTResFont` through `kits/jsys`](m6-14e.md) |
+| 14f | [Data that looks like a pointer](m6-14f.md) |
+| 14g | [The frame without the front end](m6-14g.md) |
+| 15a | [Specialized pipelines in the pipeline list](m6-15a.md) |
+| 15b | [Dynamic resolution](m6-15b.md) |
+| 15c | [The town replay extended](m6-15c.md) |
+| 16a to 16g | [The native renderer](m6-16a-to-16g.md), the overview |
+| 16a | [Follow mode exact](m6-16a.md) |
+
+## Numbers before 2026-11-11
+
+Until 2026-11-11 a step kept the number it was first given, so steps put before others had numbers out of order. M6's steps after 9b were renumbered then in the order they were built, and the documents, the code's comments and the port's notes and tests use the new numbers. Commit messages and other records from before use the old ones:
+
+| Old | New |
+|---|---|
+| 11a, 11b, 11c, 11d | 10a to 10d |
+| 9f0, 9f1, 9f2a, 9f2b, 9f2c, 9f3a, 9f3b | 11a to 11g |
+| 9c1, 9c2, 9c3, 9d1, 9d2, 9e1, 9e2 | 12a to 12g |
+| 12a | 13 |
+| 10a, 10b, 10c, 10b2, 10d, 9f3c, 10e | 14a to 14g |
+| 12b, 9e3, 9f4a | 15a to 15c |
+| 13a to 13g | 16a to 16g |
+| 9f4b, 9f4c | 17a, 17b |
+
+The overviews `m6-9a-to-9f.md`, `m6-11a-to-11d.md`, `m6-10a-to-10e.md` and `m6-13a-to-13g.md` became `m6-presentation.md`, `m6-10a-to-10d.md`, `m6-14a-to-14g.md` and `m6-16a-to-16g.md`.

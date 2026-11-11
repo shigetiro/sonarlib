@@ -1,5 +1,5 @@
 // Dynamic resolution's numbers: the drawn size, the clock's polls, spans and reports, and the controller against
-// reports of the tests' own, with its two cases worked by hand in docs/steps/m6-9e3.md.
+// reports of the tests' own, with its two cases worked by hand in docs/steps/m6-15b.md.
 #include "render/dynamic_resolution.hpp"
 
 #include "sl_test.hpp"

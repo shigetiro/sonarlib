@@ -14,7 +14,7 @@
    (sl_render_widening, taken once as a task begins) where the list draws into the scene's view while the mark's
    column is the center, and as emu64 tests it everywhere else.
    A G_DL list the game built for GX, which emu64 hands GXCallDisplayList, is decoded as data through formats/gx
-   (step 10b): its EFB copies to textures become core's copies, each in a view of its own after the frame's draws so
+   (step 14b): its EFB copies to textures become core's copies, each in a view of its own after the frame's draws so
    far, into a copy target kept for the copy's memory (texture.h), and the draws after it start a new view. A list
    that does anything else, draws, sets other registers, copies to the XFB or clears, is refused whole. On a display
    wider than the frame, a frame copy, a copy of the whole frame that is not halved, copies the display's columns,
@@ -44,7 +44,7 @@ typedef struct sl_emu64_stats {
     uint64_t recompiles;               /* of those, after a write or a changed hash */
     uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and lists compiled transiently */
     uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them (step 4a) */
-    uint64_t refused;        /* step 4's other counts: aborts, bounds, stack overflows, loads past 127; and step 10b's
+    uint64_t refused;        /* step 4's other counts: aborts, bounds, stack overflows, loads past 127; and step 14b's
                                 GX lists refused, and copies core or the copy target refused */
     uint64_t view_overflows; /* views past max_views, the clear's view each time it is refused */
     /* closes with nothing open, part markers outside every owner or out of range, anchor markers whose w1 is no

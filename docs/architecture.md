@@ -11,7 +11,7 @@
    dolphin_os · vi · pad · hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · sead · mldev
    card
         │
- gx-frontend      transitional GX front end, linked only by ports with listed seam files, and by tests (D20)
+ gx-frontend      the GX front end: a test reference and a porting aid, in no player's build (D20)
         │
  formats/         console data formats, no runtime state of their own
    gx (texture, display-list and material decoders, FIFO logs) · thp (video)
@@ -41,16 +41,10 @@ formats/<name>/     each format module: include/sonar/<name>/ (its public C head
                     display-list, texture and material decoders, mesh builder, FIFO-log reader and the texture
                     cache that makes GX textures native ones (sonar::fmt_gx); disc reads GameCube disc images
                     (sonar::fmt_disc); card reads and writes GameCube card images and GCI files (sonar::fmt_card)
-kits/<name>/        each kit: include/sonar/<name>/, src/, tests/; dolphin_os binds the Dolphin SDK's OS objects to
-                    core os (sonar::kit_dolphin_os); card is the console card library's virtual memory card, each
-                    file a GCI in the save store (sonar::kit_card); emu64 keeps the N64 state Animal Crossing's
-                    emu64 keeps, gives each draw the cached native material emu64's GX state draws as, and
-                    keeps its tiles and palettes as native textures (sonar::kit_emu64); jsys records JSystem's
-                    J2D and JUTResFont's text as core's views and frame meshes, and JFWDisplay's clear as a
-                    view (sonar::kit_jsys); jaudio renders the JAudio DSP microcode (sonar::kit_jaudio); vi puts
-                    the SDK's video library on the runtime's retrace clock (sonar::kit_vi); pad puts its pad
-                    library on input (sonar::kit_pad)
-shaders/            HLSL sources, compiled offline for every backend
+kits/<name>/        each kit: include/sonar/<name>/, src/, tests/, built as sonar::kit_<name>; the kits built so
+                    far are listed under Module responsibilities
+shaders/            HLSL sources of the fixed shaders, compiled offline for every backend, and until M6 step 16f
+                    the classic materials' general shader (D11, D47)
 tools/              import framework (sonar::import), Dolphin capture, seam audit, schema converter
                     (sl-schema), package list, verify and extract (sl-package), symbol manifest (sl-symbols),
                     state-dump compare (sl-dump-compare), disc verify and extract (sl-disc), input recordings
@@ -86,7 +80,16 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
 | `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |
 | `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
-| `kits/*` | Replacing a middleware library's hardware-facing backend with core calls. `kits/card` does the same for the console's memory card, `kits/dolphin_os` binds the SDK's OS objects to core `os` (D41), `kits/vi` puts the SDK's video library on the runtime's retrace clock and `kits/pad` its pad library on `input` (D44), `kits/emu64` keeps emu64's combine mode, othermode, geometry mode, colors, fog and lights and gives each draw the native material emu64's GX state draws as, through core's material cache, and keeps its tiles and palettes as native textures through `formats/gx`'s texture cache, `kits/jsys` records JSystem's J2D, its port and its quads and lines, and `JUTResFont`'s glyphs, in runs on their pages, as core's views and frame meshes in materials of its own, the pages native textures through `formats/gx`'s texture cache, a format module it declares, and `JFWDisplay`'s clear of the frame as a view at the EFB format's precision, and `kits/jaudio` renders the DSP microcode JAudio drove. | The middleware's own logic, which stays as the decompilation wrote it |
+| `kits/*` | Replacing the hardware-facing backend of a middleware or SDK library with core calls, for every game that uses it | The middleware's own logic, which stays as the decompilation wrote it |
+
+The kits built so far:
+
+- **`dolphin_os`** binds the Dolphin SDK's OS objects to core `os`: its message queues, threads, mutexes, conditions, alarms, interrupt state, time base, settings, reset and main memory (D41).
+- **`vi`** puts the SDK's video library on the runtime's retrace clock, and **`pad`** its pad library on `input` (D44).
+- **`emu64`** replaces Animal Crossing's emu64, its F3DEX2 interpreter. It keeps the N64 state emu64 keeps: the combine mode, othermode, geometry mode, colors, fog and lights. It compiles display lists into programs and core models at first use, records each frame's lists as instances of them (D43), gives each draw the native material emu64's GX state draws as, through core's material cache, and keeps its tiles and palettes as native textures through `formats/gx`'s texture cache.
+- **`jsys`** records JSystem's J2D (its port, quads and lines) and `JUTResFont`'s glyphs, in runs on their pages, as core's views and frame meshes in materials of its own, the pages native textures through `formats/gx`'s texture cache, a format module it declares. It records `JFWDisplay`'s clear of the frame as a view at the EFB format's precision.
+- **`jaudio`** renders the DSP microcode JAudio drove on the host, and lays out JAudio1's banks and wave sets and jaudio_NES's audio ROM as the host's structures ([audio.md](audio.md), Kits).
+- **`card`** is the console card library's virtual memory card, each file a GCI in the save store. Its views give the game its files in the host's layout, and its store API reads and changes the cards outside a running game, for `sl-card`.
 
 ## Public API conventions
 
@@ -121,6 +124,20 @@ sl_texture tex = sl_texture_create(&(sl_texture_desc){
 | Workers | Asset loading, texture transcoding, pipeline compilation, frame preparation | Job system from `base` |
 
 The game thread and the main thread meet at one point: frame submission. The game ends a tick by submitting its recorded frame. The presenter keeps the two latest frames and renders as many presented frames from them as the display needs. Neither thread waits on the other, except when the presenter has no new frame and interpolation is off. A port's goldens and measured runs are the other exception ([validation.md](validation.md), Port goldens and Performance budgets): there the game thread waits for the main thread, in `sl_goldens_frame` while a scene's frame is captured, or in `sl_measure_frame` after each submit until that frame is presented, once or at each of the display's times in its tick, so that the run is the same every time.
+
+## A frame's path
+
+Drawing is retained ([decisions.md](decisions.md) D9, D43): what the middleware draws becomes the library's objects once, and each tick records instances of them and the values that change.
+
+1. **Once.** The player's build converts the game's textures and data to native formats at import (D16, D38). A kit compiles its middleware's models into core meshes, materials and models, at import where the data is in the game's files, or at first use where the executable holds it or the game builds it, found again by content. A classic material is an immutable object made from a TEV-equivalent description (D10).
+2. **Each tick, on the game thread.** The game runs its tick as the console's CPU did, and its kits record the frame: views, instances of models with stable identities, transforms, the values that change per object, and the few vertex streams game code writes every frame. The game thread submits the frame and goes on.
+3. **After the submit, on a worker.** The frame is sorted, batched and resolved into a render list of pipelines, bindings and buffer offsets (D32).
+4. **Each present, on the main thread.** The presenter blends the two latest frames at the display's time and encodes the render list into the main target, at the render resolution: the logical display times the render scale. The post chain scales the target to the window, and the 2D layer's views draw in the window at its own resolution ([rendering.md](rendering.md), Logical coordinates, resolution and widescreen).
+
+The GPU's cost is to follow the pixels drawn and each material's own work. Two parts of the path do not yet, and M6's steps 16a to 16g change them ([steps/m6-16a-to-16g.md](steps/m6-16a-to-16g.md)):
+
+- **Classic materials are interpreted.** One general shader runs any material's TEV stages for every pixel, and the vertex shaders run its texture coordinate generators and lighting channels for every vertex, from words in a buffer. Step 13's specialized shaders let a driver fold those words, but keep the interpreter's code. Steps 16b to 16f replace it with a vertex and a fragment shader that core writes for each material when it is made, from a generic material IR, and delete the general shader (D47).
+- **A followed window draws past its size.** While the render scale follows the window, it is the smallest whole scale whose target covers the window, so a window of 1920 × 1080 draws 2562 × 1440. Step 16a makes the followed target the window's box.
 
 ## Build and dependencies
 

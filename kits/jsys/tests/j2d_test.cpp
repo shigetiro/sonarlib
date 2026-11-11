@@ -1,4 +1,4 @@
-// J2D's kit (step 10c) on the null sink: a quad's view, mesh and draw, the position matrix, lines, ports that draw
+// J2D's kit (step 14c) on the null sink: a quad's view, mesh and draw, the position matrix, lines, ports that draw
 // nothing, the last port drawn under, the fill rule with the fader's own port and five that keep the 2D's marks,
 // the blends' materials, core's refusals, the arguments and the stats. Each expected value is worked by hand from
 // J2DGrafContext.cpp and J2DOrthoGraph.cpp in the Animal Crossing decompilation and the step's rules.

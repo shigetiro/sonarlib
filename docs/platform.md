@@ -89,7 +89,7 @@ ticks 2000
 
 `sl-replay show <recording>` prints a recording of version 1 or 2 as text: the version, the port count and the counts of ticks, retraces and events; then each start chunk (`program`, `packages` and a `package` line each, `calendar`, `sets` and a `set` line each, `port-data`, `saves` and a `save <name> <size> hash <hash>` line each, the hash `sl_hash64` of the save's container bytes in 16 hex digits); then a line an event, `event <n> tick <t> retrace <r> port <p> <control> down|up`, an axis with its value and a connection with its profile, and `settings tick <t> <key>=<value>` for each setting changed at a boundary. An event's tick and retrace are the first that published it. It exits 1 for bytes that are not a recording or a version it doesn't read.
 
-A replay plays in a window as it does headless, paced ([roadmap.md](roadmap.md), step 9f2a). A window run's input is recorded live from step 9f2b, which a [device script](#device-scripts) drives in tests. From step 9f2c a recording carries the saves of the store the port gives `sl_input_record_start`, as they were at the start, and `sl_input_replay_import_saves` seeds a replay's memory store from them ([Saves](#the-save-store)).
+A replay plays in a window as it does headless, paced ([roadmap.md](roadmap.md), step 11c). A window run's input is recorded live from step 11d, which a [device script](#device-scripts) drives in tests. From step 11e a recording carries the saves of the store the port gives `sl_input_record_start`, as they were at the start, and `sl_input_replay_import_saves` seeds a replay's memory store from them ([Saves](#the-save-store)).
 
 ### Device scripts
 
@@ -413,7 +413,7 @@ The library's settings so far, each registered by the call that binds it, which 
 | `sonar.video.sharpness` | 1 to 100 percent, 87 by default: the strength of sharpening | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.supersampling` | 1 to 4: draws the game at this many times the window's resolution a side and averages it down, 1 off ([rendering.md](rendering.md), Supersampling) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.msaa` | off, 2x, 4x, 8x: smooths the edges of shapes as they are drawn, with this many samples a pixel, or the most below it the GPU has ([rendering.md](rendering.md), Multisampling) | next presented frame | `sl_window_settings_bind` |
-| `sonar.video.specialized_shaders` | on or off, on by default: on a GPU that takes SPIR-V, draws each classic material by the general shader specialized to its words, compiled in the background; off draws them all by the general shader as it is, the same picture for more of the GPU's time ([rendering.md](rendering.md), Specialized shaders). M6 step 13f removes it with the general shader | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.specialized_shaders` | on or off, on by default: on a GPU that takes SPIR-V, draws each classic material by the general shader specialized to its words, compiled in the background; off draws them all by the general shader as it is, the same picture for more of the GPU's time ([rendering.md](rendering.md), Specialized shaders). M6 step 16f removes it with the general shader | next presented frame | `sl_window_settings_bind` |
 | `sonar.audio.volume` | 0 to 100; the output gain is its square | at once | `sl_audio_settings_bind`, after `sl_init` |
 | `sonar.input.rumble` | 0 to 100, every port's rumble strength | at once | `sl_input_settings_bind`, after `sl_input_init` |
 

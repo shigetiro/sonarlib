@@ -1,4 +1,4 @@
-// sl-replay (platform.md, Replay scripts; roadmap.md, M6 steps 9f1 and 9f2b): an input recording built from a
+// sl-replay (platform.md, Replay scripts; roadmap.md, M6 steps 11b and 11d): an input recording built from a
 // script, a text file of a controller's connections, presses and moves, each at a retrace, and a recording shown
 // as text. The recording is SLIR version 2 with an empty start block (src/core/input/replay.hpp), written by the
 // input module's own RecordWriter, with each event placed where live input places an event at that retrace's

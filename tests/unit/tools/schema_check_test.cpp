@@ -1,4 +1,4 @@
-// sl-schema's coverage check (roadmap.md, M6 step 11c): tools/schema/dwarf_check.py on schema_check.schema and its
+// sl-schema's coverage check (roadmap.md, M6 step 10c): tools/schema/dwarf_check.py on schema_check.schema and its
 // faults (schema_faults/) against schema_check.h's structures in this test's own DWARF, and sl-schema --describe of
 // schema_test.schema against the description worked out by hand.
 #include "fs_test_util.hpp"

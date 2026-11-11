@@ -205,7 +205,7 @@ if(SONAR_WITH_SDL3)
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
     sl_add_test(gpu_gx_textures TIER gpu SOURCES gpu/gx_texture_test.cpp LIBRARIES sonar::fmt_gx sonar::kit_emu64)
-    # JUTResFont's glyphs through the jsys kit (step 10d), against values worked by hand at RGBA8 and RGBA6.
+    # JUTResFont's glyphs through the jsys kit (step 14e), against values worked by hand at RGBA8 and RGBA6.
     sl_add_test(gpu_jsys_text TIER gpu SOURCES gpu/jsys_text_test.cpp LIBRARIES sonar::kit_jsys)
     if(TARGET gpu_render)
         target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")

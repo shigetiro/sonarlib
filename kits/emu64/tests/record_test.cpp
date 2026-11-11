@@ -1320,7 +1320,7 @@ TEST_CASE("kit emu64 record: each draw is labeled with its command's address, an
 
 namespace {
 
-// Step 10b's GX lists. LOAD_BP_REG's word for a BP write.
+// Step 14b's GX lists. LOAD_BP_REG's word for a BP write.
 uint32_t bp(uint32_t reg, uint32_t value) { return reg << 24 | value; }
 
 // The list Animal Crossing's copy_efb_to_texture builds (m_play.c), as formats/gx's copy test writes it:
@@ -1557,7 +1557,7 @@ TEST_CASE("kit emu64 record: a GX list that does anything but copy, or cannot co
     CHECK(refused(gx_bytes(efb_with({bp(0x52, 0x010843)})), 64)); // a copy that clears
     CHECK(refused(gx_bytes(efb_with({bp(0x52, 0x014043)})), 64)); // a copy to the XFB
     CHECK(refused(gx_bytes(efb_with({bp(0x4D, 0)})), 64));        // a stride of 0: nothing to copy
-    // Cut at 32 bytes, inside the source's write, as the port's FIFO save gave it before 10b: a decode error.
+    // Cut at 32 bytes, inside the source's write, as the port's FIFO save gave it before 14b: a decode error.
     CHECK(refused(gx_bytes(efb_to_texture), 32));
     memory.refuse = true; // the memory callback refuses the texture's bytes
     CHECK(refused(gx_bytes(efb_to_texture), 64));

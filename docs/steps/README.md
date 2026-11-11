@@ -74,3 +74,4 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 10c | [J2D through `kits/jsys`](m6-10c.md) |
 | 10b2 | [A dropped frame's copies](m6-10b2.md) |
 | 10d | [`JUTResFont` through `kits/jsys`](m6-10d.md) |
+| 9f3c | [Data that looks like a pointer](m6-9f3c.md) |

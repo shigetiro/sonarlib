@@ -157,6 +157,8 @@ bool SwapchainTarget::read_pixels(void* out, uint32_t row_bytes) {
 }
 
 void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
+    if (overlay_)
+        overlay_->begin_draw(); // submitted() follows, after the submit
     if (image_ && overlay_ && overlay_->draw_image(cmd, image_, target, width, height)) {
         // drawn through the overlay
     } else if (image_) {

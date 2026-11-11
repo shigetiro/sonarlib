@@ -35,6 +35,9 @@ Letterbox letterbox(uint32_t src_width, uint32_t src_height, uint32_t dst_width,
 // What a swapchain draws over its image each present, and may draw the image with. Main thread.
 class SwapchainOverlay {
   public:
+    // A present begins drawing into a swapchain image: draw_image, when the target has an image, and draw_over
+    // follow, then submitted always.
+    virtual void begin_draw() {}
     // Records drawing image letterboxed into target, a swapchain image of width x height pixels, with the bars
     // black, in cmd, which presents it. False to leave it to the swapchain, which blits it with linear filtering.
     virtual bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
@@ -49,7 +52,7 @@ class SwapchainOverlay {
     // Records drawing into target, a swapchain image of width x height pixels that holds the letterboxed image,
     // in cmd, which presents it. Draws nothing to leave the image as it is.
     virtual void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) = 0;
-    // After the present's draw_over: whether its cmd was submitted.
+    // After the present's draw_over: whether its cmd was submitted. Follows each begin_draw.
     virtual void submitted(bool ok) { (void)ok; }
 
   protected:

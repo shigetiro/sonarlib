@@ -1278,7 +1278,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void texture_destroyed(uint32_t id) override;
     void submitted(Frame& frame, const Resources& resources) override;
     void prepare(const Frame& frame) override;
+    void fit_target() override;
     void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) override;
+    void draw_unpresented(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result read_motion(void* out, uint32_t row_bytes) override;
     sl_result wait_gpu(uint64_t* gpu_ns) override;
@@ -1315,8 +1317,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
     void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
+    // A window's present, from its first call here to submitted(), holds the draw lock: the main target's textures
+    // cycle when a main pass begins, and draw_layer shares the records, the staging and view_draws_ with the draws.
+    // Main thread.
+    void begin_draw() override { draw_mutex_.lock(); }
     // The window's command buffer, holding any copies draw_layer recorded, was submitted or not. Main thread.
-    void submitted(bool ok) override { staged_done(ok); }
+    void submitted(bool ok) override {
+        staged_done(ok);
+        draw_mutex_.unlock();
+    }
     bool target_size(uint32_t& width, uint32_t& height) const override {
         sl_target_layout layout{};
         (void)target_layout(layout);
@@ -1556,6 +1565,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void refs_lost(const Frame& frame, const char* problem);
     void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
     bool finish_presents();
+    // A present's drawing, and a frame's drawn unpresented, into the main target, in cmd, null when it cannot be
+    // drawn: the staged copies, the views up to `views` and their copies, then the fenced submit, numbered with
+    // the presents. Only a presented frame copies its pair's previous particles. Holding draw_mutex_.
+    void draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
+                   bool presented);
     // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
     // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
     // A matched particle set blends from the previous records copied for the pair.
@@ -1799,8 +1813,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<bool> rescaled_{false};   // the scale changed since init, so copy targets may be rescaled
     Vector<ScaledCopy> scaled_copies_;    // by handle index; main thread
     Vector<gpu::Texture*> retired_;       // replaced by rescaling, released after the frame's submit
-    std::mutex destroyed_mutex_;          // guards destroyed_copies_
-    Vector<uint32_t> destroyed_copies_;   // copy targets destroyed since the last present, once rescaled_
+    // Serializes what records the main target or the shared draw state: present() and read_pixels(),
+    // read_motion() and wait_gpu() on the main thread, draw_unpresented() on the main or the game thread, and each
+    // window's present from begin_draw() to submitted(). After the renderer's present lock, never before it.
+    std::mutex draw_mutex_;
+    std::mutex destroyed_mutex_;        // guards destroyed_copies_
+    Vector<uint32_t> destroyed_copies_; // copy targets destroyed since the last present, once rescaled_
     // The copies of new textures' levels and meshes' ranges to the GPU: staged by the game thread as each is made,
     // their bytes at multiples of level_alignment, and recorded by the main thread at the start of the next command
     // buffer it records, the present's or a window's, through one transfer buffer.
@@ -1912,7 +1930,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Buffer* previous = nullptr;         // with motion vectors, half data's size; else null
         gpu::TransferBuffer* transfer = nullptr; // data's, then previous's at capacity
         uint32_t capacity = 0;                   // bytes of data, and of the transfer buffer for it
-        bool ready = false;                      // the frame presented last's are in them
+        bool ready = false;                      // the frame drawn last's are in them
+        uint64_t serial = 0;                     // the frame copy_transforms last copied, or tried to; 0: none
     };
     SkinTransforms skin_transforms_;
     std::atomic<bool> skin_logged_{false};
@@ -3588,6 +3607,8 @@ void GpuSink::refs_lost(const Frame& frame, const char* problem) {
 // skinned draws read, ahead of its draws.
 void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current) {
     SkinTransforms& t = skin_transforms_;
+    t.ready = false;
+    t.serial = frame.serial;
     if (skin_refs_[current.slot].count == 0)
         return;
     // Each transform's rows, then its normal matrix's; the last present's alone.
@@ -4176,6 +4197,7 @@ bool GpuSink::finish_presents() {
 }
 
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) {
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
     const bool finished = finish_presents();
     // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;
@@ -4190,6 +4212,12 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
                                                                                              : frame.alpha;
     blended_serial_ = frame.serial;
     blended_alpha_ = frame.alpha;
+    // A present whose wait failed is not drawn, its fence left for the next to wait for.
+    draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, frame.view_count, true);
+}
+
+void GpuSink::fit_target() {
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
@@ -4241,9 +4269,40 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         }
         destroyed_copies_.clear();
     }
-    skin_transforms_.ready = false; // until this present copies the frame's
-    // A present whose wait failed is not drawn, its fence left for the next to wait for.
-    gpu::CommandBuffer* cmd = finished ? device_->acquire_command_buffer() : nullptr;
+}
+
+void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& current) {
+    // The main target's views up to the last that holds a copy the sink took: the views after it write nothing a
+    // copy reads.
+    uint32_t views = 0;
+    for (uint32_t c = 0; c < frame.copy_count; ++c)
+        if (current.copy_ok[c])
+            views = std::max(views, std::min(frame.copies[c].view.id, frame.view_count));
+    if (views == 0)
+        return;
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    const bool finished = finish_presents();
+    // Drawn as itself, nothing blending, then the last present's again: each window's 2D layer, the next present's
+    // vertex blend and its previous particles read them. The target is the last fit_target()'s: at a present, the
+    // one that present draws into.
+    const sl_resolved_frame layer_frame = layer_frame_;
+    const Frame* const layer_current = layer_current_;
+    const Frame* const layer_previous = layer_previous_;
+    const BlendUniforms blend = blend_;
+    layer_frame_ = frame;
+    layer_current_ = &current;
+    layer_previous_ = nullptr;
+    blend_.alpha = blend_.shown_alpha = 1.0f;
+    draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, views, false);
+    layer_frame_ = layer_frame;
+    layer_current_ = layer_current;
+    layer_previous_ = layer_previous;
+    blend_ = blend;
+}
+
+void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
+                        bool presented) {
+    skin_transforms_.ready = false; // until this draw copies the frame's
     gpu::RenderPass* pass = nullptr;
     const bool keep = frame.copy_count != 0;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
@@ -4263,12 +4322,13 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     if (cmd) {
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
-        copy_previous_particles(cmd, frame);
+        if (presented)
+            copy_previous_particles(cmd, frame);
         copy_transforms(cmd, frame, current);
         if (!is_ready)
             view_draws_.clear();
         recorded = begin_records(frame.view_count);
-        for (uint32_t v = 0; recorded && v < frame.view_count; ++v) {
+        for (uint32_t v = 0; recorded && v < views; ++v) {
             const sl_view_desc& view = frame.views[v];
             if (view.target != SL_TARGET_MAIN || !drawable(view))
                 continue; // the 2D layer's are drawn in each window; the others were reported at submit
@@ -4292,7 +4352,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     }
 
     const float full_h = static_cast<float>(target_height_);
-    for (uint32_t v = 0; v < frame.view_count; ++v) {
+    for (uint32_t v = 0; v < views; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
             continue;
@@ -5040,6 +5100,9 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
     // cmd (submitted).
     if (!record_staged(cmd))
         return;
+    // A frame drawn unpresented since the present left its own transforms for skinned draws: the present's again.
+    if (skin_transforms_.serial != frame.serial)
+        copy_transforms(cmd, frame, *layer_current_);
     // The letterbox holds display_width_ x height_ logical pixels. The layer's views write their own records, which
     // the window's command buffer copies before its pass.
     const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
@@ -5096,6 +5159,7 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t
 }
 
 sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
     if (row_bytes != 0 && row_bytes < target_width_ * 4)
         return SL_ERROR_INVALID_ARGUMENT;
     gpu::TextureRegion region{};
@@ -5107,6 +5171,7 @@ sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
 }
 
 sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
     if (!motion_)
         return SL_ERROR_UNSUPPORTED;
     const uint32_t row = row_bytes ? row_bytes : target_width_ * 8;
@@ -5133,6 +5198,7 @@ sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
 }
 
 sl_result GpuSink::wait_gpu(uint64_t* gpu_ns) {
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
     // Every present the GPU was not found to have finished; those found finished have.
     gpu::Fence* fences[presents_in_flight];
     uint32_t count = 0;

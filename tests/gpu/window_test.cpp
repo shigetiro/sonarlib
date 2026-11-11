@@ -1,9 +1,10 @@
-// Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform
-// window opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the
-// sink, the 2D layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post
-// chain's upscales and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame
-// presented as it was rendered with interpolation off, and the main target following the window bound to the
-// settings: its aspect, its render scale, the post chain, supersampling and specialized shaders. Needs a GPU.
+// Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform window
+// opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the sink, the 2D
+// layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post chain's upscales
+// and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame presented as it was
+// rendered with interpolation off, a game thread's frames that copy running their copies while the window presents a
+// third of them, and the main target following the window bound to the settings: its aspect, its render scale, the post
+// chain, supersampling and specialized shaders. Needs a GPU.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -748,6 +749,152 @@ TEST_CASE("gpu window: interpolation off presents each frame as it was rendered"
         CHECK_EQ(serials[first + i], uint64_t{2} + k);
         CHECK(shown[first + i] == reference[k]);
     }
+}
+
+namespace {
+
+// Frames that copy (rendering.md, Copies): frame X(k) draws a quad in a color of its own k over a clear and copies its
+// view into a copy target; frame Y draws that target across the whole frame, point sampled, and copies nothing.
+struct CopyScene {
+    sl_mesh square;
+    sl_mesh whole;
+    sl_material material;
+    sl_texture copied;
+};
+
+CopyScene copy_scene() {
+    static const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                     {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    // The whole frame, its texture's top row at the top.
+    const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                              -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    sl_mesh_desc desc{};
+    desc.vertex_count = 6;
+    desc.vertex_stride = 20;
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.vertices = vertices;
+    const sl_mesh whole = sl_mesh_create(&desc);
+    REQUIRE(whole.id != 0);
+    sl_texture_desc texture{};
+    texture.width = texture.height = size;
+    texture.format = SL_TEXTURE_RGBA8;
+    texture.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copied = sl_texture_create(&texture);
+    REQUIRE(copied.id != 0);
+    return {quad(-0.5f, -0.5f, 0.5f, 0.5f), whole, opaque(), copied};
+}
+
+sl_result submit_copying(const CopyScene& scene, uint32_t k) {
+    sl_frame* frame = sl_frame_begin();
+    if (!frame)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const sl_view_desc main = view({0.0f, 0.0f, 0.25f, 1.0f});
+    const sl_view v = sl_frame_view(frame, &main);
+    const float t = static_cast<float>(k) / 64.0f;
+    sl_draw_desc desc{};
+    desc.mesh = scene.square;
+    desc.material = scene.material;
+    desc.color = {t, 1.0f - t, 0.5f, 1.0f};
+    sl_copy_desc copy{};
+    copy.view = v;
+    copy.texture = scene.copied;
+    copy.format = SL_COPY_RGBA8;
+    if (sl_frame_draw(frame, v, &desc) != SL_OK || sl_frame_copy(frame, &copy) != SL_OK)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return sl_frame_submit(frame);
+}
+
+sl_result submit_copied(const CopyScene& scene) {
+    sl_frame* frame = sl_frame_begin();
+    if (!frame)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const sl_view_desc main = view({0.0f, 0.0f, 0.0f, 1.0f});
+    const sl_view v = sl_frame_view(frame, &main);
+    sl_texture_binding binding{};
+    binding.texture = scene.copied;
+    binding.sampler.min_filter = binding.sampler.mag_filter = SL_FILTER_NEAREST;
+    sl_draw_desc desc{};
+    desc.mesh = scene.whole;
+    desc.material = scene.material;
+    desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    desc.textures = &binding;
+    desc.texture_count = 1;
+    if (sl_frame_draw(frame, v, &desc) != SL_OK)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return sl_frame_submit(frame);
+}
+
+} // namespace
+
+TEST_CASE("gpu window: a game thread's frames that copy, presented at a third of their rate, run their copies") {
+    constexpr uint32_t frames = 120, last = frames / 2; // X(0) to X(59) in the run, X(60) after it
+    // The reference: X(60), then Y, each presented at alpha 1 after its submit, by one thread.
+    const auto reference = [] {
+        Library lib;
+        Library::start_render();
+        const sl_window window = virtual_window(size, size);
+        const CopyScene scene = copy_scene();
+        REQUIRE_EQ(submit_copying(scene, last), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        present(window);
+        REQUIRE_EQ(submit_copied(scene), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        present(window);
+        const Pixels shown(window, size, size);
+        CHECK(!near(shown.at(size / 2, size / 2), {0, 0, 0, 255}));
+        sl_texture_release(scene.copied);
+        return shown;
+    }();
+
+    // The run: the game thread submits X and Y in turn, at most two presents ahead of the main thread, which presents
+    // through the window at alpha 0.5 once for each three frames submitted.
+    Library lib;
+    Library::start_render();
+    const sl_window window = virtual_window(size, size);
+    const CopyScene scene = copy_scene();
+    std::atomic<uint32_t> submitted{0}, presented{0};
+    std::atomic<bool> failed{false}, stop{false};
+    {
+        std::thread game([&] {
+            for (uint32_t i = 0; i < frames && !stop.load(); ++i) {
+                while (i >= 3 * (presented.load() + 2) && !stop.load())
+                    std::this_thread::yield();
+                if ((i % 2 ? submit_copied(scene) : submit_copying(scene, i / 2)) != SL_OK)
+                    failed.store(true);
+                submitted.store(i + 1);
+            }
+        });
+        const uint64_t deadline = sl_time_now_ns() + 10'000'000'000ull;
+        while (presented.load() < frames / 3 && sl_time_now_ns() < deadline) {
+            if (submitted.load() < 3 * (presented.load() + 1)) {
+                std::this_thread::yield();
+                continue;
+            }
+            CHECK_EQ(sl_window_pump(), SL_OK);
+            CHECK(sl_window_frame_begin(window) != 0);
+            CHECK_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+            CHECK_EQ(sl_window_present(window, 0.5f), SL_OK);
+            presented.fetch_add(1);
+        }
+        stop.store(true);
+        game.join();
+    }
+    CHECK(!failed.load());
+    CHECK_EQ(submitted.load(), frames);
+    CHECK_EQ(presented.load(), frames / 3);
+
+    // The last pair, presented at alpha 1: X(60)'s copy ran, so the window shows the reference.
+    REQUIRE_EQ(submit_copying(scene, last), SL_OK);
+    REQUIRE_EQ(submit_copied(scene), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    present(window);
+    CHECK(Pixels(window, size, size) == reference);
+    sl_render_stats st;
+    sl_render_get_stats(&st);
+    CHECK(st.frames_drawn_unpresented > 0);
+    CHECK_EQ(st.problems, 0u);
+    sl_texture_release(scene.copied);
 }
 
 // ---- The window followed --------------------------------------------------------------------------------------------

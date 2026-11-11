@@ -1383,7 +1383,9 @@ SL_API void sl_frame_snap_all(sl_frame* frame);
 SL_API sl_result sl_xform_forget(uint64_t owner);
 
 /* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first
-   (the sink), then leaves a worker to prepare it for presenting. The frame pointer is invalid afterwards.
+   (the sink), then leaves a worker to prepare it for presenting. The frame it replaces, when that holds a copy and
+   no present has shown it or run its copies, is drawn unpresented first, so its copies run: the submit then waits
+   for any present running (rendering.md, Copies). The frame pointer is invalid afterwards.
    SL_ERROR_INVALID_ARGUMENT for a frame that is not the one being recorded. Game thread. */
 SL_API sl_result sl_frame_submit(sl_frame* frame);
 
@@ -1455,9 +1457,11 @@ typedef struct sl_resolved_frame {
 /* Takes the two latest submitted frames, blends the newer with the older at alpha (time-and-interpolation.md)
    and hands the result to the sink, which presents it. Out, when not NULL, receives the result. With one frame
    submitted so far it shows that frame unblended, and once a tick has begun since the latest frame's submit (a
-   load, a stall) it holds that frame at alpha 1 until another arrives. The GPU sink lets at most three presents be
-   unfinished on the GPU: while the third before this one is, the present first waits for it (sl_render_stats'
-   gpu_waits). A window's present waits for its own frames in flight, so with a window none waits here.
+   load, a stall) it holds that frame at alpha 1 until another arrives. When the older frame holds a copy and was
+   never shown, the present first draws it unpresented, so its copies run (rendering.md, Copies). The GPU sink lets
+   at most three presents be unfinished on the GPU, frames drawn unpresented among them: while the third before this
+   one is, the present first waits for it (sl_render_stats' gpu_waits). A window's present waits for its own frames
+   in flight, so with a window none waits here.
    SL_ERROR_NOT_FOUND before the first submit, SL_ERROR_NOT_INITIALIZED while stopped. Never allocates. Main
    thread. */
 SL_API sl_result sl_render_present(float alpha, sl_resolved_frame* out);
@@ -1489,8 +1493,8 @@ typedef struct sl_render_stats {
     uint64_t begin_wait_ns;
     uint32_t models; /* alive, counting those pending release */
     /* What the GPU sink encoded for the frames' draws, at every present: the main target's views at each
-       sl_render_present, the 2D layer's at each window present that draws it. Not clears, copies, the post chain or
-       the overlay. 0 on the null sink. */
+       sl_render_present and each frame drawn unpresented (frames_drawn_unpresented), the 2D layer's at each window
+       present that draws it. Not clears, copies, the post chain or the overlay. 0 on the null sink. */
     uint64_t draws;      /* draws drawn, each once however many passes or calls draw it */
     uint64_t draw_calls; /* draw commands, each pass of each; an indirect one once, however many it draws */
     uint64_t pipeline_binds;
@@ -1498,8 +1502,8 @@ typedef struct sl_render_stats {
     uint64_t texture_binds; /* texture and sampler bindings, each call once */
     uint64_t storage_binds; /* storage buffer bindings, each call once */
     uint64_t uniform_pushes;
-    /* GPU sink presents that waited for the GPU, the third present before them unfinished (sl_render_present), and
-       how long they waited. 0 on the null sink. */
+    /* GPU sink presents, and frames drawn unpresented, that waited for the GPU, the third before them unfinished
+       (sl_render_present), and how long they waited. 0 on the null sink. */
     uint64_t gpu_waits;
     uint64_t gpu_wait_ns;
     /* Pipeline lists the GPU sink wrote, during the run and at a shutdown, counted as each write succeeds
@@ -1510,6 +1514,10 @@ typedef struct sl_render_stats {
     uint32_t pipelines_specialized;  /* made, each once however often a change of samples made it again */
     uint32_t pipelines_specializing; /* asked for and not made yet */
     uint64_t draws_specialized;      /* of draws, those drawn with specialized pipelines */
+    /* Frames drawn unpresented so their copies run: each frame with a copy the sink took, never the current frame of
+       a present, is drawn once into the main target, by the present that blends from it or by the sl_frame_submit
+       that replaces it (rendering.md, Copies). Counted on every sink. */
+    uint64_t frames_drawn_unpresented;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

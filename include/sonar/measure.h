@@ -26,9 +26,12 @@
      frame's presents.
    - gpu: sl_render_wait_gpu's gpu_ns after each of the frame's presents, summed: the GPU's work for them, and what
      was left of the copies the render worker submitted for the frame.
-   A dropped frame has no prepare, present or gpu time. The first frame has no game or prepare time: its game time
-   has no start, and its prepare holds the frames submitted before it. Each time's median is of the first
-   max_frames frames timed, its count, total and maximum of every one. */
+   A dropped frame has no prepare, present or gpu time. One with copies is still drawn, unpresented, so that its
+   copies run: in the present, and so the present and gpu times, of the frame that blends from it, or, when the frame
+   after it is dropped too, in the game time of the frame whose submit replaces it (render.h,
+   frames_drawn_unpresented). The first frame has no game or prepare time: its game time has no start, and its
+   prepare holds the frames submitted before it. Each time's median is of the first max_frames frames timed, its
+   count, total and maximum of every one. */
 #ifndef SONAR_MEASURE_H
 #define SONAR_MEASURE_H
 

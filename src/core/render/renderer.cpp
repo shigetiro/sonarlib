@@ -415,8 +415,11 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
         !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
         !previous_meshes_.resize(caps_.frame_meshes) || !previous_particles_.resize(caps_.frame_mesh_bytes) ||
-        !out_normals_.resize(caps_.xforms))
-        return SL_ERROR_OUT_OF_MEMORY;
+        !out_normals_.resize(caps_.xforms) || !alone_xforms_.resize(caps_.xforms) ||
+        !alone_normals_.resize(caps_.xforms) || !alone_cameras_.resize(caps_.views) ||
+        !alone_zeros_.resize(std::max({caps_.xforms, caps_.views, caps_.frame_meshes})) ||
+        !alone_previous_meshes_.resize(caps_.frame_meshes))
+        return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ and alone_previous_meshes_ stay zero
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
     if (desc.sink == SL_RENDER_SINK_GPU) {
@@ -458,6 +461,7 @@ void Renderer::shutdown() {
     recording_ = nullptr;
     pending_count_ = forget_count_ = 0;
     recording_slot_ = latest_[0] = latest_[1] = held_[0] = held_[1] = none;
+    copied_serial_.store(0, std::memory_order_relaxed);
     initialized_ = false;
 }
 
@@ -1326,11 +1330,23 @@ sl_result Renderer::submit(Frame* frame) {
     last_hash_.store(frame->hash, std::memory_order_relaxed);
     const uint32_t slot = static_cast<uint32_t>(frame - frames_);
     jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
-    {
+    // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
+    // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs
+    // them. latest_ is written on this thread alone, so it is read here without the lock.
+    const uint32_t replaced = latest_[0];
+    const auto swap = [&] {
         std::lock_guard lock(mutex_);
         latest_[0] = latest_[1];
         latest_[1] = slot;
         recording_slot_ = none;
+    };
+    if (replaced != none && copies_pending(frames_[replaced])) {
+        std::lock_guard presenting(present_mutex_); // the latch's order: before mutex_
+        if (copies_pending(frames_[replaced]))      // a present may have drawn it meanwhile
+            draw_unpresented(replaced);
+        swap();
+    } else {
+        swap();
     }
     recording_ = nullptr;
     submitted_.fetch_add(1, std::memory_order_relaxed);
@@ -1363,6 +1379,7 @@ void Renderer::stats(sl_render_stats& out) const {
     out.present_wait_ns = present_wait_ns_.load(std::memory_order_relaxed);
     out.begin_waits = begin_waits_.load(std::memory_order_relaxed);
     out.begin_wait_ns = begin_wait_ns_.load(std::memory_order_relaxed);
+    out.frames_drawn_unpresented = drawn_unpresented_.load(std::memory_order_relaxed);
     if (sink_)
         sink_->stats(out);
 }

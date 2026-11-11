@@ -1,17 +1,18 @@
 // The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main target
 // and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex formats,
 // textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
-// order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null
-// sink's, the pipeline list, a combiner's pipeline included and written while the sink runs, the render scale, at init
-// and changed while running, and a display wider than the logical size, with views, draws and copies placed by their
-// anchors, and a copy of the display's whole width drawn back across it. Meshes with joints read back as their vertices
-// drawn rigidly by each joint's transform: at alpha, with motion vectors, as instances, lit, through a generator and by
-// their anchors. Lighting and emboss take normals through a transform's normal matrix, rigid and by joints, blended and
-// in a lit batch of 40. A material's depth offset decides the depth test between equal depths. The draws, draw calls,
-// bindings and uniform pushes the sink encodes, counted in sl_render_stats against counts worked by hand, retained
-// meshes drawn from the buffers they share, and runs of draws drawn by indirect calls. Specialized shaders: the
-// pictures they draw against the general shader's, made in the background, through a change of samples, under a game
-// thread, and with their table full. Needs a GPU.
+// order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null sink's,
+// the pipeline list, a combiner's pipeline included and written while the sink runs, the render scale, at init and
+// changed while running, and a display wider than the logical size, with views, draws and copies placed by their
+// anchors, and a copy of the display's whole width drawn back across it. A frame whose copy no present shows, drawn
+// unpresented so that the copy holds its picture. Meshes with joints read back as their vertices drawn rigidly by each
+// joint's transform: at alpha, with motion vectors, as instances, lit, through a generator and by their anchors.
+// Lighting and emboss take normals through a transform's normal matrix, rigid and by joints, blended and in a lit batch
+// of 40. A material's depth offset decides the depth test between equal depths. The draws, draw calls, bindings and
+// uniform pushes the sink encodes, counted in sl_render_stats against counts worked by hand, retained meshes drawn from
+// the buffers they share, and runs of draws drawn by indirect calls. Specialized shaders: the pictures they draw
+// against the general shader's, made in the background, through a change of samples, under a game thread, and with
+// their table full. Needs a GPU.
 #include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
@@ -2548,6 +2549,122 @@ TEST_CASE("gpu render: a copy of a wider display's whole width, drawn back acros
     sl_render_stats st;
     sl_render_get_stats(&st);
     CHECK_EQ(st.problems, 0u);
+}
+
+TEST_CASE("gpu render: a frame whose copy no present shows is drawn unpresented, and its copy reads its picture") {
+    // Frame X draws a red square and a green triangle in its lower-left corner over blue, and copies its view into a
+    // copy target. Frame Y draws that target across the whole frame, point sampled, and copies nothing. Each run, in a
+    // fresh library at the render scale `scale` asks for its first present, submits X, then each Y, presenting at
+    // alpha 1 where `presented` says, and the last frame always.
+    struct Run {
+        std::vector<uint8_t> picture;
+        uint64_t drawn_unpresented;
+        uint64_t problems;
+    };
+    const auto run = [](std::initializer_list<bool> presented, uint32_t scale) {
+        Library lib;
+        if (scale != 1)
+            REQUIRE_EQ(sl_render_set_scale(scale), SL_OK);
+        const sl_mesh square = quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
+        const float corner[] = {-1, -1, 0.25f, -0.25f, -1, 0.25f, -1, -0.25f, 0.25f};
+        const sl_mesh triangle = mesh(corner, 3);
+        const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        // The whole frame, its texture's top row at the top.
+        const float vertices[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                                  -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+        sl_mesh_desc mesh_desc{};
+        mesh_desc.vertex_count = 6;
+        mesh_desc.vertex_stride = 20;
+        mesh_desc.attributes = attributes;
+        mesh_desc.attribute_count = 2;
+        mesh_desc.vertices = vertices;
+        const sl_mesh whole = sl_mesh_create(&mesh_desc);
+        REQUIRE(whole.id != 0);
+        const sl_material opaque = material();
+        sl_texture_desc texture_desc{};
+        texture_desc.width = texture_desc.height = size;
+        texture_desc.format = SL_TEXTURE_RGBA8;
+        texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+        const sl_texture copied = sl_texture_create(&texture_desc);
+        REQUIRE(copied.id != 0);
+
+        bool first = true;
+        for (const bool shown : presented) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc desc = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 1, 1});
+            const sl_view v = sl_frame_view(frame, &desc);
+            if (first) {
+                draw(frame, v, {square, opaque, {1, 0, 0, 1}});
+                draw(frame, v, {triangle, opaque, {0, 1, 0, 1}});
+                sl_copy_desc copy{};
+                copy.view = v;
+                copy.texture = copied;
+                copy.format = SL_COPY_RGBA8;
+                REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+            } else {
+                sl_texture_binding binding{};
+                binding.texture = copied;
+                binding.sampler.min_filter = binding.sampler.mag_filter = SL_FILTER_NEAREST;
+                sl_draw_desc d{};
+                d.mesh = whole;
+                d.material = opaque;
+                d.color = {1, 1, 1, 1};
+                d.textures = &binding;
+                d.texture_count = 1;
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            if (shown)
+                REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            first = false;
+        }
+        const Target t;
+        sl_render_stats st;
+        sl_render_get_stats(&st);
+        sl_texture_release(copied);
+        return Run{t.bytes(), st.frames_drawn_unpresented, st.problems};
+    };
+    // The picture, as X drew it at the scale: no part of it black.
+    const auto is_x = [](const std::vector<uint8_t>& bytes, uint32_t scale) {
+        const uint32_t width = size * scale;
+        const auto at = [&](uint32_t x, uint32_t y) {
+            const uint8_t* p = &bytes[(size_t{y} * scale * width + size_t{x} * scale) * 4];
+            return Rgba{p[0], p[1], p[2], p[3]};
+        };
+        return bytes.size() == size_t{width} * width * 4 && near(at(32, 32), {255, 0, 0, 255}) &&
+               near(at(2, 61), {0, 255, 0, 255}) && near(at(61, 2), {0, 0, 255, 255}) &&
+               near(at(2, 2), {0, 0, 255, 255}) && near(at(61, 61), {0, 0, 255, 255});
+    };
+
+    const Run both = run({true, true}, 1);
+    CHECK(is_x(both.picture, 1));
+    CHECK_EQ(both.drawn_unpresented, 0u);
+    CHECK_EQ(both.problems, 0u);
+
+    // X is replaced unpresented: the present that blends from it draws it first.
+    const Run replaced = run({false, true}, 1);
+    CHECK(replaced.picture == both.picture);
+    CHECK_EQ(replaced.drawn_unpresented, 1u);
+    CHECK_EQ(replaced.problems, 0u);
+
+    // X is replaced at the third submit, which draws it.
+    const Run at_submit = run({false, false, true}, 1);
+    CHECK(at_submit.picture == both.picture);
+    CHECK_EQ(at_submit.drawn_unpresented, 1u);
+    CHECK_EQ(at_submit.problems, 0u);
+
+    // At a scale the first present makes the target at, the present that blends from X makes it before it draws X,
+    // so X's copy holds the picture X's own present would have drawn, its triangle's edge at the scale's pixels.
+    const Run scaled = run({true, true}, 2);
+    CHECK(is_x(scaled.picture, 2));
+    CHECK_EQ(scaled.drawn_unpresented, 0u);
+    CHECK_EQ(scaled.problems, 0u);
+    const Run scaled_replaced = run({false, true}, 2);
+    CHECK(scaled_replaced.picture == scaled.picture);
+    CHECK_EQ(scaled_replaced.drawn_unpresented, 1u);
+    CHECK_EQ(scaled_replaced.problems, 0u);
 }
 
 TEST_CASE("gpu render: a dither's pattern starts at the logical frame") {

@@ -178,6 +178,11 @@ class Renderer {
     // After blending: each transform's and view's previous shown value against what the last present showed,
     // then remembers this present's.
     void track_motion(const Frame& cur);
+    // The frame holds a copy the sink took, and no present or unpresented draw has run its copies yet.
+    bool copies_pending(const Frame& frame) const;
+    // Draws the slot's frame unpresented, at alpha 1 from its own record, so its copies run (rendering.md,
+    // Copies). Waits for its preparation, counted with the presents'. Holding present_mutex_.
+    void draw_unpresented(uint32_t slot);
 
     bool initialized_ = false;
     Capacities caps_;
@@ -255,6 +260,14 @@ class Renderer {
     Vector<uint8_t> xform_history_;
     Vector<sl_camera> previous_cameras_;
     Vector<uint8_t> view_history_;
+    // A frame drawn unpresented, resolved from its own record alone: its transforms and normal matrices, its views'
+    // cameras as their previous ones, and zeros for its snaps, histories and previous frame meshes. Holding
+    // present_mutex_; the presenter's arrays above are left as the last present left them.
+    Vector<sl_mat34> alone_xforms_;
+    Vector<sl_mat34> alone_normals_;
+    Vector<sl_camera> alone_cameras_;
+    Vector<uint8_t> alone_zeros_;                // as many as the most transforms, views or frame meshes
+    Vector<sl_mesh_desc> alone_previous_meshes_; // all of no vertices
 
     // A slot's preparation, which its last submit queued.
     struct Preparation {
@@ -285,6 +298,11 @@ class Renderer {
     std::atomic<uint64_t> present_wait_ns_{0};
     std::atomic<uint64_t> begin_waits_{0};
     std::atomic<uint64_t> begin_wait_ns_{0};
+    // The newest frame whose copies have run, at a present that showed it or drawn unpresented: frames up to it
+    // are never drawn unpresented. Written holding present_mutex_; the game thread reads it without, for a submit
+    // that need not lock.
+    std::atomic<uint64_t> copied_serial_{0};
+    std::atomic<uint64_t> drawn_unpresented_{0};
 };
 
 } // namespace sonar::render

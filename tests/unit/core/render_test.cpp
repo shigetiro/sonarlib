@@ -842,6 +842,110 @@ TEST_CASE("a frame's hash covers its copies") {
     CHECK_EQ(stats().problems, 0u);
 }
 
+// A frame of one view, with a copy of the view into `into` unless that is the zero handle.
+void submit_copying(sl_texture into) {
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    if (into.id) {
+        const sl_copy_desc c = copy_desc(view, into);
+        CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
+    }
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+}
+
+uint64_t drawn_unpresented() { return stats().frames_drawn_unpresented; }
+
+TEST_CASE("a frame with copies that no present shows is drawn unpresented, once") {
+    // Each part starts a library of its own, so its count starts from 0, as after any shutdown and init.
+    auto part = [](auto run) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        CHECK_EQ(drawn_unpresented(), 0u);
+        run(make_copy_target(640, 480));
+    };
+    // Replaced once before a present: the present that blends from it draws it.
+    part([](sl_texture target) {
+        submit_copying(target);
+        submit_copying(target);
+        CHECK_EQ(drawn_unpresented(), 0u);
+        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        CHECK_EQ(drawn_unpresented(), 1u);
+        REQUIRE_EQ(sl_render_present(0.75f, nullptr), SL_OK); // the same pair again
+        CHECK_EQ(drawn_unpresented(), 1u);
+    });
+    // Each frame presented: none.
+    part([](sl_texture target) {
+        for (uint32_t n = 0; n < 4; ++n) {
+            submit_copying(target);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        }
+        CHECK_EQ(drawn_unpresented(), 0u);
+    });
+    // Replaced twice: the submit that replaces the first draws it, the present the second.
+    part([](sl_texture target) {
+        submit_copying(target);
+        submit_copying(target);
+        CHECK_EQ(drawn_unpresented(), 0u);
+        submit_copying(target);
+        CHECK_EQ(drawn_unpresented(), 1u);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(drawn_unpresented(), 2u);
+    });
+    // No copies, or only one the sink refused: nothing to draw.
+    part([](sl_texture) {
+        const sl_texture plain = make_texture();
+        for (uint32_t n = 0; n < 3; ++n)
+            submit_copying(n % 2 ? plain : sl_texture{0});
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(drawn_unpresented(), 0u);
+        CHECK_EQ(stats().problems, 1u); // the refused copy
+    });
+    // Presented as current, then replaced by two submits: its copies ran.
+    part([](sl_texture target) {
+        submit_copying(target);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        submit_copying(sl_texture{0});
+        submit_copying(sl_texture{0});
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(drawn_unpresented(), 0u);
+    });
+}
+
+TEST_CASE("a game thread's dropped frames run their copies while the main thread presents") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_texture target = make_copy_target(640, 480);
+    constexpr uint32_t frames = 600;
+    std::atomic<uint32_t> submitted{0};
+    std::thread game([&] {
+        for (uint32_t n = 1; n <= frames; ++n) {
+            submit_copying(target);
+            submitted.store(n);
+        }
+    });
+    // A present every third submit, so most frames are replaced before one shows them.
+    uint32_t presented_at = 0, failures = 0;
+    while (presented_at < frames) {
+        const uint32_t n = submitted.load();
+        if (n < presented_at + 3 && n < frames) {
+            std::this_thread::yield();
+            continue;
+        }
+        if (sl_render_present(1.0f, nullptr) != SL_OK)
+            ++failures;
+        presented_at = n;
+    }
+    game.join();
+    CHECK_EQ(failures, 0u);
+    const sl_render_stats s = stats();
+    CHECK_EQ(s.frames_submitted, uint64_t{frames});
+    CHECK(s.frames_drawn_unpresented > 0u);
+    CHECK(s.frames_drawn_unpresented < uint64_t{frames});
+    CHECK_EQ(s.problems, 0u);
+}
+
 // One stage that adds texture 0 to the rasterized color, and three swap tables past the identity.
 sl_combiner_desc combiner_desc() {
     sl_combiner_desc c{};

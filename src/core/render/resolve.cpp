@@ -424,6 +424,53 @@ void Renderer::track_motion(const Frame& cur) {
     shown_serial_ = cur.serial;
 }
 
+bool Renderer::copies_pending(const Frame& frame) const {
+    if (frame.serial <= copied_serial_.load(std::memory_order_acquire))
+        return false;
+    for (uint32_t c = 0; c < frame.copy_count; ++c)
+        if (frame.copy_ok[c])
+            return true;
+    return false;
+}
+
+void Renderer::draw_unpresented(uint32_t slot) {
+    wait_prepared(slot, present_waits_, present_wait_ns_);
+    const Frame& f = frames_[slot];
+    // As a present at alpha 1 with no previous frame would show it, from its own record.
+    for (uint32_t i = 0; i < f.xform_count; ++i)
+        alone_xforms_[i] = f.xforms[i].world;
+    for (uint32_t i = 0; f.normal_count && i < f.xform_count; ++i)
+        alone_normals_[i] = f.has_normal[i] ? f.normals[i] : alone_xforms_[i];
+    for (uint32_t v = 0; v < f.view_count; ++v)
+        alone_cameras_[v] = f.views[v].camera;
+    sl_resolved_frame r{};
+    r.serial = f.serial;
+    r.alpha = 1.0f;
+    r.view_count = f.view_count;
+    r.views = f.views.data();
+    r.draw_count = f.draw_count;
+    r.draws = f.draws.data();
+    r.copy_count = f.copy_count;
+    r.copies = f.copies.data();
+    r.frame_mesh_count = f.mesh_count;
+    r.frame_meshes = f.mesh_descs.data();
+    r.previous_frame_meshes = alone_previous_meshes_.data();
+    r.frame_mesh_snaps = alone_zeros_.data();
+    r.xform_count = f.xform_count;
+    r.xforms = alone_xforms_.data();
+    r.snaps = alone_zeros_.data();
+    r.previous_xforms = alone_xforms_.data();
+    r.xform_history = alone_zeros_.data();
+    r.previous_cameras = alone_cameras_.data();
+    r.view_history = alone_zeros_.data();
+    r.light_count = f.light_count;
+    r.lights = f.lights.data();
+    r.normal_xforms = f.normal_count ? alone_normals_.data() : nullptr;
+    sink_->draw_unpresented(r, f);
+    copied_serial_.store(f.serial, std::memory_order_release);
+    drawn_unpresented_.fetch_add(1, std::memory_order_relaxed);
+}
+
 sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     std::lock_guard presenting(present_mutex_);
     uint32_t prev_slot, cur_slot;
@@ -440,6 +487,13 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     wait_prepared(cur_slot, present_waits_, present_wait_ns_);
     const Frame& cur = frames_[cur_slot];
     const Frame* prev = prev_slot == none ? nullptr : &frames_[prev_slot];
+    // The target this present draws into, before anything is drawn into it.
+    sink_->fit_target();
+    // The older frame, replaced once before any present showed it: this is the last present that can run its copies
+    // (rendering.md, Copies). Drawn into the target the present fitted, as its own present would have drawn it, and
+    // before the match, which leaves the presenter's state as it was.
+    if (prev && copies_pending(*prev))
+        draw_unpresented(prev_slot);
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial)
         match(prev, cur);
 
@@ -533,6 +587,9 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
     sink_->present(r, cur, prev);
     presented_.fetch_add(1, std::memory_order_relaxed);
+    // Presented as current, its copies ran; none older is drawn unpresented from now on.
+    if (cur.serial > copied_serial_.load(std::memory_order_relaxed))
+        copied_serial_.store(cur.serial, std::memory_order_release);
     if (out)
         *out = r;
     return SL_OK;

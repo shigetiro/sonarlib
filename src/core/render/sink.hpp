@@ -2,8 +2,8 @@
 //
 // A sink is where frames end: the null sink checks and hashes them; the GPU sink also mirrors resources into device
 // objects and draws resolved frames. The renderer calls a sink from three threads, never at once for the same call:
-// resource calls and submitted() on the game thread, prepare() on the preparation worker, present() and
-// read_pixels() on the main thread.
+// resource calls and submitted() on the game thread, prepare() on the preparation worker, fit_target(), present()
+// and read_pixels() on the main thread, and draw_unpresented() on either the main or the game thread.
 #pragma once
 
 #include "render/frame.hpp"
@@ -180,10 +180,23 @@ class RenderSink {
     // submit the next frame.
     virtual void prepare(const Frame& frame) { (void)frame; }
 
+    // Main thread, at each present before anything it draws, holding the renderer's present lock: makes the target
+    // what the present draws into, at the size and settings that the bound window or the last sl_render_set_* calls
+    // ask for. A frame the present draws unpresented first lands in that target, as its own present's would.
+    virtual void fit_target() {}
     // Main thread: present the resolved frame, resolved from `current` and `previous`, the frame it blends from, or
     // null. Both stay unchanged until the next present. Draws that failed the checks at submit are skipped: their
     // handles may name resources the game thread is replacing.
     virtual void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) = 0;
+    // Draw the frame unpresented, resolved at alpha 1 from `current` alone, so its copies run (rendering.md,
+    // Copies): a frame with copies replaced before any present showed it. The main thread at a present, after its
+    // fit_target(), or the game thread at the submit that replaces it, into the target the last present fitted,
+    // holding the renderer's present lock either way, so never during present(). What the next present and each
+    // window show stays the last present's.
+    virtual void draw_unpresented(const sl_resolved_frame& frame, const Frame& current) {
+        (void)frame;
+        (void)current;
+    }
     // Main thread: sl_render_read_pixels, with its arguments checked.
     virtual sl_result read_pixels(void* out, uint32_t row_bytes) {
         (void)out;

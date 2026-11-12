@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <span>
 #include <utility>
@@ -1799,6 +1802,77 @@ sl_result lower_material(const Specialization& special, const ShaderVariant& var
     }
     *out = std::move(lowered);
     return SL_OK;
+}
+
+void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]) {
+    uint32_t words[record_words];
+    std::memcpy(words, &special, sizeof words);
+    size_t at = 0;
+    for (const uint32_t word : words) {
+        at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, "%08x", word));
+    }
+    std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
+                  variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
+                  unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended},
+                  unsigned{variant.points});
+}
+
+bool parse_native(const char* text, Specialization* special, ShaderVariant* variant) {
+    if (text == nullptr || special == nullptr || variant == nullptr) {
+        return false;
+    }
+    while (*text == ' ') {
+        ++text;
+    }
+    uint32_t words[record_words];
+    for (uint32_t& word : words) {
+        word = 0;
+        for (uint32_t d = 0; d < 8; ++d, ++text) {
+            const char c = *text;
+            const uint32_t digit = c >= '0' && c <= '9'   ? static_cast<uint32_t>(c - '0')
+                                   : c >= 'a' && c <= 'f' ? static_cast<uint32_t>(c - 'a' + 10)
+                                                          : 16u;
+            if (digit == 16u) {
+                return false;
+            }
+            word = word << 4 | digit;
+        }
+    }
+    uint32_t fields[9];
+    for (uint32_t& field : fields) {
+        if (*text != ' ') {
+            return false;
+        }
+        char* end = nullptr;
+        const unsigned long value = std::strtoul(text + 1, &end, 16);
+        if (end == text + 1 || value > 0xFFFFFFFFul) {
+            return false;
+        }
+        field = static_cast<uint32_t>(value);
+        text = end;
+    }
+    while (*text == ' ' || *text == '\n' || *text == '\r') {
+        ++text;
+    }
+    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu) {
+        return false;
+    }
+    for (uint32_t f = 3; f < 9; ++f) {
+        if (fields[f] > 1) {
+            return false;
+        }
+    }
+    std::memcpy(special, words, sizeof words);
+    variant->vertex_inputs = static_cast<uint16_t>(fields[0]);
+    variant->inputs = fields[1];
+    variant->combiner = static_cast<uint8_t>(fields[2]);
+    variant->motion = fields[3] != 0;
+    variant->depth_color = fields[4] != 0;
+    variant->particles = fields[5] != 0;
+    variant->skinned = fields[6] != 0;
+    variant->blended = fields[7] != 0;
+    variant->points = fields[8] != 0;
+    return true;
 }
 
 } // namespace sonar::render

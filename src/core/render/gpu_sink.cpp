@@ -20,6 +20,7 @@
 #endif
 
 #include <sonar/base/endian.h>
+#include <sonar/base/hash.h>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/jobs.hpp>
 #include <sonar/base/log.h>
@@ -34,6 +35,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <numeric>
@@ -70,11 +72,12 @@ constexpr uint32_t list_quiet_frames = 120;
 constexpr uint32_t extra_uvs = 7;
 
 constexpr uint32_t specialization_slots = 1024; // a power of two
-// The combiner's fragment modules: plain, early depth and depth-writing, each with and without motion vectors and
-// with and without the depth color.
-constexpr uint32_t special_modules = 12;
 // The specialized pipelines' workers: a quarter of the host's threads, at least one and at most these.
 constexpr unsigned max_special_workers = 4;
+
+// set_native_hook's, which a sink copies as it is made.
+std::mutex native_hook_lock;
+NativeHook native_hook_set;
 
 bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
     return a.color_src == b.color_src && a.color_dst == b.color_dst && a.color_op == b.color_op &&
@@ -354,9 +357,10 @@ uint32_t hash_key(const PipelineKey& key) { return hash_bytes(&key, sizeof key);
 // main target's samples makes a used slot's pipeline again in place, alone under the sink's ChangeLock.
 //
 // A specialized key's slot (PipelineKey::specialization) is used from its claim, with no pipeline: a job of the
-// sink's special_jobs_ makes it, under the ChangeLock shared, and stores it. A reader that finds none draws with
-// the key's general pipeline. `pending` is set from the claim, or from a change of samples that released the
-// pipeline, until the job that makes it is done: one job a slot at a time.
+// sink's special_jobs_ lowers its record to native shaders and makes it, under the ChangeLock shared, and stores
+// it. A reader that finds none draws with the key's general pipeline. `pending` is set from the claim, or from a
+// change of samples that released the pipeline, until the pipeline is stored: one job a slot at a time. The
+// pipeline is borrowed from the sink's native pipeline table, which slots with the same state and modules share.
 struct PipelineSlot {
     PipelineKey key;
     // Null when creating it failed, its draws skipped; for a specialized key also while it is not made.
@@ -364,6 +368,9 @@ struct PipelineSlot {
     bool claimed = false; // the inserting thread's alone
     bool counted = false; // a specialized slot's, its job's alone: it is in the sink's count of those made
     bool listed = false;  // a specialized slot's, set at init alone: the pipeline list named it
+    // A specialized slot's: 1 + its entry in the native pipeline table, 0 for none; written by the job that
+    // fills the slot, under the table's lock, and by a change of samples.
+    uint32_t native = 0;
     std::atomic<bool> pending{false};
     std::atomic<bool> failed{false}; // a specialized slot's: its job's last try made nothing
     std::atomic<bool> used{false};
@@ -509,39 +516,6 @@ uint32_t combiner_inputs(const PipelineKey& layout, uint32_t texgen_count, uint3
                 inputs |= 8u << n;
     }
     return inputs;
-}
-
-// Where a SPIR-V module keeps the value of each of its 32-bit specialization constants 0 to special_constants - 1,
-// as a word of the module. False unless it holds every one.
-bool find_constants(const uint8_t* code, size_t size, uint32_t (&words)[special_constants]) {
-    constexpr uint32_t magic = 0x07230203u, header_words = 5;
-    constexpr uint32_t op_spec_constant = 50, op_decorate = 71, decoration_spec_id = 1;
-    const size_t count = size / 4;
-    const auto word = [code](size_t i) { return sl_load_le32(code + 4 * i); };
-    if (size % 4 || count < header_words || word(0) != magic)
-        return false;
-    // Each instruction's first word has its length in words above its opcode. The decorations come before the
-    // constants they name.
-    uint32_t ids[special_constants] = {}; // by constant: its result id, never 0
-    uint32_t found = 0;
-    for (size_t i = header_words; i < count;) {
-        const uint32_t length = word(i) >> 16, op = word(i) & 0xFFFFu;
-        if (length == 0 || length > count - i)
-            return false;
-        if (op == op_decorate && length == 4 && word(i + 2) == decoration_spec_id && word(i + 3) < special_constants) {
-            ids[word(i + 3)] = word(i + 1);
-        } else if (op == op_spec_constant && length == 4) {
-            for (uint32_t c = 0; c < special_constants; ++c)
-                if (ids[c] && ids[c] == word(i + 2)) {
-                    words[c] = static_cast<uint32_t>(i + 3);
-                    ids[c] = 0;
-                    ++found;
-                    break;
-                }
-        }
-        i += length;
-    }
-    return found == special_constants;
 }
 
 // The present's records (rendering.md, GPU sink, Draws): 16-byte rows that the mesh and particle shaders read as a
@@ -1100,18 +1074,6 @@ constexpr uint32_t skin_motion_vertex = vs_mesh_skin_motion - vs_mesh_skin;
 constexpr uint32_t particle_motion_vertex = vs_particles_motion - vs_particles;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
-// The combiner's fragment modules by number, three in each of the four groups of fragment shaders: a module's
-// shader, and a combiner fragment shader's module.
-constexpr uint32_t special_shader(uint32_t module) {
-    return fs_mesh_combiner + module % 3 + module / 3 * motion_fragment;
-}
-constexpr uint32_t special_module(uint32_t shader) {
-    return (shader - fs_mesh) / motion_fragment * 3 + (shader - fs_mesh) % motion_fragment -
-           (fs_mesh_combiner - fs_mesh);
-}
-static_assert(depth_color_fragment == 2 * motion_fragment && special_shader(0) == fs_mesh_combiner &&
-              special_shader(special_modules - 1) == fs_mesh_combiner_depth_motion_ms &&
-              special_module(fs_mesh_combiner_early_ms) == 7);
 constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_color.vert",
                                                     "mesh_points.vert",
@@ -1647,7 +1609,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // with no pipeline, and notes it in special_claimed_ for the job the submit queues, or for init to hold. Refused
     // while fewer than a quarter of the table's slots are free: the general pipelines keep that room.
     void claim_specialized(const PipelineKey& key);
-    // A job of special_jobs_ makes a specialized slot's pipeline, holding change_lock_ shared.
+    // A job of special_jobs_ makes a specialized slot's pipeline from its record's native shaders, holding
+    // change_lock_ shared. A slot whose state and modules an entry being made has waits on it: its maker fills it.
     struct SpecialJob {
         GpuSink* sink;
         uint32_t slot;
@@ -1660,13 +1623,26 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Game thread: a Specialization found or added, as PipelineKey::specialization has it; 0 when the table is
     // full. A material's at its create, and a pipeline list's at init.
     uint16_t find_specialization(const Specialization& special);
-    // A specialized key's fragment shader: shader `fragment` of shaders_, a combiner's, with its constants set to
-    // the key's specialization. Null when it cannot be made. Any thread.
-    gpu::Shader* create_specialized_shader(const PipelineKey& key, uint32_t fragment) const;
+    // A specialized key's variant: the bits of the key and the sink its native modules depend on. Any thread.
+    ShaderVariant shader_variant(const PipelineKey& key, const Specialization& special) const;
+    // Under native_lock_: the id of a module with these words, 1 + its index, found or added with no reference;
+    // 0 when out of memory.
+    uint32_t intern_module(const material_ir::Spirv& module);
+    // Under native_lock_: stores native entry `entry` (1 + its index; 0: none, its draws keep the general shader)
+    // in a slot whose job is done, borrowing it, and ends the slot's pending.
+    void fill_specialized(PipelineSlot& slot, uint32_t entry);
+    // A slot gives its entry back; the last one releases the pipeline and drops its modules. Under native_lock_, or
+    // with change_lock_ held alone.
+    void release_native(PipelineSlot& slot);
+    // Logs, once a record, that its native shaders could not be made. Under native_lock_.
+    void log_unmade(uint16_t record, const ShaderVariant& variant, const char* why);
+    gpu::Shader* create_native_shader(const material_ir::Spirv& module, gpu::ShaderStage stage) const;
     // Main thread: whether draws take specialized pipelines, from the next present. The first time they are on,
     // the slots warm_pipelines() held are queued, once change_lock_ is let go.
     void use_specialized(bool on);
-    gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key) const;
+    // A key's pipeline, null when it cannot be made. A specialized key's with `native`'s modules, which it must give.
+    // Any thread.
+    gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key, const LoweredShaders* native = nullptr) const;
     // The last sampler a run of lookups found, which the next mostly needs again.
     struct LastSampler {
         SamplerKey key;
@@ -2265,16 +2241,39 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     ChangeLock change_lock_;
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
     JobSystem jobs_;           // makes pipelines
-    // Specialized shaders (rendering.md, Shaders). special_ready_: the device takes SPIR-V and each combiner
-    // fragment module holds every constant, found at init. Without it no material has a specialization, and
-    // nothing below is used.
+    // Native shaders (rendering.md, Classic materials' shaders), still named specialized until 16f. special_ready_:
+    // the device takes SPIR-V and the tables were allocated, at init. Without it no material has a specialization,
+    // and nothing below is used.
     bool special_ready_ = false;
-    struct SpecialModule {
-        const sl_shader_blob_set* set = nullptr;
-        const sl_shader_blob* blob = nullptr;   // its SPIR-V
-        uint32_t words[special_constants] = {}; // each constant's value, as a word of the blob
+    NativeHook native_hook_; // the tests' hook, as set when the sink was made
+    // The native tables (rendering.md, Pipelines), the workers' under native_lock_, a change's under change_lock_
+    // held alone. A module: a lowered module's words and their 64-bit hash, an id for equal modules of any record;
+    // free with no words. A native pipeline: one made from a key without its record's index and two modules,
+    // which each slot of that state and those modules borrows; free with no modules. Their capacities are
+    // reserved at init, so neither moves.
+    struct NativeModule {
+        uint64_t hash = 0;
+        Vector<uint32_t> words;
+        uint32_t refs = 0; // the native pipelines naming it
     };
-    SpecialModule special_modules_[special_modules]; // by special_module()
+    struct NativePipeline {
+        PipelineKey key;                           // specialization 0
+        uint32_t modules[2] = {};                  // the vertex's and the fragment's ids; 0: free
+        gpu::GraphicsPipeline* pipeline = nullptr; // null when making it failed: its slots keep the general shader
+        uint32_t refs = 0;                         // the slots borrowing it, its maker among them while it is made
+        bool made = false;
+    };
+    struct NativeWait {
+        uint32_t slot;
+        uint32_t entry; // 1 + the entry it waits on
+    };
+    std::mutex native_lock_;
+    Vector<NativeModule> native_modules_;     // capacity 2 * pipeline_slots
+    Vector<NativePipeline> native_pipelines_; // capacity pipeline_slots
+    Vector<NativeWait> native_waits_;         // capacity pipeline_slots
+    Vector<uint8_t> unmade_logged_;           // a record's: its failure was logged; specialization_slots of them
+    uint32_t native_modules_made_ = 0;        // under native_lock_: modules and native pipelines added, in all
+    uint32_t native_pipelines_made_ = 0;
     // The specializations, specialization_slots of them with the first specialization_count_ in use, and their
     // index by hash, open addressing over twice as many entries: 1 + a specialization's index, or 0. The game
     // thread adds. One is whole before a key names it and never changes after, so the jobs read theirs.
@@ -2403,9 +2402,14 @@ GpuSink::~GpuSink() {
     for (SamplerSlot& slot : samplers_)
         if (slot.used.load(std::memory_order_acquire))
             device_->release(slot.sampler);
+    // A specialized slot borrows its native table entry's pipeline.
     for (PipelineSlot& slot : pipelines_)
-        if (slot.used.load(std::memory_order_acquire))
+        if (slot.used.load(std::memory_order_acquire) && !slot.key.specialization)
             device_->release(slot.pipeline.load(std::memory_order_relaxed));
+    for (const NativePipeline& p : native_pipelines_)
+        device_->release(p.pipeline);
+    SL_DEBUGLOG("render", "native shaders: %u modules and %u pipelines made, for %u specialized pipelines",
+                native_modules_made_, native_pipelines_made_, specialized_made_.load(std::memory_order_relaxed));
     for (gpu::GraphicsPipeline* p : clear_pipelines_)
         device_->release(p);
     for (gpu::GraphicsPipeline* p : layer_clears_)
@@ -2530,17 +2534,17 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         return SL_ERROR_OUT_OF_MEMORY;
     // Without workers, pipelines are made on the calling thread.
     (void)jobs_.start(std::min(JobSystem::default_worker_count(), max_pipeline_workers));
-    // Specialized shaders, where the device takes SPIR-V and each module has its constants. Without the tables, or
-    // elsewhere, every material keeps the general shader.
-    special_ready_ = (device_->caps().shader_formats & gpu::shader_spirv) != 0;
-    for (uint32_t m = 0; special_ready_ && m < special_modules; ++m) {
-        SpecialModule& module = special_modules_[m];
-        module.set = sl_shader_blob_library_find(&builtin_shaders, shader_names[special_shader(m)]);
-        module.blob = module.set ? sl_shader_blob_set_find(module.set, SL_SHADER_BLOB_SPIRV) : nullptr;
-        special_ready_ = module.blob && find_constants(module.blob->data, module.blob->size, module.words);
+    // Native shaders, where the device takes SPIR-V. Without the tables, or elsewhere, every material keeps the
+    // general shader.
+    {
+        const std::lock_guard<std::mutex> lock(native_hook_lock);
+        native_hook_ = native_hook_set;
     }
-    special_ready_ = special_ready_ && specializations_.resize(specialization_slots) &&
-                     special_index_.resize(size_t{2} * specialization_slots);
+    special_ready_ = (device_->caps().shader_formats & gpu::shader_spirv) != 0 &&
+                     specializations_.resize(specialization_slots) &&
+                     special_index_.resize(size_t{2} * specialization_slots) &&
+                     native_modules_.reserve(size_t{2} * pipeline_slots) && native_pipelines_.reserve(pipeline_slots) &&
+                     native_waits_.reserve(pipeline_slots) && unmade_logged_.resize(specialization_slots);
     if (special_ready_) {
         // Without workers a pipeline is made by the thread that queues it.
         const unsigned threads = (JobSystem::default_worker_count() + 1) / 4;
@@ -2735,8 +2739,11 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     if (!material.has_combiner)
         return;
     pack_combiner(material.combiner, m);
-    if (special_ready_)
-        m.specialization = find_specialization(specialization_of(m));
+    if (!special_ready_)
+        return;
+    const Specialization special = specialization_of(m);
+    if (!native_hook_.native || native_hook_.native(native_hook_.user, special))
+        m.specialization = find_specialization(special);
 }
 
 uint16_t GpuSink::find_specialization(const Specialization& special) {
@@ -3075,8 +3082,163 @@ void GpuSink::make_specialized(uint32_t index) {
     // Of the samples before a change or after it. The slot stops pending under the lock, so a change, which holds
     // it alone, knows whether the pipeline is still to be made, at its count, or made, at the old one.
     const std::shared_lock<ChangeLock> lock(change_lock_);
+    if (stopping_.load(std::memory_order_relaxed)) {
+        const std::lock_guard<std::mutex> guard(native_lock_);
+        fill_specialized(slot, 0);
+        return;
+    }
+    // The record's modules for this key, lowered and written here, before the driver's compile.
+    const uint16_t record = slot.key.specialization;
+    const Specialization& special = specializations_[record - 1u];
+    const ShaderVariant variant = shader_variant(slot.key, special);
+    if (native_hook_.lowered)
+        native_hook_.lowered(native_hook_.user, special, variant);
+    if (sl_log_enabled("render", SL_LOG_DEBUG)) {
+        char text[native_text_size];
+        format_native(special, variant, text);
+        SL_DEBUGLOG("render", "lowering record %u: %s", unsigned{record}, text);
+    }
+    LoweredShaders lowered;
+    material_ir::Error error{};
+    const sl_result result = lower_material(special, variant, &lowered, &error);
+    uint32_t entry = 0;
+    {
+        const std::lock_guard<std::mutex> guard(native_lock_);
+        if (result != SL_OK) {
+            char why[160];
+            if (result == SL_ERROR_OUT_OF_MEMORY)
+                std::snprintf(why, sizeof why, "out of memory");
+            else
+                std::snprintf(why, sizeof why, "the IR refused instruction %u, operand %u: %s",
+                              unsigned{error.instruction}, unsigned{error.operand}, material_ir::describe(error.code));
+            log_unmade(record, variant, why);
+            fill_specialized(slot, 0);
+            return;
+        }
+        const uint32_t modules[2] = {intern_module(lowered.vertex), intern_module(lowered.fragment)};
+        PipelineKey state = slot.key;
+        state.specialization = 0;
+        for (uint32_t i = 0; modules[0] && modules[1] && i < native_pipelines_.size(); ++i) {
+            const NativePipeline& p = native_pipelines_[i];
+            if (p.modules[0] == modules[0] && p.modules[1] == modules[1] && p.key == state) {
+                entry = i + 1;
+                break;
+            }
+        }
+        if (entry) {
+            if (native_pipelines_[entry - 1u].made) {
+                fill_specialized(slot, entry);
+            } else {
+                // Its maker fills this slot too. Reserved for every slot: each waits at most once at a time.
+                (void)native_waits_.push_back({index, entry});
+            }
+            return;
+        }
+        // A new entry, this job its maker. A free one first; the table holds at most one a slot.
+        for (uint32_t i = 0; modules[0] && modules[1] && !entry && i < native_pipelines_.size(); ++i)
+            if (!native_pipelines_[i].modules[0])
+                entry = i + 1;
+        if (!entry && modules[0] && modules[1] && native_pipelines_.push_back({}))
+            entry = static_cast<uint32_t>(native_pipelines_.size());
+        if (!entry) {
+            for (const uint32_t id : modules)
+                if (id && native_modules_[id - 1u].refs == 0)
+                    native_modules_[id - 1u] = {};
+            log_unmade(record, variant, "out of memory");
+            fill_specialized(slot, 0);
+            return;
+        }
+        NativePipeline& p = native_pipelines_[entry - 1u];
+        p.key = state;
+        p.modules[0] = modules[0];
+        p.modules[1] = modules[1];
+        p.pipeline = nullptr;
+        p.refs = 1; // its maker's, which fill_specialized() takes over
+        p.made = false;
+        ++native_modules_[modules[0] - 1u].refs;
+        ++native_modules_[modules[1] - 1u].refs;
+        ++native_pipelines_made_;
+    }
+    gpu::GraphicsPipeline* const made = create_pipeline(slot.key, &lowered);
+    const std::lock_guard<std::mutex> guard(native_lock_);
+    if (!made)
+        log_unmade(record, variant, "the device could not make their pipeline");
+    NativePipeline& p = native_pipelines_[entry - 1u];
+    p.pipeline = made;
+    p.made = true;
+    --p.refs;
+    fill_specialized(slot, entry);
+    for (size_t w = 0; w < native_waits_.size();) {
+        if (native_waits_[w].entry != entry) {
+            ++w;
+            continue;
+        }
+        fill_specialized(pipelines_[native_waits_[w].slot], entry);
+        native_waits_[w] = native_waits_.back();
+        native_waits_.pop_back();
+    }
+}
+
+ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specialization& special) const {
+    // As create_pipeline() picks the general shaders: the 2D layer has no motion and no depth color.
+    const bool layer = key.target != 0;
+    ShaderVariant v{};
+    // As make_generate() gives the general vertex shader its inputs from the mesh's layout.
+    for (uint32_t n = 0; n < 8; ++n)
+        if ((n ? key.uv_formats[n - 1] : key.uv_format) != no_uv)
+            v.vertex_inputs = static_cast<uint16_t>(v.vertex_inputs | 1u << n);
+    v.vertex_inputs = static_cast<uint16_t>(
+        v.vertex_inputs | (key.color_format != no_color ? 1u << 8 : 0u) |
+        (key.color1_format != no_color ? 1u << 9 : 0u) | (key.normal_format != no_vector ? 1u << 10 : 0u) |
+        (key.binormal_format != no_vector ? 1u << 11 : 0u) | (key.tangent_format != no_vector ? 1u << 12 : 0u));
+    v.inputs = combiner_inputs(key, special.texgen_count, special.projected, special.channel_count);
+    v.combiner = key.combiner;
+    v.motion = motion_vectors_ && !layer;
+    v.depth_color = depth_colors_ && !layer;
+    v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
+    v.skinned = key.joints_offset != no_joints;
+    v.blended = key.vertex_blend != 0;
+    v.points = key.primitive == SL_PRIMITIVE_POINTS;
+    return v;
+}
+
+uint32_t GpuSink::intern_module(const material_ir::Spirv& module) {
+    const size_t size = module.words.size();
+    const uint64_t hash = sl_hash64(module.words.data(), size * sizeof(uint32_t), 0);
+    uint32_t free = 0;
+    for (uint32_t i = 0; i < native_modules_.size(); ++i) {
+        const NativeModule& m = native_modules_[i];
+        if (m.words.empty()) {
+            free = free ? free : i + 1;
+            continue;
+        }
+        if (m.hash == hash && m.words.size() == size &&
+            std::memcmp(m.words.data(), module.words.data(), size * sizeof(uint32_t)) == 0)
+            return i + 1;
+    }
+    Vector<uint32_t> words;
+    if (size == 0 || !words.assign(module.words.data(), size))
+        return 0;
+    if (!free) {
+        // At most two a native pipeline, and one a slot, so the reserved capacity holds them all.
+        if (!native_modules_.push_back({}))
+            return 0;
+        free = static_cast<uint32_t>(native_modules_.size());
+    }
+    NativeModule& m = native_modules_[free - 1u];
+    m.hash = hash;
+    m.words = std::move(words);
+    m.refs = 0;
+    ++native_modules_made_;
+    return free;
+}
+
+void GpuSink::fill_specialized(PipelineSlot& slot, uint32_t entry) {
+    gpu::GraphicsPipeline* const made = entry ? native_pipelines_[entry - 1u].pipeline : nullptr;
+    if (entry)
+        ++native_pipelines_[entry - 1u].refs;
+    slot.native = entry;
     if (!stopping_.load(std::memory_order_relaxed)) {
-        gpu::GraphicsPipeline* const made = create_pipeline(slot.key);
         slot.pipeline.store(made, std::memory_order_release);
         slot.failed.store(made == nullptr, std::memory_order_relaxed);
         if (made && !slot.counted) {
@@ -3088,6 +3250,32 @@ void GpuSink::make_specialized(uint32_t index) {
     }
     slot.pending.store(false, std::memory_order_release);
     specializing_.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void GpuSink::release_native(PipelineSlot& slot) {
+    slot.pipeline.store(nullptr, std::memory_order_release);
+    if (!slot.native)
+        return;
+    NativePipeline& p = native_pipelines_[slot.native - 1u];
+    slot.native = 0;
+    if (--p.refs)
+        return;
+    device_->release(p.pipeline);
+    for (const uint32_t id : p.modules)
+        if (--native_modules_[id - 1u].refs == 0)
+            native_modules_[id - 1u] = {};
+    p = {};
+}
+
+void GpuSink::log_unmade(uint16_t record, const ShaderVariant& variant, const char* why) {
+    if (unmade_logged_[record - 1u])
+        return;
+    unmade_logged_[record - 1u] = 1;
+    char text[native_text_size];
+    format_native(specializations_[record - 1u], variant, text);
+    SL_WARN("render", "the native shaders of record %u could not be made (%s): its draws keep the general shader",
+            unsigned{record}, why);
+    SL_WARN("render", "record %u: %s", unsigned{record}, text);
 }
 
 void GpuSink::queue_specialized(Vector<uint32_t>& slots) {
@@ -3285,36 +3473,22 @@ void GpuSink::write_list_job(void* sink) {
     self->write_list(self->list_count_);
 }
 
-gpu::Shader* GpuSink::create_specialized_shader(const PipelineKey& key, uint32_t fragment) const {
-    const SpecialModule& module = special_modules_[special_module(fragment)];
-    const Specialization& special = specializations_[key.specialization - 1u];
-    // The module with its constants' values written over their defaults: the driver compiles it as any shader, and
-    // folds what the values decide.
-    ByteBuffer code;
-    if (!code.resize(module.blob->size))
-        return nullptr;
-    std::memcpy(code.data(), module.blob->data, module.blob->size);
-    for (uint32_t c = 0; c < special_constants; ++c) {
-        const uint32_t value =
-            c == special_inputs ? combiner_inputs(key, special.texgen_count, special.projected, special.channel_count)
-                                : special.constants[c];
-        sl_store_le32(code.data() + size_t{4} * module.words[c], value);
-    }
+gpu::Shader* GpuSink::create_native_shader(const material_ir::Spirv& module, gpu::ShaderStage stage) const {
     gpu::ShaderDesc desc{};
-    desc.stage = gpu::ShaderStage::fragment;
+    desc.stage = stage;
     desc.format = gpu::shader_spirv;
-    desc.code = code.data();
-    desc.code_size = code.size();
-    desc.entry = module.blob->entry_point;
-    desc.samplers = module.set->resources.samplers;
-    desc.storage_textures = module.set->resources.storage_textures;
-    desc.storage_buffers = module.set->resources.storage_buffers;
-    desc.uniform_buffers = module.set->resources.uniform_buffers;
-    desc.debug_name = module.set->name;
+    desc.code = module.words.data();
+    desc.code_size = module.words.size() * sizeof(uint32_t);
+    desc.entry = "main";
+    desc.samplers = module.bindings.samplers;
+    desc.storage_textures = module.bindings.storage_textures;
+    desc.storage_buffers = module.bindings.storage_buffers;
+    desc.uniform_buffers = module.bindings.uniform_buffers;
+    desc.debug_name = stage == gpu::ShaderStage::vertex ? "native vertex" : "native fragment";
     return device_->create_shader(desc);
 }
 
-gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
+gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const LoweredShaders* native) const {
     const bool colored = key.color_format != no_color;
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
@@ -3424,20 +3598,21 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key) const {
     d.depth_format = layer ? gpu::Format::invalid : depth_format_;
     d.samples = layer ? 1 : samples_;
     d.debug_name = layer ? "layer" : "mesh";
-    if (!key.specialization) {
+    if (!native) {
         gpu::GraphicsPipeline* pipeline = device_->create_pipeline(d);
         if (!pipeline)
             SL_WARN("render", "the GPU sink could not create a pipeline: its draws are skipped");
         return pipeline;
     }
-    // A specialized key's: the same but for its fragment shader, a combiner's, which the pipeline alone keeps.
-    gpu::Shader* const fragment =
-        create_specialized_shader(key, fs_mesh_combiner + (key.combiner - combiner_plain) + fs);
+    // A material's native shaders: the same state and vertex layout, its own programs, which the pipeline alone
+    // keeps. make_specialized() logs a failure.
+    gpu::Shader* const vertex = create_native_shader(native->vertex, gpu::ShaderStage::vertex);
+    gpu::Shader* const fragment = vertex ? create_native_shader(native->fragment, gpu::ShaderStage::fragment) : nullptr;
+    d.vertex = vertex;
     d.fragment = fragment;
-    gpu::GraphicsPipeline* pipeline = fragment ? device_->create_pipeline(d) : nullptr;
+    gpu::GraphicsPipeline* const pipeline = fragment ? device_->create_pipeline(d) : nullptr;
     device_->release(fragment);
-    if (!pipeline)
-        SL_WARN("render", "the GPU sink could not create a specialized pipeline: its draws keep the general shader");
+    device_->release(vertex);
     return pipeline;
 }
 
@@ -3469,8 +3644,9 @@ void GpuSink::remake_pipelines() {
         if (!slot.key.specialization) {
             (void)remade_.push_back({i, slot.pipeline.load(std::memory_order_relaxed)}); // reserved for every slot
         } else if (!slot.pending.load(std::memory_order_acquire)) {
-            // No job runs while the lock is held alone: the slot's is done, and the next makes it at samples_.
-            device_->release(slot.pipeline.exchange(nullptr, std::memory_order_release));
+            // No job runs while the lock is held alone: the slot's is done, and the next makes it at samples_. Its
+            // native pipeline goes with the last slot that holds it.
+            release_native(slot);
             slot.pending.store(true, std::memory_order_relaxed);
             specializing_.fetch_add(1, std::memory_order_relaxed);
             (void)requeued_.push_back(i); // reserved for every slot
@@ -5792,6 +5968,11 @@ sl_result GpuSink::wait_gpu(uint64_t* gpu_ns) {
 }
 
 } // namespace
+
+void set_native_hook(const NativeHook* hook) {
+    const std::lock_guard<std::mutex> lock(native_hook_lock);
+    native_hook_set = hook ? *hook : NativeHook{};
+}
 
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
                           uint32_t max_textures, bool hash, RenderSink** out) {

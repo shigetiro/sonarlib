@@ -10,4 +10,6 @@ sl_result create_gpu_sink(const sl_render_desc&, uint32_t, uint32_t, uint32_t, b
     return SL_ERROR_UNSUPPORTED;
 }
 
+void set_native_hook(const NativeHook*) {}
+
 } // namespace sonar::render

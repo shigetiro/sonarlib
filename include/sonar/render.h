@@ -1510,8 +1510,9 @@ typedef struct sl_render_stats {
     /* Pipeline lists the GPU sink wrote, during the run and at a shutdown, counted as each write succeeds
        (rendering.md, Pipelines). 0 on the null sink. */
     uint32_t pipeline_lists_written;
-    /* The GPU sink's specialized pipelines (sl_render_set_specialized_shaders). pipelines and pipelines_warmed
-       above count the general ones. 0 on the null sink and where the device takes none. */
+    /* The GPU sink's specialized pipelines, each with a classic material's native shaders
+       (sl_render_set_specialized_shaders). pipelines and pipelines_warmed above count the general ones. 0 on the
+       null sink and where the device takes none. */
     uint32_t pipelines_specialized;        /* made, each once however often a change of samples made it again */
     uint32_t pipelines_specializing;       /* asked for or read from the pipeline list, and not made yet */
     uint32_t pipelines_specialized_warmed; /* of pipelines_specialized, those the pipeline list named */
@@ -1614,14 +1615,15 @@ SL_API sl_result sl_render_get_samples(uint32_t* samples);
    whose sonar.video.msaa sets the count (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null
    sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_samples(uint32_t samples);
-/* Whether the GPU sink draws each combiner material with a shader made for it, on or off, from the next frame
-   submitted and the next present; off at sl_render_init. A material's combiner, the stages and tests it sets up,
-   is drawn by one general shader that reads them for every pixel. On, the sink also compiles that shader with the
-   material's choices as constants, in the background, one pipeline for each pipeline the material's draws need,
-   and a draw takes them once each of its passes' is made, the general ones until then and when one cannot be made.
-   Both draw the same pixels; the specialized ones cost the GPU less, the more the larger the target. Nothing is
-   compiled from source: the shaders are the library's own with other constants (rendering.md, Shaders). Off, every
-   draw takes the general shader again and the specialized pipelines made stay made. Frames, their hashes and
+/* Whether the GPU sink draws each combiner material with native shaders of its own, on or off, from the next frame
+   submitted and the next present; off at sl_render_init. Off, a material's combiner, the stages and tests it sets
+   up, is drawn by one general shader that reads them for every pixel. On, the sink writes the material's choices
+   as code, a vertex and a fragment shader of its own, in the background, one pipeline for each pipeline the
+   material's draws need, and a draw takes them once each of its passes' is made, the general ones until then and
+   when one cannot be made. Both draw the same pixels; the native ones cost the GPU less, the more the larger the
+   target. Nothing is compiled from source: the library writes each shader's binary itself, in under a millisecond,
+   and the driver compiles it (rendering.md, Native shaders). Off, every draw takes the general shader again and
+   the specialized pipelines made stay made. Frames, their hashes and
    sl_render_stats.pipelines and draws do not change, on or off. While on, draw_calls and pipeline_binds may grow:
    calls of two materials that shared a general pipeline take one each, and so are no longer one indirect call.
    pipelines_specialized, pipelines_specializing, pipelines_specialized_warmed, draws_specialized and
@@ -1630,7 +1632,7 @@ SL_API sl_result sl_render_set_samples(uint32_t samples);
    then, and made in the background from the first time it is on, so a later start draws with them from its first
    frames; with the shader wait on, that call, or the present taking a window's setting, returns once they are
    made. The sink holds 1024 specializations, a material beyond them keeping the general shader, logged once. Where the
-   device takes no shader that carries the constants (today any but Vulkan) the call succeeds and changes nothing.
+   device takes no native shader (today any but Vulkan's SPIR-V) the call succeeds and changes nothing.
    SL_ERROR_BUSY while the target follows a window, whose sonar.video.specialized_shaders sets it
    (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
    stopped. Main thread. */

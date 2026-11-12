@@ -229,6 +229,15 @@ if(SONAR_WITH_SDL3)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             sl_add_test(gpu_material_ir_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_material_ir>)
         endif()
+        # Each classic material's native shaders against the general shader, a feature at a time (step 16c), on
+        # Linux again on lavapipe as gpu_material_ir is.
+        if(SONAR_BUILD_SHADERS)
+            sl_add_test(gpu_material_lowering TIER gpu SOURCES gpu/material_lowering_test.cpp
+                        LIBRARIES sonar_core_internal sonar_gpu sonar_material_ir)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                sl_add_test(gpu_material_lowering_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_material_lowering>)
+            endif()
+        endif()
     endif()
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
@@ -253,12 +262,15 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
                 scenes/gx_scenes.cpp scenes/texture_scenes.cpp scenes/combiner_scenes.cpp scenes/copy_scenes.cpp
                 scenes/blend_scenes.cpp scenes/picture_scenes.cpp
-                LIBRARIES sonar::core
+                LIBRARIES sonar_core_internal $<TARGET_NAME_IF_EXISTS:sonar_material_ir>
                 sonar::gx_frontend ${SONAR_SDL3_TARGET})
     if(TARGET gpu_scenes)
+        # With the shaders built, the scenes are drawn natively, compared with the general shader and bisected
+        # through the sink's test hook (render/gpu_sink.hpp).
         target_compile_definitions(gpu_scenes PRIVATE
             SONAR_SCENES_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scenes/goldens"
-            SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes")
+            SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes"
+            SONAR_SCENES_NATIVE=$<AND:$<BOOL:${SONAR_BUILD_SHADERS}>,$<TARGET_EXISTS:sonar_material_ir>>)
     endif()
     # The FIFO-log oracle (validation.md): the developer's logs, which SONAR_CORPUS_DIR names when it runs, against
     # Dolphin's software renderer. It renders on the GPU sink as the scenes do.
@@ -288,7 +300,8 @@ if(SONAR_WITH_SDL3)
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
     foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe
-             gpu_measure gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
+             gpu_material_lowering gpu_material_lowering_lavapipe gpu_measure gpu_present gpu_render
+             gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -315,15 +328,17 @@ if(SONAR_WITH_SDL3)
     endif()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
     # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver (validation.md, gpu tier).
-    if((TEST gpu_present OR TEST gpu_material_ir_lavapipe) AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if((TEST gpu_present OR TEST gpu_material_ir_lavapipe OR TEST gpu_material_lowering_lavapipe)
+       AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
-        if(TEST gpu_material_ir_lavapipe)
-            set_property(TEST gpu_material_ir_lavapipe APPEND PROPERTY ENVIRONMENT "SONAR_GPU_TEST_DEVICE=llvmpipe")
-            if(SONAR_LAVAPIPE_ICD)
-                set_property(TEST gpu_material_ir_lavapipe APPEND PROPERTY ENVIRONMENT
-                    "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
+        foreach(test gpu_material_ir_lavapipe gpu_material_lowering_lavapipe)
+            if(TEST ${test})
+                set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "SONAR_GPU_TEST_DEVICE=llvmpipe")
+                if(SONAR_LAVAPIPE_ICD)
+                    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
+                endif()
             endif()
-        endif()
+        endforeach()
         if(SONAR_LAVAPIPE_ICD AND TEST gpu_present)
             set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
             # The goldens render there too, a display of theirs being a virtual window.
@@ -400,7 +415,8 @@ if(TARGET sonar_material_ir)
     if(TARGET material_lowering)
         target_include_directories(material_lowering PRIVATE unit/core unit/material_ir)
         target_compile_definitions(material_lowering PRIVATE SL_TEST_SPIRV_VAL="${SONAR_SPIRV_VAL}"
-            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/material_lowering")
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/material_lowering"
+            SONAR_TEST_SCENE_RECORDS="${CMAKE_CURRENT_SOURCE_DIR}/data/material_lowering/scenes.txt")
         if(SONAR_SPIRV_VAL_DEPENDS)
             add_dependencies(material_lowering ${SONAR_SPIRV_VAL_DEPENDS})
         endif()

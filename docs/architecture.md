@@ -71,7 +71,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
 7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events. It carries them in `input.h`'s plain-data event and device types, the one core header it includes. It calls nothing in core; core makes the input calls. The GPU layer links only `base` and SDL3, and its headers name no backend type: a window reaches it as an opaque native handle.
-8. `material_ir` links only `base`; SPIRV-Headers is private to its sources. Only `core` (from M6 step 16c), sonarlib's tests and M10's translator link it, and its headers name no GPU, device, SDL or GX type.
+8. `material_ir` links only `base`; SPIRV-Headers is private to its sources. Only `core`, which links it privately to lower classic materials (M6 step 16c), sonarlib's tests and M10's translator link it, and its headers name no GPU, device, SDL or GX type. Its headers are not installed.
 
 ## Module responsibilities
 
@@ -142,7 +142,7 @@ Drawing is retained ([decisions.md](decisions.md) D9, D43): what the middleware 
 
 The GPU's cost is to follow the pixels drawn and each material's own work. A followed window draws at its own box, the pixels it shows. One part of the path does not follow yet, and M6's steps 16b to 16g change it ([steps/m6-16a-to-16g.md](steps/m6-16a-to-16g.md)):
 
-- **Classic materials are interpreted.** One general shader runs any material's TEV stages for every pixel, and the vertex shaders run its texture coordinate generators and lighting channels for every vertex, from words in a buffer. Step 13's specialized shaders let a driver fold those words, but keep the interpreter's code. Steps 16b to 16f replace it with a vertex and a fragment shader that core writes for each material when it is made, from a generic material IR, and delete the general shader (D47).
+- **Classic materials are native on SPIR-V only.** From step 16c, on a device that takes SPIR-V, each classic material draws with a vertex and a fragment shader that core lowers from its record through a generic material IR, at its pipelines' first make, and that do that material's work alone. Metal and a device that takes only DXIL still run the general shader, which interprets any material's TEV stages for every pixel, and its texture coordinate generators and lighting channels for every vertex, from words in a buffer, until steps 16d and 16e write their formats; 16f then deletes it (D47).
 
 ## Build and dependencies
 

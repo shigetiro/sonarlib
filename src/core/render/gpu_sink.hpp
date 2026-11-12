@@ -29,4 +29,22 @@ namespace sonar::render {
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
                           uint32_t max_textures, bool hash, RenderSink** out);
 
+struct Specialization;
+struct ShaderVariant;
+
+// The tests' hook into the native shaders (render/material_lowering.hpp; docs/steps/m6-16c.md, Proof), which no
+// build of a port sets: told each record and variant a sink lowers, and asked which records draw natively, so a
+// picture that differs from the general shader's is bisected to one record. A sink takes the hook set when it is
+// made; set it before sl_render_init and clear it after sl_render_shutdown.
+struct NativeHook {
+    void* user = nullptr;
+    // Whether a material of this record draws natively; false keeps it on the general shader. Game thread, as the
+    // material is made. Null: every record does.
+    bool (*native)(void* user, const Specialization& record) = nullptr;
+    // A record and variant lowered, on a pipeline worker before the driver compiles them. Null: not told.
+    void (*lowered)(void* user, const Specialization& record, const ShaderVariant& variant) = nullptr;
+};
+// Null clears it. Main thread.
+void set_native_hook(const NativeHook* hook);
+
 } // namespace sonar::render

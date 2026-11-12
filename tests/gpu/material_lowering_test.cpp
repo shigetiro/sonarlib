@@ -1,0 +1,1169 @@
+// gpu_material_lowering (docs/steps/m6-16c.md, Proof): each classic material's native shaders (rendering.md, Classic
+// materials' shaders) against the general shader, a feature at a time. A case is a list of cells, each a combiner
+// material of its own drawn in a 16-pixel square, 128 squares a page. Each page is drawn as two frames, the second
+// moved and presented halfway between them, in a library whose materials draw natively, each shader made before its
+// frame is drawn, and again in one whose materials keep the general shader (the sink's test hook,
+// render/gpu_sink.hpp). Every frame's pixels, and its motion vectors when the case draws them, must be the same byte
+// for byte. Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device is llvmpipe.
+// Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
+#include "render/gpu_sink.hpp"
+#include "render/material_lowering.hpp"
+
+#include <gpu/device.hpp>
+#include <sonar/render.h>
+#include <sonar/sonar.h>
+
+#include "sl_test.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace render = sonar::render;
+
+namespace {
+
+// ---- Cells ----------------------------------------------------------------------------------------------------------
+
+constexpr uint32_t width = 256, height = 128; // the main target's logical size
+constexpr uint32_t cell_size = 16, columns = width / cell_size, rows = height / cell_size;
+constexpr uint32_t page_cells = columns * rows;
+constexpr uint32_t texture_pool = 6, xform_pool = 24, light_pool = 8;
+
+struct Rng {
+    uint64_t state;
+    uint32_t next() {
+        state += 0x9E3779B97F4A7C15ull;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return static_cast<uint32_t>((z ^ (z >> 31)) >> 32);
+    }
+    uint32_t below(uint32_t n) { return next() % n; }
+    uint8_t byte(uint32_t n) { return static_cast<uint8_t>(below(n)); }
+    bool one_in(uint32_t n) { return below(n) == 0; }
+    float range(float lo, float hi) { return lo + (hi - lo) * static_cast<float>(next() >> 8) / 16777216.0f; }
+};
+
+// What a cell draws with: a retained mesh, a frame mesh (the blended variant), a mesh with joints, points, or a
+// particle set.
+enum class Kind : uint8_t { mesh, frame_mesh, skinned, points, particles };
+
+// A vertex of every attribute a combiner reads. A cell's mesh has the position and the attributes its bits name.
+struct Vertex {
+    float position[3];
+    float normal[3], binormal[3], tangent[3];
+    float color[4], color1[4];
+    float uv[8][2];
+    uint8_t joints[4];
+};
+// A cell's optional attributes, as bits of Cell::attributes.
+enum : uint32_t {
+    has_normal = 1u << 0,
+    has_binormal = 1u << 1,
+    has_tangent = 1u << 2,
+    has_color = 1u << 3,
+    has_color1 = 1u << 4,
+    has_uv0 = 1u << 5, // to has_uv0 << 7
+    every_attribute = (1u << 13) - 1
+};
+
+struct Cell {
+    sl_combiner_desc combiner{};
+    sl_combiner_params params{};
+    sl_blend blend = SL_BLEND_OPAQUE;
+    float cutoff = 0.0f;
+    uint32_t material_flags = 0;
+    Kind kind = Kind::mesh;
+    uint32_t attributes = every_attribute;
+    Vertex corners[4]{}; // the square's, top left, top right, bottom right, bottom left; positions but z made later
+    uint8_t textures[SL_DRAW_MAX_TEXTURES] = {};              // 1 + an index into the texture pool; 0: an empty slot
+    uint8_t samplers[SL_DRAW_MAX_TEXTURES] = {};              // bit 0 linear, bits 1-2 and 3-4 wrap u and v
+    uint8_t texture_xforms[2 * SL_COMBINER_MAX_TEXGENS] = {}; // 1 + an index into the pool; 0: the identity
+    uint8_t texture_xform_count = 0;
+    uint8_t lights[SL_COMBINER_MAX_LIGHTS] = {}; // 1 + an index into the frame's lights; 0: the zero handle
+    uint8_t light_count = 0;
+    bool normal_matrix = false;
+    sl_mat34 normal{};
+    float move[2] = {}; // the draw's transform's move from a page's first frame to its second, in clip units
+};
+
+sl_combiner_unit random_unit(Rng& rng, uint32_t inputs) {
+    static const uint8_t ops[] = {SL_TEV_ADD,          SL_TEV_SUB,          SL_TEV_COMP_R8_GT,    SL_TEV_COMP_R8_EQ,
+                                  SL_TEV_COMP_GR16_GT, SL_TEV_COMP_GR16_EQ, SL_TEV_COMP_BGR24_GT, SL_TEV_COMP_BGR24_EQ,
+                                  SL_TEV_COMP_RGB8_GT, SL_TEV_COMP_RGB8_EQ};
+    sl_combiner_unit u{};
+    u.a = rng.byte(inputs);
+    u.b = rng.byte(inputs);
+    u.c = rng.byte(inputs);
+    u.d = rng.byte(inputs);
+    u.op = rng.one_in(3) ? ops[rng.below(10)] : ops[rng.below(2)];
+    if (u.op <= SL_TEV_SUB) {
+        u.bias = rng.byte(3);
+        u.scale = rng.byte(4);
+    }
+    u.clamp = rng.byte(2);
+    u.dest = rng.byte(4);
+    return u;
+}
+
+void random_stage_indirect(Rng& rng, sl_combiner_stage_indirect& s) {
+    s.lookup = rng.byte(SL_COMBINER_MAX_INDIRECTS);
+    s.format = rng.byte(4);
+    s.bias = rng.byte(8);
+    s.bump_alpha = rng.byte(4);
+    s.matrix = rng.byte(16);
+    s.wrap_s = rng.byte(8);
+    s.wrap_t = rng.byte(8);
+    s.add_prev = rng.byte(2);
+}
+
+sl_combiner_texgen random_texgen(Rng& rng, uint32_t n) {
+    sl_combiner_texgen t{};
+    const uint32_t pick = rng.below(n ? 8 : 7);
+    if (pick == 7) {
+        t.type = SL_TEXGEN_EMBOSS;
+        t.source = rng.byte(n);
+        t.light = rng.byte(SL_COMBINER_MAX_LIGHTS);
+        return t;
+    }
+    t.type = pick == 5 ? SL_TEXGEN_COLOR0 : pick == 6 ? SL_TEXGEN_COLOR1 : SL_TEXGEN_MATRIX;
+    if (t.type == SL_TEXGEN_MATRIX)
+        t.source = rng.byte(SL_TEXGEN_FROM_TEXCOORD0 + 8);
+    t.projected = rng.byte(2);
+    t.abc1 = rng.byte(2);
+    t.normalize = rng.byte(4) == 0;
+    return t;
+}
+
+int16_t random_register(Rng& rng) {
+    return static_cast<int16_t>(rng.one_in(4) ? static_cast<int32_t>(rng.below(2048)) - 1024
+                                              : static_cast<int32_t>(rng.below(256)));
+}
+
+// A cell of every feature drawn at random: valid as sl_material_create takes it, its draw's values anything a game
+// could give.
+Cell random_cell(Rng& rng) {
+    Cell c;
+    sl_combiner_desc& k = c.combiner;
+    k.stage_count = static_cast<uint8_t>(rng.one_in(8) ? 1 + rng.below(SL_COMBINER_MAX_STAGES) : 1 + rng.below(4));
+    k.indirect_count = rng.one_in(2) ? 0 : rng.byte(SL_COMBINER_MAX_INDIRECTS + 1);
+    // Every stage, lookup and generator is valid, those past the counts too, so a case may raise a count.
+    for (uint32_t i = 0; i < SL_COMBINER_MAX_STAGES; ++i) {
+        sl_combiner_stage& s = k.stages[i];
+        s.color = random_unit(rng, 16);
+        s.alpha = random_unit(rng, 8);
+        s.texture = rng.one_in(4) ? uint8_t{SL_COMBINER_NO_TEXTURE} : rng.byte(SL_DRAW_MAX_TEXTURES);
+        s.texcoord = rng.byte(8);
+        s.channel = static_cast<uint8_t>(SL_COLOR0A0 + rng.below(5));
+        s.konst_color = rng.byte(32);
+        s.konst_alpha = rng.byte(32);
+        s.ras_swap = rng.byte(4);
+        s.tex_swap = rng.byte(4);
+        if (rng.one_in(2))
+            random_stage_indirect(rng, s.indirect);
+    }
+    for (auto& table : k.swap)
+        for (uint8_t& source : table)
+            source = rng.byte(4);
+    if (rng.one_in(3)) {
+        k.alpha_test = 1;
+        k.alpha_comp[0] = rng.byte(8);
+        k.alpha_comp[1] = rng.byte(8);
+        k.alpha_ref[0] = rng.byte(256);
+        k.alpha_ref[1] = rng.byte(256);
+        k.alpha_op = rng.byte(4);
+    }
+    static const uint8_t fogs[] = {SL_FOG_NONE, SL_FOG_LINEAR, SL_FOG_EXP, SL_FOG_EXP2, SL_FOG_REVEXP, SL_FOG_REVEXP2};
+    if (rng.one_in(2)) {
+        k.fog = static_cast<uint8_t>(fogs[rng.below(6)] | (rng.one_in(2) ? SL_FOG_ORTHO : 0));
+        k.fog_range = rng.byte(2);
+    }
+    for (uint32_t j = 0; j < SL_COMBINER_MAX_INDIRECTS; ++j)
+        k.indirects[j] = {rng.byte(SL_DRAW_MAX_TEXTURES), rng.byte(8), rng.byte(4), rng.byte(4)};
+    k.output = rng.one_in(2) ? uint8_t{SL_COMBINER_OUTPUT_RGBA8} : rng.byte(3);
+    k.constant_alpha = rng.one_in(4);
+    k.constant_alpha_value = rng.byte(256);
+    k.write = rng.one_in(6) ? rng.byte(4) : uint8_t{SL_COMBINER_WRITE_VALUE};
+    k.depth_texture = rng.one_in(6) ? static_cast<uint8_t>(1 + rng.below(2)) : uint8_t{0};
+    k.depth_format = rng.byte(3);
+    k.early_depth = rng.one_in(5);
+    k.texgen_count = rng.one_in(2) ? 0 : rng.byte(SL_COMBINER_MAX_TEXGENS + 1);
+    for (uint32_t n = 0; n < SL_COMBINER_MAX_TEXGENS; ++n)
+        k.texgens[n] = random_texgen(rng, n);
+    k.channel_count = rng.byte(3);
+    for (sl_combiner_lighting& l : k.lighting)
+        l = {rng.byte(2), rng.byte(2), rng.byte(2), rng.byte(256), rng.byte(3), rng.byte(3)};
+
+    sl_combiner_params& p = c.params;
+    for (auto& r : p.registers)
+        for (int16_t& v : r)
+            v = random_register(rng);
+    for (auto& r : p.konst)
+        for (int16_t& v : r)
+            v = random_register(rng);
+    p.fog_a = rng.range(0.0f, 1.0f);
+    p.fog_c = rng.range(-0.25f, 0.75f);
+    p.fog_b_magnitude = rng.one_in(2) ? 0xFFFFFFu - rng.below(1u << 20) : rng.below(1u << 24);
+    p.fog_b_shift = rng.one_in(2) ? 0 : rng.byte(12);
+    for (uint16_t& entry : p.fog_range_k)
+        entry = static_cast<uint16_t>(rng.below(4096));
+    p.fog_range_center = static_cast<int16_t>(rng.below(width));
+    for (uint8_t& v : p.fog_color)
+        v = rng.byte(256);
+    for (auto& matrix : p.ind_matrix)
+        for (auto& row : matrix)
+            for (int16_t& v : row)
+                v = static_cast<int16_t>(static_cast<int32_t>(rng.below(2048)) - 1024);
+    for (int8_t& e : p.ind_scale_exp)
+        e = static_cast<int8_t>(rng.one_in(4) ? static_cast<int32_t>(rng.below(32)) - 17
+                                              : static_cast<int32_t>(rng.below(9)) - 4);
+    for (auto& size : p.texcoord_size)
+        for (uint16_t& v : size)
+            v = rng.one_in(3) ? 0 : static_cast<uint16_t>(1 + rng.below(128));
+    p.depth_bias = rng.below(1u << 24);
+    for (auto& channel : p.ambient)
+        for (uint8_t& v : channel)
+            v = rng.byte(256);
+    for (auto& channel : p.material)
+        for (uint8_t& v : channel)
+            v = rng.byte(256);
+
+    static const sl_blend blends[] = {SL_BLEND_OPAQUE, SL_BLEND_OPAQUE, SL_BLEND_ALPHA, SL_BLEND_ADD,
+                                      SL_BLEND_MULTIPLY};
+    c.blend = blends[rng.below(5)];
+    c.cutoff = rng.one_in(4) ? rng.range(0.1f, 0.9f) : 0.0f;
+    c.material_flags = rng.one_in(8) ? SL_MATERIAL_NO_DEPTH_WRITE : 0u;
+    const uint32_t kind = rng.below(20);
+    c.kind = kind < 12   ? Kind::mesh
+             : kind < 15 ? Kind::frame_mesh
+             : kind < 17 ? Kind::skinned
+             : kind < 18 ? Kind::points
+                         : Kind::particles;
+    c.attributes = rng.one_in(4) ? every_attribute : rng.below(every_attribute + 1);
+    for (Vertex& v : c.corners) {
+        v.position[2] = rng.range(0.05f, 0.95f);
+        for (float* vector : {v.normal, v.binormal, v.tangent})
+            for (int i = 0; i < 3; ++i)
+                vector[i] = rng.range(-1.0f, 1.0f);
+        for (int i = 0; i < 4; ++i) {
+            v.color[i] = rng.one_in(8) ? rng.range(-0.25f, 1.25f) : rng.range(0.0f, 1.0f);
+            v.color1[i] = rng.range(0.0f, 1.0f);
+        }
+        for (auto& uv : v.uv) {
+            uv[0] = rng.range(-2.0f, 2.0f);
+            uv[1] = rng.range(-2.0f, 2.0f);
+        }
+    }
+    for (uint32_t t = 0; t < SL_DRAW_MAX_TEXTURES; ++t) {
+        c.textures[t] = rng.one_in(6) ? 0 : static_cast<uint8_t>(1 + rng.below(texture_pool));
+        c.samplers[t] = rng.byte(32);
+    }
+    c.texture_xform_count = rng.byte(2 * SL_COMBINER_MAX_TEXGENS + 1);
+    for (uint8_t& x : c.texture_xforms)
+        x = rng.one_in(5) ? 0 : static_cast<uint8_t>(1 + rng.below(xform_pool));
+    c.light_count = rng.byte(SL_COMBINER_MAX_LIGHTS + 1);
+    for (uint8_t& l : c.lights)
+        l = rng.one_in(6) ? 0 : static_cast<uint8_t>(1 + rng.below(light_pool));
+    c.normal_matrix = rng.one_in(3);
+    for (auto& row : c.normal.m)
+        for (float& v : row)
+            v = rng.range(-1.5f, 1.5f);
+    c.move[0] = rng.range(-0.02f, 0.02f);
+    c.move[1] = rng.range(-0.02f, 0.02f);
+    return c;
+}
+
+// n random cells, each changed by `edit` with its index.
+std::vector<Cell> cells(uint32_t n, uint64_t seed, const std::function<void(Cell&, uint32_t, Rng&)>& edit = {}) {
+    Rng rng{seed};
+    std::vector<Cell> out;
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        out.push_back(random_cell(rng));
+        if (edit)
+            edit(out.back(), i, rng);
+    }
+    return out;
+}
+
+// ---- Drawing --------------------------------------------------------------------------------------------------------
+
+struct Options {
+    uint32_t scale = 1;
+    uint32_t samples = 0; // the main target's, as sl_render_desc takes them
+    bool motion = false;  // SL_RENDER_MOTION_VECTORS: the motion variant, its vectors compared too
+};
+
+// What the hook saw: each combiner material's record in the order the materials were made, which is the cells'
+// order, and each record and variant lowered, as format_native()'s text, with the time it began.
+struct Hook {
+    std::mutex lock;
+    bool native = true;
+    std::vector<render::Specialization> made;
+    std::vector<std::string> lowered;
+    std::vector<std::chrono::steady_clock::time_point> began;
+};
+
+bool hook_native(void* user, const render::Specialization& record) {
+    auto* hook = static_cast<Hook*>(user);
+    const std::lock_guard<std::mutex> guard(hook->lock);
+    hook->made.push_back(record);
+    return hook->native;
+}
+
+void hook_lowered(void* user, const render::Specialization& record, const render::ShaderVariant& variant) {
+    auto* hook = static_cast<Hook*>(user);
+    char text[render::native_text_size];
+    render::format_native(record, variant, text);
+    const std::lock_guard<std::mutex> guard(hook->lock);
+    hook->lowered.emplace_back(text);
+    hook->began.push_back(std::chrono::steady_clock::now());
+}
+
+struct Drawn {
+    std::vector<uint8_t> pixels; // every page's two frames, each the main target's RGBA8 rows
+    std::vector<float> motion;   // with Options::motion, each frame's vectors
+    uint32_t target_width = 0, target_height = 0;
+    sl_render_stats stats{};
+    std::vector<render::Specialization> made;
+    std::vector<std::string> lowered;
+    std::vector<std::chrono::steady_clock::time_point> began; // each lowering's
+    std::chrono::steady_clock::time_point first_present;      // when the first present returned
+};
+
+float clip_x(float px) { return px / (static_cast<float>(width) * 0.5f) - 1.0f; }
+float clip_y(float py) { return 1.0f - py / (static_cast<float>(height) * 0.5f); }
+
+sl_mat34 translation(float x, float y, float z = 0.0f) {
+    sl_mat34 m = sl_mat34_identity();
+    m.m[0][3] = x;
+    m.m[1][3] = y;
+    m.m[2][3] = z;
+    return m;
+}
+
+// Vertex data for frame `frame` of a page: the second frame's colors, coordinates and depths changed a little, so a
+// frame mesh blends between them.
+Vertex at_frame(const Vertex& v, uint32_t frame) {
+    Vertex out = v;
+    if (frame == 1) {
+        out.position[2] = std::min(out.position[2] + 0.03f, 0.97f);
+        for (float& c : out.color)
+            c *= 0.875f;
+        for (auto& uv : out.uv)
+            uv[0] += 0.125f;
+    }
+    return out;
+}
+
+Vertex mix(const Vertex& a, const Vertex& b, float t) {
+    Vertex out = a;
+    const auto lerp = [t](float x, float y) { return x + (y - x) * t; };
+    for (int i = 0; i < 3; ++i) {
+        out.position[i] = lerp(a.position[i], b.position[i]);
+        out.normal[i] = lerp(a.normal[i], b.normal[i]);
+        out.binormal[i] = lerp(a.binormal[i], b.binormal[i]);
+        out.tangent[i] = lerp(a.tangent[i], b.tangent[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        out.color[i] = lerp(a.color[i], b.color[i]);
+        out.color1[i] = lerp(a.color1[i], b.color1[i]);
+    }
+    for (int n = 0; n < 8; ++n)
+        for (int i = 0; i < 2; ++i)
+            out.uv[n][i] = lerp(a.uv[n][i], b.uv[n][i]);
+    return out;
+}
+
+// The cell's vertices at its place on the page: a square of 14 pixels as four vertices, or for points a 4 x 4 grid
+// across it, each mixed from the corners.
+std::vector<Vertex> cell_vertices(const Cell& c, uint32_t slot, uint32_t frame) {
+    const float x0 = static_cast<float>(slot % columns * cell_size + 1),
+                y0 = static_cast<float>(slot / columns * cell_size + 1);
+    const float size = static_cast<float>(cell_size - 2);
+    std::vector<Vertex> out;
+    const auto place = [&](Vertex v, float fx, float fy) {
+        v.position[0] = clip_x(x0 + fx * size);
+        v.position[1] = clip_y(y0 + fy * size);
+        return at_frame(v, frame);
+    };
+    if (c.kind == Kind::points) {
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i) {
+                const float fx = (static_cast<float>(i) + 0.5f) / 4.0f, fy = (static_cast<float>(j) + 0.5f) / 4.0f;
+                out.push_back(
+                    place(mix(mix(c.corners[0], c.corners[1], fx), mix(c.corners[3], c.corners[2], fx), fy), fx, fy));
+            }
+        return out;
+    }
+    const float corner_x[4] = {0, 1, 1, 0}, corner_y[4] = {0, 0, 1, 1};
+    for (int i = 0; i < 4; ++i) {
+        out.push_back(place(c.corners[i], corner_x[i], corner_y[i]));
+        out.back().joints[0] = static_cast<uint8_t>(i >= 2); // the bottom edge follows joint 1
+    }
+    return out;
+}
+
+// The cell's vertex layout: the position, its attributes, and joints for a mesh with joints.
+std::vector<sl_vertex_attribute> layout(const Cell& c) {
+    std::vector<sl_vertex_attribute> a{{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(Vertex, position)}};
+    const auto add = [&](uint32_t bit, sl_vertex_semantic semantic, sl_vertex_format format, size_t offset) {
+        if (c.attributes & bit)
+            a.push_back({semantic, format, static_cast<uint32_t>(offset)});
+    };
+    add(has_normal, SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, offsetof(Vertex, normal));
+    add(has_binormal, SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, offsetof(Vertex, binormal));
+    add(has_tangent, SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, offsetof(Vertex, tangent));
+    add(has_color, SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, offsetof(Vertex, color));
+    add(has_color1, SL_VERTEX_COLOR1, SL_VERTEX_FLOAT4, offsetof(Vertex, color1));
+    for (uint32_t n = 0; n < 8; ++n)
+        add(has_uv0 << n, n == 0 ? SL_VERTEX_TEXCOORD : static_cast<sl_vertex_semantic>(SL_VERTEX_TEXCOORD1 + n - 1),
+            SL_VERTEX_FLOAT2, offsetof(Vertex, uv) + n * sizeof(float[2]));
+    if (c.kind == Kind::skinned)
+        a.push_back({SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, static_cast<uint32_t>(offsetof(Vertex, joints))});
+    return a;
+}
+
+sl_mesh_desc mesh_desc(const Cell& c, const std::vector<Vertex>& vertices, const std::vector<sl_vertex_attribute>& a) {
+    static const uint16_t quad[] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc desc{};
+    desc.vertex_count = static_cast<uint32_t>(vertices.size());
+    desc.vertex_stride = sizeof(Vertex);
+    desc.attributes = a.data();
+    desc.attribute_count = static_cast<uint32_t>(a.size());
+    desc.vertices = vertices.data();
+    if (c.kind == Kind::points) {
+        desc.primitive = SL_PRIMITIVE_POINTS;
+    } else {
+        desc.index_count = 6;
+        desc.index_format = SL_INDEX_U16;
+        desc.indices = quad;
+    }
+    return desc;
+}
+
+sl_texture make_texture(uint32_t w, uint32_t h, Rng& rng) {
+    std::vector<uint8_t> texels(size_t{w} * h * 4);
+    for (uint8_t& t : texels)
+        t = rng.byte(256);
+    sl_texture_desc desc{};
+    desc.width = w;
+    desc.height = h;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.data = texels.data();
+    const sl_texture t = sl_texture_create(&desc);
+    REQUIRE(t.id != 0);
+    return t;
+}
+
+// The probe drawn over each page: the bottom right quarter of every square at depth 0.5, testing but not writing
+// depth, so the depth each cell wrote shows in its pixels.
+sl_mesh probe_mesh() {
+    struct ProbeVertex {
+        float x, y, z;
+        float r, g, b, a;
+    };
+    std::vector<ProbeVertex> vertices;
+    std::vector<uint16_t> indices;
+    for (uint32_t slot = 0; slot < page_cells; ++slot) {
+        const float x0 = static_cast<float>(slot % columns * cell_size + 8),
+                    y0 = static_cast<float>(slot / columns * cell_size + 8);
+        const auto base = static_cast<uint16_t>(vertices.size());
+        for (int i = 0; i < 4; ++i) {
+            const float fx = (i == 1 || i == 2) ? 8.0f : 0.0f, fy = i >= 2 ? 8.0f : 0.0f;
+            vertices.push_back({clip_x(x0 + fx), clip_y(y0 + fy), 0.5f, 0.25f, 0.75f, 0.5f, 1.0f});
+        }
+        for (const int i : {0, 1, 2, 0, 2, 3})
+            indices.push_back(static_cast<uint16_t>(base + i));
+    }
+    static const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                     {SL_VERTEX_COLOR, SL_VERTEX_FLOAT4, 12}};
+    sl_mesh_desc desc{};
+    desc.vertex_count = static_cast<uint32_t>(vertices.size());
+    desc.vertex_stride = sizeof(ProbeVertex);
+    desc.attributes = attributes;
+    desc.attribute_count = 2;
+    desc.index_count = static_cast<uint32_t>(indices.size());
+    desc.index_format = SL_INDEX_U16;
+    desc.vertices = vertices.data();
+    desc.indices = indices.data();
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+// The library a case draws in, with the hook set before it starts; shut down and the hook cleared however the case
+// ends.
+struct Library {
+    explicit Library(const render::NativeHook* hook) { render::set_native_hook(hook); }
+    ~Library() {
+        sl_shutdown();
+        render::set_native_hook(nullptr);
+    }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+// The cells drawn in a library of their own, natively or by the general shader.
+Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool native) {
+    Hook hook;
+    hook.native = native;
+    const render::NativeHook native_hook{&hook, &hook_native, &hook_lowered};
+    Drawn out;
+    {
+        const Library library(&native_hook);
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "gpu-material-lowering";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.backend = SL_GPU_BACKEND_SDLGPU;
+        desc.width = width;
+        desc.height = height;
+        desc.render_scale = options.scale;
+        desc.samples = options.samples;
+        desc.flags = options.motion ? SL_RENDER_MOTION_VECTORS : 0u;
+        desc.pipeline_cache = "";
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_get_target_size(&out.target_width, &out.target_height), SL_OK);
+
+        // The cells' materials first, in their order, so the hook's records are the cells'.
+        std::vector<sl_material> materials;
+        for (const Cell& c : list) {
+            sl_material_desc m{};
+            m.blend = c.blend;
+            m.cull = SL_CULL_NONE;
+            m.flags = c.material_flags;
+            m.alpha_cutoff = c.cutoff;
+            m.combiner = &c.combiner;
+            materials.push_back(sl_material_create(&m));
+            REQUIRE(materials.back().id != 0);
+        }
+        sl_material_desc probe_material{};
+        probe_material.flags = SL_MATERIAL_NO_DEPTH_WRITE;
+        const sl_material probe = sl_material_create(&probe_material);
+        REQUIRE(probe.id != 0);
+        const sl_mesh probe_quads = probe_mesh();
+
+        Rng rng{0x5EEDu};
+        sl_texture textures[texture_pool];
+        const uint32_t sizes[texture_pool][2] = {{8, 8}, {16, 16}, {4, 32}, {32, 8}, {64, 64}, {1, 1}};
+        for (uint32_t t = 0; t < texture_pool; ++t)
+            textures[t] = make_texture(sizes[t][0], sizes[t][1], rng);
+        sl_mat34 xform_matrices[xform_pool];
+        for (sl_mat34& m : xform_matrices)
+            for (auto& row : m.m)
+                for (float& v : row)
+                    v = rng.range(-2.0f, 2.0f);
+        struct Light {
+            sl_mat34 world;
+            sl_light_desc desc;
+        } lights[light_pool];
+        for (Light& l : lights) {
+            const float a = rng.range(0.0f, 6.2831853f), b = rng.range(0.0f, 6.2831853f);
+            const float ca = std::cos(a), sa = std::sin(a), cb = std::cos(b), sb = std::sin(b);
+            l.world = {{{ca, -sa * cb, sa * sb, rng.range(-1.0f, 1.0f)},
+                        {sa, ca * cb, -ca * sb, rng.range(-1.0f, 1.0f)},
+                        {0.0f, sb, cb, rng.range(-0.5f, 1.5f)}}};
+            l.desc = {};
+            for (uint8_t& v : l.desc.color)
+                v = rng.byte(256);
+            for (float& v : l.desc.angle_attenuation)
+                v = rng.range(-1.0f, 1.0f);
+            for (float& v : l.desc.distance_attenuation)
+                v = rng.range(0.0f, 2.0f);
+        }
+
+        const auto pages = static_cast<uint32_t>((list.size() + page_cells - 1) / page_cells);
+        const size_t frame_bytes = size_t{out.target_width} * out.target_height * 4;
+        for (uint32_t page = 0; page < pages; ++page) {
+            const uint32_t first = page * page_cells;
+            const uint32_t count = std::min<uint32_t>(page_cells, static_cast<uint32_t>(list.size()) - first);
+            // The page's retained meshes.
+            std::vector<sl_mesh> meshes(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                const Cell& c = list[first + i];
+                if (c.kind != Kind::mesh && c.kind != Kind::skinned && c.kind != Kind::points)
+                    continue;
+                const std::vector<Vertex> vertices = cell_vertices(c, i, 0);
+                const std::vector<sl_vertex_attribute> a = layout(c);
+                const sl_mesh_desc d = mesh_desc(c, vertices, a);
+                meshes[i] = sl_mesh_create(&d);
+                REQUIRE(meshes[i].id != 0);
+            }
+            for (uint32_t frame_index = 0; frame_index < 2; ++frame_index) {
+                const float t = static_cast<float>(frame_index);
+                sl_frame* frame = sl_frame_begin();
+                REQUIRE(frame != nullptr);
+                sl_view_desc vd{};
+                vd.camera.view = sl_mat34_identity();
+                vd.camera.projection = sl_mat44_identity();
+                vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+                vd.clear_color = {0.125f, 0.25f, 0.375f, 0.5f};
+                vd.clear_depth = 1.0f;
+                const sl_view view = sl_frame_view(frame, &vd);
+                REQUIRE(view.id != 0);
+                sl_xform pool[xform_pool];
+                for (uint32_t n = 0; n < xform_pool; ++n) {
+                    sl_mat34 m = xform_matrices[n];
+                    m.m[0][3] += 0.0625f * t;
+                    pool[n] = sl_xform_set(frame, 0x600 + n, &m, SL_XF_LERP);
+                    REQUIRE(pool[n].id != 0);
+                }
+                sl_light frame_lights[light_pool];
+                for (uint32_t n = 0; n < light_pool; ++n) {
+                    sl_mat34 m = lights[n].world;
+                    m.m[1][3] += 0.125f * t;
+                    sl_light_desc ld = lights[n].desc;
+                    ld.xform = sl_xform_set(frame, 0x700 + n, &m, 0);
+                    REQUIRE(ld.xform.id != 0);
+                    frame_lights[n] = sl_frame_light(frame, &ld);
+                    REQUIRE(frame_lights[n].id != 0);
+                }
+                for (uint32_t i = 0; i < count; ++i) {
+                    const Cell& c = list[first + i];
+                    const uint64_t id = 0x10000u + (uint64_t{first} + i) * 4u;
+                    const sl_mat34 world = translation(c.move[0] * t, c.move[1] * t);
+                    sl_xform xforms[2] = {sl_xform_set(frame, id, &world, 0), {0}};
+                    REQUIRE(xforms[0].id != 0);
+                    if (c.normal_matrix)
+                        REQUIRE_EQ(sl_xform_set_normal(frame, xforms[0], &c.normal), SL_OK);
+                    uint32_t xform_count = 1;
+                    if (c.kind == Kind::skinned) {
+                        const sl_mat34 joint = translation(c.move[0] * t + 0.03125f, c.move[1] * t - 0.03125f);
+                        xforms[1] = sl_xform_set(frame, id + 1, &joint, 0);
+                        REQUIRE(xforms[1].id != 0);
+                        xform_count = 2;
+                    }
+                    sl_mesh mesh = meshes[i];
+                    std::vector<Vertex> vertices;
+                    std::vector<sl_vertex_attribute> a;
+                    if (c.kind == Kind::frame_mesh) {
+                        vertices = cell_vertices(c, i, frame_index);
+                        a = layout(c);
+                        const sl_mesh_desc d = mesh_desc(c, vertices, a);
+                        mesh = sl_frame_mesh(frame, id + 2, &d);
+                    } else if (c.kind == Kind::particles) {
+                        // Four particles, one a quarter of the square, matched by id across the page's frames.
+                        const std::vector<Vertex> corners = cell_vertices(c, i, frame_index);
+                        sl_particle particles[4];
+                        for (int n = 0; n < 4; ++n) {
+                            const Vertex& v = corners[static_cast<size_t>(n)];
+                            const Vertex& centre = mix(mix(corners[0], corners[2], 0.5f), v, 0.5f);
+                            sl_particle& p = particles[n];
+                            p.id = static_cast<uint64_t>(n + 1);
+                            p.position = {centre.position[0], centre.position[1], centre.position[2]};
+                            p.rotation = static_cast<float>(n) * 0.7f + 0.25f * t;
+                            p.size = {6.0f / (static_cast<float>(width) * 0.5f),
+                                      5.0f / (static_cast<float>(height) * 0.5f)};
+                            p.color = {v.color[0], v.color[1], v.color[2], v.color[3]};
+                        }
+                        mesh = sl_frame_particles(frame, id + 2, particles, 4);
+                    }
+                    REQUIRE(mesh.id != 0);
+                    sl_texture_binding bindings[SL_DRAW_MAX_TEXTURES]{};
+                    for (uint32_t s = 0; s < SL_DRAW_MAX_TEXTURES; ++s) {
+                        if (c.textures[s])
+                            bindings[s].texture = textures[c.textures[s] - 1];
+                        sl_sampler_desc& sampler = bindings[s].sampler;
+                        sampler.min_filter = sampler.mag_filter =
+                            (c.samplers[s] & 1) ? SL_FILTER_LINEAR : SL_FILTER_NEAREST;
+                        sampler.mip_filter = SL_FILTER_NEAREST;
+                        sampler.wrap_u = static_cast<sl_wrap>((c.samplers[s] >> 1) % 3);
+                        sampler.wrap_v = static_cast<sl_wrap>((c.samplers[s] >> 3) % 3);
+                    }
+                    sl_xform texture_xforms[2 * SL_COMBINER_MAX_TEXGENS]{};
+                    for (uint32_t n = 0; n < c.texture_xform_count; ++n)
+                        if (c.texture_xforms[n])
+                            texture_xforms[n] = pool[c.texture_xforms[n] - 1];
+                    sl_light draw_lights[SL_COMBINER_MAX_LIGHTS]{};
+                    for (uint32_t n = 0; n < c.light_count; ++n)
+                        if (c.lights[n])
+                            draw_lights[n] = frame_lights[c.lights[n] - 1];
+                    sl_draw_desc d{};
+                    d.mesh = mesh;
+                    d.material = materials[first + i];
+                    d.xforms = xforms;
+                    d.xform_count = xform_count;
+                    d.color = {1, 1, 1, 1};
+                    d.textures = bindings;
+                    d.texture_count = SL_DRAW_MAX_TEXTURES;
+                    d.combiner_params = &c.params;
+                    d.texture_xforms = texture_xforms;
+                    d.texture_xform_count = c.texture_xform_count;
+                    d.lights = draw_lights;
+                    d.light_count = c.light_count;
+                    REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+                }
+                sl_draw_desc pd{};
+                pd.mesh = probe_quads;
+                pd.material = probe;
+                pd.color = {1, 1, 1, 1};
+                REQUIRE_EQ(sl_frame_draw(frame, view, &pd), SL_OK);
+                REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+                REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f, nullptr), SL_OK);
+                if (page == 0 && frame_index == 0)
+                    out.first_present = std::chrono::steady_clock::now();
+                out.pixels.resize(out.pixels.size() + frame_bytes);
+                REQUIRE_EQ(sl_render_read_pixels(out.pixels.data() + out.pixels.size() - frame_bytes, 0), SL_OK);
+                if (options.motion) {
+                    const size_t floats = size_t{out.target_width} * out.target_height * 2;
+                    out.motion.resize(out.motion.size() + floats);
+                    REQUIRE_EQ(sl_render_read_motion(out.motion.data() + out.motion.size() - floats, 0), SL_OK);
+                }
+            }
+            for (const sl_mesh m : meshes)
+                if (m.id)
+                    sl_mesh_release(m);
+        }
+        sl_render_get_stats(&out.stats);
+    }
+    out.made = std::move(hook.made);
+    out.lowered = std::move(hook.lowered);
+    out.began = std::move(hook.began);
+    return out;
+}
+
+void fail(const std::string& message) { ::sonar::test::fail(__FILE__, __LINE__, message.c_str()); }
+
+// How many of the variants lowered had each of the variant's switches, and each combiner shader.
+struct Variants {
+    uint32_t motion = 0, depth_color = 0, particles = 0, skinned = 0, blended = 0, points = 0;
+    uint32_t combiner[4] = {};
+};
+
+// The case's cells drawn natively and by the general shader: the same bytes, every draw of a combiner native in the
+// one and none in the other. A difference names its page, frame, pixel and cell, and the cell's lowered record and
+// variants. Returns the variants lowered.
+Variants compare(const char* name, const std::vector<Cell>& list, const Options& options = {}) {
+    const Drawn native = draw_cells(list, options, true);
+    const Drawn general = draw_cells(list, options, false);
+    REQUIRE_EQ(native.made.size(), list.size());
+    CHECK(native.stats.draws_specialized > 0);
+    CHECK_EQ(native.stats.draws_unspecialized, uint64_t{0});
+    CHECK_EQ(general.stats.pipelines_specialized, 0u);
+    CHECK_EQ(general.stats.draws_specialized, uint64_t{0});
+    Variants v;
+    for (const std::string& line : native.lowered) {
+        render::Specialization record;
+        render::ShaderVariant variant{};
+        REQUIRE(render::parse_native(line.c_str(), &record, &variant));
+        v.motion += variant.motion;
+        v.depth_color += variant.depth_color;
+        v.particles += variant.particles;
+        v.skinned += variant.skinned;
+        v.blended += variant.blended;
+        v.points += variant.points;
+        ++v.combiner[variant.combiner & 3u];
+    }
+    std::printf("  %s: %zu cells, %zu records and variants lowered (motion %u, depth color %u, particles %u, "
+                "skinned %u, blended %u, points %u; plain %u, early depth %u, writes depth %u), %llu draws native\n",
+                name, list.size(), native.lowered.size(), v.motion, v.depth_color, v.particles, v.skinned, v.blended,
+                v.points, v.combiner[render::combiner_plain], v.combiner[render::combiner_early_depth],
+                v.combiner[render::combiner_writes_depth],
+                static_cast<unsigned long long>(native.stats.draws_specialized));
+
+    const uint32_t w = native.target_width, h = native.target_height;
+    const auto report = [&](const char* what, size_t pixel) {
+        const size_t frame_pixels = size_t{w} * h;
+        const size_t frame = pixel / frame_pixels, at = pixel % frame_pixels;
+        const auto x = static_cast<uint32_t>(at % w), y = static_cast<uint32_t>(at / w);
+        const uint32_t scale = options.scale ? options.scale : 1;
+        const size_t cell = frame / 2 * page_cells + (y / scale / cell_size) * columns + x / scale / cell_size;
+        std::string detail = std::string(name) + ": the native " + what + " differ from the general shader's in page " +
+                             std::to_string(frame / 2) + ", frame " + std::to_string(frame % 2) + ", at (" +
+                             std::to_string(x) + ", " + std::to_string(y) + "), cell " + std::to_string(cell);
+        if (pixel * 4 + 3 < native.pixels.size() && std::string(what) == "pixels") {
+            const uint8_t* a = &native.pixels[pixel * 4];
+            const uint8_t* g = &general.pixels[pixel * 4];
+            char values[96];
+            std::snprintf(values, sizeof values, ": native %u %u %u %u, general %u %u %u %u", a[0], a[1], a[2], a[3],
+                          g[0], g[1], g[2], g[3]);
+            detail += values;
+        }
+        if (cell < native.made.size()) {
+            char text[render::native_text_size];
+            render::format_native(native.made[cell], render::ShaderVariant{}, text);
+            const std::string record(text, 8 * render::record_words);
+            for (const std::string& line : native.lowered)
+                if (line.compare(0, record.size(), record) == 0)
+                    detail += "\n    lowered: " + line;
+        }
+        fail(detail);
+    };
+    REQUIRE_EQ(native.pixels.size(), general.pixels.size());
+    if (native.pixels != general.pixels) {
+        size_t pixel = 0;
+        while (std::memcmp(&native.pixels[pixel * 4], &general.pixels[pixel * 4], 4) == 0)
+            ++pixel;
+        report("pixels", pixel);
+    }
+    REQUIRE_EQ(native.motion.size(), general.motion.size());
+    for (size_t i = 0; i < native.motion.size(); ++i)
+        if (std::memcmp(&native.motion[i], &general.motion[i], sizeof(float)) != 0) {
+            report("motion vectors", i / 2);
+            break;
+        }
+    return v;
+}
+
+// ---- The device -----------------------------------------------------------------------------------------------------
+
+// gpu_material_lowering_lavapipe: the device must be the one asked for, so a missing ICD fails instead of skipping.
+TEST_CASE("material lowering: the device") {
+    sonar::gpu::DeviceDesc desc{};
+    desc.backend = sonar::gpu::Backend::sdlgpu;
+    desc.shader_formats = sonar::gpu::shader_spirv;
+    desc.driver = "vulkan";
+    sonar::gpu::Device* device = nullptr;
+    REQUIRE_EQ(sonar::gpu::create_device(desc, &device), SL_OK);
+    std::printf("  device: %s\n", device->caps().device_name);
+    const char* wanted = std::getenv("SONAR_GPU_TEST_DEVICE");
+    if (wanted && *wanted)
+        CHECK(std::strstr(device->caps().device_name, wanted) != nullptr);
+    device->destroy();
+}
+
+// ---- Units, inputs and operations -----------------------------------------------------------------------------------
+
+TEST_CASE("material lowering: each combiner input and operation") {
+    // Each color input in each of a, b, c and d, each alpha input in each, each operation of each unit, each bias,
+    // scale and clamp of an add and a subtract, and each destination; a second stage reads what the first wrote.
+    std::vector<Cell> list = cells(64 + 32 + 20 + 48 + 8, 0x16C01, [](Cell& c, uint32_t i, Rng& rng) {
+        sl_combiner_desc& k = c.combiner;
+        k.stage_count = static_cast<uint8_t>(std::max<uint32_t>(k.stage_count, 2));
+        sl_combiner_stage& s = k.stages[0];
+        k.stages[1].color.a = SL_CC_C0 + static_cast<uint8_t>(2 * rng.below(3));
+        k.stages[1].alpha.b = static_cast<uint8_t>(SL_CA_A0 + rng.below(3));
+        uint8_t* color[] = {&s.color.a, &s.color.b, &s.color.c, &s.color.d};
+        uint8_t* alpha[] = {&s.alpha.a, &s.alpha.b, &s.alpha.c, &s.alpha.d};
+        static const uint8_t ops[] = {0, 1, 8, 9, 10, 11, 12, 13, 14, 15};
+        if (i < 64) {
+            *color[i / 16] = static_cast<uint8_t>(i % 16);
+        } else if ((i -= 64) < 32) {
+            *alpha[i / 8] = static_cast<uint8_t>(i % 8);
+        } else if ((i -= 32) < 20) {
+            sl_combiner_unit& u = i < 10 ? s.color : s.alpha;
+            u.op = ops[i % 10];
+            u.bias = u.scale = 0;
+        } else if ((i -= 20) < 48) {
+            sl_combiner_unit& u = i % 2 ? s.alpha : s.color;
+            u.op = static_cast<uint8_t>(i / 24);
+            u.bias = static_cast<uint8_t>(i / 2 % 3);
+            u.scale = static_cast<uint8_t>(i / 6 % 4);
+            u.clamp = static_cast<uint8_t>(i / 2 % 2);
+        } else {
+            i -= 48;
+            (i % 2 ? s.alpha : s.color).dest = static_cast<uint8_t>(i / 2);
+        }
+    });
+    compare("inputs and operations", list);
+}
+
+TEST_CASE("material lowering: swap tables and konst") {
+    // Each rasterized and texture swap table, of random tables, and each konst selection of color and of alpha.
+    std::vector<Cell> list = cells(16 + 64, 0x16C02, [](Cell& c, uint32_t i, Rng&) {
+        sl_combiner_stage& s = c.combiner.stages[0];
+        if (i < 16) {
+            s.ras_swap = static_cast<uint8_t>(i % 4);
+            s.tex_swap = static_cast<uint8_t>(i / 4);
+            s.color.a = SL_CC_RASC;
+            s.color.b = SL_CC_TEXC;
+            s.alpha.d = SL_CA_TEXA;
+            s.channel = SL_COLOR0A0;
+        } else {
+            i -= 16;
+            (i < 32 ? s.konst_color : s.konst_alpha) = static_cast<uint8_t>(i % 32);
+            s.color.c = SL_CC_KONST;
+            s.alpha.c = SL_CA_KONST;
+        }
+    });
+    compare("swaps and konst", list);
+}
+
+TEST_CASE("material lowering: each indirect format and field") {
+    // A stage that offsets by lookup 0 of a combiner of at least one, with each format, bias, bump alpha, matrix,
+    // wrap and add_prev; and a lookup past the count.
+    std::vector<Cell> list = cells(4 + 8 + 4 * 2 + 16 + 8 + 8 + 2 + 4, 0x16C03, [](Cell& c, uint32_t i, Rng& rng) {
+        sl_combiner_desc& k = c.combiner;
+        k.indirect_count = static_cast<uint8_t>(std::max<uint32_t>(k.indirect_count, 1));
+        k.stage_count = static_cast<uint8_t>(std::max<uint32_t>(k.stage_count, 2));
+        sl_combiner_stage& s = k.stages[1];
+        random_stage_indirect(rng, s.indirect);
+        s.indirect.lookup = 0;
+        s.texture = 0;
+        s.color.b = SL_CC_TEXC;
+        sl_combiner_stage_indirect& ind = s.indirect;
+        if (i < 4) {
+            ind.format = static_cast<uint8_t>(i);
+        } else if ((i -= 4) < 8) {
+            ind.bias = static_cast<uint8_t>(i);
+        } else if ((i -= 8) < 8) {
+            ind.bump_alpha = static_cast<uint8_t>(i % 4);
+            ind.format = static_cast<uint8_t>(rng.below(4));
+            k.stages[0].indirect.bump_alpha = static_cast<uint8_t>(1 + rng.below(3));
+            k.stages[0].indirect.lookup = 0;
+            s.channel = static_cast<uint8_t>(i < 4 ? SL_ALPHA_BUMP : SL_ALPHA_BUMPN);
+            s.color.a = SL_CC_RASC;
+            s.alpha.a = SL_CA_RASA;
+        } else if ((i -= 8) < 16) {
+            ind.matrix = static_cast<uint8_t>(i);
+        } else if ((i -= 16) < 8) {
+            ind.wrap_s = static_cast<uint8_t>(i);
+        } else if ((i -= 8) < 8) {
+            ind.wrap_t = static_cast<uint8_t>(i);
+        } else if ((i -= 8) < 2) {
+            ind.add_prev = static_cast<uint8_t>(i);
+        } else {
+            i -= 2;
+            k.indirect_count = static_cast<uint8_t>(i);
+            ind.lookup = static_cast<uint8_t>(std::min<uint32_t>(i, 3));
+        }
+    });
+    compare("indirect", list);
+}
+
+// ---- What the fragment writes ---------------------------------------------------------------------------------------
+
+TEST_CASE("material lowering: each alpha-test fold") {
+    // Every pair of comparisons under every operation, which the lowering folds where a pair decides alone.
+    std::vector<Cell> list = cells(8 * 8 * 4, 0x16C04, [](Cell& c, uint32_t i, Rng&) {
+        sl_combiner_desc& k = c.combiner;
+        k.alpha_test = 1;
+        k.alpha_comp[0] = static_cast<uint8_t>(i % 8);
+        k.alpha_comp[1] = static_cast<uint8_t>(i / 8 % 8);
+        k.alpha_op = static_cast<uint8_t>(i / 64);
+        c.kind = Kind::mesh;
+    });
+    compare("alpha test", list);
+}
+
+TEST_CASE("material lowering: the cutoff, constant alpha, dither, RGBA6 and each write mode") {
+    // Each output under each write mode, with and without a constant alpha and a cutoff, opaque and blended by the
+    // source's alpha (which draws a constant alpha twice).
+    std::vector<Cell> list = cells(3 * 4 * 2 * 2 * 2, 0x16C05, [](Cell& c, uint32_t i, Rng& rng) {
+        sl_combiner_desc& k = c.combiner;
+        k.output = static_cast<uint8_t>(i % 3);
+        k.write = static_cast<uint8_t>(i / 3 % 4);
+        k.constant_alpha = static_cast<uint8_t>(i / 12 % 2);
+        c.cutoff = i / 24 % 2 ? rng.range(0.2f, 0.8f) : 0.0f;
+        c.blend = i / 48 ? SL_BLEND_ALPHA : SL_BLEND_OPAQUE;
+    });
+    compare("outputs", list, Options{});
+    compare("outputs at render scale 2", list, Options{2});
+}
+
+TEST_CASE("material lowering: each z texture format, early depth and fog kind") {
+    // Each depth texture use and format, with the early depth test and without, under fog and not; then each fog
+    // function, orthographic and not, with the range and without.
+    std::vector<Cell> list = cells(2 * 3 * 2 * 2 + 6 * 2 * 2 * 2, 0x16C06, [](Cell& c, uint32_t i, Rng&) {
+        sl_combiner_desc& k = c.combiner;
+        static const uint8_t fogs[] = {SL_FOG_NONE, SL_FOG_LINEAR, SL_FOG_EXP,
+                                       SL_FOG_EXP2, SL_FOG_REVEXP, SL_FOG_REVEXP2};
+        if (i < 24) {
+            k.depth_texture = static_cast<uint8_t>(1 + i % 2);
+            k.depth_format = static_cast<uint8_t>(i / 2 % 3);
+            k.early_depth = static_cast<uint8_t>(i / 6 % 2);
+            k.fog = i / 12 ? uint8_t{SL_FOG_LINEAR} : uint8_t{SL_FOG_NONE};
+            sl_combiner_stage& last = k.stages[k.stage_count - 1];
+            last.texture = static_cast<uint8_t>(i % SL_DRAW_MAX_TEXTURES);
+        } else {
+            i -= 24;
+            k.depth_texture = 0;
+            k.fog = static_cast<uint8_t>(fogs[i % 6] | (i / 6 % 2 ? SL_FOG_ORTHO : 0));
+            k.fog_range = static_cast<uint8_t>(i / 12 % 2);
+            // Densities across the square: perspective fog of distances from a twentieth to one, orthographic fog
+            // of its depth; or the case's random values.
+            if (i / 24 == 0) {
+                c.params.fog_a = (k.fog & SL_FOG_ORTHO) ? 1.0f : 0.05f;
+                c.params.fog_c = 0.0f;
+                c.params.fog_b_magnitude = 0xFFFFFFu;
+                c.params.fog_b_shift = 0;
+            }
+        }
+    });
+    compare("depth textures and fog", list);
+}
+
+// ---- Coordinates and lighting ---------------------------------------------------------------------------------------
+
+TEST_CASE("material lowering: each texgen type and emboss") {
+    // A matrix generator of each source, projected or not, with abc1 or not, normalized or not; color generators;
+    // emboss of an earlier generator, projected and not, toward each light; each read by a stage.
+    std::vector<Cell> list = cells(13 * 8 + 2 * 2 + 16, 0x16C07, [](Cell& c, uint32_t i, Rng& rng) {
+        sl_combiner_desc& k = c.combiner;
+        k.texgen_count = static_cast<uint8_t>(std::max<uint32_t>(k.texgen_count, 2));
+        sl_combiner_texgen& t = k.texgens[1];
+        t = {};
+        if (i < 104) {
+            t.type = SL_TEXGEN_MATRIX;
+            t.source = static_cast<uint8_t>(i % 13);
+            t.projected = static_cast<uint8_t>(i / 13 % 2);
+            t.abc1 = static_cast<uint8_t>(i / 26 % 2);
+            t.normalize = static_cast<uint8_t>(i / 52 % 2);
+        } else if ((i -= 104) < 4) {
+            t.type = static_cast<uint8_t>(SL_TEXGEN_COLOR0 + i % 2);
+            t.projected = static_cast<uint8_t>(i / 2);
+            k.channel_count = static_cast<uint8_t>(rng.below(3));
+        } else {
+            i -= 4;
+            k.texgens[0] = random_texgen(rng, 0);
+            k.texgens[0].projected = static_cast<uint8_t>(i % 2);
+            t.type = SL_TEXGEN_EMBOSS;
+            t.source = 0;
+            t.light = static_cast<uint8_t>(i / 2);
+            c.light_count = static_cast<uint8_t>(i % 3 ? SL_COMBINER_MAX_LIGHTS : t.light); // present, or absent
+            c.attributes |= has_normal | has_binormal | has_tangent;
+        }
+        k.stages[0].texture = static_cast<uint8_t>(rng.below(SL_DRAW_MAX_TEXTURES));
+        k.stages[0].texcoord = 1;
+        k.stages[0].color.a = SL_CC_TEXC;
+        if (c.kind == Kind::particles)
+            c.kind = Kind::mesh;
+    });
+    compare("texgens", list);
+}
+
+TEST_CASE("material lowering: lighting, with lights present and absent") {
+    // One channel and two; each channel's sources, lit or not, each diffuse function and attenuation; with the draw's
+    // lights all present, three of them, some zero handles, and none.
+    std::vector<Cell> list = cells(2 * 2 * 2 * 2 * 3 * 3, 0x16C08, [](Cell& c, uint32_t i, Rng& rng) {
+        sl_combiner_desc& k = c.combiner;
+        k.channel_count = static_cast<uint8_t>(1 + i % 2);
+        for (sl_combiner_lighting& l : k.lighting) {
+            l.lit = static_cast<uint8_t>(i / 2 % 2);
+            l.material_source = static_cast<uint8_t>(i / 4 % 2);
+            l.ambient_source = static_cast<uint8_t>(i / 8 % 2);
+            l.diffuse = static_cast<uint8_t>(i / 16 % 3);
+            l.attenuation = static_cast<uint8_t>(i / 48 % 3);
+        }
+        const uint32_t lights = i % 3;
+        c.light_count = lights == 0 ? uint8_t{SL_COMBINER_MAX_LIGHTS} : lights == 1 ? uint8_t{3} : uint8_t{0};
+        if (lights == 0)
+            for (uint32_t n = 0; n < SL_COMBINER_MAX_LIGHTS; ++n)
+                c.lights[n] = static_cast<uint8_t>(1 + n);
+        c.attributes |= rng.one_in(4) ? 0u : has_normal;
+        sl_combiner_stage& s = k.stages[0];
+        s.channel = static_cast<uint8_t>(rng.one_in(2) ? SL_COLOR0A0 : SL_COLOR1A1);
+        s.color.a = SL_CC_RASC;
+        s.alpha.a = SL_CA_RASA;
+    });
+    compare("lighting", list);
+}
+
+// ---- Variants -------------------------------------------------------------------------------------------------------
+
+TEST_CASE("material lowering: random combiners of every feature") { compare("random", cells(256, 0x16C09)); }
+
+TEST_CASE("material lowering: every variant") {
+    // Each kind of draw: meshes, frame meshes (blended), meshes with joints (skinned), points and particles, with
+    // motion vectors and without; then at four samples, where the GPU resolves the depth color.
+    const auto kinds = [](Cell& c, uint32_t i, Rng&) {
+        static const Kind all[] = {Kind::mesh, Kind::frame_mesh, Kind::skinned, Kind::points, Kind::particles};
+        c.kind = all[i % 5];
+        if (i / 5 % 4 == 0)
+            c.blend = SL_BLEND_OPAQUE; // writes motion
+        c.combiner.early_depth = static_cast<uint8_t>(i / 5 % 3 == 1);
+        c.combiner.depth_texture = static_cast<uint8_t>(i / 5 % 3 == 2 ? 1 + i / 15 % 2 : 0);
+    };
+    const std::vector<Cell> list = cells(160, 0x16C0A, kinds);
+    Options motion;
+    motion.motion = true;
+    const Variants moved = compare("variants with motion vectors", list, motion);
+    Options sampled;
+    sampled.samples = 4;
+    const Variants resolved = compare("variants at four samples", list, sampled);
+    for (const Variants& v : {moved, resolved}) {
+        CHECK(v.particles > 0);
+        CHECK(v.skinned > 0);
+        CHECK(v.blended > 0);
+        CHECK(v.points > 0);
+        CHECK(v.combiner[render::combiner_plain] > 0);
+        CHECK(v.combiner[render::combiner_early_depth] > 0);
+        CHECK(v.combiner[render::combiner_writes_depth] > 0);
+    }
+    CHECK(moved.motion > 0);
+    CHECK(resolved.depth_color > 0);
+}
+
+// The largest record a combiner makes, through the sink: the writer's time beside the sink's wait for its pipeline,
+// which is the lowering and the driver's compile (docs/steps/m6-16c.md, Its cost; gap 24).
+TEST_CASE("material lowering: the largest record's lowering and compile") {
+    std::vector<Cell> list = cells(1, 0x16C0B, [](Cell& c, uint32_t, Rng& rng) {
+        sl_combiner_desc& k = c.combiner;
+        k.stage_count = SL_COMBINER_MAX_STAGES;
+        k.indirect_count = SL_COMBINER_MAX_INDIRECTS;
+        for (uint32_t i = 0; i < SL_COMBINER_MAX_STAGES; ++i) {
+            sl_combiner_stage& s = k.stages[i];
+            s.color = random_unit(rng, 16);
+            s.alpha = random_unit(rng, 8);
+            s.color.op = s.alpha.op = SL_TEV_ADD;
+            s.texture = static_cast<uint8_t>(i % SL_DRAW_MAX_TEXTURES);
+            s.texcoord = static_cast<uint8_t>(i % 8);
+            random_stage_indirect(rng, s.indirect);
+            s.indirect.matrix = static_cast<uint8_t>(1 + i % 3);
+        }
+        k.texgen_count = SL_COMBINER_MAX_TEXGENS;
+        for (uint32_t n = 0; n < SL_COMBINER_MAX_TEXGENS; ++n) {
+            k.texgens[n] = {SL_TEXGEN_MATRIX, static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + n), 1, 1, 1, 0};
+            if (n == 7)
+                k.texgens[n] = {SL_TEXGEN_EMBOSS, 6, 0, 0, 0, 3};
+        }
+        k.channel_count = 2;
+        for (sl_combiner_lighting& l : k.lighting)
+            l = {1, 1, 0, 0xFF, SL_DIFFUSE_CLAMP, SL_ATTENUATION_SPOT};
+        k.alpha_test = 1;
+        k.alpha_comp[0] = SL_COMPARE_GREATER;
+        k.alpha_comp[1] = SL_COMPARE_LESS;
+        k.alpha_op = SL_AOP_XOR;
+        k.fog = SL_FOG_EXP2;
+        k.fog_range = 1;
+        k.output = SL_COMBINER_OUTPUT_RGBA6_DITHER;
+        k.depth_texture = SL_COMBINER_DEPTH_TEXTURE_ADD;
+        k.depth_format = SL_COMBINER_DEPTH_Z24X8;
+        c.kind = Kind::mesh;
+        c.attributes = every_attribute;
+        c.light_count = SL_COMBINER_MAX_LIGHTS;
+        for (uint32_t n = 0; n < SL_COMBINER_MAX_LIGHTS; ++n)
+            c.lights[n] = static_cast<uint8_t>(1 + n);
+    });
+    // Drawn natively with the shader wait on, the first present waits for the pipeline: from the hook's call, before
+    // the lowering, to that present's return is the sink's lowering and the driver's compile, and a frame's drawing.
+    const Drawn native = draw_cells(list, Options{}, true);
+    REQUIRE_EQ(native.lowered.size(), size_t{1});
+    const double sink = std::chrono::duration<double, std::milli>(native.first_present - native.began[0]).count();
+    render::Specialization record;
+    render::ShaderVariant variant{};
+    REQUIRE(render::parse_native(native.lowered[0].c_str(), &record, &variant));
+    std::vector<double> times;
+    size_t vertex = 0, fragment = 0;
+    for (int k = 0; k < 41; ++k) {
+        render::LoweredShaders shaders;
+        const auto t0 = std::chrono::steady_clock::now();
+        REQUIRE_EQ(render::lower_material(record, variant, &shaders, nullptr), SL_OK);
+        times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        vertex = shaders.vertex.words.size();
+        fragment = shaders.fragment.words.size();
+    }
+    std::sort(times.begin(), times.end());
+    std::printf("  largest record: vertex %zu and fragment %zu words; the writer %.3f ms (median), the sink's "
+                "lowering, compile and first frame %.3f ms\n",
+                vertex, fragment, times[times.size() / 2], sink);
+    compare("the largest record", list);
+}
+
+} // namespace

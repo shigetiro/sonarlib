@@ -1,9 +1,10 @@
 // material_lowering (docs/steps/m6-16c.md, Proof): spirv-val vulkan1.0 accepts every module of the corpus (the
-// hand-made edges with their variants and seeded records of random words, material_records.hpp; the scenes' records
-// join with the native sink, gap 24); one record and variant always give the same bytes; the alpha test folds by the
-// table; no lowered instruction is unused; a record's unused generators and channels write no varying; every F add,
-// sub, mul and div is exact and no dot, vector_times_scalar or vector_times_matrix is written; a null out is refused;
-// and every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves the out alone and leaks nothing.
+// hand-made edges with their variants and seeded records of random words, material_records.hpp, and every record and
+// variant the synthetic scenes lower, tests/data/material_lowering/scenes.txt); one record and variant always give the
+// same bytes; the alpha test folds by the table; no lowered instruction is unused; a record's unused generators and
+// channels write no varying; every F add, sub, mul and div is exact and no dot, vector_times_scalar or
+// vector_times_matrix is written; a null out is refused; every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves
+// the out alone and leaks nothing; and a record and variant's text reads back as them.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
@@ -21,6 +22,9 @@
 
 #ifndef SL_TEST_SPIRV_VAL
 #error "SL_TEST_SPIRV_VAL must name spirv-val"
+#endif
+#ifndef SONAR_TEST_SCENE_RECORDS
+#error "SONAR_TEST_SCENE_RECORDS must name tests/data/material_lowering/scenes.txt"
 #endif
 
 namespace {
@@ -82,8 +86,47 @@ std::string bytes(const ir::Spirv& spirv) {
 
 std::string quoted(const std::string& text) { return "\"" + text + "\""; }
 
+// The scenes' records, a line each, after the comment lines that start with '#'.
+std::vector<Lowered> scenes() {
+    std::vector<Lowered> out;
+    const std::string text = read_host_file(SONAR_TEST_SCENE_RECORDS);
+    REQUIRE(!text.empty());
+    size_t line = 0;
+    for (size_t begin = 0; begin < text.size();) {
+        size_t end = text.find('\n', begin);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::string row = text.substr(begin, end - begin);
+        begin = end + 1;
+        ++line;
+        if (row.empty() || row[0] == '#') {
+            continue;
+        }
+        Lowered c{"scenes.txt line " + std::to_string(line), {}, {}};
+        CHECK(parse_native(row.c_str(), &c.special, &c.variant));
+        out.push_back(c);
+    }
+    return out;
+}
+
+// The unit's corpus: material_records.hpp's and the scenes'.
+std::vector<Lowered> full_corpus() {
+    std::vector<Lowered> out = corpus();
+    std::vector<Lowered> more = scenes();
+    out.insert(out.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
+    return out;
+}
+
+bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
+    return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
+           a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
+           a.skinned == b.skinned && a.blended == b.blended && a.points == b.points;
+}
+
 TEST_CASE("spirv-val accepts every module of the corpus") {
-    const std::vector<Lowered> cases = corpus();
+    const std::vector<Lowered> cases = full_corpus();
+    REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -225,7 +268,7 @@ TEST_CASE("the alpha test folds by the table") {
 }
 
 TEST_CASE("no lowered instruction is unused") {
-    for (const Lowered& c : corpus()) {
+    for (const Lowered& c : full_corpus()) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
         if (!lower(c, &programs)) {
@@ -303,7 +346,7 @@ TEST_CASE("unused generators and channels write no varying") {
 }
 
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
-    for (const Lowered& c : corpus()) {
+    for (const Lowered& c : full_corpus()) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
         if (!lower(c, &programs)) {
@@ -373,3 +416,33 @@ TEST_CASE("every failing allocation gives out of memory and leaks nothing") {
 }
 
 } // namespace
+
+TEST_CASE("a record and variant's text reads back as them") {
+    for (const Lowered& c : full_corpus()) {
+        char text[native_text_size];
+        format_native(c.special, c.variant, text);
+        Specialization special;
+        ShaderVariant variant{};
+        CHECK(parse_native(text, &special, &variant));
+        CHECK(special == c.special);
+        CHECK(same_variant(variant, c.variant));
+    }
+    // Leading and trailing spaces are taken; anything else that is not the text is refused.
+    const Lowered c = corpus().front();
+    char text[native_text_size];
+    format_native(c.special, c.variant, text);
+    Specialization special;
+    ShaderVariant variant{};
+    CHECK(parse_native((std::string("  ") + text + " \r\n").c_str(), &special, &variant));
+    CHECK(!parse_native("", &special, &variant));
+    CHECK(!parse_native(std::string(text).substr(0, 8 * record_words - 1).c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 1").c_str(), &special, &variant));
+    std::string upper = text;
+    for (char& ch : upper) {
+        ch = ch >= 'a' && ch <= 'f' ? static_cast<char>(ch - 'a' + 'A') : ch;
+    }
+    CHECK(upper == text || !parse_native(upper.c_str(), &special, &variant));
+    std::string flag = text;
+    flag.back() = '2'; // points, a bool
+    CHECK(!parse_native(flag.c_str(), &special, &variant));
+}

@@ -291,8 +291,8 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               resolution a side, and each window shows it averaged down; 1 is off
      sonar.video.msaa         choice: off, 2x, 4x, 8x: the GPU sink's main target is drawn with that many samples
                               a pixel, which smooths the edges of shapes (render.h, sl_render_set_samples)
-     sonar.video.specialized_shaders  bool, on: the GPU sink draws each classic material with a shader made for
-                              it, compiled in the background; off draws them all with one general shader,
+     sonar.video.specialized_shaders  bool, on: the GPU sink draws each classic material with native shaders of
+                              its own, made in the background; off draws them all with one general shader,
                               which costs the GPU more (render.h, sl_render_set_specialized_shaders)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation

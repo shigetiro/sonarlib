@@ -32,7 +32,7 @@ Status: early development, built and tested on Linux so far. In place:
 - the GX display-list, texture and material decoders, a mesh builder that welds decoded vertices, a reader for Dolphin's FIFO logs, a GameCube disc reader with a tool that verifies and extracts the player's image, and GameCube memory card images and GCI files;
 - kits for the Dolphin SDK's OS, video and pad libraries, Animal Crossing's emu64, JSystem's J2D, fonts and display, JAudio's DSP microcode and banks, and the memory card, a virtual one that keeps each file in the save store.
 
-Animal Crossing, the first port, plays on it, in its own repository, with goldens against Dolphin, input replays and state hashes. The GPU still interprets classic materials: one general shader runs GX's TEV and lighting for every pixel and vertex. M6's steps 16a to 16g replace it with shaders written for each material, then delete it ([docs/roadmap.md](docs/roadmap.md), Active work).
+Animal Crossing, the first port, plays on it, in its own repository, with goldens against Dolphin, input replays and state hashes. On a device that takes SPIR-V each classic material draws with a vertex and a fragment shader written for it (M6 step 16c). Elsewhere one general shader still runs GX's TEV and lighting for every pixel and vertex, until M6's steps 16d and 16e bring the native shaders to Metal and Direct3D 12 and 16f deletes it ([docs/roadmap.md](docs/roadmap.md), Active work).
 
 ## Goals
 

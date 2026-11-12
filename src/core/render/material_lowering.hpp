@@ -13,6 +13,7 @@
 #include <sonar/base/result.h>
 #include <sonar/render.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -72,6 +73,15 @@ struct ShaderVariant {
 struct LoweredShaders {
     material_ir::Spirv vertex, fragment;
 };
+
+// A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
+// order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
+// combiner, motion, depth_color, particles, skinned, blended and points.
+constexpr size_t record_words = sizeof(Specialization) / 4;
+constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
+void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);
+// format_native's text back, leading and trailing spaces allowed. False when the text is not one.
+[[nodiscard]] bool parse_native(const char* text, Specialization* special, ShaderVariant* variant);
 
 // The two programs before they are written, for the lowering's tests.
 struct LoweredPrograms {

@@ -6,11 +6,18 @@
 #include <sonar/sonar.h>
 #include <sonar/window.h>
 
+#if SONAR_SCENES_NATIVE
+#include "render/gpu_sink.hpp"
+#include "render/material_lowering.hpp"
+#endif
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -123,6 +130,128 @@ void check(const char* name, const Backend& backend, Tolerance tolerance, const 
     fail("scene %s: %s", name, std::string("on ") + backend.name + ", " + detail);
 }
 
+#if SONAR_SCENES_NATIVE
+// What the sink's test hook (render/gpu_sink.hpp, NativeHook) saw of a scene: each record its materials made, in
+// order, and each record and variant it lowered, as format_native()'s text. With `only`, the records that draw
+// natively; the rest keep the general shader.
+struct NativeRecords {
+    std::mutex lock;
+    std::vector<render::Specialization> seen;
+    std::vector<std::string> lowered;
+    const std::vector<render::Specialization>* only = nullptr;
+};
+
+bool native_record(void* user, const render::Specialization& record) {
+    auto* records = static_cast<NativeRecords*>(user);
+    const std::lock_guard<std::mutex> guard(records->lock);
+    if (std::find(records->seen.begin(), records->seen.end(), record) == records->seen.end())
+        records->seen.push_back(record);
+    return !records->only || std::find(records->only->begin(), records->only->end(), record) != records->only->end();
+}
+
+void lowered_record(void* user, const render::Specialization& record, const render::ShaderVariant& variant) {
+    auto* records = static_cast<NativeRecords*>(user);
+    char text[render::native_text_size];
+    render::format_native(record, variant, text);
+    const std::lock_guard<std::mutex> guard(records->lock);
+    if (std::find(records->lowered.begin(), records->lowered.end(), text) == records->lowered.end())
+        records->lowered.emplace_back(text);
+}
+
+// The scene drawn with the native shaders of the records `records` lets draw natively, each made before the frame
+// that needs it is drawn; in `native`, whether any draw took one.
+Image draw_native(const Backend& backend, uint32_t scale, void (*draw)(), NativeRecords& records, bool* native) {
+    const uint32_t w = width * scale, h = height * scale;
+    Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
+    const render::NativeHook hook{&records, &native_record, &lowered_record};
+    render::set_native_hook(&hook);
+    {
+        Library lib(backend.backend, scale);
+        uint32_t target_w = 0, target_h = 0;
+        REQUIRE_EQ(sl_render_get_target_size(&target_w, &target_h), SL_OK);
+        REQUIRE_EQ(target_w, w);
+        REQUIRE_EQ(target_h, h);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        draw();
+        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        if (native)
+            *native = stats.pipelines_specialized != 0;
+    }
+    render::set_native_hook(nullptr);
+    return actual;
+}
+
+// SONAR_NATIVE_CORPUS names a file to which each record and variant a scene lowers is appended, a line each: the
+// scenes' part of material_lowering's corpus (tests/data/material_lowering/scenes.txt), sorted and made unique.
+void dump_corpus(const NativeRecords& records) {
+    const char* path = std::getenv("SONAR_NATIVE_CORPUS");
+    if (!path || !*path)
+        return;
+    std::FILE* file = std::fopen(path, "a");
+    REQUIRE(file != nullptr);
+    for (const std::string& line : records.lowered)
+        std::fprintf(file, "%s\n", line.c_str());
+    std::fclose(file);
+}
+
+// Halves the records that draw natively until one alone still draws a picture other than the general shader's,
+// and writes its text and its modules beside the pictures. The record's text, or why none was found.
+std::string bisect(const Backend& backend, uint32_t scale, void (*draw)(), const Image& general,
+                   const std::vector<render::Specialization>& seen, const std::string& out) {
+    std::vector<render::Specialization> set = seen;
+    while (set.size() > 1) {
+        const auto middle = set.begin() + static_cast<std::ptrdiff_t>(set.size() / 2);
+        std::vector<render::Specialization> first(set.begin(), middle), second(middle, set.end());
+        NativeRecords records;
+        records.only = &first;
+        if (draw_native(backend, scale, draw, records, nullptr).rgba != general.rgba) {
+            set = std::move(first);
+            continue;
+        }
+        NativeRecords others;
+        others.only = &second;
+        if (draw_native(backend, scale, draw, others, nullptr).rgba == general.rgba)
+            return "no half of " + std::to_string(set.size()) + " records differs alone";
+        set = std::move(second);
+    }
+    if (set.empty())
+        return "no record drew natively";
+    // The record's variants as this scene lowers them, their modules written as the sink writes them.
+    NativeRecords records;
+    records.only = &set;
+    (void)draw_native(backend, scale, draw, records, nullptr);
+    std::FILE* text = std::fopen((out + ".native.txt").c_str(), "w");
+    REQUIRE(text != nullptr);
+    uint32_t written = 0;
+    for (const std::string& line : records.lowered) {
+        render::Specialization record;
+        render::ShaderVariant variant{};
+        REQUIRE(render::parse_native(line.c_str(), &record, &variant));
+        if (!(record == set[0]))
+            continue;
+        std::fprintf(text, "%s\n", line.c_str());
+        render::LoweredShaders lowered;
+        REQUIRE_EQ(render::lower_material(record, variant, &lowered, nullptr), SL_OK);
+        const auto write = [](const std::string& path, const material_ir::Spirv& module) {
+            std::FILE* file = std::fopen(path.c_str(), "wb");
+            REQUIRE(file != nullptr);
+            REQUIRE_EQ(std::fwrite(module.words.data(), sizeof(uint32_t), module.words.size(), file),
+                       module.words.size());
+            std::fclose(file);
+        };
+        const std::string base = out + ".native." + std::to_string(written++);
+        write(base + ".vert.spv", lowered.vertex);
+        write(base + ".frag.spv", lowered.fragment);
+    }
+    std::fclose(text);
+    return "record and variants in " + out + ".native.txt, " + std::to_string(written) +
+           " pairs of modules in .native.N.vert.spv and .frag.spv";
+}
+#endif
+
 } // namespace
 
 void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) {
@@ -130,25 +259,26 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
     REQUIRE(backend.known); // SONAR_SCENE_BACKEND is sdlgpu or gl
 
     const uint32_t w = width * scale, h = height * scale;
-    Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
-    bool specialized = false;
+#if SONAR_SCENES_NATIVE
+    // The golden is compared with what each material's native shaders draw (rendering.md, Classic materials'
+    // shaders), each made before the frame that needs it is drawn.
+    NativeRecords records;
+    bool native = false;
+    const Image actual = draw_native(backend, scale, draw, records, &native);
+    dump_corpus(records);
+    const std::string out = std::string(SONAR_SCENES_OUT_DIR) + "/" + backend.name + "/" + name;
     {
-        Library lib(backend.backend, scale);
-        uint32_t target_w = 0, target_h = 0;
-        REQUIRE_EQ(sl_render_get_target_size(&target_w, &target_h), SL_OK);
-        REQUIRE_EQ(target_w, w);
-        REQUIRE_EQ(target_h, h);
-        // The golden is compared with what the specialized shaders draw (rendering.md, Shaders), each made before
-        // the frame that needs it is drawn.
-        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
-        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
-        draw();
-        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
-        sl_render_stats stats{};
-        sl_render_get_stats(&stats);
-        specialized = stats.pipelines_specialized != 0;
+        // A previous mismatch's files would mislead.
+        std::error_code ignored;
+        const std::filesystem::path dir = std::filesystem::path(out).parent_path();
+        const std::string prefix = std::string(name) + ".native";
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ignored)) {
+            const std::string file = entry.path().filename().string();
+            if (file.rfind(prefix, 0) == 0 || file == std::string(name) + ".general.png")
+                std::filesystem::remove(entry.path(), ignored);
+        }
     }
-    if (specialized) {
+    if (native) {
         // And the general shader, which a sink draws with until asked, draws the same bytes.
         Image general{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
         {
@@ -157,13 +287,36 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
             REQUIRE_EQ(sl_render_read_pixels(general.rgba.data(), 0), SL_OK);
         }
         if (general.rgba != actual.rgba) {
-            const std::string out = std::string(SONAR_SCENES_OUT_DIR) + "/" + backend.name + "/" + name;
-            save_png((out + ".specialized.png").c_str(), actual);
+            save_png((out + ".native.png").c_str(), actual);
             save_png((out + ".general.png").c_str(), general);
-            fail("scene %s: the specialized shaders' picture is not the general shader's. See %s", name,
-                 out + ".specialized.png and .general.png");
+            save_png((out + ".diff.png").c_str(), diff_image(actual, general, 0));
+            size_t first = 0;
+            while (std::memcmp(&actual.rgba[first * 4], &general.rgba[first * 4], 4) == 0)
+                ++first;
+            const Diff diff = compare(actual, general, 0);
+            const uint8_t* a = &actual.rgba[first * 4];
+            const uint8_t* g = &general.rgba[first * 4];
+            char detail[512];
+            std::snprintf(detail, sizeof detail,
+                          "its last frame differs in %u pixels, the first at (%u, %u): native %u %u %u %u, general "
+                          "%u %u %u %u",
+                          diff.differing, static_cast<unsigned>(first % w), static_cast<unsigned>(first / w), a[0],
+                          a[1], a[2], a[3], g[0], g[1], g[2], g[3]);
+            const std::string found = bisect(backend, scale, draw, general, records.seen, out);
+            fail("scene %s: the native shaders' picture is not the general shader's: %s", name,
+                 std::string(detail) + ". See " + out + ".native.png, .general.png and .diff.png; " + found);
+            return; // the golden's comparison would write over .diff.png
         }
     }
+#else
+    Image actual{w, h, std::vector<uint8_t>(size_t{w} * h * 4)};
+    {
+        Library lib(backend.backend, scale);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        draw();
+        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+    }
+#endif
     check(name, backend, tolerance, actual);
 }
 

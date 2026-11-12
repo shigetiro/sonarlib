@@ -201,6 +201,18 @@ sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_
 # Neither skips: on a host without them they fail, which is why the tier is not in the default list.
 if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+    # The material IR's programs drawn on the device (step 16b): SPIR-V only, so not on Apple's platforms. On Linux
+    # it runs again on lavapipe, and fails there when the device it gets is not llvmpipe.
+    if(TARGET sonar_material_ir AND NOT APPLE)
+        sl_add_test(gpu_material_ir TIER gpu SOURCES gpu/material_ir_test.cpp unit/material_ir/programs.cpp
+                    LIBRARIES sonar_gpu sonar_material_ir)
+        if(TARGET gpu_material_ir)
+            target_include_directories(gpu_material_ir PRIVATE unit/material_ir)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            sl_add_test(gpu_material_ir_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_material_ir>)
+        endif()
+    endif()
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
@@ -258,8 +270,8 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_jsys_text gpu_measure gpu_present gpu_render gpu_render_budget
-             gpu_scenes gpu_ui gpu_window oracle)
+    foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe
+             gpu_measure gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -267,9 +279,16 @@ if(SONAR_WITH_SDL3)
     endforeach()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
     # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver (validation.md, gpu tier).
-    if(TEST gpu_present AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if((TEST gpu_present OR TEST gpu_material_ir_lavapipe) AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
-        if(SONAR_LAVAPIPE_ICD)
+        if(TEST gpu_material_ir_lavapipe)
+            set_property(TEST gpu_material_ir_lavapipe APPEND PROPERTY ENVIRONMENT "SONAR_GPU_TEST_DEVICE=llvmpipe")
+            if(SONAR_LAVAPIPE_ICD)
+                set_property(TEST gpu_material_ir_lavapipe APPEND PROPERTY ENVIRONMENT
+                    "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
+            endif()
+        endif()
+        if(SONAR_LAVAPIPE_ICD AND TEST gpu_present)
             set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
             # The goldens render there too, a display of theirs being a virtual window.
             if(TEST gpu_goldens)
@@ -318,6 +337,22 @@ if(TARGET sonar_shaders)
     sl_add_test(shaders_validate TIER unit COMMAND "${CMAKE_COMMAND}"
                 "-DMANIFESTS=$<TARGET_PROPERTY:sonar_shaders,SONAR_SHADER_MANIFESTS>" -DGLSLANG=${SONAR_GLSLANG}
                 -DSPIRV_VAL=${SONAR_SPIRV_VAL} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_shaders.cmake")
+endif()
+
+# The material IR (step 16b): its validation, and its SPIR-V writer's modules through spirv-val.
+if(TARGET sonar_material_ir)
+    sl_add_test(material_ir_validate TIER unit SOURCES unit/material_ir/validate_test.cpp unit/material_ir/programs.cpp
+                LIBRARIES sonar_material_ir)
+    sl_add_test(material_ir_spirv TIER unit SOURCES unit/material_ir/spirv_test.cpp unit/material_ir/programs.cpp
+                LIBRARIES sonar_material_ir)
+    if(TARGET material_ir_spirv)
+        target_include_directories(material_ir_spirv PRIVATE unit/core)
+        target_compile_definitions(material_ir_spirv PRIVATE SL_TEST_SPIRV_VAL="${SONAR_SPIRV_VAL}"
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/material_ir_spirv")
+        if(SONAR_SPIRV_VAL_DEPENDS)
+            add_dependencies(material_ir_spirv ${SONAR_SPIRV_VAL_DEPENDS})
+        endif()
+    endif()
 endif()
 
 if(SONAR_INSTALL)

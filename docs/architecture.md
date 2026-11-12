@@ -33,6 +33,8 @@ src/imgui/          Dear ImGui's build configuration for sonarlib and the item h
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
+src/material_ir/    the material IR, its validation and its SPIR-V writer (sonar::material_ir), private to core;
+                    built with the shaders
 src/base/           allocators, containers, hashing (SHA-1 too), math, endian, ADPCM, logging, job system, and,
                     for game code, sonar/legacy_types.h (the console typedefs at fixed width), sonar/legacy_fp.h
                     (the console's fres and frsqrte estimates, single arithmetic and conversions) and
@@ -66,6 +68,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
 7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events. It carries them in `input.h`'s plain-data event and device types, the one core header it includes. It calls nothing in core; core makes the input calls. The GPU layer links only `base` and SDL3, and its headers name no backend type: a window reaches it as an opaque native handle.
+8. `material_ir` links only `base`; SPIRV-Headers is private to its sources. Only `core` (from M6 step 16c), sonarlib's tests and M10's translator link it, and its headers name no GPU, device, SDL or GX type.
 
 ## Module responsibilities
 
@@ -149,13 +152,14 @@ The GPU's cost is to follow the pixels drawn and each material's own work. A fol
   - Dear ImGui, for the overlay: fetched at 1.93.0, pinned by SHA-256 (`FETCHCONTENT_SOURCE_DIR_IMGUI` names a local copy). It builds as the private static target `sonar::imgui`, without sonarlib's warning flags, and allocates through `sl_mem`. A port that draws its own ImGui pages uses this target, since a process has one ImGui. `SONAR_WITH_UI=OFF` builds without ImGui and the overlay.
   - a function-hooking library and a script runtime, optional, for mods (D37, Q16)
 - **Build-time tools** (`cmake/SonarShaders.cmake`, [rendering.md](rendering.md) Shaders):
-  - glslang 14 or newer (HLSL to SPIR-V): the system's when CMake finds it, else glslang 16.6.0 built from source with SPIRV-Tools and SPIRV-Headers from Vulkan SDK 1.4.363.0 (`SONAR_FETCH_SHADER_TOOLS`, on by default). Building it needs Python 3.
+  - glslang 14 or newer (HLSL to SPIR-V): the system's when CMake finds it, else glslang 16.6.0 built from source with SPIRV-Tools and SPIRV-Headers from Vulkan SDK 1.4.363.0 (`SONAR_FETCH_SHADER_TOOLS`, on by default). Building SPIRV-Tools, for glslang or spirv-val, needs Python 3.
   - sl-shader-cross (SPIR-V to MSL, GLSL and ESSL): sonarlib's tool in `tools/shader_cross`, always built with SPIRV-Cross from Vulkan SDK 1.4.363.0, so every host generates the same code.
   - DXC (HLSL to DXIL): only an installed one. `SONAR_SHADERS_DXIL` is `AUTO` (DXIL when DXC is found), `ON` or `OFF`.
-  - spirv-val, optional: the shader test validates SPIR-V with it when it is installed.
+  - SPIRV-Headers, always fetched at configure for the shader build, at Vulkan SDK 1.4.363.0 and pinned by SHA-256 (`FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS` names a local copy). The material IR's writer includes it, and a built glslang's SPIRV-Tools reuses it.
+  - spirv-val, required when tests build: the system's when CMake finds it, else built from the pinned SPIRV-Tools with its executables (`SONAR_SPIRV_VAL_EXECUTABLE` names one). The shader test and the material IR's tests validate SPIR-V with it.
   - Downloads are pinned by SHA-256. The tools build for the host as separate projects, without sonarlib's warning and sanitizer flags.
   - `SONAR_BUILD_SHADERS` turns the shader build on. It is on by default when tests or examples build. `SONAR_SHADERS_MSL`, `SONAR_SHADERS_GLSL` and `SONAR_SHADERS_ESSL` turn single formats off. The core library builds without shaders.
 - **Decompilation units** (`cmake/SonarDecomp.cmake`, [porting-model.md](porting-model.md) Types and compiler rules): `sonar_decomp_read_units` reads a decompilation's units from the `objdiff.json` its configure step writes, through `cmake/scripts/decomp_units.py`, so it needs Python 3. `sonar_decomp_add_units` adds them to a port's target, each with its `char` signedness and macros.
-- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those named here are under zlib, MIT, BSD or Apache 2.0, and glslang's generated parser is GPL-3.0 with the Bison exception. DXC is under the NCSA license. The FSR 1 shaders are adapted from MIT-listed sources of AMD's FidelityFX SDK, with AMD's notice kept in each. SMAA is vendored unmodified in `third_party/smaa`, under MIT. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
+- **Licenses.** sonarlib is GPL-3.0-or-later ([decisions.md](decisions.md) D18). Every dependency must be GPLv3-compatible; those named here are under zlib, MIT, BSD or Apache 2.0, and glslang's generated parser is GPL-3.0 with the Bison exception. SPIRV-Headers is under MIT; SPIRV-Tools, under Apache 2.0, runs in the build and the tests only. DXC is under the NCSA license. The FSR 1 shaders are adapted from MIT-listed sources of AMD's FidelityFX SDK, with AMD's notice kept in each. SMAA is vendored unmodified in `third_party/smaa`, under MIT. Proprietary binaries are never linked. Vendor upscalers load as plugins under D28.
 
 Ports consume sonarlib in one of two ways: as a CMake package (`find_package(sonarlib)`), or as a subdirectory or submodule. Kits, format modules and the front end are separate targets (`sonar::kit_hsd`, `sonar::fmt_gx`, `sonar::gx_frontend`), so a port links only what it uses. `cmake --install` installs the package (`SONAR_INSTALL`, on when sonarlib is the top-level project; cmake/SonarInstall.cmake): the public headers, the static libraries with the private ones they link, and ImGui's headers in sonarlib's configuration under `sonar/imgui`. SDL built from source installs beside it, and the package finds an installed SDL the way sonarlib's build did. `sonar_add_shaders`, the decompilation helpers and the host tools are not part of it yet. The package test builds and runs tests/package against an install in the build tree.

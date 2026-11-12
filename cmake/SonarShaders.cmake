@@ -4,6 +4,11 @@
 #
 # glslang: an installed glslang 14 or later, else the pinned release built from source with the SPIRV-Tools and
 # SPIRV-Headers releases it names (SONAR_FETCH_SHADER_TOOLS). Building them needs Python 3.
+# SPIRV-Headers: always the pinned release, fetched at configure and used as headers only, by the material IR's
+# SPIR-V writer (src/material_ir) and by the SPIRV-Tools built here. FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS may name
+# a copy of the same release for builds without network access.
+# spirv-val, when the tests build: an installed one, else built from the pinned SPIRV-Tools, in the same build as
+# glslang's when both are built. The tests run it; the library links no part of SPIRV-Tools (D11).
 # SPIRV-Cross: always the pinned release, built into sl-shader-cross, so the generated sources are the same on
 # every host. DXC: only an installed one; the build never downloads it.
 
@@ -17,6 +22,9 @@ set(SONAR_SPIRV_CROSS_SHA256 f708982e88b763ef5b0394ed468fc2c3628f68cdab89f2e7a94
 set(SONAR_GLSLANG_MIN_VERSION 14.0.0)
 
 include(ExternalProject)
+include(FetchContent)
+
+set(_sl_khronos "https://github.com/KhronosGroup")
 
 set(_sl_tools_dir "${CMAKE_BINARY_DIR}/_shader_tools")
 if(DEFINED CMAKE_HOST_EXECUTABLE_SUFFIX)
@@ -36,6 +44,25 @@ set(_sl_host_steps
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release
     INSTALL_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release --target install)
 
+# SPIRV-Headers: populated only. Its own CMake build is never added, so it installs nothing; SOURCE_SUBDIR names a
+# directory the release does not have.
+if(NOT SONAR_FETCH_SHADER_TOOLS AND NOT FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS)
+    message(FATAL_ERROR "sonarlib: the shader build needs SPIRV-Headers ${SONAR_SPIRV_TOOLS_VERSION}. Set "
+                        "SONAR_FETCH_SHADER_TOOLS=ON to download it, set FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS to a "
+                        "copy of that release, or set SONAR_BUILD_SHADERS=OFF.")
+endif()
+FetchContent_Declare(spirv_headers
+    URL "${_sl_khronos}/SPIRV-Headers/archive/refs/tags/${SONAR_SPIRV_TOOLS_VERSION}.tar.gz"
+    URL_HASH SHA256=${SONAR_SPIRV_HEADERS_SHA256}
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    SOURCE_SUBDIR _sonar_headers_only)
+FetchContent_MakeAvailable(spirv_headers)
+if(EXISTS "${spirv_headers_SOURCE_DIR}/_sonar_headers_only"
+   OR NOT EXISTS "${spirv_headers_SOURCE_DIR}/include/spirv/unified1/spirv.hpp11")
+    message(FATAL_ERROR "sonarlib: ${spirv_headers_SOURCE_DIR} is not SPIRV-Headers ${SONAR_SPIRV_TOOLS_VERSION}")
+endif()
+set(SONAR_SPIRV_HEADERS_INCLUDE_DIR "${spirv_headers_SOURCE_DIR}/include")
+
 # glslang
 set(SONAR_GLSLANG_EXECUTABLE "" CACHE FILEPATH "glslang, the HLSL to SPIR-V compiler (empty: search, then fetch)")
 set(_sl_glslang "${SONAR_GLSLANG_EXECUTABLE}")
@@ -53,7 +80,7 @@ if(NOT _sl_glslang)
         endif()
     endif()
 endif()
-set(_sl_glslang_depends "")
+set(_sl_build_glslang OFF)
 if(NOT _sl_glslang)
     if(NOT SONAR_FETCH_SHADER_TOOLS)
         message(FATAL_ERROR "sonarlib: glslang ${SONAR_GLSLANG_MIN_VERSION} or later not found. Install it, set "
@@ -62,29 +89,63 @@ if(NOT _sl_glslang)
     endif()
     message(STATUS "sonarlib: building glslang ${SONAR_GLSLANG_VERSION} from source")
     set(_sl_glslang "${_sl_tools_dir}/bin/glslang${_sl_exe}")
-    set(_sl_khronos "https://github.com/KhronosGroup")
-    # glslang needs SPIRV-Tools' optimizer to legalize SPIR-V compiled from HLSL, which SPIRV-Tools builds against
-    # SPIRV-Headers. These are the releases glslang's known_good.json names.
-    ExternalProject_Add(sonar_spirv_headers
-        URL "${_sl_khronos}/SPIRV-Headers/archive/refs/tags/${SONAR_SPIRV_TOOLS_VERSION}.tar.gz"
-        URL_HASH SHA256=${SONAR_SPIRV_HEADERS_SHA256}
-        DOWNLOAD_EXTRACT_TIMESTAMP ON
-        PREFIX "${CMAKE_BINARY_DIR}/_deps/spirv_headers"
-        CONFIGURE_COMMAND ""
-        BUILD_COMMAND ""
-        INSTALL_COMMAND ""
-        EXCLUDE_FROM_ALL TRUE)
-    ExternalProject_Get_Property(sonar_spirv_headers SOURCE_DIR)
+    set(_sl_build_glslang ON)
+endif()
+
+# spirv-val, for the tests only: SONAR_SPIRV_VAL is the result, empty when the tests do not build. No version is
+# checked, since the material IR's writer targets SPIR-V 1.0, which every spirv-val takes.
+unset(SONAR_SPIRV_VAL CACHE)
+set(SONAR_SPIRV_VAL "")
+set(SONAR_SPIRV_VAL_DEPENDS "")
+set(_sl_build_spirv_val OFF)
+if(SONAR_BUILD_TESTS)
+    set(SONAR_SPIRV_VAL_EXECUTABLE "" CACHE FILEPATH
+        "spirv-val, the SPIR-V validator the tests run (empty: search, then fetch)")
+    set(SONAR_SPIRV_VAL "${SONAR_SPIRV_VAL_EXECUTABLE}")
+    if(NOT SONAR_SPIRV_VAL)
+        find_program(_sl_spirv_val_found NAMES spirv-val)
+        mark_as_advanced(_sl_spirv_val_found)
+        if(_sl_spirv_val_found)
+            set(SONAR_SPIRV_VAL "${_sl_spirv_val_found}")
+            message(STATUS "sonarlib: spirv-val found: ${SONAR_SPIRV_VAL}")
+        endif()
+    endif()
+    if(NOT SONAR_SPIRV_VAL)
+        if(NOT SONAR_FETCH_SHADER_TOOLS)
+            message(FATAL_ERROR "sonarlib: the tests need spirv-val. Install it (SPIRV-Tools), set "
+                                "SONAR_SPIRV_VAL_EXECUTABLE, set SONAR_FETCH_SHADER_TOOLS=ON to build it from "
+                                "SPIRV-Tools ${SONAR_SPIRV_TOOLS_VERSION}, or set SONAR_BUILD_TESTS=OFF.")
+        endif()
+        message(STATUS "sonarlib: building spirv-val from SPIRV-Tools ${SONAR_SPIRV_TOOLS_VERSION}")
+        set(SONAR_SPIRV_VAL "${_sl_tools_dir}/bin/spirv-val${_sl_exe}")
+        set(SONAR_SPIRV_VAL_DEPENDS sonar_spirv_tools)
+        set(_sl_build_spirv_val ON)
+    endif()
+endif()
+
+# SPIRV-Tools: one build for both. glslang needs its optimizer to legalize SPIR-V compiled from HLSL; spirv-val is
+# one of its executables. It is in `all` when it builds spirv-val, since shaders_validate runs spirv-val as a
+# command, with no target to depend on. It and SPIRV-Headers are the releases glslang's known_good.json names.
+if(_sl_build_glslang OR _sl_build_spirv_val)
+    if(_sl_build_spirv_val)
+        set(_sl_spirv_tools_mode -DSPIRV_SKIP_EXECUTABLES=OFF)
+        set(_sl_spirv_tools_tail BUILD_BYPRODUCTS "${SONAR_SPIRV_VAL}")
+    else()
+        set(_sl_spirv_tools_mode -DSPIRV_SKIP_EXECUTABLES=ON)
+        set(_sl_spirv_tools_tail EXCLUDE_FROM_ALL TRUE)
+    endif()
     ExternalProject_Add(sonar_spirv_tools
         URL "${_sl_khronos}/SPIRV-Tools/archive/refs/tags/${SONAR_SPIRV_TOOLS_VERSION}.tar.gz"
         URL_HASH SHA256=${SONAR_SPIRV_TOOLS_SHA256}
         DOWNLOAD_EXTRACT_TIMESTAMP ON
         PREFIX "${CMAKE_BINARY_DIR}/_deps/spirv_tools"
-        DEPENDS sonar_spirv_headers
-        CMAKE_ARGS ${_sl_host_args} "-DSPIRV-Headers_SOURCE_DIR=${SOURCE_DIR}" -DSPIRV_SKIP_EXECUTABLES=ON
+        CMAKE_ARGS ${_sl_host_args} "-DSPIRV-Headers_SOURCE_DIR=${spirv_headers_SOURCE_DIR}" ${_sl_spirv_tools_mode}
                    -DSPIRV_SKIP_TESTS=ON -DSPIRV_WERROR=OFF -DBUILD_SHARED_LIBS=OFF
         ${_sl_host_steps}
-        EXCLUDE_FROM_ALL TRUE)
+        ${_sl_spirv_tools_tail})
+endif()
+set(_sl_glslang_depends "")
+if(_sl_build_glslang)
     # The command-line compiler with its HLSL front end, linked against the SPIRV-Tools above.
     ExternalProject_Add(sonar_glslang
         URL "${_sl_khronos}/glslang/archive/refs/tags/${SONAR_GLSLANG_VERSION}.tar.gz"
@@ -149,10 +210,6 @@ elseif(NOT SONAR_DXC)
 else()
     set(SONAR_SHADERS_BUILD_DXIL ON)
 endif()
-
-# spirv-val, for the validation test only. Only an installed one: the fetched SPIRV-Tools builds its libraries,
-# not its executables.
-find_program(SONAR_SPIRV_VAL NAMES spirv-val)
 
 set(_sl_formats SPIR-V)
 if(SONAR_SHADERS_BUILD_DXIL)

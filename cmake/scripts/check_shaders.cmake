@@ -1,13 +1,15 @@
 # Checks the outputs of sonar_add_shaders: every shader exists in every enabled format, and each output passes the
-# validator for its format where one is available. A validator that is missing is reported, not failed.
+# validator for its format where one is available. SPIR-V is always validated, so spirv-val is required; a missing
+# Metal compiler is reported, not failed, and DXC validates its own output.
 #
-# Inputs: MANIFESTS (manifest files, ;-separated), GLSLANG, SPIRV_VAL (empty or NOTFOUND when not installed).
+# Inputs: MANIFESTS (manifest files, ;-separated), GLSLANG, SPIRV_VAL (spirv-val: cmake/SonarShaders.cmake).
 # Each manifest line is <format>|<stage>|<path>.
 
-if(SPIRV_VAL AND NOT SPIRV_VAL MATCHES "NOTFOUND$")
-    set(have_spirv_val TRUE)
-else()
-    set(have_spirv_val FALSE)
+if(NOT SPIRV_VAL OR SPIRV_VAL MATCHES "NOTFOUND$")
+    message(FATAL_ERROR "SPIRV_VAL names no spirv-val, so SPIR-V cannot be validated")
+endif()
+if(NOT EXISTS "${SPIRV_VAL}")
+    message(FATAL_ERROR "spirv-val is missing: ${SPIRV_VAL}")
 endif()
 set(have_metal FALSE)
 if(CMAKE_HOST_APPLE)
@@ -48,11 +50,7 @@ foreach(manifest IN LISTS MANIFESTS)
 
         set(command "")
         if(format STREQUAL "spirv")
-            if(have_spirv_val)
-                set(command "${SPIRV_VAL}" --target-env vulkan1.0 "${path}")
-            else()
-                list(APPEND skipped "SPIR-V (spirv-val not found)")
-            endif()
+            set(command "${SPIRV_VAL}" --target-env vulkan1.0 "${path}")
         elseif(format STREQUAL "glsl" OR format STREQUAL "essl")
             set(command "${GLSLANG}" -S ${glslang_stage} "${path}")
         elseif(format STREQUAL "msl")

@@ -575,6 +575,23 @@ const Scene scenes[] = {
     {"early_discard_e", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, true); }, 0},
     {"early_discard_c", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, false); }, 0},
     {"exact_six", Stage::fragment, [](Builder& b, uint32_t) { exact_six(b); }, 0},
+    {"fusing_mul_add_marked", Stage::fragment, fusing, uint32_t(Fusing::mul_add) | fusing_marked},
+    {"fusing_mul_add_unmarked", Stage::fragment, fusing, uint32_t(Fusing::mul_add)},
+    {"fusing_dot_marked", Stage::fragment, fusing, uint32_t(Fusing::dot) | fusing_marked},
+    {"fusing_dot_unmarked", Stage::fragment, fusing, uint32_t(Fusing::dot)},
+    {"fusing_matrix2_marked", Stage::fragment, fusing, uint32_t(Fusing::matrix2) | fusing_marked},
+    {"fusing_matrix2_unmarked", Stage::fragment, fusing, uint32_t(Fusing::matrix2)},
+    {"fusing_matrix4_marked", Stage::fragment, fusing, uint32_t(Fusing::matrix4) | fusing_marked},
+    {"fusing_matrix4_unmarked", Stage::fragment, fusing, uint32_t(Fusing::matrix4)},
+    {"fusing_mul_add_marked_vertex", Stage::vertex, fusing, uint32_t(Fusing::mul_add) | fusing_marked | fusing_vertex},
+    {"fusing_mul_add_unmarked_vertex", Stage::vertex, fusing, uint32_t(Fusing::mul_add) | fusing_vertex},
+    {"fusing_dot_marked_vertex", Stage::vertex, fusing, uint32_t(Fusing::dot) | fusing_marked | fusing_vertex},
+    {"fusing_dot_unmarked_vertex", Stage::vertex, fusing, uint32_t(Fusing::dot) | fusing_vertex},
+    {"fusing_matrix2_marked_vertex", Stage::vertex, fusing, uint32_t(Fusing::matrix2) | fusing_marked | fusing_vertex},
+    {"fusing_matrix2_unmarked_vertex", Stage::vertex, fusing, uint32_t(Fusing::matrix2) | fusing_vertex},
+    {"fusing_matrix4_marked_vertex", Stage::vertex, fusing, uint32_t(Fusing::matrix4) | fusing_marked | fusing_vertex},
+    {"fusing_matrix4_unmarked_vertex", Stage::vertex, fusing, uint32_t(Fusing::matrix4) | fusing_vertex},
+    {"fusing_out", Stage::fragment, [](Builder& b, uint32_t) { fusing_out(b); }, 0},
 };
 constexpr uint32_t scene_count = sizeof(scenes) / sizeof(scenes[0]);
 
@@ -711,6 +728,54 @@ void exact_flag(Builder& b, bool marked) {
     const Value sum = emit(b, Op::add, F1, {square, c}, {}, marked);
     write(b, sum, Scalar::f32, 0);
 }
+
+void fusing(Builder& b, uint32_t arg) {
+    const auto kind = static_cast<Fusing>(arg & 3u);
+    const bool marked = (arg & fusing_marked) != 0;
+    const bool vertex = (arg & fusing_vertex) != 0;
+    b.declare_storage_buffer();
+    Value base{};
+    if (vertex) {
+        triangle(b, 0, 0);
+        base = u32(b, 0);
+    } else {
+        base = emit(b, Op::mul, U1, {pixel(b).p, u32(b, 2)});
+    }
+    const Value a = load(b, base, 0, F1);
+    const Value c = load(b, base, 1, F1);
+    const Value one = f32(b, f1);
+    const Value zero = f32(b, 0);
+    Value result{};
+    switch (kind) {
+    case Fusing::mul_add:
+        result = emit(b, Op::add, F1, {emit(b, Op::mul, F1, {a, a}, {}, marked), c}, {}, marked);
+        break;
+    case Fusing::dot:
+        result = emit(b, Op::dot, F1, {emit(b, Op::construct, F2, {a, one}), emit(b, Op::construct, F2, {a, c})}, {},
+                      marked);
+        break;
+    case Fusing::matrix2: {
+        const Value m = emit(b, Op::construct, M22, {emit(b, Op::construct, F2, {a, c}), splat(b, F2, 0)});
+        const Value v = emit(b, Op::construct, F2, {a, one});
+        result = emit(b, Op::extract, F1, {emit(b, Op::vector_times_matrix, F2, {v, m}, {}, marked)}, {0});
+        break;
+    }
+    case Fusing::matrix4: {
+        const Value rest = splat(b, F4, 0);
+        const Value m = emit(b, Op::construct, M44, {emit(b, Op::construct, F4, {a, c, zero, zero}), rest, rest, rest});
+        const Value v = emit(b, Op::construct, F4, {a, one, zero, zero});
+        result = emit(b, Op::extract, F1, {emit(b, Op::vector_times_matrix, F4, {v, m}, {}, marked)}, {0});
+        break;
+    }
+    }
+    if (vertex) {
+        emit(b, Op::varying_out, no_type, {result}, {0, flat});
+    } else {
+        write(b, result, Scalar::f32, 0);
+    }
+}
+
+void fusing_out(Builder& b) { write(b, emit(b, Op::varying, F1, {}, {0, flat}), Scalar::f32, 0); }
 
 void derivatives(Builder& b) {
     const Value uv = emit(b, Op::varying, F2, {}, {0, smooth});

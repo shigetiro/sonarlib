@@ -754,7 +754,7 @@ TEST_CASE("NoContraction once on each exact instruction's id, and on no other") 
         exact_seen += static_cast<uint32_t>(exact);
         print_program(listed, before);
     }
-    CHECK_EQ(exact_seen, 8u); // exact_six's six and exact_marked's two
+    CHECK_EQ(exact_seen, 18u); // exact_six's six, exact_marked's two and the marked fusing programs' ten
 }
 
 // ---- Resources ------------------------------------------------------------------------------------------------------

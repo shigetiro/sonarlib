@@ -4,10 +4,12 @@
 // the rows of the draw's record and its fragment block in vertex storage buffer 0, the present's records
 // (mesh.hlsli): the record's first row as an instance's, its transform as an instance's, then the view's x and y axes
 // in clip space; the present's blend in row 0 blends each particle toward its current record. The file that includes
-// this defines MESH_COMBINER for a combiner draw and MESH_MOTION for motion vectors (motion.hlsli).
+// this defines MESH_COMBINER for a combiner draw and MESH_MOTION for motion vectors (motion.hlsli). Every float
+// operation is exact, as mesh.hlsli's are.
 #ifndef SONAR_SHADERS_PARTICLES_HLSLI
 #define SONAR_SHADERS_PARTICLES_HLSLI
 
+#include "exact.hlsli"
 #include "motion.hlsli"
 
 // x: the draw's record's row; y: its fragment block's row.
@@ -18,8 +20,11 @@ cbuffer Draw : register(b0, space1) {
 ByteAddressBuffer records : register(t0, space0);
 
 float4 record_float4(uint row) { return asfloat(records.Load4(row * 16u)); }
-float4x4 record_matrix(uint row) {
-    return float4x4(record_float4(row), record_float4(row + 1u), record_float4(row + 2u), record_float4(row + 3u));
+// The matrix of the record's four rows from row times v: an exact dot a component.
+float4 record_times(uint row, float4 v) {
+    precise const float4 product = float4(exact_dot(record_float4(row), v), exact_dot(record_float4(row + 1u), v),
+                                          exact_dot(record_float4(row + 2u), v), exact_dot(record_float4(row + 3u), v));
+    return product;
 }
 
 // After the record's first row and its clip from model, with MESH_MOTION the last present's: axes 0 and 1 are clip
@@ -64,25 +69,31 @@ struct Output {
 
 // Between the previous value and the current one at alpha a, either exactly where a is 0 or 1.
 float4 blend(float4 previous, float4 current, float a) {
-    return a < 0.5 ? previous + a * (current - previous) : current + (1.0 - a) * (previous - current);
+    precise const float4 blended =
+        a < 0.5 ? previous + a * (current - previous) : current + (1.0 - a) * (previous - current);
+    return blended;
 }
 
 // Between two angles the shorter way round.
 float blend_angle(float previous, float current, float a) {
-    const float turn = 6.28318530717958647692;
-    const float d = current - previous;
-    const float shortest = d - turn * round(d / turn);
-    return a < 0.5 ? previous + a * shortest : current - (1.0 - a) * shortest;
+    precise const float turn = 6.28318530717958647692;
+    precise const float d = current - previous;
+    precise const float shortest = d - turn * round(d / turn);
+    precise const float blended = a < 0.5 ? previous + a * shortest : current - (1.0 - a) * shortest;
+    return blended;
 }
 
-// The corner's place in clip space: the particle's center, then the corner in the view's x and y.
-float4 corner_clip(float4x4 clip, float4 x_axis, float4 y_axis, float3 position, float rotation, float2 size,
+// The corner's place in clip space: the particle's center by the clip from model in the record's four rows from
+// clip_row, then the corner in the view's x and y.
+float4 corner_clip(uint clip_row, float4 x_axis, float4 y_axis, float3 position, float rotation, float2 size,
                    float2 corner) {
-    const float2 scaled = corner * size;
-    const float c = cos(rotation);
-    const float s = sin(rotation);
-    const float2 turned = float2(scaled.x * c - scaled.y * s, scaled.x * s + scaled.y * c);
-    return mul(clip, float4(position, 1.0)) + turned.x * x_axis + turned.y * y_axis;
+    precise const float2 scaled = corner * size;
+    precise const float c = cos(rotation);
+    precise const float s = sin(rotation);
+    precise const float2 turned = float2(scaled.x * c - scaled.y * s, scaled.x * s + scaled.y * c);
+    precise const float4 placed =
+        record_times(clip_row, float4(position, 1.0)) + turned.x * x_axis + turned.y * y_axis;
+    return placed;
 }
 
 Output main(Input input, uint vertex : SV_VertexID) {
@@ -100,11 +111,12 @@ Output main(Input input, uint vertex : SV_VertexID) {
     const float2 size = blend(float4(input.previous_size, 0.0, 0.0), float4(input.size, 0.0, 0.0), a).xy;
 
     Output output;
-    output.position = corner_clip(record_matrix(record + 1u), record_float4(axes), record_float4(axes + 1u), position,
-                                  rotation, size, corner);
+    precise const float4 clip =
+        corner_clip(record + 1u, record_float4(axes), record_float4(axes + 1u), position, rotation, size, corner);
+    output.position = clip;
     output.fragment = draw_rows.y;
     output.color = blend(input.previous_color, input.color, a);
-    const float2 uv = float2(corner.x + 0.5, 0.5 - corner.y);
+    precise const float2 uv = float2(corner.x + 0.5, 0.5 - corner.y);
 #ifdef MESH_COMBINER
     // As s, t and q. The color and coordinates a particle set lacks read 0.
     output.uv = float3(uv, 1.0);
@@ -127,10 +139,12 @@ Output main(Input input, uint vertex : SV_VertexID) {
     const float2 shown_size =
         blend(float4(input.previous_size, 0.0, 0.0), float4(input.size, 0.0, 0.0), shown_alpha).xy;
     const float4 pixels = float4(record_float4(records.Load(record * 16u + 12u)).xy, 1.0, 1.0); // the view's row
-    output.motion_current = output.position * pixels;
-    output.motion_previous = corner_clip(record_matrix(record + 5u), record_float4(axes + 2u),
-                                         record_float4(axes + 3u), shown_position, shown_rotation, shown_size, corner) *
-                             pixels;
+    precise const float4 current = clip * pixels;
+    output.motion_current = current;
+    precise const float4 previous = corner_clip(record + 5u, record_float4(axes + 2u), record_float4(axes + 3u),
+                                                shown_position, shown_rotation, shown_size, corner) *
+                                    pixels;
+    output.motion_previous = previous;
 #endif
     return output;
 }

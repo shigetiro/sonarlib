@@ -1,7 +1,8 @@
 // The material IR's programs drawn on the device (step 16b): every operation at each scalar kind through the harness,
-// frag_coord, NaN compares, the exact flag, derivatives, sampling, discard, the vertex stage, bindings, depth and
-// early tests. SPIR-V on Vulkan; registered again on Linux as gpu_material_ir_lavapipe, which fails unless the device
-// is llvmpipe. Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
+// frag_coord, NaN compares, the exact flag, the fusing probe (step 16c), derivatives, sampling, discard, the vertex
+// stage, bindings, depth and early tests. SPIR-V on Vulkan; registered again on Linux as gpu_material_ir_lavapipe,
+// which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend can use; without one every case fails
+// rather than skips.
 #include <gpu/device.hpp>
 #include <material_ir/spirv.hpp>
 
@@ -585,6 +586,51 @@ TEST_CASE("exact_flag") {
         device->release(draw.pipeline);
     }
     device->release(values);
+    close(device);
+}
+
+// The fusing probe (step 16c): each kind marked and unmarked, in the fragment stage and in the vertex stage. A marked
+// a · a + c must be 0, as unfused arithmetic gives; the dot, which NVIDIA fuses marked, the matrix products, which
+// lavapipe fuses marked, and the unmarked are printed.
+TEST_CASE("fusing") {
+    static const char* const kinds[fusing_kinds] = {"mul_add", "dot", "matrix2", "matrix4"};
+    gpu::Device* device = open();
+    gpu::Buffer* per_pixel = storage_repeated(*device, exact_operands, 2);
+    gpu::Buffer* once = storage(*device, exact_operands, 2);
+    for (uint32_t kind = 0; kind < fusing_kinds; ++kind) {
+        for (const bool vertex : {false, true}) {
+            for (const bool marked : {true, false}) {
+                char name[64];
+                std::snprintf(name, sizeof name, "fusing_%s_%s%s", kinds[kind], marked ? "marked" : "unmarked",
+                              vertex ? "_vertex" : "");
+                Draw draw;
+                if (vertex) {
+                    draw.pipeline = pipeline(*device, name, "fusing_out", {});
+                    draw.vertex_storage = once;
+                } else {
+                    draw.pipeline = pipeline(*device, "triangle", name, {});
+                    draw.fragment_storage[0] = per_pixel;
+                    draw.fragment_storage_count = 1;
+                }
+                Image out[1];
+                render(*device, draw, 1, out);
+                const bool checked = marked && kind == static_cast<uint32_t>(Fusing::mul_add);
+                if (checked) {
+                    expect_all(name, out[0], 0, exact_marked_result);
+                } else {
+                    bool same = true;
+                    for (uint32_t p = 1; p < pixels; ++p) {
+                        same = same && out[0][p] == out[0][0];
+                    }
+                    std::printf("%s on %s: 0x%08X (%a)%s\n", name, device->caps().device_name, out[0][0],
+                                static_cast<double>(as_float(out[0][0])), same ? "" : ", not the same at every pixel");
+                }
+                device->release(draw.pipeline);
+            }
+        }
+    }
+    device->release(per_pixel);
+    device->release(once);
     close(device);
 }
 

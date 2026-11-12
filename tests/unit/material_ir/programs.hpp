@@ -31,7 +31,7 @@ inline constexpr Type U1 = vec(Scalar::u32, 1), U2 = vec(Scalar::u32, 2), U3 = v
                       U4 = vec(Scalar::u32, 4);
 inline constexpr Type F1 = vec(Scalar::f32, 1), F2 = vec(Scalar::f32, 2), F3 = vec(Scalar::f32, 3),
                       F4 = vec(Scalar::f32, 4);
-inline constexpr Type M22 = mat(2, 2), M34 = mat(3, 4);
+inline constexpr Type M22 = mat(2, 2), M34 = mat(3, 4), M44 = mat(4, 4);
 
 // Builder::emit with lists.
 Value emit(Builder& b, Op op, Type type, std::initializer_list<Value> operands = {},
@@ -89,6 +89,17 @@ void float_out(Builder& b);
 void nan_compares(Builder& b);
 // a · a + c, a and c the words at p · 2 and p · 2 + 1, both operations marked exact or neither.
 void exact_flag(Builder& b, bool marked);
+// The fusing probe (step 16c), on exact_operands' a and c: kind 0 is a · a + c, 1 dot((a, 1), (a, c)), 2 the first
+// component of (a, 1) times the 2 × 2 matrix of columns (a, c) and (0, 0), 3 of (a, 1, 0, 0) times the 4 × 4 matrix
+// whose first column is (a, c, 0, 0) and the rest 0; every float operation marked exact or none. In a fragment shader
+// the operands are the words at p · 2 and p · 2 + 1 and the result goes to target 0; in a vertex shader they are words
+// 0 and 1, the vertex is triangle's, and the result goes flat to varying 0, which fusing_out writes.
+enum class Fusing : uint32_t { mul_add, dot, matrix2, matrix4 };
+inline constexpr uint32_t fusing_kinds = 4;
+inline constexpr uint32_t fusing_marked = 4, fusing_vertex = 8; // the arg's bits beside the kind
+void fusing(Builder& b, uint32_t arg);
+// Varying 0, flat, as F to target 0.
+void fusing_out(Builder& b);
 // ddx and ddy of the varying at location 0: ddx(u), ddy(u), ddx(v), ddy(v) to targets 0 to 3.
 void derivatives(Builder& b);
 // A sample of texture 0, read through round_even(clamp(s, 0, 1) · 255), its channels to targets 0 to 3. level and

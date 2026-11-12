@@ -989,7 +989,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 271u);
+    CHECK_EQ(program_count(), 288u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();

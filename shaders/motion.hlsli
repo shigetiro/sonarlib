@@ -11,7 +11,8 @@
     [[vk::location(11)]] float4 motion_previous : TEXCOORD11;
 
 float2 motion(float4 current, float4 previous) {
-    return previous.xy / previous.w - current.xy / current.w;
+    precise const float2 moved = previous.xy / previous.w - current.xy / current.w;
+    return moved;
 }
 #else
 #define MOTION_VARYINGS

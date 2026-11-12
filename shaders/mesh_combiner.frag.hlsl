@@ -8,7 +8,9 @@
 // write motion and depth (targets.hlsli).
 // The draw's fragment block in fragment storage buffer 0, the present's records (mesh.hlsli), at the row location 12
 // names, holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and the draw's starting
-// registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none.
+// registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none. Every float
+// operation is exact, as mesh.hlsli's are: each float local is precise, each float a helper computes is assigned to a
+// precise local before it is returned, and an interpolation is written out, not a lerp.
 #include "targets.hlsli"
 
 Texture2D<float4> texture0 : register(t0, space2);
@@ -202,7 +204,7 @@ struct Input {
 // divides. Their gradients are taken where they are sampled, in branches on the draw's values alone, which are the
 // same across a quad, and carry the level bias, which not every backend's sampler can apply.
 float2 coords(Input input, uint n) {
-    float3 stq;
+    precise float3 stq;
     switch (n) {
     case 0u: stq = input.uv; break;
     case 1u: stq = input.uv1; break;
@@ -215,7 +217,8 @@ float2 coords(Input input, uint n) {
     }
     if ((inputs & (4u << n)) == 0u)
         return float2(0.0, 0.0);
-    return (inputs & (0x400u << n)) != 0u && stq.z != 0.0 ? stq.xy / stq.z : stq.xy;
+    precise const float2 projected = (inputs & (0x400u << n)) != 0u && stq.z != 0.0 ? stq.xy / stq.z : stq.xy;
+    return projected;
 }
 
 // The registers, and the stage's texture, rasterized and konst values, as the current stage reads them. The shader
@@ -375,15 +378,17 @@ uint2 coord_dims(uint n, uint map) {
 // Texture map's sample at coordinates in 128ths of its texels, as 0 to 255, its channels as its format maps them;
 // the gradients are those of the coordinates the level of detail comes from, in the texture's units.
 int4 sample_fixed(uint map, int2 coord, float2 dx, float2 dy) {
-    const float2 size = float2(texture_dims(map)) * 128.0;
-    const float scale = exp2(component(lod_bias(map >> 2), map & 3u));
-    float4 s = sample_texture(map, float2(coord) / size, dx * scale, dy * scale);
+    precise const float2 size = float2(texture_dims(map)) * 128.0;
+    precise const float scale = exp2(component(lod_bias(map >> 2), map & 3u));
+    precise const float2 at = float2(coord) / size, scaled_dx = dx * scale, scaled_dy = dy * scale;
+    float4 s = sample_texture(map, at, scaled_dx, scaled_dy);
     const uint swizzle = (swizzles >> (2u * map)) & 3u;
     if (swizzle == 1u)
         s = s.rrrr;
     else if (swizzle == 2u)
         s = s.rrrg;
-    return int4(round(saturate(s) * 255.0));
+    precise const float4 scaled = round(saturate(s) * 255.0);
+    return int4(scaled);
 }
 
 // A coordinate before its offset, wrapped as sl_indirect_wrap w wraps it.
@@ -421,23 +426,27 @@ bool alpha_passes(int alpha) {
     }
 }
 
-float range_k(uint n) { return component(fog_range_k(n >> 2), n & 3u) / 64.0; }
+float range_k(uint n) {
+    precise const float k = component(fog_range_k(n >> 2), n & 3u) / 64.0;
+    return k;
+}
 
 // The color through the draw's fog at this fragment's depth and x (render.h, sl_combiner_desc).
 int3 apply_fog(int3 color, int z, float4 position) {
-    float ze;
+    precise float ze;
     if ((fog & 8u) != 0u)
         ze = fog_a * float(z) / 16777216.0;
     else
         ze = fog_a * 16777216.0 / float(int(fog_b & 0xFFFFFFu) - (z >> (fog_b >> 24)));
     if ((fog & 16u) != 0u) {
-        const float x = (position.x - fog_range_center) * fog_range_scale;
-        const float index = clamp(9.0 - abs(x) * 9.0, 0.0, 9.0);
+        precise const float x = (position.x - fog_range_center) * fog_range_scale;
+        precise const float index = clamp(9.0 - abs(x) * 9.0, 0.0, 9.0);
         const uint lower = uint(index);
-        const float k = max(lerp(range_k(lower), range_k(min(lower + 1u, 9u)), index - float(lower)), 1.0 / 1048576.0);
+        precise const float k0 = range_k(lower), k1 = range_k(min(lower + 1u, 9u));
+        precise const float k = max(k0 + (k1 - k0) * (index - float(lower)), 1.0 / 1048576.0);
         ze *= sqrt(x * x + k * k) / k;
     }
-    float density = isnan(ze) ? 0.0 : clamp(ze - fog_c, 0.0, 1.0);
+    precise float density = isnan(ze) ? 0.0 : clamp(ze - fog_c, 0.0, 1.0);
     switch (fog & 7u) {
     case 4u: density = 1.0 - exp2(-8.0 * density); break;
     case 5u: density = 1.0 - exp2(-8.0 * density * density); break;
@@ -445,7 +454,8 @@ int3 apply_fog(int3 color, int z, float4 position) {
     case 7u: density = exp2(-8.0 * (1.0 - density) * (1.0 - density)); break;
     default: break;
     }
-    const int f = int(round(density * 256.0));
+    precise const float fraction = round(density * 256.0);
+    const int f = int(fraction);
     const int3 fog_rgb = int3(fog_color & 255u, (fog_color >> 8) & 255u, (fog_color >> 16) & 255u);
     return (color * (256 - f) + fog_rgb * f) >> 8;
 }
@@ -479,15 +489,17 @@ Output main(Input input) {
             const uint ind = indirects[j];
             const uint map = ind & 7u, coord = (ind >> 4) & 7u;
             const uint2 shift = uint2((ind >> 8) & 15u, (ind >> 12) & 15u);
-            const float2 size = float2(coord_dims(coord, map));
-            const float2 grad = size / (float2(texture_dims(map)) * exp2(float2(shift)));
-            const float2 uv = coords(input, coord);
-            const int4 s = sample_fixed(map, int2(uv * size * 128.0) >> shift, ddx(uv) * grad, ddy(uv) * grad);
+            precise const float2 size = float2(coord_dims(coord, map));
+            precise const float2 grad = size / (float2(texture_dims(map)) * exp2(float2(shift)));
+            precise const float2 uv = coords(input, coord);
+            precise const float2 at = uv * size * 128.0, dx = ddx(uv) * grad, dy = ddy(uv) * grad;
+            const int4 s = sample_fixed(map, int2(at) >> shift, dx, dy);
             lookups[j] = s.abg;
         }
     }
-    const int4 color0 = int4(round(saturate(input.color) * 255.0)) * int((inputs & 1u) != 0u);
-    const int4 color1 = int4(round(saturate(input.color1) * 255.0)) * int((inputs & 2u) != 0u);
+    precise const float4 rounded0 = round(saturate(input.color) * 255.0), rounded1 = round(saturate(input.color1) * 255.0);
+    const int4 color0 = int4(rounded0) * int((inputs & 1u) != 0u);
+    const int4 color1 = int4(rounded1) * int((inputs & 2u) != 0u);
 
     [unroll]
     for (uint r = 0u; r < 4u; ++r)
@@ -511,9 +523,11 @@ Output main(Input input) {
         // offsets them; they wrap at 24 bits.
         const uint map = misc & 255u;
         const uint coord = (misc >> 8) & 7u;
-        const float2 size = float2(map < 8u ? coord_dims(coord, map) : unpacked(coord_size(coord >> 2)[coord & 3u]));
-        const float2 uv = coords(input, coord);
-        const int2 fixpoint = int2(uv * size * 128.0);
+        precise const float2 size =
+            float2(map < 8u ? coord_dims(coord, map) : unpacked(coord_size(coord >> 2)[coord & 3u]));
+        precise const float2 uv = coords(input, coord);
+        precise const float2 at = uv * size * 128.0;
+        const int2 fixpoint = int2(at);
         const uint lookup = ind & 3u, format = (ind >> 2) & 3u, bias = (ind >> 4) & 7u;
         const uint bump_alpha = (ind >> 7) & 3u, mtx = (ind >> 9) & 15u;
         int2 offset = int2(0, 0);
@@ -545,8 +559,9 @@ Output main(Input input) {
 
         tex = int4(255, 255, 255, 255);
         if (map < 8u) {
-            const float2 grad = size / float2(texture_dims(map));
-            last_texel = sample_fixed(map, tevcoord, ddx(uv) * grad, ddy(uv) * grad);
+            precise const float2 grad = size / float2(texture_dims(map));
+            precise const float2 dx = ddx(uv) * grad, dy = ddy(uv) * grad;
+            last_texel = sample_fixed(map, tevcoord, dx, dy);
             tex = swapped(last_texel, (misc >> 28) & 3u);
         }
         const uint channel = (misc >> 12) & 15u;
@@ -618,7 +633,8 @@ Output main(Input input) {
     }
     // The depth in 24 bits, through the depth texture (render.h, sl_combiner_desc): Z8 reads the texel's alpha,
     // Z16 its alpha over its red and Z24X8 its red, green and blue, from the top.
-    int z = clamp(int(round(input.position.z * 16777215.0)), 0, 16777215);
+    precise const float rounded_z = round(input.position.z * 16777215.0);
+    int z = clamp(int(rounded_z), 0, 16777215);
     if ((depth_texture & 3u) != 0u) {
         const uint format = (depth_texture >> 2) & 3u;
         int texel_z = last_texel.a;
@@ -635,7 +651,8 @@ Output main(Input input) {
     // below. Dolphin divides by 63 instead, which can differ by 1.
     const int4 six = fogged >> 2;
     const int4 quantized = output != 0u ? (six << 2) | (six >> 4) : fogged;
-    if (has_cutoff && float(quantized.a) / 255.0 < alpha_cutoff)
+    precise const float cutoff_alpha = float(quantized.a) / 255.0;
+    if (has_cutoff && cutoff_alpha < alpha_cutoff)
         discard;
     // The write (render.h, sl_combiner_write): the value, 0, 255 or the value inverted.
     const uint write = (fog >> 13) & 3u;
@@ -646,7 +663,7 @@ Output main(Input input) {
         written = int4(255, 255, 255, 255);
     else if (write == 3u)
         written = 255 - quantized;
-    float4 result = float4(written) / 255.0;
+    precise float4 result = float4(written) / 255.0;
     // The constant alpha, quantized as the output is (render.h, sl_combiner_desc).
     if ((fog & 0x1000u) != 0u) {
         const int a = int((fog >> 16) & 255u);
@@ -656,7 +673,8 @@ Output main(Input input) {
     o.color = result;
     WRITE_MOTION(o, input);
 #ifdef SL_COMBINER_WRITES_DEPTH
-    o.depth = float(z) / 16777215.0;
+    precise const float written_z = float(z) / 16777215.0;
+    o.depth = written_z;
 #endif
 #ifdef MESH_DEPTH_COLOR
 #ifdef SL_COMBINER_WRITES_DEPTH

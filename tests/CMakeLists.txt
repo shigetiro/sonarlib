@@ -361,6 +361,8 @@ endif()
 # format's validator where the host has one.
 if(TARGET sonar_shaders)
     sl_add_test(shaders_library TIER unit SOURCES unit/shaders/library_test.cpp LIBRARIES sonar::shaders)
+    # The exact float paths of the mesh, particle and combiner shaders (step 16c).
+    sl_add_test(shaders_precise TIER unit SOURCES unit/shaders/precise_test.cpp LIBRARIES sonar::shaders)
     if(TARGET shaders_library)
         set(_sl_test_dxil 0)
         if(SONAR_SHADERS_BUILD_DXIL)

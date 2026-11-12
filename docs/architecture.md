@@ -28,7 +28,8 @@ Every module also has a home in the repository:
 
 ```
 include/sonar/      public C headers: one header per core module
-src/core/           runtime, render (frame recording, blending, the null and GPU render sinks), audio, input, fs, os, mod, ui
+src/core/           runtime, render (frame recording, blending, the null and GPU render sinks, the lowering of classic
+                    materials to native shaders), audio, input, fs, os, mod, ui
 src/imgui/          Dear ImGui's build configuration for sonarlib and the item hooks tests use (sonar::imgui)
 src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not

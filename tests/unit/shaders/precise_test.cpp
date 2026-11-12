@@ -1,5 +1,5 @@
 // The built-in shaders' exact float paths (M6 step 16c): in the SPIR-V of every mesh and particle vertex shader and
-// every combiner fragment shader, each float add, subtract, multiply and vector-times-scalar is decorated
+// every combiner fragment shader, each float add, subtract, multiply, divide and vector-times-scalar is decorated
 // NoContraction, and no dot product, matrix product or fma is left, as drivers fuse those even when they are marked;
 // the combiner fragments write no FMix.
 #include <sonar/shaders/builtin_shaders.hpp>
@@ -17,7 +17,7 @@ namespace {
 
 // SPIR-V's opcodes and the GLSL.std.450 instructions the test reads (the SPIR-V and GLSL.std.450 specifications).
 constexpr uint32_t op_ext_inst_import = 11, op_ext_inst = 12, op_decorate = 71, op_fadd = 129, op_fsub = 131,
-                   op_fmul = 133, op_vector_times_scalar = 142, op_matrix_times_scalar = 143,
+                   op_fmul = 133, op_fdiv = 136, op_vector_times_scalar = 142, op_matrix_times_scalar = 143,
                    op_vector_times_matrix = 144, op_matrix_times_vector = 145, op_matrix_times_matrix = 146,
                    op_dot = 148;
 constexpr uint32_t decoration_no_contraction = 42;
@@ -78,6 +78,7 @@ Counts count(const sl_shader_blob& blob) {
         case op_fadd:
         case op_fsub:
         case op_fmul:
+        case op_fdiv:
         case op_vector_times_scalar: (no_contraction.count(in.words[2]) != 0 ? c.marked : c.unmarked) += 1; break;
         case op_dot:
         case op_matrix_times_scalar:

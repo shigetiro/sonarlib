@@ -363,7 +363,8 @@ bool may_be_exact(const Instruction& in) {
     switch (in.op) {
     case Op::add:
     case Op::sub:
-    case Op::mul: return in.type.scalar == Scalar::f32;
+    case Op::mul:
+    case Op::div: return in.type.scalar == Scalar::f32;
     case Op::vector_times_scalar:
     case Op::dot:
     case Op::vector_times_matrix: return true;

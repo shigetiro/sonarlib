@@ -574,7 +574,7 @@ const Scene scenes[] = {
     {"mark", Stage::fragment, [](Builder& b, uint32_t) { mark(b); }, 0},
     {"early_discard_e", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, true); }, 0},
     {"early_discard_c", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, false); }, 0},
-    {"exact_six", Stage::fragment, [](Builder& b, uint32_t) { exact_six(b); }, 0},
+    {"exact_seven", Stage::fragment, [](Builder& b, uint32_t) { exact_seven(b); }, 0},
     {"fusing_mul_add_marked", Stage::fragment, fusing, uint32_t(Fusing::mul_add) | fusing_marked},
     {"fusing_mul_add_unmarked", Stage::fragment, fusing, uint32_t(Fusing::mul_add)},
     {"fusing_dot_marked", Stage::fragment, fusing, uint32_t(Fusing::dot) | fusing_marked},
@@ -954,7 +954,7 @@ void early_discard(Builder& b, bool early) {
     emit(b, Op::color_out, no_type, {u32(b, 0)}, {0});
 }
 
-void exact_six(Builder& b) {
+void exact_seven(Builder& b) {
     const Value a = f32(b, f1_5);
     const Value c = f32(b, f2_5);
     const Value v = emit(b, Op::constant, F2, {}, {f1, f2});
@@ -963,6 +963,7 @@ void exact_six(Builder& b) {
     const Value sum = emit(b, Op::add, F1, {a, c}, {}, true);
     emit(b, Op::sub, F1, {a, c}, {}, true);
     emit(b, Op::mul, F1, {a, c}, {}, true);
+    emit(b, Op::div, F1, {a, c}, {}, true);
     const Value scaled = emit(b, Op::vector_times_scalar, F2, {v, a}, {}, true);
     emit(b, Op::dot, F1, {v, w}, {}, true);
     const Value product = emit(b, Op::vector_times_matrix, F2, {v, m}, {}, true);

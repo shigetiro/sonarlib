@@ -5,6 +5,7 @@
 #include "render/buffer_ranges.hpp"
 #include "render/dynamic_resolution.hpp"
 #include "render/gpu_clock.hpp"
+#include "render/material_lowering.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/place.hpp"
@@ -55,9 +56,6 @@ constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mes
 constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
 constexpr uint8_t no_vector = 0xff;       // PipelineKey::normal_format and the others for a mesh without one
 constexpr uint16_t no_joints = 0xffff;    // PipelineKey::joints_offset for a mesh without joints
-// The combiner's fragment shader, in the order of the ShaderIds from fs_mesh_combiner: mesh_combiner.frag, its
-// early depth variant, and the variant that writes depth.
-enum CombinerShader : uint8_t { combiner_plain = 1, combiner_early_depth = 2, combiner_writes_depth = 3 };
 // Texture levels start this many bytes apart in an upload, enough for every format's texel and every backend.
 constexpr uint32_t level_alignment = 16;
 // Pipelines are made on these many workers besides the calling thread: drivers compile in parallel, and more would
@@ -71,28 +69,6 @@ constexpr uint32_t list_quiet_frames = 120;
 // Texture coordinate sets past the first, which a combiner alone reads.
 constexpr uint32_t extra_uvs = 7;
 
-// The specialization constants of the combiner's fragment shaders (mesh_combiner.frag.hlsl; rendering.md, Shaders),
-// by their ids: the flags, the words of the block a material fixes, the four indirect lookups, and the sixteen
-// stages' four words each.
-constexpr uint32_t special_constants = 76;
-enum SpecialConstant : uint32_t {
-    special_flags = 0, // bit 0: specialized; bit 1: the material has an alpha cutoff; bit 2: a constant alpha
-    special_stage_count = 1,
-    special_inputs = 2,
-    special_swap = 3,
-    special_alpha_test = 4,
-    special_fog = 5,
-    special_indirect_count = 6,
-    special_depth_texture = 7,
-    special_indirects = 8,
-    special_stages = 12
-};
-static_assert(special_stages + 4 * SL_COMBINER_MAX_STAGES == special_constants &&
-              special_indirects + SL_COMBINER_MAX_INDIRECTS == special_stages);
-// The bits of CombinerUniforms::alpha_test and ::fog a specialized shader fixes: the compares, the op and the
-// enable; the fog's kind and range, the output and the write. The rest stays a draw's.
-constexpr uint32_t special_alpha_test_bits = 0x010000FFu;
-constexpr uint32_t special_fog_bits = 0x0000631Fu;
 constexpr uint32_t specialization_slots = 1024; // a power of two
 // The combiner's fragment modules: plain, early depth and depth-writing, each with and without motion vectors and
 // with and without the depth color.
@@ -151,22 +127,6 @@ struct PipelineKey {
     bool operator==(const PipelineKey&) const = default;
 };
 static_assert(sizeof(PipelineKey) == 62 && std::has_unique_object_representations_v<PipelineKey>);
-
-// What a material fixes of the combiner's shaders: the fragment's constants' values; the generator count, projected
-// bits and channel count from which a pipeline's inputs are worked out for its mesh layout (combiner_inputs()); and
-// the generators' and channels' words, as pack_combiner() packs them, from which its vertex side is lowered. Materials
-// that differ only in what a draw gives, or in blend, cull or depth, share one.
-struct Specialization {
-    uint32_t constants[special_constants] = {}; // [special_inputs] is 0 here: a pipeline's key decides it
-    uint32_t texgen_count = 0;
-    uint32_t projected = 0;
-    uint32_t channel_count = 0;
-    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {};        // MaterialMirror::texgens, 0 past the count
-    uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS] = {}; // MaterialMirror::channels, with their light masks
-
-    bool operator==(const Specialization&) const = default;
-};
-static_assert(std::has_unique_object_representations_v<Specialization>);
 
 // Where PipelineKey::depth keeps the sl_depth_compare.
 constexpr uint32_t depth_compare_shift = 2, depth_compare_bits = 7u << depth_compare_shift;

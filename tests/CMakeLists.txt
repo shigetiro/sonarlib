@@ -393,6 +393,27 @@ if(TARGET sonar_material_ir)
     endif()
 endif()
 
+# The lowering of classic materials (step 16c): its programs and modules from a corpus of records, and its cost.
+if(TARGET sonar_material_ir)
+    sl_add_test(material_lowering TIER unit SOURCES unit/core/material_lowering_test.cpp
+                LIBRARIES sonar_core_internal sonar_material_ir)
+    if(TARGET material_lowering)
+        target_include_directories(material_lowering PRIVATE unit/core unit/material_ir)
+        target_compile_definitions(material_lowering PRIVATE SL_TEST_SPIRV_VAL="${SONAR_SPIRV_VAL}"
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/material_lowering")
+        if(SONAR_SPIRV_VAL_DEPENDS)
+            add_dependencies(material_lowering ${SONAR_SPIRV_VAL_DEPENDS})
+        endif()
+    endif()
+    sl_add_test(material_lowering_budget TIER synthetic SOURCES synthetic/material_lowering_budget_test.cpp
+                LIBRARIES sonar_core_internal sonar_material_ir)
+    if(TARGET material_lowering_budget)
+        target_include_directories(material_lowering_budget PRIVATE unit/core)
+        target_compile_definitions(material_lowering_budget PRIVATE
+            SL_TEST_ENFORCE_BUDGETS=$<BOOL:${SONAR_PERF_BUDGETS}>)
+    endif()
+endif()
+
 if(SONAR_INSTALL)
     # The installed package, found by a port's build (tests/package, cmake/SonarInstall.cmake).
     sl_add_test(package TIER unit COMMAND "${CMAKE_COMMAND}" -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>

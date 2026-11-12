@@ -1,0 +1,375 @@
+// material_lowering (docs/steps/m6-16c.md, Proof): spirv-val vulkan1.0 accepts every module of the corpus (the
+// hand-made edges with their variants and seeded records of random words, material_records.hpp; the scenes' records
+// join with the native sink, gap 24); one record and variant always give the same bytes; the alpha test folds by the
+// table; no lowered instruction is unused; a record's unused generators and channels write no varying; every F add,
+// sub, mul and div is exact and no dot, vector_times_scalar or vector_times_matrix is written; a null out is refused;
+// and every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves the out alone and leaks nothing.
+#include "fs_test_util.hpp"
+#include "material_records.hpp"
+#include "programs.hpp"
+
+#include <material_ir/ir.hpp>
+#include <material_ir/spirv.hpp>
+
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#ifndef SL_TEST_SPIRV_VAL
+#error "SL_TEST_SPIRV_VAL must name spirv-val"
+#endif
+
+namespace {
+
+using namespace sonar::render;
+using namespace sonar::render::test;
+namespace ir = sonar::material_ir;
+using ir::Op;
+using sonar::material_ir::test::FailFrom;
+using sonar::material_ir::test::LeakCheck;
+using sonar::test::read_host_file;
+using sonar::test::TempDir;
+using sonar::test::write_host_file;
+
+std::string describe(const ShaderVariant& v) {
+    char text[160];
+    std::snprintf(text, sizeof text,
+                  "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
+                  "blended %d points %d",
+                  unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
+                  v.particles, v.skinned, v.blended, v.points);
+    return text;
+}
+
+void print_case(const Lowered& c, int before) {
+    if (sonar::test::case_failures() != before) {
+        std::printf("    in: %s, %s\n", c.name.c_str(), describe(c.variant).c_str());
+    }
+}
+
+// Lowers c's programs, or fails with the IR's error.
+bool lower(const Lowered& c, LoweredPrograms* out) {
+    ir::Error error{};
+    const sl_result result = lower_programs(c.special, c.variant, out, &error);
+    CHECK_EQ(result, SL_OK);
+    if (result != SL_OK) {
+        std::printf("    the IR refused it: %s at instruction %u operand %u\n", ir::describe(error.code),
+                    error.instruction, unsigned{error.operand});
+        return false;
+    }
+    return true;
+}
+
+bool makes_value(Op op) {
+    switch (op) {
+    case Op::discard_if:
+    case Op::color_out:
+    case Op::depth_out:
+    case Op::position_out:
+    case Op::point_size_out:
+    case Op::varying_out: return false;
+    default: return true;
+    }
+}
+
+std::string bytes(const ir::Spirv& spirv) {
+    return std::string(reinterpret_cast<const char*>(spirv.words.data()), spirv.words.size() * sizeof(uint32_t));
+}
+
+std::string quoted(const std::string& text) { return "\"" + text + "\""; }
+
+TEST_CASE("spirv-val accepts every module of the corpus") {
+    const std::vector<Lowered> cases = corpus();
+    // Many variants write the same module: each is checked once, named by its first record.
+    std::map<std::string, std::string> modules;
+    for (const Lowered& c : cases) {
+        const int before = sonar::test::case_failures();
+        LoweredShaders shaders;
+        ir::Error error{};
+        const sl_result result = lower_material(c.special, c.variant, &shaders, &error);
+        CHECK_EQ(result, SL_OK);
+        if (result != SL_OK) {
+            std::printf("    the IR refused it: %s at instruction %u operand %u\n", ir::describe(error.code),
+                        error.instruction, unsigned{error.operand});
+        } else {
+            CHECK(!shaders.vertex.words.empty());
+            CHECK(!shaders.fragment.words.empty());
+            const std::string label = c.name + ", " + describe(c.variant);
+            modules.emplace(bytes(shaders.vertex), label + ", vertex");
+            modules.emplace(bytes(shaders.fragment), label + ", fragment");
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            break;
+        }
+    }
+    std::printf("  %zu lowerings, %zu distinct modules\n", cases.size(), modules.size());
+    const TempDir tmp("material_lowering");
+    uint32_t n = 0;
+    for (const auto& [code, label] : modules) {
+        const std::string file = tmp / ("m" + std::to_string(n) + ".spv").c_str();
+        const std::string out = tmp / ("m" + std::to_string(n) + ".out").c_str();
+        ++n;
+        write_host_file(file, code);
+        const std::string command =
+            quoted(SL_TEST_SPIRV_VAL) + " --target-env vulkan1.0 " + quoted(file) + " > " + quoted(out) + " 2>&1";
+        const int status = std::system(command.c_str());
+        CHECK_EQ(status, 0);
+        if (status != 0) {
+            std::printf("    %s:\n%s\n", label.c_str(), read_host_file(out).c_str());
+            break;
+        }
+    }
+}
+
+TEST_CASE("one record and variant always give the same bytes") {
+    for (const Lowered& c : edges()) {
+        const int before = sonar::test::case_failures();
+        LoweredShaders first, second;
+        REQUIRE_EQ(lower_material(c.special, c.variant, &first, nullptr), SL_OK);
+        // Another record between, so nothing of the first lowering is left to reuse.
+        LoweredShaders other;
+        REQUIRE_EQ(lower_material(rich(), c.variant, &other, nullptr), SL_OK);
+        REQUIRE_EQ(lower_material(c.special, c.variant, &second, nullptr), SL_OK);
+        CHECK(bytes(first.vertex) == bytes(second.vertex));
+        CHECK(bytes(first.fragment) == bytes(second.fragment));
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            break;
+        }
+    }
+}
+
+// The alpha test's folding (docs/steps/m6-16c.md, The fragment side): compare 0 is false, 7 true, the others
+// variable; the operation folds by the table; a test that passes writes no discard, one that fails discard_if(true),
+// any other discard_if(!passes).
+enum class Fold { pass, fail, variable };
+
+Fold folded(uint32_t comp) { return comp == 0 ? Fold::fail : comp == 7 ? Fold::pass : Fold::variable; }
+
+Fold folded(uint32_t op, Fold a, Fold b) {
+    const bool constants = a != Fold::variable && b != Fold::variable;
+    switch (op) {
+    case 0: // AND
+        return a == Fold::fail || b == Fold::fail ? Fold::fail : constants ? Fold::pass : Fold::variable;
+    case 1: // OR
+        return a == Fold::pass || b == Fold::pass ? Fold::pass : constants ? Fold::fail : Fold::variable;
+    case 2: // XOR
+        return !constants ? Fold::variable : a != b ? Fold::pass : Fold::fail;
+    default: // XNOR
+        return !constants ? Fold::variable : a == b ? Fold::pass : Fold::fail;
+    }
+}
+
+TEST_CASE("the alpha test folds by the table") {
+    uint32_t counts[3] = {};
+    for (uint32_t op = 0; op < 4; ++op) {
+        for (uint32_t comp0 = 0; comp0 < 8; ++comp0) {
+            for (uint32_t comp1 = 0; comp1 < 8; ++comp1) {
+                const int before = sonar::test::case_failures();
+                Specialization s = modulated();
+                s.constants[special_alpha_test] = alpha_test(comp0, comp1, op);
+                const Lowered c{"alpha test", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+                LoweredPrograms programs;
+                if (!lower(c, &programs)) {
+                    print_case(c, before);
+                    return;
+                }
+                const auto code = programs.fragment.instructions();
+                std::vector<ir::Instruction> discards;
+                for (const ir::Instruction& in : code) {
+                    if (in.op == Op::discard_if) {
+                        discards.push_back(in);
+                    }
+                }
+                const Fold expected = folded(op, folded(comp0), folded(comp1));
+                ++counts[static_cast<uint32_t>(expected)];
+                if (expected == Fold::pass) {
+                    CHECK_EQ(discards.size(), size_t{0});
+                } else {
+                    REQUIRE_EQ(discards.size(), size_t{1});
+                    const ir::Instruction& condition = code[discards[0].operands[0]];
+                    if (expected == Fold::fail) {
+                        CHECK(condition.op == Op::constant);
+                        CHECK_EQ(condition.literals[0], 1u);
+                    } else {
+                        CHECK(condition.op != Op::constant);
+                    }
+                }
+                if (sonar::test::case_failures() != before) {
+                    std::printf("    in: compares %u and %u, op %u\n", comp0, comp1, op);
+                    return;
+                }
+            }
+        }
+    }
+    // Pass: AND 1, OR 15, XOR 2, XNOR 2; fail: AND 15, OR 1, XOR 2, XNOR 2; the rest variable.
+    CHECK_EQ(counts[0], 20u);
+    CHECK_EQ(counts[1], 20u);
+    CHECK_EQ(counts[2], 4u * 64u - 40u);
+
+    // A test that is off writes none, whatever its compares.
+    Specialization s = modulated();
+    s.constants[special_alpha_test] = alpha_test(1, 2, 0) & ~(1u << 24);
+    LoweredPrograms programs;
+    REQUIRE_EQ(
+        lower_programs(s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh), &programs, nullptr),
+        SL_OK);
+    for (const ir::Instruction& in : programs.fragment.instructions()) {
+        CHECK(in.op != Op::discard_if);
+    }
+}
+
+TEST_CASE("no lowered instruction is unused") {
+    for (const Lowered& c : corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        for (const ir::Program* p : {&programs.vertex, &programs.fragment}) {
+            const auto code = p->instructions();
+            std::vector<bool> read(code.size(), false);
+            for (const ir::Instruction& in : code) {
+                for (uint32_t k = 0; k < in.operand_count; ++k) {
+                    read[in.operands[k]] = true;
+                }
+            }
+            for (size_t i = 0; i < code.size(); ++i) {
+                if (makes_value(code[i].op) && !read[i]) {
+                    CHECK(read[i]);
+                    std::printf("    instruction %zu, op %u, is unused\n", i, unsigned(code[i].op));
+                    break;
+                }
+            }
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+}
+
+// The locations a program writes or reads.
+std::set<uint32_t> varyings(const ir::Program& p, Op op) {
+    std::set<uint32_t> out;
+    for (const ir::Instruction& in : p.instructions()) {
+        if (in.op == op) {
+            out.insert(in.literals[0]);
+        }
+    }
+    return out;
+}
+
+TEST_CASE("unused generators and channels write no varying") {
+    // Three generators and two lit channels, but the one stage reads coordinate set 0 and color 0 alone.
+    Specialization s = modulated();
+    s.texgen_count = 3;
+    s.projected = 0x6;
+    s.texgens[0] = texgen(0, 5);
+    s.texgens[1] = texgen(0, 6, 1);
+    s.texgens[2] = texgen(1, 0, 0, 0, 0, 2);
+    s.channel_count = 2;
+    for (uint32_t c = 0; c < 4; ++c) {
+        s.channels[c] = channel(1, 1, 0, 1, 2, 0xFF);
+    }
+    for (const ShaderVariant& v : every_variant(s, full_layout)) {
+        const Lowered c{"unused", s, v};
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        // Particles take their color and coordinates from their own vertex; a mesh's are the generators' and
+        // channels'. Either way only color 0 (location 0), set 0 (1) and the record's row (12) are written, with the
+        // motion's positions (10, 11).
+        std::set<uint32_t> expected{0, 1, 12};
+        if (v.motion) {
+            expected.insert({10, 11});
+        }
+        CHECK(varyings(programs.fragment, Op::varying) == expected);
+        CHECK(varyings(programs.vertex, Op::varying_out) == expected);
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+}
+
+TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
+    for (const Lowered& c : corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        for (const ir::Program* p : {&programs.vertex, &programs.fragment}) {
+            for (const ir::Instruction& in : p->instructions()) {
+                CHECK(in.op != Op::dot && in.op != Op::vector_times_matrix && in.op != Op::vector_times_scalar);
+                const bool arithmetic = in.op == Op::add || in.op == Op::sub || in.op == Op::mul || in.op == Op::div;
+                if (arithmetic && in.type.scalar == ir::Scalar::f32) {
+                    CHECK(in.exact);
+                }
+            }
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+}
+
+TEST_CASE("a null out is refused") {
+    const Specialization s = modulated();
+    const ShaderVariant v = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
+    CHECK_EQ(lower_material(s, v, nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(lower_programs(s, v, nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("every failing allocation gives out of memory and leaks nothing") {
+    // The largest variant of the richest record, and the smallest.
+    const Specialization big = rich();
+    const Specialization small{};
+    const std::pair<const Specialization*, ShaderVariant> cases[] = {
+        {&big, variant_of(big, full_layout, combiner_writes_depth, true, true, Draw::skinned)},
+        {&big, variant_of(big, full_layout, combiner_plain, true, true, Draw::particles)},
+        {&small, variant_of(small, 0, combiner_plain, false, false, Draw::mesh)},
+    };
+    for (const auto& [special, variant] : cases) {
+        bool lowered = false;
+        uint32_t tries = 0;
+        for (uint32_t k = 0; !lowered && k < 100000; ++k) {
+            const int before = sonar::test::case_failures();
+            {
+                const LeakCheck leaks;
+                LoweredShaders out;
+                const FailFrom fail(k);
+                const sl_result result = lower_material(*special, variant, &out, nullptr);
+                if (FailFrom::failed) {
+                    CHECK_EQ(result, SL_ERROR_OUT_OF_MEMORY);
+                    CHECK(out.vertex.words.empty());
+                    CHECK(out.fragment.words.empty());
+                } else {
+                    CHECK_EQ(result, SL_OK);
+                    lowered = true;
+                }
+            }
+            ++tries;
+            if (sonar::test::case_failures() != before) {
+                std::printf("    failing allocation %u, %s\n", k, describe(variant).c_str());
+                return;
+            }
+        }
+        CHECK(lowered);
+        std::printf("  %u allocations for %s\n", tries - 1, describe(variant).c_str());
+    }
+}
+
+} // namespace

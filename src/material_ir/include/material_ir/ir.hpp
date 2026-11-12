@@ -122,7 +122,7 @@ enum class Interpolation : uint32_t { smooth, flat };
 
 struct Instruction {
     Op op;
-    bool exact; // NoContraction: F add, sub, mul, vector_times_scalar, dot and vector_times_matrix only
+    bool exact; // NoContraction: F add, sub, mul, div, vector_times_scalar, dot and vector_times_matrix only
     Type type;
     uint8_t operand_count, literal_count;
     std::array<uint32_t, 4> operands, literals;

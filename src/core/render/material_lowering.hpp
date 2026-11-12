@@ -1,0 +1,90 @@
+// The lowering of classic materials (rendering.md, Classic materials' shaders; docs/steps/m6-16c.md): a material's
+// record and a pipeline's variant become a vertex and a fragment program of the material IR, written to SPIR-V. The
+// programs do what the general shaders do for that record (mesh_combiner.frag.hlsl, mesh.hlsli, particles.hlsli),
+// operation for operation, with what the record fixes made code and what a draw gives read from the same records
+// rows. Float operations are never folded or reordered, so a native draw's pixels are the general shader's.
+//
+// Threads. lower_material is a pure function, safe on any thread for its own objects.
+#pragma once
+
+#include <material_ir/ir.hpp>
+#include <material_ir/spirv.hpp>
+
+#include <sonar/base/result.h>
+#include <sonar/render.h>
+
+#include <cstdint>
+#include <type_traits>
+
+namespace sonar::render {
+
+// The combiner's fragment shader kinds, as PipelineKey::combiner holds them; 0: no combiner.
+enum CombinerShader : uint8_t { combiner_plain = 1, combiner_early_depth = 2, combiner_writes_depth = 3 };
+
+// The words of a combiner's fragment block that a material fixes (mesh_combiner.frag.hlsl, load_block), by their
+// index in Specialization::constants: the flags, the fixed words, the four indirect lookups, and the sixteen stages'
+// four words each.
+constexpr uint32_t special_constants = 76;
+enum SpecialConstant : uint32_t {
+    special_flags = 0, // bit 0: specialized; bit 1: the material has an alpha cutoff; bit 2: a constant alpha
+    special_stage_count = 1,
+    special_inputs = 2,
+    special_swap = 3,
+    special_alpha_test = 4,
+    special_fog = 5,
+    special_indirect_count = 6,
+    special_depth_texture = 7,
+    special_indirects = 8,
+    special_stages = 12
+};
+static_assert(special_stages + 4 * SL_COMBINER_MAX_STAGES == special_constants &&
+              special_indirects + SL_COMBINER_MAX_INDIRECTS == special_stages);
+// The bits of CombinerUniforms::alpha_test and ::fog a material fixes: the compares, the op and the enable; the fog's
+// kind and range, the output and the write. The rest stays a draw's.
+constexpr uint32_t special_alpha_test_bits = 0x010000FFu;
+constexpr uint32_t special_fog_bits = 0x0000631Fu;
+
+// What a material fixes of the combiner's shaders: the fragment's fixed words; the generator count, projected bits
+// and channel count from which a pipeline's inputs are worked out for its mesh layout (combiner_inputs()); and the
+// generators' and channels' words, as pack_combiner() packs them, from which its vertex side is lowered. Materials
+// that differ only in what a draw gives, or in blend, cull or depth, share one.
+struct Specialization {
+    uint32_t constants[special_constants] = {}; // [special_inputs] is 0 here: a pipeline's key decides it
+    uint32_t texgen_count = 0;
+    uint32_t projected = 0;
+    uint32_t channel_count = 0;
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {};        // MaterialMirror::texgens, 0 past the count
+    uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS] = {}; // MaterialMirror::channels, with their light masks
+
+    bool operator==(const Specialization&) const = default;
+};
+static_assert(std::has_unique_object_representations_v<Specialization>);
+
+// The pipeline key's bits a module depends on.
+struct ShaderVariant {
+    uint16_t vertex_inputs; // the layout's bits, as mesh.hlsli reads them: 0-7 uvs, 8-9 colors, 10-12 vectors
+    uint32_t inputs;        // combiner_inputs(): the varyings the fragment reads; projections at bits 10-17
+    uint8_t combiner;       // a CombinerShader: plain, early or writes_depth
+    bool motion, depth_color, particles, skinned, blended;
+    bool points; // a point list's, whose vertex writes its point size
+};
+
+struct LoweredShaders {
+    material_ir::Spirv vertex, fragment;
+};
+
+// The two programs before they are written, for the lowering's tests.
+struct LoweredPrograms {
+    material_ir::Program vertex, fragment;
+};
+
+// SL_OK: *out holds both modules. SL_ERROR_OUT_OF_MEMORY: an allocation failed. SL_ERROR_INVALID_ARGUMENT: a null
+// out, or a program the IR refused, its first error in *error when that is not null: the lowering's bug. *out is
+// unchanged unless SL_OK.
+[[nodiscard]] sl_result lower_material(const Specialization& special, const ShaderVariant& variant, LoweredShaders* out,
+                                       material_ir::Error* error);
+// lower_material's first half: the programs it writes. The same results.
+[[nodiscard]] sl_result lower_programs(const Specialization& special, const ShaderVariant& variant,
+                                       LoweredPrograms* out, material_ir::Error* error);
+
+} // namespace sonar::render

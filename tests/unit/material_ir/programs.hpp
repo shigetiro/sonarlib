@@ -126,8 +126,8 @@ void depth_write(Builder& b);
 void mark(Builder& b);
 // Discards odd columns and writes 0 to target 0, with early fragment tests or without.
 void early_discard(Builder& b, bool early);
-// The exact flag on each of its six operations, and on no other.
-void exact_six(Builder& b);
+// The exact flag on each of its seven operations, and on no other.
+void exact_seven(Builder& b);
 // 16 textures, 8 storage buffers and 4 uniform buffers of 256 rows.
 void limits(Builder& b, Stage stage);
 

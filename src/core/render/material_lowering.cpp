@@ -1,0 +1,1804 @@
+// The lowering of classic materials (render/material_lowering.hpp; docs/steps/m6-16c.md, The lowering). Each program
+// is built as a graph in which an operation on the same operands is made once, integer and boolean operations on
+// constants are folded, and float operations are kept as the general shaders write them, each exact; then the
+// operations no output needs are dropped and the rest emitted in order. The fragment program is lowered first: the
+// vertex program writes only the varyings and components it reads.
+#include "render/material_lowering.hpp"
+
+#include <sonar/base/vector.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <initializer_list>
+#include <span>
+#include <utility>
+
+namespace sonar::render {
+namespace {
+
+namespace ir = material_ir;
+using ir::Interpolation;
+using ir::Op;
+using ir::Scalar;
+using ir::Stage;
+using ir::Type;
+using ir::Value;
+
+constexpr Scalar boolean = Scalar::boolean, i32 = Scalar::i32, u32 = Scalar::u32, f32 = Scalar::f32;
+
+constexpr Type of(Scalar s, uint32_t rows = 1) { return {s, static_cast<uint8_t>(rows), 1}; }
+
+bool makes_no_value(Op op) {
+    switch (op) {
+    case Op::discard_if:
+    case Op::color_out:
+    case Op::depth_out:
+    case Op::position_out:
+    case Op::point_size_out:
+    case Op::varying_out: return true;
+    default: return false;
+    }
+}
+bool is_sample(Op op) {
+    return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level;
+}
+bool integral(Scalar s) { return s == boolean || s == i32 || s == u32; }
+
+// One component of a constant integer or boolean operation, or false where it is not folded: a shift of 32 or more,
+// a clamp whose bounds cross, or an operation the folding leaves alone.
+bool evaluate(Op op, Scalar s, uint32_t a, uint32_t b, uint32_t c, uint32_t* r) {
+    const bool sign = s == i32;
+    const auto less = [sign](uint32_t x, uint32_t y) {
+        return sign ? static_cast<int32_t>(x) < static_cast<int32_t>(y) : x < y;
+    };
+    switch (op) {
+    case Op::add: *r = a + b; return true;
+    case Op::sub: *r = a - b; return true;
+    case Op::mul: *r = a * b; return true;
+    case Op::neg: *r = 0u - a; return true;
+    case Op::shl:
+        if (b >= 32u) {
+            return false;
+        }
+        *r = a << b;
+        return true;
+    case Op::shr:
+        if (b >= 32u) {
+            return false;
+        }
+        *r = sign ? static_cast<uint32_t>(static_cast<int32_t>(a) >> b) : a >> b;
+        return true;
+    case Op::bit_and: *r = a & b; return true;
+    case Op::bit_or: *r = a | b; return true;
+    case Op::bit_xor: *r = a ^ b; return true;
+    case Op::bit_not: *r = ~a; return true;
+    case Op::min: *r = less(b, a) ? b : a; return true;
+    case Op::max: *r = less(a, b) ? b : a; return true;
+    case Op::clamp: {
+        if (less(c, b)) {
+            return false;
+        }
+        const uint32_t low = less(a, b) ? b : a;
+        *r = less(c, low) ? c : low;
+        return true;
+    }
+    case Op::abs: *r = static_cast<int32_t>(a) < 0 ? 0u - a : a; return true;
+    case Op::eq: *r = a == b ? 1u : 0u; return true;
+    case Op::ne: *r = a != b ? 1u : 0u; return true;
+    case Op::lt: *r = less(a, b) ? 1u : 0u; return true;
+    case Op::le: *r = less(b, a) ? 0u : 1u; return true;
+    case Op::gt: *r = less(b, a) ? 1u : 0u; return true;
+    case Op::ge: *r = less(a, b) ? 0u : 1u; return true;
+    case Op::logical_and: *r = a & b; return true;
+    case Op::logical_or: *r = a | b; return true;
+    case Op::logical_not: *r = a ^ 1u; return true;
+    default: return false;
+    }
+}
+
+// What a program declares beside its textures, which are those its samples use.
+struct Resources {
+    uint32_t storage_buffers;
+    uint32_t uniform_rows; // 0: no uniform buffer
+};
+
+// The varyings a fragment program reads: each location's type, interpolation and the components read.
+struct Varyings {
+    std::array<Type, 16> type{};
+    std::array<uint8_t, 16> mask{}; // 0: not read
+    std::array<Interpolation, 16> interpolation{};
+};
+
+// A program as it is lowered. Values are hash-consed: an instruction equal to one made before is that one. Outputs
+// and discards are not. Once an allocation fails, every operation returns value 0 and finish reports it.
+class Graph {
+  public:
+    explicit Graph(Stage stage) : stage_(stage) {}
+
+    Type type(Value v) const { return node(v).type; }
+    uint32_t rows(Value v) const { return node(v).type.rows; }
+    void set_early_fragment_tests() { early_ = true; }
+
+    // Constants.
+    Value constant(Type t, std::span<const uint32_t> bits) {
+        return make(Op::constant, t, {}, std::span<const uint32_t>(bits.data(), t.rows));
+    }
+    Value scalar_constant(Scalar s, uint32_t bits) { return constant(of(s), std::span<const uint32_t>(&bits, 1)); }
+    Value cu(uint32_t v) { return scalar_constant(u32, v); }
+    Value ci(int32_t v) { return scalar_constant(i32, static_cast<uint32_t>(v)); }
+    Value cf(float v) { return scalar_constant(f32, std::bit_cast<uint32_t>(v)); }
+    Value cf_bits(uint32_t v) { return scalar_constant(f32, v); }
+    Value cb(bool v) { return scalar_constant(boolean, v ? 1u : 0u); }
+    Value zero(Type t) {
+        const std::array<uint32_t, 4> bits{};
+        return constant(t, bits);
+    }
+    // A scalar repeated n times; a vector as it is.
+    Value splat(Value scalar, uint32_t n) {
+        if (n <= 1u || rows(scalar) != 1u) {
+            return scalar;
+        }
+        const Type t = of(type(scalar).scalar, n);
+        return n == 2u   ? make(Op::construct, t, {scalar, scalar})
+               : n == 3u ? make(Op::construct, t, {scalar, scalar, scalar})
+                         : make(Op::construct, t, {scalar, scalar, scalar, scalar});
+    }
+
+    // Arithmetic. A scalar beside a vector is splat to its rows; a float add, sub, mul and div is exact.
+    Value add(Value a, Value b) { return binary(Op::add, a, b); }
+    Value sub(Value a, Value b) { return binary(Op::sub, a, b); }
+    Value mul(Value a, Value b) { return binary(Op::mul, a, b); }
+    Value div(Value a, Value b) { return binary(Op::div, a, b); }
+    Value neg(Value a) { return make(Op::neg, type(a), {a}); }
+    Value shl(Value a, Value amount) { return shift(Op::shl, a, amount); }
+    Value shr(Value a, Value amount) { return shift(Op::shr, a, amount); }
+    Value band(Value a, Value b) { return binary(Op::bit_and, a, b); }
+    Value bor(Value a, Value b) { return binary(Op::bit_or, a, b); }
+    Value bnot(Value a) { return make(Op::bit_not, type(a), {a}); }
+    Value min(Value a, Value b) { return binary(Op::min, a, b); }
+    Value max(Value a, Value b) { return binary(Op::max, a, b); }
+    Value clamp(Value x, Value lo, Value hi) {
+        const uint32_t n = rows(x);
+        return make(Op::clamp, type(x), {x, splat(lo, n), splat(hi, n)});
+    }
+    Value abs(Value a) { return make(Op::abs, type(a), {a}); }
+    Value to(Value a, Scalar s) { return make(Op::convert, of(s, rows(a)), {a}); }
+    Value cast(Value a, Scalar s) { return make(Op::bitcast, of(s, rows(a)), {a}); }
+
+    // Compares and logic.
+    Value compare(Op op, Value a, Value b) {
+        const uint32_t n = std::max(rows(a), rows(b));
+        return make(op, of(boolean, n), {splat(a, n), splat(b, n)});
+    }
+    Value eq(Value a, Value b) { return compare(Op::eq, a, b); }
+    Value ne(Value a, Value b) { return compare(Op::ne, a, b); }
+    Value lt(Value a, Value b) { return compare(Op::lt, a, b); }
+    Value le(Value a, Value b) { return compare(Op::le, a, b); }
+    Value gt(Value a, Value b) { return compare(Op::gt, a, b); }
+    Value ge(Value a, Value b) { return compare(Op::ge, a, b); }
+    Value is_nan(Value a) { return make(Op::is_nan, of(boolean, rows(a)), {a}); }
+    Value land(Value a, Value b) { return make(Op::logical_and, type(a), {a, b}); }
+    Value lor(Value a, Value b) { return make(Op::logical_or, type(a), {a, b}); }
+    Value lnot(Value a) { return make(Op::logical_not, type(a), {a}); }
+    Value sel(Value c, Value a, Value b) {
+        const uint32_t n = std::max(rows(a), rows(b));
+        return make(Op::select, of(type(a).scalar, n), {splat(c, n), splat(a, n), splat(b, n)});
+    }
+
+    // Composites.
+    Value extract(Value v, uint32_t k) {
+        return make(Op::extract, of(type(v).scalar), {v}, std::span<const uint32_t>(&k, 1));
+    }
+    Value construct(std::span<const Value> parts) {
+        uint32_t n = 0;
+        for (const Value p : parts) {
+            n += rows(p);
+        }
+        return make(Op::construct, of(type(parts[0]).scalar, n), parts);
+    }
+    Value construct(std::initializer_list<Value> parts) {
+        return construct(std::span<const Value>(parts.begin(), parts.size()));
+    }
+
+    // Math and derivatives.
+    Value round_even(Value a) { return make(Op::round_even, type(a), {a}); }
+    Value sqrt(Value a) { return make(Op::sqrt, type(a), {a}); }
+    Value rsqrt(Value a) { return make(Op::inverse_sqrt, type(a), {a}); }
+    Value exp2(Value a) { return make(Op::exp2, type(a), {a}); }
+    Value sin(Value a) { return make(Op::sin, type(a), {a}); }
+    Value cos(Value a) { return make(Op::cos, type(a), {a}); }
+    Value ddx(Value a) { return make(Op::ddx, type(a), {a}); }
+    Value ddy(Value a) { return make(Op::ddy, type(a), {a}); }
+    Value sample_grad(uint32_t slot, Value at, Value dx, Value dy) {
+        return make(Op::sample_grad, of(f32, 4), {at, dx, dy}, std::span<const uint32_t>(&slot, 1));
+    }
+
+    // Inputs and fetches.
+    Value load(uint32_t slot, Value index) {
+        const std::array<uint32_t, 2> literals{slot, 1u};
+        return make(Op::storage_load, of(u32), {index}, literals);
+    }
+    Value uniform_load(uint32_t slot, Value row) {
+        return make(Op::uniform_load, of(u32, 4), {row}, std::span<const uint32_t>(&slot, 1));
+    }
+    Value attribute(uint32_t location, Type t) {
+        return make(Op::attribute, t, {}, std::span<const uint32_t>(&location, 1));
+    }
+    Value varying(uint32_t location, Type t, Interpolation interpolation) {
+        const std::array<uint32_t, 2> literals{location, static_cast<uint32_t>(interpolation)};
+        return make(Op::varying, t, {}, literals);
+    }
+    Value vertex_index() { return make(Op::vertex_index, of(u32), {}); }
+    Value frag_coord() { return make(Op::frag_coord, of(f32, 4), {}); }
+
+    // Outputs and discards.
+    void color_out(Value v, uint32_t target) {
+        make(Op::color_out, ir::no_type, {v}, std::span<const uint32_t>(&target, 1));
+    }
+    void depth_out(Value v) { make(Op::depth_out, ir::no_type, {v}); }
+    void position_out(Value v) { make(Op::position_out, ir::no_type, {v}); }
+    void point_size_out(Value v) { make(Op::point_size_out, ir::no_type, {v}); }
+    void varying_out(Value v, uint32_t location, Interpolation interpolation) {
+        const std::array<uint32_t, 2> literals{location, static_cast<uint32_t>(interpolation)};
+        make(Op::varying_out, ir::no_type, {v}, literals);
+    }
+    void discard_if(Value c) { make(Op::discard_if, ir::no_type, {c}); }
+
+    // Drops what no output needs, emits the rest in order with its resources, and finishes the program; the
+    // varyings it reads into *varyings when that is not null.
+    [[nodiscard]] sl_result finish(const Resources& resources, ir::Program* out, Varyings* varyings, ir::Error* error);
+
+  private:
+    Value make(Op op, Type t, std::initializer_list<Value> operands, std::span<const uint32_t> literals = {}) {
+        return make(op, t, std::span<const Value>(operands.begin(), operands.size()), literals);
+    }
+    Value make(Op op, Type t, std::span<const Value> operands, std::span<const uint32_t> literals = {});
+    bool fold(const ir::Instruction& in, Value* out);
+    Value intern(const ir::Instruction& in);
+    Value append(const ir::Instruction& in);
+    bool grow();
+    Value fail() {
+        failed_ = true;
+        return {0};
+    }
+    ir::Instruction node(Value v) const {
+        if (v.id < nodes_.size()) {
+            return nodes_[v.id];
+        }
+        ir::Instruction none{};
+        none.op = Op::constant;
+        none.type = of(f32);
+        none.literal_count = 1;
+        return none;
+    }
+    Value binary(Op op, Value a, Value b) {
+        const uint32_t n = std::max(rows(a), rows(b));
+        return make(op, of(type(a).scalar, n), {splat(a, n), splat(b, n)});
+    }
+    Value shift(Op op, Value a, Value amount) { return make(op, type(a), {a, splat(amount, rows(a))}); }
+    Value keep(const ir::Instruction& in, uint32_t k) { return {in.operands[k]}; }
+
+    static uint32_t hash(const ir::Instruction& in);
+    static bool same(const ir::Instruction& a, const ir::Instruction& b);
+
+    Vector<ir::Instruction> nodes_;
+    Vector<uint32_t> slots_; // a hashed instruction's index + 1, or 0
+    uint32_t hashed_ = 0;
+    Stage stage_;
+    bool early_ = false;
+    bool failed_ = false;
+};
+
+uint32_t Graph::hash(const ir::Instruction& in) {
+    uint64_t h = 0xcbf29ce484222325u;
+    const auto mix = [&h](uint32_t w) { h = (h ^ w) * 0x100000001b3u; };
+    mix(static_cast<uint32_t>(in.op) | (in.exact ? 0x100u : 0u) | (static_cast<uint32_t>(in.type.scalar) << 9) |
+        (static_cast<uint32_t>(in.type.rows) << 12) | (static_cast<uint32_t>(in.type.columns) << 16) |
+        (static_cast<uint32_t>(in.operand_count) << 20) | (static_cast<uint32_t>(in.literal_count) << 24));
+    for (uint32_t k = 0; k < in.operand_count; ++k) {
+        mix(in.operands[k]);
+    }
+    for (uint32_t k = 0; k < in.literal_count; ++k) {
+        mix(in.literals[k]);
+    }
+    return static_cast<uint32_t>(h ^ (h >> 32));
+}
+
+bool Graph::same(const ir::Instruction& a, const ir::Instruction& b) {
+    if (a.op != b.op || a.exact != b.exact || a.type != b.type || a.operand_count != b.operand_count ||
+        a.literal_count != b.literal_count) {
+        return false;
+    }
+    for (uint32_t k = 0; k < a.operand_count; ++k) {
+        if (a.operands[k] != b.operands[k]) {
+            return false;
+        }
+    }
+    for (uint32_t k = 0; k < a.literal_count; ++k) {
+        if (a.literals[k] != b.literals[k]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<const uint32_t> literals) {
+    if (failed_) {
+        return {0};
+    }
+    ir::Instruction in{};
+    in.op = op;
+    in.type = t;
+    in.exact = t.scalar == f32 && (op == Op::add || op == Op::sub || op == Op::mul || op == Op::div);
+    in.operand_count = static_cast<uint8_t>(operands.size());
+    in.literal_count = static_cast<uint8_t>(literals.size());
+    for (size_t k = 0; k < operands.size() && k < 4; ++k) {
+        in.operands[k] = operands[k].id;
+    }
+    for (size_t k = 0; k < literals.size() && k < 4; ++k) {
+        in.literals[k] = literals[k];
+    }
+    Value folded{};
+    if (fold(in, &folded)) {
+        return folded;
+    }
+    if (failed_) {
+        return {0};
+    }
+    return makes_no_value(op) ? append(in) : intern(in);
+}
+
+// Folds integer and boolean operations on constants, their identities, selects, composites and bitcasts. Float
+// arithmetic, conversions and the math are never folded: the GPU computes them, so their results are its own.
+bool Graph::fold(const ir::Instruction& in, Value* out) {
+    const uint32_t n = in.operand_count;
+    std::array<ir::Instruction, 4> ops{};
+    for (uint32_t k = 0; k < n && k < 4; ++k) {
+        ops[k] = node(Value{in.operands[k]});
+    }
+    // The bits of a constant whose components are all equal.
+    const auto splat_of = [&ops, n](uint32_t k, uint32_t* bits) {
+        if (k >= n || ops[k].op != Op::constant) {
+            return false;
+        }
+        for (uint32_t c = 1; c < ops[k].literal_count; ++c) {
+            if (ops[k].literals[c] != ops[k].literals[0]) {
+                return false;
+            }
+        }
+        *bits = ops[k].literals[0];
+        return true;
+    };
+    switch (in.op) {
+    case Op::discard_if: {
+        uint32_t c = 0;
+        if (splat_of(0, &c) && c == 0u) {
+            *out = {0};
+            return true;
+        }
+        return false;
+    }
+    case Op::extract: {
+        uint32_t k = in.literals[0];
+        const ir::Instruction& v = ops[0];
+        if (v.op == Op::constant) {
+            *out = scalar_constant(in.type.scalar, v.literals[k]);
+            return true;
+        }
+        if (v.op == Op::construct) {
+            for (uint32_t p = 0; p < v.operand_count; ++p) {
+                const Value part{v.operands[p]};
+                const uint32_t r = rows(part);
+                if (k < r) {
+                    *out = r == 1u ? part : extract(part, k);
+                    return true;
+                }
+                k -= r;
+            }
+        }
+        return false;
+    }
+    case Op::construct: {
+        bool constants = true;
+        for (uint32_t k = 0; k < n; ++k) {
+            constants = constants && ops[k].op == Op::constant;
+        }
+        if (constants) {
+            std::array<uint32_t, 4> bits{};
+            uint32_t at = 0;
+            for (uint32_t k = 0; k < n; ++k) {
+                for (uint32_t c = 0; c < ops[k].literal_count && at < 4; ++c) {
+                    bits[at++] = ops[k].literals[c];
+                }
+            }
+            *out = constant(in.type, bits);
+            return true;
+        }
+        // The components of one vector, in order: that vector.
+        const Value source{ops[0].operands[0]};
+        if (ops[0].op != Op::extract || type(source) != in.type) {
+            return false;
+        }
+        for (uint32_t k = 0; k < n; ++k) {
+            if (ops[k].op != Op::extract || ops[k].operands[0] != source.id || ops[k].literals[0] != k) {
+                return false;
+            }
+        }
+        *out = source;
+        return true;
+    }
+    case Op::bitcast:
+        if (ops[0].type == in.type) {
+            *out = keep(in, 0);
+            return true;
+        }
+        if (ops[0].op == Op::constant) {
+            *out = constant(in.type, std::span<const uint32_t>(ops[0].literals.data(), ops[0].literal_count));
+            return true;
+        }
+        if (ops[0].op == Op::bitcast) {
+            *out = cast(Value{ops[0].operands[0]}, in.type.scalar);
+            return true;
+        }
+        return false;
+    case Op::select: {
+        if (in.operands[1] == in.operands[2]) {
+            *out = keep(in, 1);
+            return true;
+        }
+        uint32_t c = 0, a = 0, b = 0;
+        if (splat_of(0, &c)) {
+            *out = keep(in, c != 0u ? 1u : 2u);
+            return true;
+        }
+        if (in.type.scalar == boolean && splat_of(1, &a) && splat_of(2, &b)) {
+            *out = a != 0u ? keep(in, 0) : lnot(keep(in, 0)); // a and b differ: they are not the same constant
+            return true;
+        }
+        return false;
+    }
+    default: break;
+    }
+    const Scalar s = n > 0 ? ops[0].type.scalar : in.type.scalar;
+    if (n == 0 || !integral(s)) {
+        return false;
+    }
+    bool constants = true;
+    for (uint32_t k = 0; k < n; ++k) {
+        constants = constants && ops[k].op == Op::constant;
+    }
+    if (constants) {
+        std::array<uint32_t, 4> bits{};
+        const auto component = [&ops](uint32_t k, uint32_t c) {
+            return ops[k].literals[ops[k].literal_count == 1 ? 0u : c];
+        };
+        for (uint32_t c = 0; c < in.type.rows; ++c) {
+            if (!evaluate(in.op, s, component(0, c), n > 1 ? component(1, c) : 0u, n > 2 ? component(2, c) : 0u,
+                          &bits[c])) {
+                return false;
+            }
+        }
+        *out = constant(in.type, bits);
+        return true;
+    }
+    // Identities, with one operand a constant all of whose components are equal.
+    uint32_t a = 0, b = 0;
+    const bool ka = splat_of(0, &a), kb = splat_of(1, &b);
+    const auto all = [this, &in](uint32_t bits) {
+        const std::array<uint32_t, 4> c{bits, bits, bits, bits};
+        return constant(in.type, c);
+    };
+    switch (in.op) {
+    case Op::add:
+    case Op::bit_or:
+    case Op::bit_xor:
+        if (kb && b == 0u) {
+            *out = keep(in, 0);
+            return true;
+        }
+        if (ka && a == 0u) {
+            *out = keep(in, 1);
+            return true;
+        }
+        if (in.op == Op::bit_or && ((ka && a == ~0u) || (kb && b == ~0u))) {
+            *out = all(~0u);
+            return true;
+        }
+        return false;
+    case Op::sub:
+        if (kb && b == 0u) {
+            *out = keep(in, 0);
+            return true;
+        }
+        return false;
+    case Op::mul:
+    case Op::bit_and: {
+        const uint32_t one = in.op == Op::mul ? 1u : ~0u;
+        if (kb && b == one) {
+            *out = keep(in, 0);
+            return true;
+        }
+        if (ka && a == one) {
+            *out = keep(in, 1);
+            return true;
+        }
+        if ((ka && a == 0u) || (kb && b == 0u)) {
+            *out = all(0u);
+            return true;
+        }
+        return false;
+    }
+    case Op::shl:
+    case Op::shr:
+        if (kb && b == 0u) {
+            *out = keep(in, 0);
+            return true;
+        }
+        if (ka && a == 0u) {
+            *out = all(0u);
+            return true;
+        }
+        return false;
+    case Op::bit_not:
+    case Op::logical_not:
+        if (ops[0].op == in.op) {
+            *out = Value{ops[0].operands[0]};
+            return true;
+        }
+        return false;
+    case Op::logical_and:
+    case Op::logical_or: {
+        // x and true, x or false: x; x and false: false; x or true: true.
+        const uint32_t unit = in.op == Op::logical_and ? 1u : 0u;
+        if (kb) {
+            *out = b == unit ? keep(in, 0) : all(b);
+            return true;
+        }
+        if (ka) {
+            *out = a == unit ? keep(in, 1) : all(a);
+            return true;
+        }
+        return false;
+    }
+    case Op::eq:
+    case Op::ne:
+        if (s == boolean && (ka || kb)) {
+            // eq(x, true) and ne(x, false): x; eq(x, false) and ne(x, true): not x.
+            const Value x = keep(in, ka ? 1u : 0u);
+            const uint32_t k = ka ? a : b;
+            *out = (in.op == Op::eq) == (k != 0u) ? x : lnot(x);
+            return true;
+        }
+        return false;
+    case Op::min:
+    case Op::max:
+        if (in.operands[0] == in.operands[1]) {
+            *out = keep(in, 0);
+            return true;
+        }
+        return false;
+    default: return false;
+    }
+}
+
+bool Graph::grow() {
+    if (!slots_.empty() && (hashed_ + 1u) * 2u <= slots_.size()) {
+        return true;
+    }
+    const size_t size = slots_.empty() ? 256u : slots_.size() * 2u;
+    Vector<uint32_t> slots;
+    if (!slots.resize(size)) {
+        return false;
+    }
+    const size_t mask = size - 1u;
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i] == 0u) {
+            continue;
+        }
+        size_t h = hash(nodes_[slots_[i] - 1u]) & mask;
+        while (slots[h] != 0u) {
+            h = (h + 1u) & mask;
+        }
+        slots[h] = slots_[i];
+    }
+    slots_.swap(slots);
+    return true;
+}
+
+Value Graph::intern(const ir::Instruction& in) {
+    if (!grow()) {
+        return fail();
+    }
+    const size_t mask = slots_.size() - 1u;
+    size_t h = hash(in) & mask;
+    while (slots_[h] != 0u) {
+        const uint32_t id = slots_[h] - 1u;
+        if (same(nodes_[id], in)) {
+            return {id};
+        }
+        h = (h + 1u) & mask;
+    }
+    const Value v = append(in);
+    if (failed_) {
+        return v;
+    }
+    slots_[h] = v.id + 1u;
+    ++hashed_;
+    return v;
+}
+
+Value Graph::append(const ir::Instruction& in) {
+    const auto id = static_cast<uint32_t>(nodes_.size());
+    if (!nodes_.push_back(in)) {
+        return fail();
+    }
+    return {id};
+}
+
+sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* varyings, ir::Error* error) {
+    if (failed_) {
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    const size_t count = nodes_.size();
+    Vector<uint8_t> live;
+    Vector<uint32_t> remap;
+    if (!live.resize(count) || !remap.resize(count)) {
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    // Live: the outputs and discards, and what they read; each operand is earlier than its reader.
+    for (size_t i = count; i-- > 0;) {
+        const ir::Instruction& in = nodes_[i];
+        if (makes_no_value(in.op)) {
+            live[i] = 1;
+        }
+        if (live[i] != 0) {
+            for (uint32_t k = 0; k < in.operand_count; ++k) {
+                live[in.operands[k]] = 1;
+            }
+        }
+    }
+    uint32_t textures = 0;
+    Varyings read{};
+    for (size_t i = 0; i < count; ++i) {
+        const ir::Instruction& in = nodes_[i];
+        if (live[i] == 0) {
+            continue;
+        }
+        if (is_sample(in.op)) {
+            textures = std::max(textures, in.literals[0] + 1u);
+        }
+        for (uint32_t k = 0; k < in.operand_count; ++k) {
+            const ir::Instruction& v = nodes_[in.operands[k]];
+            if (v.op != Op::varying) {
+                continue;
+            }
+            const uint32_t location = v.literals[0];
+            read.type[location] = v.type;
+            read.interpolation[location] = static_cast<Interpolation>(v.literals[1]);
+            const uint32_t bits = in.op == Op::extract ? 1u << in.literals[0] : (1u << v.type.rows) - 1u;
+            read.mask[location] = static_cast<uint8_t>(read.mask[location] | bits);
+        }
+    }
+    ir::Builder builder(stage_);
+    for (uint32_t t = 0; t < textures; ++t) {
+        builder.declare_texture();
+    }
+    for (uint32_t b = 0; b < resources.storage_buffers; ++b) {
+        builder.declare_storage_buffer();
+    }
+    if (resources.uniform_rows != 0) {
+        builder.declare_uniform_buffer(resources.uniform_rows);
+    }
+    if (early_) {
+        builder.set_early_fragment_tests();
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (live[i] == 0) {
+            continue;
+        }
+        const ir::Instruction& in = nodes_[i];
+        std::array<Value, 4> operands{};
+        for (uint32_t k = 0; k < in.operand_count; ++k) {
+            operands[k] = Value{remap[in.operands[k]]};
+        }
+        remap[i] = builder
+                       .emit(in.op, in.type, std::span<const Value>(operands.data(), in.operand_count),
+                             std::span<const uint32_t>(in.literals.data(), in.literal_count), in.exact)
+                       .id;
+    }
+    const sl_result result = std::move(builder).finish(out, error);
+    if (result == SL_OK && varyings != nullptr) {
+        *varyings = read;
+    }
+    return result;
+}
+
+// The fragment program of a combiner draw: mesh_combiner.frag.hlsl for one material, its stages unrolled with what
+// the material fixes as constants and what a draw gives read from its fragment block.
+class FragmentLowering {
+  public:
+    FragmentLowering(Graph& g, const Specialization& special, const ShaderVariant& variant)
+        : g_(g), special_(special), inputs_(variant.inputs), variant_(variant) {}
+
+    void run();
+
+  private:
+    uint32_t constant(uint32_t k) const { return special_.constants[k]; }
+    // The block's word k, as U, I and F.
+    Value word(uint32_t k) { return g_.load(0, g_.add(base_, g_.cu(k))); }
+    Value iword(uint32_t k) { return g_.cast(word(k), i32); }
+    Value fword(uint32_t k) { return g_.cast(word(k), f32); }
+    Value row_i4(uint32_t row) {
+        return g_.construct({iword(row * 4), iword(row * 4 + 1), iword(row * 4 + 2), iword(row * 4 + 3)});
+    }
+    // Bits shift up of a word a material fixes but for the runtime bits, which the block's word gives.
+    Value field(Value w, uint32_t fixed, uint32_t runtime, uint32_t shift, uint32_t mask) {
+        const uint32_t bits = mask << shift;
+        if ((runtime & bits) == 0) {
+            return g_.cu((fixed >> shift) & mask);
+        }
+        return g_.shr(g_.bor(g_.band(w, g_.cu(runtime & bits)), g_.cu(fixed & bits)), g_.cu(shift));
+    }
+    Value unpacked(Value v) { return g_.construct({g_.band(v, g_.cu(0xFFFFu)), g_.shr(v, g_.cu(16))}); }
+    Value texture_dims(uint32_t map) { return unpacked(word(104 + map)); }
+    Value coord_dims(uint32_t n, uint32_t map);
+    Value coords(uint32_t n);
+    Value sample_fixed(uint32_t map, Value coord, Value dx, Value dy);
+    Value rgb(Value v) { return g_.construct({g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)}); }
+    Value aaa(Value v) { return g_.splat(g_.extract(v, 3), 3); }
+    Value swapped(Value v, uint32_t t);
+    Value konst_word(uint32_t n, uint32_t c) { return iword((8 + n) * 4 + c); }
+    Value konst_color(uint32_t sel);
+    Value konst_alpha(uint32_t sel);
+    Value color_input(uint32_t sel);
+    Value alpha_input(uint32_t sel);
+    Value regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale);
+    Value compared(Value v, uint32_t mode);
+    Value compares(uint32_t comp, Value alpha, Value ref);
+    Value wrapped(Value v, uint32_t w);
+    Value range_k(Value n) {
+        return g_.div(g_.cast(g_.load(0, g_.add(g_.add(base_, g_.cu(56)), n)), f32), g_.cf(64.0f));
+    }
+    Value apply_fog(Value color, Value z);
+    Value position() { return g_.frag_coord(); }
+
+    Graph& g_;
+    const Specialization& special_;
+    uint32_t inputs_;
+    const ShaderVariant& variant_;
+    Value base_{};
+    std::array<Value, 4> reg_{};
+    Value tex_{}, ras_{}, konst_rgb_{}, konst_a_{};
+};
+
+Value FragmentLowering::coord_dims(uint32_t n, uint32_t map) {
+    const Value size = unpacked(word(96 + n)), dims = texture_dims(map);
+    const Value x = g_.extract(size, 0), y = g_.extract(size, 1);
+    return g_.construct(
+        {g_.sel(g_.ne(x, g_.cu(0)), x, g_.extract(dims, 0)), g_.sel(g_.ne(y, g_.cu(0)), y, g_.extract(dims, 1))});
+}
+
+Value FragmentLowering::coords(uint32_t n) {
+    if ((inputs_ & (4u << n)) == 0) {
+        return g_.zero(of(f32, 2));
+    }
+    const Value stq = g_.varying(n == 0 ? 1 : n + 2, of(f32, 3), Interpolation::smooth);
+    Value x = g_.extract(stq, 0), y = g_.extract(stq, 1);
+    if ((inputs_ & (0x400u << n)) != 0) {
+        const Value z = g_.extract(stq, 2);
+        const Value c = g_.ne(z, g_.cf(0.0f));
+        x = g_.sel(c, g_.div(x, z), x);
+        y = g_.sel(c, g_.div(y, z), y);
+    }
+    return g_.construct({x, y});
+}
+
+Value FragmentLowering::sample_fixed(uint32_t map, Value coord, Value dx, Value dy) {
+    const Value size = g_.mul(g_.to(texture_dims(map), f32), g_.cf(128.0f));
+    const Value scale = g_.exp2(fword(8 + map));
+    const Value at = g_.div(g_.to(coord, f32), size);
+    const Value s = g_.sample_grad(map, at, g_.mul(dx, scale), g_.mul(dy, scale));
+    const Value swizzle = g_.band(g_.shr(word(3), g_.cu(2 * map)), g_.cu(3));
+    const Value one = g_.eq(swizzle, g_.cu(1)), two = g_.eq(swizzle, g_.cu(2));
+    const Value r = g_.extract(s, 0), gg = g_.extract(s, 1), b = g_.extract(s, 2), a = g_.extract(s, 3);
+    const Value red = g_.lor(one, two);
+    const Value swizzled = g_.construct({r, g_.sel(red, r, gg), g_.sel(red, r, b), g_.sel(one, r, g_.sel(two, gg, a))});
+    const Value scaled = g_.round_even(g_.mul(g_.clamp(swizzled, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f)));
+    return g_.to(scaled, i32);
+}
+
+Value FragmentLowering::swapped(Value v, uint32_t t) {
+    const uint32_t table = constant(special_swap) >> (8 * t);
+    return g_.construct({g_.extract(v, table & 3), g_.extract(v, (table >> 2) & 3), g_.extract(v, (table >> 4) & 3),
+                         g_.extract(v, (table >> 6) & 3)});
+}
+
+// 255, 223, 191, 159, 128, 96, 64 and 32, for selections 0 to 7.
+int32_t fraction(uint32_t sel) {
+    return sel < 4 ? 255 - 32 * static_cast<int32_t>(sel) : 32 * (8 - static_cast<int32_t>(sel));
+}
+
+Value FragmentLowering::konst_color(uint32_t sel) {
+    if (sel < 8) {
+        return g_.splat(g_.ci(fraction(sel)), 3);
+    }
+    if (sel < 12) {
+        return g_.zero(of(i32, 3));
+    }
+    if (sel < 16) {
+        return g_.construct({konst_word(sel - 12, 0), konst_word(sel - 12, 1), konst_word(sel - 12, 2)});
+    }
+    return g_.splat(konst_word(sel & 3, (sel - 16) >> 2), 3);
+}
+
+Value FragmentLowering::konst_alpha(uint32_t sel) {
+    if (sel < 8) {
+        return g_.ci(fraction(sel));
+    }
+    if (sel < 16) {
+        return g_.ci(0);
+    }
+    return konst_word(sel & 3, (sel - 16) >> 2);
+}
+
+Value FragmentLowering::color_input(uint32_t sel) {
+    if (sel < 8) {
+        const Value r = reg_[sel >> 1];
+        return (sel & 1) != 0 ? aaa(r) : rgb(r);
+    }
+    switch (sel) {
+    case 8: return rgb(tex_);
+    case 9: return aaa(tex_);
+    case 10: return rgb(ras_);
+    case 11: return aaa(ras_);
+    case 12: return g_.splat(g_.ci(255), 3);
+    case 13: return g_.splat(g_.ci(128), 3);
+    case 14: return konst_rgb_;
+    default: return g_.zero(of(i32, 3));
+    }
+}
+
+Value FragmentLowering::alpha_input(uint32_t sel) {
+    if (sel < 4) {
+        return g_.extract(reg_[sel], 3);
+    }
+    switch (sel) {
+    case 4: return g_.extract(tex_, 3);
+    case 5: return g_.extract(ras_, 3);
+    case 6: return konst_a_;
+    default: return g_.ci(0);
+    }
+}
+
+// d + lerp(a, b, c) or d - lerp(a, b, c), with the bias and the scale; on a color's three components or an alpha.
+Value FragmentLowering::regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale) {
+    const int32_t shift = scale == 1 ? 1 : scale == 2 ? 2 : 0;
+    const int32_t bias_value = bias == 1 ? 128 : bias == 2 ? -128 : 0;
+    const int32_t round_bias = scale == 3 ? 0 : op == 1 ? 127 : 128;
+    const Value weighted = g_.mul(g_.sub(b, a), g_.add(c, g_.shr(c, g_.ci(7))));
+    const Value lerp =
+        g_.shr(g_.add(g_.shl(g_.add(g_.shl(a, g_.ci(8)), weighted), g_.ci(shift)), g_.ci(round_bias)), g_.ci(8));
+    Value result = g_.shl(g_.add(d, g_.ci(bias_value)), g_.ci(shift));
+    result = op == 1 ? g_.sub(result, lerp) : g_.add(result, lerp);
+    if (scale == 3) {
+        result = g_.shr(result, g_.ci(1));
+    }
+    return result;
+}
+
+Value FragmentLowering::compared(Value v, uint32_t mode) {
+    const Value r = g_.extract(v, 0);
+    if (mode == 0) {
+        return r;
+    }
+    const Value rg = g_.add(r, g_.shl(g_.extract(v, 1), g_.ci(8)));
+    return mode == 1 ? rg : g_.add(rg, g_.shl(g_.extract(v, 2), g_.ci(16)));
+}
+
+Value FragmentLowering::compares(uint32_t comp, Value alpha, Value ref) {
+    switch (comp) {
+    case 1: return g_.lt(alpha, ref);
+    case 2: return g_.eq(alpha, ref);
+    case 3: return g_.le(alpha, ref);
+    case 4: return g_.gt(alpha, ref);
+    case 5: return g_.ne(alpha, ref);
+    case 6: return g_.ge(alpha, ref);
+    case 7: return g_.cb(true);
+    default: return g_.cb(false);
+    }
+}
+
+Value FragmentLowering::wrapped(Value v, uint32_t w) {
+    if (w == 0) {
+        return v;
+    }
+    if (w >= 6) {
+        return g_.ci(0);
+    }
+    return g_.band(v, g_.ci(((256 >> (w - 1)) << 7) - 1));
+}
+
+Value FragmentLowering::apply_fog(Value color, Value z) {
+    const uint32_t fog = constant(special_fog);
+    const Value fog_a = fword(48), fog_c = fword(49), fog_b = word(50), fog_color = word(51);
+    Value ze;
+    if ((fog & 8) != 0) {
+        ze = g_.div(g_.mul(fog_a, g_.to(z, f32)), g_.cf(16777216.0f));
+    } else {
+        const Value magnitude = g_.cast(g_.band(fog_b, g_.cu(0xFFFFFFu)), i32);
+        ze = g_.div(g_.mul(fog_a, g_.cf(16777216.0f)),
+                    g_.to(g_.sub(magnitude, g_.shr(z, g_.shr(fog_b, g_.cu(24)))), f32));
+    }
+    if ((fog & 16) != 0) {
+        const Value x = g_.mul(g_.sub(g_.extract(position(), 0), fword(52)), fword(53));
+        const Value index = g_.clamp(g_.sub(g_.cf(9.0f), g_.mul(g_.abs(x), g_.cf(9.0f))), g_.cf(0.0f), g_.cf(9.0f));
+        const Value lower = g_.to(index, u32);
+        const Value k0 = range_k(lower), k1 = range_k(g_.min(g_.add(lower, g_.cu(1)), g_.cu(9)));
+        const Value k = g_.max(g_.add(k0, g_.mul(g_.sub(k1, k0), g_.sub(index, g_.to(lower, f32)))),
+                               g_.cf_bits(0x35800000u)); // 1 / 1048576
+        ze = g_.mul(ze, g_.div(g_.sqrt(g_.add(g_.mul(x, x), g_.mul(k, k))), k));
+    }
+    Value density = g_.sel(g_.is_nan(ze), g_.cf(0.0f), g_.clamp(g_.sub(ze, fog_c), g_.cf(0.0f), g_.cf(1.0f)));
+    const Value one = g_.cf(1.0f), minus8 = g_.cf(-8.0f);
+    switch (fog & 7) {
+    case 4: density = g_.sub(one, g_.exp2(g_.mul(minus8, density))); break;
+    case 5: density = g_.sub(one, g_.exp2(g_.mul(g_.mul(minus8, density), density))); break;
+    case 6: density = g_.exp2(g_.mul(minus8, g_.sub(one, density))); break;
+    case 7: {
+        const Value rest = g_.sub(one, density);
+        density = g_.exp2(g_.mul(g_.mul(minus8, rest), rest));
+        break;
+    }
+    default: break;
+    }
+    const Value f = g_.to(g_.round_even(g_.mul(density, g_.cf(256.0f))), i32);
+    const Value fog_rgb = g_.construct({g_.cast(g_.band(fog_color, g_.cu(255)), i32),
+                                        g_.cast(g_.band(g_.shr(fog_color, g_.cu(8)), g_.cu(255)), i32),
+                                        g_.cast(g_.band(g_.shr(fog_color, g_.cu(16)), g_.cu(255)), i32)});
+    return g_.shr(g_.add(g_.mul(color, g_.sub(g_.ci(256), f)), g_.mul(fog_rgb, f)), g_.ci(8));
+}
+
+void FragmentLowering::run() {
+    const Value row = g_.varying(12, of(u32), Interpolation::flat);
+    base_ = g_.mul(row, g_.cu(4));
+    const Type i3 = of(i32, 3), i4 = of(i32, 4);
+
+    // The indirect lookups: each its texture's alpha, blue and green.
+    const uint32_t indirect_count = std::min(constant(special_indirect_count), uint32_t{SL_COMBINER_MAX_INDIRECTS});
+    std::array<Value, 4> lookups{};
+    for (uint32_t j = 0; j < 4; ++j) {
+        lookups[j] = g_.zero(i3);
+        if (j >= indirect_count) {
+            continue;
+        }
+        const uint32_t ind = constant(special_indirects + j);
+        const uint32_t map = ind & 7, coord = (ind >> 4) & 7;
+        const std::array<uint32_t, 2> shift{(ind >> 8) & 15, (ind >> 12) & 15};
+        const Value shifts = g_.constant(of(u32, 2), shift);
+        const Value size = g_.to(coord_dims(coord, map), f32);
+        const Value grad = g_.div(size, g_.mul(g_.to(texture_dims(map), f32), g_.exp2(g_.to(shifts, f32))));
+        const Value uv = coords(coord);
+        const Value at = g_.mul(g_.mul(uv, size), g_.cf(128.0f));
+        const Value dx = g_.mul(g_.ddx(uv), grad), dy = g_.mul(g_.ddy(uv), grad);
+        const Value s = sample_fixed(map, g_.shr(g_.to(at, i32), shifts), dx, dy);
+        lookups[j] = g_.construct({g_.extract(s, 3), g_.extract(s, 2), g_.extract(s, 1)});
+    }
+
+    // The rasterized colors, 0 to 255, for the colors the mesh has.
+    const auto rasterized = [this, i4](uint32_t bit, uint32_t location) {
+        if ((inputs_ & bit) == 0) {
+            return g_.zero(i4);
+        }
+        const Value c = g_.varying(location, of(f32, 4), Interpolation::smooth);
+        return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
+    };
+    const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
+
+    for (uint32_t r = 0; r < 4; ++r) {
+        reg_[r] = row_i4(4 + r);
+    }
+    uint32_t color_dest = 0, alpha_dest = 0;
+    Value tevcoord = g_.zero(of(i32, 2));
+    Value bump = g_.ci(0);
+    Value last_texel = g_.zero(i4);
+    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t cu = constant(special_stages + 4 * i), au = constant(special_stages + 4 * i + 1);
+        const uint32_t misc = constant(special_stages + 4 * i + 2), ind = constant(special_stages + 4 * i + 3);
+
+        // The stage's coordinates, offset by its indirect lookup.
+        const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
+        const Value size = g_.to(map < 8 ? coord_dims(coord, map) : unpacked(word(96 + coord)), f32);
+        const Value uv = coords(coord);
+        const Value fixpoint = g_.to(g_.mul(g_.mul(uv, size), g_.cf(128.0f)), i32);
+        const uint32_t lookup = ind & 3, format = (ind >> 2) & 3, bias = (ind >> 4) & 7;
+        const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
+        Value offset = g_.zero(of(i32, 2));
+        if (lookup < indirect_count) {
+            const Value l = lookups[lookup];
+            if (bump_alpha != 0) {
+                const int32_t up = format == 0 ? 0 : 6 - static_cast<int32_t>(format);
+                bump = g_.band(g_.shl(g_.extract(l, bump_alpha - 1), g_.ci(up)), g_.ci(248));
+            }
+            const uint32_t number = mtx & 3, kind = mtx >> 2;
+            if (number != 0 && kind != 3) {
+                Value c = g_.shr(l, g_.ci(format == 0 ? 0 : static_cast<int32_t>(format) + 2));
+                const int32_t step = format == 0 ? -128 : 1;
+                c = g_.add(c, g_.construct({g_.ci((bias & 1) != 0 ? step : 0), g_.ci((bias & 2) != 0 ? step : 0),
+                                            g_.ci((bias & 4) != 0 ? step : 0)}));
+                const Value row0 = row_i4(18 + 2 * (number - 1)), row1 = row_i4(18 + 2 * (number - 1) + 1);
+                if (kind == 0) {
+                    const auto dot = [this, c](Value m) {
+                        return g_.add(g_.add(g_.mul(g_.extract(m, 0), g_.extract(c, 0)),
+                                             g_.mul(g_.extract(m, 1), g_.extract(c, 1))),
+                                      g_.mul(g_.extract(m, 2), g_.extract(c, 2)));
+                    };
+                    offset = g_.shr(g_.construct({dot(row0), dot(row1)}), g_.ci(3));
+                } else {
+                    offset = g_.shr(g_.mul(fixpoint, g_.extract(c, kind == 1 ? 0 : 1)), g_.ci(8));
+                }
+                const Value w = g_.extract(row0, 3);
+                offset = g_.sel(g_.ge(w, g_.ci(0)), g_.shr(offset, w), g_.shl(offset, g_.neg(w)));
+            }
+        }
+        const Value base = g_.construct(
+            {wrapped(g_.extract(fixpoint, 0), (ind >> 13) & 7), wrapped(g_.extract(fixpoint, 1), (ind >> 16) & 7)});
+        tevcoord = ((ind >> 19) & 1) != 0 ? g_.add(g_.add(tevcoord, base), offset) : g_.add(base, offset);
+        tevcoord = g_.shr(g_.shl(tevcoord, g_.ci(8)), g_.ci(8));
+
+        tex_ = g_.splat(g_.ci(255), 4);
+        if (map < 8) {
+            const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
+            const Value dx = g_.mul(g_.ddx(uv), grad), dy = g_.mul(g_.ddy(uv), grad);
+            last_texel = sample_fixed(map, tevcoord, dx, dy);
+            tex_ = swapped(last_texel, (misc >> 28) & 3);
+        }
+        const uint32_t channel = (misc >> 12) & 15;
+        ras_ = channel == 4   ? color0
+               : channel == 5 ? color1
+               : channel == 7 ? g_.splat(bump, 4)
+               : channel == 8 ? g_.splat(g_.bor(bump, g_.shr(bump, g_.ci(5))), 4)
+                              : g_.zero(i4);
+        ras_ = swapped(ras_, (misc >> 26) & 3);
+        konst_rgb_ = konst_color((misc >> 16) & 31);
+        konst_a_ = konst_alpha((misc >> 21) & 31);
+
+        // Both units read their inputs before either writes; a, b and c take the low 8 bits.
+        const Value byte = g_.ci(255);
+        const Value ca = g_.band(color_input(cu & 15), byte), cb = g_.band(color_input((cu >> 4) & 15), byte);
+        const Value cc = g_.band(color_input((cu >> 8) & 15), byte), cd = color_input((cu >> 12) & 15);
+        const Value aa = g_.band(alpha_input(au & 15), byte), ab = g_.band(alpha_input((au >> 4) & 15), byte);
+        const Value ac = g_.band(alpha_input((au >> 8) & 15), byte), ad = alpha_input((au >> 12) & 15);
+
+        const uint32_t cop = (cu >> 16) & 15;
+        Value color;
+        if (cop >= 8) {
+            const uint32_t mode = (cop - 8) >> 1;
+            const bool equal = (cop & 1) != 0;
+            Value compare;
+            if (mode == 3) {
+                compare = g_.sel(equal ? g_.eq(ca, cb) : g_.gt(ca, cb), cc, g_.zero(i3));
+            } else {
+                const Value x = compared(ca, mode), y = compared(cb, mode);
+                compare = g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), cc, g_.zero(i3));
+            }
+            color = g_.add(cd, compare);
+        } else {
+            color = regular(ca, cb, cc, cd, cop, (cu >> 20) & 3, (cu >> 22) & 3);
+        }
+        color =
+            ((cu >> 24) & 1) != 0 ? g_.clamp(color, g_.ci(0), g_.ci(255)) : g_.clamp(color, g_.ci(-1024), g_.ci(1023));
+        const uint32_t aop = (au >> 16) & 15;
+        Value alpha;
+        if (aop >= 8) {
+            const uint32_t mode = (aop - 8) >> 1;
+            const bool equal = (aop & 1) != 0;
+            const Value x = mode == 3 ? aa : compared(ca, mode), y = mode == 3 ? ab : compared(cb, mode);
+            alpha = g_.add(ad, g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), ac, g_.ci(0)));
+        } else {
+            alpha = regular(aa, ab, ac, ad, aop, (au >> 20) & 3, (au >> 22) & 3);
+        }
+        alpha =
+            ((au >> 24) & 1) != 0 ? g_.clamp(alpha, g_.ci(0), g_.ci(255)) : g_.clamp(alpha, g_.ci(-1024), g_.ci(1023));
+
+        color_dest = (cu >> 25) & 3;
+        alpha_dest = (au >> 25) & 3;
+        reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
+        reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
+    }
+
+    // The last stage's outputs, in their low 8 bits, through the alpha test.
+    const Value out_value = g_.band(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}), g_.ci(255));
+    const uint32_t alpha_test = constant(special_alpha_test);
+    if ((alpha_test >> 24) != 0) {
+        const Value w = word(5), a = g_.extract(out_value, 3);
+        const uint32_t runtime = 0x00FFFF00u;
+        const Value first = compares(alpha_test & 7, a, g_.cast(field(w, alpha_test, runtime, 8, 255), i32));
+        const Value second = compares((alpha_test >> 3) & 7, a, g_.cast(field(w, alpha_test, runtime, 16, 255), i32));
+        Value passes;
+        switch ((alpha_test >> 6) & 3) {
+        case 0: passes = g_.land(first, second); break;
+        case 1: passes = g_.lor(first, second); break;
+        case 2: passes = g_.ne(first, second); break;
+        default: passes = g_.eq(first, second); break;
+        }
+        g_.discard_if(g_.lnot(passes));
+    }
+
+    // RGBA6's dither.
+    const uint32_t fog = constant(special_fog);
+    const uint32_t flags = constant(special_flags);
+    const Value fog_word = word(6);
+    const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
+    const uint32_t output = (fog >> 8) & 3;
+    Value fogged = rgb(out_value);
+    if (output == 2) {
+        const Value pos = position();
+        const Value parity = g_.cast(
+            g_.construct({field(fog_word, fog, fog_runtime, 24, 1), field(fog_word, fog, fog_runtime, 25, 1)}), i32);
+        const Value at = g_.to(g_.construct({g_.extract(pos, 0), g_.extract(pos, 1)}), i32);
+        const Value d = g_.band(g_.add(at, parity), g_.ci(1));
+        const Value pattern = g_.abs(g_.sub(g_.mul(g_.extract(d, 1), g_.ci(3)), g_.mul(g_.extract(d, 0), g_.ci(2))));
+        fogged = g_.add(g_.sub(fogged, g_.shr(fogged, g_.ci(6))), pattern);
+    }
+
+    // The depth in 24 bits, through the depth texture.
+    const Value rounded_z = g_.round_even(g_.mul(g_.extract(position(), 2), g_.cf(16777215.0f)));
+    Value z = g_.clamp(g_.to(rounded_z, i32), g_.ci(0), g_.ci(16777215));
+    const uint32_t depth_texture = constant(special_depth_texture);
+    if ((depth_texture & 3) != 0) {
+        const uint32_t format = (depth_texture >> 2) & 3;
+        const Value tr = g_.extract(last_texel, 0), tg = g_.extract(last_texel, 1);
+        const Value tb = g_.extract(last_texel, 2), ta = g_.extract(last_texel, 3);
+        Value texel_z = ta;
+        if (format == 1) {
+            texel_z = g_.add(tr, g_.shl(ta, g_.ci(8)));
+        } else if (format == 2) {
+            texel_z = g_.add(g_.add(g_.shl(tr, g_.ci(16)), g_.shl(tg, g_.ci(8))), tb);
+        }
+        texel_z = g_.add(texel_z, g_.cast(g_.band(word(55), g_.cu(0xFFFFFFu)), i32));
+        z = g_.band((depth_texture & 3) == 1 ? g_.add(z, texel_z) : texel_z, g_.ci(0xFFFFFF));
+    }
+    if ((fog & 7) != 0) {
+        fogged = apply_fog(fogged, z);
+    }
+
+    // RGBA6 keeps each channel's top 6 bits.
+    Value quantized = g_.construct({fogged, g_.extract(out_value, 3)});
+    if (output != 0) {
+        const Value six = g_.shr(quantized, g_.ci(2));
+        quantized = g_.bor(g_.shl(six, g_.ci(2)), g_.shr(six, g_.ci(4)));
+    }
+    if ((flags & 2) != 0) {
+        const Value cutoff_alpha = g_.div(g_.to(g_.extract(quantized, 3), f32), g_.cf(255.0f));
+        g_.discard_if(g_.lt(cutoff_alpha, fword(4)));
+    }
+
+    // The write, and the constant alpha.
+    Value written = quantized;
+    switch ((fog >> 13) & 3) {
+    case 1: written = g_.zero(i4); break;
+    case 2: written = g_.splat(g_.ci(255), 4); break;
+    case 3: written = g_.sub(g_.splat(g_.ci(255), 4), quantized); break;
+    default: break;
+    }
+    const Value result = g_.div(g_.to(written, f32), g_.cf(255.0f));
+    std::array<Value, 4> out{g_.extract(result, 0), g_.extract(result, 1), g_.extract(result, 2),
+                             g_.extract(result, 3)};
+    {
+        // Off where the material fixes it off: the select folds away, and with it the rest.
+        const Value on = field(fog_word, fog, fog_runtime, 12, 1);
+        const Value a = g_.cast(field(fog_word, fog, fog_runtime, 16, 255), i32);
+        const Value shown = output != 0 ? g_.bor(g_.shl(g_.shr(a, g_.ci(2)), g_.ci(2)), g_.shr(a, g_.ci(6))) : a;
+        out[3] = g_.sel(g_.ne(on, g_.cu(0)), g_.div(g_.to(shown, f32), g_.cf(255.0f)), out[3]);
+    }
+    g_.color_out(g_.construct(out), 0);
+    if (variant_.motion) {
+        const Value current = g_.varying(10, of(f32, 4), Interpolation::smooth);
+        const Value previous = g_.varying(11, of(f32, 4), Interpolation::smooth);
+        const auto moved = [this, current, previous](uint32_t k) {
+            return g_.sub(g_.div(g_.extract(previous, k), g_.extract(previous, 3)),
+                          g_.div(g_.extract(current, k), g_.extract(current, 3)));
+        };
+        g_.color_out(g_.construct({moved(0), moved(1)}), 1);
+    }
+    const bool writes_depth = variant_.combiner == combiner_writes_depth;
+    const Value written_z = writes_depth ? g_.div(g_.to(z, f32), g_.cf(16777215.0f)) : Value{};
+    if (writes_depth) {
+        g_.depth_out(written_z);
+    }
+    if (variant_.depth_color) {
+        g_.color_out(writes_depth ? written_z : g_.extract(position(), 2), variant_.motion ? 2 : 1);
+    }
+    if (variant_.combiner == combiner_early_depth) {
+        g_.set_early_fragment_tests();
+    }
+}
+
+using F3 = std::array<Value, 3>;
+using F4 = std::array<Value, 4>;
+
+// What the vertex programs share: the records' rows, exact dots, and the varyings the fragment reads.
+class VertexLowering {
+  public:
+    VertexLowering(Graph& g, const Varyings& wanted) : g_(g), wanted_(wanted) {}
+
+  protected:
+    // Storage buffer slot's word index, as F.
+    Value fload(uint32_t slot, Value index) { return g_.cast(g_.load(slot, index), f32); }
+    // Row r after the word base4 of the records, as F, from the word index base4 + 4r.
+    F4 row(Value base4, uint32_t r, uint32_t slot = 0) {
+        F4 v;
+        for (uint32_t c = 0; c < 4; ++c) {
+            v[c] = fload(slot, g_.add(base4, g_.cu(4 * r + c)));
+        }
+        return v;
+    }
+    // a.x * b.x + a.y * b.y + a.z * b.z (+ a.w * b.w), in that order.
+    Value dot(std::span<const Value> a, std::span<const Value> b, uint32_t n) {
+        Value sum = g_.mul(a[0], b[0]);
+        for (uint32_t k = 1; k < n; ++k) {
+            sum = g_.add(sum, g_.mul(a[k], b[k]));
+        }
+        return sum;
+    }
+    Value dot3(std::span<const Value> a, std::span<const Value> b) { return dot(a, b, 3); }
+    Value dot4(std::span<const Value> a, std::span<const Value> b) { return dot(a, b, 4); }
+    F4 point(const F3& p) { return {p[0], p[1], p[2], g_.cf(1.0f)}; }
+    // Rows r to r + 3 after base4 times v.
+    F4 times4(Value base4, uint32_t r, const F4& v) {
+        F4 result;
+        for (uint32_t k = 0; k < 4; ++k) {
+            result[k] = dot4(row(base4, r + k), v);
+        }
+        return result;
+    }
+    // previous blended toward current at alpha a, either exactly where a is 0 or 1.
+    Value blend(Value previous, Value current, Value a) {
+        return g_.sel(g_.lt(a, g_.cf(0.5f)), g_.add(previous, g_.mul(a, g_.sub(current, previous))),
+                      g_.add(current, g_.mul(g_.sub(g_.cf(1.0f), a), g_.sub(previous, current))));
+    }
+    F4 components(Value v, uint32_t n) {
+        F4 result{};
+        for (uint32_t k = 0; k < n; ++k) {
+            result[k] = g_.extract(v, k);
+        }
+        return result;
+    }
+    // Writes location's varying where the fragment reads it, its unread components 0.
+    void out(uint32_t location, std::span<const Value> comps) {
+        const uint8_t mask = wanted_.mask[location];
+        if (mask == 0) {
+            return;
+        }
+        const Type t = wanted_.type[location];
+        std::array<Value, 4> v{};
+        for (uint32_t k = 0; k < t.rows; ++k) {
+            v[k] = (mask & (1u << k)) != 0 && k < comps.size() ? comps[k]
+                   : t.scalar == f32                           ? g_.cf(0.0f)
+                                                               : g_.scalar_constant(t.scalar, 0);
+        }
+        const Value value = t.rows == 1 ? v[0] : g_.construct(std::span<const Value>(v.data(), t.rows));
+        g_.varying_out(value, location, wanted_.interpolation[location]);
+    }
+
+    Graph& g_;
+    const Varyings& wanted_;
+};
+
+// The vertex program of a combiner mesh draw: mesh.hlsli with MESH_COMBINER, for one material's generators and
+// channels and one pipeline's variant.
+class MeshVertex : public VertexLowering {
+  public:
+    MeshVertex(Graph& g, const Varyings& wanted, const Specialization& special, const ShaderVariant& variant)
+        : VertexLowering(g, wanted), special_(special), variant_(variant) {}
+
+    void run();
+
+  private:
+    Value normalize_nonzero(F3& v);
+    Value safe_divide(Value n, Value d) {
+        return g_.sel(g_.eq(d, g_.cf(0.0f)), g_.sel(g_.gt(n, g_.cf(0.0f)), g_.cf(1.0f), g_.cf(0.0f)), g_.div(n, d));
+    }
+    F4 light(uint32_t r) { return row(light4_, 2 + r); }
+    Value light_scale(uint32_t i, uint32_t c);
+    F4 channel_color(uint32_t j, const F4& vtx);
+    F3 generate(uint32_t n, const std::array<F3, 8>& earlier);
+
+    const Specialization& special_;
+    const ShaderVariant& variant_;
+    Value gen4_{}, light4_{};
+    std::array<Value, 4> channel_words_{}, light_colors_{};
+    F3 position_{}, normal_{}, binormal_{}, tangent_{};
+    F3 eye_position_{}, eye_normal_{}, eye_tangent_{}, eye_binormal_{};
+    std::array<F4, 2> colors_{};
+    std::array<std::array<Value, 2>, 8> uvs_{};
+};
+
+// v at unit length where it has a length; whether it had.
+Value MeshVertex::normalize_nonzero(F3& v) {
+    const Value length_squared = dot3(v, v);
+    const Value none = g_.le(length_squared, g_.cf(0.0f));
+    const Value scale = g_.rsqrt(length_squared);
+    for (Value& c : v) {
+        c = g_.sel(none, c, g_.mul(c, scale));
+    }
+    return g_.lnot(none);
+}
+
+// How much of light i's color reaches the vertex through a channel with control c.
+Value MeshVertex::light_scale(uint32_t i, uint32_t c) {
+    const F4 dir4 = light(i * 5 + 1), cos4 = light(i * 5 + 3), dist4 = light(i * 5 + 4), at = light(i * 5);
+    const F3 dir{dir4[0], dir4[1], dir4[2]}, cos_att{cos4[0], cos4[1], cos4[2]};
+    F3 dist_att{dist4[0], dist4[1], dist4[2]};
+    F3 ldir{g_.sub(at[0], eye_position_[0]), g_.sub(at[1], eye_position_[1]), g_.sub(at[2], eye_position_[2])};
+    const uint32_t diffuse = (c >> 3) & 3, attenuation = (c >> 5) & 3;
+    const Value zero = g_.cf(0.0f);
+    Value attn = g_.cf(1.0f);
+    const auto polynomial = [this](const F3& k, Value x, Value x2) {
+        return g_.add(g_.add(k[0], g_.mul(k[1], x)), x2);
+    };
+    if (attenuation == 1) { // spot
+        const Value dist2 = dot3(ldir, ldir), dist = g_.sqrt(dist2);
+        const Value positive = g_.gt(dist, zero);
+        for (Value& v : ldir) {
+            v = g_.sel(positive, g_.div(v, dist), v);
+        }
+        const Value angle = g_.max(zero, dot3(dir, ldir));
+        attn = safe_divide(g_.max(zero, polynomial(cos_att, angle, g_.mul(g_.mul(cos_att[2], angle), angle))),
+                           polynomial(dist_att, dist, g_.mul(dist_att[2], dist2)));
+    } else if (attenuation == 0) { // specular: dir is the half-angle
+        normalize_nonzero(ldir);
+        const Value facing = dot3(ldir, eye_normal_);
+        const Value angle = g_.sel(g_.ge(facing, zero), g_.max(zero, dot3(dir, eye_normal_)), zero);
+        if (diffuse != 0) {
+            normalize_nonzero(dist_att);
+        }
+        attn = safe_divide(g_.max(zero, polynomial(cos_att, angle, g_.mul(g_.mul(cos_att[2], angle), angle))),
+                           polynomial(dist_att, angle, g_.mul(g_.mul(dist_att[2], angle), angle)));
+    } else {
+        const Value ok = normalize_nonzero(ldir);
+        for (uint32_t k = 0; k < 3; ++k) {
+            ldir[k] = g_.sel(ok, ldir[k], eye_normal_[k]);
+        }
+    }
+    if (diffuse == 0) {
+        return attn;
+    }
+    const Value d = dot3(ldir, eye_normal_);
+    return g_.mul(attn, diffuse == 1 ? d : g_.max(zero, d));
+}
+
+// Lighting channel j's color and alpha, 0 to 255, for a vertex color vtx, 0 to 255.
+F4 MeshVertex::channel_color(uint32_t j, const F4& vtx) {
+    const auto unpack = [this](Value c) {
+        return F4{g_.to(g_.band(c, g_.cu(255)), f32), g_.to(g_.band(g_.shr(c, g_.cu(8)), g_.cu(255)), f32),
+                  g_.to(g_.band(g_.shr(c, g_.cu(16)), g_.cu(255)), f32), g_.to(g_.shr(c, g_.cu(24)), f32)};
+    };
+    F4 result{};
+    for (uint32_t part = 0; part < 2; ++part) {
+        const uint32_t c = special_.channels[j + part * 2];
+        const Value w = channel_words_[j + part * 2];
+        const F4 material = (c & 2) != 0 ? vtx : unpack(light_colors_[2 + j]);
+        const Value white = g_.cf(255.0f);
+        F4 l{white, white, white, white};
+        if ((c & 1) != 0) {
+            l = (c & 4) != 0 ? vtx : unpack(light_colors_[j]);
+            for (uint32_t i = 0; i < 8; ++i) {
+                if (((c >> (8 + i)) & 1) == 0) {
+                    continue;
+                }
+                const Value on = g_.ne(g_.band(w, g_.cu(1u << (8 + i))), g_.cu(0));
+                const F4 color = light(i * 5 + 2);
+                const Value scale = light_scale(i, c);
+                for (uint32_t k = 0; k < 4; ++k) {
+                    l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], scale)), l[k]);
+                }
+            }
+        }
+        // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
+        for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
+            const Value li = g_.to(g_.clamp(l[k], g_.cf(0.0f), white), u32);
+            const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), g_.add(li, g_.shr(li, g_.cu(7)))), g_.cu(8));
+            result[k] = g_.to(lit, f32);
+        }
+    }
+    return result;
+}
+
+// Generator n's s, t and q.
+F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
+    const uint32_t gen = special_.texgens[n];
+    const uint32_t type = gen & 3, source = (gen >> 2) & 15;
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    if (type == 1) {
+        // The unit direction to the light, along the unnormalized tangent and binormal.
+        const F4 at = light(((gen >> 9) & 7) * 5);
+        F3 ldir{g_.sub(at[0], eye_position_[0]), g_.sub(at[1], eye_position_[1]), g_.sub(at[2], eye_position_[2])};
+        const Value ok = normalize_nonzero(ldir);
+        const Value none = g_.lor(g_.eq(at[3], zero), g_.lnot(ok));
+        for (Value& v : ldir) {
+            v = g_.sel(none, zero, v);
+        }
+        const F3 e = source < n ? earlier[source] : F3{zero, zero, one};
+        return {g_.add(e[0], dot3(ldir, eye_tangent_)), g_.add(e[1], dot3(ldir, eye_binormal_)), g_.add(e[2], zero)};
+    }
+    if (type != 0) {
+        return {colors_[type & 1][0], colors_[type & 1][1], one};
+    }
+    F4 coord{zero, zero, one, one};
+    const auto three = [&coord](const F3& v) {
+        coord[0] = v[0];
+        coord[1] = v[1];
+        coord[2] = v[2];
+    };
+    if (source == 0) {
+        three(position_);
+    } else if (source == 1) {
+        three(normal_);
+    } else if (source == 2) {
+        coord = colors_[0];
+    } else if (source == 3) {
+        three(binormal_);
+    } else if (source == 4) {
+        three(tangent_);
+    } else if (source < 13) {
+        coord[0] = uvs_[source - 5][0];
+        coord[1] = uvs_[source - 5][1];
+    }
+    if ((gen & 0x80) == 0) {
+        coord[2] = one;
+    }
+    const uint32_t r = 3 + n * 6;
+    F3 stq{dot4(row(gen4_, r), coord), dot4(row(gen4_, r + 1), coord),
+           (gen & 0x40) != 0 ? dot4(row(gen4_, r + 2), coord) : one};
+    if ((gen & 0x100) != 0) {
+        const Value length_squared = dot3(stq, stq);
+        const Value positive = g_.gt(length_squared, zero);
+        const Value scale = g_.rsqrt(length_squared);
+        for (Value& v : stq) {
+            v = g_.sel(positive, g_.mul(v, scale), v);
+        }
+    }
+    const F4 post{stq[0], stq[1], stq[2], one};
+    return {dot4(row(gen4_, r + 3), post), dot4(row(gen4_, r + 4), post), dot4(row(gen4_, r + 5), post)};
+}
+
+void MeshVertex::run() {
+    const bool skinned = variant_.skinned, blended = !skinned && variant_.blended;
+    const Value table = g_.attribute(skinned ? 11 : 15, of(u32, 2));
+    const Value record = g_.extract(table, 0);
+    const Value rec4 = g_.mul(record, g_.cu(4));
+    std::array<Value, 4> head{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        head[k] = g_.load(0, g_.add(rec4, g_.cu(k)));
+    }
+    const Value input = g_.attribute(0, of(f32, 3));
+    const F3 input_position{g_.extract(input, 0), g_.extract(input, 1), g_.extract(input, 2)};
+    Value h{}, transforms4{};
+    const auto transform_row = [this, &transforms4](uint32_t r) { return row(transforms4, r, 1); };
+    if (skinned) {
+        // The handle of the transform the vertex's joint names, which takes it to world space.
+        const Value joints = g_.attribute(15, of(u32, 4));
+        h = g_.load(2, g_.add(head[2], g_.extract(joints, 0)));
+        transforms4 = g_.mul(g_.sub(h, g_.cu(1)), g_.cu(24));
+        for (uint32_t k = 0; k < 3; ++k) {
+            position_[k] = dot4(transform_row(k), point(input_position));
+        }
+    } else if (blended) {
+        const Value previous = g_.attribute(11, of(f32, 3));
+        const Value a = fload(0, g_.cu(0));
+        for (uint32_t k = 0; k < 3; ++k) {
+            position_[k] = blend(g_.extract(previous, k), input_position[k], a);
+        }
+    } else {
+        position_ = input_position;
+    }
+    const F4 clip = times4(rec4, 1, point(position_));
+    g_.position_out(g_.construct(clip));
+
+    gen4_ = g_.mul(head[0], g_.cu(4));
+    light4_ = g_.mul(head[1], g_.cu(4));
+    const uint32_t vertex_inputs = variant_.vertex_inputs;
+    const uint32_t texgen_count = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
+    const uint32_t channel_count = std::min(special_.channel_count, 2u);
+    bool has_lights = channel_count != 0;
+    for (uint32_t n = 0; n < texgen_count; ++n) {
+        has_lights = has_lights || (special_.texgens[n] & 3) == 1;
+    }
+    if (has_lights) {
+        for (uint32_t k = 0; k < 4; ++k) {
+            channel_words_[k] = g_.load(0, g_.add(light4_, g_.cu(k)));
+            light_colors_[k] = g_.load(0, g_.add(light4_, g_.cu(4 + k)));
+        }
+    }
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
+    const F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
+    for (uint32_t n = 0; n < 8; ++n) {
+        const Value uv = g_.attribute(n == 0 ? 2 : n + 3, of(f32, 2));
+        uvs_[n] = {g_.extract(uv, 0), g_.extract(uv, 1)};
+    }
+    // Colors as the combiner reads them, 0 to 1.
+    const auto saturated = [this, zero, one](const F4& c, bool has) {
+        F4 result{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            result[k] = has ? g_.clamp(c[k], zero, one) : zero;
+        }
+        return result;
+    };
+    const bool has0 = (vertex_inputs & 0x100) != 0, has1 = (vertex_inputs & 0x200) != 0;
+    colors_[0] = saturated(input_color, has0);
+    colors_[1] = saturated(input_color1, has1);
+    // The normal, binormal and tangent; with joints, to world space by the joint's normal matrix.
+    const auto vector = [&](uint32_t bit, uint32_t location) {
+        if ((vertex_inputs & bit) == 0) {
+            return F3{zero, zero, zero};
+        }
+        const Value v = g_.attribute(location, of(f32, 3));
+        const F3 in{g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)};
+        if (!skinned) {
+            return in;
+        }
+        F3 world{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            world[k] = dot3(transform_row(3 + k), in);
+        }
+        return world;
+    };
+    normal_ = vector(0x400, 12);
+    binormal_ = vector(0x800, 13);
+    tangent_ = vector(0x1000, 14);
+    eye_position_ = eye_normal_ = eye_tangent_ = eye_binormal_ = F3{zero, zero, zero};
+    if (has_lights) {
+        const uint32_t e = variant_.motion ? 9 : 5;
+        for (uint32_t k = 0; k < 3; ++k) {
+            eye_position_[k] = dot4(row(rec4, e + k), point(position_));
+            const F4 r = row(rec4, e + 3 + k);
+            eye_normal_[k] = dot3(r, normal_);
+            eye_tangent_[k] = dot3(r, tangent_);
+            eye_binormal_[k] = dot3(r, binormal_);
+        }
+        normalize_nonzero(eye_normal_);
+    }
+    F4 color = input_color, color1 = input_color1;
+    if (channel_count != 0) {
+        // The vertex colors 0 to 255: color 0's, or color 1's when the mesh has it alone, and color 1's when it has
+        // both; white for a channel without one.
+        const Value white = g_.cf(255.0f);
+        const auto rounded = [this](const F4& c) {
+            F4 result{};
+            for (uint32_t k = 0; k < 4; ++k) {
+                result[k] = g_.round_even(g_.mul(c[k], g_.cf(255.0f)));
+            }
+            return result;
+        };
+        const F4 whites{white, white, white, white};
+        const F4 vtx0 = has0 ? rounded(colors_[0]) : has1 ? rounded(colors_[1]) : whites;
+        const F4 vtx1 = has0 && has1 ? rounded(colors_[1]) : whites;
+        const auto scaled = [this](const F4& c) {
+            F4 result{};
+            for (uint32_t k = 0; k < 4; ++k) {
+                result[k] = g_.div(c[k], g_.cf(255.0f));
+            }
+            return result;
+        };
+        colors_[0] = scaled(channel_color(0, vtx0));
+        colors_[1] = channel_count > 1 ? scaled(channel_color(1, vtx1)) : F4{zero, zero, zero, zero};
+        color = colors_[0];
+        color1 = colors_[1];
+    }
+    std::array<F3, 8> stq{};
+    if (texgen_count == 0) {
+        for (uint32_t n = 0; n < 8; ++n) {
+            stq[n] = {uvs_[n][0], uvs_[n][1], one};
+        }
+    } else {
+        // A source the mesh lacks reads 0.
+        for (uint32_t n = 0; n < 8; ++n) {
+            if ((vertex_inputs & (1u << n)) == 0) {
+                uvs_[n] = {zero, zero};
+            }
+        }
+        for (uint32_t n = 0; n < 8; ++n) {
+            stq[n] = n < texgen_count ? generate(n, stq) : F3{zero, zero, one};
+        }
+    }
+    out(0, color);
+    out(1, stq[0]);
+    out(2, color1);
+    for (uint32_t n = 1; n < 8; ++n) {
+        out(n + 2, stq[n]);
+    }
+    if (variant_.motion) {
+        const Value view4 = g_.mul(head[3], g_.cu(4));
+        const F4 pixels{fload(0, view4), fload(0, g_.add(view4, g_.cu(1))), one, one};
+        F4 current{}, previous{};
+        F3 shown = input_position;
+        if (skinned) {
+            // Where the last present showed the vertex: by its joint's transform as it was then.
+            const Value shown4 = g_.mul(g_.sub(h, g_.cu(1)), g_.cu(12));
+            for (uint32_t k = 0; k < 3; ++k) {
+                shown[k] = dot4(row(shown4, k, 3), point(input_position));
+            }
+        } else if (blended) {
+            const Value previous_position = g_.attribute(11, of(f32, 3));
+            const Value a = fload(0, g_.cu(1));
+            for (uint32_t k = 0; k < 3; ++k) {
+                shown[k] = blend(g_.extract(previous_position, k), input_position[k], a);
+            }
+        }
+        const F4 moved = times4(rec4, 5, point(shown));
+        for (uint32_t k = 0; k < 4; ++k) {
+            current[k] = g_.mul(clip[k], pixels[k]);
+            previous[k] = g_.mul(moved[k], pixels[k]);
+        }
+        out(10, current);
+        out(11, previous);
+    }
+    const Value frow = g_.extract(table, 1);
+    out(12, std::span<const Value>(&frow, 1));
+    if (variant_.points) {
+        g_.point_size_out(one);
+    }
+}
+
+// The vertex program of a combiner particle draw: particles.hlsli with MESH_COMBINER.
+class ParticleVertex : public VertexLowering {
+  public:
+    ParticleVertex(Graph& g, const Varyings& wanted, const ShaderVariant& variant)
+        : VertexLowering(g, wanted), variant_(variant) {}
+
+    void run();
+
+  private:
+    Value blend_angle(Value previous, Value current, Value a) {
+        const Value turn = g_.cf(6.28318530717958647692f);
+        const Value d = g_.sub(current, previous);
+        const Value shortest = g_.sub(d, g_.mul(turn, g_.round_even(g_.div(d, turn))));
+        return g_.sel(g_.lt(a, g_.cf(0.5f)), g_.add(previous, g_.mul(a, shortest)),
+                      g_.sub(current, g_.mul(g_.sub(g_.cf(1.0f), a), shortest)));
+    }
+    F4 corner_clip(uint32_t clip_row, const F4& x_axis, const F4& y_axis, const F3& position, Value rotation,
+                   std::array<Value, 2> size) {
+        const Value sx = g_.mul(corner_[0], size[0]), sy = g_.mul(corner_[1], size[1]);
+        const Value c = g_.cos(rotation), s = g_.sin(rotation);
+        const Value tx = g_.sub(g_.mul(sx, c), g_.mul(sy, s)), ty = g_.add(g_.mul(sx, s), g_.mul(sy, c));
+        const F4 placed = times4(rec4_, clip_row, point(position));
+        F4 result{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            result[k] = g_.add(g_.add(placed[k], g_.mul(tx, x_axis[k])), g_.mul(ty, y_axis[k]));
+        }
+        return result;
+    }
+
+    const ShaderVariant& variant_;
+    Value rec4_{};
+    std::array<Value, 2> corner_{};
+};
+
+void ParticleVertex::run() {
+    // Two counterclockwise triangles: corners 0, 1, 2, then 2, 1, 3; x is 0.5 at vertices 1, 4 and 5, y at 2, 3
+    // and 5.
+    const Value vertex = g_.vertex_index();
+    const auto half = [this, vertex](uint32_t bits) {
+        const Value set = g_.ne(g_.band(g_.shr(g_.cu(bits), vertex), g_.cu(1)), g_.cu(0));
+        return g_.sel(set, g_.cf(0.5f), g_.cf(-0.5f));
+    };
+    corner_ = {half(0x32), half(0x2C)};
+    const Value rows = g_.uniform_load(0, g_.cu(0));
+    rec4_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
+    const uint32_t axes = variant_.motion ? 9 : 5;
+    const Value a = fload(0, g_.cu(0));
+    const auto input3 = [this](uint32_t location) { return components(g_.attribute(location, of(f32, 3)), 3); };
+    const auto input2 = [this](uint32_t location) { return components(g_.attribute(location, of(f32, 2)), 2); };
+    const F4 pos = input3(0), previous_pos = input3(4), size = input2(2), previous_size = input2(6);
+    const Value rotation = g_.attribute(1, of(f32)), previous_rotation = g_.attribute(5, of(f32));
+    const auto blended = [this, &pos, &previous_pos, &size, &previous_size, rotation,
+                          previous_rotation](Value alpha, F3* p, Value* r, std::array<Value, 2>* s) {
+        for (uint32_t k = 0; k < 3; ++k) {
+            (*p)[k] = blend(previous_pos[k], pos[k], alpha);
+        }
+        *r = blend_angle(previous_rotation, rotation, alpha);
+        for (uint32_t k = 0; k < 2; ++k) {
+            (*s)[k] = blend(previous_size[k], size[k], alpha);
+        }
+    };
+    F3 position{};
+    Value turned{};
+    std::array<Value, 2> sized{};
+    blended(a, &position, &turned, &sized);
+    const F4 clip = corner_clip(1, row(rec4_, axes), row(rec4_, axes + 1), position, turned, sized);
+    g_.position_out(g_.construct(clip));
+    const F4 color = components(g_.attribute(3, of(f32, 4)), 4);
+    const F4 previous_color = components(g_.attribute(7, of(f32, 4)), 4);
+    F4 blended_color{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        blended_color[k] = blend(previous_color[k], color[k], a);
+    }
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f), half_one = g_.cf(0.5f);
+    out(0, blended_color);
+    const F3 uv{g_.add(corner_[0], half_one), g_.sub(half_one, corner_[1]), one};
+    out(1, uv);
+    out(2, F4{zero, zero, zero, zero});
+    for (uint32_t n = 1; n < 8; ++n) {
+        out(n + 2, F3{zero, zero, one});
+    }
+    if (variant_.motion) {
+        F3 shown{};
+        Value shown_rotation{};
+        std::array<Value, 2> shown_size{};
+        blended(fload(0, g_.cu(1)), &shown, &shown_rotation, &shown_size);
+        const Value view4 = g_.mul(g_.load(0, g_.add(rec4_, g_.cu(3))), g_.cu(4));
+        const F4 pixels{fload(0, view4), fload(0, g_.add(view4, g_.cu(1))), one, one};
+        const F4 moved = corner_clip(5, row(rec4_, axes + 2), row(rec4_, axes + 3), shown, shown_rotation, shown_size);
+        F4 current{}, previous{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            current[k] = g_.mul(clip[k], pixels[k]);
+            previous[k] = g_.mul(moved[k], pixels[k]);
+        }
+        out(10, current);
+        out(11, previous);
+    }
+    const Value frow = g_.extract(rows, 1);
+    out(12, std::span<const Value>(&frow, 1));
+}
+
+} // namespace
+
+sl_result lower_programs(const Specialization& special, const ShaderVariant& variant, LoweredPrograms* out,
+                         material_ir::Error* error) {
+    if (out == nullptr) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    Graph fragment(Stage::fragment);
+    FragmentLowering(fragment, special, variant).run();
+    LoweredPrograms lowered;
+    Varyings varyings{};
+    sl_result result = fragment.finish({1, 0}, &lowered.fragment, &varyings, error);
+    if (result != SL_OK) {
+        return result;
+    }
+    Graph vertex(Stage::vertex);
+    Resources vertex_resources{1, 0};
+    if (variant.particles) {
+        ParticleVertex(vertex, varyings, variant).run();
+        vertex_resources.uniform_rows = 1;
+    } else {
+        MeshVertex(vertex, varyings, special, variant).run();
+        if (variant.skinned) {
+            vertex_resources.storage_buffers = variant.motion ? 4 : 3;
+        }
+    }
+    result = vertex.finish(vertex_resources, &lowered.vertex, nullptr, error);
+    if (result != SL_OK) {
+        return result;
+    }
+    *out = std::move(lowered);
+    return SL_OK;
+}
+
+sl_result lower_material(const Specialization& special, const ShaderVariant& variant, LoweredShaders* out,
+                         material_ir::Error* error) {
+    if (out == nullptr) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    LoweredPrograms programs;
+    sl_result result = lower_programs(special, variant, &programs, error);
+    if (result != SL_OK) {
+        return result;
+    }
+    LoweredShaders lowered;
+    result = ir::write_spirv(programs.vertex, &lowered.vertex);
+    if (result == SL_OK) {
+        result = ir::write_spirv(programs.fragment, &lowered.fragment);
+    }
+    if (result != SL_OK) {
+        return result;
+    }
+    *out = std::move(lowered);
+    return SL_OK;
+}
+
+} // namespace sonar::render

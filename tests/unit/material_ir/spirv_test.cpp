@@ -39,8 +39,8 @@ constexpr uint32_t Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, St
 constexpr uint32_t Decorate = 71, MemberDecorate = 72;
 constexpr uint32_t CompositeConstruct = 80;
 constexpr uint32_t ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88;
-constexpr uint32_t IAdd = 128, FAdd = 129, FSub = 131, FMul = 133, VectorTimesScalar = 142, VectorTimesMatrix = 144,
-                   Dot = 148;
+constexpr uint32_t IAdd = 128, FAdd = 129, FSub = 131, FMul = 133, FDiv = 136, VectorTimesScalar = 142,
+                   VectorTimesMatrix = 144, Dot = 148;
 constexpr uint32_t Select = 169, FOrdLessThan = 184;
 constexpr uint32_t DPdx = 207, DPdy = 208;
 constexpr uint32_t SelectionMerge = 247, Label = 248, BranchConditional = 250, Kill = 252, Return = 253;
@@ -703,6 +703,7 @@ uint32_t contractible_opcode(const Program& program, const Instruction& in) {
     case Op::add: return f ? spec::FAdd : 0;
     case Op::sub: return f ? spec::FSub : 0;
     case Op::mul: return f ? spec::FMul : 0;
+    case Op::div: return f ? spec::FDiv : 0;
     case Op::vector_times_scalar: return spec::VectorTimesScalar;
     case Op::dot: return spec::Dot;
     case Op::vector_times_matrix: return spec::VectorTimesMatrix;
@@ -719,7 +720,7 @@ TEST_CASE("NoContraction once on each exact instruction's id, and on no other") 
         Spirv spirv{};
         write_listed(n, &p, &spirv);
         const Module m(spirv.words);
-        // The program's F add, sub and mul, vector_times_scalar, dot and vector_times_matrix, and the module's
+        // The program's F add, sub, mul and div, vector_times_scalar, dot and vector_times_matrix, and the module's
         // instructions of those opcodes, in order: one each.
         std::vector<const Instruction*> ir;
         for (const Instruction& in : p.instructions()) {
@@ -733,6 +734,7 @@ TEST_CASE("NoContraction once on each exact instruction's id, and on no other") 
             case spec::FAdd:
             case spec::FSub:
             case spec::FMul:
+            case spec::FDiv:
             case spec::VectorTimesScalar:
             case spec::Dot:
             case spec::VectorTimesMatrix: made.push_back(&m.insts[k]); break;
@@ -754,7 +756,7 @@ TEST_CASE("NoContraction once on each exact instruction's id, and on no other") 
         exact_seen += static_cast<uint32_t>(exact);
         print_program(listed, before);
     }
-    CHECK_EQ(exact_seen, 18u); // exact_six's six, exact_marked's two and the marked fusing programs' ten
+    CHECK_EQ(exact_seen, 19u); // exact_seven's seven, exact_marked's two and the marked fusing programs' ten
 }
 
 // ---- Resources ------------------------------------------------------------------------------------------------------

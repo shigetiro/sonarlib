@@ -718,11 +718,11 @@ TEST_CASE("exact_not_arithmetic: the exact flag on another operation") {
         },
         Code::exact_not_arithmetic, 2, no_operand);
     expect(
-        "F div", fragment,
+        "F min", fragment,
         [](Builder& b) {
             smallest(b);
             const Value x = f32(b, one_f);
-            emit(b, Op::div, F1, {x, x}, {}, true);
+            emit(b, Op::min, F1, {x, x}, {}, true);
         },
         Code::exact_not_arithmetic, 3, no_operand);
     expect(
@@ -955,7 +955,7 @@ TEST_CASE("order within an instruction: op, type, counts, operands, literals, th
 
 // ---- The edges accepted ---------------------------------------------------------------------------------------------
 
-TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instructions, a shift by 31, exact on six") {
+TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instructions, a shift by 31, exact on seven") {
     accept("varying location 15 and target 3", fragment, [](Builder& b) {
         const Value v = emit(b, Op::varying, U1, {}, {max_location, flat});
         emit(b, Op::color_out, no_type, {v}, {max_target});
@@ -983,7 +983,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
         }
         CHECK(program.stage() == stage);
     }
-    accept("exact on its six", fragment, exact_six);
+    accept("exact on its seven", fragment, exact_seven);
 }
 
 // ---- Every program --------------------------------------------------------------------------------------------------

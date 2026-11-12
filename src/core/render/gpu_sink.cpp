@@ -152,14 +152,17 @@ struct PipelineKey {
 };
 static_assert(sizeof(PipelineKey) == 62 && std::has_unique_object_representations_v<PipelineKey>);
 
-// What a material fixes of the combiner's fragment shader: the constants' values, and the generator count, projected
-// bits and channel count from which a pipeline's inputs are worked out for its mesh layout (combiner_inputs()).
-// Materials that differ only in what a draw gives, or in blend, cull or depth, share one.
+// What a material fixes of the combiner's shaders: the fragment's constants' values; the generator count, projected
+// bits and channel count from which a pipeline's inputs are worked out for its mesh layout (combiner_inputs()); and
+// the generators' and channels' words, as pack_combiner() packs them, from which its vertex side is lowered. Materials
+// that differ only in what a draw gives, or in blend, cull or depth, share one.
 struct Specialization {
     uint32_t constants[special_constants] = {}; // [special_inputs] is 0 here: a pipeline's key decides it
     uint32_t texgen_count = 0;
     uint32_t projected = 0;
     uint32_t channel_count = 0;
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {};        // MaterialMirror::texgens, 0 past the count
+    uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS] = {}; // MaterialMirror::channels, with their light masks
 
     bool operator==(const Specialization&) const = default;
 };
@@ -169,14 +172,16 @@ static_assert(std::has_unique_object_representations_v<Specialization>);
 constexpr uint32_t depth_compare_shift = 2, depth_compare_bits = 7u << depth_compare_shift;
 
 // The pipeline list's two tables (render/pipeline_list.hpp; rendering.md, Pipeline list). Table 0, specializations:
-// each one's words in order, little-endian, the constants, the generator count, the projected bits and the channel
-// count. Table 1, keys: a key's fields in order, little-endian, without its specialization, then a u16 naming it: 0
-// for a general key, n for one specialized by table 0's n-th record. Bump the version when a field changes meaning.
+// each one's words in order, little-endian, the constants, the generator count, the projected bits, the channel
+// count, the generators' words and the channels'. Table 1, keys: a key's fields in order, little-endian, without its
+// specialization, then a u16 naming it: 0 for a general key, n for one specialized by table 0's n-th record. Bump the
+// version when a field changes meaning.
 constexpr uint32_t list_specializations = 0, list_keys = 1;
 constexpr uint32_t key_record_size = 60;
-constexpr uint32_t specialization_words = special_constants + 3;
+constexpr uint32_t special_counts = special_constants + 3; // where the generators' words start
+constexpr uint32_t specialization_words = special_counts + SL_COMBINER_MAX_TEXGENS + SL_COMBINER_LIGHTING_CHANNELS;
 constexpr PipelineListHeader list_header{
-    10, 2, {{4 * specialization_words, specialization_slots}, {key_record_size + 2, pipeline_slots}, {}, {}}};
+    11, 2, {{4 * specialization_words, specialization_slots}, {key_record_size + 2, pipeline_slots}, {}, {}}};
 static_assert(sizeof(Specialization) == 4 * specialization_words);
 
 void encode_specialization(const Specialization& special, uint8_t* out) {
@@ -185,6 +190,10 @@ void encode_specialization(const Specialization& special, uint8_t* out) {
     sl_store_le32(out + 4 * special_constants, special.texgen_count);
     sl_store_le32(out + 4 * special_constants + 4, special.projected);
     sl_store_le32(out + 4 * special_constants + 8, special.channel_count);
+    for (uint32_t n = 0; n < SL_COMBINER_MAX_TEXGENS; ++n)
+        sl_store_le32(out + 4 * (special_counts + n), special.texgens[n]);
+    for (uint32_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i)
+        sl_store_le32(out + 4 * (special_counts + SL_COMBINER_MAX_TEXGENS + i), special.channels[i]);
 }
 
 void decode_specialization(const uint8_t* in, Specialization& special) {
@@ -193,6 +202,10 @@ void decode_specialization(const uint8_t* in, Specialization& special) {
     special.texgen_count = sl_load_le32(in + 4 * special_constants);
     special.projected = sl_load_le32(in + 4 * special_constants + 4);
     special.channel_count = sl_load_le32(in + 4 * special_constants + 8);
+    for (uint32_t n = 0; n < SL_COMBINER_MAX_TEXGENS; ++n)
+        special.texgens[n] = sl_load_le32(in + 4 * (special_counts + n));
+    for (uint32_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i)
+        special.channels[i] = sl_load_le32(in + 4 * (special_counts + SL_COMBINER_MAX_TEXGENS + i));
 }
 
 // The formats a window's image may have, which 2D layer pipelines are made for.
@@ -887,6 +900,8 @@ Specialization specialization_of(const MaterialMirror& material) {
     special.texgen_count = material.texgen_count;
     special.projected = material.projected;
     special.channel_count = material.channel_count;
+    std::memcpy(special.texgens, material.texgens, sizeof material.texgens);
+    std::memcpy(special.channels, material.channels, sizeof material.channels);
     return special;
 }
 
@@ -905,9 +920,9 @@ sl_combiner_unit unpack_unit(uint32_t w) {
 }
 
 // Whether a specialization read from a pipeline list is one a material could have made: its words read back into a
-// combiner, of matrix generators and unlit channels, which sl_material_create would take and which packs to the
-// same words. So a value out of range, a bit no field has, a word past its count and an inputs word not 0 are
-// refused; their constants would draw with values the shaders were never proved on.
+// combiner, its generators and channels too, which sl_material_create would take and which packs to the same words. So
+// a value out of range, a bit no field has, a word past its count and an inputs word not 0 are refused; their constants
+// would draw with values the shaders were never proved on.
 bool valid_specialization(const Specialization& special) {
     const uint32_t* const k = special.constants;
     const uint32_t flags = k[special_flags];
@@ -964,10 +979,26 @@ bool valid_specialization(const Specialization& special) {
     c.depth_format = static_cast<uint8_t>(k[special_depth_texture] >> 2 & 0xFFu);
     c.texgen_count = static_cast<uint8_t>(special.texgen_count);
     for (uint32_t n = 0; n < c.texgen_count; ++n) {
-        c.texgens[n].type = SL_TEXGEN_MATRIX;
-        c.texgens[n].projected = static_cast<uint8_t>(special.projected >> n & 1u);
+        const uint32_t w = special.texgens[n];
+        sl_combiner_texgen& t = c.texgens[n];
+        t.type = static_cast<uint8_t>(w & 3u);
+        t.source = static_cast<uint8_t>(w >> 2 & 15u);
+        t.projected = static_cast<uint8_t>(w >> 6 & 1u);
+        t.abc1 = static_cast<uint8_t>(w >> 7 & 1u);
+        t.normalize = static_cast<uint8_t>(w >> 8 & 1u);
+        t.light = static_cast<uint8_t>(w >> 9 & 0xFFu);
     }
     c.channel_count = static_cast<uint8_t>(special.channel_count);
+    for (uint32_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i) {
+        const uint32_t w = special.channels[i];
+        sl_combiner_lighting& l = c.lighting[i];
+        l.lit = static_cast<uint8_t>(w & 1u);
+        l.material_source = static_cast<uint8_t>(w >> 1 & 1u);
+        l.ambient_source = static_cast<uint8_t>(w >> 2 & 1u);
+        l.diffuse = static_cast<uint8_t>(w >> 3 & 3u);
+        l.attenuation = static_cast<uint8_t>(w >> 5 & 7u);
+        l.lights = static_cast<uint8_t>(w >> 8 & 0xFFu);
+    }
     if (!valid_combiner(c))
         return false;
     MaterialMirror m;

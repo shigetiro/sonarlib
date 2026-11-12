@@ -5164,9 +5164,9 @@ class SpecialScene {
         REQUIRE_EQ(n, draws);
     }
 
-    // The frame: every quad in one view. With `extra`, one more draw by it, off the target. It checks nothing
-    // itself, so a game thread can call it.
-    sl_result submit(sl_material extra = {0}) const {
+    // The frame: every quad in one view. With `extra` and `another`, one more draw by each, off the target. It
+    // checks nothing itself, so a game thread can call it.
+    sl_result submit(sl_material extra = {0}, sl_material another = {0}) const {
         sl_frame* frame = sl_frame_begin();
         if (!frame)
             return SL_ERROR_BUSY;
@@ -5184,11 +5184,13 @@ class SpecialScene {
             const sl_result drawn = sl_frame_draw(frame, v, &d);
             result = result != SL_OK ? result : drawn;
         }
-        if (extra.id) {
+        for (const sl_material m : {extra, another}) {
+            if (!m.id)
+                continue;
             sl_view_desc beside = view(0);
             beside.camera.view = Mat34::from_translation(Vec3{4.0f, 0.0f, 0.0f});
             d.mesh = meshes_[2];
-            d.material = extra;
+            d.material = m;
             const sl_result drawn = sl_frame_draw(frame, sl_frame_view(frame, &beside), &d);
             result = result != SL_OK ? result : drawn;
         }
@@ -5661,10 +5663,12 @@ namespace {
 
 // A pipeline list's file as its format lays it out (rendering.md, Pipeline list): "SLPL", the format, the key version
 // and the table count, each table's record size and count, the tables' records, and sl_hash64 of all before, seeded
-// "SLPL". The GPU sink's tables: 0, the specializations, 79 words each; 1, the keys, a key of 60 bytes, whose byte 7
-// is its combiner shader, and the specialization it names at 60, from 1, or 0.
+// "SLPL". The GPU sink's tables: 0, the specializations, 91 words each: 76 constants, the generator count, the
+// projected bits, the channel count, 8 generators' words and 4 channels'; 1, the keys, a key of 60 bytes, whose byte
+// 7 is its combiner shader, and the specialization it names at 60, from 1, or 0.
 struct ListFile {
     static constexpr uint64_t seed = 0x534c504c;
+    static constexpr uint32_t texgen_count = 76, projected = 77, channel_count = 78, texgens = 79, channels = 87;
     uint32_t format = 0, key_version = 0;
     std::vector<uint32_t> sizes;
     std::vector<std::vector<uint8_t>> tables;
@@ -5708,6 +5712,14 @@ struct ListFile {
             keys += named(n) == special;
         return keys;
     }
+    // The specialization record with generators, from 0: the generating material's.
+    uint32_t generating() {
+        uint32_t n = 0;
+        while (n < count(0) && word(n, texgen_count) == 0)
+            ++n;
+        REQUIRE(n < count(0));
+        return n;
+    }
 
     void write(const std::string& path) const {
         std::vector<uint8_t> bytes(16 + 8 * sizes.size());
@@ -5734,9 +5746,27 @@ std::vector<uint8_t> file_bytes(const std::string& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-// The list cases' first library, A: from no list, in a directory made new, the scene's frame and a plain material's
-// draw beside it, off the target, drawn by the specialized shaders, each waited for. Its counts and its picture; its
-// shutdown writes the list.
+// The list cases' generating material: a matrix generator from texture coordinates 0, projected and normalized, an
+// emboss generator from it toward light 2, and COLOR0 lit from the vertex's color by lights 0 and 2, clamped and by
+// spot, so that its record's generator and channel words are not 0. Its words as the record keeps them follow.
+sl_material generating() {
+    sl_combiner_desc c = stage_of(SL_CC_RASC, SL_CA_RASA);
+    c.texgen_count = 2;
+    c.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_TEXCOORD0, 1, 0, 1, 0};
+    c.texgens[1] = {SL_TEXGEN_EMBOSS, 0, 0, 0, 0, 2};
+    c.channel_count = 1;
+    c.lighting[0] = {1, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_REGISTER, 0x05, SL_DIFFUSE_CLAMP, SL_ATTENUATION_SPOT};
+    return classic(c);
+}
+constexpr uint32_t generating_texgens[2] = {SL_TEXGEN_FROM_TEXCOORD0 << 2 | 1u << 6 | 1u << 8,
+                                            SL_TEXGEN_EMBOSS | 2u << 9};
+constexpr uint32_t generating_channel =
+    1u | SL_CHANNEL_FROM_VERTEX << 1 | SL_DIFFUSE_CLAMP << 3 | SL_ATTENUATION_SPOT << 5 | 0x05u << 8;
+
+// The list cases' first library, A: from no list, in a directory made new, the scene's frame and beside it, off the
+// target, a plain material's draw and the generating material's, drawn by the specialized shaders, each waited for.
+// Its counts and its picture; its shutdown writes the list.
+constexpr uint32_t listed_keys = SpecialScene::keys + 1, listed_draws = SpecialScene::draws + 1;
 struct Listed {
     Special stats;
     std::vector<uint8_t> picture;
@@ -5747,11 +5777,11 @@ Listed list_scene(const std::string& path) {
     const SpecialScene scene;
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
-    REQUIRE_EQ(scene.submit(material()), SL_OK);
+    REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
     Listed listed{special(), target_pixels()};
-    REQUIRE_EQ(listed.stats.made, SpecialScene::keys);
-    REQUIRE_EQ(listed.stats.drawn, SpecialScene::draws);
+    REQUIRE_EQ(listed.stats.made, listed_keys);
+    REQUIRE_EQ(listed.stats.drawn, listed_draws);
     return listed;
 }
 
@@ -5764,6 +5794,21 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
     const std::vector<uint8_t> file = file_bytes(path);
     REQUIRE(!file.empty());
     {
+        // The generating material's record keeps its generators and channels; the others' are 0.
+        ListFile list(path);
+        const uint32_t g = list.generating();
+        for (uint32_t n = 0; n < list.count(0); ++n) {
+            const bool gen = n == g;
+            CHECK_EQ(list.word(n, ListFile::texgen_count), gen ? 2u : 0u);
+            CHECK_EQ(list.word(n, ListFile::projected), gen ? 3u : 0u);
+            CHECK_EQ(list.word(n, ListFile::channel_count), gen ? 1u : 0u);
+            for (uint32_t t = 0; t < SL_COMBINER_MAX_TEXGENS; ++t)
+                CHECK_EQ(list.word(n, ListFile::texgens + t), gen && t < 2 ? generating_texgens[t] : 0u);
+            for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
+                CHECK_EQ(list.word(n, ListFile::channels + c), gen && c == 0 ? generating_channel : 0u);
+        }
+    }
+    {
         // At init the general pipelines are made, and the specialized ones held for specialized shaders.
         Library lib(SL_RENDER_SINK_GPU, path.c_str());
         const Special init = special();
@@ -5773,7 +5818,7 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
         const SpecialScene scene;
 
         // Off: the general shader draws the frame, and they stay held.
-        REQUIRE_EQ(scene.submit(material()), SL_OK);
+        REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         const Special off = special();
         CHECK_EQ(off.drawn, 0u);
@@ -5795,10 +5840,10 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
 
         // The frame then drawn: every classic draw by a specialized pipeline, none made at its submit, and A's
         // picture.
-        REQUIRE_EQ(scene.submit(material()), SL_OK);
+        REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         const Special drawn = special();
-        CHECK_EQ(drawn.drawn, SpecialScene::draws);
+        CHECK_EQ(drawn.drawn, listed_draws);
         CHECK_EQ(drawn.unspecialized, 0u);
         CHECK_EQ(drawn.made, a.stats.made);
         CHECK_EQ(drawn.making, 0u);
@@ -5807,6 +5852,38 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
     }
     // The list was current: the shutdown left A's.
     CHECK(file_bytes(path) == file);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("gpu render: a list of key version 10 is not read, and the run writes version 11") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_version";
+    const std::string path = (dir / "pipelines.slpc").string();
+    const Listed a = list_scene(path);
+    ListFile list(path);
+    REQUIRE_EQ(list.key_version, 11u);
+    list.key_version = 10;
+    list.write(path);
+    {
+        // Nothing is read: the frame's pipelines are made at its submit, and draw A's picture.
+        Library lib(SL_RENDER_SINK_GPU, path.c_str());
+        const Special init = special();
+        CHECK_EQ(init.warmed, 0u);
+        CHECK_EQ(init.making, 0u);
+        const SpecialScene scene;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK(target_pixels() == a.picture);
+        const Special drawn = special();
+        CHECK_EQ(drawn.made, a.stats.made);
+        CHECK_EQ(drawn.listed, 0u);
+        CHECK_EQ(drawn.drawn, listed_draws);
+    }
+    // Its shutdown wrote version 11 with every key.
+    const ListFile rewritten(path);
+    CHECK_EQ(rewritten.key_version, 11u);
+    CHECK_EQ(rewritten.count(1), a.stats.pipelines + a.stats.made);
     std::filesystem::remove_all(dir);
 }
 
@@ -5841,9 +5918,9 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
     const Listed a = list_scene(path);
     const ListFile list(path);
     REQUIRE_EQ(list.format, 2u);
-    REQUIRE_EQ(list.key_version, 10u);
+    REQUIRE_EQ(list.key_version, 11u);
     REQUIRE_EQ(list.sizes.size(), size_t{2});
-    REQUIRE_EQ(list.sizes[0], 316u);
+    REQUIRE_EQ(list.sizes[0], 364u);
     REQUIRE_EQ(list.sizes[1], 62u);
     REQUIRE_EQ(list.count(1), a.stats.pipelines + a.stats.made);
 
@@ -5884,6 +5961,22 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
              l.set_word(0, 2, 1);
              return Refused{l.naming(1), 0};
          }},
+        {"a generator's word past the count",
+         [](ListFile& l) {
+             l.set_word(0, ListFile::texgens + 7, 1);
+             return Refused{l.naming(1), 0};
+         }},
+        {"a channel's attenuation of 3",
+         [](ListFile& l) {
+             l.set_word(0, ListFile::channels + 3, l.word(0, ListFile::channels + 3) | 3u << 5);
+             return Refused{l.naming(1), 0};
+         }},
+        {"an emboss generator 0, which has no earlier one",
+         [](ListFile& l) {
+             const uint32_t g = l.generating();
+             l.set_word(g, ListFile::texgens, (l.word(g, ListFile::texgens) & ~3u) | SL_TEXGEN_EMBOSS);
+             return Refused{l.naming(static_cast<uint16_t>(g + 1)), 0};
+         }},
         {"a specialized number on a key without a combiner",
          [&](ListFile& l) {
              l.name(key_of(l, 0, false), 1);
@@ -5919,11 +6012,11 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
             const SpecialScene scene;
             REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
             REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
-            REQUIRE_EQ(scene.submit(material()), SL_OK);
+            REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
             REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
             CHECK(target_pixels() == a.picture);
             const Special drawn = special();
-            CHECK_EQ(drawn.drawn, SpecialScene::draws);
+            CHECK_EQ(drawn.drawn, listed_draws);
             CHECK_EQ(drawn.made, a.stats.made);
             CHECK_EQ(drawn.listed, a.stats.made - refused.specialized);
             CHECK_EQ(drawn.pipelines, a.stats.pipelines);

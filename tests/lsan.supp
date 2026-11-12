@@ -2,3 +2,8 @@
 
 # libdbus, which SDL3's video subsystem loads on Linux, keeps the messages of its bus connection after SDL quits.
 leak:libdbus-1.so
+
+# The window surface's vsync probe has SDL back the surface with a renderer, which on the offscreen driver loads
+# Mesa's EGL through glvnd; Mesa keeps its drm device list, and its module is unloaded at quit, so the frames have no
+# names. The probe makes only SDL calls.
+leak:sonar::platform::surface_swap_modes

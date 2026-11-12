@@ -153,6 +153,23 @@ if(TARGET sonar_import)
         add_dependencies(core_fs_package sl-package)
     endif()
 endif()
+# The timestamp tool's analysis (tools/gpu_timestamps/gpu_timestamps.py), on the fixed rows in data/gpu_timestamps/.
+if(TARGET sl_gpu_timestamps)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(NOT Python3_Interpreter_FOUND)
+        message(STATUS "gpu_timestamps_analyze: no test, since Python 3 is not found")
+    else()
+        sl_add_test(gpu_timestamps_analyze TIER unit SOURCES unit/tools/gpu_timestamps_test.cpp)
+    endif()
+    if(TARGET gpu_timestamps_analyze)
+        target_include_directories(gpu_timestamps_analyze PRIVATE unit/core)
+        target_compile_definitions(gpu_timestamps_analyze PRIVATE
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_timestamps_analyze"
+            SL_TEST_PYTHON="${Python3_EXECUTABLE}"
+            SL_TEST_GPU_TIMESTAMPS="${PROJECT_SOURCE_DIR}/tools/gpu_timestamps/gpu_timestamps.py"
+            SL_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/gpu_timestamps")
+    endif()
+endif()
 sl_add_test(core_input_profile TIER unit SOURCES unit/core/input_profile_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_input TIER unit SOURCES unit/core/input_test.cpp unit/core/input_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_record TIER unit SOURCES unit/core/record_test.cpp LIBRARIES sonar_core_internal)
@@ -277,6 +294,20 @@ if(SONAR_WITH_SDL3)
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
         endif()
     endforeach()
+    # The timestamp tool's layer under a real device: the test runs with it as an instance layer, writing its rows
+    # below the build directory.
+    if(TARGET sl_gpu_timestamps)
+        sl_add_test(gpu_timestamps_layer TIER gpu SOURCES gpu/gpu_timestamps_test.cpp LIBRARIES sonar_gpu)
+    endif()
+    if(TARGET gpu_timestamps_layer)
+        add_dependencies(gpu_timestamps_layer sl_gpu_timestamps)
+        set_tests_properties(gpu_timestamps_layer PROPERTIES RUN_SERIAL ON ENVIRONMENT
+            "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
+        set_property(TEST gpu_timestamps_layer APPEND PROPERTY ENVIRONMENT
+            "VK_ADD_LAYER_PATH=$<TARGET_FILE_DIR:sl_gpu_timestamps>"
+            "VK_INSTANCE_LAYERS=VK_LAYER_SONAR_gpu_timestamps"
+            "GPU_TIMESTAMPS_OUT=${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_timestamps_layer/rows")
+    endif()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
     # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver (validation.md, gpu tier).
     if((TEST gpu_present OR TEST gpu_material_ir_lavapipe) AND CMAKE_SYSTEM_NAME STREQUAL "Linux")

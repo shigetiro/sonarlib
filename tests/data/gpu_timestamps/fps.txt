@@ -1,0 +1,7 @@
+gpu_timestamps: NVIDIA GeForce RTX 3090, 1.000 ns a tick, writing rows
+fps 90 tick 100
+fps 100 tick 700
+fps 101 tick 760
+noise fps 500 tick 800
+fps 99 tick 820
+fps many tick 900

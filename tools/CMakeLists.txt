@@ -43,5 +43,8 @@ add_library(sonar::import ALIAS sonar_import)
 target_include_directories(sonar_import PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/import/include")
 target_link_libraries(sonar_import PUBLIC sonar::base PRIVATE sonar::fmt_disc sonar_core_internal)
 sl_target_defaults(sonar_import)
+# gpu_timestamps: a program's GPU time by the GPU's own clock, a Vulkan layer and its analysis (validation.md,
+# Measured runs). Linux only.
+add_subdirectory(gpu_timestamps)
 # sl-shader-cross (shader_cross/) is not built here. cmake/SonarShaders.cmake builds it as a separate project, so it
 # gets the pinned SPIRV-Cross and none of this build's flags.

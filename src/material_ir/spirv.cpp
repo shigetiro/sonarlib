@@ -135,8 +135,9 @@ class Writer {
 };
 
 void Writer::put(Vector<uint32_t>& to, spv::Op op, std::span<const uint32_t> operands) {
+    // push_back grows the words geometrically; a failed one fails the whole write, so a partial put does no harm.
     const auto count = static_cast<uint32_t>(operands.size() + 1);
-    if (!to.reserve(to.size() + count) || !to.push_back(count << 16 | word(op))) {
+    if (!to.push_back(count << 16 | word(op))) {
         ok_ = false;
         return;
     }

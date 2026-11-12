@@ -8,9 +8,11 @@
 // gpu_start and gpu_end are the device's timestamps in nanoseconds, exact integers; cpu_record_ns is the time from its
 // begin to its end on the CPU; thread is the recording thread's name. Rows are written as their timestamps are read,
 // so not in seq's order: each begin reads the slots begun read_soon and read_late command buffers before it, without
-// waiting, and a slot not yet read is read when it is reused and when its device is destroyed. The file is flushed
-// every flush_rows rows or flush_ns of the CPU's time, so a program that ends without destroying its device (one that
-// ends with _Exit) loses only its last few hundred rows. A command buffer that was begun and never ran writes no row.
+// waiting; each wait for the GPU that returns VK_SUCCESS (vkWaitForFences, vkQueueWaitIdle, vkDeviceWaitIdle) reads,
+// without waiting, every slot still unread of the last read_late, then flushes the file; and a slot not yet read is
+// read when it is reused and when its device is destroyed. The file is also flushed every flush_rows rows or flush_ns
+// of the CPU's time. So a program that ends without destroying its device (one that ends with _Exit) loses only what
+// it ran after its last wait. A command buffer that was begun and never ran writes no row.
 // Without GPU_TIMESTAMPS_OUT the layer passes every call through and stamps nothing. Linux only; never installed.
 #define _GNU_SOURCE
 #include <vulkan/vk_layer.h>
@@ -73,11 +75,15 @@ typedef struct Device {
     PFN_vkGetQueryPoolResults results;
     PFN_vkCreateQueryPool create_queries;
     PFN_vkDestroyQueryPool destroy_queries;
+    PFN_vkWaitForFences wait_fences;
+    PFN_vkQueueWaitIdle queue_wait_idle;
+    PFN_vkDeviceWaitIdle device_wait_idle;
     VkQueryPool queries; // VK_NULL_HANDLE: nothing stamped on this device
     double period;       // nanoseconds a tick
     uint32_t valid_bits[max_families];
     Slot* slot;
-    uint64_t lost; // begun and never ran, or read too late
+    uint64_t lost;   // begun and never ran, or read too late
+    uint64_t unread; // no slot of this device begun before this seq is still unread
 } Device;
 
 // A command buffer the program allocated: its device and family, and its slot while it records.
@@ -208,6 +214,80 @@ static void read_slot(Device* d, uint32_t s, int last) {
     slot->seq = 0;
 }
 
+static void flush_rows_now(uint64_t now) {
+    fflush(out);
+    rows_flushed = rows;
+    flushed_at = now;
+}
+
+// After a wait for the GPU returned: reads, without waiting, every slot of this device still unread among the last
+// read_late command buffers begun, from the oldest it had not read, and flushes what it wrote. Under the lock.
+static void read_ran(Device* d) {
+    if (d->queries == VK_NULL_HANDLE)
+        return;
+    const uint64_t oldest = seq_next > read_late ? seq_next - read_late + 1 : 1;
+    const uint64_t before = rows;
+    uint64_t unread = 0;
+    for (uint64_t q = d->unread > oldest ? d->unread : oldest; q <= seq_next; ++q) {
+        const uint32_t s = (uint32_t)(q % slots);
+        if (d->slot[s].seq != q)
+            continue; // read, or another device's
+        read_slot(d, s, 0);
+        if (unread == 0 && d->slot[s].seq == q)
+            unread = q; // not run yet, or still recording
+    }
+    d->unread = unread != 0 ? unread : seq_next + 1;
+    if (out != NULL && rows != before)
+        flush_rows_now(now_ns());
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL l_wait_fences(VkDevice device, uint32_t count, const VkFence* fences,
+                                                    VkBool32 all, uint64_t timeout) {
+    pthread_mutex_lock(&lock);
+    Device* d = find_device(key_of(device));
+    pthread_mutex_unlock(&lock);
+    if (d == NULL)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const VkResult result = d->wait_fences(device, count, fences, all, timeout);
+    if (result == VK_SUCCESS) {
+        pthread_mutex_lock(&lock);
+        read_ran(d);
+        pthread_mutex_unlock(&lock);
+    }
+    return result;
+}
+
+// A queue shares its device's dispatch table, so its key finds the device.
+static VKAPI_ATTR VkResult VKAPI_CALL l_queue_wait_idle(VkQueue queue) {
+    pthread_mutex_lock(&lock);
+    Device* d = find_device(key_of(queue));
+    pthread_mutex_unlock(&lock);
+    if (d == NULL)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const VkResult result = d->queue_wait_idle(queue);
+    if (result == VK_SUCCESS) {
+        pthread_mutex_lock(&lock);
+        read_ran(d);
+        pthread_mutex_unlock(&lock);
+    }
+    return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL l_device_wait_idle(VkDevice device) {
+    pthread_mutex_lock(&lock);
+    Device* d = find_device(key_of(device));
+    pthread_mutex_unlock(&lock);
+    if (d == NULL)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const VkResult result = d->device_wait_idle(device);
+    if (result == VK_SUCCESS) {
+        pthread_mutex_lock(&lock);
+        read_ran(d);
+        pthread_mutex_unlock(&lock);
+    }
+    return result;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL l_begin(VkCommandBuffer cb, const VkCommandBufferBeginInfo* info) {
     pthread_mutex_lock(&lock);
     Device* d = find_device(key_of(cb));
@@ -234,11 +314,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL l_begin(VkCommandBuffer cb, const VkComman
     slot->seq = seq;
     slot->cpu_begin = now_ns();
     if (out != NULL && rows != rows_flushed &&
-        (rows - rows_flushed >= flush_rows || slot->cpu_begin - flushed_at >= flush_ns)) {
-        fflush(out);
-        rows_flushed = rows;
-        flushed_at = slot->cpu_begin;
-    }
+        (rows - rows_flushed >= flush_rows || slot->cpu_begin - flushed_at >= flush_ns))
+        flush_rows_now(slot->cpu_begin);
     slot->cpu_end = slot->cpu_begin;
     const uint32_t bits = d->valid_bits[buffer->family];
     slot->mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
@@ -426,6 +503,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL l_create_device(VkPhysicalDevice physical,
     LOAD(results, PFN_vkGetQueryPoolResults, "vkGetQueryPoolResults");
     LOAD(create_queries, PFN_vkCreateQueryPool, "vkCreateQueryPool");
     LOAD(destroy_queries, PFN_vkDestroyQueryPool, "vkDestroyQueryPool");
+    LOAD(wait_fences, PFN_vkWaitForFences, "vkWaitForFences");
+    LOAD(queue_wait_idle, PFN_vkQueueWaitIdle, "vkQueueWaitIdle");
+    LOAD(device_wait_idle, PFN_vkDeviceWaitIdle, "vkDeviceWaitIdle");
 #undef LOAD
 
     VkPhysicalDeviceProperties properties;
@@ -572,6 +652,9 @@ static PFN_vkVoidFunction device_hook(const char* name) {
         {"vkFreeCommandBuffers", (PFN_vkVoidFunction)l_free},
         {"vkBeginCommandBuffer", (PFN_vkVoidFunction)l_begin},
         {"vkEndCommandBuffer", (PFN_vkVoidFunction)l_end},
+        {"vkWaitForFences", (PFN_vkVoidFunction)l_wait_fences},
+        {"vkQueueWaitIdle", (PFN_vkVoidFunction)l_queue_wait_idle},
+        {"vkDeviceWaitIdle", (PFN_vkVoidFunction)l_device_wait_idle},
     };
     for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; ++i)
         if (strcmp(name, hooks[i].name) == 0)

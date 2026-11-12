@@ -295,12 +295,17 @@ if(SONAR_WITH_SDL3)
         endif()
     endforeach()
     # The timestamp tool's layer under a real device: the test runs with it as an instance layer, writing its rows
-    # below the build directory.
+    # below the build directory, and runs a child that ends with _Exit under it too.
     if(TARGET sl_gpu_timestamps)
         sl_add_test(gpu_timestamps_layer TIER gpu SOURCES gpu/gpu_timestamps_test.cpp LIBRARIES sonar_gpu)
     endif()
     if(TARGET gpu_timestamps_layer)
-        add_dependencies(gpu_timestamps_layer sl_gpu_timestamps)
+        add_executable(gpu_timestamps_exit gpu/gpu_timestamps_exit.cpp)
+        sl_target_defaults(gpu_timestamps_exit)
+        target_link_libraries(gpu_timestamps_exit PRIVATE sonar_gpu)
+        target_compile_definitions(gpu_timestamps_layer PRIVATE
+            SL_TEST_TIMESTAMPS_EXIT="$<TARGET_FILE:gpu_timestamps_exit>")
+        add_dependencies(gpu_timestamps_layer sl_gpu_timestamps gpu_timestamps_exit)
         set_tests_properties(gpu_timestamps_layer PROPERTIES RUN_SERIAL ON ENVIRONMENT
             "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1;TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp")
         set_property(TEST gpu_timestamps_layer APPEND PROPERTY ENVIRONMENT

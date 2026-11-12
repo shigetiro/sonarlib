@@ -320,7 +320,7 @@ The module gives each time's count, total, maximum and median, the median over t
 | Heap allocations per presented frame | Zero, checked by an allocation-counting hook |
 | Classic draws by the general shader after warm-up in a port replay | Zero, until M6 step 16f deletes it |
 | Presents that wait for a pipeline after warm-up in a port replay | Zero, from M6 step 16f; a first run's waits published |
-| The title demo's GPU time per million pixels drawn, render scales 1 to 5, on the reference host | At most 36 µs, from M6 step 16c |
+| The title demo's GPU time per million pixels drawn, render scales 1 to 5, on the reference host | At most 28 µs, from M6 step 16c; 32.2 µs after 16a |
 | Pipeline compiles that block a frame | Zero |
 | Audio callback | Under 25% of its period |
 

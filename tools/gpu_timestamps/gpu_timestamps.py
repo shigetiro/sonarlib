@@ -14,8 +14,8 @@
 # The program's arguments may name {size} (WxH), {cap} (the frame limit, 0 uncapped), {pacing} (limiter, or immediate
 # with cap 0), {scale} (scales only) and {user} (a fresh directory each run). The program must print a stderr line
 # beginning "fps <n> tick <t>" each second of the host's time, or, for scales, a stdout line holding "frames <n>",
-# the frames it measured. SDL_VIDEO_DRIVER=offscreen and SDL_AUDIO_DRIVER=dummy are always set, so nothing opens on
-# the desktop.
+# the frames it measured, "frames" a word of its own. SDL_VIDEO_DRIVER=offscreen and SDL_AUDIO_DRIVER=dummy are
+# always set, so nothing opens on the desktop.
 #
 # The analysis (16c's spec, The measurement):
 #   - rows of six fields from the counted threads (every thread, or those whose names begin with a --threads prefix),
@@ -48,7 +48,8 @@ SCALES = (1, 3, 5)
 SCALE_PIXELS = 640 * 480  # a measured run draws 640 x 480 times its scale
 MAX_DURATION_NS = 10**8
 FPS_LINE = re.compile(r"fps (\d+(?:\.\d+)?) tick (\d+)")
-FRAMES = re.compile(r"\bframes (\d+)")
+# "frames" a word of its own: the port's play line, before its measure line, holds "refused-frames 0".
+FRAMES = re.compile(r"(?<!\S)frames (\d+)")
 SUBSTITUTED = ("{size}", "{cap}", "{pacing}", "{scale}", "{user}")
 
 

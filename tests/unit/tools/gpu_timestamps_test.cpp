@@ -17,7 +17,8 @@
 //     1144.4 us over 11 ms is 10.40%, 1040.4 us a frame.
 // The fps lines from tick 700 are 100, 101 and 99, so fps is 100; from tick 0, 90 too, so 99.5. By frames, every row
 // counts: of all 41 the limit is again 330 us, the three of 1 ms are dropped, and 2056.4 us over 200 frames is
-// 10.3 us a frame.
+// 10.3 us a frame. scales runs measured_run.py beside them in place of the port, which writes the same rows and prints
+// a play line holding "refused-frames 0" before its measure line's "frames 200", so every run gives those figures.
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
@@ -54,6 +55,22 @@ Run analyze(const TempDir& tmp, const std::string& options) {
     const std::string err = tmp / "analyze.err";
     const std::string command = quoted(SL_TEST_PYTHON) + " -I " + quoted(SL_TEST_GPU_TIMESTAMPS) + " analyze " +
                                 quoted(data + "/rows.txt") + " " + options + " > " + quoted(out) + " 2> " + quoted(err);
+    Run run;
+    run.status = std::system(command.c_str());
+    run.out = read_host_file(out);
+    run.err = read_host_file(err);
+    return run;
+}
+
+// scales at render scales 1 and 3, a run each, of measured_run.py.
+Run scales(const TempDir& tmp) {
+    const std::string data = SL_TEST_DATA_DIR;
+    const std::string out = tmp / "scales.out";
+    const std::string err = tmp / "scales.err";
+    const std::string command = quoted(SL_TEST_PYTHON) + " -I " + quoted(SL_TEST_GPU_TIMESTAMPS) +
+                                " scales --scales 1,3 --runs 1 --work " + quoted(tmp / "work") + " -- " +
+                                quoted(SL_TEST_PYTHON) + " -I " + quoted(data + "/measured_run.py") + " {scale} > " +
+                                quoted(out) + " 2> " + quoted(err);
     Run run;
     run.status = std::system(command.c_str());
     run.out = read_host_file(out);
@@ -129,4 +146,33 @@ TEST_CASE("analyze refuses without fps lines or frames, and fps lines with none 
     CHECK(run.status != 0);
     CHECK_EQ(run.err,
              "gpu_timestamps: " + std::string(SL_TEST_DATA_DIR) + "/fps.txt holds no fps line from tick 901\n");
+}
+
+TEST_CASE("scales reads a measured run's frames from its measure line, not from a word that ends in frames") {
+    TempDir tmp("scales");
+    const Run run = scales(tmp);
+    CHECK_EQ(run.status, 0);
+    CHECK_EQ(run.err, std::string());
+    CHECK_EQ(run.out.rfind("scale 1  0.307 Mpx  frames 200  ", 0), size_t{0});
+    CHECK(run.out.find("\nscale 3  2.765 Mpx  frames 200  ") != std::string::npos);
+    const size_t summary = run.out.find("\nall threads:\n");
+    CHECK(summary != std::string::npos);
+    if (summary == std::string::npos)
+        return;
+    CHECK_EQ(run.out.substr(summary), std::string("\nall threads:\n"
+                                                  "  scale 1  0.307 Mpx  GPU/frame 10.3 us, mean 10.3\n"
+                                                  "  scale 3  2.765 Mpx  GPU/frame 10.3 us, mean 10.3\n"
+                                                  "  per million pixels 0.0 us, fixed 10.3 us (scale to scale: 0.0)\n"
+                                                  "\nOSThread:\n"
+                                                  "  scale 1  0.307 Mpx  GPU/frame 0.0 us, mean 0.0\n"
+                                                  "  scale 3  2.765 Mpx  GPU/frame 0.0 us, mean 0.0\n"
+                                                  "  per million pixels 0.0 us, fixed 0.0 us (scale to scale: 0.0)\n"
+                                                  "\nac_port:\n"
+                                                  "  scale 1  0.307 Mpx  GPU/frame 9.9 us, mean 9.9\n"
+                                                  "  scale 3  2.765 Mpx  GPU/frame 9.9 us, mean 9.9\n"
+                                                  "  per million pixels 0.0 us, fixed 9.9 us (scale to scale: 0.0)\n"
+                                                  "\nsonar-job-0:\n"
+                                                  "  scale 1  0.307 Mpx  GPU/frame 0.4 us, mean 0.4\n"
+                                                  "  scale 3  2.765 Mpx  GPU/frame 0.4 us, mean 0.4\n"
+                                                  "  per million pixels 0.0 us, fixed 0.4 us (scale to scale: 0.0)\n"));
 }

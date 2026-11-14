@@ -242,6 +242,14 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
+    # The blend between ticks on the GPU against the CPU's, byte for byte (step 16e), through the sink's test hook. On
+    # Linux again with lavapipe as the only driver, so a second compiler's code gives the same bytes.
+    if(SONAR_BUILD_SHADERS)
+        sl_add_test(gpu_blend TIER gpu SOURCES gpu/blend_test.cpp LIBRARIES sonar_core_internal)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            sl_add_test(gpu_blend_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_blend>)
+        endif()
+    endif()
     sl_add_test(gpu_gx_textures TIER gpu SOURCES gpu/gx_texture_test.cpp LIBRARIES sonar::fmt_gx sonar::kit_emu64)
     # JUTResFont's glyphs through the jsys kit (step 14e), against values worked by hand at RGBA8 and RGBA6.
     sl_add_test(gpu_jsys_text TIER gpu SOURCES gpu/jsys_text_test.cpp LIBRARIES sonar::kit_jsys)
@@ -299,9 +307,9 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_device gpu_goldens gpu_gx_textures gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe
-             gpu_material_lowering gpu_material_lowering_lavapipe gpu_measure gpu_present gpu_render
-             gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
+    foreach(test gpu_blend gpu_blend_lavapipe gpu_device gpu_goldens gpu_gx_textures gpu_jsys_text gpu_material_ir
+             gpu_material_ir_lavapipe gpu_material_lowering gpu_material_lowering_lavapipe gpu_measure gpu_present
+             gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -339,6 +347,12 @@ if(SONAR_WITH_SDL3)
                 endif()
             endif()
         endforeach()
+        # The blend's variant names lavapipe's ICD as the only one even where it is missing: no driver loads, and it
+        # fails instead of running on another device.
+        if(TEST gpu_blend_lavapipe)
+            set_property(TEST gpu_blend_lavapipe APPEND PROPERTY ENVIRONMENT
+                "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SONAR_GPU_TEST_VIDEO_DRIVER=offscreen")
+        endif()
         if(SONAR_LAVAPIPE_ICD AND TEST gpu_present)
             set_property(TEST gpu_present APPEND PROPERTY ENVIRONMENT "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD}")
             # The goldens render there too, a display of theirs being a virtual window.

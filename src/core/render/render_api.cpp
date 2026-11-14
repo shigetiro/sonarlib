@@ -79,6 +79,11 @@ void render_tick_boundary(uint64_t sim_ns, bool latch) {
         r->tick(sim_ns, latch);
 }
 
+bool render_presented(render::Presented& out) {
+    Use r;
+    return r && r->presented(out);
+}
+
 void render_hold_whole_scale(bool hold) {
     if (Use r; r)
         r->hold_whole_scale(hold);

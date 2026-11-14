@@ -8,7 +8,11 @@
 
 SL_EXTERN_C_BEGIN
 
-typedef enum sl_shader_blob_stage { SL_SHADER_BLOB_VERTEX = 0, SL_SHADER_BLOB_FRAGMENT = 1 } sl_shader_blob_stage;
+typedef enum sl_shader_blob_stage {
+    SL_SHADER_BLOB_VERTEX = 0,
+    SL_SHADER_BLOB_FRAGMENT = 1,
+    SL_SHADER_BLOB_COMPUTE = 2 /* SPIR-V, DXIL and MSL only: GLSL 330 and ESSL 300 have no compute */
+} sl_shader_blob_stage;
 
 typedef enum sl_shader_blob_format {
     SL_SHADER_BLOB_SPIRV = 0, /* SPIR-V 1.0 for Vulkan 1.0; little-endian 32-bit words, 4-byte aligned */
@@ -19,15 +23,19 @@ typedef enum sl_shader_blob_format {
     SL_SHADER_BLOB_FORMAT_COUNT = 5
 } sl_shader_blob_format;
 
-/* What one shader stage binds, counted the way SDL_GPUShaderCreateInfo counts it. Slots are numbered from 0 in
-   each kind. The HLSL declares them in SDL_GPU's registers: vertex shaders use t[n] and s[n] in space0 and b[n]
-   in space1; fragment shaders use space2 and space3. In t, sampled textures come first, then storage textures,
-   then storage buffers. */
+/* What one shader stage binds, counted the way SDL_GPUShaderCreateInfo and SDL_GPUComputePipelineCreateInfo count
+   it. Slots are numbered from 0 in each kind. The HLSL declares them in SDL_GPU's registers: vertex shaders use
+   t[n] and s[n] in space0 and b[n] in space1; fragment shaders use space2 and space3; compute shaders use t[n] and
+   s[n] in space0, u[n] in space1 and b[n] in space2. In t, sampled textures come first, then storage textures, then
+   storage buffers; in u, storage textures come first, then storage buffers. */
 typedef struct sl_shader_blob_resources {
-    uint32_t samplers;         /* texture and sampler pairs: t[n] with s[n] */
-    uint32_t storage_textures; /* read-only storage textures */
-    uint32_t storage_buffers;  /* read-only storage buffers */
-    uint32_t uniform_buffers;  /* cbuffers: b[n] */
+    uint32_t samplers;               /* texture and sampler pairs: t[n] with s[n] */
+    uint32_t storage_textures;       /* read-only storage textures */
+    uint32_t storage_buffers;        /* read-only storage buffers */
+    uint32_t uniform_buffers;        /* cbuffers: b[n] */
+    uint32_t write_storage_textures; /* compute only: read-write storage textures, u[n] */
+    uint32_t write_storage_buffers;  /* compute only: read-write storage buffers, u[n] after the textures */
+    uint32_t threads[3];             /* compute only: a group's threads in x, y and z, as numthreads declares */
 } sl_shader_blob_resources;
 
 /* One compiled form of a shader. data is never NULL. Source formats (MSL, GLSL, ESSL) are text with a NUL after

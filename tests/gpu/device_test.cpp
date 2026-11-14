@@ -628,7 +628,7 @@ TEST_CASE("gpu: bad descriptors are refused") {
     // A compiled shader's set with only a source format, which the sdlgpu backend does not take, and one with no
     // blobs.
     const sl_shader_blob glsl = {SL_SHADER_BLOB_GLSL, "main", reinterpret_cast<const uint8_t*>("void main() {}"), 14};
-    sl_shader_blob_set set = {"glsl_only.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 0}, &glsl, 1};
+    sl_shader_blob_set set = {"glsl_only.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 0, 0, 0, {0, 0, 0}}, &glsl, 1};
     CHECK(gpu::create_shader(*device, set) == nullptr);
     set.blob_count = 0;
     CHECK(gpu::create_shader(*device, set) == nullptr);

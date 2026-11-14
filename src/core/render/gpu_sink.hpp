@@ -47,4 +47,21 @@ struct NativeHook {
 // Null clears it. Main thread.
 void set_native_hook(const NativeHook* hook);
 
+// The tests' hook into the blend between ticks (docs/steps/m6-16e.md, Proof), which no build of a port sets: it keeps
+// a sink's blend on the CPU, and is told each present's records and transforms as the GPU drew them, so the two
+// paths are compared byte for byte. A sink takes the hook set when it is made, as set_native_hook's.
+struct BlendHook {
+    bool cpu = false; // blend on the CPU though the device could on the GPU
+    void* user = nullptr;
+    // A present's records (its rows, table and commands), its transforms (96 bytes each: world then normal rows) and
+    // with motion vectors its previous transforms (48 bytes each), read back after it was drawn, each null with size
+    // 0 when it has none; for a window's 2D layer (layer true) the records alone, told at the next present. gpu: the
+    // GPU blended them. Main thread. Null: not told, and nothing is read back.
+    void (*presented)(void* user, bool layer, bool gpu, const void* records, size_t records_size,
+                      const void* transforms, size_t transforms_size, const void* previous,
+                      size_t previous_size) = nullptr;
+};
+// Null clears it. Main thread.
+void set_blend_hook(const BlendHook* hook);
+
 } // namespace sonar::render

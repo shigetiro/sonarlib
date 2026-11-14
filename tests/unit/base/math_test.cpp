@@ -182,6 +182,114 @@ TEST_CASE("slerp takes the shorter arc") {
     CHECK_NEAR(angle_between(zero, mid), 0.5e-3f, 1e-5);
 }
 
+namespace {
+
+// slerp in double from the same float inputs, on the path the float blend took.
+Quat slerp_double(const Quat& a, const Quat& b, float t, bool nlerp_path) {
+    const double qa[4] = {a.x, a.y, a.z, a.w};
+    double qb[4] = {b.x, b.y, b.z, b.w};
+    double c = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (c < 0.0) {
+        c = -c;
+        for (double& v : qb)
+            v = -v;
+    }
+    double r[4];
+    if (nlerp_path) {
+        double len_sq = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            r[i] = qa[i] * (1.0 - t) + qb[i] * t;
+            len_sq += r[i] * r[i];
+        }
+        for (double& v : r)
+            v /= std::sqrt(len_sq);
+    } else {
+        const double theta = std::acos(c);
+        const double wa = std::sin((1.0 - t) * theta) / std::sin(theta);
+        const double wb = std::sin(t * theta) / std::sin(theta);
+        for (int i = 0; i < 4; ++i)
+            r[i] = qa[i] * wa + qb[i] * wb;
+    }
+    return {static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]), static_cast<float>(r[3])};
+}
+
+} // namespace
+
+TEST_CASE("the rotation blend is within 2 ulps of a double slerp") {
+    // Any pair, pairs on both sides of the nlerp threshold, and pairs a quarter turn apart or less, each sign.
+    Random rng;
+    const double ulp = 0x1p-23;
+    double worst[2] = {0.0, 0.0};
+    int count[2] = {0, 0};
+    for (int i = 0; i < 100000; ++i) {
+        const Quat a = rng.rotation();
+        const float angle = i % 3 == 0   ? rng.range(-pi, pi)
+                            : i % 3 == 1 ? rng.range(0.03f, 0.034f)
+                                         : rng.range(0.0f, 0.1f);
+        Quat b = a * Quat::from_axis_angle(rng.vec(-1.0f, 1.0f), angle);
+        if (i % 2)
+            b = -b;
+        const float t = rng.unit();
+        const SlerpPair pair = slerp_pair(a, b);
+        const Quat q = slerp_at(pair, t);
+        CHECK(q == slerp(a, b, t));
+        const Quat d = slerp_double(a, b, t, pair.nlerp);
+        const double error = std::fmax(std::fmax(std::fabs(double(q.x) - d.x), std::fabs(double(q.y) - d.y)),
+                                       std::fmax(std::fabs(double(q.z) - d.z), std::fabs(double(q.w) - d.w)));
+        worst[pair.nlerp] = std::fmax(worst[pair.nlerp], error / ulp);
+        ++count[pair.nlerp];
+    }
+    CHECK(count[0] > 10000);
+    CHECK(count[1] > 10000);
+    CHECK(worst[0] <= 2.0);
+    CHECK(worst[1] <= 2.0);
+}
+
+TEST_CASE("the rotation blend gives the same bits on every host") {
+    // Adds, multiplies, and correctly rounded square roots and divisions only: these bits are every host's.
+    CHECK(blend_acos(0.25) == 0x1.51700e0c14b25p+0);
+    CHECK(blend_acos(0.75) == 0x1.720a392c1d955p-1);
+    CHECK(blend_sin(1.0f) == 0x1.aed548p-1f);
+    CHECK(blend_rsqrt(2.0f) == 0x1.6a09e8p-1f);
+
+    const Quat a{0.1f, 0.2f, 0.3f, 0.9273618f};
+    // The slerp path, a cosine above 1/2.
+    const SlerpPair upper = slerp_pair(a, {-0.5f, 0.5f, 0.5f, 0.5f});
+    CHECK(!upper.nlerp);
+    CHECK(upper.theta == 0x1.b0acaap-1f);
+    CHECK(upper.inv_sin == 0x1.563d2p+0f);
+    CHECK(slerp_at(upper, 0.25f) == Quat(-0x1.f3b434p-5f, 0x1.31ad1ep-2f, 0x1.82bf5p-2f, 0x1.bfad9ap-1f));
+    // The sign flipped.
+    const SlerpPair flipped = slerp_pair(a, {0.6f, -0.3f, 0.1f, -0.7348469f});
+    CHECK(flipped.b_near == Quat(-0.6f, 0.3f, -0.1f, 0.7348469f));
+    CHECK(flipped.theta == 0x1.b8f95ap-1f);
+    CHECK(flipped.inv_sin == 0x1.516e24p+0f);
+    CHECK(slerp_at(flipped, 0.5f) == Quat(-0x1.19b8aap-2f, 0x1.19b8aap-2f, 0x1.c2c11p-4f, 0x1.d44798p-1f));
+    // The nlerp path.
+    const SlerpPair near = slerp_pair(a, {0.11f, 0.2f, 0.3f, 0.9269f});
+    CHECK(near.nlerp);
+    CHECK(slerp_at(near, 0.6f) == Quat(0x1.b204fp-4f, 0x1.9973c2p-3f, 0x1.3316d2p-2f, 0x1.da7fp-1f));
+    // A cosine below 1/2.
+    const SlerpPair lower = slerp_pair(Quat::identity(), {0.9f, 0.0f, 0.0f, 0.43588989f});
+    CHECK(lower.theta == 0x1.1ea936p+0f);
+    CHECK(lower.inv_sin == 0x1.1c71c8p+0f);
+    CHECK(slerp_at(lower, 0.7f) == Quat(0x1.69794p-1f, 0.0f, 0.0f, 0x1.6a9a54p-1f));
+}
+
+TEST_CASE("the rotation blend is exact at alpha 0 and 1") {
+    const Quat a{0.1f, 0.2f, 0.3f, 0.9273618f};
+    for (const Quat b :
+         {Quat(-0.5f, 0.5f, 0.5f, 0.5f), Quat(0.6f, -0.3f, 0.1f, -0.7348469f), Quat(0.11f, 0.2f, 0.3f, 0.9269f)}) {
+        const SlerpPair pair = slerp_pair(a, b);
+        CHECK(slerp_at(pair, 0.0f) == a);
+        CHECK(slerp_at(pair, 1.0f) == pair.b_near);
+        // An alpha a GPU may flush to 0 is 0 here too.
+        CHECK(slerp_at(pair, 1e-40f) == a);
+        CHECK(nlerp(a, b, 0.0f) == a);
+        CHECK(nlerp(a, b, 1.0f) == pair.b_near);
+    }
+}
+
 TEST_CASE("matrix products, points and vectors") {
     static_assert(Mat34::from_translation({1, 2, 3}) * Mat34::from_translation({4, 5, 6}) ==
                   Mat34::from_translation({5, 7, 9}));

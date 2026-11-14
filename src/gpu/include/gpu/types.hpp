@@ -22,9 +22,11 @@ struct Texture;
 struct Sampler;
 struct Shader;
 struct GraphicsPipeline;
+struct ComputePipeline;
 struct CommandBuffer;
 struct RenderPass;
 struct CopyPass;
+struct ComputePass;
 struct Fence;
 
 inline constexpr uint32_t max_color_targets = 4;
@@ -35,6 +37,8 @@ inline constexpr uint32_t max_uniform_slots = 4;
 inline constexpr uint32_t max_sampler_bindings = 16;
 // Windows one device presents to at once.
 inline constexpr uint32_t max_windows = 8;
+// Storage buffers a compute pass writes.
+inline constexpr uint32_t max_compute_write_buffers = 8;
 
 // ---- Devices and capabilities ---------------------------------------------------------------------------------------
 
@@ -76,6 +80,7 @@ struct Caps {
     bool texture_bc;        // BC1 to BC3 sampled 2D textures
     bool texture_b5g6r5;    // b5g6r5_unorm sampled 2D textures
     bool depth24_stencil8;  // d24_unorm_s8_uint depth targets
+    bool compute;           // compute pipelines and passes
     // A thread may query fences (`signaled`) while another submits: the query takes no lock a submit takes.
     bool query_beside_submit;
 };
@@ -128,6 +133,8 @@ inline constexpr uint32_t buffer_vertex = 1;
 inline constexpr uint32_t buffer_index = 2;
 inline constexpr uint32_t buffer_indirect = 4;
 inline constexpr uint32_t buffer_graphics_storage = 8; // read by vertex and fragment shaders
+inline constexpr uint32_t buffer_compute_read = 16;    // read by compute shaders
+inline constexpr uint32_t buffer_compute_write = 32;   // written by compute shaders
 
 // An indirect draw's arguments, as draw() and draw_indexed() take them.
 struct IndirectDraw {
@@ -193,7 +200,8 @@ struct SamplerDesc {
 
 // ---- Shaders and pipelines ------------------------------------------------------------------------------------------
 
-enum class ShaderStage : uint8_t { vertex, fragment };
+// compute: for push_uniforms; a compute shader is a ComputePipeline, not a Shader.
+enum class ShaderStage : uint8_t { vertex, fragment, compute };
 
 struct ShaderDesc {
     ShaderStage stage;
@@ -329,6 +337,19 @@ struct GraphicsPipelineDesc {
     const char* debug_name;
 };
 
+// A compute shader with its bindings, counted as SDL_GPUComputePipelineCreateInfo counts them.
+struct ComputePipelineDesc {
+    uint32_t format; // one shader_* bit the device takes
+    const void* code;
+    size_t code_size;
+    const char* entry;                                    // null: "main"
+    uint32_t samplers, storage_textures, storage_buffers; // read
+    uint32_t write_storage_textures, write_storage_buffers;
+    uint32_t uniform_buffers;
+    uint32_t threads_x, threads_y, threads_z; // a group's threads, as the shader declares them
+    const char* debug_name;
+};
+
 // ---- Passes ---------------------------------------------------------------------------------------------------------
 
 enum class LoadOp : uint8_t { load, clear, dont_care };
@@ -381,6 +402,13 @@ struct Rect {
 struct BufferBinding {
     Buffer* buffer;
     uint32_t offset;
+};
+
+// A storage buffer a compute pass writes. cycle: when the GPU still uses the buffer, write fresh memory instead of
+// waiting; what the buffer held is then not there to read.
+struct WriteBufferBinding {
+    Buffer* buffer;
+    bool cycle;
 };
 
 struct TextureSamplerBinding {

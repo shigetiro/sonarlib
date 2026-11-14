@@ -1,7 +1,7 @@
-// The built-in shaders' exact float paths (M6 step 16c): in the SPIR-V of every mesh and particle vertex shader and
-// every combiner fragment shader, each float add, subtract, multiply, divide and vector-times-scalar is decorated
-// NoContraction, and no dot product, matrix product or fma is left, as drivers fuse those even when they are marked;
-// the combiner fragments write no FMix.
+// The built-in shaders' exact float paths (M6 step 16c): in the SPIR-V of every mesh and particle vertex shader, every
+// combiner fragment shader and the blend's two compute shaders (step 16e), each float add, subtract, multiply, divide
+// and vector-times-scalar is decorated NoContraction, and no dot product, matrix product or fma is left, as drivers
+// fuse those even when they are marked; the combiner fragments and the blend write no FMix.
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include "sl_test.hpp"
@@ -50,7 +50,7 @@ bool covered(std::string_view name) {
         return name.size() >= s.size() && name.substr(name.size() - s.size()) == s;
     };
     return (starts("mesh_combiner") && ends(".frag")) || (starts("mesh") && ends(".vert")) ||
-           (starts("particles") && ends(".vert"));
+           (starts("particles") && ends(".vert")) || name == "blend.comp" || name == "blend_rows.comp";
 }
 
 // One shader's float operations, marked and not, and the instructions it must not hold.
@@ -99,7 +99,7 @@ Counts count(const sl_shader_blob& blob) {
 
 } // namespace
 
-TEST_CASE("every float operation of the mesh, particle and combiner shaders is exact") {
+TEST_CASE("every float operation of the mesh, particle, combiner and blend shaders is exact") {
     uint32_t shaders = 0, marked = 0;
     for (uint32_t n = 0; n < sonar::builtin_shaders.count; ++n) {
         const sl_shader_blob_set* set = sonar::builtin_shaders.sets[n];
@@ -109,23 +109,25 @@ TEST_CASE("every float operation of the mesh, particle and combiner shaders is e
         const sl_shader_blob* blob = sl_shader_blob_set_find(set, SL_SHADER_BLOB_SPIRV);
         REQUIRE(blob != nullptr);
         const Counts c = count(*blob);
-        const bool fragment =
-            std::string_view(set->name).substr(0, 13) == "mesh_combiner" && set->stage == SL_SHADER_BLOB_FRAGMENT;
-        if (c.unmarked != 0 || c.products != 0 || c.fma != 0 || (fragment && c.fmix != 0)) {
+        const std::string_view name = set->name;
+        const bool no_mix = (name.substr(0, 13) == "mesh_combiner" && set->stage == SL_SHADER_BLOB_FRAGMENT) ||
+                            name == "blend.comp" || name == "blend_rows.comp";
+        if (c.unmarked != 0 || c.products != 0 || c.fma != 0 || (no_mix && c.fmix != 0)) {
             std::printf("%s: %u unmarked, %u dot or matrix products, %u fma, %u FMix\n", set->name, c.unmarked,
                         c.products, c.fma, c.fmix);
         }
         CHECK_EQ(c.unmarked, 0u);
         CHECK_EQ(c.products, 0u);
         CHECK_EQ(c.fma, 0u);
-        if (fragment) {
+        if (no_mix) {
             CHECK_EQ(c.fmix, 0u);
         }
         marked += c.marked;
         ++shaders;
     }
-    // 50 mesh and 4 particle vertex shaders and 12 combiner fragment shaders, so a renamed one is not missed.
+    // 50 mesh and 4 particle vertex shaders, 12 combiner fragments and the blend's two, so a renamed one is not
+    // missed.
     std::printf("shaders %u, marked operations %u\n", shaders, marked);
-    CHECK_EQ(shaders, 66u);
+    CHECK_EQ(shaders, 68u);
     CHECK(marked > 0u);
 }

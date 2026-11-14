@@ -58,6 +58,15 @@ struct Model {
     uint64_t last_serial = 0;
 };
 
+// What the latest present showed: its resolved frame's serials, alpha and snap counts (render.h, sl_resolved_frame),
+// which a caller reads here instead of asking sl_render_present for its result.
+struct Presented {
+    uint64_t serial = 0;
+    uint64_t previous_serial = 0;
+    float alpha = 0.0f;
+    uint32_t snap_counts[SL_SNAP_CAUSE_COUNT] = {};
+};
+
 class Renderer {
   public:
     Renderer() = default;
@@ -101,6 +110,12 @@ class Renderer {
 
     // ---- Main thread ----
     sl_result present(float alpha, sl_resolved_frame* out);
+    // The latest present's; false before the first.
+    bool presented(Presented& out) {
+        std::lock_guard presenting(present_mutex_);
+        out = last_presented_;
+        return has_presented_;
+    }
     sl_result read_pixels(void* out, uint32_t row_bytes);
     sl_result read_motion(void* out, uint32_t row_bytes) {
         return out ? sink_->read_motion(out, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
@@ -179,8 +194,9 @@ class Renderer {
     void detect_cuts(const Frame& cur);
     bool cut_detected(uint32_t view) const;
     // After blending: each transform's and view's previous shown value against what the last present showed,
-    // then remembers this present's.
-    void track_motion(const Frame& cur);
+    // then remembers this present's. Without cpu, the transforms were not blended: it keeps only the sink's pairing.
+    // Returns whether the last present showed the same current frame.
+    bool track_motion(const Frame& cur, bool cpu);
     // The frame holds a copy the sink took, and no present or unpresented draw has run its copies yet.
     bool copies_pending(const Frame& frame) const;
     // Draws the slot's frame unpresented, at alpha 1 from its own record, so its copies run (rendering.md,
@@ -246,7 +262,8 @@ class Renderer {
     // What the last present showed, for motion vectors: transforms with a unique id, sorted by id, and the views.
     struct ShownXform {
         uint64_t id;
-        sl_mat34 world;
+        uint32_t index; // in its frame
+        sl_mat34 world; // valid while shown_worlds_
     };
     struct ShownView {
         uint64_t id; // 0: matched by place
@@ -257,6 +274,18 @@ class Renderer {
     uint32_t shown_xform_count_ = 0;
     Vector<ShownView> shown_views_;
     uint32_t shown_view_count_ = 0;
+    // The last present blended its transforms on the CPU, so shown_xforms_' worlds are what it showed. A present
+    // whose sink blends on the GPU (RenderSink::blends) and which fills no out blends none: out_xforms_ then holds the
+    // current frame's world matrices, once a frame (filled_serial_), and a later present that blends on the CPU
+    // finds no history for its transforms.
+    bool shown_worlds_ = false;
+    uint64_t filled_serial_ = 0;
+    // The sink's pairing (sink.hpp, Pairing): per current transform, the last present's transform it continues after
+    // a new pair, and within the pair; the latter once a pair.
+    Vector<uint32_t> xform_cross_;
+    Vector<uint32_t> xform_same_;
+    Presented last_presented_;
+    bool has_presented_ = false;
     // The presenter's motion output: per transform and per view, what the last present showed and whether that
     // is the same object's history.
     Vector<sl_mat34> previous_xforms_;
@@ -321,5 +350,8 @@ void render_hold_whole_scale(bool hold);
 // The runtime's tick boundary: stamps the frames submitted from now on with the tick's simulation time, which the
 // history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.
 void render_tick_boundary(uint64_t sim_ns, bool latch = false);
+// What the latest sl_render_present showed (render::Presented); false before the first and while stopped. Main
+// thread.
+bool render_presented(render::Presented& out);
 
 } // namespace sonar

@@ -9,7 +9,9 @@
 
 #include <sonar/base/math.h>
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
@@ -185,29 +187,107 @@ inline Quat Quat::from_axis_angle(const Vec3& axis, float radians) {
     return {n.x * s, n.y * s, n.z * s, std::cos(half)};
 }
 
+// ---- The rotation blend ---------------------------------------------------------------------------------------
+//
+// slerp and nlerp are built from adds, multiplies, and correctly rounded square roots and divisions, with no libm
+// call, so every host gives the same bits (decisions.md D27). They come in two parts:
+// - slerp_pair: what depends on the two rotations alone, once a pair of frames;
+// - slerp_at: what depends on t, adds and multiplies only, so the GPU's blend between ticks (shaders/blend.hlsli)
+//   gives the same bits from the same pair, written in the same order.
+// The result is within 2 ulps of 1 of a double-precision slerp, as libm's was (tests/unit/base/math_test.cpp).
+
+// sin(x) for x in [0, pi/2], by its Taylor polynomial to x^13: within 1 ulp of 1.
+constexpr float blend_sin(float x) {
+    const float x2 = x * x;
+    float p = 0x1.612462p-33f;
+    p = p * x2 + -0x1.ae6456p-26f;
+    p = p * x2 + 0x1.71de3ap-19f;
+    p = p * x2 + -0x1.a01a02p-13f;
+    p = p * x2 + 0x1.111112p-7f;
+    p = p * x2 + -0x1.555556p-3f;
+    return x + (x * x2) * p;
+}
+
+// 1 / sqrt(x) for a normal x > 0: a guess from x's bits, then three Newton steps, within 2 ulps.
+constexpr float blend_rsqrt(float x) {
+    float y = std::bit_cast<float>(0x5f3759dfu - (std::bit_cast<uint32_t>(x) >> 1));
+    const float half = 0.5f * x;
+    for (int i = 0; i < 3; ++i)
+        y = y * (1.5f - (half * y) * y);
+    return y;
+}
+
+// acos(c) for c in [0, 1], in double: pi/2 - asin(c) up to 1/2 and 2 asin(sqrt((1 - c) / 2)) above, asin by its
+// series to x^41 on [0, 1/2]. Within 2e-15 relative; the blend rounds it to float.
+inline double blend_acos(double c) {
+    static constexpr double series[] = {
+        0x1.5555555555555p-3, 0x1.3333333333333p-4, 0x1.6db6db6db6db7p-5, 0x1.f1c71c71c71c7p-6, 0x1.6e8ba2e8ba2e9p-6,
+        0x1.1c4ec4ec4ec4fp-6, 0x1.c99999999999ap-7, 0x1.7a87878787878p-7, 0x1.3fde50d79435ep-7, 0x1.12ef3cf3cf3cfp-7,
+        0x1.df3bd37a6f4dfp-8, 0x1.a6863d70a3d71p-8, 0x1.782dda12f684cp-8, 0x1.51ba308d3dcb1p-8, 0x1.31683bdef7bdfp-8,
+        0x1.15ee9d45d1746p-8, 0x1.fcaf8fb6db6dbp-9, 0x1.d3d2a8e0dd67dp-9, 0x1.b026f57b13b14p-9, 0x1.90cb77f60c7cep-9};
+    const bool upper = c > 0.5;
+    const double x = upper ? std::sqrt((1.0 - c) * 0.5) : c;
+    const double x2 = x * x;
+    double p = series[19];
+    for (int i = 18; i >= 0; --i)
+        p = p * x2 + series[i];
+    const double asin_x = x + (x * x2) * p;
+    return upper ? 2.0 * asin_x : 0x1.921fb54442d18p+0 - asin_x;
+}
+
+// The part of a rotation blend that depends on the pair alone.
+struct SlerpPair {
+    Quat a;
+    Quat b_near;          // b, or -b (the same rotation) when dot(a, b) < 0, so the blend takes the shorter arc
+    float theta = 0.0f;   // the angle between a and b_near, on the slerp path
+    float inv_sin = 0.0f; // 1 / sin(theta), on the slerp path
+    bool nlerp = false;   // the two are nearly parallel, a cosine above 0.9995: a normalized lerp instead
+};
+
+inline SlerpPair slerp_pair(const Quat& a, const Quat& b) {
+    SlerpPair p{a, b};
+    float c = dot(a, b);
+    if (c < 0.0f) {
+        c = -c;
+        p.b_near = -b;
+    }
+    if (c > 0.9995f) {
+        p.nlerp = true;
+        return p;
+    }
+    const double cd = c;
+    p.theta = static_cast<float>(blend_acos(cd));
+    p.inv_sin = static_cast<float>(1.0 / std::sqrt((1.0 - cd) * (1.0 + cd))); // (1 - c)(1 + c) is exact in double
+    return p;
+}
+
+// The blend at t, clamped to [0, 1]: exactly a below the smallest normal float, which a GPU may flush to 0, and
+// exactly b_near from 1. A normalized lerp too short to normalize gives the identity.
+constexpr Quat slerp_at(const SlerpPair& p, float t) {
+    if (t < std::numeric_limits<float>::min())
+        return p.a;
+    if (t >= 1.0f)
+        return p.b_near;
+    if (p.nlerp) {
+        const Quat m = p.a * (1.0f - t) + p.b_near * t;
+        const float len_sq = dot(m, m);
+        return len_sq >= std::numeric_limits<float>::min() ? m * blend_rsqrt(len_sq) : Quat{};
+    }
+    const float wa = blend_sin((1.0f - t) * p.theta) * p.inv_sin;
+    const float wb = blend_sin(t * p.theta) * p.inv_sin;
+    return p.a * wa + p.b_near * wb;
+}
+
 // Normalized linear blend along the shorter arc. Cheaper than slerp, but not constant angular speed.
-inline Quat nlerp(const Quat& a, const Quat& b, float t) {
-    const Quat b_near = dot(a, b) < 0.0f ? -b : b;
-    return normalize(a * (1.0f - t) + b_near * t);
+constexpr Quat nlerp(const Quat& a, const Quat& b, float t) {
+    SlerpPair p{a, dot(a, b) < 0.0f ? -b : b};
+    p.nlerp = true;
+    return slerp_at(p, t);
 }
 
 // Spherical blend of unit quaternions along the shorter arc, at constant angular speed. Returns a at t = 0 and b
 // (or -b, the same rotation) at t = 1. Falls back to nlerp when the two are nearly parallel.
-inline Quat slerp(const Quat& a, const Quat& b, float t) {
-    float cos_theta = dot(a, b);
-    Quat b_near = b;
-    if (cos_theta < 0.0f) {
-        cos_theta = -cos_theta;
-        b_near = -b;
-    }
-    if (cos_theta > 0.9995f)
-        return nlerp(a, b_near, t);
-    const float theta = std::acos(cos_theta);
-    const float sin_theta = std::sin(theta);
-    const float wa = std::sin((1.0f - t) * theta) / sin_theta;
-    const float wb = std::sin(t * theta) / sin_theta;
-    return a * wa + b_near * wb;
-}
+inline Quat slerp(const Quat& a, const Quat& b, float t) { return slerp_at(slerp_pair(a, b), t); }
 
 // ---- Matrices ---------------------------------------------------------------------------------------------------
 

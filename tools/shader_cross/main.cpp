@@ -30,7 +30,7 @@ struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-enum class Stage { vertex, fragment };
+enum class Stage { vertex, fragment, compute };
 
 struct Options {
     Stage stage = Stage::vertex;
@@ -44,8 +44,15 @@ struct Options {
     std::string cpp_out;
 };
 
-// One binding the shader declares, in SDL_GPU's terms.
-enum class Kind { sampler, storage_texture, storage_buffer, uniform_buffer };
+// One binding the shader declares, in SDL_GPU's terms. The write kinds are compute's read-write storage.
+enum class Kind {
+    sampler,
+    storage_texture,
+    storage_buffer,
+    uniform_buffer,
+    write_storage_texture,
+    write_storage_buffer
+};
 
 struct Binding {
     Kind kind;
@@ -61,6 +68,9 @@ struct Counts {
     uint32_t storage_textures = 0;
     uint32_t storage_buffers = 0;
     uint32_t uniform_buffers = 0;
+    uint32_t write_storage_textures = 0;
+    uint32_t write_storage_buffers = 0;
+    uint32_t threads[3] = {0, 0, 0}; // compute: a group's threads
 };
 
 struct Reflection {
@@ -75,16 +85,22 @@ struct Blob {
     bool text;
 };
 
-const char* stage_name(Stage stage) { return stage == Stage::vertex ? "vertex" : "fragment"; }
+const char* stage_name(Stage stage) {
+    return stage == Stage::vertex ? "vertex" : stage == Stage::fragment ? "fragment" : "compute";
+}
 
 spv::ExecutionModel execution_model(Stage stage) {
-    return stage == Stage::vertex ? spv::ExecutionModelVertex : spv::ExecutionModelFragment;
+    return stage == Stage::vertex     ? spv::ExecutionModelVertex
+           : stage == Stage::fragment ? spv::ExecutionModelFragment
+                                      : spv::ExecutionModelGLCompute;
 }
 
 // SDL_GPU's descriptor sets: vertex shaders bind textures and buffers in set 0 and uniform buffers in set 1,
-// fragment shaders in sets 2 and 3.
-uint32_t resource_set(Stage stage) { return stage == Stage::vertex ? 0u : 2u; }
-uint32_t uniform_set(Stage stage) { return stage == Stage::vertex ? 1u : 3u; }
+// fragment shaders in sets 2 and 3; compute shaders bind what they read in set 0, what they write in set 1 and
+// uniform buffers in set 2.
+uint32_t resource_set(Stage stage) { return stage == Stage::fragment ? 2u : 0u; }
+uint32_t uniform_set(Stage stage) { return stage == Stage::vertex ? 1u : stage == Stage::fragment ? 3u : 2u; }
+constexpr uint32_t write_set = 1;
 
 std::vector<uint8_t> read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
@@ -157,18 +173,30 @@ Reflection reflect(const Compiler& compiler, Stage stage) {
     add(resources.storage_buffers, Kind::storage_buffer);
     add(resources.uniform_buffers, Kind::uniform_buffer);
 
-    for (const Binding& binding : out.bindings) {
+    // What a shader writes is compute's read-write storage, in its own set; graphics shaders only read storage.
+    for (Binding& binding : out.bindings) {
+        bool writes = false;
+        if (binding.kind == Kind::storage_texture)
+            writes = !compiler.has_decoration(binding.id, spv::DecorationNonWritable);
+        else if (binding.kind == Kind::storage_buffer)
+            writes = !compiler.get_buffer_block_flags(binding.id).get(spv::DecorationNonWritable);
+        if (writes && stage != Stage::compute)
+            throw Error("'" + binding.name + "': storage in graphics shaders is read-only");
+        if (writes)
+            binding.kind =
+                binding.kind == Kind::storage_texture ? Kind::write_storage_texture : Kind::write_storage_buffer;
         switch (binding.kind) {
         case Kind::sampler: ++out.counts.samplers; break;
         case Kind::storage_texture: ++out.counts.storage_textures; break;
-        case Kind::storage_buffer:
-            if (!compiler.get_buffer_block_flags(binding.id).get(spv::DecorationNonWritable))
-                throw Error("'" + binding.name + "': storage buffers in graphics shaders are read-only");
-            ++out.counts.storage_buffers;
-            break;
+        case Kind::storage_buffer: ++out.counts.storage_buffers; break;
         case Kind::uniform_buffer: ++out.counts.uniform_buffers; break;
+        case Kind::write_storage_texture: ++out.counts.write_storage_textures; break;
+        case Kind::write_storage_buffer: ++out.counts.write_storage_buffers; break;
         }
     }
+    if (stage == Stage::compute)
+        for (uint32_t i = 0; i < 3; ++i)
+            out.counts.threads[i] = compiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, i);
 
     // Each kind takes the slots after the kinds before it, from 0, with no gaps: SDL_GPU binds slot n of a kind at
     // the binding after all slots of the earlier kinds.
@@ -198,6 +226,17 @@ Reflection reflect(const Compiler& compiler, Stage stage) {
             count = c.uniform_buffers;
             expected = "b[n]";
             break;
+        case Kind::write_storage_texture:
+            set = write_set;
+            count = c.write_storage_textures;
+            expected = "u[n]";
+            break;
+        case Kind::write_storage_buffer:
+            set = write_set;
+            first = c.write_storage_textures;
+            count = c.write_storage_buffers;
+            expected = "u[n], after the read-write storage textures,";
+            break;
         }
         if (binding.set != set || binding.binding < first || binding.binding >= first + count) {
             throw Error("'" + binding.name + "' is at register " + std::to_string(binding.binding) + ", space" +
@@ -220,7 +259,8 @@ Reflection reflect(const Compiler& compiler, Stage stage) {
 std::vector<uint8_t> text_bytes(const std::string& text) { return std::vector<uint8_t>(text.begin(), text.end()); }
 
 // MSL with SDL_GPU's Metal slots: [[texture(n)]] and [[sampler(n)]] for sampled textures, storage textures after
-// them; [[buffer(n)]] for uniform buffers, storage buffers after them.
+// them, then compute's read-write storage textures; [[buffer(n)]] for uniform buffers, storage buffers after them,
+// then compute's read-write storage buffers.
 std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection,
                    std::string& entry_point) {
     CompilerMSL compiler(words);
@@ -245,6 +285,10 @@ std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflec
             msl.msl_buffer = c.uniform_buffers + (binding.binding - c.samplers - c.storage_textures);
             break;
         case Kind::uniform_buffer: msl.msl_buffer = binding.binding; break;
+        case Kind::write_storage_texture: msl.msl_texture = c.samplers + c.storage_textures + binding.binding; break;
+        case Kind::write_storage_buffer:
+            msl.msl_buffer = c.uniform_buffers + c.storage_buffers + (binding.binding - c.write_storage_textures);
+            break;
         }
         compiler.add_msl_resource_binding(msl);
     }
@@ -259,6 +303,8 @@ std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflec
 // name, so the names are fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform
 // blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's [-w, w].
 std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection, bool es) {
+    if (stage == Stage::compute)
+        throw Error(std::string(es ? "ESSL 300" : "GLSL 330") + " has no compute shaders");
     CompilerGLSL compiler(words);
     const ShaderResources resources = compiler.get_shader_resources();
     const Counts& c = reflection.counts;
@@ -345,9 +391,14 @@ std::string generate_cpp(const Options& options, const Counts& counts, const std
         << "extern const sl_shader_blob_set " << options.symbol << ";\n"
         << "const sl_shader_blob_set " << options.symbol << " = {\n"
         << "    \"" << escape(options.name) << "\",\n"
-        << "    " << (options.stage == Stage::vertex ? "SL_SHADER_BLOB_VERTEX" : "SL_SHADER_BLOB_FRAGMENT") << ",\n"
+        << "    SL_SHADER_BLOB_"
+        << (options.stage == Stage::vertex     ? "VERTEX"
+            : options.stage == Stage::fragment ? "FRAGMENT"
+                                               : "COMPUTE")
+        << ",\n"
         << "    {" << counts.samplers << "u, " << counts.storage_textures << "u, " << counts.storage_buffers << "u, "
-        << counts.uniform_buffers << "u},\n"
+        << counts.uniform_buffers << "u, " << counts.write_storage_textures << "u, " << counts.write_storage_buffers
+        << "u, {" << counts.threads[0] << "u, " << counts.threads[1] << "u, " << counts.threads[2] << "u}},\n"
         << "    blobs,\n"
         << "    " << blobs.size() << "u,\n"
         << "};\n\n} // namespace sonar::shader_data\n";
@@ -390,11 +441,11 @@ void run(const Options& options) {
 }
 
 void usage() {
-    std::fputs("usage: sl-shader-cross --stage vertex|fragment --name NAME --symbol IDENTIFIER --spirv IN.spv\n"
+    std::fputs("usage: sl-shader-cross --stage vertex|fragment|compute --name NAME --symbol IDENTIFIER --spirv IN.spv\n"
                "                       [--dxil IN.dxil] [--msl OUT] [--glsl OUT] [--essl OUT] --cpp OUT.cpp\n"
                "\n"
                "Checks a shader's bindings against SDL_GPU's rules, converts its SPIR-V to MSL 2.1, GLSL 330\n"
-               "and ESSL 300 as asked, and writes OUT.cpp: every format as the sl_shader_blob_set\n"
+               "and ESSL 300 (not for compute) as asked, and writes OUT.cpp: every format as the sl_shader_blob_set\n"
                "sonar::shader_data::IDENTIFIER (sonar/base/shader_blob.h).\n",
                stderr);
 }
@@ -410,6 +461,8 @@ bool parse(int argc, char** argv, Options& options) {
                 options.stage = Stage::vertex;
             else if (value == "fragment")
                 options.stage = Stage::fragment;
+            else if (value == "compute")
+                options.stage = Stage::compute;
             else
                 return false;
         } else if (arg == "--name") {

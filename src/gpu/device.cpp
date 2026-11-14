@@ -66,9 +66,12 @@ uint32_t shader_format_bit(sl_shader_blob_format format) {
 // ---- Resources ------------------------------------------------------------------------------------------------------
 
 Buffer* Device::create_buffer(const BufferDesc& desc) {
-    constexpr uint32_t known = buffer_vertex | buffer_index | buffer_indirect | buffer_graphics_storage;
+    constexpr uint32_t known = buffer_vertex | buffer_index | buffer_indirect | buffer_graphics_storage |
+                               buffer_compute_read | buffer_compute_write;
     if (desc.usage == 0 || (desc.usage & ~known))
         return refuse("create_buffer", desc.debug_name, "bad usage");
+    if ((desc.usage & (buffer_compute_read | buffer_compute_write)) && !caps_.compute)
+        return refuse("create_buffer", desc.debug_name, "the device has no compute");
     if (desc.size == 0)
         return refuse("create_buffer", desc.debug_name, "zero size");
     return counted(do_create_buffer(desc));
@@ -211,6 +214,23 @@ GraphicsPipeline* Device::create_pipeline(const GraphicsPipelineDesc& desc) {
     return counted(do_create_pipeline(desc));
 }
 
+ComputePipeline* Device::create_compute_pipeline(const ComputePipelineDesc& desc) {
+    constexpr const char* call = "create_compute_pipeline";
+    const char* name = desc.debug_name;
+    if (!caps_.compute)
+        return refuse(call, name, "the device has no compute");
+    if (!std::has_single_bit(desc.format) || !(desc.format & caps_.shader_formats))
+        return refuse(call, name, "a shader format the device does not take");
+    if (!desc.code || desc.code_size == 0)
+        return refuse(call, name, "no code");
+    if (desc.uniform_buffers > max_uniform_slots || desc.samplers > max_sampler_bindings ||
+        desc.write_storage_buffers > max_compute_write_buffers)
+        return refuse(call, name, "too many bindings");
+    if (desc.threads_x == 0 || desc.threads_y == 0 || desc.threads_z == 0)
+        return refuse(call, name, "no threads");
+    return counted(do_create_compute_pipeline(desc));
+}
+
 void Device::release(Buffer* buffer) {
     if (!buffer)
         return;
@@ -251,6 +271,13 @@ void Device::release(Shader* shader) {
 }
 
 void Device::release(GraphicsPipeline* pipeline) {
+    if (!pipeline)
+        return;
+    do_release(pipeline);
+    count_released();
+}
+
+void Device::release(ComputePipeline* pipeline) {
     if (!pipeline)
         return;
     do_release(pipeline);
@@ -324,6 +351,18 @@ RenderPass* Device::begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& 
             return refuse(call, nullptr, "attachments differ in size or samples");
     }
     return do_begin_render_pass(cmd, desc);
+}
+
+ComputePass* Device::begin_compute_pass(CommandBuffer* cmd, const WriteBufferBinding* buffers, uint32_t count) {
+    constexpr const char* call = "begin_compute_pass";
+    if (!caps_.compute)
+        return refuse(call, nullptr, "the device has no compute");
+    if (count > max_compute_write_buffers || (count && !buffers))
+        return refuse(call, nullptr, "bad write buffers");
+    for (uint32_t i = 0; i < count; ++i)
+        if (!buffers[i].buffer || !(buffer_desc(buffers[i].buffer).usage & buffer_compute_write))
+            return refuse(call, nullptr, "a write buffer needs buffer_compute_write");
+    return do_begin_compute_pass(cmd, buffers, count);
 }
 
 // A region of a texture, with depth 0 read as 1, inside its level and layer, on block boundaries.
@@ -510,6 +549,8 @@ Shader* create_shader(Device& device, const sl_shader_blob_set& set) {
         if (!(format & device.caps().shader_formats))
             continue;
         ShaderDesc desc{};
+        if (set.stage == SL_SHADER_BLOB_COMPUTE)
+            return refuse("create_shader", set.name, "a compute shader is a compute pipeline");
         desc.stage = set.stage == SL_SHADER_BLOB_VERTEX ? ShaderStage::vertex : ShaderStage::fragment;
         desc.format = format;
         desc.code = blob.data;
@@ -523,6 +564,35 @@ Shader* create_shader(Device& device, const sl_shader_blob_set& set) {
         return device.create_shader(desc);
     }
     return refuse("create_shader", set.name, "no blob in a format the device takes");
+}
+
+ComputePipeline* create_compute_pipeline(Device& device, const sl_shader_blob_set& set) {
+    if (set.stage != SL_SHADER_BLOB_COMPUTE)
+        return refuse("create_compute_pipeline", set.name, "not a compute shader");
+    for (uint32_t i = 0; i < set.blob_count; ++i) {
+        const sl_shader_blob& blob = set.blobs[i];
+        const uint32_t format = shader_format_bit(blob.format);
+        if (!(format & device.caps().shader_formats))
+            continue;
+        const sl_shader_blob_resources& r = set.resources;
+        ComputePipelineDesc desc{};
+        desc.format = format;
+        desc.code = blob.data;
+        desc.code_size = blob.size;
+        desc.entry = blob.entry_point;
+        desc.samplers = r.samplers;
+        desc.storage_textures = r.storage_textures;
+        desc.storage_buffers = r.storage_buffers;
+        desc.write_storage_textures = r.write_storage_textures;
+        desc.write_storage_buffers = r.write_storage_buffers;
+        desc.uniform_buffers = r.uniform_buffers;
+        desc.threads_x = r.threads[0];
+        desc.threads_y = r.threads[1];
+        desc.threads_z = r.threads[2];
+        desc.debug_name = set.name;
+        return device.create_compute_pipeline(desc);
+    }
+    return refuse("create_compute_pipeline", set.name, "no blob in a format the device takes");
 }
 
 sl_result create_device(const DeviceDesc& desc, Device** out) {

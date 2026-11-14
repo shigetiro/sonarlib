@@ -4,6 +4,8 @@
 // present but the last followed by a wait for the GPU, times and counts it, and marks it done, then waits for the GPU
 // to finish its last present while the game makes the next. A frame left no display time is marked done at once. A
 // frame taken is always finished, so the game thread never submits another before the one it posted is done.
+#include "render/render.hpp"
+
 #include <sonar/base/rate.h>
 #include <sonar/base/time.h>
 #include <sonar/base/vector.hpp>
@@ -67,7 +69,7 @@ struct Measure {
     bool shown = false;        // a present was made, of last_serial at last_alpha
     uint64_t last_serial = 0;
     float last_alpha = 0.0f;
-    sl_resolved_frame resolved{}; // its arrays are the renderer's
+    render::Presented resolved; // the latest present's, from the renderer
 };
 
 Measure& measure() {
@@ -92,7 +94,7 @@ void reset(Measure& m) {
     m.based = m.shown = false;
     m.base_ns = m.next_display = m.last_serial = 0;
     m.last_alpha = 0.0f;
-    m.resolved = {};
+    m.resolved = render::Presented{};
 }
 
 sl_measure_time summary(Measure& m, const Time& time) {
@@ -124,7 +126,7 @@ uint64_t first_display_from(const Measure& m, uint64_t time_ns) {
 
 // Counts a present asked for at alpha, from the resolved frame it showed; first is the frame's first present.
 void count_present(Measure& m, float alpha, bool first) {
-    const sl_resolved_frame& r = m.resolved;
+    const render::Presented& r = m.resolved;
     ++m.presents;
     if (r.alpha == 1.0f && alpha < 1.0f)
         ++m.held;
@@ -267,11 +269,12 @@ sl_result sl_measure_serve(void) {
             sl_render_stats before{};
             sl_render_get_stats(&before);
             const uint64_t start = sl_time_now_ns();
-            result = sl_render_present(alpha, &m.resolved);
+            result = sl_render_present(alpha, nullptr);
             const uint64_t end = sl_time_now_ns();
             sl_render_get_stats(&after);
             if (result != SL_OK)
                 break;
+            render_presented(m.resolved);
             const uint64_t waited =
                 after.present_wait_ns - before.present_wait_ns + after.gpu_wait_ns - before.gpu_wait_ns;
             const uint64_t took = end - start;

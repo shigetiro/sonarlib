@@ -78,6 +78,7 @@ constexpr unsigned max_special_workers = 4;
 // set_native_hook's, which a sink copies as it is made.
 std::mutex native_hook_lock;
 NativeHook native_hook_set;
+BlendHook blend_hook_set; // under native_hook_lock too
 
 bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
     return a.color_src == b.color_src && a.color_dst == b.color_dst && a.color_op == b.color_op &&
@@ -581,6 +582,57 @@ struct LightUniforms {
     float lights[SL_COMBINER_MAX_LIGHTS][5][4];
 };
 static_assert(sizeof(LightUniforms) == 42 * sizeof(Row));
+
+// The blend between ticks on the GPU (time-and-interpolation.md, The blend on the GPU; shaders/blend.comp.hlsl). A
+// pair's first present records a template of the rows no alpha changes and the operations that write the others; each
+// present then pushes its own rows and one dispatch writes the records, in place, and the transforms at its alpha.
+// An operation, 48 bytes: kind | flags << 8, its first row in the records, a transform index or blend_none (a copy's
+// first row in the present's rows), a view index (a copy's row count); the depth offset and the place's a, b and s;
+// the place's r.
+struct BlendOp {
+    uint32_t a[4];
+    uint32_t b[4];
+    uint32_t c[4];
+};
+static_assert(sizeof(BlendOp) == 48);
+constexpr uint32_t blend_none = UINT32_MAX;
+enum : uint32_t { op_copy, op_record, op_generate, op_light, op_axes, op_kinds };
+enum : uint32_t { op_motion = 1, op_lighting = 2, op_skinned = 4, op_columns = 8, op_rows = 16 };
+enum : uint32_t { blend_previous = 1, blend_history = 2, blend_same_pair = 4 };
+// A transform's input row 0: how its world matrix blends in bits 0 and 1, its normal matrix in bits 2 and 3, and bit 16
+// for a rotation blended by nlerp.
+enum : uint32_t { kind_const, kind_lerp, kind_trs, kind_relative };
+enum : uint32_t { normal_out, normal_cur, normal_lerp };
+constexpr uint32_t nlerp_bit = 16;
+// Rows a transform's inputs take, and a view's in the present's rows.
+constexpr uint32_t input_rows = 19, view_rows = 19;
+constexpr uint32_t blend_group = 64; // threads a group
+constexpr uint32_t copy_chunk = 8;   // rows a copy operation moves at most
+// blend_pass.hlsli's uniforms.
+struct BlendPush {
+    float alpha;
+    uint32_t op_count;
+    uint32_t transform_count;
+    uint32_t flags; // blend_previous, blend_history, blend_same_pair
+};
+static_assert(sizeof(BlendPush) == 16);
+// The present's rows blend.comp takes as uniforms, in blocks of uniform_block_rows (SDL_GPU binds 4 KiB of a uniform
+// block); more go to storage, for blend_rows.comp.
+constexpr uint32_t uniform_block_rows = 256, uniform_blocks = 3;
+// A block of a blended draw the present's rows hold, rebuilt from its blended values at each present: its fragment
+// block, plain or combiner, or its light block's colors.
+enum : uint8_t { job_plain, job_combiner, job_colors };
+struct BlendJob {
+    uint8_t kind;
+    bool constant;     // a combiner block's pass writes the constant alpha
+    bool ranged;       // its fog range center is mapped
+    uint32_t draw;     // the draw whose values it takes
+    uint32_t uniforms; // its PreparedDraws entry
+    uint32_t view;
+    uint32_t dither; // CombinerUniforms::fog's bits 24 and 25
+    uint32_t row;    // its first row in the present's rows, after the views'
+};
+constexpr uint32_t job_rows(uint8_t kind) { return kind == job_plain ? 2u : kind == job_combiner ? 44u : 1u; }
 
 // A motion target's value: half floats to floats.
 float from_half(uint16_t h) {
@@ -1422,7 +1474,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void submitted(Frame& frame, const Resources& resources) override;
     void prepare(const Frame& frame) override;
     void fit_target() override;
-    void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) override;
+    bool blends() const override { return gpu_blend_; }
+    void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
+                 const Pairing* pairing) override;
     void draw_unpresented(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result read_motion(void* out, uint32_t row_bytes) override;
@@ -1833,7 +1887,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Display display(uint32_t ui_scale) const { return {width_, height_, display_width_, safe_columns_, ui_scale}; }
     // Where a view lands on the display, by its anchor: at its size, or for a view of the game's 2D at the UI scale
     // within the safe area, or stretched, its columns display_width_ / width_ as wide; a stretched view's draws
-    // then move by their own anchors (draw_columns()).
+    // then move by their own anchors (column_place()).
     Place place(const sl_view_desc& view) const {
         return render::place(display(ui_scale_), raw(view.anchor), (view.flags & SL_VIEW_2D) != 0);
     }
@@ -1851,6 +1905,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     struct Mapping {
         int64_t x0 = 0, y0 = 0;
         int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
+        bool operator==(const Mapping&) const = default;
     };
     // The region drawn_width() x drawn_height() at the top-left, each fraction reduced: at a whole scale's ceiling
     // {0, 0, scale_, 1, scale_, 1}.
@@ -1909,33 +1964,65 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint64_t unspecialized = 0;  // and those of combiner materials drawn by the general shader with them on
         bool written = false;        // false: it is not drawn
     };
+    struct Records;
     // Starts the records of a present, or of a window's 2D layer: row 0, the blend, and no views.
-    bool begin_records(uint32_t view_count);
+    bool begin_records(Records& r, uint32_t view_count);
     // Makes the records' buffers hold size bytes, mapping the new transfer buffer with the rows written so far
     // copied in. False, the buffers released, when it cannot.
-    bool grow_records(size_t size);
+    bool grow_records(Records& r, size_t size);
     // Writes the rows, table entries and calls of view v's batches in `prepared` from `first`, through the logic that
-    // decides its draws and skips, for a target of `target` (draw_view()). False when out of memory.
-    bool write_view(const sl_resolved_frame& frame, const Frame& current, uint32_t v, const Mapping& map,
+    // decides its draws and skips, for a target of `target` (draw_view()), and for the GPU's blend the operations and
+    // jobs that write what the alpha changes. False when out of memory.
+    bool write_view(Records& r, const sl_resolved_frame& frame, const Frame& current, uint32_t v, const Mapping& map,
                     uint8_t target, const PreparedDraws& prepared, uint32_t first, ViewRecords& out);
     // Adds the table after the rows written, growing the buffers when it does not fit, unmaps the transfer buffer
     // and copies both to the records buffer in a copy pass of cmd. False, logged once, when it cannot: the views are
     // not drawn.
-    bool upload_records(gpu::CommandBuffer* cmd, bool written);
+    bool upload_records(Records& r, gpu::CommandBuffer* cmd, bool written);
     // Records view v of the frame into a pass begun on its target: its clears, then its calls. `target` is 0 for
     // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
-                   uint32_t v, uint8_t target, const PreparedDraws& prepared, const ViewRecords& view);
+                   uint32_t v, uint8_t target, const PreparedDraws& prepared, const Records& r,
+                   const ViewRecords& view);
     // A combiner draw's generate block, and its size in bytes: a material without generators has a block of none.
     uint32_t make_generate(const sl_resolved_frame& frame, const sl_draw_desc& d, const MeshMirror& mesh,
                            const MaterialMirror* material, GenerateUniforms& g) const;
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
     // main target is letterboxed. Main thread.
     void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
-    // Turns a clip-space matrix of a draw in a stretched view of a viewport into one for the widened view: x
-    // shrinks by width_ / display_width_ and moves by the draw's anchor, and a left or right draw takes the safe
-    // area and the UI scale (render/place.hpp, draw_place).
-    void draw_columns(Mat44& clip, uint32_t anchor, const sl_viewport& viewport) const;
+    // Where a draw in a stretched view of a viewport lands in the widened view: x shrinks by width_ / display_width_
+    // and moves by the draw's anchor, and a left or right draw takes the safe area and the UI scale
+    // (render/place.hpp, draw_place). apply_columns() turns a clip-space matrix into the place's.
+    DrawPlace column_place(uint32_t anchor, const sl_viewport& viewport) const;
+    static void apply_columns(Mat44& clip, const DrawPlace& to);
+    // A plain draw's fragment block from its batch's prepared one, with a blended draw's color in place of it.
+    static DrawUniforms plain_block(const PreparedDraws& prepared, uint32_t uniforms, const sl_draw_desc* blended);
+    // A combiner draw's fragment block from its batch's prepared one, with a blended draw's parameters in place of
+    // its own: the pass's constant alpha bit, the view's dither start and, ranged, its fog range's center mapped.
+    CombinerUniforms combiner_block(const PreparedDraws& prepared, uint32_t uniforms, const sl_draw_desc* blended,
+                                    bool constant, bool ranged, uint32_t dither, const ViewArea& area,
+                                    const Mapping& map) const;
+    // The GPU's blend (time-and-interpolation.md, The blend on the GPU). What a template of the frame's records for a
+    // target of `format` depends on, but the window's size and the skinned draws, which the caller sets.
+    struct PairKey;
+    PairKey pair_key(const sl_resolved_frame& frame, const Mapping& map, uint8_t format) const;
+    // Makes the transforms buffers hold count transforms, the shown ones moved to the new buffer by the next
+    // run_blend(). False, logged once, when they cannot.
+    bool reserve_transforms(uint32_t count);
+    // Packs a new pair's blend inputs, input_rows a transform, for the next run_blend() to copy. False, logged once,
+    // when they cannot be: the pair's presents are not drawn.
+    bool pack_inputs(const Frame& current, const Frame* previous, const Pairing& pairing);
+    // The present's rows: the blend row, each view's matrices at its alpha and the blended draws' jobs. False when
+    // they cannot be written.
+    bool write_present_rows(Records& r, const sl_resolved_frame& frame, const PreparedDraws& prepared);
+    // Copies a new template into the records and its operations (fresh: from the transfer buffer the views were
+    // written into), the inputs when packed and the present's rows when they are too many for uniforms, then
+    // dispatches the blend: the records at the frame's alpha, in place, and, for the main target (main),
+    // transform_count transforms into transforms[current ^ 1]. False when it cannot be recorded.
+    bool run_blend(gpu::CommandBuffer* cmd, Records& r, const sl_resolved_frame& frame, bool fresh,
+                   uint32_t transform_count, bool main);
+    // The tests' BlendHook: reads back what a present or layer drew from and tells it.
+    void tell_blend_hook(const Records& r, bool layer, uint32_t transform_count);
     // Publishes the layout and the target's size for sl_render_get_target_layout and sl_render_get_target_size.
     // Main thread.
     void store_layout() {
@@ -2210,6 +2297,24 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The records of the present being drawn, or of a window's 2D layer: their rows written by write_view() straight
     // into the mapped transfer buffer, then the table and the runs' commands after them and the copy to data, before
     // the pass that reads them, by upload_records(). Main thread.
+    //
+    // With the GPU's blend (gpu_blend_) a pair's first present records them as a template, copied to data, and its
+    // operations, copied to a buffer of their own, the image; each present then writes the rows the alpha changes in
+    // data by a dispatch, and leaves the others. What the template depends on is its key: another records it again.
+    struct PairKey {
+        uint64_t serial = 0, previous_serial = 0;
+        uint64_t generation = 0; // pair_generation_
+        Mapping map;
+        uint32_t width = 0, height = 0, display_width = 0, safe_columns = 0, ui_scale = 0, draw_scale = 0, scale = 0,
+                 ceiling = 0, target_width = 0, target_height = 0;
+        uint32_t view_count = 0;
+        uint8_t format = 0; // 0: the main target; else the window's, for the 2D layer
+        bool motion = false;
+        bool blends = false; // the frame's blended draws are drawn alone (sl_resolved_frame::draw_blends)
+        bool skins = false;  // skinned draws are drawn
+        uint32_t window_width = 0, window_height = 0; // the 2D layer's window
+        bool operator==(const PairKey&) const = default;
+    };
     struct Records {
         gpu::Buffer* data = nullptr;
         gpu::TransferBuffer* transfer = nullptr;
@@ -2220,11 +2325,66 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Vector<TableEntry> entries;
         Vector<uint32_t> commands;   // the runs' indirect commands, after the table in data
         uint32_t command_offset = 0; // bytes before the commands in data, as last uploaded
+        uint32_t size = 0;           // bytes of the rows, the table and the commands, as last uploaded
         Vector<RecordCall> calls;
         Vector<ViewRecords> views; // by view
+        // The skinned draws' transforms, and with motion vectors the last present's, as draw_view() binds them.
+        gpu::Buffer* skins = nullptr;
+        gpu::Buffer* skins_previous = nullptr;
+        bool skins_ready = false; // skinned draws are drawn
+        // The GPU's blend: whether write_view() adds operations and jobs; the operations' buffer and its bytes; where
+        // the operations start in the transfer buffer, after the template; the operations, the jobs and the rows the
+        // jobs take; the present's rows, and their buffers when they do not fit as uniforms.
+        bool gpu = false;
+        gpu::Buffer* image = nullptr;
+        uint32_t image_capacity = 0;
+        uint32_t ops_offset = 0;
+        Vector<BlendOp> ops;
+        Vector<BlendJob> jobs;
+        uint32_t job_rows = 0;
+        Vector<Row> present_rows;
+        gpu::Buffer* present = nullptr;
+        gpu::TransferBuffer* present_transfer = nullptr;
+        uint32_t present_capacity = 0; // bytes of both
+        PairKey key;
+        bool keyed = false; // data holds the template of key, and image its operations
+        Mapping map;        // the views' mapping, which the jobs' fog ranges take
         bool logged = false;
     };
     Records records_;
+    Records layer_records_; // the 2D layer's, in each window: main thread
+    PreparedDraws layer_draws_;
+    // The GPU's blend's own (time-and-interpolation.md, The blend on the GPU). The pair's blend inputs, packed at its
+    // first present, input_rows a transform; two transforms buffers, the present drawn last's in transforms[current],
+    // shown when it holds them all; with motion vectors the present's previous transforms; and a buffer each for the
+    // write slots a dispatch leaves unused. Main thread.
+    struct Blending {
+        gpu::ComputePipeline* pipeline = nullptr;      // blend.comp: the present's rows as uniforms
+        gpu::ComputePipeline* rows_pipeline = nullptr; // blend_rows.comp: in storage
+        gpu::Buffer* inputs = nullptr;
+        gpu::TransferBuffer* inputs_transfer = nullptr;
+        uint32_t inputs_capacity = 0;             // bytes of both
+        uint32_t inputs_size = 0;                 // bytes packed
+        uint64_t serial = 0, previous_serial = 0; // the pair packed
+        bool pending = false;                     // packed and not yet copied
+        gpu::Buffer* transforms[2] = {};
+        gpu::Buffer* previous = nullptr;
+        uint32_t capacity = 0; // bytes of each transforms buffer; previous has half
+        uint32_t current = 0;
+        bool shown = false;       // transforms[current] holds the last present's, all its frame's
+        uint32_t shown_count = 0; // the transforms in transforms[current]
+        // A transforms buffer outgrown: its bytes the next copy pass moves into the new transforms[current].
+        gpu::Buffer* grown_from = nullptr;
+        uint32_t grown_bytes = 0;
+        gpu::Buffer* dummies[2] = {};
+        bool same_pair = false; // the present's Pairing::same_pair
+        bool logged = false;
+    };
+    Blending blending_;
+    // Bumped when what a template holds changes under the same frames: the pipelines remade, or the shaders switched.
+    uint64_t pair_generation_ = 0;
+    // A window drew the 2D layer since the last present: BlendHook::presented reads its records then.
+    bool layer_unread_ = false;
     Vector<MaterialMirror> materials_; // by handle index
     Vector<TextureMirror> textures_;   // by handle index
     PipelineSlot pipelines_[pipeline_slots];
@@ -2246,6 +2406,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // and nothing below is used.
     bool special_ready_ = false;
     NativeHook native_hook_; // the tests' hook, as set when the sink was made
+    BlendHook blend_hook_;   // the same
+    // The GPU's blend between ticks (time-and-interpolation.md): a device that takes SPIR-V and runs compute, with
+    // its pipeline made at init. Without it the presenter blends on the CPU.
+    bool gpu_blend_ = false;
     // The native tables (rendering.md, Pipelines), the workers' under native_lock_, a change's under change_lock_
     // held alone. A module: a lowered module's words and their 64-bit hash, an id for equal modules of any record;
     // free with no words. A native pipeline: one made from a key without its record's index and two modules,
@@ -2385,8 +2549,23 @@ GpuSink::~GpuSink() {
     device_->release(skin_transforms_.data);
     device_->release(skin_transforms_.previous);
     device_->release(skin_transforms_.transfer);
-    device_->release(records_.data);
-    device_->release(records_.transfer);
+    for (Records* r : {&records_, &layer_records_}) {
+        device_->release(r->data);
+        device_->release(r->transfer);
+        device_->release(r->image);
+        device_->release(r->present);
+        device_->release(r->present_transfer);
+    }
+    device_->release(blending_.pipeline);
+    device_->release(blending_.rows_pipeline);
+    device_->release(blending_.inputs);
+    device_->release(blending_.inputs_transfer);
+    for (gpu::Buffer* b : blending_.transforms)
+        device_->release(b);
+    device_->release(blending_.previous);
+    device_->release(blending_.grown_from);
+    for (gpu::Buffer* b : blending_.dummies)
+        device_->release(b);
     device_->release(staged_.transfer);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
@@ -2539,6 +2718,21 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     {
         const std::lock_guard<std::mutex> lock(native_hook_lock);
         native_hook_ = native_hook_set;
+        blend_hook_ = blend_hook_set;
+    }
+    // The blend between ticks on the GPU, where the device takes SPIR-V (whose compiler keeps the CPU's operations
+    // exact) and runs compute; elsewhere, or when a part cannot be made, the presenter blends on the CPU.
+    if (!blend_hook_.cpu && device_->caps().compute && (device_->caps().shader_formats & gpu::shader_spirv) != 0) {
+        const sl_shader_blob_set* set = sl_shader_blob_library_find(&builtin_shaders, "blend.comp");
+        const sl_shader_blob_set* rows = sl_shader_blob_library_find(&builtin_shaders, "blend_rows.comp");
+        blending_.pipeline = set ? gpu::create_compute_pipeline(*device_, *set) : nullptr;
+        blending_.rows_pipeline = rows ? gpu::create_compute_pipeline(*device_, *rows) : nullptr;
+        bool ready = blending_.pipeline != nullptr && blending_.rows_pipeline != nullptr;
+        for (gpu::Buffer*& b : blending_.dummies)
+            ready = ready && (b = device_->create_buffer({gpu::buffer_compute_write, 16, "blend unused"}));
+        gpu_blend_ = ready;
+        if (!ready)
+            SL_WARN("render", "the GPU sink cannot blend on the GPU: the presenter blends on the CPU");
     }
     special_ready_ = (device_->caps().shader_formats & gpu::shader_spirv) != 0 &&
                      specializations_.resize(specialization_slots) &&
@@ -3297,6 +3491,7 @@ void GpuSink::use_specialized(bool on) {
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
     }
+    ++pair_generation_; // the templates name the other choice's pipelines
     // The list's, made from the first time the switch is on, at the samples the target has then.
     if (on && !special_listed_.empty())
         queue_specialized(special_listed_);
@@ -4521,9 +4716,11 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
             clear_pipelines_[k] = clears[k];
         }
         remake_pipelines();
-        // A frame prepared before holds the old pipelines and the old count: its present prepares its views again.
+        // A frame prepared before holds the old pipelines and the old count: its present prepares its views again,
+        // and the templates are recorded again.
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
+        ++pair_generation_;
         shown_samples_.store(samples, std::memory_order_relaxed);
         lock.unlock();
         // The specialized pipelines are made again in the background: the general ones draw until then.
@@ -4584,11 +4781,14 @@ gpu::Rect GpuSink::columns(const Place& at, const Mapping& map, int64_t x0, int6
             static_cast<int32_t>(bottom - top)};
 }
 
-void GpuSink::draw_columns(Mat44& clip, uint32_t anchor, const sl_viewport& viewport) const {
+DrawPlace GpuSink::column_place(uint32_t anchor, const sl_viewport& viewport) const {
     // A view with no viewport of its own has the logical frame (view_area()).
     const bool whole = !(viewport.width > 0.0f && viewport.height > 0.0f);
-    const DrawPlace to = draw_place(display(ui_scale_), anchor, whole ? 0.0f : viewport.x,
-                                    whole ? static_cast<float>(width_) : viewport.width);
+    return draw_place(display(ui_scale_), anchor, whole ? 0.0f : viewport.x,
+                      whole ? static_cast<float>(width_) : viewport.width);
+}
+
+void GpuSink::apply_columns(Mat44& clip, const DrawPlace& to) {
     if (to.stretched)
         return;
     for (int c = 0; c < 4; ++c)
@@ -4597,6 +4797,332 @@ void GpuSink::draw_columns(Mat44& clip, uint32_t anchor, const sl_viewport& view
         return;
     for (int c = 0; c < 4; ++c)
         clip.m[1][c] = to.s * clip.m[1][c] + to.r * clip.m[3][c];
+}
+
+DrawUniforms GpuSink::plain_block(const PreparedDraws& prepared, uint32_t uniforms, const sl_draw_desc* blended) {
+    DrawUniforms plain = prepared.plain[uniforms];
+    if (blended) {
+        plain.color[0] = blended->color.x;
+        plain.color[1] = blended->color.y;
+        plain.color[2] = blended->color.z;
+        plain.color[3] = blended->color.w;
+    }
+    return plain;
+}
+
+CombinerUniforms GpuSink::combiner_block(const PreparedDraws& prepared, uint32_t uniforms, const sl_draw_desc* blended,
+                                         bool constant, bool ranged, uint32_t dither, const ViewArea& area,
+                                         const Mapping& map) const {
+    CombinerUniforms fs = prepared.combiner[uniforms];
+    if (blended && blended->combiner_params)
+        set_params(fs, *blended->combiner_params);
+    fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u) | dither;
+    if (ranged) {
+        fs.fog_range_center = static_cast<float>(map_column(area.at, map, fs.fog_range_center));
+        fs.fog_range_scale = 2.0f / area.viewport.width;
+    }
+    return fs;
+}
+
+GpuSink::PairKey GpuSink::pair_key(const sl_resolved_frame& frame, const Mapping& map, uint8_t format) const {
+    PairKey k;
+    k.serial = frame.serial;
+    k.previous_serial = frame.previous_serial;
+    k.generation = pair_generation_;
+    k.map = map;
+    k.width = width_;
+    k.height = height_;
+    k.display_width = display_width_;
+    k.safe_columns = safe_columns_;
+    k.ui_scale = ui_scale_;
+    k.draw_scale = draw_scale_;
+    k.scale = scale_;
+    k.ceiling = ceiling_;
+    k.target_width = target_width_;
+    k.target_height = target_height_;
+    k.view_count = frame.view_count;
+    k.format = format;
+    k.motion = motion_ && format == 0;
+    k.blends = frame.draw_blends != nullptr;
+    return k;
+}
+
+bool GpuSink::reserve_transforms(uint32_t count) {
+    Blending& b = blending_;
+    const uint64_t bytes = uint64_t{count} * 2 * sizeof(sl_mat34);
+    if (bytes <= b.capacity)
+        return true;
+    const auto fail = [&b](const char* problem) {
+        if (!b.logged)
+            SL_WARN("render", "the GPU sink's blend between ticks cannot run: %s; frames are not drawn", problem);
+        b.logged = true;
+        return false;
+    };
+    if (bytes > most_records)
+        return fail("a frame has more transforms than 128 MiB hold");
+    const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(bytes), 64u << 10));
+    constexpr uint32_t usage = gpu::buffer_graphics_storage | gpu::buffer_compute_read | gpu::buffer_compute_write;
+    gpu::Buffer* made[2] = {device_->create_buffer({usage, capacity, "blended transforms"}),
+                            device_->create_buffer({usage, capacity, "blended transforms"})};
+    gpu::Buffer* previous = motion_vectors_
+                                ? device_->create_buffer({gpu::buffer_graphics_storage | gpu::buffer_compute_write,
+                                                          capacity / 2, "blended previous transforms"})
+                                : nullptr;
+    if (!made[0] || !made[1] || (motion_vectors_ && !previous)) {
+        device_->release(made[0]);
+        device_->release(made[1]);
+        device_->release(previous);
+        return fail("it could not have a buffer for transforms");
+    }
+    // The shown transforms are the next present's history: the next run_blend() moves them to the new buffer.
+    if (b.shown && !b.grown_from) {
+        b.grown_from = b.transforms[b.current];
+        b.grown_bytes = b.shown_count * uint32_t{2 * sizeof(sl_mat34)};
+        b.transforms[b.current] = nullptr;
+    }
+    device_->release(b.transforms[0]);
+    device_->release(b.transforms[1]);
+    device_->release(b.previous);
+    b.transforms[0] = made[0];
+    b.transforms[1] = made[1];
+    b.previous = previous;
+    b.capacity = capacity;
+    return true;
+}
+
+bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pairing& pairing) {
+    Blending& b = blending_;
+    b.serial = 0;
+    b.pending = false;
+    const uint32_t count = current.xform_count;
+    const uint64_t bytes = uint64_t{count} * input_rows * sizeof(Row);
+    const auto fail = [&b](const char* problem) {
+        if (!b.logged)
+            SL_WARN("render", "the GPU sink's blend between ticks cannot run: %s; frames are not drawn", problem);
+        b.logged = true;
+        return false;
+    };
+    if (bytes > most_records)
+        return fail("a frame has more transforms than 128 MiB hold");
+    if (bytes > b.inputs_capacity) {
+        const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(bytes), 64u << 10));
+        device_->release(b.inputs);
+        device_->release(b.inputs_transfer);
+        b.inputs = device_->create_buffer({gpu::buffer_compute_read, capacity, "blend inputs"});
+        b.inputs_transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, capacity, "blend inputs"});
+        b.inputs_capacity = b.inputs && b.inputs_transfer ? capacity : 0;
+        if (!b.inputs_capacity) {
+            device_->release(b.inputs);
+            device_->release(b.inputs_transfer);
+            b.inputs = nullptr;
+            b.inputs_transfer = nullptr;
+            return fail("it could not have a buffer for its inputs");
+        }
+    }
+    b.inputs_size = static_cast<uint32_t>(bytes);
+    if (count) {
+        auto* mapped = static_cast<Row*>(device_->map(b.inputs_transfer, true));
+        if (!mapped)
+            return fail("its inputs could not be mapped");
+        const auto put = [](Row& row, const float (&v)[4]) { std::memcpy(&row, v, sizeof row); };
+        for (uint32_t i = 0; i < count; ++i) {
+            Row* in = mapped + size_t{i} * input_rows;
+            const XformRecord& x = current.xforms[i];
+            const uint32_t p = pairing.match[i];
+            const bool matched = p != blend_none && previous;
+            const uint32_t kind = !matched                 ? kind_const
+                                  : (x.flags & SL_XF_LERP) ? kind_lerp
+                                  : pairing.relative[i]    ? kind_relative
+                                                           : kind_trs;
+            const bool has_normal = current.normal_count && current.has_normal[i];
+            const uint32_t normal = !has_normal                            ? normal_out
+                                    : !matched || !previous->has_normal[p] ? normal_cur
+                                                                           : normal_lerp;
+            SlerpPair pair{};
+            const Trs* a = nullptr;
+            const Trs* c = nullptr;
+            if (kind == kind_trs || kind == kind_relative) {
+                a = kind == kind_trs ? &previous->trs[p] : &previous->local[p];
+                c = kind == kind_trs ? &current.trs[i] : &current.local[i];
+                pair = slerp_pair(a->rotation, c->rotation);
+            }
+            in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u),
+                      kind == kind_relative ? x.root - 1 : blend_none, pairing.cross[i], pairing.same[i]}};
+            const sl_mat34& world = x.world;
+            const sl_mat34& before = matched ? previous->xforms[p].world : world;
+            std::memcpy(&in[1], world.m, sizeof world.m);
+            std::memcpy(&in[4], before.m, sizeof before.m);
+            if (a) {
+                put(in[7], {a->translation.x, a->translation.y, a->translation.z, pair.theta});
+                put(in[8], {c->translation.x, c->translation.y, c->translation.z, pair.inv_sin});
+                put(in[9], {a->scale.x, a->scale.y, a->scale.z, 0.0f});
+                put(in[10], {c->scale.x, c->scale.y, c->scale.z, 0.0f});
+                put(in[11], {pair.a.x, pair.a.y, pair.a.z, pair.a.w});
+                put(in[12], {pair.b_near.x, pair.b_near.y, pair.b_near.z, pair.b_near.w});
+            } else {
+                std::memset(&in[7], 0, 6 * sizeof(Row));
+            }
+            const sl_mat34& normal_now = has_normal ? current.normals[i] : world;
+            const sl_mat34& normal_before = normal == normal_lerp ? previous->normals[p] : normal_now;
+            std::memcpy(&in[13], normal_now.m, sizeof normal_now.m);
+            std::memcpy(&in[16], normal_before.m, sizeof normal_before.m);
+        }
+        device_->unmap(b.inputs_transfer);
+        b.pending = true;
+    }
+    b.serial = current.serial;
+    b.previous_serial = previous ? previous->serial : 0;
+    return true;
+}
+
+bool GpuSink::write_present_rows(Records& r, const sl_resolved_frame& frame, const PreparedDraws& prepared) {
+    const auto views = static_cast<uint32_t>(r.views.size());
+    const uint64_t count = uint64_t{1} + uint64_t{views} * view_rows + r.job_rows;
+    if (count * sizeof(Row) > most_records || !r.present_rows.resize(count))
+        return false;
+    Row* const rows = r.present_rows.data();
+    std::memset(rows, 0, count * sizeof(Row));
+    static_assert(sizeof blend_ == sizeof(Row));
+    std::memcpy(&rows[0], &blend_, sizeof blend_);
+    for (uint32_t v = 0; v < views && v < frame.view_count; ++v) {
+        const sl_camera& camera = frame.views[v].camera;
+        const sl_camera& before = frame.previous_cameras ? frame.previous_cameras[v] : camera;
+        const Mat44 projection(camera.projection), previous_projection(before.projection);
+        const Mat44 clip = projection * Mat34(camera.view), previous_clip = previous_projection * Mat34(before.view);
+        const Mat34 view_from_world(camera.view);
+        Row* to = rows + 1 + size_t{v} * view_rows;
+        std::memcpy(&to[0], clip.m, sizeof clip.m);
+        std::memcpy(&to[4], previous_clip.m, sizeof previous_clip.m);
+        std::memcpy(&to[8], view_from_world.m, sizeof view_from_world.m);
+        std::memcpy(&to[11], projection.m, sizeof projection.m);
+        std::memcpy(&to[15], previous_projection.m, sizeof previous_projection.m);
+    }
+    Row* const jobs = rows + 1 + size_t{views} * view_rows;
+    for (const BlendJob& job : r.jobs) {
+        const sl_draw_desc& d = frame.draws[job.draw].desc;
+        Row* to = jobs + job.row;
+        if (job.kind == job_plain) {
+            const DrawUniforms plain = plain_block(prepared, job.uniforms, &d);
+            std::memcpy(to, &plain, sizeof plain);
+        } else if (job.kind == job_combiner) {
+            const CombinerUniforms fs = combiner_block(prepared, job.uniforms, &d, job.constant, job.ranged, job.dither,
+                                                       r.views[job.view].area, r.map);
+            std::memcpy(to, &fs, sizeof fs);
+        } else {
+            const sl_combiner_params* params = d.combiner_params;
+            const uint32_t colors[4] = {
+                params ? pack_rgba8(params->ambient[0]) : 0u, params ? pack_rgba8(params->ambient[1]) : 0u,
+                params ? pack_rgba8(params->material[0]) : 0u, params ? pack_rgba8(params->material[1]) : 0u};
+            std::memcpy(to, colors, sizeof colors);
+        }
+    }
+    return true;
+}
+
+bool GpuSink::run_blend(gpu::CommandBuffer* cmd, Records& r, const sl_resolved_frame& frame, bool fresh,
+                        uint32_t transform_count, bool main) {
+    Blending& b = blending_;
+    const auto ops = static_cast<uint32_t>(r.ops.size());
+    const uint64_t threads = uint64_t{ops} + transform_count;
+    const uint64_t groups = (threads + blend_group - 1) / blend_group;
+    if (groups > 65535) // Vulkan's least maxComputeWorkGroupCount
+        return false;
+    // The present's rows go as uniforms where they fit, which needs no copy; else to their buffer.
+    const auto rows = static_cast<uint32_t>(r.present_rows.size());
+    const bool uniform = rows <= uniform_blocks * uniform_block_rows;
+    const uint32_t present_bytes = rows * uint32_t{sizeof(Row)};
+    if (!uniform) {
+        if (present_bytes > r.present_capacity) {
+            const uint32_t capacity = std::bit_ceil(present_bytes);
+            device_->release(r.present);
+            device_->release(r.present_transfer);
+            r.present = device_->create_buffer({gpu::buffer_compute_read, capacity, "present rows"});
+            r.present_transfer =
+                device_->create_transfer_buffer({gpu::TransferUsage::upload, capacity, "present rows"});
+            r.present_capacity = r.present && r.present_transfer ? capacity : 0;
+            if (!r.present_capacity) {
+                device_->release(r.present);
+                device_->release(r.present_transfer);
+                r.present = nullptr;
+                r.present_transfer = nullptr;
+                return false;
+            }
+        }
+        void* to = device_->map(r.present_transfer, true);
+        if (!to)
+            return false;
+        std::memcpy(to, r.present_rows.data(), present_bytes);
+        device_->unmap(r.present_transfer);
+    }
+    // The copies, when there are any: a new pair's inputs, the shown transforms into a grown buffer, a new template
+    // and its operations, and the present's rows when they are not uniforms. The template goes to the records, where
+    // each of its pair's dispatches writes the rows that blend and leaves the rest as they are.
+    const bool inputs = b.pending && b.inputs_size;
+    bool ok = true;
+    if (inputs || b.grown_from || fresh || !uniform) {
+        gpu::CopyPass* copy = device_->begin_copy_pass(cmd);
+        if (!copy)
+            return false;
+        if (inputs) {
+            ok = device_->upload(copy, b.inputs_transfer, 0, {b.inputs, 0, b.inputs_size}, true);
+            b.pending = !ok;
+        }
+        if (ok && b.grown_from) {
+            // The shown transforms, into the buffer that replaced theirs.
+            if (!device_->copy(copy, {b.grown_from, 0, b.grown_bytes}, b.transforms[b.current], 0, false))
+                b.shown = false;
+            device_->release(b.grown_from);
+            b.grown_from = nullptr;
+        }
+        if (ok && fresh)
+            ok = device_->upload(copy, r.transfer, 0, {r.data, 0, r.size}, true) &&
+                 (!ops ||
+                  device_->upload(copy, r.transfer, r.ops_offset, {r.image, 0, ops * uint32_t{sizeof(BlendOp)}}, true));
+        if (ok && !uniform)
+            ok = device_->upload(copy, r.present_transfer, 0, {r.present, 0, present_bytes}, true);
+        device_->end_copy_pass(copy);
+    }
+    if (!ok || !groups)
+        return ok;
+    const bool history = main && b.shown;
+    const bool previous = main && motion_vectors_ && b.previous && transform_count;
+    const gpu::WriteBufferBinding writes[3] = {
+        {r.data, false},
+        transform_count ? gpu::WriteBufferBinding{b.transforms[b.current ^ 1], false}
+                        : gpu::WriteBufferBinding{b.dummies[0], false},
+        previous ? gpu::WriteBufferBinding{b.previous, false} : gpu::WriteBufferBinding{b.dummies[1], false}};
+    gpu::ComputePass* pass = device_->begin_compute_pass(cmd, writes, 3);
+    if (!pass)
+        return false;
+    gpu::Buffer* const reads[4] = {r.image, b.inputs_size ? b.inputs : r.image,
+                                   history ? b.transforms[b.current] : r.image, r.present};
+    device_->bind_pipeline(pass, uniform ? b.pipeline : b.rows_pipeline);
+    device_->bind_storage_buffers(pass, 0, reads, uniform ? 3 : 4);
+    const BlendPush push{frame.alpha, ops, transform_count,
+                         (previous ? blend_previous : 0u) | (history ? blend_history : 0u) |
+                             (b.same_pair ? blend_same_pair : 0u)};
+    device_->push_uniforms(cmd, gpu::ShaderStage::compute, 0, &push, sizeof push);
+    for (uint32_t k = 0; uniform && k * uniform_block_rows < rows; ++k)
+        device_->push_uniforms(cmd, gpu::ShaderStage::compute, 1 + k, &r.present_rows[k * uniform_block_rows],
+                               std::min(uniform_block_rows, rows - k * uniform_block_rows) * uint32_t{sizeof(Row)});
+    device_->dispatch(pass, static_cast<uint32_t>(groups), 1, 1);
+    device_->end_compute_pass(pass);
+    return true;
+}
+
+void GpuSink::tell_blend_hook(const Records& r, bool layer, uint32_t transform_count) {
+    Vector<uint8_t> records, transforms, previous;
+    const auto read = [this](gpu::Buffer* buffer, uint32_t size, Vector<uint8_t>& out) {
+        return !size || !buffer ||
+               (out.resize(size) && gpu::read_buffer(*device_, {buffer, 0, size}, out.data()) == SL_OK);
+    };
+    const bool skins = !layer && r.skins_ready && transform_count;
+    if (!read(r.data, r.size, records) ||
+        !read(skins ? r.skins : nullptr, transform_count * uint32_t{2 * sizeof(sl_mat34)}, transforms) ||
+        !read(skins ? r.skins_previous : nullptr, transform_count * uint32_t{sizeof(sl_mat34)}, previous))
+        return;
+    blend_hook_.presented(blend_hook_.user, layer, r.gpu, records.data(), records.size(), transforms.data(),
+                          transforms.size(), previous.data(), previous.size());
 }
 
 gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep) {
@@ -4779,9 +5305,21 @@ bool GpuSink::finish_presents() {
     return true;
 }
 
-void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) {
+void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
+                      const Pairing* pairing) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     const bool finished = finish_presents();
+    // The tests' hook: the 2D layer a window drew since the last present.
+    if (layer_unread_ && blend_hook_.presented)
+        tell_blend_hook(layer_records_, true, 0);
+    layer_unread_ = false;
+    // A new pair's blend inputs, packed once for all its presents.
+    if (gpu_blend_ && pairing) {
+        Blending& b = blending_;
+        b.same_pair = pairing->same_pair;
+        if (b.serial == 0 || b.serial != frame.serial || b.previous_serial != frame.previous_serial)
+            pack_inputs(current, previous, *pairing); // logs a failure
+    }
     // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;
     layer_current_ = &current;
@@ -5051,7 +5589,31 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     const PreparedDraws& ready = prepared_[current.slot];
     const bool is_ready = ready.serial == current.serial;
     const PreparedDraws& prepared = is_ready ? ready : view_draws_;
-    bool recorded = false; // the views' records are on the GPU
+    Records& r = records_;
+    // A present's transforms blend on the GPU when it can; a frame drawn unpresented is drawn as itself, at alpha 1,
+    // on the CPU's path.
+    const bool gpu = gpu_blend_ && presented;
+    Blending& b = blending_;
+    const bool pending = b.pending;
+    const SkinRefs& refs = skin_refs_[current.slot];
+    uint32_t transform_count = 0; // the transforms the present wrote, or copied
+    bool recorded = false;        // the views' records are on the GPU
+    // Writes the views' records and, without the GPU's blend, copies them: with it, they are its pair's template.
+    const auto record = [&] {
+        if (!is_ready)
+            view_draws_.clear();
+        bool written = begin_records(r, frame.view_count);
+        for (uint32_t v = 0; written && v < views; ++v) {
+            const sl_view_desc& view = frame.views[v];
+            if (view.target != SL_TARGET_MAIN || !drawable(view))
+                continue; // the 2D layer's are drawn in each window; the others were reported at submit
+            uint32_t first = is_ready ? ready.view_batch[v] : static_cast<uint32_t>(view_draws_.batches.size());
+            if (!is_ready && !prepare_view(current, v, 0, view_draws_))
+                continue; // out of memory: the view is not drawn
+            written = write_view(r, frame, current, v, map, 0, prepared, first, r.views[v]);
+        }
+        return upload_records(r, cmd, written);
+    };
     // The copies of the resources made since the last command buffer go first, before anything reads them.
     if (cmd && !record_staged(cmd)) {
         device_->cancel(cmd);
@@ -5062,20 +5624,44 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             rescale_copy_targets(cmd, frame, current);
         if (presented)
             copy_previous_particles(cmd, frame);
-        copy_transforms(cmd, frame, current);
-        if (!is_ready)
-            view_draws_.clear();
-        recorded = begin_records(frame.view_count);
-        for (uint32_t v = 0; recorded && v < views; ++v) {
-            const sl_view_desc& view = frame.views[v];
-            if (view.target != SL_TARGET_MAIN || !drawable(view))
-                continue; // the 2D layer's are drawn in each window; the others were reported at submit
-            uint32_t first = is_ready ? ready.view_batch[v] : static_cast<uint32_t>(view_draws_.batches.size());
-            if (!is_ready && !prepare_view(current, v, 0, view_draws_))
-                continue; // out of memory: the view is not drawn
-            recorded = write_view(frame, current, v, map, 0, prepared, first, records_.views[v]);
+        if (gpu) {
+            // The pair's template, recorded at its first present and again when what it holds changes, then the
+            // present's own rows and the dispatch that blends the records and the transforms at its alpha. The
+            // transforms are written for the skinned draws, and with motion vectors as the next present's history.
+            const bool packed = b.serial && b.serial == frame.serial && b.previous_serial == frame.previous_serial;
+            transform_count = motion_ || refs.count ? frame.xform_count : 0;
+            recorded = packed && reserve_transforms(transform_count);
+            r.skins = b.transforms[b.current ^ 1];
+            r.skins_previous = b.previous;
+            r.skins_ready = refs.count != 0 && transform_count != 0;
+            PairKey key = pair_key(frame, map, 0);
+            key.skins = r.skins_ready;
+            const bool cached = r.keyed && r.image && is_ready && r.key == key;
+            if (recorded && !cached) {
+                r.gpu = true;
+                recorded = record();
+                r.map = map;
+                r.key = key;
+                r.keyed = recorded && is_ready;
+            }
+            recorded = recorded && write_present_rows(r, frame, prepared) &&
+                       run_blend(cmd, r, frame, !cached, transform_count, true);
+            if (!recorded) {
+                r.keyed = false;
+                if (packed && !b.logged)
+                    SL_WARN("render", "the GPU sink's blend between ticks could not be recorded: frames are not drawn");
+                b.logged = b.logged || packed;
+            }
+        } else {
+            copy_transforms(cmd, frame, current);
+            r.gpu = false;
+            r.keyed = false; // its calls and views are this frame's now
+            r.skins = skin_transforms_.data;
+            r.skins_previous = skin_transforms_.previous;
+            r.skins_ready = skin_transforms_.ready && refs.count != 0;
+            transform_count = frame.xform_count;
+            recorded = record();
         }
-        recorded = upload_records(cmd, recorded);
         pass = begin_main_pass(cmd, true, keep);
         if (!pass)
             device_->cancel(cmd);
@@ -5087,6 +5673,11 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
         present_failed_logged_ = true;
         staged_done(false);
+        if (gpu) { // nothing it recorded runs
+            r.keyed = false;
+            b.shown = false;
+            b.pending = pending;
+        }
         if (presented)
             close_present(false);
         release_retired();
@@ -5099,8 +5690,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
             continue;
-        if (recorded && records_.views[v].written)
-            draw_view(cmd, pass, frame, current, v, 0, prepared, records_.views[v]);
+        if (recorded && r.views[v].written)
+            draw_view(cmd, pass, frame, current, v, 0, prepared, r, r.views[v]);
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
         // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
@@ -5151,6 +5742,20 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         SL_ERROR("render", "the GPU sink could not submit a frame");
         present_failed_logged_ = true;
     }
+    // The transforms the dispatch wrote are the shown ones from now on, the next present's history.
+    if (gpu && fence && recorded && transform_count) {
+        b.current ^= 1;
+        b.shown = transform_count == frame.xform_count;
+        b.shown_count = transform_count;
+    } else if (gpu) {
+        b.shown = false;
+    }
+    if (gpu && !fence) { // nothing it recorded ran
+        r.keyed = false;
+        b.pending = pending;
+    }
+    if (presented && fence && recorded && blend_hook_.presented)
+        tell_blend_hook(r, false, transform_count);
     if (presented)
         close_present(fence != nullptr);
     release_retired();
@@ -5217,33 +5822,39 @@ GpuSink::ViewArea GpuSink::view_area(const sl_view_desc& view, const Mapping& ma
     return {vp, scissor, at};
 }
 
-bool GpuSink::begin_records(uint32_t view_count) {
-    Records& r = records_;
+bool GpuSink::begin_records(Records& r, uint32_t view_count) {
     r.rows = 0;
     r.entries.clear();
     r.commands.clear();
     r.calls.clear();
     r.views.clear();
+    r.ops.clear();
+    r.jobs.clear();
+    r.job_rows = 0;
     if (!r.views.resize(view_count))
         return false;
     // The rows are written straight into the transfer buffer, cycled when the GPU still reads its last contents.
     if (r.transfer)
         r.mapped = static_cast<uint8_t*>(device_->map(r.transfer, true));
     else
-        grow_records(least_records);
+        grow_records(r, least_records);
     if (!r.mapped)
         return false;
     static_assert(sizeof blend_ == sizeof(Row));
     std::memcpy(r.mapped, &blend_, sizeof blend_);
     r.rows = 1;
+    // Each present's blend row (time-and-interpolation.md).
+    if (r.gpu && !r.ops.push_back(BlendOp{{op_copy, 0, 0, 1}, {}, {}}))
+        return false;
     return true;
 }
 
-bool GpuSink::grow_records(size_t size) {
-    Records& r = records_;
+bool GpuSink::grow_records(Records& r, size_t size) {
     const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(size), least_records));
+    // The GPU's blend writes the rows the alpha changes.
+    const uint32_t blend = gpu_blend_ ? gpu::buffer_compute_write : 0u;
     gpu::Buffer* data = device_->create_buffer(
-        {gpu::buffer_vertex | gpu::buffer_indirect | gpu::buffer_graphics_storage, capacity, "records"});
+        {gpu::buffer_vertex | gpu::buffer_indirect | gpu::buffer_graphics_storage | blend, capacity, "records"});
     gpu::TransferBuffer* transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, capacity, "records"});
     auto* mapped = data && transfer ? static_cast<uint8_t*>(device_->map(transfer, false)) : nullptr;
     if (mapped && r.mapped)
@@ -5265,15 +5876,15 @@ bool GpuSink::grow_records(size_t size) {
     return mapped != nullptr;
 }
 
-bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, uint32_t v, const Mapping& map,
-                         uint8_t target, const PreparedDraws& prepared, uint32_t first_batch, ViewRecords& out) {
-    Records& r = records_;
+bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame& current, uint32_t v,
+                         const Mapping& map, uint8_t target, const PreparedDraws& prepared, uint32_t first_batch,
+                         ViewRecords& out) {
     // Claims count rows and returns the first's index; UINT32_MAX when out of memory, or past what one buffer can
     // hold. The rows are only written, never read: the transfer buffer may be write-combined.
     const auto claim_rows = [this, &r](size_t count) {
         const size_t at = r.rows;
         if (at + count > most_records / sizeof(Row) ||
-            ((at + count) * sizeof(Row) > r.capacity && !grow_records((at + count) * sizeof(Row))))
+            ((at + count) * sizeof(Row) > r.capacity && !grow_records(r, (at + count) * sizeof(Row))))
             return UINT32_MAX;
         r.rows = at + count;
         return static_cast<uint32_t>(at);
@@ -5308,10 +5919,26 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
     const sl_camera& previous_camera = frame.previous_cameras ? frame.previous_cameras[v] : view.camera;
     const Mat44 previous_clip_from_world = Mat44(previous_camera.projection) * Mat34(previous_camera.view);
     const Mat34 view_from_world(view.camera.view);
+    // The GPU's blend: an operation that writes rows at each present, and a job, a blended draw's block that the
+    // present's rows hold after the views' and copies take into its rows. Nothing to add on the CPU.
+    const auto add_op = [&r](const BlendOp& op) { return !r.gpu || r.ops.push_back(op); };
+    const uint32_t jobs_base = 1 + static_cast<uint32_t>(r.views.size()) * view_rows;
+    const auto add_job = [&](uint8_t kind, bool constant, bool ranged, uint32_t j, uint32_t uniforms, uint32_t row) {
+        const uint32_t rows = job_rows(kind);
+        if (!r.jobs.push_back({kind, constant, ranged, j, uniforms, v, dither_start, r.job_rows}))
+            return false;
+        for (uint32_t c = 0; c < rows; c += copy_chunk)
+            if (!r.ops.push_back(
+                    {{op_copy, row + c, jobs_base + r.job_rows + c, std::min(copy_chunk, rows - c)}, {}, {}}))
+                return false;
+        r.job_rows += rows;
+        return true;
+    };
     // The view's row, its viewport's half size in pixels, which motion vectors read; written with its first record.
     uint32_t view_row = UINT32_MAX;
     // The blocks last written in this view, which a draw with the same reads again. The fragment block's is its
-    // entry, kind and constant alpha bit (fragment_key()).
+    // entry, kind and constant alpha bit (fragment_key()). A generate or light block is the same by what it is made
+    // of, the transforms by their ids, so the records' rows are the same whichever blends them.
     uint64_t fragment_written = UINT64_MAX;
     uint32_t fragment_row = 0;
     const auto fragment_key = [](uint32_t entry, bool combiner, bool constant) {
@@ -5319,8 +5946,11 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
     };
     GenerateUniforms generate, generate_written;
     uint32_t generate_size = 0, generate_row = 0;
+    uint32_t generate_ids[SL_COMBINER_MAX_TEXGENS * 2] = {}; // by generator and matrix: an xform id, or 0
     LightUniforms light{}, light_written{};
     uint32_t light_row = UINT32_MAX;
+    uint32_t light_ids_written[SL_COMBINER_MAX_LIGHTS] = {};
+    bool light_blended = false; // the last light block is a blended draw's
     // Skinned draws read the frame's transforms and their handles from storage buffers.
     const SkinRefs& refs = skin_refs_[current.slot];
     const uint32_t per_call = motion ? max_motion_instances : max_instances;
@@ -5343,51 +5973,65 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
         };
         const MeshMirror& mesh = *entry.mesh;
         const bool skinned = mesh.layout.joints_offset != no_joints;
-        if (skinned && (!skin_transforms_.ready || refs.count == 0))
+        if (skinned && !r.skins_ready)
             continue; // their transforms or handles could not be copied (logged)
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
-        // The row of the batch's fragment block for a pass, or of a blended draw's with its color or combiner
-        // parameters in place of the batch's, which nothing written later shares.
-        const auto fragment = [&](bool second, const sl_draw_desc* blended) {
+        // The row of the batch's fragment block for a pass, or of blended draw j's with its color or combiner
+        // parameters in place of the batch's, which nothing written later shares: on the GPU a job's.
+        const auto fragment = [&](bool second, const sl_draw_desc* blended, uint32_t j) {
             const bool constant = second || entry.constant;
             const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant);
             if (!blended && key == fragment_written)
                 return fragment_row;
             fragment_written = blended ? UINT64_MAX : key;
+            if (blended && r.gpu) {
+                const uint8_t kind = entry.combiner ? job_combiner : job_plain;
+                fragment_row = claim_rows(job_rows(kind));
+                if (fragment_row != UINT32_MAX &&
+                    !add_job(kind, constant, entry.ranged, j, entry.uniforms, fragment_row))
+                    fragment_row = UINT32_MAX;
+                return fragment_row;
+            }
             if (!entry.combiner) {
-                DrawUniforms plain = prepared.plain[entry.uniforms];
-                if (blended) {
-                    plain.color[0] = blended->color.x;
-                    plain.color[1] = blended->color.y;
-                    plain.color[2] = blended->color.z;
-                    plain.color[3] = blended->color.w;
-                }
+                const DrawUniforms plain = plain_block(prepared, entry.uniforms, blended);
                 return fragment_row = add_rows(&plain, sizeof plain);
             }
-            CombinerUniforms fs = prepared.combiner[entry.uniforms];
-            if (blended && blended->combiner_params)
-                set_params(fs, *blended->combiner_params);
-            fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u) | dither_start;
-            if (entry.ranged) {
-                fs.fog_range_center = static_cast<float>(map_column(at, map, fs.fog_range_center));
-                fs.fog_range_scale = 2.0f / vp.width;
-            }
+            const CombinerUniforms fs =
+                combiner_block(prepared, entry.uniforms, blended, constant, entry.ranged, dither_start, out.area, map);
             return fragment_row = add_rows(&fs, sizeof fs);
         };
-        // A combiner mesh draw's generate block, which its records name.
+        // A combiner mesh draw's generate block, which its records name; on the GPU its matrices are operations'.
         if (entry.combiner && !particles) {
-            const uint32_t size = make_generate(frame, frame.draws[batch[0]].desc, mesh, entry.generates, generate);
-            if (size != generate_size || std::memcmp(&generate, &generate_written, size) != 0) {
+            const sl_draw_desc& d = frame.draws[batch[0]].desc;
+            const uint32_t size = make_generate(frame, d, mesh, entry.generates, generate);
+            uint32_t ids[SL_COMBINER_MAX_TEXGENS * 2] = {};
+            for (uint32_t n = 0; n < generate.texgen_count; ++n)
+                for (uint32_t m = 0; m < 2; ++m) {
+                    const uint32_t e = m * SL_COMBINER_MAX_TEXGENS + n;
+                    const uint32_t id = e < d.texture_xform_count ? d.texture_xforms[e].id : 0;
+                    ids[n * 2 + m] = id && id <= frame.xform_count ? id : 0;
+                }
+            constexpr size_t header = offsetof(GenerateUniforms, rows);
+            if (size != generate_size || std::memcmp(&generate, &generate_written, header) != 0 ||
+                std::memcmp(ids, generate_ids, sizeof ids) != 0) {
                 generate_row = add_rows(&generate, size);
                 if (generate_row == UINT32_MAX)
                     return false;
-                std::memcpy(&generate_written, &generate, size);
+                std::memcpy(&generate_written, &generate, header);
+                std::memcpy(generate_ids, ids, sizeof ids);
                 generate_size = size;
+                for (uint32_t n = 0; n < generate.texgen_count; ++n)
+                    for (uint32_t m = 0; m < 2; ++m)
+                        if (ids[n * 2 + m] &&
+                            !add_op({{op_generate, generate_row + 3 + n * 6 + m * 3, ids[n * 2 + m] - 1, v}, {}, {}}))
+                            return false;
             }
         }
         // A lit or embossed batch's lights in view space, which its draws share; the draw's lights it lacks are left
-        // out of the channels' masks.
+        // out of the channels' masks. On the GPU each light's position and direction are an operation's.
         const MaterialMirror* const lighting = entry.generates && entry.generates->lights ? entry.generates : nullptr;
+        uint32_t light_ids[SL_COMBINER_MAX_LIGHTS] = {};
+        uint32_t light_xforms[SL_COMBINER_MAX_LIGHTS] = {};
         if (lighting) {
             const sl_draw_desc& d = frame.draws[batch[0]].desc;
             uint32_t present = 0;
@@ -5397,7 +6041,8 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                 if (!id || id > frame.light_count)
                     continue;
                 const sl_light_desc& l = frame.lights[id - 1];
-                const Mat34 world = l.xform.id <= frame.xform_count ? Mat34(frame.xforms[l.xform.id - 1]) : Mat34();
+                const bool placed = l.xform.id && l.xform.id <= frame.xform_count;
+                const Mat34 world = placed ? Mat34(frame.xforms[l.xform.id - 1]) : Mat34();
                 const Vec3 position = transform_point(view_from_world, world.column(3));
                 const Vec3 direction = transform_vector(view_from_world, world.column(2));
                 const float rows[5][4] = {
@@ -5408,26 +6053,53 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                     {l.angle_attenuation[0], l.angle_attenuation[1], l.angle_attenuation[2], 0.0f},
                     {l.distance_attenuation[0], l.distance_attenuation[1], l.distance_attenuation[2], 0.0f}};
                 std::memcpy(light.lights[i], rows, sizeof rows);
+                light_ids[i] = id;
+                light_xforms[i] = placed ? l.xform.id - 1 : blend_none;
                 present |= 1u << i;
             }
             for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
                 light.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
         }
-        // The light block of the batch's draws, or of a blended draw, whose registers may differ from its batch's.
-        const auto light_block = [&](const sl_draw_desc* blended) {
-            const sl_combiner_params* params = (blended ? *blended : frame.draws[batch[0]].desc).combiner_params;
+        // The light block of the batch's draws, or of blended draw j, whose registers may differ from its batch's:
+        // on the GPU its colors are a job's.
+        const auto light_block = [&](const sl_draw_desc* blended, uint32_t j) {
+            const sl_combiner_params* params = (blended ? *blended : current.draws[batch[0]].desc).combiner_params;
             for (uint32_t c = 0; c < 2; ++c) {
                 light.colors[c] = params ? pack_rgba8(params->ambient[c]) : 0u;
                 light.colors[2 + c] = params ? pack_rgba8(params->material[c]) : 0u;
             }
-            if (light_row == UINT32_MAX || std::memcmp(&light, &light_written, sizeof light) != 0) {
-                light_row = add_rows(&light, sizeof light);
-                light_written = light;
-            }
+            if (light_row != UINT32_MAX && !blended && !light_blended &&
+                std::memcmp(light.channels, light_written.channels, sizeof light.channels) == 0 &&
+                std::memcmp(light.colors, light_written.colors, sizeof light.colors) == 0 &&
+                std::memcmp(light_ids, light_ids_written, sizeof light_ids) == 0)
+                return light_row;
+            light_row = add_rows(&light, sizeof light);
+            if (light_row == UINT32_MAX)
+                return UINT32_MAX;
+            light_written = light;
+            std::memcpy(light_ids_written, light_ids, sizeof light_ids);
+            light_blended = blended != nullptr;
+            for (uint32_t i = 0; i < SL_COMBINER_MAX_LIGHTS; ++i)
+                if (light_ids[i] && !add_op({{op_light, light_row + 2 + 5 * i, light_xforms[i], v}, {}, {}}))
+                    return UINT32_MAX;
+            if (blended && r.gpu && !add_job(job_colors, false, false, j, 0, light_row + 1))
+                return UINT32_MAX;
             return light_row;
         };
+        // Where a draw lands in a stretched view, by its anchor; stretched itself in any other.
+        const auto place_of = [&](const sl_draw_desc& d) {
+            return at.stretched ? column_place(raw(d.anchor), view.viewport) : DrawPlace{true};
+        };
+        // An operation that writes a draw's matrices at a place.
+        const auto placed_op = [&](uint32_t kind, uint32_t flags, uint32_t row, uint32_t x, const DrawPlace& to) {
+            const uint32_t f = flags | (to.stretched ? 0u : op_columns | (to.rows ? op_rows : 0u));
+            return BlendOp{{kind | f << 8, row, x, v},
+                           {std::bit_cast<uint32_t>(entry.depth_offset), std::bit_cast<uint32_t>(to.a),
+                            std::bit_cast<uint32_t>(to.b), std::bit_cast<uint32_t>(to.s)},
+                           {std::bit_cast<uint32_t>(to.r), 0, 0, 0}};
+        };
 
-        // Writes draw j's record and returns its row: its first row, then its transforms.
+        // Writes draw j's record and returns its row: its first row, then its transforms, on the GPU an operation's.
         const auto add_record = [&](uint32_t j, uint32_t lights) {
             const sl_draw_desc& instance = frame.draws[j].desc;
             if (view_row == UINT32_MAX) {
@@ -5442,13 +6114,24 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
             Row* const rows = reinterpret_cast<Row*>(r.mapped) + record;
             rows[0] = {{entry.combiner && !particles ? generate_row : 0u, lighting ? lights : 0u,
                         skinned ? refs.starts[j] : 0u, view_row}};
+            // Its vertices reach world space by its first transform, or by the frame's for a mesh with joints
+            // (mesh.hlsli), whose normals take their joints' normal matrices.
+            const bool placed =
+                instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count;
+            const DrawPlace to = place_of(instance);
+            if (r.gpu) {
+                const uint32_t flags =
+                    (motion ? op_motion : 0u) | (lighting ? op_lighting : 0u) | (skinned ? op_skinned : 0u);
+                return add_op(
+                           placed_op(op_record, flags, record + 1, placed ? instance.xforms[0].id - 1 : blend_none, to))
+                           ? record
+                           : UINT32_MAX;
+            }
             Mat44 clip = clip_from_world, previous_clip = previous_clip_from_world;
             Mat34 eye = view_from_world, eye_normal = view_from_world;
             if (!skinned) {
-                // Its vertices reach world space by its first transform, or by the frame's for a mesh with joints
-                // (mesh.hlsli), whose normals take their joints' normal matrices.
                 Mat34 world, previous, normal;
-                if (instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count) {
+                if (placed) {
                     world = frame.xforms[instance.xforms[0].id - 1];
                     previous = frame.previous_xforms ? frame.previous_xforms[instance.xforms[0].id - 1] : world;
                     normal = frame.normal_xforms ? Mat34(frame.normal_xforms[instance.xforms[0].id - 1]) : world;
@@ -5462,11 +6145,9 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                     eye_normal = view_from_world * normal;
                 }
             }
-            if (at.stretched) {
-                draw_columns(clip, raw(instance.anchor), view.viewport);
-                if (motion)
-                    draw_columns(previous_clip, raw(instance.anchor), view.viewport);
-            }
+            apply_columns(clip, to);
+            if (motion)
+                apply_columns(previous_clip, to);
             offset_depth(clip, entry.depth_offset);
             uint32_t n = 1 + clip_rows;
             std::memcpy(&rows[1], clip.m, sizeof clip.m);
@@ -5502,22 +6183,31 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                     continue;
                 const sl_draw_desc& instance = frame.draws[j].desc;
                 const uint32_t record = add_record(j, 0);
-                float axes[axes_rows][4];
-                Mat44 projections[2] = {Mat44(view.camera.projection), Mat44(previous_camera.projection)};
-                for (uint32_t n = 0; n < 2; ++n) {
-                    if (at.stretched)
-                        draw_columns(projections[n], raw(instance.anchor), view.viewport);
-                    offset_depth(projections[n], entry.depth_offset); // the axes' z moves by their w, as the center's
-                    for (uint32_t c = 0; c < 4; ++c) {
-                        axes[n * 2][c] = projections[n].m[c][0];
-                        axes[n * 2 + 1][c] = projections[n].m[c][1];
-                    }
-                }
-                if (record == UINT32_MAX || add_rows(axes, sizeof axes) == UINT32_MAX)
+                if (record == UINT32_MAX)
                     return false;
+                const DrawPlace to = place_of(instance);
+                if (r.gpu) {
+                    const uint32_t axes_row = claim_rows(axes_rows);
+                    if (axes_row == UINT32_MAX || !add_op(placed_op(op_axes, 0, axes_row, 0, to)))
+                        return false;
+                } else {
+                    float axes[axes_rows][4];
+                    Mat44 projections[2] = {Mat44(view.camera.projection), Mat44(previous_camera.projection)};
+                    for (uint32_t n = 0; n < 2; ++n) {
+                        apply_columns(projections[n], to);
+                        offset_depth(projections[n],
+                                     entry.depth_offset); // the axes' z moves by their w, as the center's
+                        for (uint32_t c = 0; c < 4; ++c) {
+                            axes[n * 2][c] = projections[n].m[c][0];
+                            axes[n * 2 + 1][c] = projections[n].m[c][1];
+                        }
+                    }
+                    if (add_rows(axes, sizeof axes) == UINT32_MAX)
+                        return false;
+                }
                 const sl_draw_desc* blended = blends && blends[j] ? &instance : nullptr;
                 for (uint32_t p = 0; p < entry.pass_count; ++p) {
-                    const uint32_t block = fragment(p == 1, blended);
+                    const uint32_t block = fragment(p == 1, blended, j);
                     if (block == UINT32_MAX || !r.calls.push_back({next, record, 0, block, static_cast<uint8_t>(p)}))
                         return false;
                 }
@@ -5531,7 +6221,7 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
         const uint32_t chunk =
             entry.pass_count == 2 ? (lighting ? std::min(per_push, max_lit_instances) : per_push) : UINT32_MAX;
         uint32_t records[max_instances];
-        const uint32_t lights = lighting ? light_block(nullptr) : 0;
+        const uint32_t lights = lighting ? light_block(nullptr, 0) : 0;
         if (lights == UINT32_MAX)
             return false;
         for (uint32_t b = 0; b < count;) {
@@ -5556,10 +6246,10 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
                 continue;
             if (entry.pass_count == 2) {
                 for (uint32_t p = 0; p < 2; ++p)
-                    if (!add_call(p, records, n, fragment(p == 1, nullptr)))
+                    if (!add_call(p, records, n, fragment(p == 1, nullptr, 0)))
                         return false;
             } else {
-                const uint32_t block = fragment(false, nullptr);
+                const uint32_t block = fragment(false, nullptr, 0);
                 if (block == UINT32_MAX || !r.calls.push_back({next, first_entry, n, 0, 0}))
                     return false;
                 for (uint32_t i = first_entry; i < first_entry + n; ++i)
@@ -5572,12 +6262,12 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
             if (!current.draw_ok[j] || !blends[j])
                 continue;
             const sl_draw_desc& instance = frame.draws[j].desc;
-            const uint32_t own_lights = lighting ? light_block(&instance) : 0;
+            const uint32_t own_lights = lighting ? light_block(&instance, j) : 0;
             const uint32_t record = own_lights == UINT32_MAX ? UINT32_MAX : add_record(j, own_lights);
             if (record == UINT32_MAX)
                 return false;
             for (uint32_t p = 0; p < entry.pass_count; ++p)
-                if (!add_call(p, &record, 1, fragment(p == 1, &instance)))
+                if (!add_call(p, &record, 1, fragment(p == 1, &instance, j)))
                     return false;
             drew(1);
         }
@@ -5640,31 +6330,59 @@ bool GpuSink::write_view(const sl_resolved_frame& frame, const Frame& current, u
 }
 
 // Copies the present's records, table and commands to the GPU after the views' write_view(), or logs once that its
-// draws are not drawn when one could not write them (written false) or they could not be copied.
-bool GpuSink::upload_records(gpu::CommandBuffer* cmd, bool written) {
-    Records& r = records_;
+// draws are not drawn when one could not write them (written false) or they could not be copied. With the GPU's blend
+// they are a template, with the operations after it in the transfer buffer, for run_blend() to copy.
+bool GpuSink::upload_records(Records& r, gpu::CommandBuffer* cmd, bool written) {
     const char* problem = written ? nullptr : "their records are past 128 MiB, or out of memory";
     const size_t table = r.rows * sizeof(Row), commands = table + r.entries.size() * sizeof(TableEntry),
                  size = commands + r.commands.size() * sizeof(uint32_t);
-    bool ok = written && r.calls.empty(); // nothing reads them
-    if (!problem && !ok && size > most_records)
+    const size_t ops_offset = (size + 15) & ~size_t{15};
+    const size_t total = r.gpu ? ops_offset + r.ops.size() * sizeof(BlendOp) : size;
+    bool ok = written && !r.gpu && r.calls.empty(); // nothing reads them
+    if (!problem && !ok && total > most_records)
         problem = "a present needs more than 128 MiB of records";
-    if (!problem && !ok && size > r.capacity && !grow_records(size))
+    if (!problem && !ok && total > r.capacity && !grow_records(r, total))
         problem = "could not have a buffer";
     if (!problem && !ok && !r.entries.empty()) // particles alone have no entries
         std::memcpy(r.mapped + table, r.entries.data(), commands - table);
     if (!problem && !ok && !r.commands.empty())
         std::memcpy(r.mapped + commands, r.commands.data(), size - commands);
+    if (!problem && !ok && r.gpu) {
+        // The operations by kind, in any order within one: a group's threads then take the same path.
+        uint32_t at[op_kinds + 1] = {};
+        for (const BlendOp& op : r.ops)
+            ++at[(op.a[0] & 0xFFu) + 1];
+        for (uint32_t k = 1; k <= op_kinds; ++k)
+            at[k] += at[k - 1];
+        auto* to = reinterpret_cast<BlendOp*>(r.mapped + ops_offset);
+        for (const BlendOp& op : r.ops)
+            std::memcpy(&to[at[op.a[0] & 0xFFu]++], &op, sizeof op);
+    }
     if (r.mapped)
         device_->unmap(r.transfer);
     r.mapped = nullptr;
-    if (!problem && !ok) {
+    if (!problem && !ok && r.gpu) {
+        const size_t ops = total - ops_offset;
+        if (r.image_capacity < ops || !r.image) {
+            device_->release(r.image);
+            const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(ops), 1024u));
+            r.image = device_->create_buffer({gpu::buffer_compute_read, capacity, "blend operations"});
+            r.image_capacity = r.image ? capacity : 0;
+        }
+        ok = r.image != nullptr;
+        if (!ok)
+            problem = "could not have a buffer";
+    } else if (!problem && !ok) {
         if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
             ok = device_->upload(pass, r.transfer, 0, {r.data, 0, static_cast<uint32_t>(size)}, true);
             device_->end_copy_pass(pass);
         }
+    }
+    if (!problem) {
         r.table = static_cast<uint32_t>(table);
         r.command_offset = static_cast<uint32_t>(commands);
+        r.size = static_cast<uint32_t>(size);
+        r.ops_offset = static_cast<uint32_t>(ops_offset);
     }
     if (!ok && !r.logged) {
         SL_WARN("render", "the GPU sink's draws are not drawn: %s",
@@ -5676,7 +6394,7 @@ bool GpuSink::upload_records(gpu::CommandBuffer* cmd, bool written) {
 
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
                         const Frame& current, uint32_t v, uint8_t target, const PreparedDraws& prepared,
-                        const ViewRecords& records) {
+                        const Records& r, const ViewRecords& records) {
     const sl_view_desc& view = frame.views[v];
     const gpu::Viewport& vp = records.area.viewport;
     device_->set_scissor(pass, records.area.scissor);
@@ -5714,13 +6432,13 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
         return a.buffer == b.buffer && a.offset == b.offset;
     };
-    const gpu::BufferBinding table{records_.data, records_.table};
+    const gpu::BufferBinding table{r.data, r.table};
     const SkinRefs& refs = skin_refs_[current.slot];
     // What this view encodes for its draws, added to the sink's counts at its end (sl_render_stats).
     uint64_t draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0, storage_binds = 0,
              uniform_pushes = 0;
     for (uint32_t c = records.first; c < records.end; ++c) {
-        const RecordCall& call = records_.calls[c];
+        const RecordCall& call = r.calls[c];
         const PreparedBatch& entry = prepared.batches[call.batch];
         const MeshMirror& mesh = *entry.mesh;
         gpu::GraphicsPipeline* const pipeline = entry.pipelines[call.pass];
@@ -5731,9 +6449,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         if (c == records.first) {
             // The records, for both stages, and the skin buffers when the frame's skinned draws can be drawn.
-            const bool skins = skin_transforms_.ready && refs.count != 0;
-            gpu::Buffer* const buffers[4] = {records_.data, skin_transforms_.data, refs.data,
-                                             skin_transforms_.previous};
+            const bool skins = r.skins_ready && refs.count != 0;
+            gpu::Buffer* const buffers[4] = {r.data, r.skins, refs.data, r.skins_previous};
             device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? (motion ? 4 : 3) : 1);
             device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, buffers, 1);
             storage_binds += 2;
@@ -5798,9 +6515,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             device_->draw(pass, 6, entry.elements, 0, 0); // a quad a particle
         } else if (call.run > 1) {
             if (mesh.indices)
-                device_->draw_indexed_indirect(pass, records_.data, records_.command_offset + call.command, call.run);
+                device_->draw_indexed_indirect(pass, r.data, r.command_offset + call.command, call.run);
             else
-                device_->draw_indirect(pass, records_.data, records_.command_offset + call.command, call.run);
+                device_->draw_indirect(pass, r.data, r.command_offset + call.command, call.run);
             c += call.run - 1;
         } else if (mesh.indices) {
             device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
@@ -5855,23 +6572,64 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
     // cmd (submitted).
     if (!record_staged(cmd))
         return;
-    // A frame drawn unpresented since the present left its own transforms for skinned draws: the present's again.
-    if (skin_transforms_.serial != frame.serial)
-        copy_transforms(cmd, frame, *layer_current_);
     // The letterbox holds display_width_ x height_ logical pixels. The layer's views write their own records, which
     // the window's command buffer copies before its pass.
     const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
-    view_draws_.clear();
-    bool recorded = begin_records(frame.view_count);
-    for (uint32_t v = first; recorded && v < frame.view_count; ++v) {
-        if (frame.views[v].target != SL_TARGET_LAYER || !drawable(frame.views[v]))
-            continue;
-        const auto batch = static_cast<uint32_t>(view_draws_.batches.size());
-        if (prepare_view(*layer_current_, v, f, view_draws_))
-            recorded = write_view(frame, *layer_current_, v, map, f, view_draws_, batch, records_.views[v]);
+    Records& r = layer_records_;
+    const SkinRefs& refs = skin_refs_[layer_current_->slot];
+    const auto record = [&] {
+        layer_draws_.clear();
+        bool written = begin_records(r, frame.view_count);
+        for (uint32_t v = first; written && v < frame.view_count; ++v) {
+            if (frame.views[v].target != SL_TARGET_LAYER || !drawable(frame.views[v]))
+                continue;
+            const auto batch = static_cast<uint32_t>(layer_draws_.batches.size());
+            if (prepare_view(*layer_current_, v, f, layer_draws_))
+                written = write_view(r, frame, *layer_current_, v, map, f, layer_draws_, batch, r.views[v]);
+        }
+        return upload_records(r, cmd, written);
+    };
+    bool recorded = false;
+    if (gpu_blend_) {
+        // The present's pair's template for this window, recorded again when the window or what it holds changes,
+        // then a dispatch of its own at the present's alpha. Its skinned draws read the transforms the present wrote.
+        Blending& b = blending_;
+        if (b.serial == 0 || b.serial != frame.serial || b.previous_serial != frame.previous_serial)
+            return; // the present was not drawn (logged)
+        r.skins = b.transforms[b.current];
+        r.skins_previous = nullptr;
+        r.skins_ready = refs.count != 0 && b.shown && b.shown_count == frame.xform_count;
+        PairKey key = pair_key(frame, map, f);
+        key.skins = r.skins_ready;
+        key.window_width = width;
+        key.window_height = height;
+        const bool cached = r.keyed && r.image && r.key == key;
+        recorded = true;
+        if (!cached) {
+            r.gpu = true;
+            recorded = record();
+            r.map = map;
+            r.key = key;
+            r.keyed = recorded;
+        }
+        recorded =
+            recorded && write_present_rows(r, frame, layer_draws_) && run_blend(cmd, r, frame, !cached, 0, false);
+        if (!recorded) {
+            r.keyed = false;
+            return;
+        }
+    } else {
+        // A frame drawn unpresented since the present left its own transforms for skinned draws: the present's again.
+        if (skin_transforms_.serial != frame.serial)
+            copy_transforms(cmd, frame, *layer_current_);
+        r.gpu = false;
+        r.skins = skin_transforms_.data;
+        r.skins_previous = skin_transforms_.previous;
+        r.skins_ready = skin_transforms_.ready && refs.count != 0;
+        if (!record())
+            return;
     }
-    if (!upload_records(cmd, recorded))
-        return;
+    layer_unread_ = blend_hook_.presented != nullptr;
     gpu::RenderPassDesc desc{};
     desc.color[0].texture = target;
     desc.color[0].load = gpu::LoadOp::load;
@@ -5882,11 +6640,12 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
         if (!present_failed_logged_)
             SL_ERROR("render", "the GPU sink could not begin the 2D layer in a window: it is not drawn");
         present_failed_logged_ = true;
+        r.keyed = false; // the window's command buffer may not be submitted
         return;
     }
     for (uint32_t v = first; v < frame.view_count; ++v)
-        if (records_.views[v].written)
-            draw_view(cmd, pass, frame, *layer_current_, v, f, view_draws_, records_.views[v]);
+        if (r.views[v].written)
+            draw_view(cmd, pass, frame, *layer_current_, v, f, layer_draws_, r, r.views[v]);
     device_->end_render_pass(pass);
 }
 
@@ -5972,6 +6731,11 @@ sl_result GpuSink::wait_gpu(uint64_t* gpu_ns) {
 void set_native_hook(const NativeHook* hook) {
     const std::lock_guard<std::mutex> lock(native_hook_lock);
     native_hook_set = hook ? *hook : NativeHook{};
+}
+
+void set_blend_hook(const BlendHook* hook) {
+    const std::lock_guard<std::mutex> lock(native_hook_lock);
+    blend_hook_set = hook ? *hook : BlendHook{};
 }
 
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,

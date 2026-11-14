@@ -223,14 +223,14 @@ endforeach()
 list(JOIN _sl_formats ", " _sl_formats)
 message(STATUS "sonarlib: shader formats: ${_sl_formats}")
 
-# sonar_add_shaders(<target> SOURCES <name>.<vert|frag>.hlsl... [STORAGE_SOURCES <name>.<vert|frag>.hlsl...]
+# sonar_add_shaders(<target> SOURCES <name>.<vert|frag|comp>.hlsl... [STORAGE_SOURCES <name>.<vert|frag>.hlsl...]
 #                   [LIBRARY <identifier>] [INCLUDE_DIRS <dirs...>] [DEFINES <NAME[=VALUE]>...])
 #
 # Compiles each HLSL shader to every enabled format at build time and links the results into <target> as the
 # sl_shader_blob_library sonar::<identifier> (sonar/base/shader_blob.h), declared in the generated header
-# <sonar/shaders/<identifier>.hpp>. The file name gives the stage (.vert or .frag) and the shader's name (the file
-# name without .hlsl); the entry point is main. STORAGE_SOURCES are shaders that read storage buffers, which GLSL
-# 330 and ESSL 300 do not have: they are built without GLSL and ESSL. LIBRARY defaults to <target>_shaders. A
+# <sonar/shaders/<identifier>.hpp>. The file name gives the stage (.vert, .frag or .comp) and the shader's name (the
+# file name without .hlsl); the entry point is main. STORAGE_SOURCES are shaders that read storage buffers, which GLSL
+# 330 and ESSL 300 do not have: they are built without GLSL and ESSL, as compute shaders always are. LIBRARY defaults to <target>_shaders. A
 # change to a shader or to any file it includes rebuilds it.
 function(sonar_add_shaders target)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "LIBRARY" "SOURCES;STORAGE_SOURCES;INCLUDE_DIRS;DEFINES")
@@ -269,17 +269,21 @@ function(sonar_add_shaders target)
         endif()
         cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
         get_filename_component(file_name "${source}" NAME)
-        if(NOT file_name MATCHES "^(.+)\\.(vert|frag)\\.hlsl$")
-            message(FATAL_ERROR "sonar_add_shaders(${target}): ${file_name} is not named <name>.vert.hlsl or "
-                                "<name>.frag.hlsl")
+        if(NOT file_name MATCHES "^(.+)\\.(vert|frag|comp)\\.hlsl$")
+            message(FATAL_ERROR "sonar_add_shaders(${target}): ${file_name} is not named <name>.vert.hlsl, "
+                                "<name>.frag.hlsl or <name>.comp.hlsl")
         endif()
         set(name "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
         if(CMAKE_MATCH_2 STREQUAL "vert")
             set(stage vertex)
             set(dxc_profile vs_6_0)
-        else()
+        elseif(CMAKE_MATCH_2 STREQUAL "frag")
             set(stage fragment)
             set(dxc_profile ps_6_0)
+        else()
+            set(stage compute)
+            set(dxc_profile cs_6_0)
+            set(storage TRUE)
         endif()
         if(name IN_LIST names)
             message(FATAL_ERROR "sonar_add_shaders(${target}): two shaders are named ${name}")

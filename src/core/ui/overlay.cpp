@@ -1,6 +1,8 @@
 // The overlay: ImGui's context, input, frames, textures and draw data (ui/overlay.hpp).
 #include "ui/overlay.hpp"
 
+#include "render/render.hpp"
+
 #include <sonar/base/memory.hpp>
 #include <sonar/input.h>
 
@@ -371,6 +373,9 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     window_ = desc.window;
     if (desc.resolved) {
         std::memcpy(snap_counts_, desc.resolved->snap_counts, sizeof snap_counts_);
+        has_snaps_ = true;
+    } else if (render::Presented presented; render_presented(presented)) {
+        std::memcpy(snap_counts_, presented.snap_counts, sizeof snap_counts_);
         has_snaps_ = true;
     }
     ++frame_;

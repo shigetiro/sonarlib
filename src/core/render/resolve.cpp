@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <limits>
 
 namespace sonar::render {
 namespace {
@@ -373,11 +374,11 @@ bool Renderer::cut_detected(uint32_t view) const {
     return view_candidates_[view] >= min_cut_uses && view_jumps_[view] * 2 > view_candidates_[view];
 }
 
-void Renderer::track_motion(const Frame& cur) {
+bool Renderer::track_motion(const Frame& cur, bool cpu) {
     // The last present's values are this one's history while the pair is the same, or across a new pair for what
     // the pair matched. A frame the display skipped is not judged: a snap inside it goes unseen.
     const bool same_pair = shown_serial_ == cur.serial;
-    for (uint32_t i = 0; i < cur.xform_count; ++i) {
+    for (uint32_t i = 0; cpu && i < cur.xform_count; ++i) {
         previous_xforms_[i] = out_xforms_[i];
         xform_history_[i] = 0;
     }
@@ -386,21 +387,38 @@ void Renderer::track_motion(const Frame& cur) {
         return (k > 0 && cur.sorted[k - 1].id == cur.sorted[k].id) ||
                (k + 1 < cur.sorted_count && cur.sorted[k + 1].id == cur.sorted[k].id);
     };
-    uint32_t j = 0;
-    for (uint32_t k = 0; k < cur.sorted_count; ++k) {
-        const IdIndex& c = cur.sorted[k];
-        while (j < shown_xform_count_ && shown_xforms_[j].id < c.id)
-            ++j;
-        if (j == shown_xform_count_ || shown_xforms_[j].id != c.id || repeated(k) ||
-            !(same_pair || xform_match_[c.index] != none))
-            continue;
-        previous_xforms_[c.index] = shown_xforms_[j].world;
-        xform_history_[c.index] = 1;
+    // The same history for a sink that blends (Pairing): the last present's index each continues, after a new pair,
+    // and within the pair its own.
+    if (!same_pair) {
+        std::fill_n(xform_cross_.data(), cur.xform_count, none);
+        std::fill_n(xform_same_.data(), cur.xform_count, none);
+        for (uint32_t k = 0; k < cur.sorted_count; ++k)
+            if (!repeated(k))
+                xform_same_[cur.sorted[k].index] = cur.sorted[k].index;
     }
-    shown_xform_count_ = 0;
-    for (uint32_t k = 0; k < cur.sorted_count; ++k)
-        if (!repeated(k))
-            shown_xforms_[shown_xform_count_++] = {cur.sorted[k].id, out_xforms_[cur.sorted[k].index]};
+    if (cpu || !same_pair) {
+        uint32_t j = 0;
+        for (uint32_t k = 0; k < cur.sorted_count; ++k) {
+            const IdIndex& c = cur.sorted[k];
+            while (j < shown_xform_count_ && shown_xforms_[j].id < c.id)
+                ++j;
+            if (j == shown_xform_count_ || shown_xforms_[j].id != c.id || repeated(k) ||
+                !(same_pair || xform_match_[c.index] != none))
+                continue;
+            if (!same_pair)
+                xform_cross_[c.index] = shown_xforms_[j].index;
+            if (cpu && shown_worlds_) {
+                previous_xforms_[c.index] = shown_xforms_[j].world;
+                xform_history_[c.index] = 1;
+            }
+        }
+        shown_xform_count_ = 0;
+        for (uint32_t k = 0; k < cur.sorted_count; ++k)
+            if (!repeated(k))
+                shown_xforms_[shown_xform_count_++] = {cur.sorted[k].id, cur.sorted[k].index,
+                                                       out_xforms_[cur.sorted[k].index]};
+    }
+    shown_worlds_ = cpu;
 
     // Views as match() pairs them: by id, or by place when neither has one.
     for (uint32_t v = 0; v < cur.view_count; ++v) {
@@ -422,6 +440,7 @@ void Renderer::track_motion(const Frame& cur) {
         shown_views_[v] = {cur.views[v].id, out_views_[v].camera};
     shown_view_count_ = cur.view_count;
     shown_serial_ = cur.serial;
+    return same_pair;
 }
 
 bool Renderer::copies_pending(const Frame& frame) const {
@@ -501,33 +520,47 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     // blending would replay the step into cur once per tick until the next frame arrives.
     const uint64_t tick_ns = tick_sim_ns_.load(std::memory_order_acquire);
     const bool held = cur.sim_ns != UINT64_MAX && tick_ns != UINT64_MAX && tick_ns > cur.sim_ns;
-    const float t = held || std::isnan(alpha) ? 1.0f : std::clamp(alpha, 0.0f, 1.0f);
-    for (uint32_t i = 0; i < cur.xform_count; ++i) {
-        const uint32_t p = xform_match_[i];
-        const XformRecord& b = cur.xforms[i];
-        if (p == none || t >= 1.0f) {
-            out_xforms_[i] = b.world;
-        } else if (t <= 0.0f) {
-            out_xforms_[i] = prev->xforms[p].world;
-        } else if (b.flags & SL_XF_LERP) {
-            out_xforms_[i] = lerp_elements(prev->xforms[p].world, b.world, t);
-        } else if (xform_relative_[i]) {
-            // The root is earlier, so its presented matrix is already out, blended or snapped.
-            out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend(prev->local[p], cur.local[i], t);
-        } else {
-            out_xforms_[i] = blend(prev->trs[p], cur.trs[i], t);
+    const float clamped = held || std::isnan(alpha) ? 1.0f : std::clamp(alpha, 0.0f, 1.0f);
+    // Below the smallest normal float the alpha is 0, as on a GPU that flushes it (math.hpp, slerp_at).
+    const float t = clamped < std::numeric_limits<float>::min() ? 0.0f : clamped;
+    // A sink that blends the transforms itself gets them unblended, its current world matrices once a frame, unless
+    // out asks for them.
+    const bool cpu = !sink_->blends() || out;
+    if (cpu) {
+        filled_serial_ = 0;
+        for (uint32_t i = 0; i < cur.xform_count; ++i) {
+            const uint32_t p = xform_match_[i];
+            const XformRecord& b = cur.xforms[i];
+            if (p == none || t >= 1.0f) {
+                out_xforms_[i] = b.world;
+            } else if (t <= 0.0f) {
+                out_xforms_[i] = prev->xforms[p].world;
+            } else if (b.flags & SL_XF_LERP) {
+                out_xforms_[i] = lerp_elements(prev->xforms[p].world, b.world, t);
+            } else if (xform_relative_[i]) {
+                // The root is earlier, so its presented matrix is already out, blended or snapped.
+                out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend(prev->local[p], cur.local[i], t);
+            } else {
+                out_xforms_[i] = blend(prev->trs[p], cur.trs[i], t);
+            }
         }
-    }
-    // A normal matrix blends element by element when its transform blends and both frames set one; otherwise it
-    // is the current frame's, or the transform's own matrix when the current frame sets none for it.
-    for (uint32_t i = 0; cur.normal_count && i < cur.xform_count; ++i) {
-        const uint32_t p = xform_match_[i];
-        if (!cur.has_normal[i])
-            out_normals_[i] = out_xforms_[i];
-        else if (p == none || t >= 1.0f || !prev->has_normal[p])
-            out_normals_[i] = cur.normals[i];
-        else
-            out_normals_[i] = lerp_elements(prev->normals[p], cur.normals[i], t);
+        // A normal matrix blends element by element when its transform blends and both frames set one; otherwise it
+        // is the current frame's, or the transform's own matrix when the current frame sets none for it.
+        for (uint32_t i = 0; cur.normal_count && i < cur.xform_count; ++i) {
+            const uint32_t p = xform_match_[i];
+            if (!cur.has_normal[i])
+                out_normals_[i] = out_xforms_[i];
+            else if (p == none || t >= 1.0f || !prev->has_normal[p])
+                out_normals_[i] = cur.normals[i];
+            else
+                out_normals_[i] = lerp_elements(prev->normals[p], cur.normals[i], t);
+        }
+    } else if (filled_serial_ != cur.serial) {
+        for (uint32_t i = 0; i < cur.xform_count; ++i)
+            out_xforms_[i] = cur.xforms[i].world;
+        for (uint32_t i = 0; cur.normal_count && i < cur.xform_count; ++i)
+            out_normals_[i] = cur.has_normal[i] ? cur.normals[i] : out_xforms_[i];
+        filled_serial_ = cur.serial;
     }
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         out_views_[v] = cur.views[v];
@@ -556,7 +589,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             blend_params(*a.combiner_params, *b.combiner_params, t, out_params_[d]);
     }
 
-    track_motion(cur);
+    const bool same_pair = track_motion(cur, cpu);
 
     window_frame_resolved(cur.serial);
     sl_resolved_frame r{};
@@ -578,15 +611,26 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.xforms = out_xforms_.data();
     r.snaps = xform_cause_.data();
     std::copy(std::begin(snap_counts_), std::end(snap_counts_), r.snap_counts);
-    r.previous_xforms = previous_xforms_.data();
-    r.xform_history = xform_history_.data();
+    r.previous_xforms = cpu ? previous_xforms_.data() : out_xforms_.data();
+    r.xform_history = cpu ? xform_history_.data() : alone_zeros_.data();
     r.previous_cameras = previous_cameras_.data();
     r.view_history = view_history_.data();
     r.light_count = cur.light_count;
     r.lights = cur.lights.data();
     r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
-    sink_->present(r, cur, prev);
+    if (sink_->blends()) {
+        const Pairing pairing{xform_match_.data(), xform_relative_.data(), xform_cross_.data(), xform_same_.data(),
+                              same_pair};
+        sink_->present(r, cur, prev, &pairing);
+    } else {
+        sink_->present(r, cur, prev, nullptr);
+    }
     presented_.fetch_add(1, std::memory_order_relaxed);
+    last_presented_.serial = r.serial;
+    last_presented_.previous_serial = r.previous_serial;
+    last_presented_.alpha = r.alpha;
+    std::copy(std::begin(snap_counts_), std::end(snap_counts_), last_presented_.snap_counts);
+    has_presented_ = true;
     // Presented as current, its copies ran; none older is drawn unpresented from now on.
     if (cur.serial > copied_serial_.load(std::memory_order_relaxed))
         copied_serial_.store(cur.serial, std::memory_order_release);

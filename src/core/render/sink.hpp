@@ -152,6 +152,22 @@ struct Resources {
     }
 };
 
+// How a present's transforms blend, for a sink that blends them itself (RenderSink::blends), which the presenter
+// then leaves unblended (resolve.cpp). Per current transform, valid until the next present:
+// - match: the previous frame's transform it blends from, or none: it shows its current world matrix;
+// - relative: 1 for a joint of a joint, blended relative to its root (the transform's root, an earlier one);
+// - cross: the index of the last present's transform it takes as its previous for motion vectors, after a new pair,
+//   or none; set at a present that is not same_pair;
+// - same: the same within the pair: its own index, or none for a transform with no id or one its frame repeats.
+// same_pair: the last present showed the same current frame.
+struct Pairing {
+    const uint32_t* match = nullptr;
+    const uint8_t* relative = nullptr;
+    const uint32_t* cross = nullptr;
+    const uint32_t* same = nullptr;
+    bool same_pair = false;
+};
+
 class RenderSink {
   public:
     virtual ~RenderSink() = default;
@@ -184,10 +200,15 @@ class RenderSink {
     // what the present draws into, at the size and settings that the bound window or the last sl_render_set_* calls
     // ask for. A frame the present draws unpresented first lands in that target, as its own present's would.
     virtual void fit_target() {}
+    // Whether the sink blends a present's transforms itself, from its pairing: the presenter then blends only the
+    // cameras and the blended draws, and frame.xforms, normal_xforms and previous_xforms hold the current frame's
+    // world matrices unless the present's caller asked for its result. Fixed for the sink's life.
+    virtual bool blends() const { return false; }
     // Main thread: present the resolved frame, resolved from `current` and `previous`, the frame it blends from, or
     // null. Both stay unchanged until the next present. Draws that failed the checks at submit are skipped: their
-    // handles may name resources the game thread is replacing.
-    virtual void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous) = 0;
+    // handles may name resources the game thread is replacing. pairing is null unless the sink blends().
+    virtual void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
+                         const Pairing* pairing) = 0;
     // Draw the frame unpresented, resolved at alpha 1 from `current` alone, so its copies run (rendering.md,
     // Copies): a frame with copies replaced before any present showed it. The main thread at a present, after its
     // fit_target(), or the game thread at the submit that replaces it, into the target the last present fitted,

@@ -11,5 +11,6 @@ sl_result create_gpu_sink(const sl_render_desc&, uint32_t, uint32_t, uint32_t, b
 }
 
 void set_native_hook(const NativeHook*) {}
+void set_blend_hook(const BlendHook*) {}
 
 } // namespace sonar::render

@@ -1,9 +1,10 @@
-// The GPU layer's device (rendering.md, GPU layer): resources, command buffers, render and copy passes, fences
+// The GPU layer's device (rendering.md, GPU layer): resources, command buffers, render, copy and compute passes, fences
 // and window swapchains, over one backend.
 //
 // Shape. The calls follow SDL_GPU one for one, so the sdlgpu backend is thin and the gl backend has one model to
 // emulate. Work is recorded into a command buffer as passes: a render pass draws into up to four color targets
-// and a depth target; a copy pass moves data between transfer buffers, buffers and textures. Submitting the
+// and a depth target; a copy pass moves data between transfer buffers, buffers and textures; a compute pass runs
+// compute pipelines that write storage buffers (Caps::compute). Submitting the
 // command buffer sends it to the GPU; a fence tells when it finished. Data reaches the GPU only through upload
 // transfer buffers and comes back only through download transfer buffers.
 //
@@ -56,6 +57,8 @@ class Device {
     // From bytecode in a format the device takes (Caps::shader_formats).
     Shader* create_shader(const ShaderDesc& desc);
     GraphicsPipeline* create_pipeline(const GraphicsPipelineDesc& desc);
+    // When Caps::compute is set.
+    ComputePipeline* create_compute_pipeline(const ComputePipelineDesc& desc);
 
     // Releases an object. The GPU may still be using it: the backend frees it once the work it is in finishes.
     // Null is ignored.
@@ -65,6 +68,7 @@ class Device {
     void release(Sampler* sampler);
     void release(Shader* shader);
     void release(GraphicsPipeline* pipeline);
+    void release(ComputePipeline* pipeline);
 
     // The descriptor an object was created with, debug name cleared. A swapchain texture reports its image.
     virtual const TextureDesc& texture_desc(const Texture* texture) const = 0;
@@ -80,7 +84,8 @@ class Device {
 
     // Null on failure. Submit or cancel every command buffer acquired.
     virtual CommandBuffer* acquire_command_buffer() = 0;
-    // Uniform data for the stage's slot, used by the draws that follow in this command buffer.
+    // Uniform data for the stage's slot, used by the draws (or, for compute, the dispatches) that follow in this
+    // command buffer.
     virtual void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data,
                                uint32_t size) = 0;
     // Sends the work to the GPU and presents any swapchain image it acquired. False on failure.
@@ -141,6 +146,19 @@ class Device {
     bool download(CopyPass* pass, const BufferRegion& source, TransferBuffer* destination, uint32_t destination_offset);
     virtual void end_copy_pass(CopyPass* pass) = 0;
 
+    // ---- Compute passes ---------------------------------------------------------------------------------------------
+
+    // A pass whose pipelines write the given buffers, made with buffer_compute_write, in the shaders' write slots in
+    // order. Null when invalid. Not while a render or copy pass is open in the command buffer.
+    ComputePass* begin_compute_pass(CommandBuffer* cmd, const WriteBufferBinding* buffers, uint32_t count);
+    virtual void bind_pipeline(ComputePass* pass, ComputePipeline* pipeline) = 0;
+    // Buffers the shaders read, made with buffer_compute_read.
+    virtual void bind_storage_buffers(ComputePass* pass, uint32_t first_slot, Buffer* const* buffers,
+                                      uint32_t count) = 0;
+    // Uniforms for compute come through push_uniforms(ShaderStage::compute), before the dispatch they are for.
+    virtual void dispatch(ComputePass* pass, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z) = 0;
+    virtual void end_compute_pass(ComputePass* pass) = 0;
+
     // ---- Windows ----------------------------------------------------------------------------------------------------
     //
     // A window is the platform's native window (platform::native_window). Main thread.
@@ -175,18 +193,22 @@ class Device {
     virtual Shader* do_create_shader(const ShaderDesc& desc) = 0;
     virtual ShaderStage shader_stage(const Shader* shader) const = 0;
     virtual GraphicsPipeline* do_create_pipeline(const GraphicsPipelineDesc& desc) = 0;
+    virtual ComputePipeline* do_create_compute_pipeline(const ComputePipelineDesc& desc) = 0;
     virtual void do_release(Buffer* buffer) = 0;
     virtual void do_release(TransferBuffer* transfer) = 0;
     virtual void do_release(Texture* texture) = 0;
     virtual void do_release(Sampler* sampler) = 0;
     virtual void do_release(Shader* shader) = 0;
     virtual void do_release(GraphicsPipeline* pipeline) = 0;
+    virtual void do_release(ComputePipeline* pipeline) = 0;
     virtual void do_release(Fence* fence) = 0;
     // A swapchain image belongs to its window: it is never released.
     virtual bool is_swapchain(const Texture* texture) const = 0;
 
     // The checked operations, with every region resolved: no zero sizes or rows remain.
     virtual RenderPass* do_begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& desc) = 0;
+    virtual ComputePass* do_begin_compute_pass(CommandBuffer* cmd, const WriteBufferBinding* buffers,
+                                               uint32_t count) = 0;
     virtual void do_blit(CommandBuffer* cmd, const BlitDesc& desc) = 0;
     virtual void do_upload(CopyPass* pass, const TextureTransfer& source, const TextureRegion& destination,
                            bool cycle) = 0;
@@ -225,6 +247,8 @@ sl_result create_device(const DeviceDesc& desc, Device** out);
 // resource counts and its blob in the first format the device takes, named after the set. Null, logged, when the
 // set has no blob the device takes. Release it like any shader.
 Shader* create_shader(Device& device, const sl_shader_blob_set& set);
+// A compute pipeline from a compiled compute shader's set, the same way.
+ComputePipeline* create_compute_pipeline(Device& device, const sl_shader_blob_set& set);
 
 // Reads a texture region back to CPU memory, row by row at out_row_bytes apart (0: tightly packed), waiting for
 // the GPU with a fence. Stalls: for tests and Exact-tier synchronous reads (rendering.md, Readbacks).

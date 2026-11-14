@@ -287,6 +287,7 @@ class SdlDevice final : public Device {
                            supports_format(Format::bc3_unorm, TextureType::tex2d, texture_sampler);
         caps_.texture_b5g6r5 = supports_format(Format::b5g6r5_unorm, TextureType::tex2d, texture_sampler);
         caps_.depth24_stencil8 = supports_format(Format::d24_unorm_s8_uint, TextureType::tex2d, texture_depth_target);
+        caps_.compute = true;
         // SDL 3.4 queries a fence without a lock on each backend: vkGetFenceStatus, the Direct3D 12 fence's
         // completed value, the Metal command buffer's status. Its waits do lock: Direct3D 12's while it waits,
         // Vulkan's once the fence signals.
@@ -359,8 +360,10 @@ class SdlDevice final : public Device {
     void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data, uint32_t size) override {
         if (stage == ShaderStage::vertex)
             SDL_PushGPUVertexUniformData(sdl(cmd), slot, data, size);
-        else
+        else if (stage == ShaderStage::fragment)
             SDL_PushGPUFragmentUniformData(sdl(cmd), slot, data, size);
+        else
+            SDL_PushGPUComputeUniformData(sdl(cmd), slot, data, size);
     }
     bool submit(CommandBuffer* cmd) override {
         if (SDL_SubmitGPUCommandBuffer(sdl(cmd)))
@@ -477,6 +480,23 @@ class SdlDevice final : public Device {
     }
     void end_copy_pass(CopyPass* pass) override { SDL_EndGPUCopyPass(sdl(pass)); }
 
+    // ---- Compute passes ----
+
+    void bind_pipeline(ComputePass* pass, ComputePipeline* pipeline) override {
+        SDL_BindGPUComputePipeline(sdl(pass), reinterpret_cast<SDL_GPUComputePipeline*>(pipeline));
+    }
+    void bind_storage_buffers(ComputePass* pass, uint32_t first_slot, Buffer* const* buffers, uint32_t count) override {
+        SDL_GPUBuffer* sdl_buffers[max_storage_bindings];
+        count = std::min(count, max_storage_bindings);
+        for (uint32_t i = 0; i < count; ++i)
+            sdl_buffers[i] = reinterpret_cast<SdlBuffer*>(buffers[i])->buffer;
+        SDL_BindGPUComputeStorageBuffers(sdl(pass), first_slot, sdl_buffers, count);
+    }
+    void dispatch(ComputePass* pass, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z) override {
+        SDL_DispatchGPUCompute(sdl(pass), groups_x, groups_y, groups_z);
+    }
+    void end_compute_pass(ComputePass* pass) override { SDL_EndGPUComputePass(sdl(pass)); }
+
     // ---- Windows ----
 
     sl_result claim_window(void* native) override {
@@ -583,6 +603,10 @@ class SdlDevice final : public Device {
             usage |= SDL_GPU_BUFFERUSAGE_INDIRECT;
         if (desc.usage & buffer_graphics_storage)
             usage |= SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
+        if (desc.usage & buffer_compute_read)
+            usage |= SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+        if (desc.usage & buffer_compute_write)
+            usage |= SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         auto* record = mem_new<SdlBuffer>();
         if (!record)
             return nullptr;
@@ -693,6 +717,30 @@ class SdlDevice final : public Device {
         return reinterpret_cast<const SdlShader*>(shader)->stage;
     }
 
+    ComputePipeline* do_create_compute_pipeline(const ComputePipelineDesc& desc) override {
+        SDL_GPUComputePipelineCreateInfo info = {};
+        info.code_size = desc.code_size;
+        info.code = static_cast<const Uint8*>(desc.code);
+        info.entrypoint = desc.entry ? desc.entry : "main";
+        info.format = shader_formats_to_sdl(desc.format);
+        info.num_samplers = desc.samplers;
+        info.num_readonly_storage_textures = desc.storage_textures;
+        info.num_readonly_storage_buffers = desc.storage_buffers;
+        info.num_readwrite_storage_textures = desc.write_storage_textures;
+        info.num_readwrite_storage_buffers = desc.write_storage_buffers;
+        info.num_uniform_buffers = desc.uniform_buffers;
+        info.threadcount_x = desc.threads_x;
+        info.threadcount_y = desc.threads_y;
+        info.threadcount_z = desc.threads_z;
+        info.props = name_props(SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, desc.debug_name);
+        SDL_GPUComputePipeline* pipeline = SDL_CreateGPUComputePipeline(gpu_, &info);
+        SDL_DestroyProperties(info.props);
+        if (!pipeline)
+            SL_ERROR(log_module, "create_compute_pipeline%s%s: %s", desc.debug_name ? " " : "",
+                     desc.debug_name ? desc.debug_name : "", SDL_GetError());
+        return reinterpret_cast<ComputePipeline*>(pipeline);
+    }
+
     GraphicsPipeline* do_create_pipeline(const GraphicsPipelineDesc& desc) override {
         SDL_GPUVertexBufferDescription buffers[max_vertex_buffers] = {};
         SDL_GPUVertexAttribute attributes[max_vertex_attributes] = {};
@@ -792,6 +840,9 @@ class SdlDevice final : public Device {
     void do_release(GraphicsPipeline* pipeline) override {
         SDL_ReleaseGPUGraphicsPipeline(gpu_, reinterpret_cast<SDL_GPUGraphicsPipeline*>(pipeline));
     }
+    void do_release(ComputePipeline* pipeline) override {
+        SDL_ReleaseGPUComputePipeline(gpu_, reinterpret_cast<SDL_GPUComputePipeline*>(pipeline));
+    }
     void do_release(Fence* fence) override { SDL_ReleaseGPUFence(gpu_, reinterpret_cast<SDL_GPUFence*>(fence)); }
     bool is_swapchain(const Texture* texture) const override {
         return reinterpret_cast<const SdlTexture*>(texture)->swapchain;
@@ -830,6 +881,18 @@ class SdlDevice final : public Device {
         if (!pass)
             SL_ERROR(log_module, "begin_render_pass: %s", SDL_GetError());
         return reinterpret_cast<RenderPass*>(pass);
+    }
+
+    ComputePass* do_begin_compute_pass(CommandBuffer* cmd, const WriteBufferBinding* buffers, uint32_t count) override {
+        SDL_GPUStorageBufferReadWriteBinding bindings[max_compute_write_buffers] = {};
+        for (uint32_t i = 0; i < count; ++i) {
+            bindings[i].buffer = reinterpret_cast<SdlBuffer*>(buffers[i].buffer)->buffer;
+            bindings[i].cycle = buffers[i].cycle;
+        }
+        SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(sdl(cmd), nullptr, 0, bindings, count);
+        if (!pass)
+            SL_ERROR(log_module, "begin_compute_pass: %s", SDL_GetError());
+        return reinterpret_cast<ComputePass*>(pass);
     }
 
     void do_blit(CommandBuffer* cmd, const BlitDesc& desc) override {
@@ -900,6 +963,7 @@ class SdlDevice final : public Device {
     static SDL_GPUCommandBuffer* sdl(CommandBuffer* cmd) { return reinterpret_cast<SDL_GPUCommandBuffer*>(cmd); }
     static SDL_GPURenderPass* sdl(RenderPass* pass) { return reinterpret_cast<SDL_GPURenderPass*>(pass); }
     static SDL_GPUCopyPass* sdl(CopyPass* pass) { return reinterpret_cast<SDL_GPUCopyPass*>(pass); }
+    static SDL_GPUComputePass* sdl(ComputePass* pass) { return reinterpret_cast<SDL_GPUComputePass*>(pass); }
 
     Window* find(const SDL_Window* window) {
         for (Window& w : windows_)

@@ -86,6 +86,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16d to 16h | [The frame's cost](m6-16d-to-16h.md), the overview |
 | 16d | [The waits](m6-16d.md) |
 | 16e | [The blend on the GPU](m6-16e.md) |
+| 16f | [The frame's passes](m6-16f.md) |
 
 ## Numbers before 2026-11-11
 

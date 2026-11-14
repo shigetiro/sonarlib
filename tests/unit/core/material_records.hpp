@@ -216,6 +216,9 @@ inline std::vector<Lowered> edges() {
             } else {
                 out.push_back({name, s, variant_of(s, layout, combiner_plain, false, false, Draw::mesh)});
                 out.push_back({name, s, variant_of(s, layout, combiner_early_depth, true, true, Draw::skinned)});
+                ShaderVariant gradients = variant_of(s, layout, combiner_plain, false, false, Draw::mesh);
+                gradients.gradients = true;
+                out.push_back({name, s, gradients});
             }
         }
     };

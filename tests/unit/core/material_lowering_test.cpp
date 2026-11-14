@@ -12,6 +12,7 @@
 #include <material_ir/ir.hpp>
 #include <material_ir/spirv.hpp>
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -40,12 +41,12 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[160];
+    char text[176];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-                  "blended %d points %d",
+                  "blended %d points %d gradients %d",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
-                  v.particles, v.skinned, v.blended, v.points);
+                  v.particles, v.skinned, v.blended, v.points, v.gradients);
     return text;
 }
 
@@ -121,7 +122,7 @@ std::vector<Lowered> full_corpus() {
 bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
-           a.skinned == b.skinned && a.blended == b.blended && a.points == b.points;
+           a.skinned == b.skinned && a.blended == b.blended && a.points == b.points && a.gradients == b.gradients;
 }
 
 TEST_CASE("spirv-val accepts every module of the corpus") {
@@ -443,6 +444,53 @@ TEST_CASE("a record and variant's text reads back as them") {
     }
     CHECK(upper == text || !parse_native(upper.c_str(), &special, &variant));
     std::string flag = text;
-    flag.back() = '2'; // points, a bool
+    flag.back() = '2'; // gradients, a bool
     CHECK(!parse_native(flag.c_str(), &special, &variant));
+}
+
+TEST_CASE("a read nothing moves samples implicitly, and a moved one or a gradients draw's with its gradients") {
+    // The implicit samples and those with gradients in s's fragment program, drawn with or without the gradients.
+    const auto samples = [](const Specialization& s, bool gradients) {
+        Lowered c{"samples", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+        c.variant.gradients = gradients;
+        LoweredPrograms programs;
+        std::array<int, 2> out{-1, -1};
+        if (lower(c, &programs)) {
+            out = {0, 0};
+            for (const ir::Instruction& in : programs.fragment.instructions()) {
+                out[0] += in.op == Op::sample_bias;
+                out[1] += in.op == Op::sample_grad;
+            }
+        }
+        return out;
+    };
+    // modulated()'s stage with its indirect use; with `lookups`, lookup 0 of map 1 at coordinate set 1.
+    const auto staged = [](uint32_t use, uint32_t channel = 4, bool lookups = false) {
+        Specialization s = modulated();
+        set_stages(&s, {{unit(15, 8, 10, 15), unit(7, 4, 5, 7), misc(0, 0, channel), use}});
+        if (lookups) {
+            s.constants[special_indirect_count] = 1;
+            s.constants[special_indirects] = indirect(1, 1);
+        }
+        return s;
+    };
+    using Counts = std::array<int, 2>;
+    // Nothing moves the stage: no indirect use; a matrix numbered 0, or of kind 3, with a lookup; a lookup past the
+    // count. The lookup is read only for the bump alpha, which channel 7 takes, implicitly as the stage is.
+    CHECK((samples(modulated(), false) == Counts{1, 0}));
+    CHECK((samples(staged(indirect_use(0, 0, 0, 0, 0 | 1 << 2), 4, true), false) == Counts{1, 0}));
+    CHECK((samples(staged(indirect_use(0, 0, 0, 0, 1 | 3 << 2), 4, true), false) == Counts{1, 0}));
+    CHECK((samples(staged(indirect_use(1, 0, 0, 0, 1), 4, true), false) == Counts{1, 0}));
+    CHECK((samples(staged(indirect_use(0, 0, 0, 1), 7, true), false) == Counts{2, 0}));
+    // Each move: an offset by matrix 1, S1 and T1, whose lookup stays implicit; a wrap of s, of t; the previous
+    // stage's coordinates added.
+    for (const uint32_t matrix : {1u, 1u | 1u << 2, 1u | 2u << 2})
+        CHECK((samples(staged(indirect_use(0, 0, 0, 0, matrix), 4, true), false) == Counts{1, 1}));
+    CHECK((samples(staged(indirect_use(1, 0, 0, 0, 0, 5)), false) == Counts{0, 1}));
+    CHECK((samples(staged(indirect_use(1, 0, 0, 0, 0, 0, 6)), false) == Counts{0, 1}));
+    CHECK((samples(staged(indirect_use(1, 0, 0, 0, 0, 0, 0, 1)), false) == Counts{0, 1}));
+    // A draw whose bias passes the guard reads everything with its gradients.
+    CHECK((samples(modulated(), true) == Counts{0, 1}));
+    CHECK((samples(staged(indirect_use(0, 0, 0, 1), 7, true), true) == Counts{0, 2}));
+    CHECK((samples(staged(indirect_use(0, 0, 0, 0, 1), 4, true), true) == Counts{0, 2}));
 }

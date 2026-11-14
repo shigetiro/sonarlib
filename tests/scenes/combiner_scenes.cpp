@@ -717,6 +717,108 @@ SCENE(combiner_indirect, 0) {
     draw_cells(cells, textures);
 }
 
+// The level a combiner's stage samples, from a 64 x 64 texture whose seven levels are each one color: red, green,
+// blue, yellow, magenta, cyan, white. Each square maps the whole texture, coordinates 0 to 1 in both sets. Row 1, the
+// level by size: drawn at 64, 32, 16, 8 and 4 pixels, levels 0 to 4. Row 2, 16-pixel squares, level 2 by size, at
+// the biases 1 (yellow), -1 (green), 2 (magenta), then beyond the guard of 2, where the draw samples every read by
+// gradients, 3 (cyan) and -3 (level -1, red). Row 3, at 32 pixels, level 1 by size: two textures, biases 0 and 3,
+// green plus half of magenta, 128, 255, 128; a stage wrapping every 16 texels over a span of 64, green with no seam,
+// placed at odd pixels so the wrap falls inside a 2 x 2 quad; and a stage an indirect offset moves by 2 more texels
+// each pixel right, green, the level of its coordinate before the move. Its lookup is 32 x 1, s 8 times the texel.
+SCENE(combiner_lod, 0) {
+    const int colors[7][3] = {{255, 0, 0},   {0, 255, 0},   {0, 0, 255},    {255, 255, 0},
+                              {255, 0, 255}, {0, 255, 255}, {255, 255, 255}};
+    std::vector<uint8_t> texels;
+    for (uint32_t level = 0, side = 64; level < 7; ++level, side /= 2)
+        for (uint32_t i = 0; i < side * side; ++i)
+            texels.insert(texels.end(), {static_cast<uint8_t>(colors[level][0]), static_cast<uint8_t>(colors[level][1]),
+                                         static_cast<uint8_t>(colors[level][2]), 255});
+    const sl_texture levels = texture(64, 64, SL_TEXTURE_RGBA8, texels.data(), 7);
+    std::vector<uint8_t> ramp;
+    for (int i = 0; i < 32; ++i)
+        ramp.insert(ramp.end(), {0, 0, 0, static_cast<uint8_t>(8 * i)});
+    const sl_texture lookup = texture(32, 1, SL_TEXTURE_RGBA8, ramp.data());
+
+    const auto square = [](float x, float y, float side) {
+        const float x0 = clip_x(x), x1 = clip_x(x + side), y0 = clip_y(y + side), y1 = clip_y(y);
+        const auto vertex = [](float vx, float vy, float u, float v) {
+            return CombinerVertex{vx, vy, 0.5f, white, white, u, v, u, v};
+        };
+        const CombinerVertex vertices[] = {vertex(x0, y0, 0, 1), vertex(x1, y0, 1, 1), vertex(x1, y1, 1, 0),
+                                           vertex(x0, y1, 0, 0)};
+        const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 4;
+        desc.vertex_stride = sizeof(CombinerVertex);
+        desc.attributes = combiner_attributes;
+        desc.attribute_count = 5;
+        desc.index_count = 6;
+        desc.index_format = SL_INDEX_U16;
+        desc.vertices = vertices;
+        desc.indices = indices;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    const auto read = [](uint8_t texture, sl_combiner_unit color) {
+        sl_combiner_stage s = stage(color);
+        s.texture = texture;
+        s.texcoord = 0;
+        return s;
+    };
+    const auto bound = [&](float bias) {
+        sl_texture_binding b = bind(levels);
+        b.sampler.lod_bias = bias;
+        return b;
+    };
+    struct Square {
+        float x, y, side;
+        Cell cell;
+        std::vector<sl_texture_binding> textures;
+    };
+    const sl_combiner_unit color_tex = unit(SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC);
+    const Cell plain = cell(read(0, color_tex));
+    std::vector<Square> squares;
+    const float row1[][2] = {{2, 64}, {70, 32}, {106, 16}, {126, 8}, {138, 4}};
+    for (const auto& [x, side] : row1)
+        squares.push_back({x, 2, side, plain, {bound(0)}});
+    const float row2[][2] = {{70, 1}, {88, -1}, {106, 2}, {124, 3}, {142, -3}};
+    for (const auto& [x, bias] : row2)
+        squares.push_back({x, 40, 16, plain, {bound(bias)}});
+    {
+        Cell c = plain;
+        c.add(read(1, unit(SL_CC_ZERO, SL_CC_TEXC, SL_CC_HALF, SL_CC_CPREV)));
+        squares.push_back({2, 72, 32, c, {bound(0), bound(3)}});
+    }
+    {
+        Cell c = plain;
+        c.combiner.stages[0].indirect.wrap_s = c.combiner.stages[0].indirect.wrap_t = SL_ITW_16;
+        squares.push_back({39, 73, 32, c, {bound(0)}});
+    }
+    {
+        Cell c = plain;
+        c.combiner.stages[0].indirect.matrix = SL_ITM_0;
+        c.combiner.indirect_count = 1;
+        c.combiner.indirects[0] = {1, 1, 0, 0};
+        c.params.ind_matrix[0][0][0] = 16; // s * 16 >> 3, 2 * s, scaled up by 4: 256 i, 2 texels a pixel
+        c.params.ind_scale_exp[0] = 4;
+        squares.push_back({76, 72, 32, c, {bound(0), bind(lookup)}});
+    }
+
+    std::vector<sl_mesh> meshes;
+    std::vector<sl_material> materials;
+    for (const Square& s : squares) {
+        meshes.push_back(square(s.x, s.y, s.side));
+        materials.push_back(combiner_material(s.cell));
+    }
+    frame([&](sl_frame* f) {
+        const sl_view_desc desc = view(bytes(51, 77, 102, 255));
+        const sl_view v = sl_frame_view(f, &desc);
+        for (size_t i = 0; i < squares.size(); ++i)
+            draw_combined(f, v, meshes[i], materials[i], &squares[i].cell.params, squares[i].textures);
+    });
+}
+
 // A row of single-pixel points whose combiner passes color 0 through: a point list on the combiner's pipeline,
 // whose mesh has no second color and no texture coordinates. Point i is 30 * i in red, 255 - 30 * i in green, 128
 // in blue and 255 in alpha.

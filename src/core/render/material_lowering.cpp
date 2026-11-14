@@ -213,6 +213,9 @@ class Graph {
     Value cos(Value a) { return make(Op::cos, type(a), {a}); }
     Value ddx(Value a) { return make(Op::ddx, type(a), {a}); }
     Value ddy(Value a) { return make(Op::ddy, type(a), {a}); }
+    Value sample_bias(uint32_t slot, Value at, Value bias) {
+        return make(Op::sample_bias, of(f32, 4), {at, bias}, std::span<const uint32_t>(&slot, 1));
+    }
     Value sample_grad(uint32_t slot, Value at, Value dx, Value dy) {
         return make(Op::sample_grad, of(f32, 4), {at, dx, dy}, std::span<const uint32_t>(&slot, 1));
     }
@@ -747,7 +750,12 @@ class FragmentLowering {
     Value texture_dims(uint32_t map) { return unpacked(word(104 + map)); }
     Value coord_dims(uint32_t n, uint32_t map);
     Value coords(uint32_t n);
+    // The texel at a coordinate in 128ths of a texel, swizzled, 0 to 255: at the level the device takes from the
+    // coordinate, with the texture's bias, or at the level of the gradients dx and dy, which the bias scales.
+    Value sample_fixed(uint32_t map, Value coord);
     Value sample_fixed(uint32_t map, Value coord, Value dx, Value dy);
+    Value fixed_at(uint32_t map, Value coord);
+    Value fixed_texel(uint32_t map, Value sample);
     Value rgb(Value v) { return g_.construct({g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)}); }
     Value aaa(Value v) { return g_.splat(g_.extract(v, 3), 3); }
     Value swapped(Value v, uint32_t t);
@@ -797,11 +805,20 @@ Value FragmentLowering::coords(uint32_t n) {
     return g_.construct({x, y});
 }
 
+Value FragmentLowering::fixed_at(uint32_t map, Value coord) {
+    return g_.div(g_.to(coord, f32), g_.mul(g_.to(texture_dims(map), f32), g_.cf(128.0f)));
+}
+
+Value FragmentLowering::sample_fixed(uint32_t map, Value coord) {
+    return fixed_texel(map, g_.sample_bias(map, fixed_at(map, coord), fword(8 + map)));
+}
+
 Value FragmentLowering::sample_fixed(uint32_t map, Value coord, Value dx, Value dy) {
-    const Value size = g_.mul(g_.to(texture_dims(map), f32), g_.cf(128.0f));
     const Value scale = g_.exp2(fword(8 + map));
-    const Value at = g_.div(g_.to(coord, f32), size);
-    const Value s = g_.sample_grad(map, at, g_.mul(dx, scale), g_.mul(dy, scale));
+    return fixed_texel(map, g_.sample_grad(map, fixed_at(map, coord), g_.mul(dx, scale), g_.mul(dy, scale)));
+}
+
+Value FragmentLowering::fixed_texel(uint32_t map, Value s) {
     const Value swizzle = g_.band(g_.shr(word(3), g_.cu(2 * map)), g_.cu(3));
     const Value one = g_.eq(swizzle, g_.cu(1)), two = g_.eq(swizzle, g_.cu(2));
     const Value r = g_.extract(s, 0), gg = g_.extract(s, 1), b = g_.extract(s, 2), a = g_.extract(s, 3);
@@ -980,11 +997,16 @@ void FragmentLowering::run() {
         const std::array<uint32_t, 2> shift{(ind >> 8) & 15, (ind >> 12) & 15};
         const Value shifts = g_.constant(of(u32, 2), shift);
         const Value size = g_.to(coord_dims(coord, map), f32);
-        const Value grad = g_.div(size, g_.mul(g_.to(texture_dims(map), f32), g_.exp2(g_.to(shifts, f32))));
         const Value uv = coords(coord);
-        const Value at = g_.mul(g_.mul(uv, size), g_.cf(128.0f));
-        const Value dx = g_.mul(g_.ddx(uv), grad), dy = g_.mul(g_.ddy(uv), grad);
-        const Value s = sample_fixed(map, g_.shr(g_.to(at, i32), shifts), dx, dy);
+        const Value at = g_.shr(g_.to(g_.mul(g_.mul(uv, size), g_.cf(128.0f)), i32), shifts);
+        // Nothing moves a lookup's coordinate, so it samples implicitly but in a draw whose bias passes the guard.
+        Value s;
+        if (variant_.gradients) {
+            const Value grad = g_.div(size, g_.mul(g_.to(texture_dims(map), f32), g_.exp2(g_.to(shifts, f32))));
+            s = sample_fixed(map, at, g_.mul(g_.ddx(uv), grad), g_.mul(g_.ddy(uv), grad));
+        } else {
+            s = sample_fixed(map, at);
+        }
         lookups[j] = g_.construct({g_.extract(s, 3), g_.extract(s, 2), g_.extract(s, 1)});
     }
 
@@ -1018,6 +1040,7 @@ void FragmentLowering::run() {
         const uint32_t lookup = ind & 3, format = (ind >> 2) & 3, bias = (ind >> 4) & 7;
         const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
         Value offset = g_.zero(of(i32, 2));
+        bool moved = ((ind >> 13) & 7) != 0 || ((ind >> 16) & 7) != 0 || ((ind >> 19) & 1) != 0;
         if (lookup < indirect_count) {
             const Value l = lookups[lookup];
             if (bump_alpha != 0) {
@@ -1026,6 +1049,7 @@ void FragmentLowering::run() {
             }
             const uint32_t number = mtx & 3, kind = mtx >> 2;
             if (number != 0 && kind != 3) {
+                moved = true;
                 Value c = g_.shr(l, g_.ci(format == 0 ? 0 : static_cast<int32_t>(format) + 2));
                 const int32_t step = format == 0 ? -128 : 1;
                 c = g_.add(c, g_.construct({g_.ci((bias & 1) != 0 ? step : 0), g_.ci((bias & 2) != 0 ? step : 0),
@@ -1052,9 +1076,15 @@ void FragmentLowering::run() {
 
         tex_ = g_.splat(g_.ci(255), 4);
         if (map < 8) {
-            const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
-            const Value dx = g_.mul(g_.ddx(uv), grad), dy = g_.mul(g_.ddy(uv), grad);
-            last_texel = sample_fixed(map, tevcoord, dx, dy);
+            // A stage nothing moves samples implicitly, at the level its coordinate's own differences give. A moved
+            // one, which an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds to, samples
+            // at its coordinate's level before the move, as does every read in a draw whose bias passes the guard.
+            if (variant_.gradients || moved) {
+                const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
+                last_texel = sample_fixed(map, tevcoord, g_.mul(g_.ddx(uv), grad), g_.mul(g_.ddy(uv), grad));
+            } else {
+                last_texel = sample_fixed(map, tevcoord);
+            }
             tex_ = swapped(last_texel, (misc >> 28) & 3);
         }
         const uint32_t channel = (misc >> 12) & 15;
@@ -1811,10 +1841,10 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
     for (const uint32_t word : words) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, "%08x", word));
     }
-    std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
+    std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
                   variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
                   unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended},
-                  unsigned{variant.points});
+                  unsigned{variant.points}, unsigned{variant.gradients});
 }
 
 bool parse_native(const char* text, Specialization* special, ShaderVariant* variant) {
@@ -1838,7 +1868,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
             word = word << 4 | digit;
         }
     }
-    uint32_t fields[9];
+    uint32_t fields[10];
     for (uint32_t& field : fields) {
         if (*text != ' ') {
             return false;
@@ -1857,7 +1887,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu) {
         return false;
     }
-    for (uint32_t f = 3; f < 9; ++f) {
+    for (uint32_t f = 3; f < 10; ++f) {
         if (fields[f] > 1) {
             return false;
         }
@@ -1872,6 +1902,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->skinned = fields[6] != 0;
     variant->blended = fields[7] != 0;
     variant->points = fields[8] != 0;
+    variant->gradients = fields[9] != 0;
     return true;
 }
 

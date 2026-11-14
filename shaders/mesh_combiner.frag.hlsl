@@ -351,6 +351,19 @@ int compare_alpha(uint op, int3 a, int3 b, int alpha_a, int alpha_b, int c) {
     return (equal ? x == y : x > y) ? c : 0;
 }
 
+float4 sample_texture(uint n, float2 uv, float bias) {
+    switch (n) {
+    case 0u: return texture0.SampleBias(sampler0, uv, bias);
+    case 1u: return texture1.SampleBias(sampler1, uv, bias);
+    case 2u: return texture2.SampleBias(sampler2, uv, bias);
+    case 3u: return texture3.SampleBias(sampler3, uv, bias);
+    case 4u: return texture4.SampleBias(sampler4, uv, bias);
+    case 5u: return texture5.SampleBias(sampler5, uv, bias);
+    case 6u: return texture6.SampleBias(sampler6, uv, bias);
+    default: return texture7.SampleBias(sampler7, uv, bias);
+    }
+}
+
 float4 sample_texture(uint n, float2 uv, float2 dx, float2 dy) {
     switch (n) {
     case 0u: return texture0.SampleGrad(sampler0, uv, dx, dy);
@@ -375,13 +388,21 @@ uint2 coord_dims(uint n, uint map) {
     return uint2(size.x != 0u ? size.x : dims.x, size.y != 0u ? size.y : dims.y);
 }
 
-// Texture map's sample at coordinates in 128ths of its texels, as 0 to 255, its channels as its format maps them;
-// the gradients are those of the coordinates the level of detail comes from, in the texture's units.
-int4 sample_fixed(uint map, int2 coord, float2 dx, float2 dy) {
+// Texture map's sample at coordinates in 128ths of its texels, as 0 to 255, its channels as its format maps them.
+// Implicit: at the level the device takes from the coordinates, with the texture's bias. Otherwise at the level of
+// the gradients, those of the coordinates the level of detail comes from, in the texture's units, scaled by the bias.
+int4 sample_fixed(uint map, int2 coord, float2 dx, float2 dy, bool implicit) {
     precise const float2 size = float2(texture_dims(map)) * 128.0;
-    precise const float scale = exp2(component(lod_bias(map >> 2), map & 3u));
-    precise const float2 at = float2(coord) / size, scaled_dx = dx * scale, scaled_dy = dy * scale;
-    float4 s = sample_texture(map, at, scaled_dx, scaled_dy);
+    precise const float bias = component(lod_bias(map >> 2), map & 3u);
+    precise const float2 at = float2(coord) / size;
+    float4 s;
+    if (implicit) {
+        s = sample_texture(map, at, bias);
+    } else {
+        precise const float scale = exp2(bias);
+        precise const float2 scaled_dx = dx * scale, scaled_dy = dy * scale;
+        s = sample_texture(map, at, scaled_dx, scaled_dy);
+    }
     const uint swizzle = (swizzles >> (2u * map)) & 3u;
     if (swizzle == 1u)
         s = s.rrrr;
@@ -480,6 +501,9 @@ struct Output {
 #endif
 Output main(Input input) {
     load_block(input.fragment);
+    // A draw where a texture's bias passes ±2, which a device may clamp, samples every read by its gradients; the
+    // others sample implicitly where nothing moves a read's coordinate (gpu_sink.cpp, own_pipeline()).
+    const bool gradients = any(max(abs(lod_bias(0u)), abs(lod_bias(1u))) > 2.0);
     // Each indirect lookup's s, t and u: its texture's alpha, blue and green.
     int3 lookups[4];
     [unroll]
@@ -493,7 +517,7 @@ Output main(Input input) {
             precise const float2 grad = size / (float2(texture_dims(map)) * exp2(float2(shift)));
             precise const float2 uv = coords(input, coord);
             precise const float2 at = uv * size * 128.0, dx = ddx(uv) * grad, dy = ddy(uv) * grad;
-            const int4 s = sample_fixed(map, int2(at) >> shift, dx, dy);
+            const int4 s = sample_fixed(map, int2(at) >> shift, dx, dy, !gradients);
             lookups[j] = s.abg;
         }
     }
@@ -531,6 +555,9 @@ Output main(Input input) {
         const uint lookup = ind & 3u, format = (ind >> 2) & 3u, bias = (ind >> 4) & 7u;
         const uint bump_alpha = (ind >> 7) & 3u, mtx = (ind >> 9) & 15u;
         int2 offset = int2(0, 0);
+        // A stage an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds to is moved: it
+        // samples at its coordinate's level before the move.
+        bool moved = ((ind >> 13) & 7u) != 0u || ((ind >> 16) & 7u) != 0u || ((ind >> 19) & 1u) != 0u;
         if (lookup < indirect_count) {
             int3 l = lookups[0];
             [unroll]
@@ -541,6 +568,7 @@ Output main(Input input) {
                 bump = (channel_of(int4(l, 0), bump_alpha - 1u) << (format == 0u ? 0 : 6 - int(format))) & 248;
             const uint number = mtx & 3u, kind = mtx >> 2;
             if (number != 0u && kind != 3u) {
+                moved = true;
                 int3 c = l >> (format == 0u ? 0 : int(format) + 2);
                 c += int3((bias & 1u) != 0u, (bias & 2u) != 0u, (bias & 4u) != 0u) * (format == 0u ? -128 : 1);
                 const int4 row0 = ind_matrix(2u * (number - 1u)), row1 = ind_matrix(2u * (number - 1u) + 1u);
@@ -561,7 +589,7 @@ Output main(Input input) {
         if (map < 8u) {
             precise const float2 grad = size / float2(texture_dims(map));
             precise const float2 dx = ddx(uv) * grad, dy = ddy(uv) * grad;
-            last_texel = sample_fixed(map, tevcoord, dx, dy);
+            last_texel = sample_fixed(map, tevcoord, dx, dy, !(gradients || moved));
             tex = swapped(last_texel, (misc >> 28) & 3u);
         }
         const uint channel = (misc >> 12) & 15u;

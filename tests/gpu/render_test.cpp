@@ -5982,6 +5982,11 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
              l.name(key_of(l, 0, false), 1);
              return Refused{0, 1};
          }},
+        {"the gradients bit on a key that names no specialization",
+         [&](ListFile& l) {
+             l.record(1, key_of(l, 1, false))[7] |= 0x80;
+             return Refused{0, 1};
+         }},
         {"a depth-writing shader for a specialization with no depth texture",
          [](ListFile& l) {
              uint32_t n = 0;

@@ -67,7 +67,8 @@ struct ShaderVariant {
     uint32_t inputs;        // combiner_inputs(): the varyings the fragment reads; projections at bits 10-17
     uint8_t combiner;       // a CombinerShader: plain, early or writes_depth
     bool motion, depth_color, particles, skinned, blended;
-    bool points; // a point list's, whose vertex writes its point size
+    bool points;    // a point list's, whose vertex writes its point size
+    bool gradients; // every read by its gradients: a draw whose textures' biases pass ±2 (gpu_sink.cpp)
 };
 
 struct LoweredShaders {
@@ -76,7 +77,7 @@ struct LoweredShaders {
 
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
-// combiner, motion, depth_color, particles, skinned, blended and points.
+// combiner, motion, depth_color, particles, skinned, blended, points and gradients.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

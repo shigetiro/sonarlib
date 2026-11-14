@@ -353,10 +353,10 @@ The module gives each time's count, total, maximum and median, the median over t
 | The title demo's GPU time per million pixels drawn, render scales 1 to 5, on the reference host | At most 31.6 µs, from M6 step 16c; 36.0 µs after 16a, 35.2 µs after 16c, missed; the look written down that it called for is the frame's cost's overview, M6 steps 16d to 16h |
 | The title demo's GPU time a frame that does not scale with pixels, the same runs | At most 38 µs, from M6 step 16c; 32.2 µs after 16a, 24.2 µs after 16c |
 | A port's share of the GPU in a 2560 x 1369 window at 120 fps, every thread, on the reference host | Under 5%, from M6 step 16c; 2.03% after 16c |
-| The title's demo uncapped in a 2560 x 1369 window, on the reference host | At least 5000 fps, from M6 step 16d; 3012 fps after 16c |
+| The title's demo uncapped in a 2560 x 1369 window, on the reference host | At least 5000 fps, from M6 step 16g; 3012 fps after 16c, 3336 in 16d's baseline |
 | The title's demo's CPU at 1000 fps in a 2560 x 1369 window, every thread, on the reference host | At most 15% of a core, from M6 step 16e; 34% after 16c |
 | The title's demo's GPU time a frame at 1000 fps in a 2560 x 1369 window, every thread, on the reference host | At most 100 µs, from M6 step 16g; 166.4 µs after 16c |
-| The title's demo uncapped on lavapipe with two threads, 640 x 480 | Not lowered by any of M6 steps 16d to 16h; its baseline taken in 16d |
+| The title's demo uncapped on lavapipe with two threads, 640 x 480 | Not lowered by any of M6 steps 16d to 16h; 134 fps in 16d's baseline |
 | Lowering and writing a classic material's two modules, the largest record of the tests' corpus | Under 1 ms, from M6 step 16c |
 | Pipeline compiles that block a frame | Zero |
 | Audio callback | Under 25% of its period |

@@ -79,7 +79,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 15a | [Specialized pipelines in the pipeline list](m6-15a.md) |
 | 15b | [Dynamic resolution](m6-15b.md) |
 | 15c | [The town replay extended](m6-15c.md) |
-| 16a to 16c, 16i to 16k | [The native renderer](m6-native-renderer.md), the overview |
+| 16a to 16c, 16l to 16n | [The native renderer](m6-native-renderer.md), the overview |
 | 16a | [Follow mode exact](m6-16a.md) |
 | 16b | [The IR and its SPIR-V writer](m6-16b.md) |
 | 16c | [Classic materials native on SPIR-V](m6-16c.md) |
@@ -89,6 +89,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16f | [The frame's passes](m6-16f.md) |
 | 16g | [Sampling](m6-16g.md) |
 | 16h | [The tick's repeated work](m6-16h.md) |
+| 16i to 16k | [The targets broken down](m6-16i-to-16k.md), the overview |
 
 ## Numbers before 2026-11-11
 
@@ -118,3 +119,13 @@ On 2026-11-13 the frame's cost, 16d to 16h, was put after 16c, before the native
 | 16g's sampling and early depth | 16g's, in the frame's cost |
 
 The overview `m6-16a-to-16g.md` became `m6-native-renderer.md`. Commit 62fea8d's "16g" for the first clear's load op is the old number.
+
+## Numbers before 2026-11-14
+
+On 2026-11-14 the targets broken down, 16i to 16k, were put after 16h, before the native renderer's last steps ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 16i, 16j, 16k | 16l, 16m, 16n |
+
+Records from 2026-11-13 to 2026-11-14 that name 16i to 16k mean Metal, DXIL and the general shader's deletion.

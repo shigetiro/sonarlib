@@ -85,6 +85,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16c | [Classic materials native on SPIR-V](m6-16c.md) |
 | 16d to 16h | [The frame's cost](m6-16d-to-16h.md), the overview |
 | 16d | [The waits](m6-16d.md) |
+| 16e | [The blend on the GPU](m6-16e.md) |
 
 ## Numbers before 2026-11-11
 

@@ -3,9 +3,9 @@
 //
 // A pacing mode becomes a plan: the swap mode to present with, chosen from those the present target supports,
 // and the limiter's rate when the plan needs one. The limiter waits for event times on its own schedule,
-// anchor + n periods, so its average rate is exact; it sleeps, then spins, through the clock's sleep_until
-// (sl_time_sleep_until_ns on the host clock). A frame more than one period late restarts the schedule from now
-// instead of hurrying to catch up.
+// anchor + n periods, so its average rate is exact; it sleeps through the clock's sleep_until
+// (sl_time_sleep_until_ns on the host clock: to the deadline on Linux, the last stretch spun elsewhere). A frame
+// more than one period late restarts the schedule from now instead of hurrying to catch up.
 //
 // The pacer neither owns a loop nor computes alpha: whoever drives presentation calls wait_for_present(), takes
 // alpha for the time it returns, draws, presents and calls presented(). The clock is injected, so tests run it on

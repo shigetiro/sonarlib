@@ -104,7 +104,7 @@ The player turns interpolation off with `sonar.video.interpolation`, which `sl_w
 | VSync | FIFO present. Falls back to mailbox, then immediate, plus the limiter at the refresh rate. |
 | Mailbox | Low-latency vsync. Falls back to FIFO plus the limiter where the driver lacks it, then to immediate plus the limiter. |
 | Immediate | Present without waiting, with tearing allowed. Falls back to mailbox, then FIFO. |
-| Limiter | Sleep, then a short spin, to a target interval: the window's frame limit, or the refresh rate. Presents immediate where the driver has it. Works with variable refresh rate displays. |
+| Limiter | Sleep to a target interval, on Linux to the deadline itself, elsewhere with a short spin at its end: the window's frame limit, or the refresh rate. Presents immediate where the driver has it. Works with variable refresh rate displays. |
 
 Each window has its own pacing (`sl_window_set_pacing`). Its plan, the swap mode and the limiter's rate, is rebuilt when the pacing, the window's display or that display's refresh rate changes. An unknown refresh rate counts as 60 Hz.
 

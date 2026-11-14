@@ -40,9 +40,9 @@ static inline uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_
 #define SL_EMU64_VALIDATE 0x1u /* every use of a program hashes its ranges again (step 4a) */
 
 typedef struct sl_emu64_stats {
-    uint64_t compiles;                 /* lists compiled, again included */
-    uint64_t recompiles;               /* of those, after a write or a changed hash */
-    uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and lists compiled transiently */
+    uint64_t compiles;   /* lists compiled, again included; a transient list kept with the same commands is not (16h) */
+    uint64_t recompiles; /* of those, after a write or a changed hash */
+    uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and transient lists, kept or compiled */
     uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them (step 4a) */
     uint64_t refused;        /* step 4's other counts: aborts, bounds, stack overflows, loads past 127; and step 14b's
                                 GX lists refused, and copies core or the copy target refused */

@@ -14,6 +14,7 @@
 
 #include "sl_test.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -1094,14 +1095,91 @@ TEST_CASE("kit emu64 compile: the cache keeps a program per list and G_TEXTURE_G
     CHECK_EQ(d->vertices[0].position[0], 99.0f);
     CHECK_EQ(cache.size(), 1u);
 
-    // A transient list compiles at each find and is not kept.
+    // A transient list is kept apart, and found again while its commands are the same.
     const std::vector<Gfx> transient = {tri1(0, 1, 2), end_dl};
     emu64::Program* t = cache.find(transient.data(), false);
     REQUIRE(t != nullptr);
     CHECK(t->transient);
-    REQUIRE(cache.find(transient.data(), false) != nullptr);
-    CHECK_EQ(cache.compiled(), 6u);
+    CHECK_EQ(cache.find(transient.data(), false), t);
+    CHECK_EQ(cache.compiled(), 5u);
     CHECK_EQ(cache.size(), 1u);
+    CHECK_EQ(cache.transients_kept(), 1u);
+}
+
+TEST_CASE("kit emu64 compile: a transient program is kept by its commands' words, and aged by tasks") {
+    Library library;
+    emu64::StaticRanges ranges;
+    emu64::ProgramCache cache(ranges);
+
+    // Found again while every word is the same, each find counted; compiled again when one differs.
+    std::vector<Gfx> list = {prim_color, tri2(0, 1, 2, 2, 1, 0), end_dl};
+    emu64::Program* a = cache.find(list.data(), false);
+    REQUIRE(a != nullptr);
+    CHECK(a->transient);
+    CHECK_EQ(a->end, reinterpret_cast<uintptr_t>(list.data() + 3));
+    CHECK_EQ(cache.find(list.data(), false), a);
+    CHECK_EQ(cache.compiled(), 1u);
+    CHECK_EQ(cache.transients(), 2u);
+    list[0].w1 = 0x55667788;
+    REQUIRE(cache.find(list.data(), false) != nullptr);
+    CHECK_EQ(cache.compiled(), 2u);
+    CHECK_EQ(cache.transients(), 3u);
+    CHECK_EQ(cache.transients_kept(), 1u);
+
+    // The command G_TRI2 peeks at is compared, by a word the compile does not use.
+    list[2].w1 = 1;
+    REQUIRE(cache.find(list.data(), false) != nullptr);
+    CHECK_EQ(cache.compiled(), 3u);
+
+    // The padding between the words is not.
+    if (offsetof(Gfx, w1) > sizeof(uint32_t)) {
+        reinterpret_cast<unsigned char*>(&list[1])[sizeof(uint32_t)] ^= 0xFF;
+        REQUIRE(cache.find(list.data(), false) != nullptr);
+        CHECK_EQ(cache.compiled(), 3u);
+    }
+
+    // Under G_TEXTURE_GEN it is another program.
+    REQUIRE(cache.find(list.data(), true) != nullptr);
+    CHECK_EQ(cache.compiled(), 4u);
+    CHECK_EQ(cache.transients_kept(), 2u);
+
+    // Kept across one task with no find; dropped when two tasks pass with none.
+    cache.begin_task();
+    cache.begin_task();
+    REQUIRE(cache.find(list.data(), false) != nullptr);
+    CHECK_EQ(cache.compiled(), 4u);
+    CHECK_EQ(cache.transients_kept(), 2u);
+    cache.begin_task(); // the G_TEXTURE_GEN one, found in neither task before, is dropped
+    CHECK_EQ(cache.transients_kept(), 1u);
+    cache.begin_task();
+    cache.begin_task();
+    CHECK_EQ(cache.transients_kept(), 0u);
+    REQUIRE(cache.find(list.data(), false) != nullptr);
+    CHECK_EQ(cache.compiled(), 5u);
+
+    // A list that comes into a static range compiles as a static list.
+    add_static(ranges, list);
+    emu64::Program* s = cache.find(list.data(), false);
+    REQUIRE(s != nullptr);
+    CHECK(!s->transient);
+    CHECK_EQ(cache.compiled(), 6u);
+    CHECK_EQ(cache.transients_kept(), 0u);
+    CHECK_EQ(cache.size(), 1u);
+}
+
+TEST_CASE("kit emu64 compile: keeping a transient program past the limit drops the others first") {
+    Library library;
+    emu64::StaticRanges ranges;
+    emu64::ProgramCache cache(ranges);
+    const std::vector<Gfx> lists(emu64::transient_limit + 1, end_dl);
+    for (uint32_t i = 0; i < emu64::transient_limit; ++i)
+        REQUIRE(cache.find(&lists[i], false) != nullptr);
+    CHECK_EQ(cache.transients_kept(), size_t{emu64::transient_limit});
+    REQUIRE(cache.find(&lists[emu64::transient_limit], false) != nullptr);
+    CHECK_EQ(cache.transients_kept(), 1u);
+    REQUIRE(cache.find(&lists[0], false) != nullptr);
+    CHECK_EQ(cache.compiled(), emu64::transient_limit + 2u);
+    CHECK_EQ(cache.transients(), emu64::transient_limit + 2u);
 }
 
 TEST_CASE("kit emu64 compile: a write drops programs in compile order, whose handles go to the next compiles in it") {

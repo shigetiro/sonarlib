@@ -116,6 +116,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     sl_emu64_materials_reset(emu->materials.materials);
     sl_emu64_textures_reset(emu->textures.textures);
     emu->replay.reset();
+    emu->cache.begin_task();
 
     // emu64_taskstart.
     Recorder recorder(frame, emu->textures.textures);

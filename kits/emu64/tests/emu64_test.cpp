@@ -256,11 +256,12 @@ TEST_CASE("kit emu64: a list outside every range compiles transiently, and with 
     add_static(e.emu, scene.verts);
     sl_resolved_frame r;
 
-    // Transient at each task: its G_VTX a vertex hole and its triangle a CPU draw, a frame mesh, and no program kept.
+    // Transient at each task: its G_VTX a vertex hole and its triangle a CPU draw, a frame mesh, and no program kept
+    // but the transient one, compiled once and found again by its commands (16h).
     task(e.emu, list.data(), r);
     task(e.emu, list.data(), r);
     sl_emu64_stats s = stats(e.emu);
-    CHECK_EQ(s.compiles, 2u);
+    CHECK_EQ(s.compiles, 1u);
     CHECK_EQ(s.list_holes, 2u);
     CHECK_EQ(s.programs, 0u);
     CHECK_EQ(s.vertex_holes, 2u);
@@ -273,7 +274,7 @@ TEST_CASE("kit emu64: a list outside every range compiles transiently, and with 
     task(e.emu, list.data(), r);
     task(e.emu, list.data(), r);
     s = stats(e.emu);
-    CHECK_EQ(s.compiles, 3u);
+    CHECK_EQ(s.compiles, 2u);
     CHECK_EQ(s.recompiles, 0u);
     CHECK_EQ(s.list_holes, 2u);
     CHECK_EQ(s.programs, 1u);

@@ -19,6 +19,7 @@ inline constexpr uint32_t vertex_entries = 128;      // emu64's vertices[]
 inline constexpr uint32_t command_limit = 1u << 20;  // the commands a list reads before it ends with a jump
 inline constexpr uint32_t joint_limit = 256;         // a model's joints, as JOINTS UINT8X4 names them
 inline constexpr uint32_t texture_gen = 0x00040000u; // G_TEXTURE_GEN
+inline constexpr uint32_t transient_limit = 4096;    // the transient programs kept
 
 // A span of memory, [begin, end).
 struct Range {
@@ -160,6 +161,7 @@ struct Program {
     Vector<Capture> captures;
     Vector<Model> models;
     Vector<Range> ranges; // what a static program read: its commands, then each load's vertices
+    uintptr_t end = 0;    // past the last command read, a peeked one included
     uint64_t hash = 0;    // of ranges
     uint64_t generation = 0;
     uint64_t serial = 0; // the cache's compiles counted from 1 when it was compiled, so programs sort by compile order
@@ -173,9 +175,14 @@ struct Program {
 // The hash of a program's ranges, as compile computes it.
 uint64_t hash_ranges(const Program& program);
 
-// The programs, kept by (list, G_TEXTURE_GEN at entry). A transient program is compiled at each find and kept until
-// the next. A program found stays valid until the next find, mark_written or the cache's end. The key of a program
-// dropped by a write or a changed hash is kept until it compiles again, which recompiled() counts.
+// The programs, kept by (list, G_TEXTURE_GEN at entry). A program found stays valid until the next find, begin_task,
+// mark_written or the cache's end. The key of a program dropped by a write or a changed hash is kept until it compiles
+// again, which recompiled() counts.
+//
+// A transient program is kept with the commands its compile read, by their words, from the list's first to its end.
+// A find of its key takes it while the list's commands are the same words, and compiles again when one differs: its
+// compile read nothing else, as its every G_VTX is a hole and it makes no model. begin_task drops each one no find took
+// in the two tasks before, and keeping one past transient_limit drops all of them first.
 //
 // The cache also remembers the static lists' G_SETCOMBINE commands that have run, by address, whatever program ran
 // them: emu64 writes its rewrite over such a command where it runs (replace_combine_to_tev), and a later run reads
@@ -201,24 +208,40 @@ class ProgramCache {
     void rehash() { ++generation_; }
     // Under validation, find hashes a kept program's ranges at every find, not once per generation.
     void set_validate(bool on) { validate_ = on; }
+    // A task starts: drops each transient program no find took in the two tasks before.
+    void begin_task();
 
     size_t size() const { return programs_.size(); }    // kept programs
     uint32_t compiled() const { return compiled_; }     // programs compiled, transient ones included
     uint32_t changed() const { return changed_; }       // programs whose hash changed
     uint32_t recompiled() const { return recompiled_; } // compiles of a key dropped by a write or a changed hash
-    uint32_t transients() const { return transients_; } // transient programs compiled
+    uint32_t transients() const { return transients_; } // transient programs found, kept or compiled
+    size_t transients_kept() const { return transient_programs_.size(); }
     size_t remembered_count() const { return remembered_.size(); }
 
   private:
+    // A transient program kept, with the commands its compile read and the last task that found it.
+    struct Transient {
+        Program* program = nullptr;
+        Vector<sl_emu64_gfx> commands;
+        uint64_t task = 0;
+    };
+
     // Drops every program in the map's order: for the cache's end and for running out of memory.
     void drop_all();
     void forget(uintptr_t begin, uintptr_t end);
+    // Keeps a transient program just compiled; false when out of memory, and it is not kept.
+    bool keep(uint64_t key, Program* program);
+    void drop_transient(uint64_t key);
+    void drop_transients();
 
     const StaticRanges& ranges_;
     HashMap<uint64_t, Program*> programs_;
     HashMap<uint64_t, uint8_t> dropped_;    // the keys dropped and not compiled since
     HashMap<uint64_t, uint8_t> remembered_; // the G_SETCOMBINE commands run, by address
-    Program* transient_ = nullptr;
+    HashMap<uint64_t, Transient*> transient_programs_;
+    Program* transient_ = nullptr; // one not kept, for want of memory, until the next find
+    uint64_t task_ = 0;
     uint64_t generation_ = 0;
     uint64_t serial_ = 0; // the last program's Program::serial
     bool validate_ = false;

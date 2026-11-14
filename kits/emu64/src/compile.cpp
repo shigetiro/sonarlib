@@ -497,6 +497,7 @@ bool Compiler::end_model(uint32_t at) {
 bool Compiler::finish() {
     if (!end_model(static_cast<uint32_t>(p_.operations.size())))
         return false;
+    p_.end = read_end_;
     if (!p_.transient) {
         p_.ranges[0].end = read_end_;
         p_.hash = hash_ranges(p_);
@@ -685,7 +686,61 @@ uint64_t hash_ranges(const Program& program) {
 
 ProgramCache::~ProgramCache() {
     drop_all();
+    drop_transients();
     mem_delete(transient_);
+}
+
+void ProgramCache::drop_transient(uint64_t key) {
+    Transient** found = transient_programs_.find(key);
+    if (!found)
+        return;
+    mem_delete((*found)->program);
+    mem_delete(*found);
+    transient_programs_.erase(key);
+}
+
+void ProgramCache::drop_transients() {
+    for (auto entry : transient_programs_) {
+        mem_delete(entry.value->program);
+        mem_delete(entry.value);
+    }
+    transient_programs_.clear();
+}
+
+bool ProgramCache::keep(uint64_t key, Program* program) {
+    if (transient_programs_.size() >= transient_limit)
+        drop_transients();
+    Transient* t = mem_new<Transient>();
+    if (!t)
+        return false;
+    const auto* gfx = program->list;
+    const size_t n = (program->end - reinterpret_cast<uintptr_t>(gfx)) / sizeof *gfx;
+    if (!t->commands.reserve(n)) {
+        mem_delete(t);
+        return false;
+    }
+    for (size_t i = 0; i < n; ++i)
+        (void)t->commands.push_back(sl_emu64_gfx{gfx[i].w0, gfx[i].w1});
+    t->program = program;
+    t->task = task_;
+    if (!transient_programs_.try_emplace(key, t).inserted) {
+        mem_delete(t);
+        return false;
+    }
+    return true;
+}
+
+void ProgramCache::begin_task() {
+    ++task_;
+    Vector<uint64_t> stale;
+    for (auto entry : transient_programs_) {
+        if (entry.value->task + 2 < task_ && !stale.push_back(entry.key)) {
+            drop_transients();
+            return;
+        }
+    }
+    for (const uint64_t key : stale)
+        drop_transient(key);
 }
 
 void ProgramCache::drop_all() {
@@ -710,6 +765,19 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         programs_.erase(key);
         (void)dropped_.try_emplace(key, uint8_t{0}); // out of memory, its compile is not counted as a recompile
     }
+    if (Transient** found = transient_programs_.find(key)) {
+        Transient* t = *found;
+        const auto start = reinterpret_cast<uintptr_t>(list);
+        bool same = ranges_.find(start, start + sizeof *list) == nullptr;
+        for (size_t i = 0; same && i < t->commands.size(); ++i)
+            same = list[i].w0 == t->commands[i].w0 && list[i].w1 == t->commands[i].w1;
+        if (same) {
+            ++transients_;
+            t->task = task_;
+            return t->program;
+        }
+        drop_transient(key);
+    }
     Program* program = mem_new<Program>();
     if (!program)
         return nullptr;
@@ -725,7 +793,9 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
     if (program->transient) {
         ++transients_;
         mem_delete(transient_);
-        transient_ = program;
+        transient_ = nullptr;
+        if (!keep(key, program))
+            transient_ = program;
         return program;
     }
     if (!programs_.try_emplace(key, program).inserted) {

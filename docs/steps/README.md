@@ -87,6 +87,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16d | [The waits](m6-16d.md) |
 | 16e | [The blend on the GPU](m6-16e.md) |
 | 16f | [The frame's passes](m6-16f.md) |
+| 16g | [Sampling](m6-16g.md) |
 
 ## Numbers before 2026-11-11
 

@@ -493,6 +493,7 @@ void Renderer::draw_unpresented(uint32_t slot) {
 sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     std::lock_guard presenting(present_mutex_);
     uint32_t prev_slot, cur_slot;
+    sink_->release_shown(false); // before the frames it showed can go
     {
         std::lock_guard lock(mutex_);
         prev_slot = held_[0] = latest_[0];

@@ -294,8 +294,9 @@ if(SONAR_WITH_SDL3)
         target_compile_definitions(gpu_render_budget PRIVATE SL_TEST_SINK=SL_RENDER_SINK_GPU
                                    SL_TEST_ENFORCE_BUDGETS=$<BOOL:${SONAR_PERF_BUDGETS}>)
     endif()
-    # Virtual windows presenting the GPU sink's frames: no platform window opens.
-    sl_add_test(gpu_window TIER gpu SOURCES gpu/window_test.cpp LIBRARIES sonar::core)
+    # Virtual windows presenting the GPU sink's frames: no platform window opens. The sink's test hook switches a
+    # present's passes (render/gpu_sink.hpp).
+    sl_add_test(gpu_window TIER gpu SOURCES gpu/window_test.cpp LIBRARIES sonar_core_internal)
     if(TARGET gpu_window)
         target_compile_definitions(gpu_window PRIVATE
             SONAR_TEST_UI=$<AND:$<BOOL:${SONAR_WITH_UI}>,$<BOOL:${SONAR_BUILD_SHADERS}>>

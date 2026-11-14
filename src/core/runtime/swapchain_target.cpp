@@ -4,6 +4,8 @@
 
 #include <sonar/base/log.h>
 
+#include <utility>
+
 namespace sonar {
 namespace {
 
@@ -62,8 +64,10 @@ sl_result SwapchainTarget::attach(gpu::Device& device, void* native_window) {
 gpu::Texture* SwapchainTarget::create_offscreen(gpu::Device& device, uint32_t width, uint32_t height) {
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
-    desc.format = gpu::Format::rgba8_unorm;
     desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+    // SDL 3 makes a swapchain B8G8R8A8 for standard dynamic range wherever it can.
+    desc.format = device.supports_format(gpu::Format::bgra8_unorm, desc.type, desc.usage) ? gpu::Format::bgra8_unorm
+                                                                                          : gpu::Format::rgba8_unorm;
     desc.width = width;
     desc.height = height;
     desc.debug_name = "virtual display";
@@ -104,6 +108,7 @@ void SwapchainTarget::detach() {
     drawn_ = false;
     image_ = nullptr;
     overlay_ = nullptr;
+    follows_ = false;
     modes_ = 0;
 }
 
@@ -114,34 +119,45 @@ bool SwapchainTarget::set_swap(uint32_t swap) {
     return device_ && mode && device_->set_present_mode(window_, mode);
 }
 
+gpu::Format SwapchainTarget::format() const {
+    if (!device_)
+        return gpu::Format::invalid;
+    return offscreen_ ? device_->texture_desc(offscreen_).format : device_->swapchain_format(window_);
+}
+
 bool SwapchainTarget::present() {
     if (!device_)
         return false;
-    gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
-    if (!cmd)
+    // Waits for a free image before the overlay's lock, which a frame drawn unpresented on the game thread also
+    // takes, so the acquire below finds one at once.
+    if (window_ && !device_->wait_for_swapchain(window_))
         return false;
-    if (offscreen_) {
-        const gpu::TextureDesc& desc = device_->texture_desc(offscreen_);
-        draw(cmd, offscreen_, desc.width, desc.height);
-        const bool ok = device_->submit(cmd);
-        if (overlay_)
-            overlay_->submitted(ok);
-        if (!ok)
-            return false;
-        drawn_ = true;
-        return true;
-    }
-    gpu::Texture* image = nullptr;
+    if (overlay_)
+        overlay_->begin_draw(); // submitted() follows
+    gpu::CommandBuffer* held = overlay_ ? overlay_->held() : nullptr;
+    gpu::CommandBuffer* cmd = held ? held : device_->acquire_command_buffer();
+    gpu::Texture* target = offscreen_;
     uint32_t width = 0, height = 0;
-    if (!device_->acquire_swapchain_texture(cmd, window_, true, &image, &width, &height)) {
-        device_->cancel(cmd);
-        return false;
+    bool ok = cmd != nullptr;
+    if (ok && offscreen_) {
+        const gpu::TextureDesc& desc = device_->texture_desc(offscreen_);
+        width = desc.width;
+        height = desc.height;
+    } else if (ok && !device_->acquire_swapchain_texture(cmd, window_, false, &target, &width, &height)) {
+        target = nullptr;
+        ok = false;
     }
-    if (image)
-        draw(cmd, image, width, height);
-    const bool ok = device_->submit(cmd);
-    if (image && overlay_)
-        overlay_->submitted(ok);
+    if (target)
+        draw(cmd, target, width, height);
+    // A held buffer is submitted even when the present failed: it carries the overlay's own work.
+    const bool submitted = held ? overlay_->submit_held(cmd) : ok && device_->submit(cmd);
+    if (cmd && !held && !ok)
+        device_->cancel(cmd);
+    ok = ok && submitted;
+    if (overlay_)
+        overlay_->submitted(ok, target != nullptr);
+    if (ok && offscreen_)
+        drawn_ = true;
     return ok;
 }
 
@@ -153,13 +169,21 @@ bool SwapchainTarget::read_pixels(void* out, uint32_t row_bytes) {
     region.texture = offscreen_;
     region.width = desc.width;
     region.height = desc.height;
-    return gpu::read_texture(*device_, region, out, row_bytes) == SL_OK;
+    if (gpu::read_texture(*device_, region, out, row_bytes) != SL_OK)
+        return false;
+    if (desc.format == gpu::Format::bgra8_unorm) { // as RGBA
+        const size_t stride = row_bytes ? row_bytes : size_t{desc.width} * 4;
+        for (uint32_t y = 0; y < desc.height; ++y) {
+            uint8_t* row = static_cast<uint8_t*>(out) + y * stride;
+            for (uint32_t x = 0; x < desc.width; ++x)
+                std::swap(row[x * 4], row[x * 4 + 2]);
+        }
+    }
+    return true;
 }
 
 void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
-    if (overlay_)
-        overlay_->begin_draw(); // submitted() follows, after the submit
-    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, target, width, height)) {
+    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, target, width, height, follows_)) {
         // drawn through the overlay
     } else if (image_) {
         const gpu::TextureDesc& source = device_->texture_desc(image_);

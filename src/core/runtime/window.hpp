@@ -121,6 +121,8 @@ class WindowSystem {
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.
         uint64_t dynamic_resolution_ns;
+        // The format of the window's images, its swapchain's or a virtual window's own; invalid with no GPU device.
+        gpu::Format format;
     };
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.

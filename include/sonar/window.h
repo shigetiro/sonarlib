@@ -230,7 +230,8 @@ SL_API uint64_t sl_window_frame_begin(sl_window window);
    (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
    sl_window_frame_begin that applied the change. 1 for a stale window. Main thread. */
 SL_API float sl_window_alpha(sl_window window, uint64_t present_ns);
-/* Presents the frame and records it with its alpha. SL_ERROR_IO when the platform failed to present. Main
+/* Presents the frame and records it with its alpha. The bound window, presenting first after sl_render_present,
+   also draws that present (Following, The present's passes). SL_ERROR_IO when the platform failed to present. Main
    thread. */
 SL_API sl_result sl_window_present(sl_window window, float alpha);
 
@@ -378,6 +379,17 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    as the window's frame recorded them, as sl_render_set_ui_scale and sl_render_set_safe_area would, so a resize
    and a change of either setting place it again in the present that shows them. With widescreen off no columns
    are added, so the safe area is the logical frame whatever its setting, and the UI scale still applies.
+   The present's passes. While the bound window presents, sl_render_present keeps what it draws and the bound
+   window's next sl_window_present draws it, the present's work and the window's own in one command buffer
+   submitted once. Where the window's image shows the main target pixel for pixel, the main pass draws straight into
+   the image: the target at its ceiling scale with one sample a pixel and no copy in the frame, no post effect that
+   draws, its letterbox at the image's top left, the image larger only by bars on its right or bottom, and then no
+   motion vectors. The main target is then drawn only when something reads it (render.h, sl_render_read_pixels).
+   Whatever needs the target before the bound window presents, another window's present, a read back, a wait for the
+   GPU or a frame drawn unpresented, first draws the present into it. When the frame's first view clears color and
+   depth over the whole target, its clear is the pass's load op. The main target takes the format of the bound
+   window's image from its first frame, B8G8R8A8 on the desktop's GPUs, made again as at a change of samples; a
+   virtual window's image takes the format a swapchain takes on the device. None of this changes a pixel shown.
    Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_specialized_shaders,
    sl_render_set_dynamic_resolution, sl_render_set_ui_scale, sl_render_set_safe_area and sl_render_set_post return
    SL_ERROR_BUSY, and sl_render_set_draw_scale does while sonar.video.dynamic_resolution is on. Afterwards the sink

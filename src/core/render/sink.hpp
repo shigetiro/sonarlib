@@ -3,7 +3,8 @@
 // A sink is where frames end: the null sink checks and hashes them; the GPU sink also mirrors resources into device
 // objects and draws resolved frames. The renderer calls a sink from three threads, never at once for the same call:
 // resource calls and submitted() on the game thread, prepare() on the preparation worker, fit_target(), present()
-// and read_pixels() on the main thread, and draw_unpresented() on either the main or the game thread.
+// and read_pixels() on the main thread, and draw_unpresented() and release_shown() on either the main or the game
+// thread.
 #pragma once
 
 #include "render/frame.hpp"
@@ -209,6 +210,11 @@ class RenderSink {
     // handles may name resources the game thread is replacing. pairing is null unless the sink blends().
     virtual void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
                          const Pairing* pairing) = 0;
+    // Before the renderer lets go of the frames the last present showed, holding its present lock: at the next
+    // present on the main thread (kept false), which draws the target again, or at a latch on the game thread (kept
+    // true), after which the target still shows them. A sink that draws a present later than present() draws it
+    // here at the latest, and with kept, whatever of the target it still has to.
+    virtual void release_shown(bool kept) { (void)kept; }
     // Draw the frame unpresented, resolved at alpha 1 from `current` alone, so its copies run (rendering.md,
     // Copies): a frame with copies replaced before any present showed it. The main thread at a present, after its
     // fit_target(), or the game thread at the submit that replaces it, into the target the last present fitted,

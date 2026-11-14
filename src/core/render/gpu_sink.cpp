@@ -48,7 +48,9 @@ namespace {
 constexpr uint32_t default_width = 640;
 constexpr uint32_t default_height = 480;
 constexpr uint32_t max_scale = 16; // the largest render scale
-constexpr gpu::Format color_format = gpu::Format::rgba8_unorm;
+// The copy targets' format, and the main target's until a bound window's first frame gives it the window's
+// (GpuSink::color_format_).
+constexpr gpu::Format copy_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
 
@@ -79,6 +81,13 @@ constexpr unsigned max_special_workers = 4;
 std::mutex native_hook_lock;
 NativeHook native_hook_set;
 BlendHook blend_hook_set; // under native_hook_lock too
+// set_pass_switches'.
+std::atomic<bool> pass_straight{true};
+std::atomic<bool> pass_first_clear{true};
+// pass_counts'.
+std::atomic<uint64_t> passes_straight{0};
+std::atomic<uint64_t> load_clears{0};
+std::atomic<bool> target_bgra{false};
 
 bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
     return a.color_src == b.color_src && a.color_dst == b.color_dst && a.color_op == b.color_op &&
@@ -1276,7 +1285,7 @@ sl_blend_equation custom_equation(uint32_t blend, const sl_blend_equation& equat
 
 // CUSTOM's factors are gpu::BlendFactor's first ten, in order.
 gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation = {}, uint32_t writes = 0,
-                              gpu::Format format = color_format) {
+                              gpu::Format format = copy_format) {
     using F = gpu::BlendFactor;
     gpu::ColorTarget t{};
     t.format = format;
@@ -1477,6 +1486,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool blends() const override { return gpu_blend_; }
     void present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
                  const Pairing* pairing) override;
+    void release_shown(bool kept) override;
     void draw_unpresented(const sl_resolved_frame& frame, const Frame& current) override;
     sl_result read_pixels(void* out, uint32_t row_bytes) override;
     sl_result read_motion(void* out, uint32_t row_bytes) override;
@@ -1510,9 +1520,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result set_dynamic_resolution(uint64_t target_ns) override;
     void hold_whole_scale(bool hold) override { hold_whole_scale_.store(hold, std::memory_order_relaxed); }
     // Each window's present: the main target into its letterbox, through the post chain; below the render scale,
-    // its drawn region into the same letterbox (rendering.md, Dynamic resolution). Main thread.
-    bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                    uint32_t height) override;
+    // its drawn region into the same letterbox (rendering.md, Dynamic resolution). In the held command buffer, the
+    // present's main pass first, straight into the bound window's image where it may be. Main thread.
+    bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height,
+                    bool follows) override;
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
     void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
@@ -1520,11 +1531,24 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // cycle when a main pass begins, and draw_layer shares the records, the staging and view_draws_ with the draws.
     // Main thread.
     void begin_draw() override { draw_mutex_.lock(); }
+    // The window's present takes the present still to be drawn (pending_), recorded here into a command buffer it
+    // then records into and submits in place of its own, its main pass still to be recorded (draw_image). Main
+    // thread, so the buffer is acquired, recorded and submitted on one thread, within the window's present.
+    gpu::CommandBuffer* held() override {
+        if (pending_.current) {
+            const Pending p = pending_;
+            pending_ = {};
+            draw_main(device_->acquire_command_buffer(), p.frame, *p.current, p.views, true, true);
+        }
+        return held_.cmd;
+    }
+    bool submit_held(gpu::CommandBuffer* cmd) override { return cmd && cmd == held_.cmd && submit_present(); }
     // The window's command buffer, holding any copies draw_layer recorded, was submitted or not; while the GPU
-    // clock runs, the window's span is closed. Main thread.
-    void submitted(bool ok) override {
+    // clock runs, the span of a window that drew is closed. Main thread.
+    void submitted(bool ok, bool drawn) override {
         staged_done(ok);
-        close_span(true, sl_time_now_ns(), ok);
+        if (drawn)
+            close_span(true, sl_time_now_ns(), ok);
         draw_mutex_.unlock();
     }
     bool target_size(uint32_t& width, uint32_t& height) const override {
@@ -1727,8 +1751,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* depth_color_ms = nullptr;
     };
     // The most samples a pixel, of 8, 4 and 2 and not above those asked for, that every format of the main target
-    // takes; 1 when it takes none of them.
-    uint32_t supported_samples(uint32_t asked) const;
+    // takes, its color in format; 1 when it takes none of them.
+    uint32_t supported_samples(uint32_t asked, gpu::Format format) const;
     // Sets the count that targets, clears and pipelines are made at from here on, and how depth copies read the
     // depth at it. At init, and in a change, alone under change_lock_.
     void use_samples(uint32_t samples);
@@ -1793,9 +1817,37 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool finish_presents();
     // A present's drawing, and a frame's drawn unpresented, into the main target, in cmd, null when it cannot be
     // drawn: the staged copies, the views up to `views` and their copies, then the fenced submit, numbered with
-    // the presents. Only a presented frame copies its pair's previous particles. Holding draw_mutex_.
+    // the presents. Only a presented frame copies its pair's previous particles. A present held for the bound
+    // window's present (hold) is not submitted: it is held_, its main pass still to be recorded. Holding
+    // draw_mutex_.
     void draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
-                   bool presented);
+                   bool presented, bool hold = false);
+    // The main pass draw_main kept (main_pass_), recorded in cmd: into image, a window's image of width x height
+    // pixels that shows the target pixel for pixel (draws_straight), or with none into the main target. Its views,
+    // each with its clear and its copies, and the first view's clear as the pass's load op where it clears the
+    // whole target. False when its first pass could not begin, so nothing was recorded. Holding draw_mutex_.
+    bool record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t width, uint32_t height);
+    // Whether the held pass may draw straight into image, a window's image of width x height pixels
+    // (docs/steps/m6-16f.md): the target at its ceiling, one sample a pixel, in the image's format, shown through no
+    // post effect at the image's top left, and with a larger image no motion vectors and a depth of its size made.
+    bool draws_straight(gpu::Texture* image, uint32_t width, uint32_t height);
+    // Submits the held command buffer, its main pass recorded into the main target first if still to be, as the
+    // present's own submit, and completes the present's bookkeeping. False when the submit failed. Holding
+    // draw_mutex_.
+    bool submit_present();
+    // Whatever else takes draw_mutex_ first draws the present still to be drawn, into the main target in a command
+    // buffer of its own on its own thread, so the GPU runs the work in the order it was asked for and nothing finds
+    // the main target missing its pass.
+    void flush_pending() {
+        if (!pending_.current)
+            return;
+        const Pending p = pending_;
+        pending_ = {};
+        draw_main(device_->acquire_command_buffer(), p.frame, *p.current, p.views, true, false);
+    }
+    // Draws the present's pass again into the main target, which a pass drawn straight into a window's image left
+    // unwritten, in a command buffer of its own (main_stale_). Holding draw_mutex_.
+    void replay_main();
     // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
     // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
     // A matched particle set blends from the previous records copied for the pair.
@@ -1845,15 +1897,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                     const sl_vec4& color);
     // The depth color's attachment, from load: resolved, and its samples kept, only when the frame has copies (keep),
     // the one thing that reads it.
-    gpu::ColorAttachment depth_color_attachment(gpu::LoadOp load, bool keep, bool cycle) const {
+    gpu::ColorAttachment depth_color_attachment(gpu::LoadOp load, bool keep, bool cycle, float depth = 1.0f) const {
         if (keep)
-            return main_attachment(depth_color_, depth_color_ms_, load, true, cycle, {1.0f, 0.0f, 0.0f, 0.0f});
-        return {depth_color_ms_, 0, 0, load, gpu::StoreOp::dont_care, {1.0f, 0.0f, 0.0f, 0.0f}, nullptr, cycle, false};
+            return main_attachment(depth_color_, depth_color_ms_, load, true, cycle, {depth, 0.0f, 0.0f, 0.0f});
+        return {depth_color_ms_, 0, 0, load, gpu::StoreOp::dont_care, {depth, 0.0f, 0.0f, 0.0f}, nullptr, cycle, false};
     }
-    // Begins the frame's pass on the main target: from black and far depth when first, otherwise from what it
-    // holds. When the frame has copies, which read the target between passes, what each pass draws is kept for the
-    // next: its depth, and its samples when multisampled.
-    gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep);
+    // Begins the frame's pass on the main target, or into image with image_depth: from black and far depth when
+    // first, or the first view's clear where it is the load op (load_view_), otherwise from what it holds. When the
+    // frame has copies, which read the target between passes, what each pass draws is kept for the next: its depth,
+    // and its samples when multisampled.
+    gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep, gpu::Texture* image = nullptr,
+                                     gpu::Texture* image_depth = nullptr);
     // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
     // Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32_t offset);
@@ -1865,7 +1919,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // target has makes nothing. False, keeping the old target, count and pipelines, when the GPU cannot make the
     // target or a clear.
     bool apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
-                      uint32_t asked_samples);
+                      uint32_t asked_samples, gpu::Format format);
     // The render scale, display width and target that follow a window (WindowSystem::followed): the window's aspect
     // ratio while widescreen, the scale its settings ask for (window_scale, render/place.hpp), and at the render
     // scale 0 or with supersampling the window's box or a whole multiple of it (followed_target), else the whole
@@ -2133,6 +2187,60 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // What the main target holds: the draw scale it was drawn at last, or the ceiling a new target is made at,
     // which each window's present shows. Holding draw_mutex_.
     uint32_t drawn_scale_ = draw_scale_floor;
+    // The main target's format, which its samples, the drawn region's copies, the main pipelines and the clears take:
+    // copy_format until a bound window's first frame, then its image's (fit_target). Written as samples_ is.
+    gpu::Format color_format_ = copy_format;
+    gpu::Format failed_format_ = gpu::Format::invalid;  // asked for with the followed target the GPU could not make
+    gpu::Format refused_format_ = gpu::Format::invalid; // a bound window's the GPU cannot draw the target in
+    // A present while a bound window presents is drawn by that window's present, into the command buffer it submits
+    // (docs/steps/m6-16f.md): kept here until then as what draw_main draws, or drawn into the main target by
+    // whatever takes draw_mutex_ first (flush_pending), and before the renderer lets the frame go (release_shown).
+    // Null current: none. Holding draw_mutex_.
+    struct Pending {
+        sl_resolved_frame frame{};
+        const Frame* current = nullptr;
+        uint32_t views = 0;
+    };
+    Pending pending_;
+    // That command buffer, from held() to submit_held() within the window's present, with what its submit
+    // completes: the present's number, and the blend's pending inputs to restore when it fails. Null cmd: none
+    // held. Holding draw_mutex_.
+    struct Held {
+        gpu::CommandBuffer* cmd = nullptr;
+        uint64_t number = 0;
+        bool pass = false; // the main pass is still to be recorded
+        bool gpu = false;  // its transforms blend on the GPU
+        bool pending = false;
+    };
+    Held held_;
+    bool hold_ = false;       // fit_target's: a bound window presents, so it draws the present (pending_)
+    bool straight_ = true;    // fit_target's: set_pass_switches' straight
+    bool first_clear_ = true; // and its first_clear
+    bool main_stale_ = false; // the latest main pass was drawn straight into a window's image alone
+    // pending_ or main_stale_ may be set, so release_shown takes draw_mutex_. Written only under the renderer's
+    // present lock, which release_shown's callers hold: a latch with nothing owed waits for no wait_gpu.
+    std::atomic<bool> owed_{false};
+    // What record_main_pass draws, as draw_main kept it: the frame, its views and their prepared draws and records,
+    // which hold until the next present. Holding draw_mutex_.
+    struct MainPass {
+        sl_resolved_frame frame{};
+        const Frame* current = nullptr;
+        const PreparedDraws* prepared = nullptr;
+        uint32_t views = 0;
+        bool recorded = false; // the views' records are on the GPU
+        bool keep = false;     // the frame has copies
+        uint32_t draw_scale = draw_scale_floor;
+        Mapping map;
+    };
+    MainPass main_pass_;
+    // While record_main_pass begins its first pass: 1 + the view whose clear is the pass's load op, and its values.
+    uint32_t load_view_ = 0;
+    sl_vec4 load_color_{0.0f, 0.0f, 0.0f, 1.0f};
+    float load_depth_ = 1.0f;
+    // The depth a pass drawn straight into a window's image larger than the target takes, of the image's size; made
+    // when first needed, released with the target. Holding draw_mutex_.
+    gpu::Texture* image_depth_ = nullptr;
+    uint32_t image_depth_width_ = 0, image_depth_height_ = 0;
     uint32_t fixed_draw_scale_ = 0;    // main thread: sl_render_set_draw_scale's; 0: the ceiling
     uint64_t asked_resolution_ns_ = 0; // main thread: sl_render_set_dynamic_resolution's target; 0: off
     uint64_t resolution_ns_ = 0;       // the target the present is timed against; 0: not timed
@@ -2510,6 +2618,11 @@ GpuSink::~GpuSink() {
     special_jobs_.stop();
     if (!device_)
         return;
+    {
+        // A present no window drew is dropped: the renderer has released its resources.
+        const std::lock_guard<std::mutex> drawing(draw_mutex_);
+        pending_ = {};
+    }
     // The clock's thread waits for at most a frame of GPU work; then its fences are released.
     mem_delete(clock_);
     clock_ = nullptr;
@@ -2597,6 +2710,7 @@ GpuSink::~GpuSink() {
     for (gpu::Shader* s : shaders_)
         device_->release(s);
     release(targets());
+    device_->release(image_depth_);
     device_->destroy();
 }
 
@@ -2685,7 +2799,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
             SL_WARN("render", "the GPU cannot draw motion vectors: the GPU sink draws without them");
     }
     asked_samples_ = std::max(desc.samples, 1u);
-    use_samples(supported_samples(asked_samples_));
+    use_samples(supported_samples(asked_samples_, color_format_));
     shown_samples_.store(samples_, std::memory_order_relaxed);
     if (samples_ != asked_samples_)
         SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked_samples_, samples_);
@@ -2694,7 +2808,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         return SL_ERROR_OUT_OF_MEMORY;
     set_targets(made);
     for (uint32_t k = 0; k < clear_kinds; ++k)
-        if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)))
+        if (!(clear_pipelines_[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format_, true)))
             return SL_ERROR_UNSUPPORTED;
     {
         gpu::GraphicsPipelineDesc d{};
@@ -3784,7 +3898,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
             ? gpu::CompareOp::always
             : depth_compare(static_cast<sl_depth_compare>(key.depth >> depth_compare_shift));
     d.color_targets[0] =
-        color_target(key.blend, key.equation, key.writes, layer ? static_cast<gpu::Format>(key.target) : color_format);
+        color_target(key.blend, key.equation, key.writes, layer ? static_cast<gpu::Format>(key.target) : color_format_);
     d.color_target_count = 1;
     if (motion)
         d.color_targets[d.color_target_count++] = motion_target(moves);
@@ -3811,9 +3925,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     return pipeline;
 }
 
-uint32_t GpuSink::supported_samples(uint32_t asked) const {
+uint32_t GpuSink::supported_samples(uint32_t asked, gpu::Format format) const {
     for (const uint32_t s : {8u, 4u, 2u})
-        if (s <= asked && device_->supports_samples(color_format, s) && device_->supports_samples(depth_format_, s) &&
+        if (s <= asked && device_->supports_samples(format, s) && device_->supports_samples(depth_format_, s) &&
             (!motion_vectors_ || device_->supports_samples(motion_format, s)))
             return s;
     return 1;
@@ -3880,13 +3994,13 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
     };
     const uint32_t sampled = gpu::texture_color_target | gpu::texture_sampler;
     Targets t;
-    t.color = make(color_format, sampled, 1, "main target");
+    t.color = make(color_format_, sampled, 1, "main target");
     t.depth = make(depth_format_, gpu::texture_depth_target | (depth_sampled_ ? gpu::texture_sampler : 0u), samples_,
                    "main depth");
     if (motion_vectors_)
         t.motion = make(motion_format, sampled, 1, "main motion");
     if (ms) {
-        t.color_ms = make(color_format, gpu::texture_color_target, samples_, "main target samples");
+        t.color_ms = make(color_format_, gpu::texture_color_target, samples_, "main target samples");
         if (motion_vectors_)
             t.motion_ms = make(motion_format, gpu::texture_color_target, samples_, "main motion samples");
     }
@@ -4665,34 +4779,40 @@ void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint
 }
 
 bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
-                           uint32_t asked_samples) {
-    // An ask the target has not taken yet gives the count the GPU can, said once: the ask is kept below.
+                           uint32_t asked_samples, gpu::Format format) {
+    // An ask the target has not taken yet gives the count the GPU can, said once: the ask is kept below. So does a
+    // format it has not taken.
+    const bool reformatted = format != color_format_;
     uint32_t samples = samples_;
-    if (asked_samples != asked_samples_) {
-        samples = supported_samples(asked_samples);
+    if (asked_samples != asked_samples_ || reformatted) {
+        samples = supported_samples(asked_samples, format);
         if (samples != asked_samples)
             SL_WARN("render", "the GPU cannot draw %u samples a pixel: the GPU sink draws %u", asked_samples, samples);
     }
     const uint32_t old_samples = samples_;
+    const gpu::Format old_format = color_format_;
     const bool resampled = samples != old_samples;
-    if (!resampled && scale == scale_ && display_width == display_width_ && target_width == target_width_ &&
+    const bool remade = resampled || reformatted; // what bakes the count or the format is made again
+    if (!remade && scale == scale_ && display_width == display_width_ && target_width == target_width_ &&
         target_height == target_height_) {
         asked_samples_ = asked_samples; // the count and size the target has: nothing is made again
         return true;
     }
-    // A change of the count waits for the submit and the preparation that are running, and holds off the next ones
-    // until what bakes the count is made again. A change of size alone touches nothing of theirs.
+    // A change of the count or the format waits for the submit and the preparation that are running, and holds off
+    // the next ones until what bakes them is made again. A change of size alone touches nothing of theirs.
     std::unique_lock<ChangeLock> lock(change_lock_, std::defer_lock);
-    if (resampled) {
+    if (remade) {
         lock.lock();
-        use_samples(samples);
+        if (resampled)
+            use_samples(samples);
+        color_format_ = format;
     }
     const Targets old = targets();
     Targets made;
     gpu::GraphicsPipeline* clears[clear_kinds] = {};
     bool ok = create_targets(target_width, target_height, made);
-    for (uint32_t k = 0; ok && resampled && k < clear_kinds; ++k)
-        ok = (clears[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format, true)) != nullptr;
+    for (uint32_t k = 0; ok && remade && k < clear_kinds; ++k)
+        ok = (clears[k] = create_clear_pipeline(static_cast<ClearKind>(k), color_format_, true)) != nullptr;
     if (ok) {
         set_targets(made);
         ok = clear_target();
@@ -4704,17 +4824,30 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
             device_->release(clear);
         if (resampled)
             use_samples(old_samples);
+        color_format_ = old_format;
         SL_ERROR("render",
                  "the GPU cannot make a target of %u x %u with %u samples a pixel: it stays at %u x %u with %u",
                  target_width, target_height, samples, target_width_, target_height_, old_samples);
         return false;
     }
     release(old);
-    if (resampled) {
+    // The new target is cleared whole: no pass drawn into a window's image stands for it, and the image's depth
+    // is made again at its next size.
+    device_->release(image_depth_);
+    image_depth_ = nullptr;
+    image_depth_width_ = image_depth_height_ = 0;
+    main_stale_ = false;
+    if (remade) {
         for (uint32_t k = 0; k < clear_kinds; ++k) {
             device_->release(clear_pipelines_[k]);
             clear_pipelines_[k] = clears[k];
         }
+        // The drawn region's copies are in the target's format.
+        if (reformatted)
+            for (Crop& c : crops_) {
+                device_->release(c.texture);
+                c = {};
+            }
         remake_pipelines();
         // A frame prepared before holds the old pipelines and the old count: its present prepares its views again,
         // and the templates are recorded again.
@@ -5125,23 +5258,30 @@ void GpuSink::tell_blend_hook(const Records& r, bool layer, uint32_t transform_c
                           transforms.size(), previous.data(), previous.size());
 }
 
-gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep) {
-    // Each present starts from black and far depth, so what it shows depends on the resolved frame alone.
-    // Cycling lets the GPU keep reading the last frame while this one is drawn.
+gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep, gpu::Texture* image,
+                                          gpu::Texture* image_depth) {
+    // Each present starts from black and far depth, or the first view's clear, so what it shows depends on the
+    // resolved frame alone. The load op writes what the view's drawn clear would, attachment for attachment.
+    // Cycling lets the GPU keep reading the last frame while this one is drawn; a window's image is its own.
     const gpu::LoadOp load = first ? gpu::LoadOp::clear : gpu::LoadOp::load;
+    const bool loaded = first && load_view_;
+    const gpu::Color color = loaded ? gpu::Color{load_color_.x, load_color_.y, load_color_.z, load_color_.w}
+                                    : gpu::Color{0.0f, 0.0f, 0.0f, 1.0f};
+    const float depth = loaded ? load_depth_ : 1.0f;
     gpu::RenderPassDesc desc{};
-    desc.color[0] = main_attachment(color_, color_ms_, load, keep, first, {0.0f, 0.0f, 0.0f, 1.0f});
+    desc.color[0] = image ? gpu::ColorAttachment{image, 0, 0, load, gpu::StoreOp::store, color, nullptr, false, false}
+                          : main_attachment(color_, color_ms_, load, keep, first, color);
     desc.color_count = 1;
     if (motion_)
         desc.color[desc.color_count++] = main_attachment(motion_, motion_ms_, load, keep, first, {});
     if (depth_color_ms_)
-        desc.color[desc.color_count++] = depth_color_attachment(load, keep, first);
-    desc.depth = {depth_,
+        desc.color[desc.color_count++] = depth_color_attachment(load, keep, first, depth);
+    desc.depth = {image_depth ? image_depth : depth_,
                   load,
                   keep ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
                   gpu::LoadOp::dont_care,
                   gpu::StoreOp::dont_care,
-                  1.0f,
+                  depth,
                   0,
                   first};
     return device_->begin_render_pass(cmd, desc);
@@ -5308,6 +5448,8 @@ bool GpuSink::finish_presents() {
 void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
                       const Pairing* pairing) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    flush_pending();
+    main_stale_ = false; // what the target held is drawn again from here, into it or a window's image
     const bool finished = finish_presents();
     // The tests' hook: the 2D layer a window drew since the last present.
     if (layer_unread_ && blend_hook_.presented)
@@ -5333,12 +5475,31 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
                                                                                              : frame.alpha;
     blended_serial_ = frame.serial;
     blended_alpha_ = frame.alpha;
-    // A present whose wait failed is not drawn, its fence left for the next to wait for.
-    draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, frame.view_count, true);
+    // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
+    // is drawn by that window's present.
+    if (finished && hold_) {
+        pending_ = {frame, &current, frame.view_count};
+        owed_.store(true, std::memory_order_relaxed);
+    } else
+        draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, frame.view_count, true);
+}
+
+void GpuSink::release_shown(bool kept) {
+    // Only a present kept for a window makes something owed, so with none the lock is not taken: wait_gpu holds it
+    // while the GPU finishes, as the measured run's main thread does while the game makes its next frame.
+    if (!owed_.load(std::memory_order_relaxed))
+        return;
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    flush_pending();
+    if (kept && main_stale_)
+        replay_main();
+    if (!main_stale_)
+        owed_.store(false, std::memory_order_relaxed);
 }
 
 void GpuSink::fit_target() {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    flush_pending(); // the last present's, which no window drew
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
@@ -5356,18 +5517,37 @@ void GpuSink::fit_target() {
         follow(window, &next_scale, &next_display, &next_target);
         next_samples = window.samples;
     }
+    // And the format of its images, so the present's main pass can draw straight into them (docs/steps/m6-16f.md):
+    // the 8-bit formats a swapchain takes, where the GPU can draw the target in them and sample it.
+    gpu::Format next_format = color_format_;
+    if (followed && window.format != color_format_ && window.format != refused_format_ &&
+        (window.format == gpu::Format::rgba8_unorm || window.format == gpu::Format::bgra8_unorm)) {
+        if (device_->supports_format(window.format, gpu::TextureType::tex2d,
+                                     gpu::texture_color_target | gpu::texture_sampler))
+            next_format = window.format;
+        else
+            refused_format_ = window.format;
+    }
     const bool failed = followed && next_scale == failed_scale_ && next_display == failed_display_ &&
-                        next_target == failed_target_ && next_samples == failed_samples_;
+                        next_target == failed_target_ && next_samples == failed_samples_ &&
+                        next_format == failed_format_;
     if ((next_scale != scale_ || next_display != display_width_ || next_target != target ||
-         next_samples != asked_samples_) &&
+         next_samples != asked_samples_ || next_format != color_format_) &&
         !failed) {
-        const bool made = apply_target(next_scale, next_display, next_target.width, next_target.height,
-                                       next_samples); // logs a failure
+        const bool made = apply_target(next_scale, next_display, next_target.width, next_target.height, next_samples,
+                                       next_format); // logs a failure
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
         failed_target_ = made ? TargetSize{} : next_target;
         failed_samples_ = made ? 0 : next_samples;
+        failed_format_ = made ? gpu::Format::invalid : next_format;
     }
+    // A bound window that presents draws the present (pending_), in a command buffer it records its own drawing into.
+    // Not with the tests' blend hook, which reads what the present wrote once it is submitted.
+    hold_ = followed && window.format != gpu::Format::invalid && !blend_hook_.presented;
+    straight_ = pass_straight.load(std::memory_order_relaxed);
+    first_clear_ = pass_first_clear.load(std::memory_order_relaxed);
+    target_bgra.store(color_format_ == gpu::Format::bgra8_unorm, std::memory_order_relaxed);
     if (followed) { // what the target keeps, and widening() gives, once the window is gone
         shown_columns_.store(display_width_, std::memory_order_release);
         // The window's settings decide the 2D's scale and safe area too, which the sink keeps the same way. The
@@ -5412,6 +5592,8 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     if (views == 0)
         return;
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    flush_pending();
+    main_stale_ = false; // drawn into the target itself
     const bool finished = finish_presents();
     // Drawn as itself, nothing blending, then the last present's again: each window's 2D layer, the next present's
     // vertex blend and its previous particles read them. The target is the last fit_target()'s: at a present, the
@@ -5528,7 +5710,7 @@ gpu::Texture* GpuSink::crop_texture(uint32_t width, uint32_t height) {
     device_->release(oldest->texture);
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
-    desc.format = color_format;
+    desc.format = color_format_;
     desc.usage = gpu::texture_sampler;
     desc.width = width;
     desc.height = height;
@@ -5545,7 +5727,21 @@ gpu::Texture* GpuSink::crop_texture(uint32_t width, uint32_t height) {
 }
 
 bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                         uint32_t height) {
+                         uint32_t height, bool follows) {
+    // The present's main pass, held for this: straight into the bound window's image, which then shows it whole,
+    // where it can, else into the main target. A target such a pass left unwritten is drawn first when shown.
+    if (held_.pass && cmd == held_.cmd) {
+        held_.pass = false;
+        if (follows && draws_straight(target, width, height) && record_main_pass(cmd, target, width, height)) {
+            main_stale_ = true;
+            passes_straight.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        (void)record_main_pass(cmd, nullptr, 0, 0); // logs a failure
+    } else if (main_stale_) {
+        main_stale_ = false;
+        (void)record_main_pass(cmd, nullptr, 0, 0);
+    }
     // At the ceiling the whole target: at a followed window's box it is the box's size, so drawn 1:1.
     if (drawn_scale_ >= ceiling_)
         return post_ && post_->draw(cmd, image, target_width_, target_height_, target, width, height);
@@ -5577,9 +5773,9 @@ bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Text
 }
 
 void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
-                        bool presented) {
+                        bool presented, bool hold) {
     skin_transforms_.ready = false; // until this draw copies the frame's
-    gpu::RenderPass* pass = nullptr;
+    bool began = false, held = false;
     const bool keep = frame.copy_count != 0;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
     // where each view is placed by its anchor.
@@ -5662,13 +5858,17 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             transform_count = frame.xform_count;
             recorded = record();
         }
-        pass = begin_main_pass(cmd, true, keep);
-        if (!pass)
+        // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
+        // into its image, or recorded here.
+        main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map};
+        held = presented && hold;
+        began = held || record_main_pass(cmd, nullptr, 0, 0);
+        if (!began)
             device_->cancel(cmd);
         else
             drawn_scale_ = draw_scale_; // the pass clears the whole target
     }
-    if (!pass) {
+    if (!began) {
         if (!present_failed_logged_)
             SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
         present_failed_logged_ = true;
@@ -5683,49 +5883,20 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         release_retired();
         return;
     }
-
-    const float drawn_w = static_cast<float>(drawn_width(draw_scale_)),
-                drawn_h = static_cast<float>(drawn_height(draw_scale_));
-    for (uint32_t v = 0; v < views; ++v) {
-        const sl_view_desc& view = frame.views[v];
-        if (view.target != SL_TARGET_MAIN || !drawable(view))
-            continue;
-        if (recorded && r.views[v].written)
-            draw_view(cmd, pass, frame, current, v, 0, prepared, r, r.views[v]);
-
-        // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
-        // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
-        const Place copied = frame_place(view);
-        for (uint32_t c = 0; pass && c < frame.copy_count; ++c) {
-            const sl_copy_desc& copy = frame.copies[c];
-            if (copy.view.id != v + 1 || !current.copy_ok[c])
-                continue;
-            device_->end_render_pass(pass);
-            run_copy(cmd, copy, static_cast<uint32_t>(copied.offset()));
-            pass = begin_main_pass(cmd, false, keep);
-            const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
-            if (pass && after) {
-                const bool whole = copy.source.width == 0;
-                device_->set_viewport(pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
-                device_->set_scissor(pass, whole ? columns(copied, map, 0, 0, width_, height_)
-                                                 : columns(copied, map, copy.source.x, copy.source.y,
-                                                           int64_t{copy.source.x} + copy.source.width,
-                                                           int64_t{copy.source.y} + copy.source.height));
-                draw_clear(cmd, pass,
-                           clear_pipelines_[after == SL_COPY_CLEAR_COLOR   ? clear_color
-                                            : after == SL_COPY_CLEAR_DEPTH ? clear_depth
-                                                                           : clear_both],
-                           copy.clear_depth, copy.clear_color);
-            }
+    if (held) {
+        // Submitted by the window's present, which records after it (submit_present). Its staged copies and the
+        // blend's transforms count as submitted from here; a failed submit, which only a lost device gives, undoes
+        // the blend's as below.
+        held_ = {cmd, presents_.load(std::memory_order_relaxed) + 1, true, gpu, pending};
+        staged_done(true);
+        if (gpu && recorded && transform_count) {
+            b.current ^= 1;
+            b.shown = transform_count == frame.xform_count;
+            b.shown_count = transform_count;
+        } else if (gpu) {
+            b.shown = false;
         }
-        if (!pass)
-            break;
-    }
-    if (pass)
-        device_->end_render_pass(pass);
-    else if (!present_failed_logged_) {
-        SL_ERROR("render", "the GPU sink could not resume a frame after a copy: the rest is not drawn");
-        present_failed_logged_ = true;
+        return;
     }
     // Numbered, each with a fence in the place finish_presents emptied: the GPU runs the work in the order it is
     // submitted, so a present finished means every one before it, and every window's present, finished too.
@@ -5759,6 +5930,171 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     if (presented)
         close_present(fence != nullptr);
     release_retired();
+}
+
+bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t width, uint32_t height) {
+    const MainPass& m = main_pass_;
+    const sl_resolved_frame& frame = m.frame;
+    const Records& r = records_;
+    const bool larger = image && (width != target_width_ || height != target_height_);
+    // The first view's clear, where it clears color and depth over the whole target, is the pass's load op: the
+    // first drawable view's alone, before anything else is drawn.
+    load_view_ = 0;
+    constexpr uint32_t both = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    for (uint32_t v = 0; first_clear_ && m.recorded && v < m.views; ++v) {
+        const sl_view_desc& view = frame.views[v];
+        if (view.target != SL_TARGET_MAIN || !drawable(view))
+            continue;
+        const gpu::Rect c = covered_pixels(r.views[v].area.viewport, r.views[v].area.scissor);
+        if (r.views[v].written && (view.flags & both) == both && c.x == 0 && c.y == 0 &&
+            static_cast<uint32_t>(c.width) == target_width_ && static_cast<uint32_t>(c.height) == target_height_) {
+            load_view_ = v + 1;
+            load_color_ = view.clear_color;
+            load_depth_ = std::isnan(view.clear_depth) ? 1.0f : std::clamp(view.clear_depth, 0.0f, 1.0f);
+        }
+        break;
+    }
+    gpu::RenderPass* pass = begin_main_pass(cmd, true, m.keep, image, larger ? image_depth_ : nullptr);
+    if (!pass) {
+        load_view_ = 0;
+        if (!present_failed_logged_)
+            SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
+        present_failed_logged_ = true;
+        return false;
+    }
+    if (load_view_)
+        load_clears.fetch_add(1, std::memory_order_relaxed);
+    // An image larger than the target on its right or bottom, cleared to the first view's color, has its bars made
+    // black again before the views, which draw only inside the target.
+    const sl_vec4& lc = load_color_;
+    if (larger && load_view_ && (lc.x != 0.0f || lc.y != 0.0f || lc.z != 0.0f || lc.w != 1.0f)) {
+        device_->set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f});
+        const auto bar = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+            if (!w || !h)
+                return;
+            device_->set_scissor(pass, {static_cast<int32_t>(x), static_cast<int32_t>(y), static_cast<int32_t>(w),
+                                        static_cast<int32_t>(h)});
+            draw_clear(cmd, pass, clear_pipelines_[clear_color], 1.0f, {0.0f, 0.0f, 0.0f, 1.0f});
+        };
+        bar(target_width_, 0, width - target_width_, height);
+        bar(0, target_height_, target_width_, height - target_height_);
+    }
+
+    const float drawn_w = static_cast<float>(drawn_width(m.draw_scale)),
+                drawn_h = static_cast<float>(drawn_height(m.draw_scale));
+    for (uint32_t v = 0; v < m.views; ++v) {
+        const sl_view_desc& view = frame.views[v];
+        if (view.target != SL_TARGET_MAIN || !drawable(view))
+            continue;
+        if (m.recorded && r.views[v].written)
+            draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
+
+        // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
+        // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
+        // A frame with copies is not drawn into a window's image (draws_straight).
+        const Place copied = frame_place(view);
+        for (uint32_t c = 0; pass && c < frame.copy_count; ++c) {
+            const sl_copy_desc& copy = frame.copies[c];
+            if (copy.view.id != v + 1 || !m.current->copy_ok[c])
+                continue;
+            device_->end_render_pass(pass);
+            run_copy(cmd, copy, static_cast<uint32_t>(copied.offset()));
+            pass = begin_main_pass(cmd, false, m.keep);
+            const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
+            if (pass && after) {
+                const bool whole = copy.source.width == 0;
+                device_->set_viewport(pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
+                device_->set_scissor(pass, whole ? columns(copied, m.map, 0, 0, width_, height_)
+                                                 : columns(copied, m.map, copy.source.x, copy.source.y,
+                                                           int64_t{copy.source.x} + copy.source.width,
+                                                           int64_t{copy.source.y} + copy.source.height));
+                draw_clear(cmd, pass,
+                           clear_pipelines_[after == SL_COPY_CLEAR_COLOR   ? clear_color
+                                            : after == SL_COPY_CLEAR_DEPTH ? clear_depth
+                                                                           : clear_both],
+                           copy.clear_depth, copy.clear_color);
+            }
+        }
+        if (!pass)
+            break;
+    }
+    load_view_ = 0;
+    if (pass)
+        device_->end_render_pass(pass);
+    else if (!present_failed_logged_) {
+        SL_ERROR("render", "the GPU sink could not resume a frame after a copy: the rest is not drawn");
+        present_failed_logged_ = true;
+    }
+    return true;
+}
+
+bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t height) {
+    const uint32_t tw = target_width_, th = target_height_;
+    if (!straight_ || main_pass_.keep || color_ms_ || main_pass_.draw_scale < ceiling_ || width < tw || height < th ||
+        device_->texture_desc(image).format != color_format_)
+        return false;
+    // Motion vectors are drawn at the target's size, which a larger image's attachments cannot mix with.
+    const bool larger = width != tw || height != th;
+    if (larger && motion_)
+        return false;
+    const Letterbox box = letterbox(tw, th, width, height);
+    if (box.x != 0 || box.y != 0 || box.width != tw || box.height != th ||
+        (post_ && post_->draws(tw, th, tw, th, width, height)))
+        return false;
+    if (larger && (width != image_depth_width_ || height != image_depth_height_)) {
+        device_->release(image_depth_);
+        gpu::TextureDesc desc{};
+        desc.type = gpu::TextureType::tex2d;
+        desc.format = depth_format_;
+        desc.usage = gpu::texture_depth_target;
+        desc.width = width;
+        desc.height = height;
+        desc.debug_name = "window image depth";
+        image_depth_ = device_->create_texture(desc);
+        // Not tried again at this size when the GPU cannot make it: the window keeps its copy.
+        image_depth_width_ = width;
+        image_depth_height_ = height;
+    }
+    return !larger || image_depth_;
+}
+
+bool GpuSink::submit_present() {
+    const Held h = held_;
+    held_ = {};
+    if (h.pass)
+        (void)record_main_pass(h.cmd, nullptr, 0, 0); // logs a failure
+    if (present_open_ && !present_start_)
+        present_start_ = sl_time_now_ns();
+    gpu::Fence* fence = device_->submit_with_fence(h.cmd);
+    in_flight_[h.number % presents_in_flight] = {fence, h.number};
+    staged_done(fence != nullptr); // what the window's present recorded after the present
+    if (fence) {
+        submitted_ns_ = sl_time_now_ns();
+        presents_.store(h.number, std::memory_order_release);
+    } else {
+        if (!present_failed_logged_)
+            SL_ERROR("render", "the GPU sink could not submit a frame");
+        present_failed_logged_ = true;
+        records_.keyed = false; // nothing it recorded ran
+        if (h.gpu) {
+            blending_.shown = false;
+            blending_.pending = h.pending;
+        }
+    }
+    close_present(fence != nullptr);
+    release_retired();
+    return fence != nullptr;
+}
+
+void GpuSink::replay_main() {
+    main_stale_ = false;
+    gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
+    if (!cmd)
+        return;
+    if (record_main_pass(cmd, nullptr, 0, 0))
+        (void)device_->submit(cmd);
+    else
+        device_->cancel(cmd);
 }
 
 bool GpuSink::drawable(const sl_view_desc& view) {
@@ -6409,7 +6745,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                             : clear_pipelines_[clears == SL_VIEW_CLEAR_COLOR   ? clear_color
                                                                : clears == SL_VIEW_CLEAR_DEPTH ? clear_depth
                                                                                                : clear_both];
-    const gpu::Rect cleared = clear ? covered_pixels(vp, records.area.scissor) : gpu::Rect{};
+    // The first view's, where the pass's load op did it (record_main_pass), is not drawn again.
+    const bool loaded = target == 0 && load_view_ == v + 1;
+    const gpu::Rect cleared = clear && !loaded ? covered_pixels(vp, records.area.scissor) : gpu::Rect{};
     if (cleared.width > 0 && cleared.height > 0) {
         device_->set_scissor(pass, cleared);
         device_->set_viewport(pass, {vp.x, vp.y, vp.width, vp.height, 0.0f, 1.0f});
@@ -6676,18 +7014,35 @@ sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     if (row_bytes != 0 && row_bytes < target_width_ * 4)
         return SL_ERROR_INVALID_ARGUMENT;
+    // The target as the latest present left it: its pass, still to be drawn or drawn into a window's image alone,
+    // drawn into it.
+    flush_pending();
+    if (main_stale_)
+        replay_main();
     gpu::TextureRegion region{};
     region.texture = color_;
     region.width = target_width_;
     region.height = target_height_;
     const sl_result result = gpu::read_texture(*device_, region, out, row_bytes);
-    return result == SL_OK || result == SL_ERROR_INVALID_ARGUMENT ? result : SL_ERROR_IO;
+    if (result != SL_OK)
+        return result == SL_ERROR_INVALID_ARGUMENT ? result : SL_ERROR_IO;
+    // RGBA from a target in a window's B8G8R8A8.
+    if (color_format_ == gpu::Format::bgra8_unorm) {
+        const size_t row = row_bytes ? row_bytes : size_t{target_width_} * 4;
+        for (uint32_t y = 0; y < target_height_; ++y) {
+            uint8_t* p = static_cast<uint8_t*>(out) + y * row;
+            for (uint32_t x = 0; x < target_width_; ++x, p += 4)
+                std::swap(p[0], p[2]);
+        }
+    }
+    return SL_OK;
 }
 
 sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     if (!motion_)
         return SL_ERROR_UNSUPPORTED;
+    flush_pending();
     const uint32_t row = row_bytes ? row_bytes : target_width_ * 8;
     if (row < target_width_ * 8)
         return SL_ERROR_INVALID_ARGUMENT;
@@ -6713,6 +7068,7 @@ sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
 
 sl_result GpuSink::wait_gpu(uint64_t* gpu_ns) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    flush_pending();
     // Every present the GPU was not found to have finished; those found finished have.
     gpu::Fence* fences[presents_in_flight];
     uint32_t count = 0;
@@ -6736,6 +7092,16 @@ void set_native_hook(const NativeHook* hook) {
 void set_blend_hook(const BlendHook* hook) {
     const std::lock_guard<std::mutex> lock(native_hook_lock);
     blend_hook_set = hook ? *hook : BlendHook{};
+}
+
+PassCounts pass_counts() {
+    return {passes_straight.load(std::memory_order_relaxed), load_clears.load(std::memory_order_relaxed),
+            target_bgra.load(std::memory_order_relaxed)};
+}
+
+void set_pass_switches(bool straight, bool first_clear) {
+    pass_straight.store(straight, std::memory_order_relaxed);
+    pass_first_clear.store(first_clear, std::memory_order_relaxed);
 }
 
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,

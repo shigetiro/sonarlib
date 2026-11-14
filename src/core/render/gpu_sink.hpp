@@ -64,4 +64,19 @@ struct BlendHook {
 // Null clears it. Main thread.
 void set_blend_hook(const BlendHook* hook);
 
+// The tests' switches for a present's passes (docs/steps/m6-16f.md, Proof), which no build of a port turns off: off,
+// a present's main pass draws into the main target rather than straight into the bound window's image, and its first
+// view's clear is drawn rather than done as the pass's load op, so the pictures are compared byte for byte. Both on
+// by default. Read by each present. Main thread.
+void set_pass_switches(bool straight, bool first_clear);
+// What the presents' passes did since the library started, for the tests to see that a case ran the way it means
+// to: the main passes drawn straight into a window's image, the first views' clears done as a pass's load op, and
+// whether the main target is in B8G8R8A8, as the last present fitted it. Main thread.
+struct PassCounts {
+    uint64_t straight = 0;
+    uint64_t load_clears = 0;
+    bool bgra = false;
+};
+PassCounts pass_counts();
+
 } // namespace sonar::render

@@ -4,6 +4,7 @@
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
+#include <gpu/types.hpp>
 #include <platform/platform.hpp>
 
 #include <sonar/base/log.h>
@@ -1251,6 +1252,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
             dynamic_resolution_
                 ? Pacer::frame_ns(w->pacer.plan(), w->refresh, interpolates(window) ? sl_rate{0, 0} : sl_clock_rate())
                 : 0;
+        followed_.format = w->swapchain.attached() ? w->swapchain.format() : gpu::Format::invalid;
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);
@@ -1293,6 +1295,7 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
     if (!w)
         return SL_ERROR_INVALID_ARGUMENT;
     const uint64_t submit = w->pacer.clock().now();
+    w->swapchain.set_follows(window.id == bound_.id && following_);
     const bool ok = w->target().present();
     w->pacer.presented(submit, w->pacer.clock().now(), alpha);
     return ok ? SL_OK : SL_ERROR_IO;

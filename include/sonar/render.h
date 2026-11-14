@@ -1737,7 +1737,9 @@ SL_API sl_result sl_render_set_safe_area(uint32_t width, uint32_t height);
 SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 
 /* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
-   (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4).
+   (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4),
+   whatever the target's format. After a present the bound window drew straight into its image (window.h,
+   Following), the present's main pass is drawn again into the target first.
    On a display wider than the logical size they hold the added columns too (sl_render_get_target_layout). Below
    the ceiling the frame is in the drawn region at the top-left, and the rest of the target is black.
    Black before the first present. It waits for the GPU, so it is for captures and tests, not every frame.

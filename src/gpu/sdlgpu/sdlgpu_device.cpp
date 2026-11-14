@@ -558,6 +558,15 @@ class SdlDevice final : public Device {
         const Window* w = find(static_cast<SDL_Window*>(native));
         return w ? w->image.desc.format : Format::invalid;
     }
+    bool wait_for_swapchain(void* native) override {
+        Window* w = find(static_cast<SDL_Window*>(native));
+        if (!w)
+            return false;
+        if (SDL_WaitForGPUSwapchain(gpu_, w->window))
+            return true;
+        SL_ERROR(log_module, "wait_for_swapchain: %s", SDL_GetError());
+        return false;
+    }
     bool acquire_swapchain_texture(CommandBuffer* cmd, void* native, bool wait, Texture** out, uint32_t* width,
                                    uint32_t* height) override {
         *out = nullptr;

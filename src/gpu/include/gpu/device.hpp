@@ -173,6 +173,9 @@ class Device {
     // One present_* bit of present_modes(). False when refused.
     virtual bool set_present_mode(void* window, uint32_t mode) = 0;
     virtual Format swapchain_format(void* window) const = 0;
+    // Blocks while the window's swapchain has no free image (frames in flight), so a later acquire without wait
+    // finds one. False on failure, or for a window not claimed.
+    virtual bool wait_for_swapchain(void* window) = 0;
     // The window's next image, valid until cmd is submitted, which presents it. wait: block while the swapchain
     // has no free image (frames in flight), else return no image. *out is null, with true, when there is no image
     // to draw: the window is minimized, or wait was false and none is free. False on failure.

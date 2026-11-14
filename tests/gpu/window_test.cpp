@@ -8,8 +8,10 @@
 // is, through the blit and the post chain, with dynamic resolution following the bound window's setting, and a
 // window not bound timed once a present, and a followed window's target at its box: presented pixel for pixel,
 // supersampled, copied, at a draw scale below its ceiling, resized, and held at the whole scale for the goldens
-// library. Needs a GPU, and for dynamic resolution one whose fence queries take no lock its submits take
-// (gpu::Caps::query_beside_submit), as each of SDL 3.4's backends does.
+// library; and a present's main pass drawn straight into the bound window's image and its first clear as the pass's
+// load op (step 16f), against the pass drawn through the main target, byte for byte. Needs a GPU, and for dynamic
+// resolution one whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL
+// 3.4's backends does.
 //
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
@@ -27,6 +29,7 @@
 #include <sonar/base/math.hpp>
 #include <sonar/base/time.h>
 
+#include "render/gpu_sink.hpp"
 #include "sl_test.hpp"
 
 #include <algorithm>
@@ -144,10 +147,10 @@ void render_red() {
     REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
 }
 
-// A rectangle in clip space, wound counter-clockwise.
-sl_mesh quad(float x0, float y0, float x1, float y1) {
+// A rectangle in clip space, wound counter-clockwise, at depth z.
+sl_mesh quad(float x0, float y0, float x1, float y1, float z = 0.5f) {
     static const sl_vertex_attribute position[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
-    const float v[] = {x0, y0, 0.5f, x1, y0, 0.5f, x1, y1, 0.5f, x0, y0, 0.5f, x1, y1, 0.5f, x0, y1, 0.5f};
+    const float v[] = {x0, y0, z, x1, y0, z, x1, y1, z, x0, y0, z, x1, y1, z, x0, y1, z};
     sl_mesh_desc desc{};
     desc.vertex_count = 6;
     desc.vertex_stride = 12;
@@ -2160,3 +2163,221 @@ TEST_CASE("gpu window: the overlay draws over a virtual window") {
     CHECK(!(shown == hidden));
 }
 #endif
+
+namespace {
+
+// Step 16f's frame (docs/steps/m6-16f.md, Proof), at a logical 64 x 48: a first view clearing color and depth over
+// the whole frame, or over its left half alone, then a quad in front of the clear's depth and one behind it, which
+// shows only where the clear's depth is wrong.
+constexpr uint32_t passes_width = 64, passes_height = 48;
+
+class Passes {
+  public:
+    Passes()
+        : front_(quad(-0.75f, -0.75f, 0.25f, 0.25f, 0.1f)), behind_(quad(-0.25f, -0.25f, 0.75f, 0.75f, 0.9f)),
+          material_(opaque()) {}
+
+    void submit(bool half = false) const {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc main = view({0.25f, 0.5f, 0.75f, 1.0f});
+        main.flags |= SL_VIEW_CLEAR_DEPTH;
+        main.clear_depth = 0.6f;
+        if (half)
+            main.viewport = {0.0f, 0.0f, passes_width / 2.0f, static_cast<float>(passes_height), 0.0f, 1.0f};
+        const sl_view v = sl_frame_view(frame, &main);
+        draw(frame, v, front_, material_, {1.0f, 1.0f, 0.0f, 1.0f});
+        draw(frame, v, behind_, material_, {1.0f, 0.0f, 1.0f, 1.0f});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+    }
+
+    // One pass of a port's loop.
+    void pass(sl_window window, bool half = false) const {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        submit(half);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    }
+
+  private:
+    sl_mesh front_, behind_;
+    sl_material material_;
+};
+
+// A pass with the present's passes switched on or off, and the window's pixels and the main target's after it.
+struct Shown {
+    std::vector<uint8_t> window, target;
+    bool operator==(const Shown&) const = default;
+};
+Shown shown(const Passes& scene, sl_window window, uint32_t width, uint32_t height, bool on, bool half = false) {
+    sonar::render::set_pass_switches(on, on);
+    scene.pass(window, half);
+    return {Pixels(window, width, height).bytes(), target_pixels()};
+}
+
+// What pass_counts gained since `before`.
+sonar::render::PassCounts counted_since(const sonar::render::PassCounts& before) {
+    sonar::render::PassCounts now = sonar::render::pass_counts();
+    now.straight -= before.straight;
+    now.load_clears -= before.load_clears;
+    return now;
+}
+
+} // namespace
+
+TEST_CASE("gpu window: a present's pass drawn straight into the bound window's image is the pass through the target") {
+    struct Case {
+        uint32_t width, height;
+        bool widescreen, straight;
+    };
+    // The target's size, a row taller and a column wider than the target, where the pass draws straight with a depth
+    // of the image's size and its bars cleared black, and bars on the left, where it draws through the target.
+    for (const Case c : {Case{128, 96, true, true}, Case{128, 97, true, true}, Case{129, 96, true, true},
+                         Case{132, 96, false, false}}) {
+        Library lib;
+        Library::start_render_at(passes_width, passes_height);
+        const sl_window window = virtual_window(c.width, c.height);
+        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+        REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.widescreen"), c.widescreen), SL_OK);
+        const Passes scene;
+        scene.pass(window); // the pipelines
+        scene.pass(window);
+        CHECK_TARGET(128, 96);
+        const Shown through = shown(scene, window, c.width, c.height, false);
+        const sonar::render::PassCounts before = sonar::render::pass_counts();
+        const Shown straight = shown(scene, window, c.width, c.height, true);
+        const sonar::render::PassCounts added = counted_since(before);
+        CHECK(straight == through);
+        CHECK_EQ(added.straight, c.straight ? 1u : 0u);
+        // The clear as the load op, and again where the target is read after a pass drawn straight, which draws the
+        // pass into it.
+        CHECK_EQ(added.load_clears, c.straight ? 2u : 1u);
+        // The target in the window's format, B8G8R8A8 on the desktop's GPUs and lavapipe, read back as RGBA.
+        CHECK(added.bgra);
+        const uint32_t left = c.straight ? 0 : (c.width - 128) / 2; // straight at the top left, otherwise centered
+        const Pixels p(window, c.width, c.height);
+        CHECK_PIXEL(p, left + 96, 24, 64, 128, 191, 255); // the clear, the quad behind it hidden
+        CHECK_PIXEL(p, left + 32, 72, 255, 255, 0, 255);  // the quad in front
+        CHECK_PIXEL(p, left + 127, 95, 64, 128, 191, 255);
+        if (c.width > 128)
+            CHECK_PIXEL(p, c.straight ? 128 : 0, 48, 0, 0, 0, 255);
+        if (c.height > 96)
+            CHECK_PIXEL(p, 64, 96, 0, 0, 0, 255);
+        const std::vector<uint8_t>& t = straight.target;
+        CHECK_EQ(int{t[(24 * 128 + 96) * 4]}, 64);
+        CHECK_EQ(int{t[(24 * 128 + 96) * 4 + 2]}, 191);
+
+        // A first view over the left half alone: its clear is drawn.
+        const Shown half_through = shown(scene, window, c.width, c.height, false, true);
+        const sonar::render::PassCounts half_before = sonar::render::pass_counts();
+        CHECK(shown(scene, window, c.width, c.height, true, true) == half_through);
+        CHECK_EQ(counted_since(half_before).load_clears, 0u);
+        sonar::render::set_pass_switches(true, true);
+    }
+}
+
+TEST_CASE("gpu window: the main target read or waited for between a present and the window's present") {
+    Library lib;
+    Library::start_render_at(passes_width, passes_height);
+    constexpr uint32_t width = 128, height = 97;
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Passes scene;
+    scene.pass(window);
+    scene.pass(window);
+    // The target between the presents, then after both, and the window's pixels: the present is drawn into the
+    // target at the read or the wait, and the window shows it.
+    const auto run = [&](bool on, bool read) {
+        sonar::render::set_pass_switches(on, on);
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        scene.submit();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        std::vector<uint8_t> between;
+        uint64_t gpu_ns = 0;
+        if (read)
+            between = target_pixels();
+        else
+            REQUIRE_EQ(sl_render_wait_gpu(&gpu_ns), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        return std::array<std::vector<uint8_t>, 3>{between, target_pixels(), Pixels(window, width, height).bytes()};
+    };
+    for (const bool read : {true, false}) {
+        const auto through = run(false, read);
+        const sonar::render::PassCounts before = sonar::render::pass_counts();
+        const auto straight = run(true, read);
+        CHECK(straight == through);
+        CHECK_EQ(counted_since(before).straight, 0u);
+        if (read)
+            CHECK(straight[0] == straight[1]);
+    }
+    sonar::render::set_pass_switches(true, true);
+}
+
+TEST_CASE("gpu window: a second window shows the main target a pass drawn straight left unwritten") {
+    Library lib;
+    Library::start_render_at(passes_width, passes_height);
+    const sl_window bound = virtual_window(128, 96);
+    const sl_window other = virtual_window(100, 60);
+    REQUIRE_EQ(sl_window_settings_bind(bound), SL_OK);
+    const Passes scene;
+    // Both windows' pixels after a pass, the bound window presenting first or last.
+    const auto run = [&](bool on, bool bound_first) {
+        sonar::render::set_pass_switches(on, on);
+        REQUIRE(sl_window_frame_begin(bound) != 0);
+        REQUIRE(sl_window_frame_begin(other) != 0);
+        scene.submit();
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        for (const sl_window w : bound_first ? std::array{bound, other} : std::array{other, bound})
+            REQUIRE_EQ(sl_window_present(w, 1.0f), SL_OK);
+        return std::array<std::vector<uint8_t>, 3>{Pixels(bound, 128, 96).bytes(), Pixels(other, 100, 60).bytes(),
+                                                   target_pixels()};
+    };
+    (void)run(false, true); // the pipelines
+    (void)run(false, true);
+    for (const bool bound_first : {true, false}) {
+        const auto through = run(false, bound_first);
+        const sonar::render::PassCounts before = sonar::render::pass_counts();
+        const auto straight = run(true, bound_first);
+        CHECK(straight == through);
+        // The window that presents first draws the present: straight when it is the bound one.
+        CHECK_EQ(counted_since(before).straight, bound_first ? 1u : 0u);
+    }
+    sonar::render::set_pass_switches(true, true);
+}
+
+TEST_CASE("gpu window: a frame drawn unpresented between a present and the window's present") {
+    // The window's pixels and the target's after a frame of CopyScene's is drawn unpresented between the presents,
+    // in a library of its own each time, so the copy target starts the same.
+    const auto run = [](bool on) {
+        Library lib;
+        Library::start_render_at(size, size);
+        const sl_window window = virtual_window(2 * size, 2 * size);
+        REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+        sonar::render::set_pass_switches(on, on);
+        const CopyScene scene = copy_scene();
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(sl_window_frame_begin(window) != 0);
+            REQUIRE_EQ(submit_copied(scene), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        }
+        sl_render_stats stats;
+        sl_render_get_stats(&stats);
+        const uint64_t unpresented = stats.frames_drawn_unpresented;
+        const sonar::render::PassCounts before = sonar::render::pass_counts();
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        REQUIRE_EQ(submit_copied(scene), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        // X(1) and X(2) replace frames without copies; X(3) replaces X(1), whose copies no present ran.
+        for (uint32_t k = 1; k <= 3; ++k)
+            REQUIRE_EQ(submit_copying(scene, k), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        sl_render_get_stats(&stats);
+        CHECK_EQ(stats.frames_drawn_unpresented - unpresented, 1u);
+        CHECK_EQ(counted_since(before).straight, 0u);
+        sonar::render::set_pass_switches(true, true);
+        return std::array<std::vector<uint8_t>, 2>{Pixels(window, 2 * size, 2 * size).bytes(), target_pixels()};
+    };
+    const auto through = run(false);
+    CHECK(run(true) == through);
+}

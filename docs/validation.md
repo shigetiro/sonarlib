@@ -335,12 +335,12 @@ The module gives each time's count, total, maximum and median, the median over t
   - `grid`: the standard run, at 1280 x 720, 2560 x 1369 and 3840 x 2160, each capped at 60, 120, 240, 500 and 1000 fps and uncapped. The program prints a stderr line beginning `fps <n> tick <t>` each second of the host's time, and fps is their median from tick 700. Uncapped runs are bound by the CPU and the sync, not the GPU.
   - `scales`: the measured runs at render scales 1, 3 and 5, three runs each, interleaved. The program prints a stdout line holding `frames <n>`, as a port's measure line does. **The per-pixel figure** is the least-squares slope of GPU µs a frame over millions of pixels, 640 x 480 times the scale squared, and **the fixed cost** its intercept.
   - `analyze`: rows already written, with the program's fps lines (`--fps-lines`) or its frames (`--frames`). The other three share its analysis.
-  - **At each done mark** from M6 step 16c a step of the native renderer publishes its `grid`, GPU µs a frame at each size and cap with the shares at 120 and 1000 fps, for the main thread and every thread, beside the step before's, and its `scales` against the budget's targets below.
+  - **At each done mark** from M6 step 16c a step of the native renderer or of the frame's cost (M6 steps 16d to 16h) publishes its `grid`, GPU µs a frame at each size and cap with the shares at 120 and 1000 fps, for the main thread and every thread, beside the step before's, and its `scales` against the budget's targets below.
 - **The analysis** counts the rows with a start above zero, an end at or after it and a duration under 10^8 ns, from every thread, or from the threads whose names begin with a `--threads` prefix. Of the durations sorted, one over three times the median of the longest 2/5 is another process's work, dropped and counted.
   - **With fps lines,** it takes the rows starting from 2/5 to 19/20 of the span from their first start to their last end. The kept durations over the window's span are the GPU's time a second; **GPU µs a frame** is that over fps, and **the share** is it as a percentage of a second.
   - **With frames,** GPU µs a frame is every row's kept durations over the frames, since a measured run's command buffers a frame vary from run to run.
   - **Each thread** is also analyzed alone, as `--threads` with its name would count it, so one run gives every thread's figures and the main thread's, which the baselines counted. The threads' lines need not sum to the counted line.
-  - **Beside them,** never used: the CPU's share of a core, the program's user and system time over the wall time; and, where `nvidia-smi` is found, sampled every 250 ms from 2/5 to 19/20 of the run, the median clock, the modal performance state and the whole GPU's utilization.
+  - **Beside them:** the CPU's share of a core, the program's user and system time over the wall time, which the frame's cost's budget below uses; and, never used, where `nvidia-smi` is found, sampled every 250 ms from 2/5 to 19/20 of the run, the median clock, the modal performance state and the whole GPU's utilization.
 - **Its tests.** `gpu_timestamps_analyze` (unit, where Python 3 is found) runs `analyze` on fixed rows and fps lines (`tests/data/gpu_timestamps/`) and checks its output against figures worked by hand: every thread, each alone, `--threads` prefixes, fps from a tick and from the start, by frames with the drop rule's limits, the rows it must not count, and its refusals. `gpu_timestamps_layer` (GPU tier, Linux) runs eight clears on a named thread under the layer, each waited for, and checks the rows: six fields, a start above zero, an end at or after it, a duration under 10^8 ns, unique numbers, and at least eight from its thread.
 
 | Budget | Target |
@@ -348,11 +348,15 @@ The module gives each time's count, total, maximum and median, the median over t
 | Presented frame, CPU (transform blend, encode, submit) | Under 1.5 ms for 5,000 draws |
 | Frame recording and render-list preparation per tick | Under 2 ms for 5,000 draws |
 | Heap allocations per presented frame | Zero, checked by an allocation-counting hook |
-| Classic draws by the general shader after warm-up in a port replay | Zero, until M6 step 16f deletes it |
-| Presents that wait for a pipeline after warm-up in a port replay | Zero, from M6 step 16f; a first run's waits published |
-| The title demo's GPU time per million pixels drawn, render scales 1 to 5, on the reference host | At most 31.6 µs, from M6 step 16c; 36.0 µs after 16a, 35.2 µs after 16c, missed, so M6's native renderer stops before 16f for a look written down |
+| Classic draws by the general shader after warm-up in a port replay | Zero, until M6 step 16k deletes it |
+| Presents that wait for a pipeline after warm-up in a port replay | Zero, from M6 step 16k; a first run's waits published |
+| The title demo's GPU time per million pixels drawn, render scales 1 to 5, on the reference host | At most 31.6 µs, from M6 step 16c; 36.0 µs after 16a, 35.2 µs after 16c, missed; the look written down that it called for is the frame's cost's overview, M6 steps 16d to 16h |
 | The title demo's GPU time a frame that does not scale with pixels, the same runs | At most 38 µs, from M6 step 16c; 32.2 µs after 16a, 24.2 µs after 16c |
 | A port's share of the GPU in a 2560 x 1369 window at 120 fps, every thread, on the reference host | Under 5%, from M6 step 16c; 2.03% after 16c |
+| The title's demo uncapped in a 2560 x 1369 window, on the reference host | At least 5000 fps, from M6 step 16d; 3012 fps after 16c |
+| The title's demo's CPU at 1000 fps in a 2560 x 1369 window, every thread, on the reference host | At most 15% of a core, from M6 step 16e; 34% after 16c |
+| The title's demo's GPU time a frame at 1000 fps in a 2560 x 1369 window, every thread, on the reference host | At most 100 µs, from M6 step 16g; 166.4 µs after 16c |
+| The title's demo uncapped on lavapipe with two threads, 640 x 480 | Not lowered by any of M6 steps 16d to 16h; its baseline taken in 16d |
 | Lowering and writing a classic material's two modules, the largest record of the tests' corpus | Under 1 ms, from M6 step 16c |
 | Pipeline compiles that block a frame | Zero |
 | Audio callback | Under 25% of its period |

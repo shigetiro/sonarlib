@@ -216,7 +216,7 @@ pso-rewritten presents at 300 Hz and above while its simulation keeps the origin
 
 Animal Crossing's port shows it: its measured runs, at no rate, 144 Hz and 360 Hz, have zero unexplained snaps since M6 step 9b ([steps/m6-9b.md](steps/m6-9b.md)).
 
-Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.
+Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. As built the presenter blends them on the CPU (`src/core/render/resolve.cpp`), until M6 step 16e moves the blend to the GPU ([steps/m6-16d-to-16h.md](steps/m6-16d-to-16h.md)). Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.
 
 ## What stays at tick rate
 

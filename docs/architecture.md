@@ -46,7 +46,7 @@ formats/<name>/     each format module: include/sonar/<name>/ (its public C head
                     (sonar::fmt_disc); card reads and writes GameCube card images and GCI files (sonar::fmt_card)
 kits/<name>/        each kit: include/sonar/<name>/, src/, tests/, built as sonar::kit_<name>; the kits built so
                     far are listed under Module responsibilities
-shaders/            HLSL sources of the fixed shaders, compiled offline for every backend, and until M6 step 16f
+shaders/            HLSL sources of the fixed shaders, compiled offline for every backend, and until M6 step 16k
                     the classic materials' general shader (D11, D47)
 tools/              import framework (sonar::import), Dolphin capture, seam audit, schema converter
                     (sl-schema), package list, verify and extract (sl-package), symbol manifest (sl-symbols),
@@ -140,9 +140,10 @@ Drawing is retained ([decisions.md](decisions.md) D9, D43): what the middleware 
 3. **After the submit, on a worker.** The frame is sorted, batched and resolved into a render list of pipelines, bindings and buffer offsets (D32).
 4. **Each present, on the main thread.** The presenter blends the two latest frames at the display's time and encodes the render list into the main target, at the render resolution: a followed window's box at the default render scale, or the logical display times a render scale set. The post chain scales the target to the window where it is not the box's size, and the 2D layer's views draw in the window at its own resolution ([rendering.md](rendering.md), Logical coordinates, resolution and widescreen).
 
-The GPU's cost is to follow the pixels drawn and each material's own work. A followed window draws at its own box, the pixels it shows. One part of the path does not follow yet, and M6's steps 16b to 16g change it ([steps/m6-16a-to-16g.md](steps/m6-16a-to-16g.md)):
+The GPU's cost is to follow the pixels drawn and each material's own work. A followed window draws at its own box, the pixels it shows. Two parts of the path do not follow yet. M6's steps 16b, 16c and 16i to 16k change the first ([steps/m6-native-renderer.md](steps/m6-native-renderer.md)), and 16d to 16h the second ([steps/m6-16d-to-16h.md](steps/m6-16d-to-16h.md)):
 
-- **Classic materials are native on SPIR-V only.** From step 16c, on a device that takes SPIR-V, each classic material draws with a vertex and a fragment shader that core lowers from its record through a generic material IR, at its pipelines' first make, and that do that material's work alone. Metal and a device that takes only DXIL still run the general shader, which interprets any material's TEV stages for every pixel, and its texture coordinate generators and lighting channels for every vertex, from words in a buffer, until steps 16d and 16e write their formats; 16f then deletes it (D47).
+- **Classic materials are native on SPIR-V only.** From step 16c, on a device that takes SPIR-V, each classic material draws with a vertex and a fragment shader that core lowers from its record through a generic material IR, at its pipelines' first make, and that do that material's work alone. Metal and a device that takes only DXIL still run the general shader, which interprets any material's TEV stages for every pixel, and its texture coordinate generators and lighting channels for every vertex, from words in a buffer, until steps 16i and 16j write their formats; 16k then deletes it (D47).
+- **A frame costs more than its work.** After 16c the CPU and the GPU take turns where they could overlap; each present blends every transform on the CPU and writes, uploads and encodes every draw again, though the frame changes once a tick; and the GPU's frame is drawn as the console's was, with a copy into the window, clears drawn over the whole target and opaque draws in the game's order. 16d to 16h overlap them, blend on the GPU from records written once a tick (D32), and draw the frame as current GPUs draw best.
 
 ## Build and dependencies
 

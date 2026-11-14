@@ -79,10 +79,11 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 15a | [Specialized pipelines in the pipeline list](m6-15a.md) |
 | 15b | [Dynamic resolution](m6-15b.md) |
 | 15c | [The town replay extended](m6-15c.md) |
-| 16a to 16g | [The native renderer](m6-16a-to-16g.md), the overview |
+| 16a to 16c, 16i to 16k | [The native renderer](m6-native-renderer.md), the overview |
 | 16a | [Follow mode exact](m6-16a.md) |
 | 16b | [The IR and its SPIR-V writer](m6-16b.md) |
 | 16c | [Classic materials native on SPIR-V](m6-16c.md) |
+| 16d to 16h | [The frame's cost](m6-16d-to-16h.md), the overview |
 
 ## Numbers before 2026-11-11
 
@@ -100,3 +101,15 @@ Until 2026-11-11 a step kept the number it was first given, so steps put before 
 | 9f4b, 9f4c | 17a, 17b |
 
 The overviews `m6-9a-to-9f.md`, `m6-11a-to-11d.md`, `m6-10a-to-10e.md` and `m6-13a-to-13g.md` became `m6-presentation.md`, `m6-10a-to-10d.md`, `m6-14a-to-14g.md` and `m6-16a-to-16g.md`.
+
+## Numbers before 2026-11-13
+
+On 2026-11-13 the frame's cost, 16d to 16h, was put after 16c, before the native renderer's steps not yet built ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 16d, 16e, 16f | 16i, 16j, 16k |
+| 16g's first clear | 16f's |
+| 16g's sampling and early depth | 16g's, in the frame's cost |
+
+The overview `m6-16a-to-16g.md` became `m6-native-renderer.md`. Commit 62fea8d's "16g" for the first clear's load op is the old number.

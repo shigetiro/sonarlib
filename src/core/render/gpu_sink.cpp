@@ -2353,10 +2353,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     const Frame* layer_current_ = nullptr;
     const Frame* layer_previous_ = nullptr; // the frame it blended from, or null
     // Frame meshes' vertex blend for the frame presented last (BlendUniforms), and what the last present was: its
-    // current frame's serial and alpha. Main thread.
+    // current frame's serial, its previous frame's and its alpha. Main thread.
     BlendUniforms blend_;
-    uint64_t blended_serial_ = 0;
+    uint64_t blended_serial_ = 0, blended_previous_serial_ = 0;
     float blended_alpha_ = 1.0f;
+    // The present is drawn on the CPU's path though the GPU blends: its pair's first, at alpha 1, without motion
+    // vectors, where the blend gives the current frame as recorded (M6 step 16j). Main thread.
+    bool present_on_cpu_ = false;
     PreparedDraws prepared_[frame_slots]; // by the frame's slot: the preparation worker's, then the presenter's
     PreparedDraws view_draws_;            // main thread: a view's batches prepared at present
     // Bit f: the 2D layer is drawn into window images of gpu::Format f, so submit makes its pipelines for f too.
@@ -2497,8 +2500,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // shown when it holds them all; with motion vectors the present's previous transforms; and a buffer each for the
     // write slots a dispatch leaves unused. Main thread.
     struct Blending {
-        gpu::ComputePipeline* pipeline = nullptr;      // blend.comp: the present's rows as uniforms
-        gpu::ComputePipeline* rows_pipeline = nullptr; // blend_rows.comp: in storage
+        // blend.comp, or blend_motion.comp with motion vectors: the present's rows as uniforms
+        gpu::ComputePipeline* pipeline = nullptr;
+        gpu::ComputePipeline* rows_pipeline = nullptr; // blend_rows.comp or blend_motion_rows.comp: in storage
         gpu::Buffer* inputs = nullptr;
         gpu::TransferBuffer* inputs_transfer = nullptr;
         uint32_t inputs_capacity = 0;             // bytes of both
@@ -2867,13 +2871,18 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     // The blend between ticks on the GPU, where the device takes SPIR-V (whose compiler keeps the CPU's operations
     // exact) and runs compute; elsewhere, or when a part cannot be made, the presenter blends on the CPU.
     if (!blend_hook_.cpu && device_->caps().compute && (device_->caps().shader_formats & gpu::shader_spirv) != 0) {
-        const sl_shader_blob_set* set = sl_shader_blob_library_find(&builtin_shaders, "blend.comp");
-        const sl_shader_blob_set* rows = sl_shader_blob_library_find(&builtin_shaders, "blend_rows.comp");
+        // With motion vectors the pair that reads the last present's transforms and writes the previous ones; without
+        // them, nothing reads either, and the pair that binds neither (blend_pass.hlsli).
+        const sl_shader_blob_set* set =
+            sl_shader_blob_library_find(&builtin_shaders, motion_vectors_ ? "blend_motion.comp" : "blend.comp");
+        const sl_shader_blob_set* rows = sl_shader_blob_library_find(
+            &builtin_shaders, motion_vectors_ ? "blend_motion_rows.comp" : "blend_rows.comp");
         blending_.pipeline = set ? gpu::create_compute_pipeline(*device_, *set) : nullptr;
         blending_.rows_pipeline = rows ? gpu::create_compute_pipeline(*device_, *rows) : nullptr;
         bool ready = blending_.pipeline != nullptr && blending_.rows_pipeline != nullptr;
-        for (gpu::Buffer*& b : blending_.dummies)
-            ready = ready && (b = device_->create_buffer({gpu::buffer_compute_write, 16, "blend unused"}));
+        for (uint32_t k = 0; k < (motion_vectors_ ? 2u : 1u); ++k)
+            ready = ready &&
+                    (blending_.dummies[k] = device_->create_buffer({gpu::buffer_compute_write, 16, "blend unused"}));
         gpu_blend_ = ready;
         if (!ready)
             SL_WARN("render", "the GPU sink cannot blend on the GPU: the presenter blends on the CPU");
@@ -5247,20 +5256,25 @@ bool GpuSink::run_blend(gpu::CommandBuffer* cmd, Records& r, const sl_resolved_f
     }
     if (!ok || !groups)
         return ok;
-    const bool history = main && b.shown;
+    // Without motion vectors the pipelines bind neither the last present's transforms nor the previous ones.
+    const bool history = main && b.shown && motion_vectors_;
     const bool previous = main && motion_vectors_ && b.previous && transform_count;
     const gpu::WriteBufferBinding writes[3] = {
         {r.data, false},
         transform_count ? gpu::WriteBufferBinding{b.transforms[b.current ^ 1], false}
                         : gpu::WriteBufferBinding{b.dummies[0], false},
         previous ? gpu::WriteBufferBinding{b.previous, false} : gpu::WriteBufferBinding{b.dummies[1], false}};
-    gpu::ComputePass* pass = device_->begin_compute_pass(cmd, writes, 3);
+    gpu::ComputePass* pass = device_->begin_compute_pass(cmd, writes, motion_vectors_ ? 3 : 2);
     if (!pass)
         return false;
-    gpu::Buffer* const reads[4] = {r.image, b.inputs_size ? b.inputs : r.image,
-                                   history ? b.transforms[b.current] : r.image, r.present};
+    gpu::Buffer* const motion_reads[4] = {r.image, b.inputs_size ? b.inputs : r.image,
+                                          history ? b.transforms[b.current] : r.image, r.present};
+    gpu::Buffer* const reads[3] = {r.image, b.inputs_size ? b.inputs : r.image, r.present};
     device_->bind_pipeline(pass, uniform ? b.pipeline : b.rows_pipeline);
-    device_->bind_storage_buffers(pass, 0, reads, uniform ? 3 : 4);
+    if (motion_vectors_)
+        device_->bind_storage_buffers(pass, 0, motion_reads, uniform ? 3 : 4);
+    else
+        device_->bind_storage_buffers(pass, 0, reads, uniform ? 2 : 3);
     const BlendPush push{frame.alpha, ops, transform_count,
                          (previous ? blend_previous : 0u) | (history ? blend_history : 0u) |
                              (b.same_pair ? blend_same_pair : 0u)};
@@ -5485,8 +5499,13 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     if (layer_unread_ && blend_hook_.presented)
         tell_blend_hook(layer_records_, true, 0);
     layer_unread_ = false;
+    // A pair's first present at alpha 1 without motion vectors is its current frame as recorded, which the CPU's path
+    // draws with no inputs packed and no dispatch; a later one keeps the GPU's, which records the pair once for all
+    // its presents, as while the game stalls. With motion vectors each dispatch writes the next present's history.
+    const bool first = blended_serial_ != frame.serial || blended_previous_serial_ != frame.previous_serial;
+    present_on_cpu_ = gpu_blend_ && !motion_vectors_ && frame.alpha >= 1.0f && first;
     // A new pair's blend inputs, packed once for all its presents.
-    if (gpu_blend_ && pairing) {
+    if (gpu_blend_ && pairing && !present_on_cpu_) {
         Blending& b = blending_;
         b.same_pair = pairing->same_pair;
         if (b.serial == 0 || b.serial != frame.serial || b.previous_serial != frame.previous_serial)
@@ -5504,6 +5523,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
                          : frame.previous_serial && blended_serial_ == frame.previous_serial ? blended_alpha_ - 1.0f
                                                                                              : frame.alpha;
     blended_serial_ = frame.serial;
+    blended_previous_serial_ = frame.previous_serial;
     blended_alpha_ = frame.alpha;
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
@@ -5816,9 +5836,9 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     const bool is_ready = ready.serial == current.serial;
     const PreparedDraws& prepared = is_ready ? ready : view_draws_;
     Records& r = records_;
-    // A present's transforms blend on the GPU when it can; a frame drawn unpresented is drawn as itself, at alpha 1,
-    // on the CPU's path.
-    const bool gpu = gpu_blend_ && presented;
+    // A present's transforms blend on the GPU when it can, but for the present() marks for the CPU; a frame drawn
+    // unpresented is drawn as itself, at alpha 1, on the CPU's path.
+    const bool gpu = gpu_blend_ && presented && !present_on_cpu_;
     Blending& b = blending_;
     const bool pending = b.pending;
     const SkinRefs& refs = skin_refs_[current.slot];
@@ -6958,7 +6978,7 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
         return upload_records(r, cmd, written);
     };
     bool recorded = false;
-    if (gpu_blend_) {
+    if (gpu_blend_ && !present_on_cpu_) {
         // The present's pair's template for this window, recorded again when the window or what it holds changes,
         // then a dispatch of its own at the present's alpha. Its skinned draws read the transforms the present wrote.
         Blending& b = blending_;
@@ -6991,6 +7011,7 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
         if (skin_transforms_.serial != frame.serial)
             copy_transforms(cmd, frame, *layer_current_);
         r.gpu = false;
+        r.keyed = false; // its calls and views are this frame's now
         r.skins = skin_transforms_.data;
         r.skins_previous = skin_transforms_.previous;
         r.skins_ready = skin_transforms_.ready && refs.count != 0;

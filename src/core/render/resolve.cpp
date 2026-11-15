@@ -45,15 +45,34 @@ Mat34 blend(const Trs& a, const Trs& b, float t) {
     return compose(r);
 }
 
-// The camera between two: the eye (the view's inverse) blended decomposed, so an orbiting camera's eye moves along
-// the blend rather than its view translation; the projection element by element. The current camera when a view
-// matrix cannot be inverted.
-sl_camera blend_camera(const sl_camera& a, const sl_camera& b, float t) {
+// What blending two cameras depends on alone: the eyes (the views' inverses) decomposed, so an orbiting camera's
+// eye moves along the blend rather than its view translation.
+void pair_cameras(const sl_camera& a, const sl_camera& b, CameraPair& out) {
+    Mat34 eye_a, eye_b;
+    out.inverts = inverse_affine(a.view, eye_a) && inverse_affine(b.view, eye_b);
+    if (!out.inverts)
+        return;
+    const Trs ta = decompose(eye_a), tb = decompose(eye_b);
+    out.translation[0] = ta.translation;
+    out.translation[1] = tb.translation;
+    out.scale[0] = ta.scale;
+    out.scale[1] = tb.scale;
+    out.rotation = slerp_pair(ta.rotation, tb.rotation);
+}
+
+// The camera between two at 0 < t < 1: the eyes blended from their pair as interpolate() blends two transforms, the
+// projection element by element. The current camera's view when either view or the blended eye cannot be inverted.
+sl_camera blend_camera(const CameraPair& pair, const sl_camera& a, const sl_camera& b, float t) {
     sl_camera r = b;
-    Mat34 eye_a, eye_b, view;
-    if (inverse_affine(a.view, eye_a) && inverse_affine(b.view, eye_b) &&
-        inverse_affine(interpolate(eye_a, eye_b, t), view))
-        r.view = view;
+    if (pair.inverts) {
+        Trs eye;
+        eye.translation = lerp(pair.translation[0], pair.translation[1], t);
+        eye.rotation = slerp_at(pair.rotation, t);
+        eye.scale = lerp(pair.scale[0], pair.scale[1], t);
+        Mat34 view;
+        if (inverse_affine(compose(eye), view))
+            r.view = view;
+    }
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 4; ++j)
             r.projection.m[i][j] = lerp(a.projection.m[i][j], b.projection.m[i][j], t);
@@ -155,6 +174,7 @@ void blend_params(const sl_combiner_params& a, const sl_combiner_params& b, floa
 void Renderer::match(const Frame* prev, const Frame& cur) {
     matched_[0] = prev ? prev->serial : 0;
     matched_[1] = cur.serial;
+    cameras_paired_ = false;
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         xform_match_[i] = none;
         xform_cause_[i] = cur.snap_cause[i];
@@ -563,13 +583,20 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             out_normals_[i] = cur.has_normal[i] ? cur.normals[i] : out_xforms_[i];
         filled_serial_ = cur.serial;
     }
+    // Cameras between 0 and 1 blend from their pairs, made at the pair's first such present.
+    const bool between = t > 0.0f && t < 1.0f;
+    for (uint32_t v = 0; between && !cameras_paired_ && v < cur.view_count; ++v)
+        if (view_match_[v] != none)
+            pair_cameras(prev->views[view_match_[v]].camera, cur.views[v].camera, camera_pairs_[v]);
+    cameras_paired_ = cameras_paired_ || between;
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         out_views_[v] = cur.views[v];
         const uint32_t u = view_match_[v];
         if (u == none || t >= 1.0f)
             continue;
-        out_views_[v].camera =
-            t <= 0.0f ? prev->views[u].camera : blend_camera(prev->views[u].camera, cur.views[v].camera, t);
+        out_views_[v].camera = t <= 0.0f
+                                   ? prev->views[u].camera
+                                   : blend_camera(camera_pairs_[v], prev->views[u].camera, cur.views[v].camera, t);
     }
     // At 1 every draw is the current frame's as recorded.
     const bool blends = blended_count_ && t < 1.0f;

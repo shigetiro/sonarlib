@@ -161,7 +161,8 @@ typedef struct sl_loop_desc {
     /* One image at present_ns, between the previous and current tick at alpha. NULL: nothing is presented. */
     void (*present)(void* user, double alpha, uint64_t present_ns);
     /* Reports the platform's events up to now_ns to input and the rest of the main side. Called before any retrace
-       or tick due by now_ns fires or begins, and at least once per pass of the loop. NULL: nothing to pump. */
+       or tick due by now_ns fires or begins, and at least once per pass of the loop. sl_window_pump as this pump
+       drains at such a call, now being at or past the deadline (window.h). NULL: nothing to pump. */
     void (*pump)(void* user, uint64_t now_ns);
     /* Images per second, at present_rate's event times from the loop's start; one that the loop falls behind is
        skipped. Zero: one image after each tick, at alpha 1, which is presentation with interpolation off. */

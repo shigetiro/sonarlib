@@ -2284,6 +2284,73 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     CHECK(same(r.views[1].camera, cams[0]));
 }
 
+// The camera between two as the resolve blended it before step 16j: the eyes by interpolate(), which decomposes both
+// at each call, the projection element by element.
+sl_camera camera_between(const sl_camera& a, const sl_camera& b, float t) {
+    sl_camera r = b;
+    Mat34 eye_a, eye_b, view;
+    if (sonar::inverse_affine(Mat34(a.view), eye_a) && sonar::inverse_affine(Mat34(b.view), eye_b) &&
+        sonar::inverse_affine(sonar::interpolate(eye_a, eye_b, t), view))
+        r.view = view;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            r.projection.m[i][j] = sonar::lerp(a.projection.m[i][j], b.projection.m[i][j], t);
+    return r;
+}
+
+TEST_CASE("a present's cameras blend from their pair, byte for byte as each present decomposing them") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_camera cams[4];
+    const Mat34 eyes[3] = {place(0, 0, 10), place(4, 1, 10, pi / 4), place(-3, 2, 7, 2.5f)};
+    for (int i = 0; i < 3; ++i) {
+        Mat34 view;
+        REQUIRE(sonar::inverse_affine(eyes[i], view));
+        cams[i] = perspective_view_desc().camera;
+        cams[i].view = view;
+        cams[i].projection.m[0][0] = 1.0f + 0.375f * static_cast<float>(i);
+        cams[i].projection.m[1][1] = 1.25f - 0.125f * static_cast<float>(i);
+    }
+    cams[3] = cams[2];
+    cams[3].view = sl_mat34{}; // cannot be inverted
+    const auto submit = [](const sl_camera& camera) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        sl_view_desc vd = view_desc(9);
+        vd.camera = camera;
+        (void)sl_frame_view(f, &vd);
+        vd.id = 0; // and one matched by place
+        (void)sl_frame_view(f, &vd);
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    };
+    sl_resolved_frame r;
+    const auto check = [&](float alpha, const sl_camera& a, const sl_camera& b) {
+        REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+        REQUIRE_EQ(r.view_count, 2u);
+        const sl_camera expected = alpha <= 0.0f ? a : alpha >= 1.0f ? b : camera_between(a, b, alpha);
+        for (uint32_t v = 0; v < 2; ++v)
+            CHECK(same(r.views[v].camera, expected));
+    };
+    submit(cams[0]);
+    submit(cams[1]);
+    // A present at 1 first makes no pair; the first between 0 and 1 makes it, and the later ones blend from it.
+    check(1.0f, cams[0], cams[1]);
+    for (const float t : {0.5f, 0.125f, 0.875f, 0.001f, 0.0f, 0.999f, 1.0f, 0.5f})
+        check(t, cams[0], cams[1]);
+    // Each pair makes its own.
+    submit(cams[2]);
+    for (const float t : {0.25f, 0.75f, 0.0f, 0.5f})
+        check(t, cams[1], cams[2]);
+    // A view matrix that cannot be inverted keeps the current camera's view, the projection still blending.
+    submit(cams[3]);
+    for (const float t : {0.5f, 0.25f}) {
+        check(t, cams[2], cams[3]);
+        CHECK(std::memcmp(&r.views[0].camera.view, &cams[3].view, sizeof cams[3].view) == 0);
+    }
+    submit(cams[2]);
+    check(0.5f, cams[3], cams[2]);
+}
+
 TEST_CASE("a draw's color and combiner parameters blend through its first transform") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

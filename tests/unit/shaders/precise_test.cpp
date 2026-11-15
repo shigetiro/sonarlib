@@ -1,7 +1,7 @@
 // The built-in shaders' exact float paths (M6 step 16c): in the SPIR-V of every mesh and particle vertex shader, every
-// combiner fragment shader and the blend's two compute shaders (step 16e), each float add, subtract, multiply, divide
-// and vector-times-scalar is decorated NoContraction, and no dot product, matrix product or fma is left, as drivers
-// fuse those even when they are marked; the combiner fragments and the blend write no FMix.
+// combiner fragment shader and the blend's four compute shaders (steps 16e and 16j), each float add, subtract,
+// multiply, divide and vector-times-scalar is decorated NoContraction, and no dot product, matrix product or fma is
+// left, as drivers fuse those even when they are marked; the combiner fragments and the blend write no FMix.
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include "sl_test.hpp"
@@ -50,7 +50,7 @@ bool covered(std::string_view name) {
         return name.size() >= s.size() && name.substr(name.size() - s.size()) == s;
     };
     return (starts("mesh_combiner") && ends(".frag")) || (starts("mesh") && ends(".vert")) ||
-           (starts("particles") && ends(".vert")) || name == "blend.comp" || name == "blend_rows.comp";
+           (starts("particles") && ends(".vert")) || (starts("blend") && ends(".comp"));
 }
 
 // One shader's float operations, marked and not, and the instructions it must not hold.
@@ -111,7 +111,7 @@ TEST_CASE("every float operation of the mesh, particle, combiner and blend shade
         const Counts c = count(*blob);
         const std::string_view name = set->name;
         const bool no_mix = (name.substr(0, 13) == "mesh_combiner" && set->stage == SL_SHADER_BLOB_FRAGMENT) ||
-                            name == "blend.comp" || name == "blend_rows.comp";
+                            (name.substr(0, 5) == "blend" && set->stage == SL_SHADER_BLOB_COMPUTE);
         if (c.unmarked != 0 || c.products != 0 || c.fma != 0 || (no_mix && c.fmix != 0)) {
             std::printf("%s: %u unmarked, %u dot or matrix products, %u fma, %u FMix\n", set->name, c.unmarked,
                         c.products, c.fma, c.fmix);
@@ -125,9 +125,9 @@ TEST_CASE("every float operation of the mesh, particle, combiner and blend shade
         marked += c.marked;
         ++shaders;
     }
-    // 50 mesh and 4 particle vertex shaders, 12 combiner fragments and the blend's two, so a renamed one is not
-    // missed.
+    // 50 mesh and 4 particle vertex shaders, 12 combiner fragments and the blend's four, with motion vectors and
+    // without, so a renamed one is not missed.
     std::printf("shaders %u, marked operations %u\n", shaders, marked);
-    CHECK_EQ(shaders, 68u);
+    CHECK_EQ(shaders, 70u);
     CHECK(marked > 0u);
 }

@@ -7,8 +7,11 @@
 // order-independent batches, a stretched view on a wider display with draws anchored to its sides, a camera that moves,
 // the 2D layer of a virtual window, and enough blended constants that the present's rows go to storage, not uniforms;
 // with motion vectors and without, each pair presented at alpha 0, 1 and 64 alphas between, and some presents asked
-// for their result. Needs a GPU that runs SPIR-V and compute, where the sink blends on the GPU; elsewhere there is
-// nothing to compare, which the test says, and on Linux, Vulkan alone, it fails.
+// for their result. Then pairs presented at alpha 1 as with interpolation off or while the game stalls, once, three
+// times, and with presents below 1 after and before: without motion vectors a pair's first present at 1 takes the
+// CPU's path, with no dispatch (M6 step 16j), and is still the CPU's blend byte for byte. Needs a GPU that runs SPIR-V
+// and compute, where the sink blends on the GPU; elsewhere there is nothing to compare, which the test says, and on
+// Linux, Vulkan alone, it fails.
 //
 // SDL's GPU device needs a video driver with Vulkan: SONAR_GPU_TEST_VIDEO_DRIVER names one, such as "offscreen" on
 // lavapipe, else the platform's default runs. No window appears either way: a virtual window has none.
@@ -476,24 +479,54 @@ void record(const Assets& a, const Run& run, uint32_t k) {
 }
 
 // The scene's frames presented as a run: a pair at alpha 1, then pairs at 0, 64 alphas between and 1, some asked
-// for their result, and the last pair's presents repeated after a frame that changes what its views hold.
-std::vector<Told> presents(const Run& run, bool cpu) {
-    std::vector<Told> out;
+// for their result; then pairs at 1 alone, three times, with presents below 1 after and before, one asked for its
+// result; and the last pair's presents repeated after a frame that changes what its views hold. With each present,
+// whether the GPU sink blends it on the GPU: all but a pair's first at alpha 1 without motion vectors.
+struct Presents {
+    std::vector<Told> told;
+    std::vector<bool> on_gpu; // by present, in order
+};
+Presents presents(const Run& run, bool cpu) {
+    Presents p;
     {
-        Library lib(run, cpu, &out);
+        Library lib(run, cpu, &p.told);
         const Assets a;
-        record(a, run, 0);
-        lib.present(1.0f, false);
-        for (uint32_t k = 1; k < 4; ++k) {
+        bool first = false; // the next present is its pair's first
+        const auto frame = [&](uint32_t k) {
             record(a, run, k);
-            lib.present(0.0f, false);
+            first = true;
+        };
+        const auto show = [&](float alpha, bool out) {
+            lib.present(alpha, out);
+            p.on_gpu.push_back((run.flags & SL_RENDER_MOTION_VECTORS) || alpha < 1.0f || !first);
+            first = false;
+        };
+        frame(0);
+        show(1.0f, false);
+        for (uint32_t k = 1; k < 4; ++k) {
+            frame(k);
+            show(0.0f, false);
             for (uint32_t i = 1; i <= 64; ++i)
-                lib.present(static_cast<float>(i) / 65.0f, i % 16 == 0);
-            lib.present(1.0f, k == 2);
+                show(static_cast<float>(i) / 65.0f, i % 16 == 0);
+            show(1.0f, k == 2);
         }
-        lib.present(1.0f, false); // tells the last layer
+        frame(4); // a stall: three presents at 1
+        for (uint32_t i = 0; i < 3; ++i)
+            show(1.0f, false);
+        frame(5); // interpolation off: one
+        show(1.0f, true);
+        frame(6); // below 1 after 1, on one pair
+        show(1.0f, false);
+        show(0.5f, false);
+        show(1.0f, false);
+        frame(7); // below 1, then the next pair at 1
+        show(0.25f, false);
+        show(0.75f, false);
+        frame(8);
+        show(1.0f, false);
+        show(1.0f, false); // tells the last layer
     }
-    return out;
+    return p;
 }
 
 std::string first_difference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
@@ -515,7 +548,8 @@ std::string first_difference(const std::vector<uint8_t>& a, const std::vector<ui
 
 // The GPU's presents against the CPU's. False when the GPU sink blended none on the GPU.
 bool same(const Run& run, const char* name) {
-    const std::vector<Told> cpu = presents(run, true), gpu = presents(run, false);
+    const Presents on_cpu = presents(run, true), on_gpu = presents(run, false);
+    const std::vector<Told>&cpu = on_cpu.told, &gpu = on_gpu.told;
     bool any = false;
     for (const Told& t : gpu)
         any = any || t.gpu;
@@ -528,11 +562,22 @@ bool same(const Run& run, const char* name) {
         return false;
     }
     CHECK_EQ(cpu.size(), gpu.size());
-    uint32_t layers = 0, skinned = 0, previous = 0, wrong = 0;
+    uint32_t layers = 0, skinned = 0, previous = 0, wrong = 0, cpu_path = 0, cpu_path_expected = 0, path_wrong = 0;
+    // The hook is told each present's main target as it is drawn, and its window's layer at the next present: a layer
+    // follows its present.
+    size_t present = 0;
+    bool expected = true;
+    for (const bool on : on_gpu.on_gpu)
+        cpu_path_expected += !on;
     for (size_t i = 0; i < cpu.size() && i < gpu.size(); ++i) {
         const Told &c = cpu[i], &g = gpu[i];
+        if (!g.layer && present < on_gpu.on_gpu.size())
+            expected = on_gpu.on_gpu[present++];
         CHECK(!c.gpu);
-        CHECK(g.gpu);
+        if (g.gpu != expected && ++path_wrong <= 8)
+            std::printf("  %s: present %zu%s blended on the %s, not the %s\n", name, i, g.layer ? " (layer)" : "",
+                        g.gpu ? "GPU" : "CPU", expected ? "GPU" : "CPU");
+        cpu_path += !g.layer && !g.gpu;
         CHECK_EQ(c.layer, g.layer);
         layers += g.layer;
         skinned += !g.transforms.empty();
@@ -554,13 +599,19 @@ bool same(const Run& run, const char* name) {
         }
     }
     CHECK_EQ(wrong, 0u);
+    CHECK_EQ(path_wrong, 0u);
+    CHECK_EQ(present, on_gpu.on_gpu.size());
+    CHECK_EQ(cpu_path, cpu_path_expected);
+    if (!(run.flags & SL_RENDER_MOTION_VECTORS))
+        CHECK(cpu_path > 0);
     CHECK(skinned > 0);
     if (run.flags & SL_RENDER_MOTION_VECTORS)
         CHECK_EQ(previous, skinned);
     if (run.layer)
         CHECK(layers > 0);
-    std::printf("  %s: %zu presents, %u of a layer, %u with transforms, %u with previous ones, the same\n", name,
-                gpu.size(), layers, skinned, previous);
+    std::printf("  %s: %zu presents, %u of a layer, %u with transforms, %u with previous ones, %u on the CPU's path, "
+                "the same\n",
+                name, gpu.size(), layers, skinned, previous, cpu_path);
     return true;
 }
 

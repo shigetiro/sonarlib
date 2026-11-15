@@ -7,7 +7,9 @@
 // transform rows after the operation, then its root's and its history's.
 //
 // blend.comp takes the present's rows as uniforms, where they fit; blend_rows.comp, with BLEND_STORAGE_ROWS, from
-// storage.
+// storage. With motion vectors, blend_motion.comp and blend_motion_rows.comp, with BLEND_MOTION, also read the last
+// present's transforms and write the previous ones; without them no operation is marked for motion and no dispatch
+// writes previous transforms, so nothing reads the last present's, and the other two bind neither (M6 step 16j).
 #include "blend.hlsli"
 
 // The pair's operations, 48 bytes each: kind | flags << 8, the first row written, a transform index or none (a copy's
@@ -17,13 +19,17 @@ StructuredBuffer<uint4> ops : register(t0, space0);
 // transforms, across a new pair and within this one; the current and previous world matrices; the decomposed pair,
 // translations with the angle and its sine's reciprocal, scales and rotations; the current and previous normals.
 StructuredBuffer<uint4> inputs : register(t1, space0);
+#ifdef BLEND_MOTION
 // The last present's transforms, 6 rows each, as this dispatch writes its own.
 StructuredBuffer<uint4> last : register(t2, space0);
+#endif
 RWStructuredBuffer<uint4> records : register(u0, space1);
 // Each transform's world rows then its normal matrix's, 96 bytes, as the skinned draws read them (mesh.hlsli).
 RWStructuredBuffer<uint4> transforms : register(u1, space1);
-// With motion vectors, each transform's previous world rows, 48 bytes.
+#ifdef BLEND_MOTION
+// Each transform's previous world rows, 48 bytes.
 RWStructuredBuffer<uint4> previous : register(u2, space1);
+#endif
 
 cbuffer Blend : register(b0, space2) {
     float alpha;
@@ -35,8 +41,11 @@ cbuffer Blend : register(b0, space2) {
 // The present's rows: row 0 the records' blend row, each view's matrices from 1 at 19 rows a view (clip from world,
 // the previous clip from world, view from world, the projection and the previous projection), then the blended
 // draws' rows the copies take.
-#ifdef BLEND_STORAGE_ROWS
+#if defined(BLEND_STORAGE_ROWS) && defined(BLEND_MOTION)
 StructuredBuffer<uint4> present_rows : register(t3, space0);
+uint4 present_bits(uint row) { return present_rows[row]; }
+#elif defined(BLEND_STORAGE_ROWS)
+StructuredBuffer<uint4> present_rows : register(t2, space0);
 uint4 present_bits(uint row) { return present_rows[row]; }
 #else
 // Three uniform blocks of 256 rows: SDL_GPU binds 4 KiB of each.
@@ -170,6 +179,7 @@ void blend_transform(uint i, bool previous, bool normal, out Mat34 w, out Mat34 
     Transform root = t;
     if (joint)
         root = load_transform(t.head.y);
+#ifdef BLEND_MOTION
     const uint h = (flags & BLEND_SAME_PAIR) != 0u ? t.head.w : t.head.z;
     const bool history = previous && (flags & BLEND_HISTORY) != 0u && h != NONE;
     Mat34 shown = t.current;
@@ -178,6 +188,10 @@ void blend_transform(uint i, bool previous, bool normal, out Mat34 w, out Mat34 
         shown.r1 = asfloat(last[h * 6u + 1u]);
         shown.r2 = asfloat(last[h * 6u + 2u]);
     }
+#else
+    const bool history = false; // no caller asks for the previous transform without motion vectors
+    const Mat34 shown = t.current;
+#endif
     const uint normal_kind = normal ? (t.head.x >> 2) & 3u : NORMAL_OUT;
     const bool normal_lerp = normal_kind != NORMAL_OUT && normal_kind != NORMAL_CUR && !(alpha >= 1.0f);
     Mat34 normal_current = t.current, normal_before = t.current;
@@ -284,7 +298,11 @@ void run(uint op) {
     const uint i = k - op_count;
     if (i >= transform_count)
         return;
+#ifdef BLEND_MOTION
     const bool moved = (flags & BLEND_PREVIOUS) != 0u;
+#else
+    const bool moved = false;
+#endif
     Mat34 w, p, n;
     blend_transform(i, moved, true, w, p, n);
     transforms[i * 6u] = asuint(w.r0);
@@ -293,9 +311,11 @@ void run(uint op) {
     transforms[i * 6u + 3u] = asuint(n.r0);
     transforms[i * 6u + 4u] = asuint(n.r1);
     transforms[i * 6u + 5u] = asuint(n.r2);
+#ifdef BLEND_MOTION
     if (moved) {
         previous[i * 3u] = asuint(p.r0);
         previous[i * 3u + 1u] = asuint(p.r1);
         previous[i * 3u + 2u] = asuint(p.r2);
     }
+#endif
 }

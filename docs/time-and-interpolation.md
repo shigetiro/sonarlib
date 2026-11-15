@@ -72,6 +72,7 @@ The `input` module timestamps every device event on the main thread. Each tick h
 - Polled state, as when a game reads its pad once per tick, is sampled as of the deadline.
 
 - Retraces have deadlines too. Code that reads the pads every retrace sees each event in the retrace it fell in, so edges between game frames are kept.
+- The window's pump drains the platform's queue only near the next deadline, the earlier of the next tick's and the next retrace's ([platform.md](platform.md#windows-and-displays), When a pump drains). The last pump before a deadline drains, so the partition gets every event delivered by then; a game-thread port that pumps at each present drains about once a tick at 1000 fps, not sixteen times.
 
 As a result, the same physical input sequence produces the same ticks at any display rate. The frame-rate sweep tests check this.
 
@@ -216,7 +217,7 @@ pso-rewritten presents at 300 Hz and above while its simulation keeps the origin
 
 Animal Crossing's port shows it: its measured runs, at no rate, 144 Hz and 360 Hz, have zero unexplained snaps since M6 step 9b ([steps/m6-9b.md](steps/m6-9b.md)).
 
-Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. From M6 step 16e, on a device that takes SPIR-V, a pair's records and blend inputs are written once, at its first present, and each present blends its transforms and draws' matrices by one compute dispatch at its alpha, in place in the records the draws read, its cameras and blended draws' fragment blocks on the CPU and pushed as uniforms ([steps/m6-16e.md](steps/m6-16e.md)). The null sink, Metal and a device that takes only DXIL blend on the CPU (`src/core/render/resolve.cpp`), as does `sl_render_present` when asked for its result. Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.
+Presentation cost is per presented frame: blend transforms on the GPU, encode, submit. From M6 step 16e, on a device that takes SPIR-V, a pair's records and blend inputs are written once, at its first present, and each present blends its transforms and draws' matrices by one compute dispatch at its alpha, in place in the records the draws read, its cameras and blended draws' fragment blocks on the CPU and pushed as uniforms ([steps/m6-16e.md](steps/m6-16e.md)). From step 16j a pair's cameras are decomposed once, at its first present between 0 and 1, and without motion vectors a pair's first present at alpha 1, as every present with interpolation off is, takes the CPU's path, which at 1 copies the current transforms, with no dispatch ([steps/m6-16j.md](steps/m6-16j.md)). The null sink, Metal and a device that takes only DXIL blend on the CPU (`src/core/render/resolve.cpp`), as does `sl_render_present` when asked for its result. Its budget is 1.5 ms of CPU for 5,000 draws ([validation.md](validation.md)), which leaves room for 360 Hz and above. The frame-rate sweep runs every port at rates from 30 to 360 Hz and uncapped.
 
 ## What stays at tick rate
 

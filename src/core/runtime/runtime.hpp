@@ -192,6 +192,9 @@ class Runtime {
     double alpha(uint64_t present_ns) const;
     // When the next tick is due on the runtime's clock; UINT64_MAX while paused or stopped. Any thread.
     uint64_t next_tick_deadline() const;
+    // When the next input partition begins on the runtime's clock, the earlier of the next tick's deadline and the
+    // next retrace's; UINT64_MAX while paused or stopped, when none is due. For the window's pump. Any thread.
+    uint64_t next_partition_deadline() const;
     // A frame presented at host_ns, on the runtime's clock, for alpha: host_ns with a host clock, host_ns less
     // the schedule's offset in a paced run, now() in an unpaced one, and host_ns when stopped. Any thread.
     uint64_t frame_time(uint64_t host_ns) const;
@@ -265,6 +268,8 @@ class Runtime {
 void runtime_shutdown();
 // A frame presented at host_ns, on the library's runtime's clock (Runtime::frame_time), for the window.
 uint64_t runtime_frame_time(uint64_t host_ns);
+// The library's runtime's next partition (Runtime::next_partition_deadline), for the window's pump.
+uint64_t runtime_next_partition_deadline();
 // True on the library's runtime's tick thread (Runtime::is_tick_thread).
 bool runtime_is_tick_thread();
 

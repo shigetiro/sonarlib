@@ -42,6 +42,7 @@
 #include <sonar/ui.h>
 #include <sonar/window.h>
 
+#include <algorithm>
 #include <cstdint>
 
 namespace sonar {
@@ -57,6 +58,32 @@ struct EventRoute {
 // Installs the route every pump uses, or clears it with null. It outlives a stopped window system and a restarted
 // one. Main thread.
 void set_event_route(const EventRoute* route);
+
+// When a pump drains the platform's events (M6 step 16j). A game-thread port pumps at each present, many times a
+// tick at a high frame rate, and a drain costs system calls; an event drained any time before the next partition
+// begins reaches that partition all the same. So a pump drains when it is asked to, when no partition is due, when
+// it is its clock's first or the clock went back (a runtime started), or when the next partition's deadline is
+// within two of its intervals of now. The interval is the time since the last pump: it takes a longer one at once
+// and falls by an eighth a pump toward a shorter one, so the last pump before a deadline drains unless the next is
+// more than twice as late as the pumps were apart.
+class PumpRule {
+  public:
+    // A pump at now, on the runtime's clock, with the next partition's deadline, UINT64_MAX when none is due, and
+    // asked when something needs the drain whatever the time. True when it drains.
+    bool drains(uint64_t now, uint64_t deadline, bool asked) {
+        const bool first = !started_ || now < last_;
+        interval_ = first ? 0 : std::max(now - last_, interval_ - interval_ / 8);
+        started_ = true;
+        last_ = now;
+        return asked || first || deadline == UINT64_MAX || deadline <= now || deadline - now <= 2 * interval_;
+    }
+    // The next pump is its clock's first: for a stopped window system.
+    void reset() { started_ = false; }
+
+  private:
+    uint64_t last_ = 0, interval_ = 0;
+    bool started_ = false;
+};
 
 // The render module's frames, for a window that presents each frame once (sonar.video.interpolation off): its
 // start and stop, each submitted frame's serial, each serial sl_render_present resolves, and each tick that ended
@@ -262,6 +289,7 @@ class WindowSystem {
     bool initialized_ = false;
     bool quit_ = false;
     uint64_t input_generation_ = 0;
+    PumpRule pump_rule_;
     uint32_t wants_ = 0;                                    // the route's wants as last read
     uint32_t alt_ = 0;                                      // bits of the Alt keys held: 1 left, 2 right
     sl_window bound_ = {0};                                 // settings_bind's window

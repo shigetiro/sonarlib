@@ -523,8 +523,9 @@ sl_result WindowSystem::init(const sl_window_init_desc& desc) {
         return result;
     initialized_ = true;
     quit_ = false;
-    // Input that is already running gets the devices at the first pump.
+    // Input that is already running gets the devices at the first pump, which drains.
     input_generation_ = 0;
+    pump_rule_.reset();
     return SL_OK;
 }
 
@@ -945,8 +946,18 @@ void WindowSystem::update_pointer() {
 }
 
 sl_result WindowSystem::pump() {
-    // Input started, or started again, since the last pump: every device joins it.
+    // Drained near a partition's deadline (PumpRule), and always while the overlay is shown, which answers each
+    // present, or when input started since the last pump. Now is the present's time on the runtime's clock. A pump
+    // that does not drain still takes a device script's close and runs input's update, as each pump did.
     const uint64_t generation = input_generation();
+    if (!pump_rule_.drains(runtime_frame_time(sl_time_now_ns()), runtime_next_partition_deadline(),
+                           generation != input_generation_ || overlay_visible())) {
+        if (input_take_script_close())
+            quit_ = true;
+        sl_input_update();
+        return SL_OK;
+    }
+    // Input started, or started again, since the last pump: every device joins it.
     if (generation != input_generation_) {
         input_generation_ = generation;
         if (sl_input_is_initialized()) {

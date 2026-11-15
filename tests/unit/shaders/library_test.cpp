@@ -16,8 +16,10 @@ struct Expected {
 };
 
 constexpr Expected expected_shaders[] = {
-    {"blend.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 3, 4, 0, 3, {64, 1, 1}}},
-    {"blend_rows.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 4, 1, 0, 3, {64, 1, 1}}},
+    {"blend.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 2, 4, 0, 2, {64, 1, 1}}},
+    {"blend_motion.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 3, 4, 0, 3, {64, 1, 1}}},
+    {"blend_motion_rows.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 4, 1, 0, 3, {64, 1, 1}}},
+    {"blend_rows.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 3, 1, 0, 2, {64, 1, 1}}},
     {"clear.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1, 0, 0, {0, 0, 0}}},
     {"copy.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1, 0, 0, {0, 0, 0}}},
     {"fsr_easu.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}}},

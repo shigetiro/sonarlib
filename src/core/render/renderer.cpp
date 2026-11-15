@@ -410,12 +410,13 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !pending_.resize(size_t{max_meshes} + max_materials + max_textures + max_models) ||
         !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
-        !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
-        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) || !shown_xforms_.resize(caps_.xforms) ||
-        !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
-        !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
-        !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
-        !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
+        !camera_pairs_.resize(caps_.views) || !view_candidates_.resize(caps_.views) ||
+        !view_jumps_.resize(caps_.views) || !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) ||
+        !shown_xforms_.resize(caps_.xforms) || !shown_views_.resize(caps_.views) ||
+        !previous_xforms_.resize(caps_.xforms) || !xform_history_.resize(caps_.xforms) ||
+        !previous_cameras_.resize(caps_.views) || !view_history_.resize(caps_.views) ||
+        !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) || !draw_blends_.resize(caps_.draws) ||
+        !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
         !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
         !previous_meshes_.resize(caps_.frame_meshes) || !previous_particles_.resize(caps_.frame_mesh_bytes) ||
         !out_normals_.resize(caps_.xforms) || !xform_cross_.resize(caps_.xforms) || !xform_same_.resize(caps_.xforms) ||

@@ -7,13 +7,14 @@
    return zero. A build without SDL3 (SONAR_WITH_SDL3=OFF) has no window system: sl_window_init returns
    SL_ERROR_UNSUPPORTED, and the rest of the library works headless.
 
-   Events. sl_window_pump drains the platform's event queue, once per main loop iteration. Window and display
-   changes update what the queries below return. Keyboard, mouse and gamepad events go to the input module
-   (input.h) as one of its backends: every keyboard is one keyboard device and every mouse one mouse device, and
-   each gamepad is a device of its own. Devices join input when they appear, or at the first pump after
-   sl_input_init for those already present, with what they hold at that moment. Event times are converted from
-   the platform's clock to the runtime's (sl_runtime_time_ns, or the host clock while the runtime is stopped): an
-   event keeps its age, measured at the pump, so the time the platform stamped it with survives the conversion.
+   Events. sl_window_pump drains the platform's event queue when the next input partition is near, and is called
+   once per main loop iteration (sl_window_pump, below). Window and display changes update what the queries below
+   return. Keyboard, mouse and gamepad events go to the input module (input.h) as one of its backends: every keyboard is
+   one keyboard device and every mouse one mouse device, and each gamepad is a device of its own. Devices join input
+   when they appear, or at the first pump after sl_input_init for those already present, with what they hold at that
+   moment. Event times are converted from the platform's clock to the runtime's (sl_runtime_time_ns, or the host clock
+   while the runtime is stopped): an event keeps its age, measured at the pump, so the time the platform stamped it with
+   survives the conversion.
 
    Each keyboard, mouse button and gamepad event goes first to the fullscreen keys, while a window is bound to the
    video settings (sl_window_settings_bind), then to the overlay (ui.h) while it runs, then to input. A press the
@@ -193,8 +194,16 @@ SL_API int sl_window_quit_requested(void);
 
 /* Drains the platform's events: updates windows and displays, reports devices to input, hands their events to
    the fullscreen keys, the overlay and input (Events, above), shows or hides the pointer, then calls
-   sl_input_update. Once per main loop iteration, before the runtime waits for the next tick, so every event the
-   platform delivered by then reaches its partition (input.h, Delivery). Never allocates. Main thread. */
+   sl_input_update. Once per main loop iteration, before the runtime waits for the next tick.
+   A pump drains when the next input partition's deadline, the earlier of the next tick's and the next retrace's,
+   is within two of its intervals of now on the runtime's clock (sl_runtime_time_ns), and otherwise returns after
+   taking a device script's close and calling sl_input_update. Its interval is the time since the last pump: it
+   takes a longer one at once and falls by an eighth a pump toward a shorter one. A pump also drains when no
+   partition is due (the runtime stopped or its clock paused), while the overlay is shown, when input started
+   since the last pump, and at its clock's first pump or when that clock went back. So the last pump before a
+   deadline drains, and every event the platform delivered by then reaches its partition (input.h, Delivery);
+   window changes are seen at most one partition later. A game-thread port that pumps at each present at
+   1000 fps drains about once a tick. Never allocates. Main thread. */
 SL_API sl_result sl_window_pump(void);
 
 /* ---- Presentation ------------------------------------------------------------------------------------------ */

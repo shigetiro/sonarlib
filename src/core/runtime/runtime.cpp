@@ -546,6 +546,13 @@ uint64_t Runtime::next_tick_deadline() const {
     return running() ? tick_clock_.next_deadline() : UINT64_MAX;
 }
 
+uint64_t Runtime::next_partition_deadline() const {
+    std::lock_guard lock(mutex_);
+    if (!running() || tick_clock_.paused())
+        return UINT64_MAX;
+    return std::min(retrace_clock_.next_deadline(), tick_clock_.next_deadline());
+}
+
 uint64_t Runtime::frame_time(uint64_t host_ns) const {
     std::lock_guard lock(mutex_);
     if (!running() || !clock_.is_virtual)

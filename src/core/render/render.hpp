@@ -67,6 +67,14 @@ struct Presented {
     uint32_t snap_counts[SL_SNAP_CAUSE_COUNT] = {};
 };
 
+// What blending a matched view's two cameras depends on alone: their eyes (the views' inverses) decomposed, and
+// their rotations' pair.
+struct CameraPair {
+    bool inverts = false; // both view matrices invert; when not, the present shows the current camera's view
+    Vec3 translation[2], scale[2];
+    SlerpPair rotation;
+};
+
 class Renderer {
   public:
     Renderer() = default;
@@ -237,6 +245,10 @@ class Renderer {
     Vector<uint8_t> xform_cause_;
     Vector<uint8_t> xform_relative_; // per current transform: matched as a joint, so it blends relative to its root
     Vector<uint32_t> view_match_;
+    // Per matched view, its cameras' pair, made at the pair's first present between 0 and 1, so a pair presented only
+    // at 0 or 1, as with interpolation off, makes none.
+    Vector<CameraPair> camera_pairs_;
+    bool cameras_paired_ = false;      // camera_pairs_ holds the pair matched_ names
     Vector<uint32_t> view_candidates_; // per view, for cut detection: uses of transforms its previous frame had
     Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};

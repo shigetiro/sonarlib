@@ -25,6 +25,8 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     vertex_color.frag.hlsl
 STORAGE_SOURCES
     blend.comp.hlsl
+    blend_motion.comp.hlsl
+    blend_motion_rows.comp.hlsl
     blend_rows.comp.hlsl
     mesh.frag.hlsl
     mesh.vert.hlsl

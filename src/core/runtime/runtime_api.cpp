@@ -412,6 +412,8 @@ void runtime_shutdown() { stop(state()); }
 
 uint64_t runtime_frame_time(uint64_t host_ns) { return state().runtime.frame_time(host_ns); }
 
+uint64_t runtime_next_partition_deadline() { return state().runtime.next_partition_deadline(); }
+
 bool runtime_is_tick_thread() { return state().runtime.is_tick_thread(); }
 
 } // namespace sonar

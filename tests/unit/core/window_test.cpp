@@ -542,6 +542,101 @@ TEST_CASE("window: a script's close is a quit") {
     sl_shutdown();
 }
 
+// Key presses waiting in SDL's queue, which a pump that drains empties.
+int queued_keys() { return SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP); }
+
+int shown() { return 1; }
+
+TEST_CASE("window: a pump drains near a partition's deadline") {
+    constexpr uint64_t ms = 1'000'000;
+    {
+        // The rule alone: pumps 1 ms apart toward a deadline at 200 ms drain from two intervals before it.
+        sonar::PumpRule rule;
+        CHECK(rule.drains(100 * ms, 200 * ms, false)); // the clock's first
+        for (uint64_t t = 101; t < 198; ++t)
+            CHECK(!rule.drains(t * ms, 200 * ms, false));
+        CHECK(rule.drains(198 * ms, 200 * ms, false));
+        CHECK(rule.drains(199 * ms, 200 * ms, false));
+        CHECK(rule.drains(200 * ms, 200 * ms, false)); // at the deadline
+        // A longer interval is taken at once: 50 ms after the last, a deadline 50 ms off drains; then it falls by
+        // an eighth a pump, and 20 pumps 1 ms apart later one 29 ms off does not.
+        CHECK(rule.drains(250 * ms, 300 * ms, false));
+        for (uint64_t t = 251; t <= 270; ++t)
+            (void)rule.drains(t * ms, 300 * ms, false);
+        CHECK(!rule.drains(271 * ms, 300 * ms, false));
+        CHECK(rule.drains(272 * ms, 300 * ms, true));    // asked
+        CHECK(rule.drains(273 * ms, UINT64_MAX, false)); // no partition due
+        CHECK(rule.drains(5 * ms, 300 * ms, false));     // the clock went back: a runtime started
+        CHECK(!rule.drains(6 * ms, 300 * ms, false));    // and the interval with it
+        rule.reset();
+        CHECK(rule.drains(7 * ms, 300 * ms, false));
+    }
+
+    // On the library's runtime, deterministic: its time moves only at the tick waits, so pumps between two are at
+    // one time and their interval falls.
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    rd.tick_rate = {60000, 1001};
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    sl_tick_info info{};
+    REQUIRE_EQ(sl_tick_wait(&info), SL_OK);
+    push_key(SDL_SCANCODE_SPACE, true);
+    CHECK_EQ(sl_window_pump(), SL_OK); // the runtime's clock is behind the host's: its first
+    CHECK_EQ(queued_keys(), 0);
+    // At the same time again, the next retrace a tick off: no drain, and the press waits in the queue.
+    push_key(SDL_SCANCODE_SPACE, false);
+    for (int i = 0; i < 4; ++i)
+        CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 1);
+    // A tick later the interval is a tick, and the next deadline within two: the first pump drains.
+    REQUIRE_EQ(sl_tick_wait(&info), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 0);
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ(sl_window_pump(), SL_OK);
+    push_key(SDL_SCANCODE_SPACE, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 1);
+    // The overlay shown: every pump drains.
+    {
+        const sonar::EventRoute route{[](const sl_ui_event&) { return 0; }, [] { return 0u; }, shown};
+        sonar::set_event_route(&route);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK_EQ(queued_keys(), 0);
+        push_key(SDL_SCANCODE_SPACE, false);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        CHECK_EQ(queued_keys(), 0);
+        sonar::set_event_route(nullptr);
+    }
+    push_key(SDL_SCANCODE_SPACE, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 1);
+    // The clock paused: nothing is due, and every pump drains.
+    sl_clock_pause();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 0);
+    push_key(SDL_SCANCODE_SPACE, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 0);
+    sl_clock_resume();
+    // The runtime stopped: likewise.
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ(sl_window_pump(), SL_OK);
+    push_key(SDL_SCANCODE_SPACE, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 1);
+    sl_runtime_stop();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 0);
+    push_key(SDL_SCANCODE_SPACE, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(queued_keys(), 0);
+    sl_shutdown();
+}
+
 TEST_CASE("window: events before the runtime are stamped 0") {
     start();
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);

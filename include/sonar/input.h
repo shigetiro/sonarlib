@@ -46,9 +46,11 @@
    Delivery. An event reaches its partition only if the main side reported it before the game side began that
    partition. In callback mode the runtime calls the loop's pump (sl_loop_desc) before anything due by then
    begins, so every event the platform delivered by a deadline is in that deadline's partition, at any
-   presentation rate. A game-thread main loop reports what its backend has before it waits for the next tick, so
-   the same holds for events the platform delivered by then; an event that arrives after its partition began
-   joins the next one. Recordings capture the partitions as they happened, so replays are exact either way. */
+   presentation rate. A game-thread main loop reports what its backend has before it waits for the next tick; the
+   window's pump drains at the last pump before a deadline (window.h, sl_window_pump), so the same holds for
+   events the platform delivered by then. An event that arrives after its partition began joins the next one, as
+   one can when a present stalls more than two of the pump's intervals just before a deadline. Recordings capture the
+   partitions as they happened, so replays are exact either way. */
 #ifndef SONAR_INPUT_H
 #define SONAR_INPUT_H
 

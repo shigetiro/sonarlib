@@ -212,8 +212,9 @@ class RenderSink {
                          const Pairing* pairing) = 0;
     // Before the renderer lets go of the frames the last present showed, holding its present lock: at the next
     // present on the main thread (kept false), which draws the target again, or at a latch on the game thread (kept
-    // true), after which the target still shows them. A sink that draws a present later than present() draws it
-    // here at the latest, and with kept, whatever of the target it still has to.
+    // true) that moves the pair past them, after which the target still shows them. A latch that keeps the pair, as
+    // when a present ran since the last submit, calls nothing. A sink that draws a present later than present()
+    // draws it here at the latest, and with kept, whatever of the target it still has to.
     virtual void release_shown(bool kept) { (void)kept; }
     // Draw the frame unpresented, resolved at alpha 1 from `current` alone, so its copies run (rendering.md,
     // Copies): a frame with copies replaced before any present showed it. The main thread at a present, after its

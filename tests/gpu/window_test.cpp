@@ -30,6 +30,7 @@
 #include <sonar/base/time.h>
 
 #include "render/gpu_sink.hpp"
+#include "render/render.hpp"
 #include "sl_test.hpp"
 
 #include <algorithm>
@@ -2311,6 +2312,40 @@ TEST_CASE("gpu window: the main target read or waited for between a present and 
             CHECK(straight[0] == straight[1]);
     }
     sonar::render::set_pass_switches(true, true);
+}
+
+TEST_CASE("gpu window: a latch draws a pass drawn straight again only when it lets go of the pass's frames") {
+    Library lib;
+    Library::start_render_at(passes_width, passes_height);
+    const sl_window window = virtual_window(128, 96);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const Passes scene;
+    scene.pass(window); // the pipelines
+    sonar::render::set_pass_switches(false, false);
+    scene.pass(window);
+    const std::vector<uint8_t> through = target_pixels();
+    sonar::render::set_pass_switches(true, true);
+    uint64_t sim_ns = 0;
+    // A present since the last submit: the latch keeps the pair it showed and draws nothing, and the target read
+    // after it is the pass, drawn again then from the frames still held.
+    sonar::render::PassCounts before = sonar::render::pass_counts();
+    scene.pass(window);
+    CHECK_EQ(counted_since(before).straight, 1u);
+    before = sonar::render::pass_counts();
+    sonar::render_tick_boundary(sim_ns += 16'000'000, true);
+    CHECK_EQ(counted_since(before).load_clears, 0u);
+    CHECK(target_pixels() == through);
+    CHECK_EQ(counted_since(before).load_clears, 1u);
+    // A submit since the last present: the latch moves the pair past the frames the pass drew, so it draws the pass
+    // again first, and the read after it draws nothing.
+    scene.pass(window);
+    scene.submit();
+    before = sonar::render::pass_counts();
+    sonar::render_tick_boundary(sim_ns += 16'000'000, true);
+    CHECK_EQ(counted_since(before).load_clears, 1u);
+    CHECK(target_pixels() == through);
+    CHECK_EQ(counted_since(before).load_clears, 1u);
+    scene.pass(window);
 }
 
 TEST_CASE("gpu window: a second window shows the main target a pass drawn straight left unwritten") {

@@ -695,7 +695,15 @@ void Renderer::tick(uint64_t sim_ns, bool latch) {
     if (!latch)
         return;
     std::lock_guard presenting(present_mutex_);
-    sink_->release_shown(true);
+    // The pair the last present showed is the two latest when a present ran since the last submit, and then the
+    // latch lets go of no frame, so the sink has nothing to draw first. latest_ is written on this thread alone.
+    bool moves;
+    {
+        std::lock_guard lock(mutex_);
+        moves = held_[0] != latest_[0] || held_[1] != latest_[1];
+    }
+    if (moves)
+        sink_->release_shown(true);
     std::lock_guard lock(mutex_);
     held_[0] = latest_[0];
     held_[1] = latest_[1];

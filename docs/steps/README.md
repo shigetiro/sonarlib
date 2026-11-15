@@ -94,6 +94,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16j | [The present's own work](m6-16j.md) |
 | 16k | [The tick's work](m6-16k.md) |
 | 16l to 16o | [The targets broken down again](m6-16l-to-16o.md), the overview |
+| 16l | [No main pass drawn again at a latch that keeps the pair](m6-16l.md) |
 
 ## Numbers before 2026-11-11
 

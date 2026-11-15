@@ -5,6 +5,7 @@
 
 #include <sonar/emu64/texture.h>
 
+#include <sonar/base/hash_map.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/gx/texture_cache.h>
 
@@ -13,9 +14,21 @@
 
 namespace sonar::emu64 {
 
+class StaticRanges; // compile.hpp
+
 struct Tile {
     sl_emu64_tile desc;
     uint64_t serial; // changes whenever desc does
+    // Its texels' hash, sl_hash64 of hashed_size bytes with seed 0, when its setup converted them into a buffer
+    // kept by content; hashed_size is 0 otherwise.
+    uint64_t texels_hash;
+    size_t hashed_size;
+};
+
+// The hash of texels in a static range, kept by their address until a write over them or a refresh.
+struct StaticTexels {
+    size_t size;
+    uint64_t hash;
 };
 
 // Entries big-endian, as formats/gx's decoder reads a palette.
@@ -117,6 +130,10 @@ struct sl_emu64_textures {
     sonar::Vector<sonar::emu64::Buffer> buffers;
     sonar::Vector<uint8_t> scratch; // where a setup converts before its buffer is found
     sonar::Vector<sonar::emu64::CopyTarget> targets;
+    // The static ranges, whose texels' hashes are kept by address in statics; none under validation.
+    const sonar::emu64::StaticRanges* ranges = nullptr;
+    bool validate = false;
+    sonar::HashMap<uint64_t, sonar::emu64::StaticTexels> statics;
 };
 
 namespace sonar::emu64 {
@@ -138,11 +155,17 @@ bool texture_block(sl_emu64_textures& textures, int tile, int n_tiles, uint32_t 
 void dirty_tiles(sl_emu64_textures& textures);
 
 // texconv_tile's conversion of the N64 texels at source, a row wd texels wide, from (0, 0) to (end_wd, end_ht), into
-// a buffer of size bytes kept by its content and the format, width and height GX reads it as. nullptr when out of
-// memory.
+// a buffer of size bytes kept by its content and the format, width and height GX reads it as, and its bytes' hash,
+// sl_hash64 with seed 0. nullptr when out of memory.
 const uint8_t* convert_texels(sl_emu64_textures& textures, uintptr_t source, uint32_t wd, uint32_t fmt, uint32_t siz,
                               uint32_t end_wd, uint32_t end_ht, uint32_t line_siz, size_t size, uint32_t format,
-                              uint32_t width, uint32_t height);
+                              uint32_t width, uint32_t height, uint64_t& hash);
+
+// The game wrote static data in [begin, end): the static texels' hashes kept over it are dropped.
+void forget_texels(sl_emu64_textures& textures, uintptr_t begin, uintptr_t end);
+
+// At a refresh: every static texels' hash is dropped.
+void forget_statics(sl_emu64_textures& textures);
 
 // rgba5551_to_rgb5a3.
 uint16_t rgba5551_to_rgb5a3(uint16_t rgba5551);

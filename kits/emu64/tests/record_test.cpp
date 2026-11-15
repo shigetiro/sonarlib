@@ -1,9 +1,10 @@
 // emu64's recorder (step 5) on the null sink: ids kept over two ticks, lighting, joints reused by their key, ids
 // outside owners, the counted cases, views, rectangles, an instance's textures section by section and the draws'
-// labels, and step 9b's parts and texture matrices' ids. Each expected value is worked by hand from emu64.c in the
-// Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init,
-// C_MTXOrtho, draw_rectangle and fill_rectangle) and the step's rules; the frame hash is the one value taken from a
-// run. The matrices hold small integers and halves, so each product is exact.
+// labels, step 9b's parts and texture matrices' ids, and step 16k's instance after a bigger one in the same task.
+// Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx,
+// dl_G_MOVEMEM, dl_G_MOVEWORD, dirty_check, emu64_init, C_MTXOrtho, draw_rectangle and fill_rectangle) and the step's
+// rules; the frame hash is the one value taken from a run. The matrices hold small integers and halves, so each
+// product is exact.
 #include <sonar/emu64/emu64.h>
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>
@@ -225,6 +226,42 @@ class Fixture {
     const void* (*memory)(void* user, uint32_t address, size_t size) = nullptr;
     void* memory_user = nullptr;
 };
+
+// A captured draw by what it draws: its triangles' vertices, combiner parameters, color and textures' content.
+struct Drawn {
+    std::vector<sl_capture_vertex> vertices;
+    sl_combiner_params params;
+    sl_vec4 color;
+    std::vector<uint64_t> textures;
+};
+
+std::vector<Drawn> drawn() {
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    std::vector<Drawn> out(capture->draw_count);
+    for (uint32_t d = 0; d < capture->draw_count; ++d) {
+        const sl_capture_draw& draw = capture->draws[d];
+        out[d].params = draw.params;
+        out[d].color = draw.color;
+        for (uint32_t t = 0; t < draw.texture_count; ++t)
+            out[d].textures.push_back(draw.textures[t].hash);
+    }
+    for (uint32_t t = 0; t < capture->triangle_count; ++t) {
+        const sl_capture_triangle& tri = capture->triangles[t];
+        REQUIRE(tri.draw < out.size());
+        for (uint32_t v = 0; v < tri.vertex_count; ++v)
+            out[tri.draw].vertices.push_back(tri.v[v]);
+    }
+    sl_capture_free(capture);
+    return out;
+}
+
+bool same(const Drawn& a, const Drawn& b) {
+    return a.vertices.size() == b.vertices.size() &&
+           std::memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(sl_capture_vertex)) == 0 &&
+           std::memcmp(&a.params, &b.params, sizeof a.params) == 0 &&
+           std::memcmp(&a.color, &b.color, sizeof a.color) == 0 && a.textures == b.textures;
+}
 
 uint64_t problems() {
     sl_render_stats s{};
@@ -1258,6 +1295,60 @@ TEST_CASE("kit emu64 record: instances' and frame meshes' texture matrices take 
 // through them: the joints and lights below 2^23, the instances' texture matrices to 2^23 + 2^22, the frame meshes'
 // to 2^24, and the instances and frame meshes themselves below 2^24 (record.cpp). So the paths are not each driven
 // to 2^22, 2^23 and 2^24 here.
+TEST_CASE("kit emu64 record: an instance after a bigger one in the same task draws as it does alone") {
+    Fixture f(SL_RENDER_CAPTURE_FRAMES);
+    const N64Mtx pp = n64(pp_rows), a = n64(a_rows), b = n64(b_rows), a2 = n64(a2_rows);
+    const Gfx env = gfx(cmd(0xFB), 0x55667788), blend = gfx(cmd(0xF9), 0x99AABBCC);
+    // Big: two joints, the captures of the loads under A and under B, and three sections. Small: one of each. Each
+    // sets every color it draws with before its first draw, so neither takes the other's.
+    const std::vector<Gfx> big = {
+        mtx(mv_load, a),
+        vtx(0, 3, S),
+        mtx(mv_load, b),
+        vtx(3, 3, S),
+        prim(0x10203040),
+        env,
+        blend,
+        tri1(0, 1, 2),              // section 0, joint 0
+        gfx(cmd(0xFB), 0x01020304), // G_SETENVCOLOR
+        tri1(3, 4, 5),              // section 1, joint 1
+        gfx(cmd(0xF9), 0x05060708), // G_SETBLENDCOLOR
+        tri1(0, 4, 2),              // section 2, both joints
+        end_dl,
+    };
+    const std::vector<Gfx> small = {mtx(mv_load, a2), vtx(0, 3, S), prim(0x10203040), env, blend,
+                                    tri1(0, 1, 2),    end_dl};
+    const std::vector<Gfx> big_alone = {mtx(proj_load, pp), call(big), end_dl};
+    const std::vector<Gfx> small_alone = {mtx(proj_load, pp), call(small), end_dl};
+    const std::vector<Gfx> mixed = {mtx(proj_load, pp), call(big), call(small), call(big), end_dl};
+    for (const std::vector<Gfx>* l : {&big, &small, &big_alone, &small_alone, &mixed})
+        f.add_static(*l);
+    f.add_static(S, 3);
+    sl_resolved_frame r;
+
+    check_counts(f.record(big_alone.data(), r));
+    const std::vector<Drawn> big_draws = drawn();
+    check_counts(f.record(small_alone.data(), r));
+    const std::vector<Drawn> small_draws = drawn();
+    REQUIRE_EQ(big_draws.size(), 3u);
+    REQUIRE_EQ(small_draws.size(), 1u);
+    CHECK(!same(big_draws[0], small_draws[0]));
+
+    // In one task, the recorder's joints, sections and texture transforms left from the big instance: the small one
+    // and the big one after it draw as each did alone.
+    const emu64::RecordCounts counts = f.record(mixed.data(), r);
+    check_counts(counts);
+    CHECK_EQ(counts.instances, 3u);
+    const std::vector<Drawn> mixed_draws = drawn();
+    REQUIRE_EQ(mixed_draws.size(), 7u);
+    for (uint32_t d = 0; d < 3; ++d) {
+        CHECK(same(mixed_draws[d], big_draws[d]));
+        CHECK(same(mixed_draws[4 + d], big_draws[d]));
+    }
+    CHECK(same(mixed_draws[3], small_draws[0]));
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit emu64 record: an ordinal past its range takes no id, refused, and a scope's count stops at its end") {
     // A count takes ordinals up to its range's end and stays there, so it never wraps back into the range.
     uint32_t count = (1u << 24) - 2;

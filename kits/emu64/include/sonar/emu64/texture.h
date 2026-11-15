@@ -83,11 +83,15 @@ SL_API int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const s
 /* Tile tile's texture as a native texture, for the draw's texture binding tile, which emu64's TEV stages read as
    texture map tile: its texels, through a CI format's palette, and its sampler. Returns 1, or 0, with out's texture
    the zero handle, which a combiner reads as white, for a tile without texels or when the render module refuses the
-   texture; out's sampler is the tile's even then, and zeroed for a tile past 7. */
+   texture; out's sampler is the tile's even then, and zeroed for a tile past 7. Texels are hashed once where they
+   cannot change unseen: a tile's setup that converted them keeps their hash, and texels in a static range of the
+   sl_emu64 these textures are part of keep theirs by address until sl_emu64_written covers them or
+   sl_emu64_refresh; others, and all under SL_EMU64_VALIDATE, are hashed at each frame's first bind. */
 SL_API int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out);
 
-/* Starts a new frame, once per frame emu64 draws: tiles read their texels again, textures nothing has bound for 30
-   frames are released, and so are converted texels no tile has held for 30 frames. */
+/* Starts a new frame, once per frame emu64 draws: tiles find their textures again, by the hashes kept for their
+   texels or by reading them (sl_emu64_bind_tile), textures nothing has bound for 30 frames are released, and so are
+   converted texels no tile has held for 30 frames. */
 SL_API void sl_emu64_textures_frame(sl_emu64_textures* textures);
 
 SL_EXTERN_C_END

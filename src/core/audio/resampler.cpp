@@ -5,8 +5,46 @@
 #include <numbers>
 #include <numeric>
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#define SL_RESAMPLER_SSE 1
+#endif
+
 namespace sonar::audio {
 namespace {
+
+#if defined(SL_RESAMPLER_SSE)
+// Four stereo outputs at once (audio.md, Output rate): two to a vector, left and right of one beside the other's,
+// so each lane is one output's channel, summed in tap order with the same single-precision multiply and add as the
+// scalar loop, which makes the sums the scalar loop's bit for bit.
+void stereo_block(const float* const firsts[4], const float (*weights)[Resampler::taps_per_side * 2], float* out) {
+    constexpr uint32_t width = Resampler::taps_per_side * 2;
+    const auto pair = [](const float* a, const float* b) {
+        return _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), reinterpret_cast<const __m64*>(a)),
+                            reinterpret_cast<const __m64*>(b));
+    };
+    __m128 sum01 = _mm_setzero_ps();
+    __m128 sum23 = _mm_setzero_ps();
+    for (uint32_t m = 0; m < width; m += 4) {
+        // (w0[m], w1[m], w0[m+1], w1[m+1]) and (w0[m+2], ...), each spread to (wa, wa, wb, wb) for a tap.
+        const __m128 low01 = _mm_unpacklo_ps(_mm_load_ps(weights[0] + m), _mm_load_ps(weights[1] + m));
+        const __m128 high01 = _mm_unpackhi_ps(_mm_load_ps(weights[0] + m), _mm_load_ps(weights[1] + m));
+        const __m128 low23 = _mm_unpacklo_ps(_mm_load_ps(weights[2] + m), _mm_load_ps(weights[3] + m));
+        const __m128 high23 = _mm_unpackhi_ps(_mm_load_ps(weights[2] + m), _mm_load_ps(weights[3] + m));
+        const __m128 w01[4] = {_mm_shuffle_ps(low01, low01, 0x50), _mm_shuffle_ps(low01, low01, 0xfa),
+                               _mm_shuffle_ps(high01, high01, 0x50), _mm_shuffle_ps(high01, high01, 0xfa)};
+        const __m128 w23[4] = {_mm_shuffle_ps(low23, low23, 0x50), _mm_shuffle_ps(low23, low23, 0xfa),
+                               _mm_shuffle_ps(high23, high23, 0x50), _mm_shuffle_ps(high23, high23, 0xfa)};
+        for (uint32_t t = 0; t < 4; ++t) {
+            const size_t at = size_t{m + t} * 2;
+            sum01 = _mm_add_ps(sum01, _mm_mul_ps(pair(firsts[0] + at, firsts[1] + at), w01[t]));
+            sum23 = _mm_add_ps(sum23, _mm_mul_ps(pair(firsts[2] + at, firsts[3] + at), w23[t]));
+        }
+    }
+    _mm_storeu_ps(out, sum01);
+    _mm_storeu_ps(out + 4, sum23);
+}
+#endif
 
 // The window's shape: about 80 dB down outside its main lobe.
 constexpr double kaiser_beta = 8.0;
@@ -84,32 +122,61 @@ uint32_t Resampler::process(const float* in, uint32_t frames, float* out) {
     std::memcpy(history_.data() + size_t{buffered_} * channels_, in, size_t{frames} * channels_ * sizeof(float));
     buffered_ += frames;
 
+    // Outputs in blocks of `block`, each output's sums still in tap order, so the result is the one-at-a-time sum's
+    // exactly while the block's sums run side by side.
+    constexpr uint32_t block = 4;
     uint32_t written = 0;
     while (position_ + taps_per_side < buffered_) {
-        // The weights for this fraction, between the two nearest rows.
-        const uint64_t scaled = uint64_t{fraction_} * phases;
-        const auto row = static_cast<uint32_t>(scaled / out_rate_);
-        const float blend = static_cast<float>(scaled % out_rate_) / static_cast<float>(out_rate_);
-        const float* r0 = table_.data() + size_t{row} * width;
-        const float* r1 = r0 + width;
-        float weights[width];
-        for (uint32_t m = 0; m < width; ++m)
-            weights[m] = r0[m] + (r1[m] - r0[m]) * blend;
-
-        const float* first = history_.data() + (position_ - (taps_per_side - 1)) * channels_;
-        for (uint32_t c = 0; c < channels_; ++c) {
-            float sum = 0.0f;
+        const float* firsts[block];
+        alignas(16) float weights[block][width];
+        uint32_t count = 0;
+        for (; count < block && position_ + taps_per_side < buffered_; ++count) {
+            // The weights for this fraction, between the two nearest rows.
+            const uint64_t scaled = uint64_t{fraction_} * phases;
+            const auto row = static_cast<uint32_t>(scaled / out_rate_);
+            const float blend = static_cast<float>(scaled % out_rate_) / static_cast<float>(out_rate_);
+            const float* r0 = table_.data() + size_t{row} * width;
+            const float* r1 = r0 + width;
             for (uint32_t m = 0; m < width; ++m)
-                sum += first[size_t{m} * channels_ + c] * weights[m];
-            out[size_t{written} * channels_ + c] = sum;
+                weights[count][m] = r0[m] + (r1[m] - r0[m]) * blend;
+            firsts[count] = history_.data() + (position_ - (taps_per_side - 1)) * channels_;
+            fraction_ += in_rate_;
+            while (fraction_ >= out_rate_) {
+                fraction_ -= out_rate_;
+                ++position_;
+            }
         }
-        ++written;
-
-        fraction_ += in_rate_;
-        while (fraction_ >= out_rate_) {
-            fraction_ -= out_rate_;
-            ++position_;
+        float* const frames_out = out + size_t{written} * channels_;
+#if defined(SL_RESAMPLER_SSE)
+        if (count == block && channels_ == 2) {
+            stereo_block(firsts, weights, frames_out);
+        } else
+#endif
+            if (count == block) {
+            for (uint32_t c = 0; c < channels_; ++c) {
+                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                for (uint32_t m = 0; m < width; ++m) {
+                    const size_t at = size_t{m} * channels_ + c;
+                    s0 += firsts[0][at] * weights[0][m];
+                    s1 += firsts[1][at] * weights[1][m];
+                    s2 += firsts[2][at] * weights[2][m];
+                    s3 += firsts[3][at] * weights[3][m];
+                }
+                frames_out[c] = s0;
+                frames_out[channels_ + c] = s1;
+                frames_out[size_t{2} * channels_ + c] = s2;
+                frames_out[size_t{3} * channels_ + c] = s3;
+            }
+        } else {
+            for (uint32_t k = 0; k < count; ++k)
+                for (uint32_t c = 0; c < channels_; ++c) {
+                    float sum = 0.0f;
+                    for (uint32_t m = 0; m < width; ++m)
+                        sum += firsts[k][size_t{m} * channels_ + c] * weights[k][m];
+                    frames_out[size_t{k} * channels_ + c] = sum;
+                }
         }
+        written += count;
     }
 
     // Keep only the frames from the oldest the next output needs.

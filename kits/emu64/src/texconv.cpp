@@ -82,7 +82,8 @@ uint16_t sonar::emu64::rgba5551_to_rgb5a3(uint16_t v) {
 
 const uint8_t* sonar::emu64::convert_texels(sl_emu64_textures& textures, uintptr_t source, uint32_t wd, uint32_t fmt,
                                             uint32_t siz, uint32_t end_wd, uint32_t end_ht, uint32_t line_siz,
-                                            size_t size, uint32_t format, uint32_t width, uint32_t height) {
+                                            size_t size, uint32_t format, uint32_t width, uint32_t height,
+                                            uint64_t& hash_out) {
     // What texconv_tile leaves unwritten reads 0.
     if (!textures.scratch.resize(size))
         return nullptr;
@@ -91,6 +92,7 @@ const uint8_t* sonar::emu64::convert_texels(sl_emu64_textures& textures, uintptr
     texconv_tile(reinterpret_cast<const uint8_t*>(source), converted, wd, fmt, siz, end_wd, end_ht, line_siz);
 
     const uint64_t hash = sl_hash64(converted, size, 0);
+    hash_out = hash;
     for (const Buffer& b : textures.buffers)
         if (b.hash == hash && b.format == format && b.width == width && b.height == height && b.size == size &&
             std::memcmp(b.bytes, converted, size) == 0)

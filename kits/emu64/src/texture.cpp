@@ -3,7 +3,10 @@
 // made native textures through formats/gx's texture cache.
 #include "texture.hpp"
 
+#include "compile.hpp"
+
 #include <sonar/base/endian.h>
+#include <sonar/base/hash.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/gx/texture_cache.h>
 
@@ -42,7 +45,7 @@ void release_target(const CopyTarget& t) {
 
 void blacken(sl_emu64_textures& textures) {
     for (Tile& t : textures.tiles)
-        t = {{black, 8, 4, SL_GX_TF_I8, SL_GX_CLAMP, SL_GX_CLAMP, 0, 0}, ++textures.serial};
+        t = {{black, 8, 4, SL_GX_TF_I8, SL_GX_CLAMP, SL_GX_CLAMP, 0, 0}, ++textures.serial, 0, 0};
 }
 
 } // namespace
@@ -92,9 +95,28 @@ int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const sl_emu64
         !sl_gx_texture_size(static_cast<sl_gx_texture_format>(desc->format), desc->width, desc->height) ||
         desc->wrap_s > 3 || desc->wrap_t > 3 || (is_ci(desc->format) && desc->palette >= SL_EMU64_PALETTES))
         return 0;
-    textures->tiles[tile] = {*desc, ++textures->serial};
+    textures->tiles[tile] = {*desc, ++textures->serial, 0, 0};
     return 1;
 }
+
+namespace {
+
+// The cache's texture for a tile's level: with the texels' hash its setup kept, or kept for a static range's texels,
+// the cache hashes them no more.
+sl_texture get_texture(sl_emu64_textures& textures, const sonar::emu64::Tile& tile, const sl_gx_texture& level) {
+    if (tile.hashed_size != 0 && tile.hashed_size == level.size)
+        return sl_gx_texture_cache_get_hashed(textures.cache, &level, tile.texels_hash);
+    const auto begin = reinterpret_cast<uintptr_t>(level.data);
+    if (textures.validate || !textures.ranges || !textures.ranges->find(begin, begin + level.size))
+        return sl_gx_texture_cache_get(textures.cache, &level, 1);
+    if (const sonar::emu64::StaticTexels* found = textures.statics.find(begin); found && found->size == level.size)
+        return sl_gx_texture_cache_get_hashed(textures.cache, &level, found->hash);
+    const uint64_t hash = sl_hash64(level.data, level.size, 0);
+    (void)textures.statics.insert_or_assign(begin, sonar::emu64::StaticTexels{level.size, hash});
+    return sl_gx_texture_cache_get_hashed(textures.cache, &level, hash);
+}
+
+} // namespace
 
 int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out) {
     sl_texture_binding unused;
@@ -134,7 +156,7 @@ int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_bi
                 level.tlut_format = SL_GX_TL_RGB5A3;
                 level.tlut_count = d.format == SL_GX_TF_CI4 ? 16u : SL_EMU64_PALETTE_ENTRIES;
             }
-            f.texture = sl_gx_texture_cache_get(textures->cache, &level, 1);
+            f.texture = get_texture(*textures, textures->tiles[tile], level);
         }
     }
     b.texture = f.texture;
@@ -155,6 +177,20 @@ void sl_emu64_textures_frame(sl_emu64_textures* textures) {
     }
     sl_gx_texture_cache_frame(textures->cache);
 }
+
+void sonar::emu64::forget_texels(sl_emu64_textures& textures, uintptr_t begin, uintptr_t end) {
+    Vector<uint64_t> forgotten;
+    for (auto entry : textures.statics) {
+        if (entry.key < end && begin < entry.key + entry.value.size && !forgotten.push_back(entry.key)) {
+            forget_statics(textures);
+            return;
+        }
+    }
+    for (const uint64_t key : forgotten)
+        textures.statics.erase(key);
+}
+
+void sonar::emu64::forget_statics(sl_emu64_textures& textures) { textures.statics.clear(); }
 
 sl_texture sonar::emu64::copy_target(sl_emu64_textures& textures, const void* texels, uint32_t width, uint32_t height,
                                      uint32_t format, uint32_t columns) {

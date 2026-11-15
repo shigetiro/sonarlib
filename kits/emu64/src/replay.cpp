@@ -227,13 +227,11 @@ Replay::Next Replay::pop_or_end(const sl_emu64_gfx*& at) {
 }
 
 Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
-    // The captures in the order of the operations they are taken at.
-    if (!snapshots_.resize(p.captures.size()) || !order_.resize(p.captures.size()))
+    // Every capture a model's joints read is taken before the model ends, so a snapshot left from another program
+    // is never read.
+    if (snapshots_.size() < p.captures.size() && !snapshots_.resize(p.captures.size()))
         return Next::failed;
-    for (uint32_t c = 0; c < order_.size(); ++c)
-        order_[c] = c;
-    std::sort(order_.begin(), order_.end(),
-              [&](uint32_t a, uint32_t b) { return p.captures[a].op < p.captures[b].op; });
+    const Vector<uint32_t>& order = p.capture_order;
     size_t capture = 0, next_model = 0;
     int64_t open = -1;
 
@@ -243,21 +241,22 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
             return Next::done;
         }
         ++operations_;
-        for (; capture < order_.size() && p.captures[order_[capture]].op == i; ++capture) {
-            const Capture& c = p.captures[order_[capture]];
-            snapshots_[order_[capture]] =
+        for (; capture < order.size() && p.captures[order[capture]].op == i; ++capture) {
+            const Capture& c = p.captures[order[capture]];
+            snapshots_[order[capture]] =
                 c.kind == CaptureKind::current
                     ? JointMatrices{position_stack_[top_], model_view_mtx_, address_stack_[top_]}
                     : JointMatrices{nonshared_position_, nonshared_normal_, nonshared_address_};
         }
         if (open >= 0 && p.models[static_cast<size_t>(open)].end_op == i) {
             const Model& m = p.models[static_cast<size_t>(open)];
-            if (!joints_.resize(m.joints.size()))
+            // Each of the model's joints is written before the instance reads it.
+            if (joints_.size() < m.joints.size() && !joints_.resize(m.joints.size()))
                 return Next::failed;
             for (size_t j = 0; j < m.joints.size(); ++j)
                 joints_[j] = snapshots_[m.joints[j]];
             visitor_->instance(*this, Instance{&p, static_cast<uint32_t>(open), joints_.data(),
-                                               static_cast<uint32_t>(joints_.size()), sections_.data(),
+                                               static_cast<uint32_t>(m.joints.size()), sections_.data(),
                                                section_textures_.data(), static_cast<uint32_t>(sections_.size())});
             open = -1;
         }

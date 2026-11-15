@@ -609,8 +609,11 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
         ++counts_.refused;
         return;
     }
-    if (!joints_.resize(in.joint_count) || !sections_.resize(in.section_count) ||
-        !texture_xforms_.resize(size_t{in.section_count} * 2))
+    // Grown, never shrunk: each joint and section is written below, and each texture transform read is written.
+    if ((joints_.size() < in.joint_count && !joints_.resize(in.joint_count)) ||
+        (sections_.size() < in.section_count && !sections_.resize(in.section_count)) ||
+        (texture_xforms_.size() < size_t{in.section_count} * 2 &&
+         !texture_xforms_.resize(size_t{in.section_count} * 2)))
         return;
 
     // Each joint's transform, recorded at its key's first appearance in the scope and reused after.

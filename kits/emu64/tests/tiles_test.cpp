@@ -1,13 +1,15 @@
 // emu64's tile commands and tile setup: the state each command keeps, block and tile loads of each N64 size
 // converted as texconv_tile does, palettes loaded and converted as dl_G_LOADTLUT loads them, the wrap modes and
 // sampling setup_texture_tile picks, Dolphin tiles, the setups that leave a tile as it was, converted texels kept by
-// content, and emu64_init's reset. Each expected value is worked by hand from emu64.c in the Animal Crossing
-// decompilation: source bytes count up from 0, so an expected group of four bytes names the source offset it is
-// read from.
+// content with their hash on the tile, and emu64_init's reset. Each expected value is worked by hand from emu64.c in
+// the Animal Crossing decompilation: source bytes count up from 0, so an expected group of four bytes names the source
+// offset it is read from.
 #include <sonar/emu64/texture.h>
 #include <sonar/sonar.h>
 
 #include <sonar/base/endian.h>
+#include <sonar/base/hash.h>
+#include <sonar/gx/texture_cache.h>
 
 #include "texture.hpp"
 
@@ -102,6 +104,23 @@ constexpr uint16_t swapped16[32] = {0, 1, 2, 3, 10, 11, 8,  9,  16, 17, 18, 19, 
 uint16_t entry(const sl_emu64_textures* t, uint32_t palette, uint32_t i) {
     return sl_load_be16(t->palettes[palette].entries + i * 2);
 }
+
+// sl_init and the null sink's render module for a test case that binds tiles; sl_shutdown at its end.
+class Library {
+  public:
+    Library() {
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "kit-emu64-tiles-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
 
 // The textures for one test case and the commands that feed them, destroyed at its end.
 class Rdp {
@@ -741,6 +760,54 @@ TEST_CASE("kit emu64 tiles: setups that convert to the same texels share a buffe
     CHECK(kept);
     sl_emu64_textures_frame(r.t);
     CHECK(r.t->buffers.empty());
+}
+
+TEST_CASE("kit emu64 tiles: a converted tile keeps its texels' hash, and binds the texture they hash to") {
+    Library library;
+    Rdp r;
+    const std::vector<uint8_t> a = ramp(64);
+    r.block(a.data(), {.fmt = I, .siz = B8, .line = 2}, 31);
+    r.setup(0);
+    const emu64::Tile& tile = r.t->tiles[0];
+    const sl_emu64_tile& d = tile.desc;
+    const auto format = static_cast<sl_gx_texture_format>(d.format);
+    const size_t size = sl_gx_texture_size(format, d.width, d.height);
+    REQUIRE(size != 0);
+    CHECK_EQ(tile.hashed_size, size);
+    CHECK_EQ(tile.texels_hash, sl_hash64(d.texels, size, 0));
+    // Bound, it is the texture the cache makes for its texels hashed again.
+    sl_gx_texture level{};
+    level.format = format;
+    level.width = d.width;
+    level.height = d.height;
+    level.data = d.texels;
+    level.size = size;
+    sl_texture_binding b;
+    REQUIRE_EQ(sl_emu64_bind_tile(r.t, 0, &b), 1);
+    CHECK_EQ(b.texture.id, sl_gx_texture_cache_get(r.t->cache, &level, 1).id);
+    // A tile set by the game keeps no hash: its texels are hashed at the bind, giving the same texture.
+    const sl_emu64_tile copy = d;
+    REQUIRE_EQ(sl_emu64_set_tile(r.t, 0, &copy), 1);
+    CHECK_EQ(tile.hashed_size, 0u);
+    sl_emu64_textures_frame(r.t);
+    sl_texture_binding again;
+    REQUIRE_EQ(sl_emu64_bind_tile(r.t, 0, &again), 1);
+    CHECK_EQ(again.texture.id, b.texture.id);
+
+    // A Dolphin tile points at the game's image, which may change: it keeps no hash.
+    std::vector<uint8_t> image(512);
+    r.command({settimg_dolphin(I, B8, 8, 4), 0}, image.data());
+    r.command({settile_dolphin(1, 0, SL_GX_CLAMP, SL_GX_CLAMP, 0, 0), 0});
+    r.setup(1);
+    REQUIRE_EQ(r.desc(1).texels, image.data());
+    CHECK_EQ(r.t->tiles[1].hashed_size, 0u);
+    // Nor does any tile after the reset.
+    r.block(a.data(), {.tile = 2, .fmt = I, .siz = B8, .line = 2}, 31);
+    r.setup(2);
+    REQUIRE(r.t->tiles[2].hashed_size != 0);
+    sl_emu64_textures_reset(r.t);
+    for (const emu64::Tile& t : r.t->tiles)
+        CHECK_EQ(t.hashed_size, 0u);
 }
 
 TEST_CASE("kit emu64 tiles: the reset blackens the tiles and zeroes the commands' state, keeping the palettes") {

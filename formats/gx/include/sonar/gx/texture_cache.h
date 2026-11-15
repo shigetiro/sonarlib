@@ -34,9 +34,13 @@ SL_API void sl_gx_texture_cache_destroy(sl_gx_texture_cache* cache);
 
 /* The native texture for count levels, of which it takes at most SL_GX_MAX_LEVELS: those before the first that is
    not half the last in each side, rounded down to 1, past 1 x 1, of another format or palette, or does not decode
-   whole to its target. Made once per content hash of their texels and palette. The zero handle when the first
-   level does not decode or the render module refuses the texture. */
+   whole to its target. Made once per content: a hash of their format and sizes, each level's texels' hash and the
+   palette. The zero handle when the first level does not decode or the render module refuses the texture. */
 SL_API sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count);
+/* As sl_gx_texture_cache_get for one level, whose texels' hash the caller has: sl_hash64 of the level's size bytes
+   with seed 0, as a caller keeps it for texels it holds unchanged. The texels are read only to make the texture. */
+SL_API sl_texture sl_gx_texture_cache_get_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
+                                                 uint64_t texels_hash);
 
 /* Starts a new frame: textures nothing has found for 30 frames are released. Once per frame drawn. */
 SL_API void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache);

@@ -4,7 +4,7 @@
 // decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
 // run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 12b
 // adds the anchor marker and the copy clear as a view of the whole display. Step 14b adds the port's memory for the
-// GX lists' copies.
+// GX lists' copies. Step 16k adds static texels' hashes, kept until a write over them or a refresh.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -115,6 +115,17 @@ const float v_rows[4][4] = {{0, -2, 0, 10}, {2, 0, 0, 20}, {0, 0, 2, 30}, {0, 0,
 const float a_rows[4][4] = {{1, 0, 0, 1}, {0, 1, 0, 2}, {0, 0, 1, 3}, {0, 0, 0, 1}};
 const float b_rows[4][4] = {{1, 0, 0, 5}, {0, 1, 0, 6}, {0, 0, 1, 7}, {0, 0, 0, 1}};
 
+// gsDPSetCombineLERP(TEXEL0, 0, SHADE, 0, 0, 0, 0, TEXEL0) in both cycles: each stage reads tile 0's texel.
+const Gfx modulate =
+    gfx(cmd(0xFC) | 1 << 20 | 4 << 15 | 7 << 12 | 7 << 9 | 1 << 5 | 4,
+        15u << 28 | 15u << 24 | 7u << 21 | 7u << 18 | 7u << 15 | 7u << 12 | 1u << 9 | 7u << 6 | 7u << 3 | 1u);
+// A Dolphin I8 image 16 x 4 (ht 0, wd 15), 64 bytes, set up in tile 0 for the triangles after it.
+constexpr size_t i8_bytes = 64;
+std::vector<Gfx> dolphin_i8(const uint8_t* image) {
+    return {gfx(cmd(0xFD) | 4 << 21 | 1 << 19 | 1 << 18 | 0 << 10 | 15, addr(image)), gfx(cmd(0xD2)),
+            gfx(cmd(0xF2) | 8 << 12 | 4, 0u << 24 | 132 << 12 | 32)};
+}
+
 // The matrices the lists below load, and a triangle's vertices.
 struct Scene {
     N64Mtx pp = n64(pp_rows), v = n64(v_rows), a = n64(a_rows), b = n64(b_rows);
@@ -124,6 +135,22 @@ struct Scene {
     // are static.
     std::vector<Gfx> triangle() const {
         return {mtx(proj_load, pp), mtx(proj_mul, v), mtx(mv_load, a), vtx(0, 3, verts.data()), tri1(0, 1, 2), end_dl};
+    }
+    // The triangle textured with image first, then, when given, again with image second: two draws.
+    std::vector<Gfx> textured(const uint8_t* first, const uint8_t* second = nullptr) const {
+        std::vector<Gfx> list = {modulate, gfx(cmd(0xD7) | 1)}; // G_TEXTURE on, tile 0
+        for (const Gfx& g : dolphin_i8(first))
+            list.push_back(g);
+        for (const Gfx& g :
+             {mtx(proj_load, pp), mtx(proj_mul, v), mtx(mv_load, a), vtx(0, 3, verts.data()), tri1(0, 1, 2)})
+            list.push_back(g);
+        if (second) {
+            for (const Gfx& g : dolphin_i8(second))
+                list.push_back(g);
+            list.push_back(tri1(0, 1, 2));
+        }
+        list.push_back(end_dl);
+        return list;
     }
 };
 
@@ -140,6 +167,14 @@ void task(sl_emu64* emu, const Gfx* list, sl_resolved_frame& r, float alpha = 1.
     sl_emu64_task(emu, frame, list);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+}
+
+// The texture each draw binds in slot 0, 0 for none.
+std::vector<uint32_t> bound(const sl_resolved_frame& r) {
+    std::vector<uint32_t> ids;
+    for (uint32_t d = 0; d < r.draw_count; ++d)
+        ids.push_back(r.draws[d].desc.texture_count ? r.draws[d].desc.textures[0].texture.id : 0u);
+    return ids;
 }
 
 sl_emu64_stats stats(const sl_emu64* emu) {
@@ -246,6 +281,89 @@ TEST_CASE("kit emu64: a changed static vertex draws stale until a refresh, and c
         CHECK(r.draws[0].desc.mesh.id != first);
         CHECK_EQ(problems(), 0u);
     }
+}
+
+TEST_CASE("kit emu64: static texels keep their hash until a write over them or a refresh, and not under validation") {
+    for (const uint32_t flags : {0u, SL_EMU64_VALIDATE}) {
+        Library library;
+        Emu e(flags);
+        Scene scene;
+        // Two images in one static range, a then b.
+        std::vector<uint8_t> images(2 * i8_bytes);
+        std::memset(images.data(), 0x10, i8_bytes);
+        std::memset(images.data() + i8_bytes, 0x20, i8_bytes);
+        const uint8_t* a = images.data();
+        const uint8_t* b = images.data() + i8_bytes;
+        const std::vector<Gfx> list = scene.textured(a, b);
+        add_static(e.emu, list);
+        add_static(e.emu, scene.verts);
+        add_static(e.emu, images);
+        sl_resolved_frame r;
+        task(e.emu, list.data(), r);
+        REQUIRE_EQ(r.draw_count, 2u);
+        const std::vector<uint32_t> first = bound(r);
+        REQUIRE(first[0] != 0u);
+        REQUIRE(first[1] != 0u);
+        CHECK(first[0] != first[1]);
+        task(e.emu, list.data(), r);
+        CHECK(bound(r) == first);
+
+        // a changed in place.
+        images[0] = 0x11;
+        task(e.emu, list.data(), r);
+        std::vector<uint32_t> now = bound(r);
+        if (flags == 0) {
+            // Stale until a write over it is reported; then a's texture is made again and b's kept.
+            CHECK(now == first);
+            sl_emu64_written(e.emu, a, a + 1);
+            task(e.emu, list.data(), r);
+            now = bound(r);
+        }
+        CHECK(now[0] != 0u);
+        CHECK(now[0] != first[0]);
+        CHECK(now[0] != first[1]);
+        CHECK_EQ(now[1], first[1]);
+        const uint32_t changed = now[0];
+
+        // a and b changed again in place; a write reported over a alone.
+        images[0] = 0x12;
+        images[i8_bytes] = 0x21;
+        sl_emu64_written(e.emu, a, a + i8_bytes);
+        task(e.emu, list.data(), r);
+        now = bound(r);
+        CHECK(now[0] != changed);
+        if (flags == 0) {
+            // b's hash is kept over a write beside it: stale until a refresh drops every static texels' hash.
+            CHECK_EQ(now[1], first[1]);
+            sl_emu64_refresh(e.emu);
+            task(e.emu, list.data(), r);
+            now = bound(r);
+        }
+        CHECK(now[1] != 0u);
+        CHECK(now[1] != first[1]);
+        CHECK_EQ(problems(), 0u);
+    }
+}
+
+TEST_CASE("kit emu64: texels outside every range are read again at each task") {
+    Library library;
+    Emu e;
+    Scene scene;
+    std::vector<uint8_t> loose(i8_bytes, 0x30);
+    const std::vector<Gfx> list = scene.textured(loose.data());
+    add_static(e.emu, list);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    task(e.emu, list.data(), r);
+    REQUIRE_EQ(r.draw_count, 1u);
+    const uint32_t first = bound(r)[0];
+    REQUIRE(first != 0u);
+    loose[0] = 0x31;
+    task(e.emu, list.data(), r);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK(bound(r)[0] != 0u);
+    CHECK(bound(r)[0] != first);
+    CHECK_EQ(problems(), 0u);
 }
 
 TEST_CASE("kit emu64: a list outside every range compiles transiently, and with models once a range holds it") {

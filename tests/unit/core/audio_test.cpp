@@ -1,7 +1,7 @@
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
-// that is the same every time. Also the output resampler, the polyphase weights, the Liberty tier, and the aux
-// buses and output modes.
+// that is the same every time. Also the output resampler and its outputs made four at a time, the polyphase
+// weights, the Liberty tier, and the aux buses and output modes.
 #include "audio/polyphase.hpp"
 #include "audio/resampler.hpp"
 
@@ -731,6 +731,23 @@ std::vector<float> resample(const std::vector<float>& in, uint32_t in_rate, uint
     return out;
 }
 
+// Resamples `in`, `channels` to a frame, in calls of `chunk` frames; each call makes at most `most` frames.
+std::vector<float> resample(const std::vector<float>& in, uint32_t channels, uint32_t in_rate, uint32_t out_rate,
+                            uint32_t chunk, uint32_t most) {
+    sonar::audio::Resampler resampler;
+    REQUIRE_EQ(resampler.init(in_rate, out_rate, channels, chunk), SL_OK);
+    std::vector<float> out;
+    std::vector<float> buffer(size_t{resampler.max_output()} * channels);
+    const size_t frames = in.size() / channels;
+    for (size_t at = 0; at < frames; at += chunk) {
+        const auto n_in = static_cast<uint32_t>(std::min<size_t>(chunk, frames - at));
+        const uint32_t n = resampler.process(in.data() + at * channels, n_in, buffer.data());
+        REQUIRE(n <= most);
+        out.insert(out.end(), buffer.data(), buffer.data() + size_t{n} * channels);
+    }
+    return out;
+}
+
 double rms(const std::vector<float>& samples, size_t from) {
     double sum = 0.0;
     for (size_t i = from; i < samples.size(); ++i)
@@ -790,6 +807,32 @@ TEST_CASE("the resampler stops what lies above the lower rate's Nyquist frequenc
     sonar::audio::Resampler resampler;
     CHECK_EQ(resampler.init(0, 48000, 2, 160), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(resampler.init(384000, 6000, 2, 160), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the resampler's outputs made four at a time are the ones it makes one at a time, bit for bit") {
+    // Noise from a fixed linear congruential generator, so each tap's weight meets a different sample.
+    uint32_t state = 12345;
+    const auto noise = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(static_cast<int32_t>(state >> 8) - (1 << 23)) / static_cast<float>(1 << 23);
+    };
+    const uint32_t outs[] = {44100, 48000};
+    for (uint32_t channels = 1; channels <= 3; ++channels) {
+        std::vector<float> in(size_t{3000} * channels);
+        for (float& sample : in)
+            sample = noise();
+        for (uint32_t out_rate : outs) {
+            // One input frame a call makes at most two outputs, below 32029 to 48000's ratio of 1.5: every output
+            // is made alone, as the loop made them before blocks of four.
+            const std::vector<float> alone = resample(in, channels, 32029, out_rate, 1, 2);
+            REQUIRE(alone.size() / channels > 2900 * size_t{out_rate} / 32029);
+            for (uint32_t chunk : {7u, 13u, 560u}) {
+                const std::vector<float> split = resample(in, channels, 32029, out_rate, chunk, ~0u);
+                REQUIRE_EQ(split.size(), alone.size());
+                CHECK(std::memcmp(split.data(), alone.data(), alone.size() * sizeof(float)) == 0);
+            }
+        }
+    }
 }
 
 TEST_CASE("the mix reaches the capture callback at the output rate") {

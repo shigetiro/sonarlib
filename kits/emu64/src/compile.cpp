@@ -662,7 +662,17 @@ Program::~Program() {
 
 bool compile(Program& program, const StaticRanges& ranges, const sl_emu64_gfx* list, bool texgen) {
     Compiler compiler(program, ranges);
-    return compiler.run(list, texgen);
+    if (!compiler.run(list, texgen) || !program.capture_order.resize(program.captures.size()))
+        return false;
+    for (uint32_t c = 0; c < program.capture_order.size(); ++c)
+        program.capture_order[c] = c;
+    // The index breaks ties, so the order is std::stable_sort's without the buffer it takes from the global operator
+    // new, which a port may give its game's heap (porting-model.md, Statically linked modules).
+    std::sort(program.capture_order.begin(), program.capture_order.end(), [&](uint32_t a, uint32_t b) {
+        const uint32_t op_a = program.captures[a].op, op_b = program.captures[b].op;
+        return op_a != op_b ? op_a < op_b : a < b;
+    });
+    return true;
 }
 
 uint64_t hash_ranges(const Program& program) {
@@ -719,8 +729,9 @@ bool ProgramCache::keep(uint64_t key, Program* program) {
         mem_delete(t);
         return false;
     }
-    for (size_t i = 0; i < n; ++i)
-        (void)t->commands.push_back(sl_emu64_gfx{gfx[i].w0, gfx[i].w1});
+    // As they lie, padding and all, so that a find compares them whole first.
+    (void)t->commands.resize(n); // reserved
+    std::memcpy(static_cast<void*>(t->commands.data()), gfx, n * sizeof *gfx);
     t->program = program;
     t->task = task_;
     if (!transient_programs_.try_emplace(key, t).inserted) {
@@ -769,8 +780,10 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         Transient* t = *found;
         const auto start = reinterpret_cast<uintptr_t>(list);
         bool same = ranges_.find(start, start + sizeof *list) == nullptr;
-        for (size_t i = 0; same && i < t->commands.size(); ++i)
-            same = list[i].w0 == t->commands[i].w0 && list[i].w1 == t->commands[i].w1;
+        // The same bytes are the same words; bytes that differ may differ in the padding alone.
+        if (same && std::memcmp(list, t->commands.data(), t->commands.size() * sizeof *list) != 0)
+            for (size_t i = 0; same && i < t->commands.size(); ++i)
+                same = list[i].w0 == t->commands[i].w0 && list[i].w1 == t->commands[i].w1;
         if (same) {
             ++transients_;
             t->task = task_;

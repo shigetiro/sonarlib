@@ -159,6 +159,7 @@ struct Program {
     Vector<Vertex> vertices; // the loads'
     Vector<Load> loads;
     Vector<Capture> captures;
+    Vector<uint32_t> capture_order; // the captures in the order of the operations they are taken at
     Vector<Model> models;
     Vector<Range> ranges; // what a static program read: its commands, then each load's vertices
     uintptr_t end = 0;    // past the last command read, a peeked one included

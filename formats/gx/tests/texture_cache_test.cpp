@@ -1,6 +1,8 @@
 // GX textures as native textures: the samplers GX's sampling maps to, one native texture per content of a texture's
-// levels and palette, the levels a texture takes, and textures released after 30 frames unfound. Native textures are
-// made through the null sink's render module.
+// levels and palette, the levels a texture takes, the hashed call's texture the plain call's, and textures released
+// after 30 frames unfound, found again by either call after others are released. Native textures are made through the
+// null sink's render module.
+#include <sonar/base/hash.h>
 #include <sonar/gx/texture_cache.h>
 #include <sonar/sonar.h>
 
@@ -257,6 +259,66 @@ TEST_CASE("gx texture cache: a texture takes the levels that halve down to 1 x 1
     sl_gx_texture_cache_destroy(nullptr);
 }
 
+TEST_CASE("gx texture cache: a level asked for with its texels' hash is the texture asked for without it") {
+    Library library;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    uint8_t a[32];
+    std::memcpy(a, black, 32);
+    const sl_gx_texture t = i8(a, 8, 4);
+    const uint64_t hash = sl_hash64(a, 32, 0);
+    // Plain first, then hashed; and hashed first, then plain, for other texels.
+    const sl_texture plain = sl_gx_texture_cache_get(cache, &t, 1);
+    REQUIRE(plain.id != 0);
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t, hash).id, plain.id);
+    a[0] = 0x11;
+    const uint64_t changed = sl_hash64(a, 32, 0);
+    const sl_texture hashed = sl_gx_texture_cache_get_hashed(cache, &t, changed);
+    CHECK(hashed.id != 0);
+    CHECK(hashed.id != plain.id);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, hashed.id);
+    CHECK_EQ(kept(), 2u);
+    // The hash is trusted: the old hash finds the old texture whatever the texels are now, and a hash no texels have
+    // makes another texture.
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t, hash).id, plain.id);
+    const sl_texture other = sl_gx_texture_cache_get_hashed(cache, &t, hash + 1);
+    CHECK(other.id != 0);
+    CHECK(other.id != plain.id);
+    CHECK(other.id != hashed.id);
+    CHECK_EQ(kept(), 3u);
+    // A CI level's palette is its content still: the same texels' hash with another palette is another texture.
+    const std::vector<uint8_t> indices(32, 1);
+    std::vector<uint8_t> p(512), q(512);
+    q[2] = 0x80;
+    sl_gx_texture ci{};
+    ci.format = SL_GX_TF_CI8;
+    ci.width = 8;
+    ci.height = 4;
+    ci.data = indices.data();
+    ci.size = 32;
+    ci.tlut = p.data();
+    ci.tlut_format = SL_GX_TL_RGB5A3;
+    ci.tlut_count = 256;
+    const uint64_t index_hash = sl_hash64(indices.data(), 32, 0);
+    const sl_texture with_p = sl_gx_texture_cache_get_hashed(cache, &ci, index_hash);
+    CHECK(with_p.id != 0);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &ci, 1).id, with_p.id);
+    ci.tlut = q.data();
+    const sl_texture with_q = sl_gx_texture_cache_get_hashed(cache, &ci, index_hash);
+    CHECK(with_q.id != 0);
+    CHECK(with_q.id != with_p.id);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &ci, 1).id, with_q.id);
+    // Nothing to take, or a CI level without a palette, is no texture.
+    ci.tlut = nullptr;
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &ci, index_hash).id, 0u);
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, nullptr, hash).id, 0u);
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(nullptr, &t, hash).id, 0u);
+    CHECK_EQ(kept(), 5u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gx_texture_cache_destroy(cache);
+    CHECK_EQ(kept(), 0u);
+}
+
 TEST_CASE("gx texture cache: a texture the render module refuses is not kept") {
     Library library;
     sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
@@ -298,6 +360,54 @@ TEST_CASE("gx texture cache: a texture nothing finds for 30 frames is released")
     }
     CHECK_EQ(kept(), 1u);
     sl_gx_texture_cache_frame(nullptr);
+    sl_gx_texture_cache_destroy(cache);
+    CHECK_EQ(kept(), 0u);
+}
+
+TEST_CASE("gx texture cache: textures kept while others are released are found by either call") {
+    Library library;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    // 12 textures, texel i in all 32 bytes of texture i; the odd ones are asked for every frame, the even ones once.
+    constexpr uint32_t count = 12;
+    std::vector<uint8_t> texels(32 * count);
+    sl_gx_texture t[count];
+    uint64_t hashes[count];
+    sl_texture made[count];
+    for (uint32_t i = 0; i < count; ++i) {
+        std::memset(texels.data() + 32 * i, static_cast<int>(i), 32);
+        t[i] = i8(texels.data() + 32 * i, 8, 4);
+        hashes[i] = sl_hash64(t[i].data, 32, 0);
+        made[i] = i % 3 == 0 ? sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i])
+                             : sl_gx_texture_cache_get(cache, &t[i], 1);
+        REQUIRE(made[i].id != 0);
+    }
+    CHECK_EQ(kept(), count);
+    for (int frame = 0; frame < 31; ++frame) {
+        sl_gx_texture_cache_frame(cache);
+        for (uint32_t i = 1; i < count; i += 2) {
+            CHECK_EQ(sl_gx_texture_cache_get(cache, &t[i], 1).id, made[i].id);
+            CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i]).id, made[i].id);
+        }
+    }
+    // The even ones went at the 31st frame, from among the kept ones; the odd ones are still found by either call, and
+    // an even one is made again under a new id.
+    CHECK_EQ(kept(), count / 2);
+    for (uint32_t i = 1; i < count; i += 2) {
+        CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i]).id, made[i].id);
+        CHECK_EQ(sl_gx_texture_cache_get(cache, &t[i], 1).id, made[i].id);
+    }
+    for (uint32_t i = 0; i < count; i += 2) {
+        const sl_texture again = i % 4 == 0 ? sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i])
+                                            : sl_gx_texture_cache_get(cache, &t[i], 1);
+        CHECK(again.id != 0);
+        for (uint32_t j = 0; j < count; ++j)
+            CHECK(again.id != made[j].id);
+        CHECK_EQ(sl_gx_texture_cache_get(cache, &t[i], 1).id, again.id);
+        CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i]).id, again.id);
+    }
+    CHECK_EQ(kept(), count);
+    CHECK_EQ(stats().problems, 0u);
     sl_gx_texture_cache_destroy(cache);
     CHECK_EQ(kept(), 0u);
 }

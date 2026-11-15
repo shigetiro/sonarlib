@@ -37,7 +37,9 @@ typedef struct sl_emu64 sl_emu64;
 /* The owner of part `part` of an owner (gfx.h, SL_EMU64_TAG_PART), by which a port forgets or snaps the part. */
 static inline uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_id_make(owner, part); }
 
-#define SL_EMU64_VALIDATE 0x1u /* every use of a program hashes its ranges again (step 4a) */
+/* SL_EMU64_VALIDATE: every use of a program hashes its ranges again (step 4a), and every frame's first bind of
+   static texels hashes them again (step 16k). */
+#define SL_EMU64_VALIDATE 0x1u
 
 typedef struct sl_emu64_stats {
     uint64_t compiles;   /* lists compiled, again included; a transient list kept with the same commands is not (16h) */
@@ -61,7 +63,8 @@ SL_API void sl_emu64_destroy(sl_emu64* emu);
 /* Lists and vertices in [begin, end) are static: the executable's read-only and initialized
    data, and each range emu64_texture_cache_data_entry_set registers. */
 SL_API void sl_emu64_static_range(sl_emu64* emu, const void* begin, const void* end);
-/* The game wrote static data in [begin, end): programs that read it compile again at their next use. */
+/* The game wrote static data in [begin, end): programs that read it compile again at their next use, and texels in
+   it are hashed again at their next bind. */
 SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
 /* emu64_init then emu64_taskstart: records the lists from gfx on into frame. */
 SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
@@ -83,7 +86,7 @@ SL_API void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z);
    sl_gx_dl_callbacks' memory gives them. Until it is set, every list is refused. */
 SL_API void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user, uint32_t address, size_t size),
                                 void* user);
-/* emu64_refresh: every program hashes its ranges again at its next use. */
+/* emu64_refresh: every program hashes its ranges again at its next use, and all static texels at their next bind. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);
 SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
 

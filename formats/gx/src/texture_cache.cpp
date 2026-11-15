@@ -3,6 +3,7 @@
 #include <sonar/gx/texture_cache.h>
 
 #include <sonar/base/hash.h>
+#include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 
@@ -46,6 +47,7 @@ uint32_t halved(uint32_t size, uint32_t level) { return size >> level > 1 ? size
 
 struct sl_gx_texture_cache {
     sonar::Vector<CachedTexture> textures;
+    sonar::HashMap<uint64_t, uint32_t> index; // a texture's hash, to its place in textures
     uint64_t frame = 0;
     sonar::Vector<uint8_t> decoded; // a texture's levels, decoded for sl_texture_create
 };
@@ -78,7 +80,11 @@ void sl_gx_texture_cache_destroy(sl_gx_texture_cache* cache) {
     sonar::mem_delete(cache);
 }
 
-sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count) {
+namespace {
+
+// The texture for count levels, as sl_gx_texture_cache_get makes it; known, when given, is the first level's texels'
+// hash, sl_hash64 of its size bytes with seed 0, which the caller has.
+sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count, const uint64_t* known) {
     if (!cache || !levels || count == 0)
         return {};
     if (count > SL_GX_MAX_LEVELS)
@@ -104,6 +110,7 @@ sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_textu
     if (n == 0)
         return {};
 
+    // The header, each level's texels' hash, then the palette.
     sl_hash_state state;
     sl_hash_reset(&state, texture_seed);
     const uint32_t header[6] = {static_cast<uint32_t>(first.format),
@@ -113,16 +120,18 @@ sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_textu
                                 static_cast<uint32_t>(target),
                                 first.tlut ? static_cast<uint32_t>(first.tlut_format) : 0u};
     sl_hash_update(&state, header, sizeof header);
+    uint64_t texels[SL_GX_MAX_LEVELS];
     for (uint32_t i = 0; i < n; ++i)
-        sl_hash_update(&state, levels[i].data, levels[i].size);
+        texels[i] = i == 0 && known ? *known : sl_hash64(levels[i].data, levels[i].size, 0);
+    sl_hash_update(&state, texels, sizeof texels[0] * n);
     if (first.tlut)
         sl_hash_update(&state, first.tlut, size_t{first.tlut_count} * 2);
     const uint64_t hash = sl_hash_digest(&state);
-    for (CachedTexture& t : cache->textures)
-        if (t.hash == hash) {
-            t.used = cache->frame;
-            return t.handle;
-        }
+    if (const uint32_t* found = cache->index.find(hash)) {
+        CachedTexture& t = cache->textures[*found];
+        t.used = cache->frame;
+        return t.handle;
+    }
 
     if (!cache->decoded.resize(total))
         return {};
@@ -139,11 +148,28 @@ sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_textu
     const sl_texture handle = sl_texture_create(&d);
     if (!handle.id)
         return {};
+    const auto place = static_cast<uint32_t>(cache->textures.size());
     if (!cache->textures.push_back({hash, handle, cache->frame})) {
         sl_texture_release(handle);
         return {};
     }
+    if (!cache->index.try_emplace(hash, place).value) {
+        cache->textures.pop_back();
+        sl_texture_release(handle);
+        return {};
+    }
     return handle;
+}
+
+} // namespace
+
+sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count) {
+    return get_levels(cache, levels, count, nullptr);
+}
+
+sl_texture sl_gx_texture_cache_get_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
+                                          uint64_t texels_hash) {
+    return get_levels(cache, level, 1, &texels_hash);
 }
 
 // The render module keeps a released texture until the frames that drew it are done with it.
@@ -153,10 +179,15 @@ void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache) {
     ++cache->frame;
     size_t kept = 0;
     for (size_t i = 0; i < cache->textures.size(); ++i) {
-        if (cache->frame - cache->textures[i].used > frames_kept)
-            sl_texture_release(cache->textures[i].handle);
-        else
-            cache->textures[kept++] = cache->textures[i];
+        const CachedTexture t = cache->textures[i];
+        if (cache->frame - t.used > frames_kept) {
+            sl_texture_release(t.handle);
+            cache->index.erase(t.hash);
+        } else {
+            if (kept != i)
+                *cache->index.find(t.hash) = static_cast<uint32_t>(kept);
+            cache->textures[kept++] = t;
+        }
     }
     (void)cache->textures.resize(kept); // shrinking cannot fail
 }

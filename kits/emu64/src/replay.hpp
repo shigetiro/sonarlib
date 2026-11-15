@@ -231,7 +231,6 @@ class Replay {
 
     // A program run's scratch.
     Vector<JointMatrices> snapshots_;
-    Vector<uint32_t> order_;
     Vector<JointMatrices> joints_;
     Vector<sl_emu64_draw_material> sections_;
     Vector<TileBindings> section_textures_;

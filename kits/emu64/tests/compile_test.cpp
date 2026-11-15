@@ -614,6 +614,10 @@ TEST_CASE("kit emu64 compile: loads by shared and nonshared vertices, under G_TE
         CHECK_EQ(p.captures[i].span, captures[i].span);
         CHECK_EQ(p.captures[i].op, captures[i].op);
     }
+    // First used in the order of their operations: replayed in the order they were made.
+    REQUIRE_EQ(p.capture_order.size(), 4u);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(p.capture_order[i], i);
     REQUIRE_EQ(p.models.size(), 1u);
     const emu64::Model& m = p.models[0];
     REQUIRE_EQ(m.joints.size(), 4u);
@@ -635,6 +639,36 @@ TEST_CASE("kit emu64 compile: loads by shared and nonshared vertices, under G_TE
     CHECK_EQ(p.operations[2].span, 1u);
     CHECK_EQ(p.operations[4].span, 2u);
     CHECK_EQ(p.operations[8].span, 3u);
+}
+
+TEST_CASE("kit emu64 compile: captures replay in the order of the operations they are taken at, not of first use") {
+    Library library;
+    emu64::StaticRanges ranges;
+    const std::vector<Vtx> verts = {shared(1), shared(2), nonshared(3)};
+    add_static(ranges, verts);
+    const std::vector<Gfx> list = {
+        vtx(0, 1, &verts[0]), // 0 load 0: S1 into entry 0, span 0
+        modelview,            // 1 span 1
+        vtx(1, 2, &verts[1]), // 2 load 1: S2 and N3 into entries 1 and 2, span 1
+        tri1(1, 2, 0),        // 3 shared group (S2): S2 by load 1's span-1 current capture, made first; N3 by the
+                              //   draw's span-1 current capture, the same one, taken at 2; S1 by load 0's span-0 one
+        end_dl,               // 4
+    };
+    add_static(ranges, list);
+    emu64::Program p;
+    build(p, ranges, list);
+    CHECK_EQ(p.counts.cpu_draws, 0u);
+    REQUIRE_EQ(p.captures.size(), 2u);
+    CHECK_EQ(static_cast<int>(p.captures[0].kind), static_cast<int>(emu64::CaptureKind::current));
+    CHECK_EQ(p.captures[0].span, 1u);
+    CHECK_EQ(p.captures[0].op, 2u);
+    CHECK_EQ(static_cast<int>(p.captures[1].kind), static_cast<int>(emu64::CaptureKind::current));
+    CHECK_EQ(p.captures[1].span, 0u);
+    CHECK_EQ(p.captures[1].op, 0u);
+    // Span 0's is taken first, at operation 0.
+    REQUIRE_EQ(p.capture_order.size(), 2u);
+    CHECK_EQ(p.capture_order[0], 1u);
+    CHECK_EQ(p.capture_order[1], 0u);
 }
 
 TEST_CASE("kit emu64 compile: each CPU draw case is counted") {

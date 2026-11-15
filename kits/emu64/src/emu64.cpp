@@ -11,6 +11,8 @@
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
 
+#include "texture.hpp"
+
 #include <cstdint>
 
 namespace {
@@ -70,6 +72,8 @@ sl_emu64* sl_emu64_create(uint32_t flags) {
         sonar::mem_delete(emu);
         return nullptr;
     }
+    emu->textures.textures->ranges = &emu->ranges;
+    emu->textures.textures->validate = (flags & SL_EMU64_VALIDATE) != 0;
     return emu;
 }
 
@@ -91,6 +95,7 @@ void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end) {
     if (!emu || !begin || !end || b >= e)
         return;
     emu->cache.mark_written(b, e);
+    forget_texels(*emu->textures.textures, b, e);
 }
 
 void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
@@ -174,8 +179,10 @@ void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user, uint32
 }
 
 void sl_emu64_refresh(sl_emu64* emu) {
-    if (emu)
+    if (emu) {
         emu->cache.rehash();
+        forget_statics(*emu->textures.textures);
+    }
 }
 
 void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out) {

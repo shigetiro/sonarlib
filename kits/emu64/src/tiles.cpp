@@ -159,12 +159,14 @@ void setup_texture_tile(sl_emu64_textures& textures, uint32_t t, uint32_t otherm
     uint32_t w = 0, h = 0;
     get_dol_wd_ht(st.siz, twd0, tht0, w, h);
     const void* converted = nullptr;
+    uint64_t hash = 0;
+    size_t size = 0;
     // A size GX cannot draw needs no texels: the tile stays as it was, as sl_emu64_set_tile leaves it.
     if (sl_gx_texture_size(static_cast<sl_gx_texture_format>(format), w, h) != 0) {
         // get_dol_tex_siz.
-        const size_t size = (size_t{w} * h << st.siz) / 2;
+        size = (size_t{w} * h << st.siz) / 2;
         converted =
-            convert_texels(textures, e.addr, width, st.fmt, st.siz, end_wd, end_ht, line_siz, size, format, w, h);
+            convert_texels(textures, e.addr, width, st.fmt, st.siz, end_wd, end_ht, line_siz, size, format, w, h, hash);
         if (!converted)
             return;
     }
@@ -172,9 +174,16 @@ void setup_texture_tile(sl_emu64_textures& textures, uint32_t t, uint32_t otherm
     const uint32_t wrap_s = wrap(w, st.cs, st.ms, c.settilesize[t].slen + 1u);
     const uint32_t wrap_t = wrap(h, st.ct, st.mt, c.settilesize[t].tlen + 1u);
     c.texture_info[t] = {orig, static_cast<uint16_t>(w), static_cast<uint16_t>(h), st.fmt, st.siz};
-    if (converted)
+    if (converted) {
         set_tile(textures, t, converted, w, h, format, wrap_s, wrap_t, st.fmt == G_IM_FMT_CI ? st.palette : 0,
                  othermode_high);
+        // The buffer's bytes stay as they are while a tile holds it.
+        Tile& tile = textures.tiles[t];
+        if (tile.desc.texels == converted) {
+            tile.texels_hash = hash;
+            tile.hashed_size = size;
+        }
+    }
 }
 
 // Reads count palette entries at addr, in the host's byte order, converted from RGBA5551 to RGB5A3 or as they are.

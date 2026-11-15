@@ -1,8 +1,8 @@
 // emu64's replay (step 4b): compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX,
 // section materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX
 // lists and view changes, step 5's owner markers and joints' G_MTX addresses, step 6j's G_SETCOMBINE as emu64's
-// rewrite of it, and step 9b's part markers. Each expected value is worked by
-// hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX,
+// rewrite of it, step 9b's part markers, and step 16k's instance after a bigger one. Each expected value is worked
+// by hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX,
 // set_position, setup_1tri_2tri_1quad, dl_G_CULLDL, guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL,
 // dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP, dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and
 // emu64_taskstart_r), never taken from a run.
@@ -947,4 +947,70 @@ TEST_CASE("kit emu64 replay: a transient list's G_SETCOMBINE runs as it is each 
         CHECK(same(r.draws[0].material, plain));
     }
     CHECK_EQ(f.cache.remembered_count(), size_t{0});
+}
+
+TEST_CASE("kit emu64 replay: an instance after a bigger one gives its own joints and sections, as it does alone") {
+    Fixture f;
+    const N64Mtx m1 = n64(m1_rows), m2 = n64(m2_rows), m3 = n64(m3_rows);
+    const Vtx loads[6] = {S[0], S[1], S[2], T[0], T[1], T[2]};
+    const Gfx prim = gfx(cmd(0xFA), 0x11223344), env = gfx(cmd(0xFB), 0x55667788), blend = gfx(cmd(0xF9), 0x99AABBCC);
+    // Big: two joints, the current capture of span 3 and NONSHARED's, and three sections. Small: one of each. Each
+    // loads its matrices and sets every color before its first draw, so neither takes the other's state.
+    const std::vector<Gfx> big = {
+        mtx(mv_load, m1),
+        mtx(mv_mul_push, m3),
+        pop_mtx(1),
+        vtx(0, 3, loads),
+        vtx(3, 3, loads + 3),
+        prim,
+        env,
+        blend,
+        tri1(0, 1, 2),              // section 0, the current capture
+        gfx(cmd(0xFB), 0x01020304), // G_SETENVCOLOR
+        tri1(3, 4, 5),              // section 1, NONSHARED's
+        gfx(cmd(0xF9), 0x05060708), // G_SETBLENDCOLOR
+        tri1(0, 1, 2),              // section 2
+        end_dl,
+    };
+    const std::vector<Gfx> small = {mtx(mv_load, m2), vtx(0, 3, loads), prim, env, blend, tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> mixed = {call(addr(big.data())), call(addr(small.data())), call(addr(big.data())), end_dl};
+    f.add_static(big);
+    f.add_static(small);
+    f.add_static(mixed);
+    f.add_static(loads, 6);
+
+    const auto same_instance = [](const Instance& a, const Instance& b) {
+        if (a.joints.size() != b.joints.size() || a.sections.size() != b.sections.size())
+            return false;
+        for (size_t j = 0; j < a.joints.size(); ++j)
+            if (std::memcmp(&a.joints[j].position, &b.joints[j].position, sizeof(sl_mat34)) != 0 ||
+                std::memcmp(&a.joints[j].normal, &b.joints[j].normal, sizeof(sl_mat34)) != 0 ||
+                a.joints[j].address != b.joints[j].address)
+                return false;
+        for (size_t s = 0; s < a.sections.size(); ++s)
+            if (!same(a.sections[s], b.sections[s]))
+                return false;
+        return true;
+    };
+
+    // Small on a fresh replay, then big, then small after it, its scratch left bigger; then all three in one task.
+    const Recorder small_first = f.run(small.data());
+    const Recorder big_alone = f.run(big.data());
+    const Recorder small_after = f.run(small.data());
+    const Recorder all = f.run(mixed.data());
+    REQUIRE_EQ(small_first.instances.size(), size_t{1});
+    REQUIRE_EQ(big_alone.instances.size(), size_t{1});
+    REQUIRE_EQ(small_after.instances.size(), size_t{1});
+    REQUIRE_EQ(all.instances.size(), size_t{3});
+    const Instance& s = small_first.instances[0];
+    const Instance& b = big_alone.instances[0];
+    CHECK_EQ(s.joints.size(), size_t{1});
+    CHECK_EQ(s.sections.size(), size_t{1});
+    CHECK_EQ(b.joints.size(), size_t{2});
+    CHECK_EQ(b.sections.size(), size_t{3});
+    CHECK_EQ(s.joints[0].address, addr(&m2));
+    CHECK(same_instance(small_after.instances[0], s));
+    CHECK(same_instance(all.instances[0], b));
+    CHECK(same_instance(all.instances[1], s));
+    CHECK(same_instance(all.instances[2], b));
 }

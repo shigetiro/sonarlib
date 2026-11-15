@@ -18,4 +18,6 @@ if(SONAR_BUILD_TESTS)
         # The combiner's and render state's tests reach the kit's own headers.
         target_include_directories(kit_emu64 PRIVATE src)
     endif()
+    # Its own executable: it replaces the global operator new, which is process-wide.
+    sl_add_test(kit_emu64_new TIER unit SOURCES tests/alloc_new_test.cpp LIBRARIES sonar::kit_emu64)
 endif()

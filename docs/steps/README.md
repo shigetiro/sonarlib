@@ -92,6 +92,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16i to 16k | [The targets broken down](m6-16i-to-16k.md), the overview |
 | 16i | [The draws' bindings (dropped)](m6-16i.md) |
 | 16j | [The present's own work](m6-16j.md) |
+| 16k | [The tick's work](m6-16k.md) |
 
 ## Numbers before 2026-11-11
 

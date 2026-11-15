@@ -90,6 +90,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16g | [Sampling](m6-16g.md) |
 | 16h | [The tick's repeated work](m6-16h.md) |
 | 16i to 16k | [The targets broken down](m6-16i-to-16k.md), the overview |
+| 16i | [The draws' bindings (dropped)](m6-16i.md) |
 
 ## Numbers before 2026-11-11
 

@@ -3222,8 +3222,9 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
     sl_draw_desc base[3];
     fig.draws(j, mapped, base);
 
-    // One instance per override, of section 0 alone, each followed by section 0's draw with that field changed.
-    constexpr uint32_t kinds = 7;
+    // One instance per override, of section 0 alone, each followed by section 0's draw with that field changed; the
+    // last marks the section order-independent, and the others mark none.
+    constexpr uint32_t kinds = 8;
     for (uint32_t k = 0; k < kinds; ++k) {
         sl_instance_section s[3]{};
         s[1].flags = s[2].flags = SL_SECTION_SKIP;
@@ -3247,9 +3248,13 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
             s[0].lights = want.lights = &light;
             s[0].light_count = want.light_count = 1;
             break;
-        default:
+        case 6:
             s[0].mesh = want.mesh = own;
             s[0].range = want.range = {0, 6};
+            break;
+        default:
+            s[0].flags = SL_SECTION_ORDER_INDEPENDENT;
+            want.flags |= SL_DRAW_ORDER_INDEPENDENT;
             break;
         }
         sl_instance_desc id = instance_desc(model, j);
@@ -3272,6 +3277,9 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
     REQUIRE_EQ(r.draw_count, 2 * kinds + 6);
     for (uint32_t k = 0; k < kinds; ++k)
         CHECK(same_draw(r.draws[2 * k], r.draws[2 * k + 1]));
+    for (uint32_t k = 0; k < kinds; ++k)
+        CHECK_EQ(r.draws[2 * k].desc.flags & SL_DRAW_ORDER_INDEPENDENT,
+                 k == kinds - 1 ? SL_DRAW_ORDER_INDEPENDENT : 0u);
     for (uint32_t i = 0; i < 3; ++i)
         CHECK(same_draw(r.draws[2 * kinds + i], r.draws[2 * kinds + 3 + i]));
 }
@@ -4150,6 +4158,83 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
     for (uint32_t i = 0; i < 3; ++i) {
         CHECK_EQ(order[10 + i], in_b[i]);
         CHECK_EQ(batch[10 + i], 1u);
+    }
+}
+
+TEST_CASE(
+    "an order-independent run is grouped by material and textures, the groups in the order of their first draws") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material ma = make_material(), mb = make_material(), mc = make_material();
+    const sl_texture t1 = make_texture(), t2 = make_texture();
+    REQUIRE(mesh.id);
+    REQUIRE(ma.id);
+    REQUIRE(mb.id);
+    REQUIRE(mc.id);
+    REQUIRE(t1.id);
+    REQUIRE(t2.id);
+    REQUIRE((ma.id != mb.id && mb.id != mc.id && ma.id != mc.id));
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 world = place(0, 0, 0), elsewhere = place(4, 0, 0);
+    const sl_xform x = sl_xform_set(f, 0, &world, 0), y = sl_xform_set(f, 0, &elsewhere, 0);
+    const sl_texture_binding b1 = binding(t1), b2 = binding(t2);
+    // A draw of a material, with a texture or none, at x or y, which never part a batch, or in another color.
+    auto record = [&](sl_material material, const sl_texture_binding* texture, bool at_y, bool colored) {
+        sl_draw_desc d = draw_desc(mesh, material, at_y ? &y : &x, 1);
+        d.flags = SL_DRAW_ORDER_INDEPENDENT;
+        d.textures = texture;
+        d.texture_count = texture ? 1 : 0;
+        if (colored)
+            d.color.x = 0.5f;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    };
+    // Four groups, interleaved: B (0, 4, 6), A with t1 (1, 3, 8), C (2, 7), A with t2 (5).
+    record(mb, nullptr, false, false); // 0
+    record(ma, &b1, false, false);     // 1
+    record(mc, nullptr, false, false); // 2
+    record(ma, &b1, true, false);      // 3: one state with 1
+    record(mb, nullptr, false, true);  // 4
+    record(ma, &b2, false, false);     // 5: A, but another texture
+    record(mb, nullptr, true, false);  // 6: one state with 0
+    record(mc, nullptr, true, false);  // 7: one state with 2
+    record(ma, &b1, false, true);      // 8
+    REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // which waits for the frame to be prepared
+    CHECK_EQ(stats().problems, 0u);
+
+    REQUIRE_EQ(f->view_first[1], 9u);
+    const uint32_t* order = f->order.data();
+    const uint32_t* batch = f->batch.data();
+    // Each group's draws at its place: the draws of one state a batch, by index, and the group's other draw on its
+    // own, before or after it as their states' hashes fall.
+    struct Group {
+        uint32_t first, size, pair[2], single;
+    };
+    const Group groups[4] = {{0, 3, {0, 6}, 4}, {3, 3, {1, 3}, 8}, {6, 2, {2, 7}, UINT32_MAX}, {8, 1, {5, 5}, 5}};
+    for (const Group& g : groups) {
+        uint32_t k = g.first;
+        if (g.size == 1) {
+            CHECK_EQ(order[k], g.single);
+            CHECK_EQ(batch[k], 1u);
+            continue;
+        }
+        if (g.size == 3 && order[k] == g.single) {
+            CHECK_EQ(batch[k], 1u);
+            ++k;
+        }
+        CHECK_EQ(order[k], g.pair[0]);
+        CHECK_EQ(order[k + 1], g.pair[1]);
+        CHECK_EQ(batch[k], 2u);
+        k += 2;
+        if (g.size == 3 && k < g.first + g.size) {
+            CHECK_EQ(order[k], g.single);
+            CHECK_EQ(batch[k], 1u);
+        }
     }
 }
 

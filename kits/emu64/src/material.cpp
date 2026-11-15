@@ -635,6 +635,13 @@ int sl_emu64_material(sl_emu64_materials* m, uint32_t draw, uint32_t tile, sl_em
     sl_material_desc desc = m->render.material;
     desc.alpha_cutoff = 0.0f;
     desc.depth_offset = draw == SL_EMU64_DRAW_TRIANGLES ? decal_depth_offset(*m) : 0.0f;
+    // Triangles that draw the same in any order among others like them: each fragment lands only where it is
+    // nearer, and none writes alpha, which emu64's special decals read (rendering.md, Ordering).
+    constexpr uint32_t writes = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | SL_MATERIAL_NO_COLOR_WRITE |
+                                SL_MATERIAL_NO_ALPHA_WRITE;
+    out->order_independent = draw == SL_EMU64_DRAW_TRIANGLES && (m->othermode_low & ZMODE_DEC) != ZMODE_DEC &&
+                             desc.blend == SL_BLEND_OPAQUE && (desc.flags & writes) == SL_MATERIAL_NO_ALPHA_WRITE &&
+                             desc.depth_compare == SL_DEPTH_LESS && desc.depth_offset == 0.0f;
     desc.debug_name = "emu64";
     desc.combiner = &combiner;
     if (m->last_valid && same_desc(desc, m->last_desc) &&

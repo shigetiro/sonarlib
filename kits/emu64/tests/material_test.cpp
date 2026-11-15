@@ -171,7 +171,9 @@ class Materials {
 // gbi.h's texture filter, G_TEXTURE_GEN, and the decal bits of othermode low and the geometry mode.
 constexpr uint32_t G_TF_BILERP = 0x2000, G_TEXTURE_GEN = 0x40000;
 constexpr uint32_t ZMODE_DEC = 0xC00, G_ZBUFFER = 0x1, G_DECAL_GEQUAL = 0x10, G_DECAL_EQUAL = 0x20,
-                   G_DECAL_ALWAYS = 0x30;
+                   G_DECAL_ALWAYS = 0x30, G_DECAL_SPECIAL = 0x40;
+// gbi.h's othermode low bits that blend.
+constexpr uint32_t IM_RD = 0x40, FORCE_BL = 0x4000;
 
 // G_TEXTURE's w0: on, with tile and level.
 constexpr uint32_t texture(uint32_t tile, uint32_t level = 0) { return 0xD7u << 24 | level << 11 | tile << 8 | 1; }
@@ -641,6 +643,43 @@ TEST_CASE("kit emu64 materials: a decal's depth offset") {
     CHECK_EQ(offset(0x800, G_ZBUFFER), 0.0f);
     CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER, SL_EMU64_DRAW_FILL_RECTANGLE), 0.0f);
     CHECK_EQ(offset(ZMODE_DEC, G_ZBUFFER, SL_EMU64_DRAW_TEXTURE_RECTANGLE), 0.0f);
+}
+
+TEST_CASE("kit emu64 materials: the draws marked order-independent") {
+    Library library;
+    Materials t;
+    const auto marked = [&](uint32_t othermode_low, uint32_t geometry_mode, uint32_t draw = SL_EMU64_DRAW_TRIANGLES) {
+        sl_emu64_set_othermode_low(t.m, othermode_low);
+        sl_emu64_set_geometry_mode(t.m, geometry_mode);
+        return t.draw(draw).order_independent;
+    };
+    // emu64_init's state tests and writes no depth.
+    CHECK_EQ(t.draw().order_independent, 0);
+    // Opaque triangles that test depth LESS and write it and color, and not alpha: emu64's opaque 3D.
+    CHECK_EQ(marked(Z_CMP | Z_UPD, G_ZBUFFER), 1);
+    CHECK_EQ(t.desc.depth_compare, SL_DEPTH_LESS);
+    CHECK_EQ(t.desc.flags, SL_MATERIAL_NO_ALPHA_WRITE);
+    CHECK_EQ(marked(Z_CMP | Z_UPD, G_ZBUFFER | G_CULL_BACK), 1);
+    // The depth test or write off.
+    CHECK_EQ(marked(Z_CMP, G_ZBUFFER), 0);
+    CHECK_EQ(marked(Z_UPD, G_ZBUFFER), 0);
+    CHECK_EQ(marked(0, G_ZBUFFER), 0);
+    // A decal under each of ZMODE_DEC's compares.
+    for (const uint32_t decal : {0u, G_DECAL_GEQUAL, G_DECAL_EQUAL, G_DECAL_ALWAYS})
+        CHECK_EQ(marked(ZMODE_DEC | Z_CMP | Z_UPD, G_ZBUFFER | decal), 0);
+    // The special decal that writes alpha alone, and the one that blends by the destination's alpha.
+    CHECK_EQ(marked(ZMODE_DEC | Z_CMP, G_ZBUFFER | G_DECAL_GEQUAL | G_DECAL_SPECIAL), 0);
+    CHECK_EQ(t.desc.flags & (SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE), SL_MATERIAL_NO_COLOR_WRITE);
+    CHECK_EQ(marked(ZMODE_DEC | Z_CMP, G_ZBUFFER | G_DECAL_SPECIAL), 0);
+    CHECK(t.desc.blend != SL_BLEND_OPAQUE);
+    // A blended mode.
+    CHECK_EQ(marked(Z_CMP | Z_UPD | IM_RD | FORCE_BL, G_ZBUFFER), 0);
+    CHECK(t.desc.blend != SL_BLEND_OPAQUE);
+    // Rectangles, in the mode that marks triangles.
+    CHECK_EQ(marked(Z_CMP | Z_UPD, G_ZBUFFER, SL_EMU64_DRAW_FILL_RECTANGLE), 0);
+    CHECK_EQ(marked(Z_CMP | Z_UPD, G_ZBUFFER, SL_EMU64_DRAW_TEXTURE_RECTANGLE), 0);
+    // And triangles again.
+    CHECK_EQ(marked(Z_CMP | Z_UPD, G_ZBUFFER), 1);
 }
 
 TEST_CASE("kit emu64 materials: a decal's offset is part of its material") {

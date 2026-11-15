@@ -1215,6 +1215,9 @@ SL_API sl_model sl_model_create(const sl_model_desc* desc);
 SL_API void sl_model_release(sl_model model);
 
 #define SL_SECTION_SKIP 0x1u /* sl_instance_section.flags: the section draws nothing */
+/* sl_instance_section.flags: the section's draw is order-independent (SL_DRAW_ORDER_INDEPENDENT), for a section
+   whose state the instance gives, as its material, decides it */
+#define SL_SECTION_ORDER_INDEPENDENT 0x2u
 
 /* What one instance changes of one section: each field left 0 or NULL keeps the section's. */
 typedef struct sl_instance_section {

@@ -174,13 +174,14 @@ struct sl_frame {
     sonar::Vector<sonar::render::InstanceKey> instance_sorted;
     uint32_t instance_sorted_count = 0;
     // The order sinks draw in (rendering.md, Ordering): draw indices, each view's in turn. view_first[v] is view v's
-    // first, and view_first[view_count] one past the last. Each run of order-independent draws is grouped so draws
-    // that differ only in their transforms and anchor are next to each other, as a batch; batch[k] is the length of
-    // the batch at position k, 1 for any other draw, and is set only at a batch's first position.
+    // first, and view_first[view_count] one past the last. Each run of order-independent draws is grouped by material
+    // and textures, and within a group draws that differ only in their transforms and anchor are next to each other,
+    // as a batch; batch[k] is the length of the batch at position k, 1 for any other draw, and is set only at a
+    // batch's first position.
     sonar::Vector<uint32_t> order;
     sonar::Vector<uint32_t> batch;
     sonar::Vector<uint32_t> view_first;
-    sonar::Vector<sonar::render::IdIndex> draw_keys; // while ordering: a hash of each draw's state, for sorting
+    sonar::Vector<sonar::render::IdIndex> draw_keys; // while ordering: each draw's sort key
     sonar::Vector<uint8_t> draw_ok; // per draw, from the sink: its mesh, material, textures and range passed the checks
     sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;

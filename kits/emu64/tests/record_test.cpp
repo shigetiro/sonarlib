@@ -1217,6 +1217,32 @@ TEST_CASE("kit emu64 record: each section of an instance draws with the textures
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit emu64 record: an instance's sections and frame draws carry their materials' order-independent mark") {
+    Fixture f;
+    // G_RDPSETOTHERMODE with othermode low Z_CMP | Z_UPD: opaque, testing depth LESS and writing it, as the kit marks;
+    // then with 0: no depth.
+    const Gfx depth = gfx(cmd(0xEF), 0x10 | 0x20), no_depth = gfx(cmd(0xEF), 0);
+    // A model of two sections, one in each mode, and a CPU draw of each.
+    const std::vector<Gfx> model = {depth, vtx(0, 3, S), tri1(0, 1, 2), no_depth, tri1(0, 1, 2), end_dl};
+    const std::vector<Gfx> transient = {depth, vtx(0, 3, S), tri1(0, 1, 2), no_depth, tri1(0, 1, 2), end_dl};
+    const N64Mtx pp = n64(pp_rows), b = n64(b_rows);
+    const std::vector<Gfx> list = {mtx(proj_load, pp), mtx(mv_load, b), call(model), call(transient), end_dl};
+    f.add_static(model);
+    f.add_static(S, 3);
+    f.add_static(list);
+    sl_resolved_frame r;
+    check_counts(f.record(list.data(), r));
+    // The instance's two sections, then two frame meshes' draws.
+    CHECK_EQ(r.frame_mesh_count, 2u);
+    REQUIRE_EQ(r.draw_count, 4u);
+    const uint32_t marks[4] = {SL_DRAW_ORDER_INDEPENDENT, 0, SL_DRAW_ORDER_INDEPENDENT, 0};
+    for (uint32_t d = 0; d < 4; ++d)
+        CHECK_EQ(r.draws[d].desc.flags & SL_DRAW_ORDER_INDEPENDENT, marks[d]);
+    CHECK_EQ(r.draws[0].desc.xform_count, 1u);
+    CHECK_EQ(r.draws[2].desc.xform_count, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit emu64 record: instances' and frame meshes' texture matrices take ids apart, in their owner's prefix") {
     Fixture f;
     // The textured model of the case above: two sections, each reading generator 0 through its texture matrix.

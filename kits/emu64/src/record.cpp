@@ -573,6 +573,7 @@ bool Recorder::frame_draw(const sl_mesh_desc& desc, uint64_t id, uint32_t ordina
     d.material = m.material;
     d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
     d.cls = SL_DRAW_CLASS_UNKNOWN;
+    d.flags = m.order_independent ? SL_DRAW_ORDER_INDEPENDENT : 0;
     d.textures = textures.count != 0 ? textures.bindings : nullptr;
     d.texture_count = textures.count;
     d.combiner_params = &m.params;
@@ -665,6 +666,7 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
             continue;
         }
         const TileBindings& textures = in.textures[i];
+        out.flags = m.order_independent ? SL_SECTION_ORDER_INDEPENDENT : 0;
         out.material = m.material;
         out.combiner_params = &m.params;
         out.textures = textures.count != 0 ? textures.bindings : nullptr;

@@ -237,6 +237,8 @@ sl_draw_desc section_draw(const Model& model, uint32_t s, const sl_instance_desc
     if (!desc.sections)
         return d;
     const sl_instance_section& o = desc.sections[s];
+    if (o.flags & SL_SECTION_ORDER_INDEPENDENT)
+        d.flags |= SL_DRAW_ORDER_INDEPENDENT;
     if (o.mesh.id) {
         d.mesh = o.mesh;
         d.range = o.range;
@@ -320,8 +322,19 @@ uint64_t state_hash(const sl_draw_desc& d) {
     return h;
 }
 
-// The frame's drawing order (frame.hpp, order). Each run of order-independent draws is sorted by a hash of their
-// state, then by index, so draws of one state are next to each other and every host orders them alike.
+// A hash of a draw's material and its textures with their samplers: the draws of one bind one material's pipelines
+// and the same textures.
+uint64_t material_hash(const sl_draw_desc& d) {
+    uint64_t h = sl_hash64(&d.material.id, sizeof d.material.id, 0);
+    if (d.texture_count)
+        h = sl_hash64(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+    return h;
+}
+
+// The frame's drawing order (frame.hpp, order). Each run of order-independent draws is grouped by material and
+// textures, the groups in the order of their first draws, and each group's draws are sorted by a hash of their
+// state, then by index: a group binds its pipeline and textures once, draws of one state are next to each other, the
+// groups keep the game's order, and every host orders them alike.
 void order_draws(Frame& f) {
     uint32_t* first = f.view_first.data();
     uint32_t* order = f.order.data();
@@ -353,11 +366,26 @@ void order_draws(Frame& f) {
             uint32_t end = k + 1;
             while (end < first[v + 1] && independent(end))
                 ++end;
-            for (uint32_t j = k; j < end; ++j)
-                keys[j] = {state_hash(f.draws[order[j]].desc), order[j]};
-            std::sort(keys + k, keys + end, before);
-            for (uint32_t j = k; j < end; ++j)
-                order[j] = keys[j].index;
+            if (end - k > 1) {
+                // The groups, by material and textures, then index, so each group's first draw leads it.
+                for (uint32_t j = k; j < end; ++j)
+                    keys[j] = {material_hash(f.draws[order[j]].desc), order[j]};
+                std::sort(keys + k, keys + end, before);
+                // Then by the group's first draw, the top half of the state's hash and index. Two states whose
+                // hashes share that half go by index among each other, which can part a batch, never change a pixel.
+                for (uint32_t a = k; a < end;) {
+                    uint32_t b = a + 1;
+                    while (b < end && keys[b].id == keys[a].id)
+                        ++b;
+                    const uint64_t group = uint64_t{keys[a].index} << 32;
+                    for (uint32_t j = a; j < b; ++j)
+                        keys[j].id = group | state_hash(f.draws[keys[j].index].desc) >> 32;
+                    a = b;
+                }
+                std::sort(keys + k, keys + end, before);
+                for (uint32_t j = k; j < end; ++j)
+                    order[j] = keys[j].index;
+            }
             while (k < end) {
                 uint32_t n = 1;
                 while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc))

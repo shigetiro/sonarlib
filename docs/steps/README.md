@@ -79,7 +79,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 15a | [Specialized pipelines in the pipeline list](m6-15a.md) |
 | 15b | [Dynamic resolution](m6-15b.md) |
 | 15c | [The town replay extended](m6-15c.md) |
-| 16a to 16c, 16l to 16n | [The native renderer](m6-native-renderer.md), the overview |
+| 16a to 16c, 16o to 16q | [The native renderer](m6-native-renderer.md), the overview |
 | 16a | [Follow mode exact](m6-16a.md) |
 | 16b | [The IR and its SPIR-V writer](m6-16b.md) |
 | 16c | [Classic materials native on SPIR-V](m6-16c.md) |
@@ -93,6 +93,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16i | [The draws' bindings (dropped)](m6-16i.md) |
 | 16j | [The present's own work](m6-16j.md) |
 | 16k | [The tick's work](m6-16k.md) |
+| 16l to 16n | [The targets broken down again](m6-16l-to-16n.md), the overview |
 
 ## Numbers before 2026-11-11
 
@@ -132,3 +133,13 @@ On 2026-11-14 the targets broken down, 16i to 16k, were put after 16h, before th
 | 16i, 16j, 16k | 16l, 16m, 16n |
 
 Records from 2026-11-13 to 2026-11-14 that name 16i to 16k mean Metal, DXIL and the general shader's deletion.
+
+## Numbers before 2026-11-15
+
+On 2026-11-15 the targets broken down again, 16l to 16n, were put after 16k, before the native renderer's last steps ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 16l, 16m, 16n | 16o, 16p, 16q |
+
+Records from 2026-11-14 to 2026-11-15 that name 16l to 16n mean Metal, DXIL and the general shader's deletion.

@@ -79,7 +79,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 15a | [Specialized pipelines in the pipeline list](m6-15a.md) |
 | 15b | [Dynamic resolution](m6-15b.md) |
 | 15c | [The town replay extended](m6-15c.md) |
-| 16a to 16c, 16o to 16q | [The native renderer](m6-native-renderer.md), the overview |
+| 16a to 16c, 16p to 16r | [The native renderer](m6-native-renderer.md), the overview |
 | 16a | [Follow mode exact](m6-16a.md) |
 | 16b | [The IR and its SPIR-V writer](m6-16b.md) |
 | 16c | [Classic materials native on SPIR-V](m6-16c.md) |
@@ -93,7 +93,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16i | [The draws' bindings (dropped)](m6-16i.md) |
 | 16j | [The present's own work](m6-16j.md) |
 | 16k | [The tick's work](m6-16k.md) |
-| 16l to 16n | [The targets broken down again](m6-16l-to-16n.md), the overview |
+| 16l to 16o | [The targets broken down again](m6-16l-to-16o.md), the overview |
 
 ## Numbers before 2026-11-11
 
@@ -143,3 +143,14 @@ On 2026-11-15 the targets broken down again, 16l to 16n, were put after 16k, bef
 | 16l, 16m, 16n | 16o, 16p, 16q |
 
 Records from 2026-11-14 to 2026-11-15 that name 16l to 16n mean Metal, DXIL and the general shader's deletion.
+
+## Numbers before 16l's insertion
+
+Later on 2026-11-15 a step found in the town walk's profile, a main pass drawn again at a latch that keeps the pair, was put first in the group as 16l, before the draws' textures ([the targets broken down again](m6-16l-to-16o.md#the-steps)):
+
+| Old | New |
+|---|---|
+| 16l, 16m, 16n | 16m, 16n, 16o |
+| 16o, 16p, 16q | 16p, 16q, 16r |
+
+Records between commit 5fa5bdd and this change that name 16l to 16q mean the steps one letter later.

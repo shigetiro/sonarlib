@@ -2543,7 +2543,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     ChangeLock change_lock_;
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
     JobSystem jobs_;           // makes pipelines
-    // Native shaders (rendering.md, Classic materials' shaders), still named specialized until 16q. special_ready_:
+    // Native shaders (rendering.md, Classic materials' shaders), still named specialized until 16r. special_ready_:
     // the device takes SPIR-V and the tables were allocated, at init. Without it no material has a specialization,
     // and nothing below is used.
     bool special_ready_ = false;

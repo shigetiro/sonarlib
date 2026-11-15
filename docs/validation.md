@@ -357,8 +357,8 @@ The module gives each time's count, total, maximum and median, the median over t
 | Presented frame, CPU (transform blend, encode, submit) | Under 1.5 ms for 5,000 draws |
 | Frame recording and render-list preparation per tick | Under 2 ms for 5,000 draws |
 | Heap allocations per presented frame | Zero, checked by an allocation-counting hook |
-| Classic draws by the general shader after warm-up in a port replay | Zero, until M6 step 16q deletes it |
-| Presents that wait for a pipeline after warm-up in a port replay | Zero, from M6 step 16q; a first run's waits published |
+| Classic draws by the general shader after warm-up in a port replay | Zero, until M6 step 16r deletes it |
+| Presents that wait for a pipeline after warm-up in a port replay | Zero, from M6 step 16r; a first run's waits published |
 | The title demo's GPU time per million pixels drawn, render scales 1 to 5, on the reference host | At most 31.6 µs, from M6 step 16c; 36.0 µs after 16a, 35.2 µs after 16c, missed; the look written down that it called for is the frame's cost's overview, M6 steps 16d to 16h |
 | The title demo's GPU time a frame that does not scale with pixels, the same runs | At most 38 µs, from M6 step 16c; 32.2 µs after 16a, 24.2 µs after 16c |
 | A port's share of the GPU in a 2560 x 1369 window at 120 fps, every thread, on the reference host | Under 5%, from M6 step 16c; 2.03% after 16c, 2.31% after 16d; after 16e not taken, the host busy; 16e's build 3.62% on a quiet host, and 2.50% after 16f; 1.59% after 16g, in a grid at P2 where 16f's ran at P3 |

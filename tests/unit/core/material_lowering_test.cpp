@@ -2,7 +2,8 @@
 // hand-made edges with their variants and seeded records of random words, material_records.hpp, and every record and
 // variant the synthetic scenes lower, tests/data/material_lowering/scenes.txt); one record and variant always give the
 // same bytes; the alpha test folds by the table; no lowered instruction is unused; a record's unused generators and
-// channels write no varying; every F add, sub, mul and div is exact and no dot, vector_times_scalar or
+// channels write no varying; the fragment's block words are read once a vertex and passed flat (docs/steps/m6-16o.md);
+// every F add, sub, mul and div is exact and no dot, vector_times_scalar or
 // vector_times_matrix is written; a null out is refused; every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves
 // the out alone and leaks nothing; and a record and variant's text reads back as them.
 #include "fs_test_util.hpp"
@@ -310,6 +311,17 @@ std::set<uint32_t> varyings(const ir::Program& p, Op op) {
     return out;
 }
 
+// The locations a program writes or reads, each with its interpolation.
+std::map<uint32_t, uint32_t> interpolations(const ir::Program& p, Op op) {
+    std::map<uint32_t, uint32_t> out;
+    for (const ir::Instruction& in : p.instructions()) {
+        if (in.op == op) {
+            out[in.literals[0]] = in.literals[1];
+        }
+    }
+    return out;
+}
+
 TEST_CASE("unused generators and channels write no varying") {
     // Three generators and two lit channels, but the one stage reads coordinate set 0 and color 0 alone.
     Specialization s = modulated();
@@ -331,19 +343,78 @@ TEST_CASE("unused generators and channels write no varying") {
             return;
         }
         // Particles take their color and coordinates from their own vertex; a mesh's are the generators' and
-        // channels'. Either way only color 0 (location 0), set 0 (1) and the record's row (12) are written, with the
-        // motion's positions (10, 11).
-        std::set<uint32_t> expected{0, 1, 12};
+        // channels'. Either way only color 0 (location 0) and set 0 (1) are interpolated, with the motion's
+        // positions (10, 11); the rest are flat, the record's row and the values the same over a draw.
+        std::set<uint32_t> expected{0, 1};
         if (v.motion) {
             expected.insert({10, 11});
         }
-        CHECK(varyings(programs.fragment, Op::varying) == expected);
-        CHECK(varyings(programs.vertex, Op::varying_out) == expected);
+        std::set<uint32_t> smooth;
+        for (const auto& [location, interpolation] : interpolations(programs.fragment, Op::varying)) {
+            if (interpolation != static_cast<uint32_t>(ir::Interpolation::flat)) {
+                smooth.insert(location);
+            }
+        }
+        CHECK(smooth == expected);
+        CHECK(varyings(programs.fragment, Op::varying) == varyings(programs.vertex, Op::varying_out));
         print_case(c, before);
         if (sonar::test::case_failures() != before) {
             return;
         }
     }
+}
+
+TEST_CASE("a fragment's block words are read once a vertex and passed flat") {
+    // docs/steps/m6-16o.md: the values the same over a draw that the fragment program reads, the block's words and
+    // what is computed from them alone, are computed by the vertex program and passed flat. So the fragment program
+    // loads no word at an index the same over a draw, unless every location it may read is taken.
+    size_t passed = 0;
+    for (const Lowered& c : full_corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        const std::map<uint32_t, uint32_t> read = interpolations(programs.fragment, Op::varying);
+        CHECK(read == interpolations(programs.vertex, Op::varying_out));
+        const auto& code = programs.fragment.instructions();
+        std::vector<uint8_t> same(code.size());
+        size_t loads = 0;
+        for (size_t i = 0; i < code.size(); ++i) {
+            const ir::Instruction& in = code[i];
+            bool s = in.op == Op::constant ||
+                     (in.op == Op::varying && in.literals[1] == static_cast<uint32_t>(ir::Interpolation::flat));
+            if (in.op == Op::add || in.op == Op::sub || in.op == Op::mul || in.op == Op::shl || in.op == Op::shr ||
+                in.op == Op::bit_and || in.op == Op::bit_or || in.op == Op::convert || in.op == Op::bitcast ||
+                in.op == Op::extract || in.op == Op::construct || in.op == Op::storage_load) {
+                s = true;
+                for (uint32_t k = 0; k < in.operand_count; ++k) {
+                    s = s && same[in.operands[k]] != 0;
+                }
+            }
+            if (in.op == Op::storage_load && s) {
+                ++loads;
+            }
+            same[i] = s ? 1 : 0;
+        }
+        bool full = true;
+        for (uint32_t l = 0; l < 15; ++l) {
+            full = full && read.count(l) != 0;
+        }
+        CHECK(loads == 0 || full);
+        for (const auto& [location, interpolation] : read) {
+            if (location != 12 && interpolation == static_cast<uint32_t>(ir::Interpolation::flat)) {
+                ++passed;
+                break;
+            }
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    CHECK(passed > 0);
 }
 
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {

@@ -32,6 +32,9 @@ constexpr Scalar boolean = Scalar::boolean, i32 = Scalar::i32, u32 = Scalar::u32
 
 constexpr Type of(Scalar s, uint32_t rows = 1) { return {s, static_cast<uint8_t>(rows), 1}; }
 
+// The varying that gives the fragment program its draw's row of fragment blocks, flat.
+constexpr uint32_t row_location = 12;
+
 bool makes_no_value(Op op) {
     switch (op) {
     case Op::discard_if:
@@ -254,6 +257,17 @@ class Graph {
     // Drops what no output needs, emits the rest in order with its resources, and finishes the program; the
     // varyings it reads into *varyings when that is not null.
     [[nodiscard]] sl_result finish(const Resources& resources, ir::Program* out, Varyings* varyings, ir::Error* error);
+
+    // The nodes as made, each operand earlier than its reader, for a pass that copies them into another graph.
+    size_t size() const { return nodes_.size(); }
+    const ir::Instruction& at(uint32_t id) const { return nodes_[id]; }
+    bool early_fragment_tests() const { return early_; }
+    bool failed() const { return failed_; }
+    // Another graph's node, its operands these.
+    Value copy(const ir::Instruction& in, std::span<const Value> operands) {
+        return make(in.op, in.type, operands.first(in.operand_count),
+                    std::span<const uint32_t>(in.literals.data(), in.literal_count));
+    }
 
   private:
     Value make(Op op, Type t, std::initializer_list<Value> operands, std::span<const uint32_t> literals = {}) {
@@ -980,7 +994,7 @@ Value FragmentLowering::apply_fog(Value color, Value z) {
 }
 
 void FragmentLowering::run() {
-    const Value row = g_.varying(12, of(u32), Interpolation::flat);
+    const Value row = g_.varying(row_location, of(u32), Interpolation::flat);
     base_ = g_.mul(row, g_.cu(4));
     const Type i3 = of(i32, 3), i4 = of(i32, 4);
 
@@ -1257,6 +1271,9 @@ class VertexLowering {
   public:
     VertexLowering(Graph& g, const Varyings& wanted) : g_(g), wanted_(wanted) {}
 
+    // The draw's row of fragment blocks, once run has made it.
+    Value fragment_row() const { return fragment_row_; }
+
   protected:
     // Storage buffer slot's word index, as F.
     Value fload(uint32_t slot, Value index) { return g_.cast(g_.load(slot, index), f32); }
@@ -1318,6 +1335,7 @@ class VertexLowering {
 
     Graph& g_;
     const Varyings& wanted_;
+    Value fragment_row_{};
 };
 
 // The vertex program of a combiner mesh draw: mesh.hlsli with MESH_COMBINER, for one material's generators and
@@ -1670,8 +1688,8 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
-    const Value frow = g_.extract(table, 1);
-    out(12, std::span<const Value>(&frow, 1));
+    fragment_row_ = g_.extract(table, 1);
+    out(row_location, std::span<const Value>(&fragment_row_, 1));
     if (variant_.points) {
         g_.point_size_out(one);
     }
@@ -1774,8 +1792,273 @@ void ParticleVertex::run() {
         out(10, current);
         out(11, previous);
     }
-    const Value frow = g_.extract(rows, 1);
-    out(12, std::span<const Value>(&frow, 1));
+    fragment_row_ = g_.extract(rows, 1);
+    out(row_location, std::span<const Value>(&fragment_row_, 1));
+}
+
+// The fragment's values that are the same over a draw, which the vertex program computes once a vertex and passes
+// flat (docs/steps/m6-16o.md): each value's node in the fragment's graph and the varying component that carries it.
+struct Hoisted {
+    struct Slot {
+        uint32_t node;
+        uint8_t location, component;
+    };
+    Vector<Slot> slots;
+    std::array<Scalar, 16> scalar{}; // f32 or u32, what the location carries
+    std::array<uint8_t, 16> count{}; // its components, 0 where nothing is hoisted
+};
+
+// The locations a fragment program may read, 0 to 14: within the 64 components every device takes, beside the
+// fragment's position.
+constexpr uint32_t hoist_locations = 15;
+
+bool is_row(const ir::Instruction& in) {
+    return in.op == Op::varying && in.literals[0] == row_location &&
+           in.literals[1] == static_cast<uint32_t>(Interpolation::flat);
+}
+
+// Whether an operation whose operands are the same over a draw gives the same bits in the vertex program as in the
+// fragment's: integer and boolean ones, and float ones that are exact or correctly rounded. Divisions and the math
+// are not, which a device may compute to its own precision in each.
+bool same_in_both(Op op) {
+    switch (op) {
+    case Op::constant:
+    case Op::storage_load:
+    case Op::add:
+    case Op::sub:
+    case Op::mul:
+    case Op::neg:
+    case Op::shl:
+    case Op::shr:
+    case Op::bit_and:
+    case Op::bit_or:
+    case Op::bit_xor:
+    case Op::bit_not:
+    case Op::min:
+    case Op::max:
+    case Op::clamp:
+    case Op::abs:
+    case Op::convert:
+    case Op::bitcast:
+    case Op::eq:
+    case Op::ne:
+    case Op::lt:
+    case Op::le:
+    case Op::gt:
+    case Op::ge:
+    case Op::is_nan:
+    case Op::logical_and:
+    case Op::logical_or:
+    case Op::logical_not:
+    case Op::select:
+    case Op::construct:
+    case Op::extract:
+    case Op::shuffle:
+    case Op::round_even: return true;
+    default: return false;
+    }
+}
+
+// Operations that only rearrange their operands' bits: hoisting their operands costs nothing more.
+bool rearranges(Op op) { return op == Op::construct || op == Op::extract || op == Op::shuffle || op == Op::bitcast; }
+
+// Plans the hoist: marks the fragment's values that are the same over a draw (the row, the block's words it reads
+// and what is computed from them alone), finds those its other values read, and gives each a component of a flat
+// varying in a location the fragment does not read, the costliest first, while locations last.
+bool plan_hoist(const Graph& fs, Hoisted* plan) {
+    const size_t count = fs.size();
+    Vector<uint8_t> live, invariant, wanted;
+    Vector<uint32_t> cost;
+    if (!live.resize(count) || !invariant.resize(count) || !wanted.resize(count) || !cost.resize(count)) {
+        return false;
+    }
+    for (size_t i = count; i-- > 0;) {
+        const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
+        if (makes_no_value(in.op)) {
+            live[i] = 1;
+        }
+        if (live[i] != 0) {
+            for (uint32_t k = 0; k < in.operand_count; ++k) {
+                live[in.operands[k]] = 1;
+            }
+        }
+    }
+    uint32_t reserved = 1u << row_location;
+    for (size_t i = 0; i < count; ++i) {
+        const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
+        if (live[i] == 0) {
+            continue;
+        }
+        bool same = is_row(in) || (same_in_both(in.op) && !makes_no_value(in.op) &&
+                                   (in.op != Op::storage_load || in.literals[0] == 0));
+        uint32_t c = in.op == Op::storage_load ? 6u : in.op == Op::constant || rearranges(in.op) ? 0u : 1u;
+        for (uint32_t k = 0; k < in.operand_count && same; ++k) {
+            same = invariant[in.operands[k]] != 0;
+            c = std::min(c + cost[in.operands[k]], 1u << 20);
+        }
+        invariant[i] = same ? 1 : 0;
+        cost[i] = c;
+        if (in.op == Op::varying && !same) {
+            reserved |= 1u << in.literals[0];
+        }
+    }
+    // What the rest reads, through what only rearranges it, but not constants or the row itself.
+    for (size_t i = count; i-- > 0;) {
+        if (live[i] == 0) {
+            continue;
+        }
+        const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
+        const bool passes = invariant[i] != 0 && wanted[i] != 0 && rearranges(in.op);
+        if (invariant[i] != 0 && !passes) {
+            continue;
+        }
+        if (passes) {
+            wanted[i] = 0;
+        }
+        for (uint32_t k = 0; k < in.operand_count; ++k) {
+            const uint32_t o = in.operands[k];
+            const ir::Instruction& operand = fs.at(o);
+            if (invariant[o] != 0 && operand.op != Op::constant && !is_row(operand)) {
+                wanted[o] = 1;
+            }
+        }
+    }
+    Vector<uint32_t> order;
+    for (size_t i = 0; i < count; ++i) {
+        if (wanted[i] != 0 && !order.push_back(static_cast<uint32_t>(i))) {
+            return false;
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [&cost](uint32_t a, uint32_t b) { return cost[a] > cost[b]; });
+    for (const uint32_t i : order) {
+        const Type t = fs.at(i).type;
+        const Scalar s = t.scalar == f32 ? f32 : u32;
+        uint32_t location = hoist_locations;
+        for (uint32_t l = 0; l < hoist_locations && location == hoist_locations; ++l) {
+            if (plan->count[l] != 0 && plan->scalar[l] == s && plan->count[l] + t.rows <= 4u) {
+                location = l;
+            }
+        }
+        for (uint32_t l = 0; l < hoist_locations && location == hoist_locations; ++l) {
+            if (plan->count[l] == 0 && (reserved & (1u << l)) == 0) {
+                location = l;
+                plan->scalar[l] = s;
+            }
+        }
+        if (location == hoist_locations) {
+            continue;
+        }
+        if (!plan->slots.push_back({i, static_cast<uint8_t>(location), plan->count[location]})) {
+            return false;
+        }
+        plan->count[location] = static_cast<uint8_t>(plan->count[location] + t.rows);
+    }
+    return true;
+}
+
+// The fragment's graph again, each hoisted value read from its varying.
+bool rebuild_fragment(const Graph& fs, const Hoisted& plan, Graph& out) {
+    const size_t count = fs.size();
+    Vector<Value> value;
+    Vector<int32_t> slot_of;
+    if (!value.resize(count) || !slot_of.resize(count)) {
+        return false;
+    }
+    std::fill(slot_of.begin(), slot_of.end(), -1);
+    for (size_t k = 0; k < plan.slots.size(); ++k) {
+        slot_of[plan.slots[k].node] = static_cast<int32_t>(k);
+    }
+    std::array<Value, 16> location{};
+    for (uint32_t l = 0; l < 16; ++l) {
+        if (plan.count[l] != 0) {
+            location[l] = out.varying(l, of(plan.scalar[l], plan.count[l]), Interpolation::flat);
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
+        if (slot_of[i] < 0) {
+            std::array<Value, 4> operands{};
+            for (uint32_t k = 0; k < in.operand_count; ++k) {
+                operands[k] = value[in.operands[k]];
+            }
+            value[i] = out.copy(in, operands);
+            continue;
+        }
+        const Hoisted::Slot& slot = plan.slots[static_cast<size_t>(slot_of[i])];
+        const Value v = location[slot.location];
+        std::array<Value, 4> parts{};
+        for (uint32_t c = 0; c < in.type.rows; ++c) {
+            Value part = plan.count[slot.location] == 1 ? v : out.extract(v, slot.component + c);
+            if (in.type.scalar == i32) {
+                part = out.cast(part, i32);
+            } else if (in.type.scalar == boolean) {
+                part = out.ne(part, out.cu(0));
+            }
+            parts[c] = part;
+        }
+        value[i] = in.type.rows == 1 ? parts[0] : out.construct(std::span<const Value>(parts.data(), in.type.rows));
+    }
+    if (fs.early_fragment_tests()) {
+        out.set_early_fragment_tests();
+    }
+    return true;
+}
+
+// The hoisted values in the vertex program, from the draw's row, each location's written flat.
+bool write_hoisted(const Graph& fs, const Hoisted& plan, Value row, Graph& vs) {
+    const size_t count = fs.size();
+    Vector<uint8_t> needed;
+    Vector<Value> value;
+    if (!needed.resize(count) || !value.resize(count)) {
+        return false;
+    }
+    for (const Hoisted::Slot& slot : plan.slots) {
+        needed[slot.node] = 1;
+    }
+    for (size_t i = count; i-- > 0;) {
+        if (needed[i] != 0) {
+            const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
+            for (uint32_t k = 0; k < in.operand_count; ++k) {
+                needed[in.operands[k]] = 1;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (needed[i] == 0) {
+            continue;
+        }
+        const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
+        if (is_row(in)) {
+            value[i] = row;
+            continue;
+        }
+        std::array<Value, 4> operands{};
+        for (uint32_t k = 0; k < in.operand_count; ++k) {
+            operands[k] = value[in.operands[k]];
+        }
+        value[i] = vs.copy(in, operands);
+    }
+    std::array<std::array<Value, 4>, 16> parts{};
+    for (const Hoisted::Slot& slot : plan.slots) {
+        const ir::Instruction& in = fs.at(slot.node);
+        for (uint32_t c = 0; c < in.type.rows; ++c) {
+            Value part = in.type.rows == 1 ? value[slot.node] : vs.extract(value[slot.node], c);
+            if (in.type.scalar == i32) {
+                part = vs.cast(part, u32);
+            } else if (in.type.scalar == boolean) {
+                part = vs.sel(part, vs.cu(1), vs.cu(0));
+            }
+            parts[slot.location][slot.component + c] = part;
+        }
+    }
+    for (uint32_t l = 0; l < 16; ++l) {
+        if (plan.count[l] != 0) {
+            const Value v =
+                plan.count[l] == 1 ? parts[l][0] : vs.construct(std::span<const Value>(parts[l].data(), plan.count[l]));
+            vs.varying_out(v, l, Interpolation::flat);
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -1787,22 +2070,45 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     }
     Graph fragment(Stage::fragment);
     FragmentLowering(fragment, special, variant).run();
+    Hoisted hoisted;
+    if (!plan_hoist(fragment, &hoisted)) {
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    Graph rebuilt(Stage::fragment);
+    Graph* const fs = hoisted.slots.empty() ? &fragment : &rebuilt;
+    if (!hoisted.slots.empty() && !rebuild_fragment(fragment, hoisted, rebuilt)) {
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
     LoweredPrograms lowered;
     Varyings varyings{};
-    sl_result result = fragment.finish({1, 0}, &lowered.fragment, &varyings, error);
+    sl_result result = fs->finish({1, 0}, &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
         return result;
     }
+    // The vertex program's own varyings, and then the hoisted ones.
+    for (uint32_t l = 0; l < 16; ++l) {
+        if (hoisted.count[l] != 0) {
+            varyings.mask[l] = 0;
+        }
+    }
     Graph vertex(Stage::vertex);
     Resources vertex_resources{1, 0};
+    Value row{};
     if (variant.particles) {
-        ParticleVertex(vertex, varyings, variant).run();
+        ParticleVertex lowering(vertex, varyings, variant);
+        lowering.run();
+        row = lowering.fragment_row();
         vertex_resources.uniform_rows = 1;
     } else {
-        MeshVertex(vertex, varyings, special, variant).run();
+        MeshVertex lowering(vertex, varyings, special, variant);
+        lowering.run();
+        row = lowering.fragment_row();
         if (variant.skinned) {
             vertex_resources.storage_buffers = variant.motion ? 4 : 3;
         }
+    }
+    if (!hoisted.slots.empty() && !write_hoisted(fragment, hoisted, row, vertex)) {
+        return SL_ERROR_OUT_OF_MEMORY;
     }
     result = vertex.finish(vertex_resources, &lowered.vertex, nullptr, error);
     if (result != SL_OK) {

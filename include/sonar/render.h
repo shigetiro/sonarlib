@@ -213,6 +213,14 @@ SL_API sl_result sl_render_init(const sl_render_desc* desc);
 SL_API void sl_render_shutdown(void);
 /* Nonzero while started. Any thread. */
 SL_API int sl_render_is_initialized(void);
+/* Holds the renderer for every render call the calling thread makes until the matching sl_render_hold_end: each call
+   holds it for its own length otherwise, counting itself in and out (rendering.md, Threads). Holds nest, and the
+   outermost end lets go. A shutdown on another thread waits for the hold to end, so a hold spans only work that ends
+   without waiting for another thread. A shutdown inside the thread's own hold returns, and the hold's later calls find
+   no renderer, as do those of a hold begun before an init. Any thread. */
+SL_API void sl_render_hold_begin(void);
+/* Ends the calling thread's innermost hold; without one, does nothing. Any thread. */
+SL_API void sl_render_hold_end(void);
 
 /* ---- Resources --------------------------------------------------------------------------------------------- */
 

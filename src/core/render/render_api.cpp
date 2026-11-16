@@ -2,7 +2,8 @@
 //
 // Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a
 // shutdown clears the pointer before it waits for `users` to reach zero, so a call on another thread either sees
-// no instance or finishes with it before it is freed.
+// no instance or finishes with it before it is freed. A thread's hold (sl_render_hold_begin) counts itself once for
+// every call the thread makes until it ends, and those calls count nothing of their own.
 #include "render/capture.hpp"
 #include "render/render.hpp"
 #include "runtime/window.hpp"
@@ -40,14 +41,26 @@ struct HostScope {
     HostScope& operator=(const HostScope&) = delete;
 };
 
-// The instance for one call, or null before init and after shutdown, inside a host scope.
+// The calling thread's hold: how deep it is nested, and the instance it holds, counted in `users` while not null.
+thread_local uint32_t hold_depth = 0;
+thread_local Renderer* held = nullptr;
+
+// The instance for one call, or null before init and after shutdown, inside a host scope; in a hold, the hold's.
 class Use {
   public:
     Use() {
+        if (hold_depth != 0) {
+            renderer_ = held;
+            return;
+        }
+        counted_ = true;
         state().users.fetch_add(1);
         renderer_ = state().instance.load();
     }
-    ~Use() { state().users.fetch_sub(1); }
+    ~Use() {
+        if (counted_)
+            state().users.fetch_sub(1);
+    }
     Use(const Use&) = delete;
     Use& operator=(const Use&) = delete;
 
@@ -57,6 +70,7 @@ class Use {
   private:
     HostScope scope_;
     Renderer* renderer_ = nullptr;
+    bool counted_ = false;
 };
 
 } // namespace
@@ -69,6 +83,11 @@ void render_shutdown() {
     if (!renderer)
         return;
     window_frames_stop();
+    // A shutdown inside the calling thread's own hold lets the hold go, so its later calls find no renderer.
+    if (held) {
+        held = nullptr;
+        s.users.fetch_sub(1);
+    }
     while (s.users.load() != 0)
         std::this_thread::yield();
     mem_delete(renderer);
@@ -125,6 +144,25 @@ sl_result sl_render_init(const sl_render_desc* desc) {
 void sl_render_shutdown(void) { render_shutdown(); }
 
 int sl_render_is_initialized(void) { return state().instance.load() ? 1 : 0; }
+
+void sl_render_hold_begin(void) {
+    if (hold_depth++ != 0)
+        return;
+    State& s = state();
+    s.users.fetch_add(1);
+    held = s.instance.load();
+    if (!held)
+        s.users.fetch_sub(1); // before an init or after a shutdown, a hold holds nothing a shutdown waits for
+}
+
+void sl_render_hold_end(void) {
+    if (hold_depth == 0 || --hold_depth != 0)
+        return;
+    if (held) {
+        held = nullptr;
+        state().users.fetch_sub(1);
+    }
+}
 
 sl_mesh sl_mesh_create(const sl_mesh_desc* desc) {
     Use r;

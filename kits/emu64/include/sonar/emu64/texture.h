@@ -10,17 +10,17 @@
    N64 texels are converted as texconv_tile does, read in the console's byte order, into buffers kept by their
    content: setups that convert to the same texels share one, and one no tile has held for 30 frames is released. A
    Dolphin tile's texels stay in place. Either is read when a draw binds the tile, again after the tile or its palette
-   changes and at each frame. A palette is copied when it loads, its entries in the host's byte order (decisions.md
-   D16); an N64 palette is converted from RGBA5551 to RGB5A3 as it loads. Memory is read where the commands point, as
-   given, with no rounding to the console's 32-byte alignment. No tile has mipmaps, and a tile not point sampled is
-   filtered linearly. emu64's debug flags (aflags) are left clear, as the game leaves them.
-   A copy the kit records from a GX list (emu64.h) writes a copy target kept for the memory it copies to: a texture of
-   its own for each texel pointer, size and read format. A tile that is not CI and whose texels, size and format are a
-   target's binds that target in place of its memory, which is then never read; a copy makes every tile bind again
-   from the next draw. A target is released after 30 frames with no copy into it and no tile binding it. A frame copy
-   on a wider display keeps the display's columns, so its target is wider than the tile, and a draw other than the
-   whole frame's rectangle reads its columns squeezed into the tile's. Game thread, as the render module's textures
-   are. */
+   changes and at each frame; in one of emu64's tasks, not again where a draw of the task bound the same texels,
+   size, format and palette (sl_emu64_bind_tile). A palette is copied when it loads, its entries in the host's byte
+   order (decisions.md D16); an N64 palette is converted from RGBA5551 to RGB5A3 as it loads. Memory is read where the
+   commands point, as given, with no rounding to the console's 32-byte alignment. No tile has mipmaps, and a tile not
+   point sampled is filtered linearly. emu64's debug flags (aflags) are left clear, as the game leaves them. A copy the
+   kit records from a GX list (emu64.h) writes a copy target kept for the memory it copies to: a texture of its own for
+   each texel pointer, size and read format. A tile that is not CI and whose texels, size and format are a target's
+   binds that target in place of its memory, which is then never read; a copy makes every tile bind again from the next
+   draw. A target is released after 30 frames with no copy into it and no tile binding it. A frame copy on a wider
+   display keeps the display's columns, so its target is wider than the tile, and a draw other than the whole frame's
+   rectangle reads its columns squeezed into the tile's. Game thread, as the render module's textures are. */
 #ifndef SONAR_EMU64_TEXTURE_H
 #define SONAR_EMU64_TEXTURE_H
 
@@ -86,7 +86,9 @@ SL_API int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const s
    texture; out's sampler is the tile's even then, and zeroed for a tile past 7. Texels are hashed once where they
    cannot change unseen: a tile's setup that converted them keeps their hash, and texels in a static range of the
    sl_emu64 these textures are part of keep theirs by address until sl_emu64_written covers them or
-   sl_emu64_refresh; others, and all under SL_EMU64_VALIDATE, are hashed at each frame's first bind. */
+   sl_emu64_refresh; others, and all under SL_EMU64_VALIDATE, are hashed at each frame's first bind. In sl_emu64_task,
+   during which memory does not change, texels a draw of the task bound, with the same size, format and palette, bind
+   that draw's texture without being read again, from a table of 128 the task keeps; not under SL_EMU64_VALIDATE. */
 SL_API int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out);
 
 /* Starts a new frame, once per frame emu64 draws: tiles find their textures again, by the hashes kept for their

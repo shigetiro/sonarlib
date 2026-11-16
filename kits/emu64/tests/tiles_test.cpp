@@ -854,3 +854,75 @@ TEST_CASE("kit emu64 tiles: the reset blackens the tiles and zeroes the commands
     CHECK(r.t->palettes[0].serial != palette);
     sl_emu64_textures_reset(nullptr);
 }
+
+TEST_CASE("kit emu64 tiles: in a task, texels a draw of the task bound find its texture without being read") {
+    Library library;
+    Rdp r;
+    std::vector<uint8_t> image = ramp(64);
+    sl_emu64_tile d{};
+    d.texels = image.data();
+    d.width = 8;
+    d.height = 4;
+    d.format = SL_GX_TF_I8;
+    // Tile 0 set to desc again, as each draw's setup sets it, and bound: its texture's id.
+    const auto bound = [&](const sl_emu64_tile& desc) {
+        REQUIRE_EQ(sl_emu64_set_tile(r.t, 0, &desc), 1);
+        sl_texture_binding b;
+        REQUIRE_EQ(sl_emu64_bind_tile(r.t, 0, &b), 1);
+        return b.texture.id;
+    };
+    // The cache's texture for d's texels as they are now.
+    const auto read = [&] {
+        sl_gx_texture level{};
+        level.format = SL_GX_TF_I8;
+        level.width = 8;
+        level.height = 4;
+        level.data = image.data();
+        level.size = 32;
+        return sl_gx_texture_cache_get(r.t->cache, &level, 1).id;
+    };
+
+    sl_emu64_textures_frame(r.t);
+    r.t->in_task = true;
+    const uint32_t first = bound(d);
+    CHECK_EQ(first, read());
+    // Changed under the tile, the texels are not read again in the task.
+    image[0] ^= 0xFF;
+    CHECK_EQ(bound(d), first);
+    CHECK(read() != first);
+    // Another size or format finds another texture.
+    sl_emu64_tile taller = d;
+    taller.height = 8;
+    CHECK(bound(taller) != first);
+    sl_emu64_tile ia = d;
+    ia.format = SL_GX_TF_IA8;
+    CHECK(bound(ia) != first);
+    // So does another palette at the same texels.
+    const std::vector<uint16_t> red(256, 0xFC00), blue(256, 0x801F);
+    sl_emu64_tile ci = d;
+    ci.format = SL_GX_TF_CI8;
+    REQUIRE_EQ(sl_emu64_load_palette(r.t, 0, red.data(), 256), 1);
+    const uint32_t reds = bound(ci);
+    CHECK_EQ(bound(ci), reds);
+    REQUIRE_EQ(sl_emu64_load_palette(r.t, 0, blue.data(), 256), 1);
+    CHECK(bound(ci) != reds);
+
+    // Outside a task, and in one under validation, the texels are read again, as at every bind before.
+    r.t->in_task = false;
+    CHECK_EQ(bound(d), read());
+    r.t->in_task = true;
+    r.t->validate = true;
+    image[1] ^= 0xFF;
+    CHECK_EQ(bound(d), read());
+    r.t->validate = false;
+    // A task's end ends the table's use: the next task reads them again.
+    r.t->in_task = false;
+    sl_emu64_textures_frame(r.t);
+    r.t->in_task = true;
+    image[2] ^= 0xFF;
+    const uint32_t next = bound(d);
+    CHECK_EQ(next, read());
+    image[3] ^= 0xFF;
+    CHECK_EQ(bound(d), next);
+    r.t->in_task = false;
+}

@@ -66,7 +66,9 @@ SL_API void sl_emu64_static_range(sl_emu64* emu, const void* begin, const void* 
 /* The game wrote static data in [begin, end): programs that read it compile again at their next use, and texels in
    it are hashed again at their next bind. */
 SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
-/* emu64_init then emu64_taskstart: records the lists from gfx on into frame. */
+/* emu64_init then emu64_taskstart: records the lists from gfx on into frame. It holds the renderer for its length
+   (render.h, sl_render_hold_begin), so its one callback, the memory map, must wait for no other thread. Texels must
+   not change while it runs: a tile's texels a draw of the task bound are not read again (texture.h). */
 SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
 /* The owner is gone: sl_xform_forget(owner) before the next task. */
 SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);

@@ -116,6 +116,15 @@ sl_texture get_texture(sl_emu64_textures& textures, const sonar::emu64::Tile& ti
     return sl_gx_texture_cache_get_hashed(textures.cache, &level, hash);
 }
 
+// The table's place for a level's texels, size, format and palette.
+Seen& seen_for(sl_emu64_textures& textures, const sl_gx_texture& level, uint64_t palette) {
+    const auto at = reinterpret_cast<uintptr_t>(level.data);
+    const uint64_t mix = (at ^ at >> 17 ^ palette * 0x9E3779B97F4A7C15ull ^ uint64_t{level.width} << 7 ^
+                          uint64_t{level.height} << 19 ^ uint64_t{level.format} << 3) *
+                         0xFF51AFD7ED558CCDull;
+    return textures.seen[(mix >> 32) % seen_entries];
+}
+
 } // namespace
 
 int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out) {
@@ -156,7 +165,25 @@ int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_bi
                 level.tlut_format = SL_GX_TL_RGB5A3;
                 level.tlut_count = d.format == SL_GX_TF_CI4 ? 16u : SL_EMU64_PALETTE_ENTRIES;
             }
-            f.texture = get_texture(*textures, textures->tiles[tile], level);
+            // In a task, texels a draw of the task bound with this size, format and palette find its texture.
+            const uint64_t palette = ci ? p.serial : 0;
+            Seen* seen = textures->in_task && !textures->validate ? &seen_for(*textures, level, palette) : nullptr;
+            if (seen && seen->task == textures->frame + 1 && seen->texels == level.data && seen->size == level.size &&
+                seen->format == d.format && seen->width == d.width && seen->height == d.height &&
+                seen->palette == palette) {
+                f.texture = seen->texture;
+            } else {
+                f.texture = get_texture(*textures, textures->tiles[tile], level);
+                if (seen && f.texture.id != 0)
+                    *seen = {.texels = level.data,
+                             .size = level.size,
+                             .format = d.format,
+                             .width = d.width,
+                             .height = d.height,
+                             .palette = palette,
+                             .task = textures->frame + 1,
+                             .texture = f.texture};
+            }
         }
     }
     b.texture = f.texture;

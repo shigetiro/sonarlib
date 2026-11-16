@@ -44,6 +44,19 @@ struct Found {
     sl_texture texture{};
 };
 
+// A texture a draw of the running task found for a tile's texels, size, format and palette: memory does not change
+// during a task, so the same texels and palette find it again without reading them.
+struct Seen {
+    const void* texels = nullptr;
+    size_t size = 0;
+    uint32_t format = 0, width = 0, height = 0;
+    uint64_t palette = 0; // the palette's serial; 0 for a format without one
+    uint64_t task = 0;    // the textures' frame that found it, plus one; 0 for none
+    sl_texture texture{};
+};
+
+constexpr size_t seen_entries = 128;
+
 // G_SETTILE's fields (Gsettile).
 struct SetTile {
     uint8_t fmt, siz;
@@ -124,6 +137,10 @@ struct sl_emu64_textures {
     sonar::emu64::Tile tiles[SL_EMU64_TILES];
     sonar::emu64::Palette palettes[SL_EMU64_PALETTES];
     sonar::emu64::Found found[SL_EMU64_TILES];
+    // While sl_emu64_task's replay runs, the textures its draws found, by their texels' address; unused under
+    // validation.
+    bool in_task = false;
+    sonar::emu64::Seen seen[sonar::emu64::seen_entries];
     uint64_t serial = 0;
     uint64_t frame = 0;
     sonar::emu64::Commands commands{};

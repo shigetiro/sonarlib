@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -223,6 +224,82 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
     Library again;
     CHECK_EQ(again.started(), SL_OK);
     CHECK_EQ(stats().meshes, 0u);
+    sl_render_shutdown();
+    CHECK(!sl_render_is_initialized());
+}
+
+TEST_CASE("a hold's calls do as others, holds nest, and a shutdown waits for a hold on another thread") {
+    const uint64_t ids[] = {1, 2};
+    const Mat34 worlds[] = {place(0.0f, 0.0f, 0.0f), place(1.0f, 0.0f, 0.0f)};
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    submit_frame(mesh, material, ids, worlds, 2);
+    const uint64_t outside = sl_render_frame_hash();
+
+    // In a hold, nested, the same frame hashes the same; an end without a hold does nothing.
+    sl_render_hold_begin();
+    sl_render_hold_begin();
+    submit_frame(mesh, material, ids, worlds, 2);
+    CHECK_EQ(sl_render_frame_hash(), outside);
+    sl_render_hold_end();
+    CHECK(make_mesh().id != 0);
+    sl_render_hold_end();
+    sl_render_hold_end();
+    CHECK(make_mesh().id != 0);
+
+    // A shutdown on the main thread waits while a game thread holds, past the hold's inner end, and the hold's calls
+    // still draw.
+    std::atomic<bool> holding{false}, stopped{false};
+    bool drew = false, waited = false;
+    std::thread game([&] {
+        sl_render_hold_begin();
+        sl_render_hold_begin();
+        sl_render_hold_end();
+        holding.store(true);
+        while (sl_render_is_initialized())
+            std::this_thread::yield();
+        sl_frame* f = sl_frame_begin();
+        if (f) {
+            const sl_view_desc vd = view_desc();
+            const sl_view view = sl_frame_view(f, &vd);
+            const sl_xform x = sl_xform_set(f, ids[0], &worlds[0], 0);
+            const sl_draw_desc dd = draw_desc(mesh, material, &x, 1);
+            drew = sl_frame_draw(f, view, &dd) == SL_OK && sl_frame_submit(f) == SL_OK;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        waited = !stopped.load();
+        sl_render_hold_end();
+    });
+    while (!holding.load())
+        std::this_thread::yield();
+    sl_render_shutdown();
+    stopped.store(true);
+    game.join();
+    CHECK(drew);
+    CHECK(waited);
+    CHECK(!sl_render_is_initialized());
+
+    // Begun after a shutdown or before an init, a hold holds no renderer until it ends.
+    sl_render_hold_begin();
+    CHECK(!sl_frame_begin());
+    sl_render_desc desc = Library::hashing();
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    CHECK_EQ(make_mesh().id, 0u);
+    sl_render_hold_end();
+    CHECK(make_mesh().id != 0);
+
+    // A shutdown inside the thread's own hold returns, and the hold's later calls find no renderer; the next init's
+    // shutdown waits for nothing it left.
+    sl_render_hold_begin();
+    CHECK(make_mesh().id != 0);
+    sl_render_shutdown();
+    CHECK(!sl_render_is_initialized());
+    CHECK(!sl_frame_begin());
+    sl_render_hold_end();
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    CHECK(make_mesh().id != 0);
     sl_render_shutdown();
     CHECK(!sl_render_is_initialized());
 }

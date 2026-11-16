@@ -38,8 +38,13 @@ int sl_test_render_c(void) {
         .swap = {{0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}}};
     sl_combiner_params params = {.konst = {{300, -2, 0, 255}}};
     sl_material_desc material_desc = {.blend = SL_BLEND_OPAQUE, .debug_name = "flat", .combiner = &combiner};
+    /* The resources made in a hold, nested, as outside one. */
+    sl_render_hold_begin();
+    sl_render_hold_begin();
     sl_mesh mesh = sl_mesh_create(&mesh_desc);
+    sl_render_hold_end();
     sl_material material = sl_material_create(&material_desc);
+    sl_render_hold_end();
     const unsigned char texels[4] = {255, 128, 0, 255};
     sl_texture_desc texture_desc = {.width = 1, .height = 1, .format = SL_TEXTURE_RGBA8, .data = texels};
     sl_texture texture = sl_texture_create(&texture_desc);

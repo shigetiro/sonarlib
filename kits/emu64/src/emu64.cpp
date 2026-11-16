@@ -10,6 +10,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
+#include <sonar/render.h>
 
 #include "texture.hpp"
 
@@ -18,6 +19,15 @@
 namespace {
 
 using namespace sonar::emu64;
+
+// The renderer held for a task's render calls (render.h): a task waits for no other thread, and its one callback, a
+// port's memory map, turns an address into a pointer.
+struct TaskHold {
+    TaskHold() { sl_render_hold_begin(); }
+    ~TaskHold() { sl_render_hold_end(); }
+    TaskHold(const TaskHold&) = delete;
+    TaskHold& operator=(const TaskHold&) = delete;
+};
 
 // The textures, released by their destructor.
 struct Textures {
@@ -101,6 +111,7 @@ void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end) {
 void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     if (!emu || !frame || !gfx)
         return;
+    const TaskHold hold;
     sl_emu64_stats& s = emu->stats;
     // The marks queued: the forgets, then the owner snaps, then the snap-all.
     for (const uint64_t owner : emu->forgets)
@@ -129,8 +140,11 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     recorder.set_memory(emu->memory, emu->memory_user);
     if (emu->clears)
         recorder.set_clear(emu->clear_color, emu->clear_depth);
+    // The game writes no memory while its task runs, so a tile's texels find the texture a draw of the task found.
+    emu->textures.textures->in_task = true;
     if (!emu->replay.run(gfx, recorder))
         ++s.refused;
+    emu->textures.textures->in_task = false;
     recorder.finish();
 
     const ReplayCounts& run = emu->replay.counts();

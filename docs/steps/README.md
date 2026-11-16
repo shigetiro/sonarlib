@@ -104,6 +104,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16s | [The mix's resampler in vector lanes](m6-16s.md) |
 | 16t | [emu64's calls held and its textures found once a task](m6-16t.md) |
 | 16u | [No compute pass at a present (dropped)](m6-16u.md) |
+| 16v | [A replay skipped where its inputs repeat (dropped)](m6-16v.md) |
 
 ## Numbers before 2026-11-11
 

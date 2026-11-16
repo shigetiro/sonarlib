@@ -1,6 +1,6 @@
 # M6's native renderer steps
 
-An overview of M6's native renderer steps: 16a to 16c and 16r to 16t. Their rows are in the table of steps in [roadmap.md](../roadmap.md#steps). Each step gets a spec of its own beside this one, written in a document change of its own before the step starts.
+An overview of M6's native renderer steps: 16a to 16c and 16s to 16u. Their rows are in the table of steps in [roadmap.md](../roadmap.md#steps). Each step gets a spec of its own beside this one, written in a document change of its own before the step starts.
 
 The town ran no better on the player's build at 15b than it had through the GX front end, and stretching the window cost the GPU far more than the added pixels explain. An audit of the GPU sink at `39ef5ad` found two causes, and both are the library's:
 
@@ -15,7 +15,7 @@ These six steps replace it, and the general shader, 13's specialization and thei
 - the GPU runs no interpreter;
 - a window's size costs only the pixels it shows.
 
-Until 2026-11-13 the group had a seventh step, 16g: sampling, early depth and the first clear. They moved to [the frame's cost](m6-16d-to-16h.md), a group built between 16c and 16r, whose 16g takes the sampling and early depth and whose 16f takes the first clear. On 2026-11-14 this group's last three steps, 16i to 16k, became 16l to 16n, after [the targets broken down](m6-16i-to-16k.md), and on 2026-11-15 they became 16p to 16r, after [the targets broken down again](m6-16l-to-16q.md), then 16q to 16s and 16r to 16t as 16l and 16n were put in that group ([Step specs](README.md#numbers-before-16ls-insertion)).
+Until 2026-11-13 the group had a seventh step, 16g: sampling, early depth and the first clear. They moved to [the frame's cost](m6-16d-to-16h.md), a group built between 16c and 16s, whose 16g takes the sampling and early depth and whose 16f takes the first clear. On 2026-11-14 this group's last three steps, 16i to 16k, became 16l to 16n, after [the targets broken down](m6-16i-to-16k.md), and on 2026-11-15 they became 16p to 16r, after [the targets broken down again](m6-16l-to-16r.md), then 16q to 16s, 16r to 16t and 16s to 16u as steps were put in that group ([Step specs](README.md#numbers-before-16ls-insertion)).
 
 Every port draws through the renderer this builds: GameCube kits now, and Switch games in M10, whose shaders a separate tool translates into the same IR on the player's machine ([decisions.md](../decisions.md) R9).
 
@@ -105,8 +105,8 @@ A1 and A2 draw wrong pictures. They bound what the interpretation costs, not wha
     - The opcodes and enums come from KhronosGroup's SPIRV-Headers, fetched from its official upstream at configure for every shader build.
     - The tests validate every module they write with `spirv-val`: the host's, or one built from the pinned SPIRV-Tools. It is required whenever tests build, and the library links none of SPIRV-Tools.
   - **Metal takes MSL.** SPIRV-Cross's MSL backend, already the build's for its offline shaders and taken from its official upstream, turns the written SPIR-V into MSL at runtime on Apple's platforms. The tests run it on Linux.
-  - **D3D12 takes DXIL,** which needs a writer researched in a step of its own (16s).
-  - **Until 16s:** SDL_GPU picks Vulkan before D3D12 where both are available, so Windows draws natively from 16c. Until 16r and 16s are built, a Metal device and a device that takes only DXIL keep the general shader, and no other device does.
+  - **D3D12 takes DXIL,** which needs a writer researched in a step of its own (16t).
+  - **Until 16t:** SDL_GPU picks Vulkan before D3D12 where both are available, so Windows draws natively from 16c. Until 16s and 16t are built, a Metal device and a device that takes only DXIL keep the general shader, and no other device does.
 - **No interpreter left.**
   - **What is deleted** once the writers cover every backend:
     - the general shader and 13's constants and their tables;
@@ -120,7 +120,7 @@ A1 and A2 draw wrong pictures. They bound what the interpretation costs, not wha
     - the pipeline list keeps them from run to run, and a start makes them before the first frame needs them, as 15a's list does.
   - **Waits are counted,** with their time, so a stall is measured and never hidden. The budget is zero waits after warm-up in a port replay, and a first run's waits are published ([validation.md](../validation.md), Performance budgets).
 - **Exact.**
-  - **The comparison:** a native shader draws its material's pixels byte for byte as the general shader does, on every synthetic scene, golden and frame the tests draw. The general shader is the oracle until 16t deletes it, and Dolphin's goldens remain after it.
+  - **The comparison:** a native shader draws its material's pixels byte for byte as the general shader does, on every synthetic scene, golden and frame the tests draw. The general shader is the oracle until 16u deletes it, and Dolphin's goldens remain after it.
   - **The integer math** is exact on any GPU.
   - **The float paths** (lighting, fog and texgens) can differ where a driver fuses a multiply and an add one way in one shader and another way in the other. 16c's spec settles it: every float operation a driver may fuse is marked NoContraction in both shaders, `precise` in the HLSL, and a probe on NVIDIA's driver and lavapipe checks that the marks hold. lavapipe fuses a matrix product and NVIDIA a `dot` even when they are marked, so neither shader writes either: a dot is its marked multiplies and adds, left to right, and a matrix product one such dot a component.
 - **Sizes cost only their pixels.**
@@ -138,10 +138,10 @@ The targets:
 - **Per pixel:** the title demo's GPU time per million pixels, from 1x to 5x in the port's measured runs by the GPU's timestamps, falls from 36.0 µs after 16a to at most 31.6 µs, toward A1's 19.2 ([16c's spec](m6-16c.md), the measured runs).
   - If it misses, nothing more of the group is built until what costs is looked into and written down, in a change of its own.
   - 16c's native shaders gave 35.2 µs, missing it ([16c's spec](m6-16c.md), Proof, The measure).
-  - The change that looked is [the frame's cost](m6-16d-to-16h.md)'s overview. Most of a frame's cost was found outside the shaders' work a pixel, and what remains of that work goes to its 16f and 16g, built before 16r.
+  - The change that looked is [the frame's cost](m6-16d-to-16h.md)'s overview. Most of a frame's cost was found outside the shaders' work a pixel, and what remains of that work goes to its 16f and 16g, built before 16s.
 - **Fixed cost:** the GPU time that does not scale with pixels, 32.2 µs after 16a, is not the interpretation's, since A1 and A2 leave it at 36.5 to 37.1 µs. It does not rise above 38 µs. It was 24.2 µs after 16c.
 - **The window:** a followed 1920 x 1080 window draws 1920 x 1079, 2.07 million pixels, where it draws 3.69 million today (16a).
-- **Waits:** no pipeline waits after warm-up in a port replay (16t).
+- **Waits:** no pipeline waits after warm-up in a port replay (16u).
 - **The player's window:** at 2560 x 1369 and 120 fps, the port's own share of the GPU is at most 5% on the reference host. The share is the GPU time of the port's command buffers over the run's time, from the timestamps above, published with the clocks the GPU ran at. It was about 2.2% after 16a, at P0, and 2.03% after 16c, at P2.
   - Each step's done mark publishes it, and no step may raise it.
   - What the frame holds at that size is broken down in 16c's spec: about 27 µs of present, 24 of the main pass without draws, 70 of draws without shading and 55 of interpretation, 173 µs in all.
@@ -149,7 +149,7 @@ The targets:
 
 ## The steps
 
-They are built in this order: 16a to 16c, then [the frame's cost](m6-16d-to-16h.md)'s 16d to 16h and [its targets broken down](m6-16i-to-16k.md), 16i to 16k, and [again](m6-16l-to-16q.md), 16l to 16q, then 16r to 16t, all before 17a and 17b. The GPU's cost is what a player of the port feels first, and the replay and the goldens that 17a and 17b add are measured on the renderer the port keeps.
+They are built in this order: 16a to 16c, then [the frame's cost](m6-16d-to-16h.md)'s 16d to 16h and [its targets broken down](m6-16i-to-16k.md), 16i to 16k, and [again](m6-16l-to-16r.md), 16l to 16r, then 16s to 16u, all before 17a and 17b. The GPU's cost is what a player of the port feels first, and the replay and the goldens that 17a and 17b add are measured on the renderer the port keeps.
 
 **16a: follow mode exact** ([its spec](m6-16a.md)).
 
@@ -188,14 +188,14 @@ They are built in this order: 16a to 16c, then [the frame's cost](m6-16d-to-16h.
 
 **16i to 16k: [the targets broken down](m6-16i-to-16k.md),** a group of its own: the CPU's and the GPU's cost at 1000 fps still over the frame's cost's targets after 16h.
 
-**16r: Metal.**
+**16s: Metal.**
 
 - **Does:** SPIRV-Cross's MSL backend at runtime on Apple's platforms, linked from its official upstream.
 - **Proof:**
   - on Linux, every module the scenes draw turned into MSL without error;
   - the pictures on a Mac once one runs the gate. Hosted CI waits until the end, so the step's spec names the host.
 
-**16s: D3D12's DXIL.**
+**16t: D3D12's DXIL.**
 
 - **First the research,** written down in its own change. The candidates:
   - Mesa's `spirv_to_dxil`, from Mesa's official upstream;
@@ -204,7 +204,7 @@ They are built in this order: 16a to 16c, then [the frame's cost](m6-16d-to-16h.
   DXC at runtime is not a candidate, since it ships a compiler (D11).
 - **Then the build,** proved on a Windows host that the spec names.
 
-**16t: no fallback.**
+**16u: no fallback.**
 
 - **Does:**
   - the present's waits for pipelines, counted with their time;

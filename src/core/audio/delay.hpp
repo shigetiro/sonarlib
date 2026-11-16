@@ -1,10 +1,13 @@
 // One channel delayed by a fixed number of samples (audio.md, Buses): what goes in comes out `lag` samples later,
-// after silence. The engine delays the aux buses' returns and the surround fold with it. Allocates only in init.
+// after silence. The engine delays the aux buses' returns and the surround fold with it. A ring of samples, put to,
+// taken from and reset by blocks: at most two copies or loops a call. Allocates only in init.
 #pragma once
 
-#include <sonar/base/ring_buffer.hpp>
+#include <sonar/base/vector.hpp>
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace sonar::audio {
 
@@ -13,7 +16,7 @@ class Delay {
     // Room for the lag and `most` samples beyond it, the most one put adds before the next take.
     [[nodiscard]] bool init(uint32_t lag, uint32_t most) {
         lag_ = lag;
-        if (!ring_.init(size_t{lag} + most))
+        if (!ring_.resize(size_t{lag} + most))
             return false;
         reset();
         return true;
@@ -21,28 +24,50 @@ class Delay {
 
     // Back to `lag` samples of silence.
     void reset() {
-        ring_.clear();
-        for (uint32_t i = 0; i < lag_; ++i)
-            (void)ring_.push(0.0f);
+        head_ = 0;
+        size_ = ring_.empty() ? 0 : lag_;
+        if (size_)
+            std::memset(ring_.data(), 0, size_ * sizeof(float));
     }
 
     // Appends `count` samples; past its room, the rest are dropped.
     void put(const float* in, uint32_t count) {
-        for (uint32_t i = 0; i < count; ++i)
-            (void)ring_.push(in[i]);
+        const size_t room = ring_.size() - size_, n = count < room ? count : room;
+        if (n == 0)
+            return;
+        size_t tail = head_ + size_;
+        if (tail >= ring_.size())
+            tail -= ring_.size();
+        const size_t first = n < ring_.size() - tail ? n : ring_.size() - tail;
+        std::memcpy(ring_.data() + tail, in, first * sizeof(float));
+        if (n > first)
+            std::memcpy(ring_.data(), in + first, (n - first) * sizeof(float));
+        size_ += n;
     }
 
     // Takes the next `count` samples, times `gain`, and adds them to `out`; past what it holds, silence.
     void take_add(float* out, uint32_t count, float gain) {
-        for (uint32_t i = 0; i < count; ++i) {
-            float v;
-            if (ring_.pop(v))
-                out[i] += gain * v;
-        }
+        const size_t n = count < size_ ? count : size_;
+        if (n == 0)
+            return;
+        const size_t first = n < ring_.size() - head_ ? n : ring_.size() - head_;
+        const float* a = ring_.data() + head_;
+        for (size_t i = 0; i < first; ++i)
+            out[i] += gain * a[i];
+        const float* b = ring_.data();
+        float* rest = out + first;
+        for (size_t i = 0; i < n - first; ++i)
+            rest[i] += gain * b[i];
+        head_ += n;
+        if (head_ >= ring_.size())
+            head_ -= ring_.size();
+        size_ -= n;
     }
 
   private:
-    RingBuffer<float> ring_;
+    Vector<float> ring_;
+    size_t head_ = 0; // the oldest sample's place
+    size_t size_ = 0; // the samples held
     uint32_t lag_ = 0;
 };
 

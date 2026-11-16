@@ -331,11 +331,35 @@ uint64_t material_hash(const sl_draw_desc& d) {
     return h;
 }
 
+bool same_key(const IdIndex& a, const IdIndex& b) { return a.id == b.id && a.index == b.index; }
+bool same_key(const InstanceKey& a, const InstanceKey& b) {
+    return a.id == b.id && a.model == b.model && a.section == b.section && a.draw == b.draw;
+}
+
+// Sorts n keys, by the memo's sort when held: the same input, key for key, takes its kept output; another is sorted
+// and kept.
+template <class T, class Less>
+void sort_kept(T* keys, uint32_t n, PrepareMemo::Sort<T>* kept, Less less) {
+    if (kept && kept->count == n &&
+        std::equal(keys, keys + n, kept->in.data(), [](const T& a, const T& b) { return same_key(a, b); })) {
+        std::copy(kept->out.data(), kept->out.data() + n, keys);
+        return;
+    }
+    if (kept)
+        std::copy(keys, keys + n, kept->in.data());
+    std::sort(keys, keys + n, less);
+    if (kept) {
+        std::copy(keys, keys + n, kept->out.data());
+        kept->count = n;
+    }
+}
+
 // The frame's drawing order (frame.hpp, order). Each run of order-independent draws is grouped by material and
 // textures, the groups in the order of their first draws, and each group's draws are sorted by a hash of their
 // state, then by index: a group binds its pipeline and textures once, draws of one state are next to each other, the
-// groups keep the game's order, and every host orders them alike.
-void order_draws(Frame& f) {
+// groups keep the game's order, and every host orders them alike. With the memo held, the views' first places and
+// each place's input to the sorts the same as the kept ones take the kept order.
+void order_draws(Frame& f, PrepareMemo* memo) {
     uint32_t* first = f.view_first.data();
     uint32_t* order = f.order.data();
     std::fill(first, first + f.view_count + 1, 0u);
@@ -357,6 +381,41 @@ void order_draws(Frame& f) {
     const auto before = [](const IdIndex& a, const IdIndex& b) {
         return a.id != b.id ? a.id < b.id : a.index < b.index;
     };
+    // With the memo: each place's input to the sorts below, which is all they read, and whether the views' first
+    // places and every place's input are the kept ones.
+    PrepareMemo::Place* places = memo ? memo->new_places.data() : nullptr;
+    uint64_t* states = memo ? memo->states.data() : nullptr;
+    bool kept = false;
+    if (memo) {
+        for (uint32_t v = 0; v < f.view_count; ++v) {
+            for (uint32_t k = first[v]; k < first[v + 1];) {
+                if (!independent(k)) {
+                    places[k] = {order[k], 0, 0, 0};
+                    ++k;
+                    continue;
+                }
+                uint32_t end = k + 1;
+                while (end < first[v + 1] && independent(end))
+                    ++end;
+                const bool run = end - k > 1;
+                for (; k < end; ++k) {
+                    places[k] = {order[k], 1, 0, 0};
+                    if (run) {
+                        const sl_draw_desc& d = f.draws[order[k]].desc;
+                        places[k].material = material_hash(d);
+                        places[k].state = states[order[k]] = state_hash(d) >> 32;
+                    }
+                }
+            }
+        }
+        static_assert(std::has_unique_object_representations_v<PrepareMemo::Place>, "compared by its bytes");
+        kept = memo->draws == f.draw_count && memo->views == f.view_count &&
+               std::equal(first, first + f.view_count + 1, memo->view_first.data()) &&
+               (f.draw_count == 0 ||
+                std::memcmp(places, memo->places.data(), sizeof(PrepareMemo::Place) * f.draw_count) == 0);
+        if (kept)
+            std::copy(memo->order.data(), memo->order.data() + f.draw_count, order);
+    }
     for (uint32_t v = 0; v < f.view_count; ++v) {
         for (uint32_t k = first[v]; k < first[v + 1];) {
             if (!independent(k)) {
@@ -366,10 +425,10 @@ void order_draws(Frame& f) {
             uint32_t end = k + 1;
             while (end < first[v + 1] && independent(end))
                 ++end;
-            if (end - k > 1) {
+            if (end - k > 1 && !kept) {
                 // The groups, by material and textures, then index, so each group's first draw leads it.
                 for (uint32_t j = k; j < end; ++j)
-                    keys[j] = {material_hash(f.draws[order[j]].desc), order[j]};
+                    keys[j] = {places ? places[j].material : material_hash(f.draws[order[j]].desc), order[j]};
                 std::sort(keys + k, keys + end, before);
                 // Then by the group's first draw, the top half of the state's hash and index. Two states whose
                 // hashes share that half go by index among each other, which can part a batch, never change a pixel.
@@ -379,7 +438,8 @@ void order_draws(Frame& f) {
                         ++b;
                     const uint64_t group = uint64_t{keys[a].index} << 32;
                     for (uint32_t j = a; j < b; ++j)
-                        keys[j].id = group | state_hash(f.draws[keys[j].index].desc) >> 32;
+                        keys[j].id =
+                            group | (states ? states[keys[j].index] : state_hash(f.draws[keys[j].index].desc) >> 32);
                     a = b;
                 }
                 std::sort(keys + k, keys + end, before);
@@ -395,9 +455,30 @@ void order_draws(Frame& f) {
             }
         }
     }
+    if (memo && !kept) {
+        memo->draws = f.draw_count;
+        memo->views = f.view_count;
+        std::copy(first, first + f.view_count + 1, memo->view_first.data());
+        memo->places.swap(memo->new_places);
+        std::copy(order, order + f.draw_count, memo->order.data());
+    }
 }
 
 } // namespace
+
+bool PrepareMemo::allocate(const Capacities& caps) {
+    xforms = 0;
+    xform_ids.count = instance_keys.count = mesh_ids.count = 0;
+    draws = UINT32_MAX;
+    views = 0;
+    return world.resize(caps.xforms) && root.resize(caps.xforms) && root_left.resize(caps.xforms) &&
+           trs.resize(caps.xforms) && local.resize(caps.xforms) && same.resize(caps.xforms) &&
+           xform_ids.in.resize(caps.xforms) && xform_ids.out.resize(caps.xforms) &&
+           instance_keys.in.resize(caps.draws) && instance_keys.out.resize(caps.draws) &&
+           mesh_ids.in.resize(caps.frame_meshes) && mesh_ids.out.resize(caps.frame_meshes) &&
+           view_first.resize(size_t{caps.views} + 1) && places.resize(caps.draws) && order.resize(caps.draws) &&
+           new_places.resize(caps.draws) && states.resize(caps.draws);
+}
 
 sl_result Renderer::init(const sl_render_desc& desc) {
     if (initialized_)
@@ -451,7 +532,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !alone_xforms_.resize(caps_.xforms) || !alone_normals_.resize(caps_.xforms) ||
         !alone_cameras_.resize(caps_.views) ||
         !alone_zeros_.resize(std::max({caps_.xforms, caps_.views, caps_.frame_meshes})) ||
-        !alone_previous_meshes_.resize(caps_.frame_meshes))
+        !alone_previous_meshes_.resize(caps_.frame_meshes) || !memo_.allocate(caps_))
         return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ and alone_previous_meshes_ stay zero
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
@@ -1167,24 +1248,55 @@ sl_result Renderer::forget(uint64_t owner) {
 
 void Renderer::prepare(Frame& f) {
     const uint64_t start = sl_time_now_ns();
+    // The memo, unless another preparation holds it (PrepareMemo).
+    std::unique_lock<std::mutex> held(memo_.lock, std::try_to_lock);
+    PrepareMemo* memo = held.owns_lock() ? &memo_ : nullptr;
+    const auto by_id = [](const IdIndex& a, const IdIndex& b) {
+        return a.id != b.id ? a.id < b.id : a.index < b.index;
+    };
     uint8_t* cause = f.snap_cause.data();
     IdIndex* sorted = f.sorted.data();
     uint32_t n = 0;
+    // With the memo, each transform whose world is the kept one at its place.
+    uint8_t* same = memo ? memo->same.data() : nullptr;
+    if (memo) {
+        const uint32_t kept = std::min(memo->xforms, f.xform_count);
+        for (uint32_t i = 0; i < f.xform_count; ++i)
+            same[i] = i < kept && std::memcmp(&memo->world[i], &f.xforms[i].world, sizeof(sl_mat34)) == 0;
+    }
     for (uint32_t i = 0; i < f.xform_count; ++i) {
         XformRecord& x = f.xforms[i];
-        f.trs[i] = decompose(x.world);
-        // A root that cannot be inverted leaves its joints in world space, as recorded from here on.
-        Mat34 to_root;
-        if (x.root && inverse_affine(f.xforms[x.root - 1].world, to_root))
-            f.local[i] = decompose(to_root * Mat34(x.world));
-        else
-            x.root = 0;
+        if (same && same[i] && memo->root[i] == x.root && (x.root == 0 || same[x.root - 1])) {
+            // The kept decomposition: its world, its root and its root's world are the kept ones.
+            f.trs[i] = memo->trs[i];
+            x.root = memo->root_left[i];
+            if (x.root)
+                f.local[i] = memo->local[i];
+        } else {
+            const uint32_t root = x.root;
+            f.trs[i] = decompose(x.world);
+            // A root that cannot be inverted leaves its joints in world space, as recorded from here on.
+            Mat34 to_root;
+            if (x.root && inverse_affine(f.xforms[x.root - 1].world, to_root))
+                f.local[i] = decompose(to_root * Mat34(x.world));
+            else
+                x.root = 0;
+            if (memo) {
+                memo->world[i] = x.world;
+                memo->root[i] = root;
+                memo->root_left[i] = x.root;
+                memo->trs[i] = f.trs[i];
+                if (x.root)
+                    memo->local[i] = f.local[i];
+            }
+        }
         cause[i] = SL_SNAP_NONE;
         if (x.id)
             sorted[n++] = {x.id, i};
     }
-    std::sort(sorted, sorted + n,
-              [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
+    if (memo)
+        memo->xforms = f.xform_count;
+    sort_kept(sorted, n, memo ? &memo->xform_ids : nullptr, by_id);
     f.sorted_count = n;
 
     // Frame meshes likewise.
@@ -1196,8 +1308,7 @@ void Renderer::prepare(Frame& f) {
         if (f.mesh_ids[i])
             mesh_sorted[m++] = {f.mesh_ids[i], i};
     }
-    std::sort(mesh_sorted, mesh_sorted + m,
-              [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
+    sort_kept(mesh_sorted, m, memo ? &memo->mesh_ids : nullptr, by_id);
     f.mesh_sorted_count = m;
     // Each particle set's particles, to match by id with the previous frame's set.
     uint32_t p = 0;
@@ -1210,8 +1321,7 @@ void Renderer::prepare(Frame& f) {
         const auto* particles = static_cast<const sl_particle*>(set.vertices);
         for (uint32_t k = 0; k < set.vertex_count; ++k)
             first[k] = {particles[k].id, k};
-        std::sort(first, first + set.vertex_count,
-                  [](const IdIndex& a, const IdIndex& b) { return a.id != b.id ? a.id < b.id : a.index < b.index; });
+        std::sort(first, first + set.vertex_count, by_id);
         p += set.vertex_count;
     }
 
@@ -1291,7 +1401,7 @@ void Renderer::prepare(Frame& f) {
     for (uint32_t d = 0; d < f.draw_count; ++d)
         if (const DrawInstance& from = f.draw_instances[d]; from.id)
             keys[k++] = {from.id, from.model, from.section, d, 0};
-    std::sort(keys, keys + k, [](const InstanceKey& a, const InstanceKey& b) {
+    sort_kept(keys, k, memo ? &memo->instance_keys : nullptr, [](const InstanceKey& a, const InstanceKey& b) {
         return instance_before(a, b) || (!instance_before(b, a) && a.draw < b.draw);
     });
     for (uint32_t first = 0, end = 0; first < k; first = end) {
@@ -1328,7 +1438,9 @@ void Renderer::prepare(Frame& f) {
         if (f.snap_all)
             mesh_cause[i] = SL_SNAP_ALL;
     }
-    order_draws(f);
+    order_draws(f, memo);
+    if (held.owns_lock())
+        held.unlock();
     sink_->prepare(f);
     prepare_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
 }

@@ -180,10 +180,12 @@ uint64_t hash_ranges(const Program& program);
 // mark_written or the cache's end. The key of a program dropped by a write or a changed hash is kept until it compiles
 // again, which recompiled() counts.
 //
-// A transient program is kept with the commands its compile read, by their words, from the list's first to its end.
-// A find of its key takes it while the list's commands are the same words, and compiles again when one differs: its
-// compile read nothing else, as its every G_VTX is a hole and it makes no model. begin_task drops each one no find took
-// in the two tasks before, and keeping one past transient_limit drops all of them first.
+// A transient program is kept with the commands its compile read, by their words, from the list's first to its end,
+// and which of their second words it read: a draw's commands' and G_GEOMETRYMODE's. Every other second word its
+// replay reads from the list itself as it runs. A find of its key takes it while each command's first word is the
+// same, and its second word where the compile read it, and compiles again when one differs: its compile read nothing
+// else, as its every G_VTX is a hole and it makes no model. begin_task drops each one no find took in the two tasks
+// before, and keeping one past transient_limit drops all of them first.
 //
 // The cache also remembers the static lists' G_SETCOMBINE commands that have run, by address, whatever program ran
 // them: emu64 writes its rewrite over such a command where it runs (replace_combine_to_tev), and a later run reads
@@ -221,10 +223,12 @@ class ProgramCache {
     size_t remembered_count() const { return remembered_.size(); }
 
   private:
-    // A transient program kept, with the commands its compile read and the last task that found it.
+    // A transient program kept, with the commands its compile read, which of their second words it read, and the
+    // last task that found it.
     struct Transient {
         Program* program = nullptr;
         Vector<sl_emu64_gfx> commands;
+        Vector<uint8_t> second_read; // per command: 1 where the compile read its w1
         uint64_t task = 0;
     };
 

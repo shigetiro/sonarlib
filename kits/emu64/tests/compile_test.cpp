@@ -1145,43 +1145,60 @@ TEST_CASE("kit emu64 compile: a transient program is kept by its commands' words
     emu64::StaticRanges ranges;
     emu64::ProgramCache cache(ranges);
 
-    // Found again while every word is the same, each find counted; compiled again when one differs.
-    std::vector<Gfx> list = {prim_color, tri2(0, 1, 2, 2, 1, 0), end_dl};
+    // Found again while every word it compares is the same, each find counted.
+    std::vector<Gfx> list = {prim_color, tri2(0, 1, 2, 2, 1, 0), texgen_off, end_dl};
     emu64::Program* a = cache.find(list.data(), false);
     REQUIRE(a != nullptr);
     CHECK(a->transient);
-    CHECK_EQ(a->end, reinterpret_cast<uintptr_t>(list.data() + 3));
+    CHECK_EQ(a->end, reinterpret_cast<uintptr_t>(list.data() + 4));
     CHECK_EQ(cache.find(list.data(), false), a);
     CHECK_EQ(cache.compiled(), 1u);
     CHECK_EQ(cache.transients(), 2u);
+
+    // A second word the compile does not read, which the replay reads from the list as it runs, is not compared:
+    // G_SETPRIMCOLOR's, and G_ENDDL's, which G_TRI2 peeks at by its first word.
     list[0].w1 = 0x55667788;
-    REQUIRE(cache.find(list.data(), false) != nullptr);
-    CHECK_EQ(cache.compiled(), 2u);
+    list[3].w1 = 1;
+    CHECK_EQ(cache.find(list.data(), false), a);
+    CHECK_EQ(cache.compiled(), 1u);
     CHECK_EQ(cache.transients(), 3u);
     CHECK_EQ(cache.transients_kept(), 1u);
 
-    // The command G_TRI2 peeks at is compared, by a word the compile does not use.
-    list[2].w1 = 1;
+    // A draw's second word is, and G_GEOMETRYMODE's, and every first word: each compiles again.
+    list[1].w1 = tri2(0, 1, 2, 0, 2, 1).w1;
+    emu64::Program* b = cache.find(list.data(), false);
+    REQUIRE(b != nullptr);
+    CHECK_EQ(cache.compiled(), 2u);
+    REQUIRE_EQ(b->faces.size(), 2u);
+    check_face(b->faces[1], 3, 0, 2, 1);
+    list[2].w1 = 0x40000;
     REQUIRE(cache.find(list.data(), false) != nullptr);
     CHECK_EQ(cache.compiled(), 3u);
+    list[0].w0 ^= 1;
+    REQUIRE(cache.find(list.data(), false) != nullptr);
+    CHECK_EQ(cache.compiled(), 4u);
+    list[3].w0 ^= 1;
+    REQUIRE(cache.find(list.data(), false) != nullptr);
+    CHECK_EQ(cache.compiled(), 5u);
+    CHECK_EQ(cache.transients_kept(), 1u);
 
-    // The padding between the words is not.
+    // The padding between the words is not compared.
     if (offsetof(Gfx, w1) > sizeof(uint32_t)) {
         reinterpret_cast<unsigned char*>(&list[1])[sizeof(uint32_t)] ^= 0xFF;
         REQUIRE(cache.find(list.data(), false) != nullptr);
-        CHECK_EQ(cache.compiled(), 3u);
+        CHECK_EQ(cache.compiled(), 5u);
     }
 
     // Under G_TEXTURE_GEN it is another program.
     REQUIRE(cache.find(list.data(), true) != nullptr);
-    CHECK_EQ(cache.compiled(), 4u);
+    CHECK_EQ(cache.compiled(), 6u);
     CHECK_EQ(cache.transients_kept(), 2u);
 
     // Kept across one task with no find; dropped when two tasks pass with none.
     cache.begin_task();
     cache.begin_task();
     REQUIRE(cache.find(list.data(), false) != nullptr);
-    CHECK_EQ(cache.compiled(), 4u);
+    CHECK_EQ(cache.compiled(), 6u);
     CHECK_EQ(cache.transients_kept(), 2u);
     cache.begin_task(); // the G_TEXTURE_GEN one, found in neither task before, is dropped
     CHECK_EQ(cache.transients_kept(), 1u);
@@ -1189,14 +1206,14 @@ TEST_CASE("kit emu64 compile: a transient program is kept by its commands' words
     cache.begin_task();
     CHECK_EQ(cache.transients_kept(), 0u);
     REQUIRE(cache.find(list.data(), false) != nullptr);
-    CHECK_EQ(cache.compiled(), 5u);
+    CHECK_EQ(cache.compiled(), 7u);
 
     // A list that comes into a static range compiles as a static list.
     add_static(ranges, list);
     emu64::Program* s = cache.find(list.data(), false);
     REQUIRE(s != nullptr);
     CHECK(!s->transient);
-    CHECK_EQ(cache.compiled(), 6u);
+    CHECK_EQ(cache.compiled(), 8u);
     CHECK_EQ(cache.transients_kept(), 0u);
     CHECK_EQ(cache.size(), 1u);
 }

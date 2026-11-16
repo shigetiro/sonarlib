@@ -729,9 +729,22 @@ bool ProgramCache::keep(uint64_t key, Program* program) {
         mem_delete(t);
         return false;
     }
-    // As they lie, padding and all, so that a find compares them whole first.
     (void)t->commands.resize(n); // reserved
     std::memcpy(static_cast<void*>(t->commands.data()), gfx, n * sizeof *gfx);
+    // The second words the compile read: a draw's commands', and G_GEOMETRYMODE's for texture generation.
+    if (!t->second_read.resize(n, uint8_t{0})) {
+        mem_delete(t);
+        return false;
+    }
+    for (const Operation& op : program->operations) {
+        const auto at = static_cast<size_t>(op.gfx - gfx);
+        if (op.commands == 0 || at >= n) // the compiler's own jump
+            continue;
+        if (op.kind == Op::draw)
+            std::fill_n(t->second_read.data() + at, std::min<size_t>(op.commands, n - at), uint8_t{1});
+        else if (op.kind == Op::state && command_byte(*op.gfx) == G_GEOMETRYMODE)
+            t->second_read[at] = 1;
+    }
     t->program = program;
     t->task = task_;
     if (!transient_programs_.try_emplace(key, t).inserted) {
@@ -780,10 +793,11 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         Transient* t = *found;
         const auto start = reinterpret_cast<uintptr_t>(list);
         bool same = ranges_.find(start, start + sizeof *list) == nullptr;
-        // The same bytes are the same words; bytes that differ may differ in the padding alone.
-        if (same && std::memcmp(list, t->commands.data(), t->commands.size() * sizeof *list) != 0)
-            for (size_t i = 0; same && i < t->commands.size(); ++i)
-                same = list[i].w0 == t->commands[i].w0 && list[i].w1 == t->commands[i].w1;
+        // Each first word, and each second word the compile read; the padding between them is never compared.
+        const sl_emu64_gfx* kept = t->commands.data();
+        const uint8_t* read = t->second_read.data();
+        for (size_t i = 0, n = t->commands.size(); same && i < n; ++i)
+            same = list[i].w0 == kept[i].w0 && (!read[i] || list[i].w1 == kept[i].w1);
         if (same) {
             ++transients_;
             t->task = task_;

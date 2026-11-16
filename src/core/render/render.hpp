@@ -12,7 +12,8 @@
 //
 // Preparation. At submit the game thread runs the sink's checks and hash, then hands the frame to a worker, which
 // decomposes its transforms, sorts its ids and orders its draws, then lets the sink work out what it can ahead of
-// presenting (prepare). The presenter waits for both frames of
+// presenting (prepare). What it computes it keeps beside the inputs, and takes where the next frame's are the same
+// (PrepareMemo). The presenter waits for both frames of
 // its pair to be prepared, and the next recording into a slot for the slot's last frame, so neither ever reads a
 // frame being prepared; the worker has almost always finished by then.
 //
@@ -73,6 +74,53 @@ struct CameraPair {
     bool inverts = false; // both view matrices invert; when not, the present shows the current camera's view
     Vec3 translation[2], scale[2];
     SlerpPair rotation;
+};
+
+// What a preparation computed from its frame's records, kept beside their inputs for the next frame prepared
+// (Renderer::prepare): where that frame's input is the same, bit for bit, the preparation takes the kept output
+// instead of computing it. Each output is a function of its input alone, so the frame prepared is the same. Sized at
+// init to the frame's capacities. One preparation holds it at a time; one that finds it held prepares in full.
+struct PrepareMemo {
+    // A sort's input and output, count elements each. Each sort's keys are unique, so its output is its input's.
+    template <class T>
+    struct Sort {
+        Vector<T> in, out;
+        uint32_t count = 0;
+    };
+    // A place in the draws' order before its runs are sorted: its draw and whether it is order-independent, and in
+    // a run of more than one, the draw's material and textures' hash and the top half of its state's, which the
+    // sorts take.
+    struct Place {
+        uint32_t draw;
+        uint32_t independent;
+        uint64_t material;
+        uint64_t state;
+    };
+
+    std::mutex lock;
+    // Each transform's decomposition, by its place: the world and root it was recorded with, the root it left (0
+    // where that root could not be inverted), its decomposition and, under a root, its decomposition relative to it.
+    uint32_t xforms = 0;
+    Vector<sl_mat34> world;
+    Vector<uint32_t> root, root_left;
+    Vector<Trs> trs, local;
+    Vector<uint8_t> same; // the frame being prepared's: each transform's world is the kept one at its place
+    Sort<IdIndex> xform_ids;
+    Sort<InstanceKey> instance_keys;
+    Sort<IdIndex> mesh_ids;
+    // The draws' order: the views' first places and each place's input, and the order sorted from them. draws is
+    // none while no order is kept.
+    uint32_t draws = UINT32_MAX;
+    uint32_t views = 0;
+    Vector<uint32_t> view_first;
+    Vector<Place> places;
+    Vector<uint32_t> order;
+    // The frame being prepared's: each place's input, and the top half of each draw's state's hash in a run.
+    Vector<Place> new_places;
+    Vector<uint64_t> states;
+
+    // At init: sized to the capacities, nothing kept.
+    [[nodiscard]] bool allocate(const Capacities& caps);
 };
 
 class Renderer {
@@ -165,6 +213,9 @@ class Renderer {
     void tick(uint64_t sim_ns, bool latch);
     uint64_t frame_hash() const { return last_hash_.load(std::memory_order_relaxed); }
     void stats(sl_render_stats& out) const;
+    // For tests: the preparation's memo's lock, which a test holds to have frames prepared as by a preparation that
+    // finds the memo held.
+    std::mutex& memo_lock() { return memo_.lock; }
 
   private:
     static constexpr uint32_t slot_count = frame_slots;
@@ -322,6 +373,7 @@ class Renderer {
         JobGroup done;
     };
     Preparation preparations_[slot_count];
+    PrepareMemo memo_;
     JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
 
     // Any thread.

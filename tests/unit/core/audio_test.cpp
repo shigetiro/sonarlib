@@ -1,7 +1,8 @@
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
 // that is the same every time. Also the output resampler and its outputs made four at a time, the polyphase
-// weights, the Liberty tier, and the aux buses and output modes.
+// weights, the Liberty tier, the aux buses and output modes, and the delay line by blocks.
+#include "audio/delay.hpp"
 #include "audio/polyphase.hpp"
 #include "audio/resampler.hpp"
 
@@ -15,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -832,6 +834,60 @@ TEST_CASE("the resampler's outputs made four at a time are the ones it makes one
                 CHECK(std::memcmp(split.data(), alone.data(), alone.size() * sizeof(float)) == 0);
             }
         }
+    }
+}
+
+namespace {
+
+// The delay line as it was before step 16q, one sample at a time: the reference for the line by blocks.
+class OneByOne {
+  public:
+    OneByOne(uint32_t lag, uint32_t most) : lag_(lag), room_(size_t{lag} + most) { reset(); }
+    void reset() { held_.assign(lag_, 0.0f); }
+    void put(const float* in, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (held_.size() < room_)
+                held_.push_back(in[i]);
+    }
+    void take_add(float* out, uint32_t count, float gain) {
+        for (uint32_t i = 0; i < count && !held_.empty(); ++i) {
+            out[i] += gain * held_.front();
+            held_.pop_front();
+        }
+    }
+
+  private:
+    std::deque<float> held_;
+    uint32_t lag_;
+    size_t room_;
+};
+
+} // namespace
+
+TEST_CASE("the delay line by blocks gives what the line of one sample at a time gives") {
+    Library library(manual());
+    sonar::audio::Delay line;
+    REQUIRE(line.init(5, 7));
+    OneByOne reference(5, 7);
+    // A ring of 12: puts and takes across its end, a put past its room, takes past what it holds, and a reset with
+    // samples held. Whole values and a gain of a quarter keep every sum exact.
+    const std::vector<uint32_t> puts = {3, 7, 0, 9, 2, 12, 1, 5, 7, 4};
+    const std::vector<uint32_t> takes = {4, 6, 13, 1, 0, 8, 3, 12, 2, 7};
+    float next = 1.0f;
+    for (int round = 0; round < 3; ++round) {
+        for (size_t i = 0; i < puts.size(); ++i) {
+            std::vector<float> in(puts[i]);
+            for (float& sample : in)
+                sample = next++;
+            line.put(in.data(), puts[i]);
+            reference.put(in.data(), puts[i]);
+            std::vector<float> got(takes[i], 0.5f), want(takes[i], 0.5f);
+            line.take_add(got.data(), takes[i], 0.25f);
+            reference.take_add(want.data(), takes[i], 0.25f);
+            CHECK(got == want);
+        }
+        line.reset();
+        reference.reset();
     }
 }
 

@@ -1,11 +1,11 @@
 // emu64's replay (step 4b): compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX,
 // section materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX
 // lists and view changes, step 5's owner markers and joints' G_MTX addresses, step 6j's G_SETCOMBINE as emu64's
-// rewrite of it, step 9b's part markers, and step 16k's instance after a bigger one. Each expected value is worked
-// by hand from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX,
-// set_position, setup_1tri_2tri_1quad, dl_G_CULLDL, guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL,
-// dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP, dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and
-// emu64_taskstart_r), never taken from a run.
+// rewrite of it, step 9b's part markers, step 16k's instance after a bigger one, and step 16q's kept transient list
+// drawing a new color. Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation
+// (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX, set_position, setup_1tri_2tri_1quad, dl_G_CULLDL,
+// guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL, dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP,
+// dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and emu64_taskstart_r), never taken from a run.
 // The matrices hold small integers, so each product is exact.
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>
@@ -947,6 +947,30 @@ TEST_CASE("kit emu64 replay: a transient list's G_SETCOMBINE runs as it is each 
         CHECK(same(r.draws[0].material, plain));
     }
     CHECK_EQ(f.cache.remembered_count(), size_t{0});
+}
+
+TEST_CASE("kit emu64 replay: a kept transient list found again with another color draws that color") {
+    Fixture f;
+    // Not static: the next task finds the program kept, as the compile did not read G_SETPRIMCOLOR's second word,
+    // and its replay reads the color from the list.
+    std::vector<Gfx> list = {vtx(0, 3, S), gfx(cmd(0xFA), 0x11223344), tri1(0, 1, 2), end_dl};
+    const Recorder first = f.run(list.data());
+    list[1].w1 = 0x55667788;
+    const Recorder second = f.run(list.data());
+    CHECK_EQ(f.cache.compiled(), 1u);
+    CHECK_EQ(f.cache.transients(), 2u);
+
+    sl_emu64_materials_reset(f.materials);
+    sl_emu64_textures_reset(f.textures);
+    sl_emu64_set_prim_color(f.materials, 0x11223344, 0);
+    const sl_emu64_draw_material was = material(f.materials, SL_EMU64_DRAW_TRIANGLES);
+    sl_emu64_set_prim_color(f.materials, 0x55667788, 0);
+    const sl_emu64_draw_material now = material(f.materials, SL_EMU64_DRAW_TRIANGLES);
+    CHECK(std::memcmp(&was.params, &now.params, sizeof was.params) != 0);
+    REQUIRE_EQ(first.draws.size(), size_t{1});
+    REQUIRE_EQ(second.draws.size(), size_t{1});
+    CHECK(same(first.draws[0].material, was));
+    CHECK(same(second.draws[0].material, now));
 }
 
 TEST_CASE("kit emu64 replay: an instance after a bigger one gives its own joints and sections, as it does alone") {

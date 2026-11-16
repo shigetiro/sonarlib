@@ -1,6 +1,6 @@
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
-// capacities, the null sink's checks and hashes, matching and blending by identity, and the two threads meeting
-// only at submission. Also the GPU sink's texture conversions, which need no GPU.
+// capacities, the null sink's checks and hashes, matching and blending by identity, the preparation's memo, and the
+// two threads meeting only at submission. Also the GPU sink's texture conversions, which need no GPU.
 #include "render/dynamic_resolution.hpp"
 #include "render/place.hpp"
 #include "render/render.hpp"
@@ -18,7 +18,10 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 extern "C" int sl_test_render_c(void);
 
@@ -4236,6 +4239,205 @@ TEST_CASE(
             CHECK_EQ(batch[k], 1u);
         }
     }
+}
+
+namespace {
+
+using sonar::render::Renderer;
+
+// What one renderer draws with, made in the same order in each, so that their handles are the same.
+struct MemoResources {
+    sl_mesh mesh{};
+    sl_material ma{}, mb{};
+    sl_model model{};
+
+    explicit MemoResources(Renderer& r) {
+        mesh = r.mesh_create(cube_desc());
+        sl_material_desc material{};
+        material.debug_name = "a";
+        ma = r.material_create(material);
+        material.debug_name = "b";
+        mb = r.material_create(material);
+        sl_model_section s[2]{};
+        s[0].range = {0, 36};
+        s[0].material = ma;
+        s[1].range = {0, 6};
+        s[1].material = mb;
+        sl_model_desc desc{};
+        desc.meshes = &mesh;
+        desc.mesh_count = 1;
+        desc.sections = s;
+        desc.section_count = 2;
+        desc.joint_count = 1;
+        desc.debug_name = "two sections";
+        model = r.model_create(desc);
+    }
+};
+
+std::unique_ptr<Renderer> memo_renderer() {
+    sl_render_desc desc{};
+    desc.max_views = 4;
+    desc.max_draws = 32;
+    desc.max_xforms = 16;
+    desc.max_frame_meshes = 4;
+    desc.max_frame_mesh_bytes = 1024;
+    auto r = std::make_unique<Renderer>();
+    REQUIRE_EQ(r->init(desc), SL_OK);
+    return r;
+}
+
+// Frame k of a run, each changed from the one before it as follows:
+//   1: not at all;
+//   2: its frame meshes given in the other order, and a transform with no id added;
+//   3: transform 1 moved, and the frame prepared while another preparation has taken the memo;
+//   4: the root turned, its joint's world the same, and a draw's color changed within an order-independent run;
+//   5: transforms 0 and 1 set in the other order, and the root's world one that cannot be inverted;
+//   6: the root turned again, and an instance added whose id sorts first;
+//   7: the views' boundary moved, each place's draw, order independence, material and state the same.
+constexpr uint32_t memo_frames = 8;
+
+sonar::render::Frame* record_memo_frame(Renderer& r, const MemoResources& res, uint32_t k) {
+    sonar::render::Frame* f = r.frame_begin();
+    REQUIRE(f);
+    const sl_view a = r.frame_view(f, perspective_view_desc(1)), b = r.frame_view(f, view_desc(2));
+    const Mat34 at0 = place(0, 0, 0), at1 = place(k >= 3 ? 2.0f : 1.0f, 0, 0), joint = place(1, 2, 3);
+    sl_mat34 root = place(0, 0, 0, k == 4 ? 0.5f : k >= 6 ? 1.0f : 0.0f);
+    if (k == 5)
+        root = sl_mat34{};
+    sl_xform t0{}, t1{};
+    if (k == 5) {
+        t1 = r.xform_set(f, SL_ID(1, 1), at1, 0);
+        t0 = r.xform_set(f, SL_ID(1, 0), at0, 0);
+    } else {
+        t0 = r.xform_set(f, SL_ID(1, 0), at0, 0);
+        t1 = r.xform_set(f, SL_ID(1, 1), at1, 0);
+    }
+    const sl_xform rx = r.xform_set(f, SL_ID(2, 0), root, 0);
+    const sl_xform jx = r.xform_set(f, SL_ID(2, 1), joint, 0, rx);
+    if (k >= 2)
+        (void)r.xform_set(f, 0, at1, 0);
+    const sl_mesh m0 = r.frame_mesh(f, k == 2 ? SL_ID(3, 1) : SL_ID(3, 0), quad_desc());
+    const sl_mesh m1 = r.frame_mesh(f, k == 2 ? SL_ID(3, 0) : SL_ID(3, 1), quad_desc());
+
+    CHECK_EQ(r.draw(f, a, draw_desc(m0, res.ma, &t0, 1)), SL_OK);
+    sl_instance_desc in{};
+    in.model = res.model;
+    in.joints = &jx;
+    in.joint_count = 1;
+    if (k >= 6) {
+        in.id = SL_ID(4, 0);
+        CHECK_EQ(r.instance(f, a, in), SL_OK);
+    }
+    in.id = SL_ID(4, 1);
+    CHECK_EQ(r.instance(f, a, in), SL_OK);
+    // Five order-independent draws, the first three in view a and the rest in view b, or two and three in frame 7.
+    const sl_material materials[5] = {res.mb, res.ma, res.mb, res.ma, res.mb};
+    for (uint32_t i = 0; i < 5; ++i) {
+        sl_draw_desc d = draw_desc(res.mesh, materials[i], i % 2 ? &jx : &t1, 1);
+        d.flags = SL_DRAW_ORDER_INDEPENDENT;
+        if (i == 1 && k >= 4)
+            d.color.x = 0.5f;
+        CHECK_EQ(r.draw(f, i < (k == 7 ? 2u : 3u) ? a : b, d), SL_OK);
+    }
+    CHECK_EQ(r.draw(f, b, draw_desc(m1, res.ma, &t1, 1)), SL_OK);
+    return f;
+}
+
+// What a frame's preparation derives from its records, copied out of the frame.
+struct Prepared {
+    std::vector<sonar::Trs> trs, local; // local: a default Trs where no root is left
+    std::vector<uint32_t> roots, view_first, order, batches;
+    std::vector<sonar::render::IdIndex> sorted, mesh_sorted;
+    std::vector<sonar::render::InstanceKey> instances;
+    std::vector<uint8_t> causes, places, mesh_causes;
+};
+
+Prepared prepared(const sonar::render::Frame& f) {
+    Prepared p;
+    for (uint32_t i = 0; i < f.xform_count; ++i) {
+        p.trs.push_back(f.trs[i]);
+        p.roots.push_back(f.xforms[i].root);
+        p.local.push_back(f.xforms[i].root ? f.local[i] : sonar::Trs{});
+        p.causes.push_back(f.snap_cause[i]);
+        p.places.push_back(f.places[i]);
+    }
+    p.sorted.assign(f.sorted.data(), f.sorted.data() + f.sorted_count);
+    p.mesh_sorted.assign(f.mesh_sorted.data(), f.mesh_sorted.data() + f.mesh_sorted_count);
+    p.mesh_causes.assign(f.mesh_snap_cause.data(), f.mesh_snap_cause.data() + f.mesh_count);
+    p.instances.assign(f.instance_sorted.data(), f.instance_sorted.data() + f.instance_sorted_count);
+    p.view_first.assign(f.view_first.data(), f.view_first.data() + f.view_count + 1);
+    p.order.assign(f.order.data(), f.order.data() + f.draw_count);
+    // Each batch's first place and length, where batch is set.
+    for (uint32_t k = 0; k < f.draw_count; k += f.batch[k]) {
+        REQUIRE(f.batch[k] >= 1);
+        p.batches.push_back(k);
+        p.batches.push_back(f.batch[k]);
+    }
+    return p;
+}
+
+static_assert(sizeof(sonar::Trs) == 10 * sizeof(float), "a Trs is its floats alone");
+
+void check_same(const Prepared& a, const Prepared& b) {
+    const auto same_trs = [](const sonar::Trs& x, const sonar::Trs& y) { return std::memcmp(&x, &y, sizeof x) == 0; };
+    const auto same_id = [](const sonar::render::IdIndex& x, const sonar::render::IdIndex& y) {
+        return x.id == y.id && x.index == y.index;
+    };
+    const auto same_instance = [](const sonar::render::InstanceKey& x, const sonar::render::InstanceKey& y) {
+        return x.id == y.id && x.model == y.model && x.section == y.section && x.draw == y.draw &&
+               x.repeated == y.repeated;
+    };
+    CHECK(std::equal(a.trs.begin(), a.trs.end(), b.trs.begin(), b.trs.end(), same_trs));
+    CHECK(std::equal(a.local.begin(), a.local.end(), b.local.begin(), b.local.end(), same_trs));
+    CHECK(a.roots == b.roots);
+    CHECK(a.causes == b.causes);
+    CHECK(a.places == b.places);
+    CHECK(std::equal(a.sorted.begin(), a.sorted.end(), b.sorted.begin(), b.sorted.end(), same_id));
+    CHECK(std::equal(a.mesh_sorted.begin(), a.mesh_sorted.end(), b.mesh_sorted.begin(), b.mesh_sorted.end(), same_id));
+    CHECK(a.mesh_causes == b.mesh_causes);
+    CHECK(std::equal(a.instances.begin(), a.instances.end(), b.instances.begin(), b.instances.end(), same_instance));
+    CHECK(a.view_first == b.view_first);
+    CHECK(a.order == b.order);
+    CHECK(a.batches == b.batches);
+}
+
+} // namespace
+
+TEST_CASE("a renderer prepares each frame the same as a second one that prepares that frame first, its memo empty") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const std::unique_ptr<Renderer> kept = memo_renderer();
+    const MemoResources kept_resources(*kept);
+    REQUIRE(kept_resources.model.id);
+    std::vector<uint32_t> orders[memo_frames];
+    for (uint32_t k = 0; k < memo_frames; ++k) {
+        sonar::render::Frame* f = record_memo_frame(*kept, kept_resources, k);
+        {
+            std::unique_lock<std::mutex> taken(kept->memo_lock(), std::defer_lock);
+            if (k == 3)
+                taken.lock(); // as another preparation would: this one prepares without the memo
+            REQUIRE_EQ(kept->submit(f), SL_OK);
+            REQUIRE_EQ(kept->present(1.0f, nullptr), SL_OK); // which waits for the frame to be prepared
+        }
+        const Prepared with = prepared(*f);
+        orders[k] = with.order;
+
+        const std::unique_ptr<Renderer> fresh = memo_renderer();
+        const MemoResources fresh_resources(*fresh);
+        sonar::render::Frame* g = record_memo_frame(*fresh, fresh_resources, k);
+        REQUIRE_EQ(fresh->submit(g), SL_OK);
+        REQUIRE_EQ(fresh->present(1.0f, nullptr), SL_OK);
+        check_same(with, prepared(*g));
+
+        sl_render_stats s{};
+        kept->stats(s);
+        CHECK_EQ(s.problems, 0u);
+    }
+    // The views' boundary alone moved the order, by hand: in frame 6, draws 0 to 4 in place, view a's run (5, 6, 7)
+    // of materials b, a, b grouped as 5, 7, 6, view b's run (8, 9) of a, b as it is, and 10; in frame 7, view a's run
+    // (5, 6) as it is, and view b's (7, 8, 9) of b, a, b as 7, 9, 8.
+    CHECK(orders[6] == std::vector<uint32_t>({0, 1, 2, 3, 4, 5, 7, 6, 8, 9, 10}));
+    CHECK(orders[7] == std::vector<uint32_t>({0, 1, 2, 3, 4, 5, 6, 7, 9, 8, 10}));
 }
 
 TEST_CASE("recording, submitting and presenting allocate nothing after warm-up") {

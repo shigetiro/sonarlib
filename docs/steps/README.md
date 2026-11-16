@@ -79,7 +79,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 15a | [Specialized pipelines in the pipeline list](m6-15a.md) |
 | 15b | [Dynamic resolution](m6-15b.md) |
 | 15c | [The town replay extended](m6-15c.md) |
-| 16a to 16c, 16s to 16u | [The native renderer](m6-native-renderer.md), the overview |
+| 16a to 16c, 16t to 16v | [The native renderer](m6-native-renderer.md), the overview |
 | 16a | [Follow mode exact](m6-16a.md) |
 | 16b | [The IR and its SPIR-V writer](m6-16b.md) |
 | 16c | [Classic materials native on SPIR-V](m6-16c.md) |
@@ -93,12 +93,13 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16i | [The draws' bindings (dropped)](m6-16i.md) |
 | 16j | [The present's own work](m6-16j.md) |
 | 16k | [The tick's work](m6-16k.md) |
-| 16l to 16r | [The targets broken down again](m6-16l-to-16r.md), the overview |
+| 16l to 16s | [The targets broken down again](m6-16l-to-16s.md), the overview |
 | 16l | [No main pass drawn again at a latch that keeps the pair](m6-16l.md) |
 | 16m | [The draws' textures by a pushed slot (dropped)](m6-16m.md) |
 | 16n | [emu64's opaque draws in any order](m6-16n.md) |
 | 16o | [A draw's values computed once a vertex](m6-16o.md) |
 | 16p | [The combiner in floats](m6-16p.md) |
+| 16q | [The tick's work kept where it repeats](m6-16q.md) |
 
 ## Numbers before 2026-11-11
 
@@ -151,7 +152,7 @@ Records from 2026-11-14 to 2026-11-15 that name 16l to 16n mean Metal, DXIL and 
 
 ## Numbers before 16l's insertion
 
-Later on 2026-11-15 a step found in the town walk's profile, a main pass drawn again at a latch that keeps the pair, was put first in the group as 16l, before the draws' textures ([the targets broken down again](m6-16l-to-16r.md#the-steps)):
+Later on 2026-11-15 a step found in the town walk's profile, a main pass drawn again at a latch that keeps the pair, was put first in the group as 16l, before the draws' textures ([the targets broken down again](m6-16l-to-16s.md#the-steps)):
 
 | Old | New |
 |---|---|
@@ -162,33 +163,44 @@ Records between commit 5fa5bdd and this change that name 16l to 16q mean the ste
 
 ## Numbers before 16n's insertion
 
-Later on 2026-11-15, after 16m's prototype, a step found in the town walk played, emu64's opaque draws in any order, was put after 16m as 16n, before no compute pass at a present ([the targets broken down again](m6-16l-to-16r.md#the-steps)):
+Later on 2026-11-15, after 16m's prototype, a step found in the town walk played, emu64's opaque draws in any order, was put after 16m as 16n, before no compute pass at a present ([the targets broken down again](m6-16l-to-16s.md#the-steps)):
 
 | Old | New |
 |---|---|
 | 16n, 16o | 16o, 16p |
 | 16p, 16q, 16r | 16q, 16r, 16s |
 
-The overview `m6-16l-to-16o.md` became `m6-16l-to-16r.md`. Records between commit 72100e1 and this change that name 16n to 16r mean the steps one letter later.
+The overview `m6-16l-to-16o.md` became `m6-16l-to-16s.md`. Records between commit 72100e1 and this change that name 16n to 16r mean the steps one letter later.
 
 ## Numbers before 16o's insertion
 
-Later on 2026-11-15, after 16n, a step found in the town's shaders, a draw's values computed once a vertex, was put after 16n as 16o, before no compute pass at a present ([the targets broken down again](m6-16l-to-16r.md#the-steps)):
+Later on 2026-11-15, after 16n, a step found in the town's shaders, a draw's values computed once a vertex, was put after 16n as 16o, before no compute pass at a present ([the targets broken down again](m6-16l-to-16s.md#the-steps)):
 
 | Old | New |
 |---|---|
 | 16o, 16p | 16p, 16q |
 | 16q, 16r, 16s | 16r, 16s, 16t |
 
-The overview `m6-16l-to-16p.md` became `m6-16l-to-16r.md`. Records between commit 421f9d2 and this change that name 16o to 16s mean the steps one letter later.
+The overview `m6-16l-to-16p.md` became `m6-16l-to-16s.md`. Records between commit 421f9d2 and this change that name 16o to 16s mean the steps one letter later.
 
 ## Numbers before 16p's insertion
 
-Later on 2026-11-15, after 16o, a step found in the same shaders, the combiner in floats, was put after 16o as 16p, before no compute pass at a present ([the targets broken down again](m6-16l-to-16r.md#the-steps)):
+Later on 2026-11-15, after 16o, a step found in the same shaders, the combiner in floats, was put after 16o as 16p, before no compute pass at a present ([the targets broken down again](m6-16l-to-16s.md#the-steps)):
 
 | Old | New |
 |---|---|
 | 16p, 16q | 16q, 16r |
 | 16r, 16s, 16t | 16s, 16t, 16u |
 
-The overview `m6-16l-to-16q.md` became `m6-16l-to-16r.md`. Records between commit f6d3eea and this change that name 16p to 16t mean the steps one letter later.
+The overview `m6-16l-to-16q.md` became `m6-16l-to-16s.md`. Records between commit f6d3eea and this change that name 16p to 16t mean the steps one letter later.
+
+## Numbers before 16q's insertion
+
+On 2026-11-16, after 16p, a step found in the town walk's CPU profile, the tick's work kept where it repeats, was put after 16p as 16q, before no compute pass at a present ([the targets broken down again](m6-16l-to-16s.md#the-steps)):
+
+| Old | New |
+|---|---|
+| 16q, 16r | 16r, 16s |
+| 16s, 16t, 16u | 16t, 16u, 16v |
+
+The overview `m6-16l-to-16r.md` became `m6-16l-to-16s.md`. Records between commit b26e426 and this change that name 16q to 16u mean the steps one letter later.

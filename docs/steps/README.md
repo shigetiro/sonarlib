@@ -103,6 +103,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16r | [A profile-guided build](m6-16r.md) |
 | 16s | [The mix's resampler in vector lanes](m6-16s.md) |
 | 16t | [emu64's calls held and its textures found once a task](m6-16t.md) |
+| 16u | [No compute pass at a present (dropped)](m6-16u.md) |
 
 ## Numbers before 2026-11-11
 

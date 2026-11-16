@@ -149,7 +149,7 @@ The targets:
 
 ## The steps
 
-They are built in this order: 16a to 16c, then [the frame's cost](m6-16d-to-16h.md)'s 16d to 16h and [its targets broken down](m6-16i-to-16k.md), 16i to 16k, and [again](m6-16l-to-16v.md), 16l to 16v, all before 17a and 17b. 16w to 16y wait for their hosts, a Mac and a Windows host, while the steps after them are built ([roadmap.md](../roadmap.md#steps), Order). The GPU's cost is what a player of the port feels first, and the replay and the goldens that 17a and 17b add are measured on the renderer the port keeps.
+They are built in this order: 16a to 16c, then [the frame's cost](m6-16d-to-16h.md)'s 16d to 16h and [its targets broken down](m6-16i-to-16k.md), 16i to 16k, and [again](m6-16l-to-16v.md), 16l to 16v, all before 17a to 17f. 16w to 16y wait for their hosts, a Mac and a Windows host, while the steps after them are built ([roadmap.md](../roadmap.md#steps), Order). The GPU's cost is what a player of the port feels first, and the replay and the goldens that 17e and 17f add are measured on the renderer the port keeps.
 
 **16a: follow mode exact** ([its spec](m6-16a.md)).
 

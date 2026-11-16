@@ -45,7 +45,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 7g | [Indirect draws](m6-7g.md) |
 | 7h | [Uploads in the present's command buffer](m6-7h.md) |
 | 8 | [Compiling at import (dropped)](m6-8.md) |
-| 9a, 9b, 11a to 12g, 15b, 15c, 17a, 17b | [Presentation](m6-presentation.md), the overview |
+| 9a, 9b, 11a to 12g, 15b, 15c, 17e, 17f | [Presentation](m6-presentation.md), the overview |
 | 9a | [A frame's time at its submit, and measured runs at a display's rate](m6-9a.md) |
 | 9b | [Animal Crossing's identity and marks](m6-9b.md) |
 | 10a to 10d | [Playing and saving](m6-10a-to-10d.md), the overview |
@@ -242,3 +242,13 @@ On 2026-11-16, after 16s, a step found in the same profile's game's thread, emu6
 | 16v, 16w, 16x | 16w, 16x, 16y |
 
 The overview `m6-16l-to-16u.md` became `m6-16l-to-16v.md`. Records between commit 5f2cc43 and this change that name 16t to 16x mean the steps one letter later.
+
+## Numbers before 17a's insertion
+
+On 2026-11-16, after 16v and with 16w to 16y waiting for their hosts, the picture's detail and the `gl` backend, 17a to 17d, were put before the town's identity and marks ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 17a, 17b | 17e, 17f |
+
+Records before this change that name 17a and 17b mean the town's identity and marks and the town against Dolphin.

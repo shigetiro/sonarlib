@@ -88,8 +88,9 @@ class SymbolTable {
 bool glob_match(std::string_view pattern, std::string_view text);
 
 // Which data symbols a comparison checks: by default every object in the image's writable data except the C and
-// C++ runtimes', the sanitizers' and sonarlib's own; with includes, only those matching one; never those matching
-// an exclude. A pattern that matches a variable of a shared file by the file marks that file matched.
+// C++ runtimes', the sanitizers', Clang's counting runtime's and sonarlib's own; with includes, only those matching
+// one; never those matching an exclude. A pattern that matches a variable of a shared file by the file marks that file
+// matched.
 struct SymbolFilter {
     const char* const* include = nullptr;
     uint32_t include_count = 0;

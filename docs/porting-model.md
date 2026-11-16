@@ -397,6 +397,20 @@ A port times its own frames with `sonar/measure.h` ([validation.md](validation.m
 
 The port's notes keep the numbers of a stated host, its GPU, driver and build type, as its baseline.
 
+## A port's profile-guided build
+
+A port builds with sonarlib's profile-guided build (`cmake/SonarProfile.cmake`, M6 step 16r) as the library does, by the cache setting `SONAR_PROFILE`, with no source of its own. Every target that links `sonar::base`, the game's code among them, is built to count its branches and calls, then built again from the counts:
+
+1. **Generate.** Configure with `-DSONAR_PROFILE=GENERATE`, build, and run `ctest -L profile_training`. The port's preparations run first, then `profile_training_reset` removes the counts they and the build's own tools wrote as they ran, then the port's training runs write theirs into `SONAR_PROFILE_DIR`, by default the build's `profile/`. A run that ends by `_Exit` or `_exit`, as Animal Crossing's does, writes them too: the library wraps both in that build alone.
+2. **Use.** Configure the same tree again with `-DSONAR_PROFILE=USE` and build. A function no run reached is built as without a profile; a source changed since its counts warns and is built without them.
+
+The training is what a player runs. A port's tests check what a player's runs never do: headless runs, unpaced windows, lavapipe, hashed frames. Trained on them, a build leaves the code play runs cooler than it is, and step 16r's prototype saved less so. So a port declares its training runs alone:
+
+- `sonar_profile_training(<name> [PREPARE ...] COMMAND ...)` adds a test, `profile_training_<name>`, in the GENERATE build alone, run with SDL's offscreen video and dummy audio, so nothing opens on the desktop or plays. `PREPARE` adds `profile_training_<name>_prepare` before the reset, so its counts are dropped, for what the run needs made first, such as a recording of play to replay;
+- `sonar_profile_train_with(<test>...)` puts tests already added in the training.
+
+Animal Crossing's preparation records a new town saved, then loaded and walked, and its training plays the walk `--live`, as a player's window plays, in a virtual window on the host's own device, with the limiter at 120 and at 1000 fps. It is not the walk a measure plays, so a measure of the build does not replay its training. A port's counts are its host's and its source's: they are not kept in its tree, and a build from them is no player's default.
+
 ## Planning a port with zkit
 
 zkit already reads a decompilation's symbols, splits, units and objdiff report. It gives port planning three things:

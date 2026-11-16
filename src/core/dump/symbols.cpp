@@ -137,6 +137,21 @@ bool compiler_constant(std::string_view name) {
     return name.size() > 2 && starts_with(name, "C.") && name[2] >= '0' && name[2] <= '9';
 }
 
+// Clang's counting runtime, which a profile-generating build links (cmake/SonarProfile.cmake), names its variables
+// without the implementation's prefix. Its file-local ones carry their objects' names; its others are these. They are
+// the runtime's in an image that links it alone, so in any other a game's variable of the same name is compared.
+bool counting_runtime(std::string_view name, std::string_view file) {
+    if (starts_with(file, "InstrProfiling") || starts_with(file, "GCDAProfiling") || starts_with(name, "lprof"))
+        return true;
+    static constexpr std::string_view globals[] = {"CurrentVNode", "DynamicBufferIOBuffer", "EndVNode",
+                                                   "FreeHook",     "VPBufferSize",          "VPMaxNumValsPerSite",
+                                                   "VPMergeHook",  "reset_fn_list",         "writeout_fn_list"};
+    for (std::string_view global : globals)
+        if (name == global)
+            return true;
+    return false;
+}
+
 } // namespace
 
 bool runtime_symbol(std::string_view name) {
@@ -160,18 +175,23 @@ bool runtime_symbol(std::string_view name) {
 void apply_filter(SymbolTable& table, const SymbolFilter& filter) {
     for (SharedFile& shared : table.shared_files)
         shared.matched = false;
+    // An image that links Clang's counting runtime defines this.
+    bool counting = false;
+    for (const Symbol& s : table.symbols)
+        counting = counting || table.name(s) == "__llvm_profile_runtime";
     for (Symbol& s : table.symbols) {
         s.flags = static_cast<uint8_t>(s.flags & ~symbol_compare);
         if (s.kind != SymbolKind::data || s.size == 0 || !table.writable(s.address, s.size))
             continue;
         const std::string_view name = table.name(s);
         const std::string_view display = table.display(s);
+        const std::string_view file = table.file(s);
         // A file-local C++ variable is mangled (_ZL16sl_test_case_12), so its sl_ prefix shows only once demangled.
-        if (!filter.runtime_symbols && (runtime_symbol(name) || starts_with(display, "sl_")))
+        if (!filter.runtime_symbols &&
+            (runtime_symbol(name) || starts_with(display, "sl_") || (counting && counting_runtime(name, file))))
             continue;
         // A file-local variable also matches as FILE:NAME; a global has no file. Only a pattern with a ':' is
         // tried so, as a '*' would otherwise reach across the ':' and a name pattern match a file's name.
-        const std::string_view file = table.file(s);
         auto note_shared = [&] {
             for (SharedFile& f : table.shared_files)
                 if (table.string(f.name) == file)

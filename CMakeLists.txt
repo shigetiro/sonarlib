@@ -15,6 +15,7 @@ include(GNUInstallDirs)
 include(SonarTargets)
 include(SonarTools)
 include(SonarDecomp)
+include(SonarProfile)
 
 option(SONAR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (the CI presets enable this)" OFF)
 option(SONAR_BUILD_TESTS "Build sonarlib's tests" ${PROJECT_IS_TOP_LEVEL})
@@ -28,8 +29,9 @@ set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers to run (unit, synthetic, gpu, corpus, port, dolphin); check-tests fails if any of their tests did not run")
 option(SONAR_PERF_BUDGETS "Fail the budget tests when a performance budget is exceeded (the reference machine profile)"
        OFF)
-if(SONAR_PERF_BUDGETS AND (CMAKE_BUILD_TYPE MATCHES "^(Debug|)$" OR CMAKE_CXX_FLAGS MATCHES "-fsanitize"))
-    message(FATAL_ERROR "SONAR_PERF_BUDGETS needs an optimized build without sanitizers")
+if(SONAR_PERF_BUDGETS AND (CMAKE_BUILD_TYPE MATCHES "^(Debug|)$" OR CMAKE_CXX_FLAGS MATCHES "-fsanitize"
+                           OR SONAR_PROFILE STREQUAL "GENERATE"))
+    message(FATAL_ERROR "SONAR_PERF_BUDGETS needs an optimized build without sanitizers or a profile's counting")
 endif()
 
 option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless only)" ON)

@@ -22,6 +22,15 @@ sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp unit
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_time TIER unit SOURCES unit/base/time_test.cpp LIBRARIES sonar::base)
+if(SONAR_PROFILE STREQUAL "GENERATE" AND NOT APPLE)
+    # A profile-generating build's run that ends by a quick exit writes its counts (M6 step 16r).
+    add_executable(base_profile_exit_probe unit/base/profile_exit_probe.c)
+    sl_target_defaults(base_profile_exit_probe)
+    target_link_libraries(base_profile_exit_probe PRIVATE sonar::base)
+    sl_add_test(base_profile_exit TIER unit COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:base_profile_exit_probe>"
+        "-DDIR=${SONAR_PROFILE_DIR}" "-DCOMPILER=${CMAKE_C_COMPILER_ID}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/unit/base/profile_exit_check.cmake")
+endif()
 sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)
 sl_add_test(core_time_source TIER unit SOURCES unit/core/time_source_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_tick_clock TIER unit SOURCES unit/core/tick_clock_test.cpp LIBRARIES sonar_core_internal)
@@ -505,3 +514,11 @@ if(TARGET sl-dump-compare AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
                 -DCOMPARE=$<TARGET_FILE:sl-dump-compare> -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/dump_tick30
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/synthetic/dump_tick30.cmake")
 endif()
+
+# A profile-guided build's training (M6 step 16r): the budget runs, the library's own loads of a game's frames and
+# mix, train a SONAR_PROFILE=GENERATE build by ctest -L profile_training, beside any a port adds.
+foreach(test IN ITEMS render_budget gpu_render_budget audio_budget)
+    if(TEST ${test})
+        sonar_profile_train_with(${test})
+    endif()
+endforeach()

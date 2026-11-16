@@ -312,6 +312,23 @@ TEST_CASE("a pattern that names a file matches its variables, not another file's
     CHECK(!table.shared_files[0].matched);
 }
 
+TEST_CASE("Clang's counting runtime is a runtime in an image that links it alone") {
+    SymbolTable table;
+    table.image_end = 0x10000;
+    REQUIRE(table.writable_ranges.push_back(AddressRange{0x2000, 0x100}));
+    REQUIRE(table.add("CurrentVNode", "", 0x2000, 8, SymbolKind::data, 0));
+    REQUIRE(table.add("lprofValueProfNodes", "", 0x2008, 8, SymbolKind::data, 0));
+    REQUIRE(table.add("ProfileDumped", "InstrProfilingInternal.c.o", 0x2010, 4, SymbolKind::data, symbol_local));
+    REQUIRE(table.add("gPlayer", "", 0x2014, 4, SymbolKind::data, 0));
+    table.finish();
+    CHECK_EQ(compared(table, {}, {}).c_str(),
+             "CurrentVNode lprofValueProfNodes InstrProfilingInternal.c.o:ProfileDumped gPlayer");
+
+    REQUIRE(table.add("__llvm_profile_runtime", "", 0x2018, 4, SymbolKind::data, 0));
+    table.finish();
+    CHECK_EQ(compared(table, {}, {}).c_str(), "gPlayer");
+}
+
 TEST_CASE("two dumps of the same state compare equal, even after the arena moves") {
     Session session("equal");
     TestArena first;

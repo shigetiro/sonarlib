@@ -18,5 +18,13 @@ add_library(sonar::base ALIAS sonar_base)
 target_include_directories(sonar_base
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE "${PROJECT_SOURCE_DIR}/third_party/xxhash")
-target_link_libraries(sonar_base PUBLIC Threads::Threads)
+target_link_libraries(sonar_base PUBLIC Threads::Threads "$<BUILD_INTERFACE:sonar_profile>")
+# A profile-generating build wraps the quick exits, so a run that ends by one writes its counts (SonarProfile.cmake).
+if(SONAR_PROFILE STREQUAL "GENERATE" AND NOT APPLE)
+    target_sources(sonar_base PRIVATE profile_exit.c)
+endif()
+# Its installed archives count too, so whatever links them takes the compiler's counting runtime.
+if(SONAR_PROFILE STREQUAL "GENERATE")
+    target_link_options(sonar_base INTERFACE "$<INSTALL_INTERFACE:-fprofile-generate>")
+endif()
 sl_target_defaults(sonar_base)

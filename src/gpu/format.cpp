@@ -32,6 +32,7 @@ constexpr FormatInfo format_table[] = {
     {4, 1, true, false},   // d32_float
     {4, 1, true, true},    // d24_unorm_s8_uint
     {8, 1, true, true},    // d32_float_s8_uint
+    {16, 4, false, false}, // bc7_unorm
 };
 static_assert(sizeof(format_table) / sizeof(format_table[0]) == static_cast<size_t>(Format::count));
 

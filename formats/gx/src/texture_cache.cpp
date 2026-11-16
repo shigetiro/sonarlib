@@ -1,6 +1,10 @@
 // GX textures as native textures (texture_cache.h), as the GX front end's find_texture makes and keeps them: the
-// levels hashed with their palette, decoded once per hash, and released once unfound for 30 frames.
+// levels hashed with their palette, decoded once per hash, and released once unfound for 30 frames; and while a
+// texture pack is in use, each made with the pack's entry for its Dolphin names, or given it when found again after
+// the packs changed.
 #include <sonar/gx/texture_cache.h>
+
+#include "pack_name.hpp"
 
 #include <sonar/base/hash.h>
 #include <sonar/base/hash_map.hpp>
@@ -19,6 +23,7 @@ constexpr uint64_t frames_kept = 30;                  // frames a texture nothin
 struct CachedTexture {
     uint64_t hash;
     sl_texture handle;
+    bool stale;    // made before the texture packs in use changed, and not found since: in stale, not index
     uint64_t used; // the frame that last found it
 };
 
@@ -48,7 +53,11 @@ uint32_t halved(uint32_t size, uint32_t level) { return size >> level > 1 ? size
 struct sl_gx_texture_cache {
     sonar::Vector<CachedTexture> textures;
     sonar::HashMap<uint64_t, uint32_t> index; // a texture's hash, to its place in textures
+    // The textures made before the texture packs in use changed, until found again and looked up in them: a hit in
+    // index costs what it does without packs.
+    sonar::HashMap<uint64_t, uint32_t> stale;
     uint64_t frame = 0;
+    uint32_t packs = 0;             // the texture packs' generation at the frame's start
     sonar::Vector<uint8_t> decoded; // a texture's levels, decoded for sl_texture_create
 };
 
@@ -133,6 +142,32 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         return t.handle;
     }
 
+    // While a pack is in use, its entry for the texture's names.
+    const auto pack_entry = [&] {
+        sonar::gx::PackNames names;
+        return sonar::gx::pack_names(first, count > 1, &names)
+                   ? sl_texture_pack_find(names.list, sonar::gx::PackNames::count)
+                   : uint64_t{0};
+    };
+
+    // A texture made before the packs changed: looked up in those in use, it keeps its handle.
+    if (!cache->stale.empty()) {
+        if (const uint32_t* found = cache->stale.find(hash)) {
+            const uint32_t place = *found;
+            CachedTexture& t = cache->textures[place];
+            t.used = cache->frame;
+            if (!cache->index.try_emplace(hash, place).value)
+                return t.handle; // looked up when found again
+            (void)cache->stale.erase(hash);
+            t.stale = false;
+            if (sl_texture_pack_generation() != 0)
+                sl_texture_set_pack(t.handle, pack_entry());
+            return t.handle;
+        }
+    }
+
+    const uint64_t pack = sl_texture_pack_generation() != 0 ? pack_entry() : 0;
+
     if (!cache->decoded.resize(total))
         return {};
     size_t offset = 0;
@@ -145,11 +180,12 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     d.mip_count = n;
     d.data = cache->decoded.data();
     d.debug_name = "gx texture";
+    d.pack = pack;
     const sl_texture handle = sl_texture_create(&d);
     if (!handle.id)
         return {};
     const auto place = static_cast<uint32_t>(cache->textures.size());
-    if (!cache->textures.push_back({hash, handle, cache->frame})) {
+    if (!cache->textures.push_back({hash, handle, false, cache->frame})) {
         sl_texture_release(handle);
         return {};
     }
@@ -177,15 +213,29 @@ void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache) {
     if (!cache)
         return;
     ++cache->frame;
+    // Packs turned on or to others: every texture is looked up in them when found again. Turned off, the render
+    // module draws every texture as it is.
+    const uint32_t packs = sl_texture_pack_generation();
+    if (packs != cache->packs && packs != 0) {
+        for (size_t i = 0; i < cache->textures.size(); ++i) {
+            CachedTexture& t = cache->textures[i];
+            if (!t.stale && cache->stale.try_emplace(t.hash, static_cast<uint32_t>(i)).value) {
+                (void)cache->index.erase(t.hash);
+                t.stale = true;
+            }
+        }
+    }
+    cache->packs = packs;
     size_t kept = 0;
     for (size_t i = 0; i < cache->textures.size(); ++i) {
         const CachedTexture t = cache->textures[i];
+        sonar::HashMap<uint64_t, uint32_t>& map = t.stale ? cache->stale : cache->index;
         if (cache->frame - t.used > frames_kept) {
             sl_texture_release(t.handle);
-            cache->index.erase(t.hash);
+            (void)map.erase(t.hash);
         } else {
             if (kept != i)
-                *cache->index.find(t.hash) = static_cast<uint32_t>(kept);
+                *map.find(t.hash) = static_cast<uint32_t>(kept);
             cache->textures[kept++] = t;
         }
     }

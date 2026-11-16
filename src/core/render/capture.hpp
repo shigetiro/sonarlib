@@ -12,8 +12,8 @@
 namespace sonar::render {
 
 // A texture's content hash: sl_hash from seed 0 over its width, height and level count as three little-endian 32-bit
-// values, then every level as RGBA8, as the GPU sink samples it. data holds every level, as Texture::data_bytes()
-// counts them. 0 for a copy target.
+// values, then every level as RGBA8, as the GPU sink samples it, or as its blocks for BC2, BC3 and BC7. data holds
+// every level, as Texture::data_bytes() counts them. 0 for a copy target.
 uint64_t texture_hash(const Texture& texture, const void* data);
 
 // The capture of a frame the sink has checked (draw_ok set), with the resources as they are at its submit: meshes

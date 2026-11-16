@@ -29,6 +29,7 @@ TEST_CASE("gpu: format sizes") {
     CHECK_EQ(gpu::format_bytes(gpu::Format::bc1_unorm, 4, 4), 8u);
     CHECK_EQ(gpu::format_bytes(gpu::Format::bc1_unorm, 5, 1), 16u);
     CHECK_EQ(gpu::format_bytes(gpu::Format::bc3_unorm, 8, 8), 64u);
+    CHECK_EQ(gpu::format_bytes(gpu::Format::bc7_unorm, 8, 4), 32u);
     CHECK_EQ(gpu::format_bytes(gpu::Format::invalid, 4, 4), 0u);
     // Sizes past 4 GiB are refused, not wrapped.
     CHECK_EQ(gpu::format_bytes(gpu::Format::rgba32_float, 65536, 65536), 0u);

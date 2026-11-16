@@ -4,6 +4,13 @@
    and releases one that nothing has found for 30 frames; sl_gx_sampler() maps GX's sampling to a native sampler.
    Both do as the GX front end does for the texture maps a display list or FIFO log sets up.
 
+   While a texture pack is in use (sl_texture_pack_generation), a texture the cache makes is named as Dolphin names
+   it, `tex1_<width>x<height>[_m]_<texels>[_<palette>]_<format>`, `_m` for more than one level given, and made with
+   the pack's entry for the first of its names a pack holds (sl_texture_pack_find; rendering.md, Texture
+   replacement). A texture made before the packs in use changed is looked up in them when it is found again and
+   given its entry, keeping its handle (sl_texture_set_pack). A CI texture whose indices pass its palette is not
+   named.
+
    Game thread, as the render module's textures are. */
 #ifndef SONAR_GX_TEXTURE_CACHE_H
 #define SONAR_GX_TEXTURE_CACHE_H
@@ -42,7 +49,9 @@ SL_API sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_g
 SL_API sl_texture sl_gx_texture_cache_get_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
                                                  uint64_t texels_hash);
 
-/* Starts a new frame: textures nothing has found for 30 frames are released. Once per frame drawn. */
+/* Starts a new frame: textures nothing has found for 30 frames are released, and when the texture packs in use
+   have changed to others since the last, every texture is looked up in them when found again. Once per frame
+   drawn. */
 SL_API void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache);
 
 SL_EXTERN_C_END

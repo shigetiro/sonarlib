@@ -811,7 +811,28 @@ All of them are Liberty tier and off by default. With replacement shadows on, th
 
 ## Texture replacement
 
-- **Replacement packs** use Dolphin's naming scheme and hashing, so existing packs work. A replacement may be a different size; render-to-texture copies are never replaced.
+Dolphin's texture packs replace the textures a GameCube game makes, by Dolphin's names and hashes, so existing packs work (step 17a, [its spec](steps/m6-17a.md)). They are on with `sonar.video.texture_packs` or `sl_render_set_texture_packs`, off by default. Off, a frame does no more work than without them.
+
+- **The packs in use** live in `user:textures`, as Dolphin's `Load/Textures` holds them. They are found by the game's ID, `sl_init_desc.game_id`, by Dolphin's rules:
+  - **the game's folder,** `<ID>`, or where that is missing, its first three characters;
+  - **marked folders:** each folder directly under `textures` that holds, at any depth, a file named `<ID>.txt`, `<first three>.txt` or `all.txt`.
+
+  Each folder is searched at any depth for files starting `tex1_` and ending `.dds` or `.png`, in any case. A file is indexed by its name without the extension; a name with `_arb` loses its last `_arb` and is marked as holding arbitrary levels; a repeated name keeps its first file in the byte order of the paths. A job builds the index when packs turn on, and `sl_texture_pack_generation` turns nonzero once it is built. With no ID or no folder, no pack is in use.
+- **A texture's names,** computed by `formats/gx`'s cache at a miss, only while a pack is in use:
+  - **the base,** `tex1_<width>x<height>`, with `_m` when the cache is given more than one level;
+  - **the texels' hash,** XXH64 with seed 0 over the first level's `sl_gx_texture_size` bytes, padding texels included, as 16 lowercase hex digits;
+  - **the palette's hash,** for CI4, CI8 and CI14X2: XXH64 over the palette's big-endian entries from the smallest index the texels hold to the largest. CI14X2's indices are read as Dolphin reads them, each even byte shifted up 8 bits and masked to 14, so the names match. An index past the palette gives no names;
+  - **the format,** GX's number in decimal.
+
+  The names are looked up in Dolphin's order: `<base>_<texels>[_<palette>]_<format>`, then `<base>_<texels>_$_<format>`, then `<base>_$[_<palette>]_<format>`. The first a pack holds is the texture's entry (`sl_texture_desc.pack`). A texture is made in its native format with or without one.
+- **A replacement's file:**
+  - **DDS,** by sonarlib's own reader: BC1, BC2, BC3 and BC7, and five 8-bit RGB layouts turned into RGBA8. A block format's first level is whole blocks. The file's own levels are read as its header counts them;
+  - **PNG,** decoded to RGBA8 by the platform backend through SDL3. A build without SDL3 loads none, and logs it;
+  - **more levels** from `<name>_mip<N>` files beside it, until one is missing. A level not half the one before is dropped with those after it, and levels of different formats refuse the replacement;
+  - **sizes:** a replacement of another ratio of sides, or not a whole multiple of the texture, is logged and used, as Dolphin does. One larger than 16384 a side, or in a format the device cannot sample, is refused and logged, and the game's texture stays.
+- **Loads and delivery.** The game's texture is made at once. A job reads and checks its replacement through `fs`, and textures of one entry share the load. Loaded replacements are kept in a cache of 256 MiB, least recently used dropped first, so a texture made again is replaced without reading its file. At each frame submit the renderer hands the sink the loaded replacements of the textures still alive, at most 8 MiB of texels past the first. A texture released first drops its replacement.
+- **The swap.** The GPU sink makes the replacement's device texture and uploads it at the present, then binds it in the texture's place, as it binds a rescaled copy target. It samples the replacement with the replacement's own channels, so an I8 texture's R8 swizzle is dropped with it; each prepared draw decides the texture and the swizzle together. The texture keeps its logical size, so draws, frames and their hashes do not change. Render-to-texture copies are never replaced. The null sink ignores replacements.
+- **A change of packs** changes the generation. From the first frame submitted after it, the sink draws no replacement handed over before, and those still uploading are dropped (`textures_unreplaced`). At `sl_gx_texture_cache_frame` the cache marks every texture it holds to be looked up again: the next find of each computes its names and gives it its entry with `sl_texture_set_pack`, on the same handle. No texture is made again, so handles, the order textures are made in and every frame's hash stay as they are with packs off. The setting changes what is shown, never what is simulated. Goldens turn packs off while they run, but a run with a display takes its window's `sonar.video.texture_packs`, off unless the run sets it, for a picture to look at: from `sl_goldens_display`, before the game makes its textures, though the display's other settings apply from the first capture. Goldens present only at their captures, so before each one the sink submits the replacements staged so far and prepares the captured frame again with them (`Sink::settle_replacements`): the picture shows what a player's window would by then.
 - **Custom mip chains.** Some textures hold hand-made mip levels that create distance effects, such as fog cards and water. The importer flags them in asset metadata instead of detecting them at runtime. At higher render scales, the shader adds a log2(render scale) LOD bias for flagged textures so their look holds.
 
 ## Debugging

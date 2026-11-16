@@ -857,13 +857,17 @@ typedef struct sl_material_desc {
 } sl_material_desc;
 
 /* How a texture's texels are stored. The values equal formats/gx's sl_gx_target 0 to 4, so its decoders' output
-   goes here as it is. */
+   goes here as it is. A device that cannot sample BC2, BC3 or BC7 draws a texture in them untextured, and logs
+   it. */
 typedef enum sl_texture_format {
     SL_TEXTURE_RGBA8 = 0,  /* R, G, B, A bytes */
     SL_TEXTURE_R8 = 1,     /* one byte, sampled in every channel, alpha included */
     SL_TEXTURE_RG8 = 2,    /* two bytes, sampled as r, r, r, g */
     SL_TEXTURE_RGB565 = 3, /* 16 bits, little-endian, red in the top 5 and blue in the bottom 5; alpha 1 */
-    SL_TEXTURE_BC1 = 4     /* rows of 4 x 4 blocks of 8 bytes each (BC1, also called DXT1) */
+    SL_TEXTURE_BC1 = 4,    /* rows of 4 x 4 blocks of 8 bytes each (BC1, also called DXT1) */
+    SL_TEXTURE_BC2 = 5,    /* rows of 4 x 4 blocks of 16 bytes each (BC2, also called DXT3) */
+    SL_TEXTURE_BC3 = 6,    /* rows of 4 x 4 blocks of 16 bytes each (BC3, also called DXT5) */
+    SL_TEXTURE_BC7 = 7     /* rows of 4 x 4 blocks of 16 bytes each (BC7) */
 } sl_texture_format;
 
 /* sl_texture_desc.flags */
@@ -873,7 +877,7 @@ typedef enum sl_texture_format {
 
 /* A 2D texture's size, format and texels. The data is read only during sl_texture_create: the GPU sink copies it
    to the device. It holds every level, the largest first, tightly packed: each level is half the one before in
-   each side, rounded down to at least 1, and a BC1 level is whole blocks, so its rows and columns round up to a
+   each side, rounded down to at least 1, and a BC level is whole blocks, so its rows and columns round up to a
    multiple of 4. */
 typedef struct sl_texture_desc {
     uint32_t width, height; /* in texels, 1 to 16384 */
@@ -882,6 +886,11 @@ typedef struct sl_texture_desc {
     const void* data;   /* every level's texels */
     uint32_t flags;     /* SL_TEXTURE_* */
     const char* debug_name;
+    /* The texture pack's entry that replaces it, as sl_texture_pack_find gave it; 0: none. Ignored for a copy target
+       and for an entry of packs no longer in use. The texture is made from data at once and its replacement drawn
+       in its place from a later frame (sl_render_set_texture_packs), sampled with the replacement's own channels
+       whatever the texture's format. */
+    uint64_t pack;
 } sl_texture_desc;
 
 /* How a texture coordinate outside 0 to 1 maps into the texture. */
@@ -937,6 +946,24 @@ SL_API void sl_material_cache_frame(sl_material_cache* cache);
 SL_API sl_texture sl_texture_create(const sl_texture_desc* desc);
 /* Releases a texture, as sl_mesh_release. Game thread. */
 SL_API void sl_texture_release(sl_texture texture);
+
+/* ---- Texture packs ----------------------------------------------------------------------------------------- */
+
+/* The entry of the texture packs in use that replaces a texture: the first of count names, in order, a pack holds
+   (Dolphin's names, which formats/gx's texture cache computes; rendering.md, Texture replacement). 0 when no pack
+   is in use, none holds any of the names, or names is NULL. Give it as sl_texture_desc.pack. Game thread. */
+SL_API uint64_t sl_texture_pack_find(const char* const* names, uint32_t count);
+/* Gives a texture made before the packs in use were the packs' entry that replaces it, as sl_texture_desc.pack
+   gives one at a make: a texture cache looks up the textures it finds again after sl_texture_pack_generation
+   changed. The texture keeps its handle, so frames and their hashes do not change, and its replacement is drawn in
+   its place from a later frame. Ignored for a copy target, for a texture that has an entry of the packs in use
+   already, and while no pack is in use; 0 or an entry of packs no longer in use gives none, and counts the texture
+   as looked up (sl_render_stats). Game thread. */
+SL_API void sl_texture_set_pack(sl_texture texture, uint64_t pack);
+/* 0 while no texture pack is in use, otherwise a number that changes whenever the packs in use change. A texture
+   cache reads it at a miss, computing names only when it is not 0, and when it changes looks up again the textures
+   it made before (sl_texture_set_pack). One atomic read. Any thread. */
+SL_API uint32_t sl_texture_pack_generation(void);
 
 /* ---- Recording --------------------------------------------------------------------------------------------- */
 
@@ -1549,6 +1576,20 @@ typedef struct sl_render_stats {
        (sl_render_set_draw_scale): the ceiling, which draws the whole target (sl_target_layout), but while dynamic
        resolution lowers it or a host fixes it. 0 on the null sink. */
     uint32_t draw_scale;
+    /* Texture packs (sl_render_set_texture_packs): what the packs in use hold, and what packs replaced since
+       sl_render_init, counted on every sink; a load the null sink takes replaces nothing it draws. */
+    uint32_t pack_files;             /* names the packs in use index; 0 while none is */
+    uint64_t pack_textures_made;     /* textures made while a pack was in use, or looked up since (sl_texture_set_pack),
+                                        copy targets not counted */
+    uint64_t pack_textures_found;    /* of those, the textures given an entry of the packs in use */
+    uint64_t pack_loads;             /* replacements loaded and checked */
+    uint64_t pack_loads_refused;     /* files refused, each logged with why */
+    uint64_t pack_textures_replaced; /* textures handed their replacement */
+    /* Frames submitted between a texture's make and its replacement's hand-over, summed over pack_textures_replaced,
+       and the most for one. */
+    uint64_t pack_wait_frames;
+    uint32_t pack_wait_most;
+    uint64_t pack_cached_bytes; /* the loaded replacements kept, at most 256 MiB past the frame's */
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1664,6 +1705,18 @@ SL_API sl_result sl_render_set_specialized_shaders(int on);
    (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
    stopped. Main thread. */
 SL_API sl_result sl_render_set_exact_materials(int on);
+/* Whether Dolphin's texture packs replace the game's textures, on or off; off at sl_render_init. On, a job finds
+   the packs of the game's ID (sl_init_desc.game_id) in user:textures and indexes their files, and once it is
+   done sl_texture_pack_generation turns nonzero: a texture made with an entry (sl_texture_desc.pack) is drawn
+   with its pack's file in its place, loaded off the game's thread, from the frame submitted after the load, at
+   most 8 MiB of texels a frame. The replacement is drawn at the texture's size, so frames and their hashes do not
+   change, and render-to-texture copies are never replaced. Off, or on with other packs, every texture is drawn as
+   it is again from a frame submitted after; off, the index is emptied and the generation reads 0, and with other
+   packs a texture cache gives its textures their entries again (sl_texture_set_pack). Nothing is found without a
+   game ID or a pack of it (rendering.md, Texture replacement). Goldens hold packs off while they run but for a
+   display's settings (goldens.h). SL_ERROR_BUSY while the target follows a window, whose sonar.video.texture_packs
+   sets it (sl_window_settings_bind, window.h); SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_texture_packs(int on);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

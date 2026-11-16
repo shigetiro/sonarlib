@@ -13,6 +13,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/goldens.h>
 #include <sonar/render.h>
+#include <sonar/settings.h>
 #include <sonar/window.h>
 
 #include <condition_variable>
@@ -314,6 +315,7 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
     // The display's frame: the video settings apply, and the present makes the target the display asks for.
     if (g.display.id)
         (void)sl_window_frame_begin(g.display);
+    sonar::render_settle_texture_packs(); // the replacements loaded so far, drawn in this frame too
     sl_result result = sl_render_present(1.0f, nullptr);
     if (result != SL_OK) {
         SL_ERROR("goldens", "frame %llu: the present failed: %s", static_cast<unsigned long long>(frame),
@@ -426,11 +428,13 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     // shaders on, each frame waiting for its own. A run with a display takes the switch from its window's setting.
     // It is drawn at the whole render scale, whatever dynamic resolution or a followed window's box asks, so the
     // target is the layout's scale times its logical size, and in GX's exact steps, whatever
-    // sonar.video.exact_materials asks: goldens are of the Exact tier.
+    // sonar.video.exact_materials asks: goldens are of the Exact tier. They draw the game's own textures, packs held
+    // off, but a run with a display takes its window's sonar.video.texture_packs, off unless the run sets it.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
     sonar::render_hold_whole_scale(true);
     sonar::render_hold_exact_materials(true);
+    sonar::render_hold_texture_packs_off(true);
     return SL_OK;
 }
 
@@ -463,6 +467,12 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
         return result;
     }
     SL_INFO("goldens", "a display of %u x %u", width, height);
+    // The window's sonar.video.texture_packs decides (sl_goldens_open), from now, as a player's window has its packs
+    // from its first frame: the target follows the display only from the first capture's, after the game made most
+    // of its textures.
+    sonar::render_hold_texture_packs_off(false);
+    const sl_setting packs = sl_settings_find("sonar.video.texture_packs");
+    (void)sl_render_set_texture_packs(packs.id && sl_settings_get_bool(packs) != 0);
     g.display = window;
     return SL_OK;
 }
@@ -574,8 +584,11 @@ void sl_goldens_close(void) {
     (void)sl_render_set_shader_wait(0);
     sonar::render_hold_whole_scale(false);
     sonar::render_hold_exact_materials(false);
-    if (display.id)
+    sonar::render_hold_texture_packs_off(false);
+    if (display.id) {
         sl_window_destroy(display);
+        (void)sl_render_set_texture_packs(0); // the display's setting ends with it
+    }
 }
 
 } // extern "C"

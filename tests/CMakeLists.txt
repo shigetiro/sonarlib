@@ -184,7 +184,13 @@ sl_add_test(core_input TIER unit SOURCES unit/core/input_test.cpp unit/core/inpu
 sl_add_test(core_record TIER unit SOURCES unit/core/record_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_audio TIER unit SOURCES unit/core/audio_test.cpp unit/core/audio_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_audio_os TIER unit SOURCES unit/core/audio_os_test.cpp LIBRARIES sonar_core_internal)
-sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/render_c.c LIBRARIES sonar_core_internal)
+sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/render_c.c unit/core/texture_pack_test.cpp
+            LIBRARIES sonar_core_internal)
+# The texture pack cases make user directories below the build directory; PNG files are read only through SDL3.
+if(TARGET core_render)
+    target_compile_definitions(core_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_render"
+                                                   SONAR_TEST_PNG=$<BOOL:${SONAR_WITH_SDL3}>)
+endif()
 sl_add_test(core_render_capture TIER unit SOURCES unit/core/render_capture_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_material_cache TIER unit SOURCES unit/core/material_cache_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_os_thread TIER unit SOURCES unit/core/os_thread_test.cpp LIBRARIES sonar_core_internal)
@@ -260,6 +266,12 @@ if(SONAR_WITH_SDL3)
         endif()
     endif()
     sl_add_test(gpu_gx_textures TIER gpu SOURCES gpu/gx_texture_test.cpp LIBRARIES sonar::fmt_gx sonar::kit_emu64)
+    # Its texture pack case writes a pack in a user directory below the build directory, with the core tests' files.
+    if(TARGET gpu_gx_textures)
+        target_include_directories(gpu_gx_textures PRIVATE unit/core)
+        target_compile_definitions(gpu_gx_textures PRIVATE
+            SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_gx_textures")
+    endif()
     # JUTResFont's glyphs through the jsys kit (step 14e), against values worked by hand at RGBA8 and RGBA6.
     sl_add_test(gpu_jsys_text TIER gpu SOURCES gpu/jsys_text_test.cpp LIBRARIES sonar::kit_jsys)
     if(TARGET gpu_render)

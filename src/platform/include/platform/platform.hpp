@@ -9,12 +9,13 @@
 // Times are on the host clock (sl_time_now_ns). Ids: a window is SDL's window id and a display SDL's display id,
 // both nonzero; a device is its backend id as input.h's sl_input_device_desc carries it.
 //
-// Threads: the main thread only, between init and shutdown, except where Audio says otherwise. Never throws; nothing
-// allocates per event.
+// Threads: the main thread only, between init and shutdown, except where Audio and Images say otherwise. Never
+// throws; nothing allocates per event.
 #pragma once
 
 #include <sonar/base/rate.h>
 #include <sonar/base/result.h>
+#include <sonar/base/vector.hpp>
 #include <sonar/input.h>
 
 #include <cstdint>
@@ -174,5 +175,12 @@ uint64_t audio_queued();
 void audio_set_gain(float gain);
 // The device's gain as the platform reads it back; 0 with no device open. For tests.
 float audio_gain();
+
+// ---- Images -------------------------------------------------------------------------------------------------------
+
+// Decodes a PNG file's bytes into RGBA8 texels, rows top to bottom with no padding, into *rgba, resized to fit.
+// False when the bytes are not a PNG the platform reads, memory runs out, or the build has no platform. Needs no
+// init. Any thread.
+bool decode_png(const void* data, size_t size, uint32_t* width, uint32_t* height, Vector<uint8_t>* rgba);
 
 } // namespace sonar::platform

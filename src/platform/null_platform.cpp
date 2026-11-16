@@ -1,5 +1,6 @@
 // The platform backend of a build without SDL3 (SONAR_WITH_SDL3=OFF): no windows, displays or devices. init and
-// audio_open fail, so the window system and the device sink never start and nothing else here is reached.
+// audio_open fail, so the window system and the device sink never start and nothing else here is reached. It
+// decodes no images.
 #include "platform/platform.hpp"
 
 namespace sonar::platform {
@@ -35,5 +36,7 @@ bool audio_put(const float*, uint32_t) { return false; }
 uint64_t audio_queued() { return 0; }
 void audio_set_gain(float) {}
 float audio_gain() { return 0.0f; }
+
+bool decode_png(const void*, size_t, uint32_t*, uint32_t*, Vector<uint8_t>*) { return false; }
 
 } // namespace sonar::platform

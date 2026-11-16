@@ -113,6 +113,16 @@ void render_hold_exact_materials(bool hold) {
         r->hold_exact_materials(hold);
 }
 
+void render_hold_texture_packs_off(bool hold) {
+    if (Use r; r)
+        r->hold_texture_packs_off(hold);
+}
+
+void render_settle_texture_packs() {
+    if (Use r; r)
+        r->settle_texture_packs();
+}
+
 } // namespace sonar
 
 using namespace sonar;
@@ -436,6 +446,23 @@ sl_result sl_render_set_exact_materials(int on) {
     Use r;
     return r ? r->set_exact_materials(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
+
+sl_result sl_render_set_texture_packs(int on) {
+    Use r;
+    return r ? r->set_texture_packs(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+uint64_t sl_texture_pack_find(const char* const* names, uint32_t count) {
+    Use r;
+    return r ? r->texture_pack_find(names, count) : 0;
+}
+
+void sl_texture_set_pack(sl_texture texture, uint64_t pack) {
+    if (Use r; r)
+        r->texture_set_pack(texture, pack);
+}
+
+uint32_t sl_texture_pack_generation(void) { return render::texture_pack_generation(); }
 
 sl_result sl_render_set_shader_wait(int on) {
     Use r;

@@ -47,6 +47,7 @@ add_library(sonar_core STATIC
     os/time.cpp
     render/buffer_ranges.cpp
     render/capture.cpp
+    render/dds.cpp
     render/material_cache.cpp
     render/null_sink.cpp
     render/pipeline_list.cpp
@@ -54,6 +55,7 @@ add_library(sonar_core STATIC
     render/renderer.cpp
     render/resolve.cpp
     render/texture_convert.cpp
+    render/texture_pack.cpp
     runtime/init.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp

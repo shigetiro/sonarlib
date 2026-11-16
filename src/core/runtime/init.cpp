@@ -52,6 +52,10 @@ sl_result sl_init(const sl_init_desc* desc) {
             SL_API_VERSION_MINOR, SL_API_VERSION_PATCH, desc->app_name ? desc->app_name : "sonarlib",
             desc->port_version ? desc->port_version : "unknown",
             desc->package_version ? desc->package_version : "unknown");
+    if (!render::texture_pack_set_game_id(desc->game_id))
+        SL_WARN("sonar", "the game ID is not 1 to 15 letters and digits, so no texture pack is used");
+    else if (desc->game_id)
+        SL_INFO("sonar", "game ID %s", desc->game_id);
     return SL_OK;
 }
 
@@ -70,6 +74,7 @@ void sl_shutdown(void) {
     sonar::runtime_shutdown();
     sl_os_stop();
     sl_fs_shutdown(); // after the game threads that read through it
+    (void)render::texture_pack_set_game_id(nullptr);
     sonar::settings_shutdown();
     sonar::dump_shutdown();
     sonar::state_shutdown();

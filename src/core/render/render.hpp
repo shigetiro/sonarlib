@@ -31,6 +31,7 @@
 
 #include "render/frame.hpp"
 #include "render/sink.hpp"
+#include "render/texture_pack.hpp"
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/jobs.hpp>
@@ -190,6 +191,13 @@ class Renderer {
     }
     sl_result set_specialized_shaders(bool on) { return sink_->set_specialized_shaders(on); }
     sl_result set_exact_materials(bool on) { return sink_->set_exact_materials(on); }
+    // sl_render_set_texture_packs; a present takes it, or the followed window's sonar.video.texture_packs, unless
+    // goldens hold packs off (hold_texture_packs_off, any thread).
+    sl_result set_texture_packs(bool on);
+    void hold_texture_packs_off(bool hold) { packs_held_off_.store(hold, std::memory_order_relaxed); }
+    void settle_texture_packs(); // render_settle_texture_packs
+    uint64_t texture_pack_find(const char* const* names, uint32_t count) { return packs_.find(names, count); }
+    void texture_set_pack(sl_texture texture, uint64_t pack); // sl_texture_set_pack
     sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
@@ -375,6 +383,9 @@ class Renderer {
     Preparation preparations_[slot_count];
     PrepareMemo memo_;
     JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
+    TexturePacks packs_;
+    bool packs_asked_ = false; // sl_render_set_texture_packs's; main thread
+    std::atomic<bool> packs_held_off_{false};
 
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
@@ -417,6 +428,12 @@ void render_hold_whole_scale(bool hold);
 // sonar.video.exact_materials or sl_render_set_exact_materials asks: goldens are of the Exact tier. Nothing while
 // stopped. Main thread.
 void render_hold_exact_materials(bool hold);
+// Goldens hold texture packs off while they run, whatever sl_render_set_texture_packs or a window asks.
+void render_hold_texture_packs_off(bool hold);
+// Goldens' capture, before its present, while the game thread waits: with packs in use, the replacements loaded so
+// far are drawn from that present on, the captured frame's too (Sink::settle_replacements). A player's window
+// presents every frame, each drawing those its frame was prepared with. Nothing while stopped. Main thread.
+void render_settle_texture_packs();
 // The runtime's tick boundary: stamps the frames submitted from now on with the tick's simulation time, which the
 // history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.
 void render_tick_boundary(uint64_t sim_ns, bool latch = false);

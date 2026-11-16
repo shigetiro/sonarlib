@@ -227,13 +227,13 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
 
    For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen,
    sonar.video.render_scale, sonar.video.dynamic_resolution, sonar.video.supersampling, sonar.video.msaa,
-   sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.ui_scale, sonar.video.safe_area and
-   the post chain's four,
+   sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.texture_packs, sonar.video.ui_scale,
+   sonar.video.safe_area and the post chain's four,
    sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply,
    for the GPU sink to follow: the next sl_render_present makes the main target again when the size, widescreen,
    the render scale, supersampling or the samples ask for another, times the GPU against the window's frame or
-   stops, draws with specialized shaders or without and in GX's steps or floats, places the game's 2D by the UI
-   scale and the safe area, and
+   stops, draws with specialized shaders or without and in GX's steps or floats, turns texture packs on or off,
+   places the game's 2D by the UI scale and the safe area, and
    takes the post chain for the windows' presents after it (sl_window_settings_bind). A window with no size, as when
    minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
@@ -310,11 +310,14 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               in floats, which costs the GPU less and differs from the original by a level or
                               two; on computes them in GX's 8-bit steps, the general shader's picture byte for
                               byte (render.h, sl_render_set_exact_materials)
+     sonar.video.texture_packs  bool, off: on, the files of Dolphin's texture packs for the game's ID, in
+                              user:textures, replace the textures the game makes through formats/gx's cache, drawn
+                              at the textures' sizes (render.h, sl_render_set_texture_packs)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, dynamic resolution off, UI scale 100, the safe area 16x9, no antialiasing,
-   bilinear, no sharpening, a sharpness of 87, supersampling 1, multisampling off, specialized shaders on and exact
-   materials off;
+   bilinear, no sharpening, a sharpness of 87, supersampling 1, multisampling off, specialized shaders on, exact
+   materials off and texture packs off;
    values the settings file or the command line hold are adopted. One a port registered first is kept as it registered
    it: the safe area is read by its chosen name, so a port may list other ratios, each side a whole number from 1 to
    65535, and a name of no such form is read as display; a UI scale outside 50 to 100 is drawn at the nearest of them.

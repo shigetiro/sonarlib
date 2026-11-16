@@ -1,5 +1,6 @@
-/* Non-cryptographic hashing: XXH3, 64-bit. Results are the same on every host and build, so they can key caches
-   on disk, content-hash textures and display lists, and feed the replay hash matrix (validation.md). */
+/* Non-cryptographic hashing: XXH3, 64-bit, and XXH64 for names other tools compute. Results are the same on every
+   host and build, so they can key caches on disk, content-hash textures and display lists, and feed the replay
+   hash matrix (validation.md). */
 #ifndef SONAR_BASE_HASH_H
 #define SONAR_BASE_HASH_H
 
@@ -9,6 +10,10 @@ SL_EXTERN_C_BEGIN
 
 /* XXH3 64-bit of `size` bytes. data may be NULL when size is 0. Any thread. */
 SL_API uint64_t sl_hash64(const void* data, size_t size, uint64_t seed);
+
+/* XXH64 of `size` bytes, the older xxHash that Dolphin names textures by. data may be NULL when size is 0. Any
+   thread. */
+SL_API uint64_t sl_xxh64(const void* data, size_t size, uint64_t seed);
 
 /* Bytes and alignment of the streaming state; the implementation checks they hold XXH3's state. */
 #define SL_HASH_STATE_SIZE 576

@@ -40,7 +40,27 @@ constexpr Expected vectors[] = {
     {2048, 0xDD59E2C3A5F038E0ull, 0x66F81670669ABABCull},
 };
 
+// XXH64 results from xxHash's sanity tests, the seed PRIME32 where given.
+struct Expected64 {
+    size_t length;
+    uint64_t seed;
+    uint64_t hash;
+};
+constexpr Expected64 vectors64[] = {
+    {0, 0, 0xEF46DB3751D8E999ull},        {0, prime32, 0xAC75FDA2929B17EFull}, {1, 0, 0xE934A84ADB052768ull},
+    {1, prime32, 0x5014607643A9B4C3ull},  {4, 0, 0x9136A0DCA57457EEull},       {14, 0, 0x8282DCC4994E35C8ull},
+    {14, prime32, 0xC3BD6BF63DEB6DF0ull}, {222, 0, 0xB641AE8CB691C174ull},     {222, prime32, 0x20CB8AB7AE10C14Aull},
+    {2048, 0, 0x5940F2752BC04387ull},
+};
+
 } // namespace
+
+TEST_CASE("sl_xxh64 matches XXH64 reference vectors") {
+    CHECK_EQ(sl_xxh64(nullptr, 0, 0), uint64_t{0xEF46DB3751D8E999ull});
+    const std::vector<unsigned char> buffer = sanity_buffer(2048);
+    for (const Expected64& v : vectors64)
+        CHECK_EQ(sl_xxh64(buffer.data(), v.length, v.seed), v.hash);
+}
 
 TEST_CASE("sl_hash64 matches XXH3 reference vectors") {
     CHECK_EQ(sl_hash64(nullptr, 0, 0), uint64_t{0x2D06800538D394C2ull});

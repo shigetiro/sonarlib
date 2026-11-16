@@ -31,7 +31,7 @@ include/sonar/      public C headers: one header per core module
 src/core/           runtime, render (frame recording, blending, the null and GPU render sinks, the lowering of classic
                     materials to native shaders), audio, input, fs, os, mod, ui
 src/imgui/          Dear ImGui's build configuration for sonarlib and the item hooks tests use (sonar::imgui)
-src/platform/       the SDL3 platform backend (windows, displays, events, gamepads), private to core
+src/platform/       the SDL3 platform backend (windows, displays, events, gamepads, the PNG decoder), private to core
 src/gpu/            the render hardware interface (RHI) and its sdlgpu/ backend, private to core (gl/ is not
                     built yet)
 src/material_ir/    the material IR, its validation and its SPIR-V writer (sonar::material_ir), private to core;
@@ -42,7 +42,8 @@ src/base/           allocators, containers, hashing (SHA-1 too), math, endian, A
                     sonar/legacy_math.h (the paired-single instructions and integer divides in C)
 formats/<name>/     each format module: include/sonar/<name>/ (its public C headers), src/, tests/; gx has its
                     display-list, texture and material decoders, mesh builder, FIFO-log reader and the texture
-                    cache that makes GX textures native ones (sonar::fmt_gx); disc reads GameCube disc images
+                    cache that makes GX textures native ones, named for texture packs as Dolphin names them
+                    (sonar::fmt_gx); disc reads GameCube disc images
                     (sonar::fmt_disc); card reads and writes GameCube card images and GCI files (sonar::fmt_card)
 kits/<name>/        each kit: include/sonar/<name>/, src/, tests/, built as sonar::kit_<name>; the kits built so
                     far are listed under Module responsibilities

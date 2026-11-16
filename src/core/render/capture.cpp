@@ -849,6 +849,11 @@ uint64_t texture_hash(const Texture& texture, const void* data) {
             }
             break;
         }
+        case SL_TEXTURE_BC2:
+        case SL_TEXTURE_BC3:
+        case SL_TEXTURE_BC7:
+            sl_hash_update(&state, in, static_cast<size_t>(texture_level_bytes(texture.format, w, h)));
+            break;
         }
         in += texture_level_bytes(texture.format, w, h);
     }

@@ -146,6 +146,7 @@ class WindowSystem {
         uint32_t samples;         // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
         bool specialized_shaders; // sonar.video.specialized_shaders
         bool exact_materials;     // sonar.video.exact_materials
+        bool texture_packs;       // sonar.video.texture_packs
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.
         uint64_t dynamic_resolution_ns;
@@ -155,6 +156,12 @@ class WindowSystem {
     // True from the bound window's first frame_begin until it is destroyed or another window is bound, with what
     // its last frame_begin read in *out when not null.
     bool followed(Followed* out) const;
+    // followed() for sonar.video.texture_packs alone, which the renderer reads at each present without a copy.
+    bool followed_texture_packs(bool* on) const {
+        if (following_)
+            *on = followed_.texture_packs;
+        return following_;
+    }
     // sl_window_alpha.
     float alpha(sl_window window, uint64_t present_ns) const;
     // False while the window is bound with sonar.video.interpolation off, from the frame_begin that applied it.
@@ -308,6 +315,7 @@ class WindowSystem {
     uint32_t samples_ = 1;                       // sonar.video.msaa, as Followed has it
     bool specialized_shaders_ = true;            // sonar.video.specialized_shaders
     bool exact_materials_ = false;               // sonar.video.exact_materials
+    bool texture_packs_ = false;                 // sonar.video.texture_packs
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

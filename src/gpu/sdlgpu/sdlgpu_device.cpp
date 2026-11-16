@@ -76,6 +76,7 @@ constexpr SDL_GPUTextureFormat texture_formats[] = {
     SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
     SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
     SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT,
+    SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
 };
 static_assert(sizeof(texture_formats) / sizeof(texture_formats[0]) == static_cast<size_t>(Format::count));
 
@@ -285,6 +286,7 @@ class SdlDevice final : public Device {
         caps_.texture_bc = supports_format(Format::bc1_unorm, TextureType::tex2d, texture_sampler) &&
                            supports_format(Format::bc2_unorm, TextureType::tex2d, texture_sampler) &&
                            supports_format(Format::bc3_unorm, TextureType::tex2d, texture_sampler);
+        caps_.texture_bc7 = supports_format(Format::bc7_unorm, TextureType::tex2d, texture_sampler);
         caps_.texture_b5g6r5 = supports_format(Format::b5g6r5_unorm, TextureType::tex2d, texture_sampler);
         caps_.depth24_stencil8 = supports_format(Format::d24_unorm_s8_uint, TextureType::tex2d, texture_depth_target);
         caps_.compute = true;

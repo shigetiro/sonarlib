@@ -480,8 +480,8 @@ struct TextureMirror {
     uint8_t scale = 1; // a copy target's render scale when it was made
 };
 
-// A copy target made again on the main thread after a change of render scale, which then stands in for the game
-// thread's (GpuSink::device_texture). Main thread.
+// What stands in for the game thread's texture (GpuSink::device_texture): a copy target made again after a change of
+// render scale, or a texture pack's replacement once its upload is submitted. Under draw_mutex_.
 struct ScaledCopy {
     uint32_t id = 0; // the texture's handle; 0: none
     gpu::Texture* texture = nullptr;
@@ -752,8 +752,10 @@ struct SamplerSet {
     const TextureMirror* textures[SL_DRAW_MAX_TEXTURES] = {};
     gpu::Sampler* samplers[SL_DRAW_MAX_TEXTURES] = {};
     uint32_t count = 0;
+    uint32_t replaced = 0; // bit n: slot n binds its texture's pack replacement, which its swizzle was chosen for
     bool operator==(const SamplerSet&) const = default;
 };
+static_assert(SL_DRAW_MAX_TEXTURES <= 32);
 
 // Whether a draw of the mesh with the material runs the material's coordinate generators or lighting channels:
 // particles take neither.
@@ -1489,6 +1491,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
     void texture_created(uint32_t id, const Texture& texture, const void* data) override;
     void texture_destroyed(uint32_t id) override;
+    void texture_replaced(uint32_t id, const Texture& replacement, const void* data) override;
+    void textures_unreplaced() override;
+    void settle_replacements() override;
+    bool can_sample(sl_texture_format format) const override;
     void submitted(Frame& frame, const Resources& resources) override;
     void prepare(const Frame& frame) override;
     void fit_target() override;
@@ -1623,10 +1629,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return t.texture ? &t : nullptr;
     }
     // Main thread: the texture a mirror's draws sample and its copies write. After a change of render scale a copy
-    // target's is the one rescale_copy_target() made, holding what copies wrote since.
-    gpu::Texture* device_texture(const TextureMirror& t) const {
+    // target's is the one rescale_copy_target() made, holding what copies wrote since; for a draw prepared to bind a
+    // texture's pack replacement (SamplerSet::replaced), the replacement.
+    gpu::Texture* device_texture(const TextureMirror& t, bool replaced = false) const {
+        if (!t.copy_target && !replaced)
+            return t.texture;
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
-        return t.copy_target && c.id == t.id ? c.texture : t.texture;
+        return c.id == t.id ? c.texture : t.texture;
+    }
+    // Whether a draw prepared now binds the texture's pack replacement (stand_ins_), its swizzle then RGBA's. Any
+    // thread.
+    bool stands_in(const TextureMirror& t) const {
+        return std::atomic_ref<uint32_t>(stand_ins_[handle_index(t.id)]).load(std::memory_order_acquire) == t.id;
     }
     uint32_t device_scale(const TextureMirror& t) const {
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
@@ -1789,7 +1803,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // device, the white texture elsewhere, and each texture's Swizzle. False when a sampler is missing: the draw is
     // skipped.
     bool combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES],
-                           uint32_t& swizzles, LastSampler& last) const;
+                           uint32_t& swizzles, LastSampler& last, bool stand_ins) const;
     // The white texture and its sampler, for the slots a combiner draw does not bind.
     bool create_white();
     // The main target's textures at a size: each one, or none.
@@ -1940,8 +1954,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // of their own. False when they cannot be, the pass possibly part recorded: the copies stay staged. Main thread.
     bool record_staged(gpu::CommandBuffer* cmd);
     // After record_staged: once its command buffer is submitted, the copies it recorded are removed and those staged
-    // since move to the front; when it is not, they stay for the next. Main thread.
+    // since move to the front, and the replacements none of whose copies are left stand in for their textures; when
+    // it is not, they stay for the next. Main thread, under draw_mutex_.
     void staged_done(bool submitted);
+    // The bytes a texture's levels take staged in format, each level_alignment bytes apart.
+    static uint64_t upload_bytes(gpu::Format format, const Texture& texture);
     // Clears the main target to black and far depth.
     bool clear_target();
     // Draws a clear with a clear pipeline over the pass's viewport and scissor.
@@ -2327,16 +2344,24 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint64_t> gpu_present_ns_{0};
     std::atomic<uint64_t> resolution_target_ns_{0};
     std::atomic<uint64_t> draw_scale_changes_{0};
-    std::atomic<uint32_t> copy_scale_{1}; // the scale the game thread makes copy targets at
-    std::atomic<bool> rescaled_{false};   // the scale changed since init, so copy targets may be rescaled
-    Vector<ScaledCopy> scaled_copies_;    // by handle index; main thread
-    Vector<gpu::Texture*> retired_;       // replaced by rescaling, released after the frame's submit
+    std::atomic<uint32_t> copy_scale_{1};   // the scale the game thread makes copy targets at
+    std::atomic<bool> rescaled_{false};     // the scale changed since init, so copy targets may be rescaled
+    Vector<ScaledCopy> scaled_copies_;      // by handle index; under draw_mutex_
+    std::atomic<bool> replaced_any_{false}; // a replacement was staged, so destroys look for theirs
+    Vector<gpu::Texture*> retired_;         // replaced by rescaling, released after the frame's submit
+    // By handle index, the texture whose pack replacement draws prepared from now on bind in its place, 0 for none:
+    // set once the replacement's upload is submitted (staged_done) and cleared for every texture when the packs
+    // change (textures_unreplaced), under staged_.mutex; read through std::atomic_ref on any thread. A draw's
+    // swizzle and binding are chosen together when it is prepared, so a frame never samples a replacement with a
+    // one-channel texture's swizzle or the reverse.
+    mutable Vector<uint32_t> stand_ins_;
+    std::atomic<bool> any_stand_in_{false}; // stand_ins_ holds a texture's
     // Serializes what records the main target or the shared draw state: present() and read_pixels(),
     // read_motion() and wait_gpu() on the main thread, draw_unpresented() on the main or the game thread, and each
     // window's present from begin_draw() to submitted(). After the renderer's present lock, never before it.
     std::mutex draw_mutex_;
     std::mutex destroyed_mutex_;        // guards destroyed_copies_
-    Vector<uint32_t> destroyed_copies_; // copy targets destroyed since the last present, once rescaled_
+    Vector<uint32_t> destroyed_copies_; // copy targets and replaced textures destroyed since the last present
     // The copies of new textures' levels and meshes' ranges to the GPU: staged by the game thread as each is made,
     // their bytes at multiples of level_alignment, and recorded by the main thread at the start of the next command
     // buffer it records, the present's or a window's, through one transfer buffer.
@@ -2348,10 +2373,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t level = 0, width = 0, height = 0; // a texture level's
         uint32_t to = 0, size = 0;                 // a buffer range's
     };
+    // A texture pack's replacement, staged: it stands in for its texture once its copies are submitted, unless the
+    // packs changed since.
+    struct Replacement {
+        uint32_t id = 0;
+        gpu::Texture* texture = nullptr;
+        bool cancelled = false;
+    };
     struct Staged {
-        std::mutex mutex; // guards bytes, copies and the recorded counts
+        std::mutex mutex; // guards bytes, copies, the recorded counts and replacements
         Vector<uint8_t> bytes;
         Vector<StagedCopy> copies;
+        Vector<Replacement> replacements;
         uint32_t recorded = 0; // the first copies, recorded in a command buffer not yet submitted
         uint32_t recorded_bytes = 0;
         gpu::TransferBuffer* transfer = nullptr; // kept for the copies; main thread
@@ -2741,6 +2774,8 @@ GpuSink::~GpuSink() {
     for (gpu::Buffer* b : blending_.dummies)
         device_->release(b);
     device_->release(staged_.transfer);
+    for (const Replacement& r : staged_.replacements)
+        device_->release(r.texture);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_)
@@ -2793,7 +2828,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
-        !scaled_copies_.resize(max_textures) || !retired_.reserve(max_textures) ||
+        !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) || !retired_.reserve(max_textures) ||
         !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots) ||
         !remade_.reserve(pipeline_slots) || !special_claimed_.reserve(pipeline_slots) ||
         !requeued_.reserve(pipeline_slots) || !special_listed_.reserve(pipeline_slots) ||
@@ -3196,14 +3231,23 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         convert = !caps.texture_bc || texture.width % 4 != 0 || texture.height % 4 != 0;
         format = convert ? gpu::Format::rgba8_unorm : gpu::Format::bc1_unorm;
         break;
+    case SL_TEXTURE_BC2:
+    case SL_TEXTURE_BC3:
+    case SL_TEXTURE_BC7:
+        if (!can_sample(texture.format)) {
+            SL_WARN("render",
+                    "texture \"%s\" is in a BC format the GPU cannot sample: draws that bind it are drawn "
+                    "untextured",
+                    texture.name);
+            return;
+        }
+        format = texture.format == SL_TEXTURE_BC2   ? gpu::Format::bc2_unorm
+                 : texture.format == SL_TEXTURE_BC3 ? gpu::Format::bc3_unorm
+                                                    : gpu::Format::bc7_unorm;
+        break;
     }
 
-    // The upload: each level as the device takes it, level_alignment bytes apart.
-    const auto align = [](uint64_t n) { return (n + level_alignment - 1) & ~uint64_t{level_alignment - 1}; };
-    uint64_t total = 0;
-    for (uint32_t level = 0; level < texture.mip_count; ++level)
-        total = align(total) + format_bytes(format, texture_level_side(texture.width, level),
-                                            texture_level_side(texture.height, level));
+    const uint64_t total = upload_bytes(format, texture);
     if (total > UINT32_MAX) {
         SL_WARN("render", "texture \"%s\" is larger than 4 GiB: draws that bind it are drawn untextured", texture.name);
         return;
@@ -3230,11 +3274,22 @@ void GpuSink::texture_destroyed(uint32_t id) {
     TextureMirror& t = textures_[handle_index(id)];
     drop_staged(id, true);
     device_->release(t.texture);
-    // The main thread may hold a rescaled copy of it, which it releases at the next present.
-    if (t.copy_target && rescaled_.load(std::memory_order_acquire)) {
+    // The main thread may hold a rescaled copy of it or its replacement, which it releases at the next present; a
+    // replacement still staged goes now.
+    const bool replaced = replaced_any_.load(std::memory_order_relaxed);
+    if (replaced) {
+        const std::lock_guard<std::mutex> lock(staged_.mutex);
+        for (size_t i = staged_.replacements.size(); i-- > 0;) {
+            if (staged_.replacements[i].id != id)
+                continue;
+            device_->release(staged_.replacements[i].texture);
+            staged_.replacements.erase(i);
+        }
+    }
+    if ((t.copy_target && rescaled_.load(std::memory_order_acquire)) || replaced) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         if (!destroyed_copies_.push_back(id))
-            SL_WARN("render", "a rescaled copy target outlives its texture until its slot is reused");
+            SL_WARN("render", "a rescaled copy target or a replacement outlives its texture until its slot is reused");
     }
     t = {};
 }
@@ -3379,6 +3434,131 @@ void GpuSink::staged_done(bool submitted) {
     (void)staged_.bytes.resize(bytes);
     if (bytes == 0 && staged_.bytes.capacity() > staged_most)
         staged_.bytes.reset(); // after a load's burst, back to growing from none
+    // The replacements whose copies are all submitted stand in for their textures in the draws prepared from here;
+    // those the packs changed since go.
+    for (size_t i = staged_.replacements.size(); i-- > 0;) {
+        const Replacement r = staged_.replacements[i];
+        bool staged = false;
+        for (const StagedCopy& c : staged_.copies)
+            staged = staged || c.texture == r.texture;
+        if (staged)
+            continue;
+        staged_.replacements.erase(i);
+        if (r.cancelled) {
+            device_->release(r.texture); // after the command buffer that wrote it
+            continue;
+        }
+        ScaledCopy& c = scaled_copies_[handle_index(r.id)];
+        if (c.texture && !retired_.push_back(c.texture))
+            device_->release(c.texture); // a texture destroyed before the present that releases it
+        c = {r.id, r.texture, 1};
+        std::atomic_ref<uint32_t>(stand_ins_[handle_index(r.id)]).store(r.id, std::memory_order_release);
+        any_stand_in_.store(true, std::memory_order_release);
+    }
+}
+
+uint64_t GpuSink::upload_bytes(gpu::Format format, const Texture& texture) {
+    const auto align = [](uint64_t n) { return (n + level_alignment - 1) & ~uint64_t{level_alignment - 1}; };
+    uint64_t total = 0;
+    for (uint32_t level = 0; level < texture.mip_count; ++level)
+        total = align(total) + format_bytes(format, texture_level_side(texture.width, level),
+                                            texture_level_side(texture.height, level));
+    return total;
+}
+
+// A player's present records what is staged, and the replacements stand in from the frames prepared after it; but
+// goldens present only at their captures, so the staged copies are submitted here, and once a replacement stands in
+// the frames' prepared draws are forgotten: the present prepares its views itself, with it.
+void GpuSink::settle_replacements() {
+    if (!replaced_any_.load(std::memory_order_relaxed))
+        return;
+    {
+        const std::lock_guard<std::mutex> lock(staged_.mutex);
+        if (staged_.replacements.empty())
+            return;
+    }
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
+    if (!cmd)
+        return;
+    if (!record_staged(cmd)) {
+        device_->cancel(cmd);
+        staged_done(false);
+        return;
+    }
+    staged_done(device_->submit(cmd));
+    for (PreparedDraws& prepared : prepared_)
+        prepared.serial = 0;
+}
+
+void GpuSink::textures_unreplaced() {
+    if (!replaced_any_.load(std::memory_order_relaxed))
+        return;
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    for (Replacement& r : staged_.replacements)
+        r.cancelled = true;
+    // A replacement in place stays in scaled_copies_, unbound, until its texture goes or is replaced again.
+    if (any_stand_in_.exchange(false, std::memory_order_acq_rel))
+        for (uint32_t& id : stand_ins_)
+            std::atomic_ref<uint32_t>(id).store(0, std::memory_order_relaxed);
+}
+
+bool GpuSink::can_sample(sl_texture_format format) const {
+    const gpu::Caps& caps = device_->caps();
+    switch (format) {
+    case SL_TEXTURE_BC2:
+    case SL_TEXTURE_BC3: return caps.texture_bc;
+    case SL_TEXTURE_BC7: return caps.texture_bc7;
+    default: return true; // RGB565 and BC1 become RGBA8 where the device cannot sample them
+    }
+}
+
+void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const void* data) {
+    const TextureMirror& t = textures_[handle_index(id)];
+    if (t.id != id || !t.texture || t.copy_target)
+        return; // drawn untextured, or a copy target, which a pack never replaces
+    gpu::Format format = gpu::Format::rgba8_unorm;
+    switch (replacement.format) {
+    case SL_TEXTURE_RGBA8: break;
+    case SL_TEXTURE_BC1:
+        if (device_->caps().texture_bc && replacement.width % 4 == 0 && replacement.height % 4 == 0)
+            format = gpu::Format::bc1_unorm;
+        break;
+    case SL_TEXTURE_BC2: format = gpu::Format::bc2_unorm; break;
+    case SL_TEXTURE_BC3: format = gpu::Format::bc3_unorm; break;
+    case SL_TEXTURE_BC7: format = gpu::Format::bc7_unorm; break;
+    default: return; // the packs give none of the others
+    }
+    const uint64_t total = upload_bytes(format, replacement);
+    if (!can_sample(replacement.format) || total > UINT32_MAX)
+        return; // the packs refuse these
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = format;
+    desc.usage = gpu::texture_sampler;
+    desc.width = replacement.width;
+    desc.height = replacement.height;
+    desc.mip_levels = replacement.mip_count;
+    desc.debug_name = "texture pack replacement";
+    gpu::Texture* made = device_->create_texture(desc);
+    if (!made || !stage_texture(id, made, replacement, format, static_cast<uint32_t>(total), data)) {
+        SL_WARN("render", "a texture pack's replacement could not be made on the GPU: its texture is drawn as it is");
+        device_->release(made);
+        return;
+    }
+    replaced_any_.store(true, std::memory_order_relaxed);
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    if (staged_.replacements.push_back({id, made}))
+        return;
+    for (size_t i = staged_.copies.size(); i-- > 0;) {
+        if (staged_.copies[i].texture != made)
+            continue;
+        staged_.copies.erase(i);
+        if (i < staged_.recorded)
+            --staged_.recorded;
+    }
+    device_->release(made);
+    SL_WARN("render", "a texture pack's replacement could not be kept: its texture is drawn as it is");
 }
 
 // ---- Pipelines ------------------------------------------------------------------------------------------------
@@ -4639,6 +4819,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     uint32_t last_own[2] = {};
     uint32_t last_pass_count = 0;
     LastSampler last_sampler;
+    const bool stand_ins = any_stand_in_.load(std::memory_order_acquire); // a texture pack's replacement is in place
     const uint32_t* order = frame.order.data();
     for (uint32_t k = frame.view_first[v], end = frame.view_first[v + 1]; k < end; k += frame.batch[k]) {
         // A batch: draws that differ only in their transforms and anchor.
@@ -4663,12 +4844,13 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             set.textures[0] = texture;
             set.samplers[0] = find_sampler(d.textures[0].sampler, last_sampler);
             set.count = 1;
+            set.replaced = stand_ins && stands_in(*texture) ? 1u : 0u;
             if (!set.samplers[0])
                 continue;
         }
         uint32_t sizes[SL_DRAW_MAX_TEXTURES] = {};
         uint32_t swizzles = 0;
-        if (material.combiner && !combiner_bindings(d, set, sizes, swizzles, last_sampler))
+        if (material.combiner && !combiner_bindings(d, set, sizes, swizzles, last_sampler, stand_ins))
             continue;
         // The material's specialized pipelines draw once each of its passes' is made; until then, and with
         // specialized shaders off, the general ones.
@@ -4722,7 +4904,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const DrawUniforms plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
                                         material.alpha_cutoff,
                                         texture ? d.textures[0].sampler.lod_bias : 0.0f,
-                                        texture ? texture->swizzle : uint32_t{swizzle_rgba},
+                                        texture && !set.replaced ? texture->swizzle : uint32_t{swizzle_rgba},
                                         target ? 1u : samples_};
             if (!add(out.plain, plain, uniforms))
                 return false;
@@ -5663,7 +5845,7 @@ void GpuSink::fit_target() {
     safe_columns_ = safe_columns(width_, height_, display_width_, asked_safe_width_, asked_safe_height_);
     fit_draw_scale(followed, window);
     store_layout();
-    if (rescaled_.load(std::memory_order_acquire)) {
+    if (rescaled_.load(std::memory_order_acquire) || replaced_any_.load(std::memory_order_relaxed)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         for (uint32_t id : destroyed_copies_) {
             ScaledCopy& c = scaled_copies_[handle_index(id)];
@@ -6932,7 +7114,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             const SamplerSet& set = prepared.sampler_sets[entry.samplers];
             gpu::TextureSamplerBinding bindings[SL_DRAW_MAX_TEXTURES];
             for (uint32_t t = 0; t < set.count; ++t)
-                bindings[t] = {set.textures[t] ? device_texture(*set.textures[t]) : white_, set.samplers[t]};
+                bindings[t] = {set.textures[t] ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0)
+                                               : white_,
+                               set.samplers[t]};
             if (std::memcmp(bindings, bound_samplers, set.count * sizeof bindings[0]) != 0) {
                 device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, set.count);
                 ++texture_binds;
@@ -7083,7 +7267,7 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
 }
 
 bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t (&sizes)[SL_DRAW_MAX_TEXTURES],
-                                uint32_t& swizzles, LastSampler& last) const {
+                                uint32_t& swizzles, LastSampler& last, bool stand_ins) const {
     swizzles = 0;
     out.count = SL_DRAW_MAX_TEXTURES;
     for (uint32_t t = 0; t < SL_DRAW_MAX_TEXTURES; ++t) {
@@ -7099,7 +7283,9 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t
         out.samplers[t] = find_sampler(d.textures[t].sampler, last);
         if (!out.samplers[t])
             return false;
-        swizzles |= texture.swizzle << (2 * t);
+        const bool replaced = stand_ins && stands_in(texture);
+        out.replaced |= uint32_t{replaced} << t;
+        swizzles |= (replaced ? uint32_t{swizzle_rgba} : texture.swizzle) << (2 * t);
         sizes[t] = texture.size;
     }
     return true;

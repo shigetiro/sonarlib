@@ -1,15 +1,26 @@
 // GX textures as native textures: the samplers GX's sampling maps to, one native texture per content of a texture's
 // levels and palette, the levels a texture takes, the hashed call's texture the plain call's, and textures released
-// after 30 frames unfound, found again by either call after others are released. Native textures are made through the
-// null sink's render module.
+// after 30 frames unfound, found again by either call after others are released; and Dolphin's texture pack names, and
+// textures given a pack's entries, at their make or when found again. Native textures are made through the null
+// sink's render module.
+#include "pack_name.hpp"
+
 #include <sonar/base/hash.h>
+#include <sonar/fs.h>
 #include <sonar/gx/texture_cache.h>
 #include <sonar/sonar.h>
 
+#include "fs_test_util.hpp"
 #include "sl_test.hpp"
+#include "texture_pack_files.hpp"
 
+#include <chrono>
+#include <cinttypes>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
+#include <thread>
 #include <vector>
 
 extern "C" int sl_test_gx_texture_cache_c(void);
@@ -21,16 +32,24 @@ const uint8_t black[32] = {0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88,
                            0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88,
                            0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88};
 
-// sl_init and the null sink's render module for one test case; sl_shutdown at its end.
+// sl_init and the null sink's render module for one test case, with a game's ID and the file system's user
+// directory when given; sl_shutdown at its end.
 class Library {
   public:
-    Library() {
+    explicit Library(const char* game_id = nullptr, const char* user_root = nullptr) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "fmt-gx-texture-cache-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
+        init.game_id = game_id;
         REQUIRE_EQ(sl_init(&init), SL_OK);
+        if (user_root) {
+            sl_fs_desc fs{};
+            fs.user_root = user_root;
+            fs.io_threads = 1;
+            REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+        }
         REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
     }
     ~Library() { sl_shutdown(); }
@@ -58,6 +77,43 @@ sl_gx_texture i8(const void* data, uint32_t width, uint32_t height) {
     t.data = data;
     t.size = sl_gx_texture_size(SL_GX_TF_I8, width, height);
     return t;
+}
+
+// n bytes, byte i being i * 37 + 11.
+std::vector<uint8_t> pattern(size_t n) {
+    std::vector<uint8_t> v(n);
+    for (size_t i = 0; i < n; ++i)
+        v[i] = static_cast<uint8_t>(i * 37 + 11);
+    return v;
+}
+
+// A palette of n entries, byte j being j * 13 + 5.
+std::vector<uint8_t> palette(uint32_t n) {
+    std::vector<uint8_t> v(size_t{2} * n);
+    for (size_t j = 0; j < v.size(); ++j)
+        v[j] = static_cast<uint8_t>(j * 13 + 5);
+    return v;
+}
+
+// XXH64 of the bytes as Dolphin's names write it.
+std::string hex(const void* data, size_t size) {
+    char s[17];
+    std::snprintf(s, sizeof s, "%016" PRIx64, sl_xxh64(data, size, 0));
+    return s;
+}
+
+sonar::gx::PackNames names_of(const sl_gx_texture& t, bool levels = false) {
+    sonar::gx::PackNames names{};
+    CHECK(sonar::gx::pack_names(t, levels, &names));
+    for (uint32_t i = 0; i < sonar::gx::PackNames::count; ++i)
+        CHECK(names.list[i] == names.names[i]);
+    return names;
+}
+
+void submit() {
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    REQUIRE_EQ(sl_frame_submit(f), SL_OK);
 }
 
 } // namespace
@@ -410,6 +466,191 @@ TEST_CASE("gx texture cache: textures kept while others are released are found b
     CHECK_EQ(stats().problems, 0u);
     sl_gx_texture_cache_destroy(cache);
     CHECK_EQ(kept(), 0u);
+}
+
+TEST_CASE("gx texture pack names: Dolphin's three names, the texels' hash over the level's bytes, padding included") {
+    const std::vector<uint8_t> bytes = pattern(128);
+    // 5 x 3 takes one 8 x 4 I8 tile, 32 bytes, and two 4 x 4 RGB565 tiles, 64; the hashes are xxhsum -H1's of the
+    // pattern's first 32 and 64 bytes.
+    sl_gx_texture t = i8(bytes.data(), 5, 3);
+    sonar::gx::PackNames names = names_of(t);
+    CHECK_EQ(names.names[0], "tex1_5x3_cc6b8aaada790b2d_1");
+    CHECK_EQ(names.names[1], "tex1_5x3_cc6b8aaada790b2d_$_1");
+    CHECK_EQ(names.names[2], "tex1_5x3_$_1");
+    names = names_of(t, true);
+    CHECK_EQ(names.names[0], "tex1_5x3_m_cc6b8aaada790b2d_1");
+    CHECK_EQ(names.names[1], "tex1_5x3_m_cc6b8aaada790b2d_$_1");
+    CHECK_EQ(names.names[2], "tex1_5x3_m_$_1");
+    t.format = SL_GX_TF_RGB565;
+    t.size = 64;
+    CHECK_EQ(names_of(t).names[0], "tex1_5x3_155ccce4bf32befc_4");
+
+    // Every format but the CI ones: the hash of sl_gx_texture_size() bytes, however many more there are; fewer, and
+    // the texture has no names.
+    const sl_gx_texture_format formats[] = {SL_GX_TF_I4,     SL_GX_TF_I8,     SL_GX_TF_IA4,   SL_GX_TF_IA8,
+                                            SL_GX_TF_RGB565, SL_GX_TF_RGB5A3, SL_GX_TF_RGBA8, SL_GX_TF_CMPR};
+    for (const sl_gx_texture_format format : formats) {
+        t.format = format;
+        const size_t size = sl_gx_texture_size(format, 5, 3);
+        REQUIRE(size != 0 && size <= bytes.size());
+        t.size = bytes.size();
+        const std::string expected = "tex1_5x3_" + hex(bytes.data(), size) + "_" + std::to_string(format);
+        CHECK_EQ(std::string(names_of(t).names[0]), expected);
+        t.size = size;
+        CHECK_EQ(std::string(names_of(t).names[0]), expected);
+        t.size = size - 1;
+        sonar::gx::PackNames none{};
+        CHECK(!sonar::gx::pack_names(t, false, &none));
+    }
+    t = i8(nullptr, 5, 3);
+    sonar::gx::PackNames none{};
+    CHECK(!sonar::gx::pack_names(t, false, &none));
+}
+
+TEST_CASE(
+    "gx texture pack names: a CI format's palette hashed from the smallest index its texels hold to the largest") {
+    // CI8, 5 x 3 in one 8 x 4 tile: indices 0x10 to 0x20, the largest in a padding texel; the hashes xxhsum -H1's of
+    // the texels and of entries 0x10 to 0x20.
+    std::vector<uint8_t> ci8(32, 0x10);
+    ci8[5] = 0x14;
+    ci8[31] = 0x20;
+    const std::vector<uint8_t> tlut = palette(0x201);
+    sl_gx_texture t{};
+    t.format = SL_GX_TF_CI8;
+    t.width = 5;
+    t.height = 3;
+    t.data = ci8.data();
+    t.size = ci8.size();
+    t.tlut = tlut.data();
+    t.tlut_format = SL_GX_TL_RGB5A3;
+    t.tlut_count = 0x21;
+    sonar::gx::PackNames names = names_of(t);
+    CHECK_EQ(names.names[0], "tex1_5x3_5b5aab90d8e951f0_f47f278f7735d2a9_9");
+    CHECK_EQ(names.names[1], "tex1_5x3_5b5aab90d8e951f0_$_9");
+    CHECK_EQ(names.names[2], "tex1_5x3_$_f47f278f7735d2a9_9");
+    // An index past the palette, or no palette: no names.
+    sonar::gx::PackNames none{};
+    t.tlut_count = 0x20;
+    CHECK(!sonar::gx::pack_names(t, false, &none));
+    t.tlut_count = 0x21;
+    t.tlut = nullptr;
+    CHECK(!sonar::gx::pack_names(t, false, &none));
+    t.tlut = tlut.data();
+
+    // CI4, 8 x 8: both of a byte's indices, 3 to 9.
+    std::vector<uint8_t> ci4(32, 0x55);
+    ci4[0] = 0x39;
+    ci4[17] = 0x93;
+    t.format = SL_GX_TF_CI4;
+    t.width = 8;
+    t.height = 8;
+    t.data = ci4.data();
+    t.size = ci4.size();
+    t.tlut_count = 16;
+    CHECK_EQ(std::string(names_of(t).names[0]),
+             "tex1_8x8_" + hex(ci4.data(), 32) + "_" + hex(tlut.data() + 2 * 3, 2 * 7) + "_8");
+    t.tlut_count = 9;
+    CHECK(!sonar::gx::pack_names(t, false, &none));
+
+    // CI14X2, 4 x 4: Dolphin reads each index as its even byte alone, shifted up 8 bits, so the range is 0x100 to
+    // 0x200 where the indices hold 0x110 to 0x200; the hashes xxhsum -H1's.
+    std::vector<uint8_t> ci14;
+    for (int i = 0; i < 16; ++i)
+        ci14.insert(ci14.end(), {0x01, 0x40});
+    ci14[6] = 0x02;
+    ci14[7] = 0x00;
+    ci14[18] = 0x41;
+    ci14[19] = 0x10;
+    t.format = SL_GX_TF_CI14X2;
+    t.width = 4;
+    t.height = 4;
+    t.data = ci14.data();
+    t.size = ci14.size();
+    t.tlut_count = 0x201;
+    names = names_of(t);
+    CHECK_EQ(names.names[0], "tex1_4x4_43715c1e71831af3_734e09c08844096f_10");
+    CHECK_EQ(names.names[2], "tex1_4x4_$_734e09c08844096f_10");
+    t.tlut_count = 0x200;
+    CHECK(!sonar::gx::pack_names(t, false, &none));
+}
+
+TEST_CASE("gx texture cache: while a pack is in use, a texture is made with its entry, and one made before is given "
+          "it when found again after the packs change, keeping its handle") {
+    const sonar::test::TempDir dir("gx_texture_pack");
+    const std::string root = dir.str();
+    Library library("GAFE01", root.c_str());
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    const std::vector<uint8_t> bytes = pattern(32), other = pattern(33), third = pattern(34);
+    const sl_gx_texture t = i8(bytes.data(), 5, 3), u = i8(other.data() + 1, 5, 3), w = i8(third.data() + 2, 5, 3);
+    for (const sl_gx_texture* each : {&t, &w}) {
+        const std::string file = dir / ("textures/GAFE01/" + std::string(names_of(*each).names[0]) + ".dds").c_str();
+        sonar::test::write_host_file(file, sonar::test::rgba_dds(20, 12));
+    }
+    const auto replaced = [](uint64_t count) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (stats().pack_textures_replaced < count && std::chrono::steady_clock::now() < deadline) {
+            submit();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return stats().pack_textures_replaced;
+    };
+    const auto packs_on = [] {
+        REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(sl_texture_pack_generation() != 0);
+    };
+
+    // Packs off: the cache asks for nothing.
+    const sl_texture before = sl_gx_texture_cache_get(cache, &t, 1);
+    REQUIRE(before.id != 0);
+    CHECK_EQ(stats().pack_textures_made, 0u);
+
+    packs_on();
+    CHECK_EQ(stats().pack_files, 2u);
+    // The texture made before is found as it is until the frame; then, found again, it is looked up and given its
+    // entry, an I8 texture's R8 as it is, its handle kept. One made now is made with its entry or without.
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, before.id);
+    CHECK_EQ(stats().pack_textures_made, 0u);
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(kept(), 1u);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, before.id);
+    CHECK_EQ(stats().pack_textures_made, 1u);
+    CHECK_EQ(stats().pack_textures_found, 1u);
+    CHECK(sl_gx_texture_cache_get(cache, &u, 1).id != 0);
+    const sl_texture made = sl_gx_texture_cache_get(cache, &w, 1);
+    CHECK(made.id != 0);
+    CHECK_EQ(stats().pack_textures_made, 3u);
+    CHECK_EQ(stats().pack_textures_found, 2u);
+    CHECK_EQ(replaced(2), 2u);
+    CHECK_EQ(stats().pack_loads_refused, 0u);
+    // Found again in later frames, nothing is looked up again.
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, before.id);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &w, 1).id, made.id);
+    CHECK_EQ(stats().pack_textures_made, 3u);
+
+    // Packs off: every texture is kept as it is, and nothing is looked up.
+    REQUIRE_EQ(sl_render_set_texture_packs(0), SL_OK);
+    CHECK_EQ(sl_texture_pack_generation(), 0u);
+    submit();
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(kept(), 3u);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, before.id);
+    CHECK_EQ(stats().pack_textures_made, 3u);
+
+    // On again, under a new index: the textures found again are given their entries again, with their handles.
+    packs_on();
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, before.id);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &w, 1).id, made.id);
+    CHECK_EQ(stats().pack_textures_made, 5u);
+    CHECK_EQ(stats().pack_textures_found, 4u);
+    CHECK_EQ(replaced(4), 4u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gx_texture_cache_destroy(cache);
 }
 
 TEST_CASE("gx texture cache: the header compiles as C") { CHECK_EQ(sl_test_gx_texture_cache_c(), 0); }

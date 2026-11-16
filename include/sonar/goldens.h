@@ -66,20 +66,25 @@ typedef struct sl_golden_rect {
    turns sl_render_set_shader_wait on, and sl_render_set_specialized_shaders on as that call does, so a run with a
    display (sl_goldens_display) takes its window's sonar.video.specialized_shaders instead. Every run draws GX's
    exact steps, the Exact tier, whatever sl_render_set_exact_materials or the window's sonar.video.exact_materials
-   asks, until sl_goldens_close. Main thread, after sl_render_init. */
+   asks, and the game's own textures, texture packs held off whatever sl_render_set_texture_packs asks, until
+   sl_goldens_close; a run with a display takes its window's sonar.video.texture_packs instead, off unless the run
+   sets it. Main thread, after sl_render_init. */
 SL_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
 
-/* Gives the run a display of width x height pixels: a virtual window (window.h, SL_WINDOW_VIRTUAL), which opens
-   nothing on the desktop, made SL_PACING_IMMEDIATE and bound to the video settings (sl_window_settings_bind). Its
-   pacing is then sonar.video.pacing's, which takes the window's as its default: no capture waits for a refresh
-   unless the run set that setting or registered it first. The main target follows it through the video settings, as
-   it follows a player's window, so a capture at a display's ratio runs what a window of that ratio runs, and
-   widescreen off in it is the setting itself. Each capture begins a frame of the display (sl_window_frame_begin)
-   before its present, so the settings apply and the target follows from the first capture. A scene's PPM is still
-   read from the main target. After it is written the capture presents the display's window at alpha 1
-   (sl_window_present) and writes the scene's window picture, <scene>.window.ppm, from what the window showed
-   (sl_window_read_pixels): the main target through the post chain the settings choose, letterboxed. A failure
-   there fails the capture as a failed read of the target does.
+/* Gives the run a display of width x height pixels: a virtual window (window.h, SL_WINDOW_VIRTUAL), which opens nothing
+   on the desktop, made SL_PACING_IMMEDIATE and bound to the video settings (sl_window_settings_bind). Its pacing is
+   then sonar.video.pacing's, which takes the window's as its default: no capture waits for a refresh unless the run set
+   that setting or registered it first. The main target follows it through the video settings, as it follows a player's
+   window, so a capture at a display's ratio runs what a window of that ratio runs, and widescreen off in it is the
+   setting itself. Each capture begins a frame of the display (sl_window_frame_begin) before its present, so the
+   settings apply and the target follows from the first capture; but the texture packs follow sonar.video.texture_packs
+   from this call, as a player's window has them from its first frame, and turn off at sl_goldens_close
+   (sl_render_set_texture_packs). With packs on, a capture draws the replacements loaded so far, though its frame was
+   prepared before they stood in, as a player's frames are prepared after them. A scene's PPM is still read from the
+   main target. After it is written the capture
+   presents the display's window at alpha 1 (sl_window_present) and writes the scene's window picture,
+   <scene>.window.ppm, from what the window showed (sl_window_read_pixels): the main target through the post chain the
+   settings choose, letterboxed. A failure there fails the capture as a failed read of the target does.
 
    SL_ERROR_NOT_INITIALIZED while the goldens are not open or the window system is stopped: it starts before the
    render module, as for any window. SL_ERROR_ALREADY_INITIALIZED for a second display,
@@ -108,8 +113,8 @@ SL_API sl_result sl_goldens_serve(void);
 SL_API void sl_goldens_stop(void);
 
 /* Stops the captures, waits for sl_goldens_frame calls to return, closes the files and destroys the display's
-   window. It turns sl_render_set_shader_wait off, lets go of GX's exact steps and leaves specialized shaders as they
-   are. sl_shutdown does this too. Main thread, not while sl_goldens_serve runs. */
+   window. It turns sl_render_set_shader_wait off, lets go of GX's exact steps and of texture packs, and leaves
+   specialized shaders as they are. sl_shutdown does this too. Main thread, not while sl_goldens_serve runs. */
 SL_API void sl_goldens_close(void);
 
 SL_EXTERN_C_END

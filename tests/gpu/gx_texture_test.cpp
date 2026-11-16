@@ -2,33 +2,52 @@
 // point sampled over a 64 x 64 main target and read back texel by texel. Each format's native texture samples as
 // formats/gx's decoder decodes the texture to RGBA8 (its own tests check that against values worked out by hand),
 // CMPR's endpoints included; each level of a mipmapped texture samples as that level decodes; and the kit's tiles
-// read their palettes as GX does, loaded in the host's byte order (decisions.md D16). Needs a GPU.
+// read their palettes as GX does, loaded in the host's byte order (decisions.md D16); and a texture pack's BC1, BC7
+// and PNG replacements, written by the test, sample in place of the textures they replace, an I8 texture's with the
+// replacement's own channels, until packs go off. Needs a GPU.
+#include <sonar/base/hash.h>
 #include <sonar/base/math.hpp>
 #include <sonar/emu64/texture.h>
+#include <sonar/fs.h>
 #include <sonar/gx/texture_cache.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 
+#include "fs_test_util.hpp"
 #include "sl_test.hpp"
+#include "texture_pack_files.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 
 constexpr uint32_t size = 64;
 
+// The GPU sink's render module, with a game's ID and the file system's user directory when given.
 class Library {
   public:
-    Library() {
+    explicit Library(const char* game_id = nullptr, const char* user_root = nullptr) {
         sl_init_desc init{};
         init.api_version = SL_API_VERSION;
         init.app_name = "gpu-gx-texture-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
+        init.game_id = game_id;
         REQUIRE_EQ(sl_init(&init), SL_OK);
+        if (user_root) {
+            sl_fs_desc fs{};
+            fs.user_root = user_root;
+            fs.io_threads = 1;
+            REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+        }
         sl_render_desc desc{};
         desc.sink = SL_RENDER_SINK_GPU;
         desc.width = desc.height = size;
@@ -153,6 +172,100 @@ sl_texture_binding point_sampled(sl_texture texture, float lod = 0) {
     return b;
 }
 
+// A size x size replacement: its file's bytes, and the RGBA8 texels it samples as, rows top to bottom. Each 4 x 4
+// block is one color, so BC1 and BC7 hold it exactly.
+struct Replacement {
+    std::string file;
+    std::vector<uint8_t> texels;
+};
+
+uint8_t channel(uint32_t block, uint32_t c) { return static_cast<uint8_t>(block * 53 + c * 97 + 17); }
+
+// BC1: each block's two endpoints the same RGB565 color, every index 0.
+Replacement bc1() {
+    Replacement r;
+    r.texels.resize(size_t{size} * size * 4);
+    std::string blocks;
+    for (uint32_t b = 0; b < (size / 4) * (size / 4); ++b) {
+        const uint32_t r5 = channel(b, 0) >> 3, g6 = channel(b, 1) >> 2, b5 = channel(b, 2) >> 3;
+        const auto color = static_cast<uint16_t>(r5 << 11 | g6 << 5 | b5);
+        const uint8_t rgba[4] = {static_cast<uint8_t>(r5 << 3 | r5 >> 2), static_cast<uint8_t>(g6 << 2 | g6 >> 4),
+                                 static_cast<uint8_t>(b5 << 3 | b5 >> 2), 0xff};
+        const char block[8] = {static_cast<char>(color),
+                               static_cast<char>(color >> 8),
+                               static_cast<char>(color),
+                               static_cast<char>(color >> 8),
+                               0,
+                               0,
+                               0,
+                               0};
+        blocks.append(block, 8);
+        const uint32_t bx = b % (size / 4) * 4, by = b / (size / 4) * 4;
+        for (uint32_t y = by; y < by + 4; ++y)
+            for (uint32_t x = bx; x < bx + 4; ++x)
+                std::copy(rgba, rgba + 4, &r.texels[(size_t{y} * size + x) * 4]);
+    }
+    sonar::test::DdsFile f;
+    f.width = f.height = size;
+    f.fourcc = sonar::test::dds_fourcc("DXT1");
+    f.texels = blocks;
+    r.file = f.bytes();
+    return r;
+}
+
+// BC7: each block mode 6, its two endpoints the same color of odd channels, both p-bits 1, every index 0.
+Replacement bc7() {
+    Replacement r;
+    r.texels.resize(size_t{size} * size * 4);
+    std::string blocks;
+    for (uint32_t b = 0; b < (size / 4) * (size / 4); ++b) {
+        const uint8_t rgba[4] = {static_cast<uint8_t>(channel(b, 0) | 1), static_cast<uint8_t>(channel(b, 1) | 1),
+                                 static_cast<uint8_t>(channel(b, 2) | 1), 0xff};
+        uint8_t block[16] = {};
+        uint32_t at = 0;
+        const auto put = [&](uint32_t value, uint32_t bits) {
+            for (uint32_t i = 0; i < bits; ++i, ++at)
+                block[at / 8] = static_cast<uint8_t>(block[at / 8] | ((value >> i) & 1u) << (at % 8));
+        };
+        put(1u << 6, 7); // mode 6
+        for (const uint8_t c : rgba) {
+            put(c >> 1, 7);
+            put(c >> 1, 7);
+        }
+        put(1, 1);
+        put(1, 1);
+        blocks.append(reinterpret_cast<const char*>(block), 16);
+        const uint32_t bx = b % (size / 4) * 4, by = b / (size / 4) * 4;
+        for (uint32_t y = by; y < by + 4; ++y)
+            for (uint32_t x = bx; x < bx + 4; ++x)
+                std::copy(rgba, rgba + 4, &r.texels[(size_t{y} * size + x) * 4]);
+    }
+    sonar::test::DdsFile f;
+    f.width = f.height = size;
+    f.fourcc = sonar::test::dds_fourcc("DX10");
+    f.dxgi = 98;
+    f.texels = blocks;
+    r.file = f.bytes();
+    return r;
+}
+
+// PNG: texels of any value.
+Replacement png(uint32_t seed) {
+    Replacement r;
+    Bytes bytes(seed);
+    r.texels = bytes.take(size_t{size} * size * 4);
+    r.file = sonar::test::rgba_png(size, size, std::string(r.texels.begin(), r.texels.end()));
+    return r;
+}
+
+// The texture's name in a pack, as Dolphin names a 16 x 16 texture of one level and no palette.
+std::string pack_name(const sl_gx_texture& t) {
+    char name[64];
+    std::snprintf(name, sizeof name, "tex1_16x16_%016" PRIx64 "_%u", sl_xxh64(t.data, t.size, 0),
+                  static_cast<unsigned>(t.format));
+    return name;
+}
+
 std::vector<uint8_t> big_endian(const std::vector<uint16_t>& entries) {
     std::vector<uint8_t> out;
     for (uint16_t e : entries) {
@@ -246,6 +359,112 @@ TEST_CASE("gpu gx textures: each level of a cached texture samples as that level
         const std::vector<uint8_t>& pixels = target.draw(point_sampled(texture, static_cast<float>(i)));
         CHECK_EQ(mismatches(name, pixels, decoded(levels[i]), levels[i].width, levels[i].height), 0u);
     }
+    sl_gx_texture_cache_destroy(cache);
+}
+
+TEST_CASE("gpu gx textures: a pack's BC1, BC7 and PNG replacements sample in place of the textures, an I8 one's "
+          "with the replacement's channels; a copy target's texels stay") {
+    const sonar::test::TempDir dir("gpu_gx_texture_pack");
+    const std::string root = dir.str();
+    Library library("GAFE01", root.c_str());
+    Target target;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+
+    // Four 16 x 16 textures, three RGB5A3 and one I8, each replaced 4 times its size, 64 x 64: one texel a pixel.
+    constexpr int count = 4;
+    const char* kinds[count] = {"BC1", "BC7", "PNG", "PNG over I8"};
+    const Replacement replacements[count] = {bc1(), bc7(), png(0x9a9), png(0x18a)};
+    Bytes bytes(0xbacc);
+    std::vector<uint8_t> texels[count];
+    sl_gx_texture t[count] = {};
+    for (int i = 0; i < count; ++i) {
+        t[i].format = i == 3 ? SL_GX_TF_I8 : SL_GX_TF_RGB5A3;
+        texels[i] = bytes.take(sl_gx_texture_size(t[i].format, 16, 16));
+        t[i].width = t[i].height = 16;
+        t[i].data = texels[i].data();
+        t[i].size = texels[i].size();
+        const std::string file = "textures/GAFE01/" + pack_name(t[i]) + (i >= 2 ? ".png" : ".dds");
+        sonar::test::write_host_file(dir / file.c_str(), replacements[i].file);
+    }
+
+    // Packs off: each samples as it decodes, as before the packs.
+    sl_texture handles[count] = {};
+    for (int i = 0; i < count; ++i) {
+        handles[i] = sl_gx_texture_cache_get(cache, &t[i], 1);
+        REQUIRE(handles[i].id != 0);
+        CHECK_EQ(mismatches(kinds[i], target.draw(point_sampled(handles[i])), decoded(t[i]), 16, 16), 0u);
+    }
+
+    // Packs on, waiting for the index.
+    const auto packs_on = [&] {
+        REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(sl_texture_pack_generation() != 0);
+    };
+    // Draws each until `replaced` replacements are handed over, then checks each samples its replacement and kept
+    // its handle.
+    const auto replaced_by = [&](uint64_t replaced) {
+        sl_gx_texture_cache_frame(cache);
+        const auto loaded = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < loaded) {
+            for (const sl_gx_texture& each : t)
+                target.draw(point_sampled(sl_gx_texture_cache_get(cache, &each, 1)));
+            if (sl_render_stats s{}; sl_render_get_stats(&s), s.pack_textures_replaced == replaced)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        sl_render_stats s{};
+        sl_render_get_stats(&s);
+        CHECK_EQ(s.pack_textures_made, replaced);
+        CHECK_EQ(s.pack_textures_found, replaced);
+        CHECK_EQ(s.pack_textures_replaced, replaced);
+        CHECK_EQ(s.pack_loads_refused, 0u);
+        for (int i = 0; i < count; ++i) {
+            const sl_texture texture = sl_gx_texture_cache_get(cache, &t[i], 1);
+            CHECK_EQ(texture.id, handles[i].id);
+            CHECK_EQ(mismatches(kinds[i], target.draw(point_sampled(texture)), replacements[i].texels, size, size), 0u);
+        }
+    };
+    // Packs off: each samples as it decodes from the first frame after, on its own handle.
+    const auto decoded_again = [&] {
+        REQUIRE_EQ(sl_render_set_texture_packs(0), SL_OK);
+        sl_gx_texture_cache_frame(cache);
+        for (int i = 0; i < count; ++i) {
+            const sl_texture texture = sl_gx_texture_cache_get(cache, &t[i], 1);
+            CHECK_EQ(texture.id, handles[i].id);
+            CHECK_EQ(mismatches(kinds[i], target.draw(point_sampled(texture)), decoded(t[i]), 16, 16), 0u);
+        }
+    };
+
+    // A copy target made with the first's entry: never replaced, it samples its own texels.
+    packs_on();
+    const std::vector<uint8_t> own = bytes.take(size_t{16} * 16 * 4);
+    sl_texture_desc copy{};
+    copy.width = copy.height = 16;
+    copy.format = SL_TEXTURE_RGBA8;
+    copy.flags = SL_TEXTURE_COPY_TARGET;
+    copy.data = own.data();
+    const std::string first = pack_name(t[0]);
+    const char* names[1] = {first.c_str()};
+    copy.pack = sl_texture_pack_find(names, 1);
+    CHECK(copy.pack != 0);
+    const sl_texture copy_target = sl_texture_create(&copy);
+    REQUIRE(copy_target.id != 0);
+
+    // Packs on: each, made before, is given its entry when the cache finds it again, keeping its handle, and once
+    // its replacement is loaded samples it.
+    replaced_by(count);
+    CHECK_EQ(mismatches("copy target", target.draw(point_sampled(copy_target)), own, 16, 16), 0u);
+
+    // Off, and on again: decoded, then replaced again.
+    decoded_again();
+    packs_on();
+    replaced_by(2 * count);
+    decoded_again();
+    sl_texture_release(copy_target);
     sl_gx_texture_cache_destroy(cache);
 }
 

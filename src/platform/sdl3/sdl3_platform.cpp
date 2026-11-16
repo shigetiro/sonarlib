@@ -672,4 +672,36 @@ void audio_set_gain(float gain) {
 
 float audio_gain() { return g_audio.stream ? SDL_GetAudioStreamGain(g_audio.stream) : 0.0f; }
 
+bool decode_png(const void* data, size_t size, uint32_t* width, uint32_t* height, Vector<uint8_t>* rgba) {
+    if (!data || !size || !width || !height || !rgba)
+        return false;
+    SDL_IOStream* io = SDL_IOFromConstMem(data, size);
+    if (!io)
+        return false;
+    SDL_Surface* loaded = SDL_LoadPNG_IO(io, true);
+    if (!loaded)
+        return false;
+    // RGBA32 is R, G, B, A in memory on every host.
+    SDL_Surface* converted =
+        loaded->format == SDL_PIXELFORMAT_RGBA32 ? loaded : SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32);
+    bool ok = false;
+    if (converted && converted->w > 0 && converted->h > 0) {
+        const auto w = static_cast<uint32_t>(converted->w);
+        const auto h = static_cast<uint32_t>(converted->h);
+        const size_t row = size_t{w} * 4;
+        if (rgba->resize(row * h)) {
+            const auto* from = static_cast<const uint8_t*>(converted->pixels);
+            for (uint32_t y = 0; y < h; ++y)
+                std::memcpy(rgba->data() + row * y, from + static_cast<size_t>(converted->pitch) * y, row);
+            *width = w;
+            *height = h;
+            ok = true;
+        }
+    }
+    if (converted && converted != loaded)
+        SDL_DestroySurface(converted);
+    SDL_DestroySurface(loaded);
+    return ok;
+}
+
 } // namespace sonar::platform

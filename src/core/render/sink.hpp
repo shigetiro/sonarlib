@@ -56,7 +56,7 @@ struct Mesh {
     uint32_t element_count() const { return index_format == SL_INDEX_NONE ? vertex_count : index_count; }
 };
 
-// Bytes of one level of a texture: width x height texels, or for BC1 the 4 x 4 blocks that cover them.
+// Bytes of one level of a texture: width x height texels, or for a BC format the 4 x 4 blocks that cover them.
 inline uint64_t texture_level_bytes(sl_texture_format format, uint32_t width, uint32_t height) {
     const uint64_t w = width, h = height;
     switch (format) {
@@ -65,6 +65,9 @@ inline uint64_t texture_level_bytes(sl_texture_format format, uint32_t width, ui
     case SL_TEXTURE_RG8:
     case SL_TEXTURE_RGB565: return w * h * 2;
     case SL_TEXTURE_BC1: return ((w + 3) / 4) * ((h + 3) / 4) * 8;
+    case SL_TEXTURE_BC2:
+    case SL_TEXTURE_BC3:
+    case SL_TEXTURE_BC7: return ((w + 3) / 4) * ((h + 3) / 4) * 16;
     }
     return 0;
 }
@@ -106,6 +109,9 @@ struct Texture {
     uint64_t last_serial = 0;
     // With SL_RENDER_CAPTURE_FRAMES, its content hash for captures (render/capture.hpp, texture_hash); 0 otherwise.
     uint64_t hash = 0;
+    // Its texture pack's entry (sl_texture_desc.pack, sl_texture_set_pack), when one replaces it; 0 otherwise. Of
+    // packs no longer in use once they change.
+    uint64_t pack = 0;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {
@@ -187,6 +193,27 @@ class RenderSink {
     // target's may be null: it starts at zero.
     virtual void texture_created(uint32_t id, const Texture& texture, const void* data) = 0;
     virtual void texture_destroyed(uint32_t id) = 0;
+    // Its texture pack's replacement for an alive texture given an entry (Texture::pack), in a format the sink
+    // samples (can_sample): drawn in its place, with its own channels whatever the texture's format, from a present
+    // after the call, at the texture's size, until the texture is destroyed or textures_unreplaced. data as
+    // texture_created's. At most once a texture between two textures_unreplaced.
+    virtual void texture_replaced(uint32_t id, const Texture& replacement, const void* data) {
+        (void)id;
+        (void)replacement;
+        (void)data;
+    }
+    // The texture packs in use changed: every replacement handed over so far stops being drawn, from a frame
+    // submitted after the call, and those not yet in place never are.
+    virtual void textures_unreplaced() {}
+    // Goldens' capture, before its present, with no frame being prepared: the replacements handed over so far are
+    // drawn from that present on, its frame's too, though their draws were prepared without them. Main thread.
+    virtual void settle_replacements() {}
+    // Whether the sink draws a texture of this format, so a texture pack's replacement in it is not refused. Fixed
+    // for the sink's life. Any thread.
+    virtual bool can_sample(sl_texture_format format) const {
+        (void)format;
+        return true;
+    }
 
     // Game thread, at sl_frame_submit, before the frame's derived data is ready (only its snaps and forgets are
     // sorted) and before the presenter can see it. Checks the frame and sets frame.problems, frame.draw_ok, and

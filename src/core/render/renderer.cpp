@@ -192,7 +192,7 @@ bool valid_texture(const sl_texture_desc& desc) {
     constexpr uint32_t max_side = 16384;
     const bool copy_target = (desc.flags & SL_TEXTURE_COPY_TARGET) != 0;
     return desc.width > 0 && desc.width <= max_side && desc.height > 0 && desc.height <= max_side &&
-           raw(desc.format) <= SL_TEXTURE_BC1 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
+           raw(desc.format) <= SL_TEXTURE_BC7 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
            (desc.flags & ~SL_TEXTURE_COPY_TARGET) == 0 && (desc.data || copy_target) &&
            (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1));
 }
@@ -552,6 +552,7 @@ sl_result Renderer::init(const sl_render_desc& desc) {
     }
     // Without a worker, each submit prepares its frame before it returns.
     (void)jobs_.start(1, slot_count);
+    packs_.init(*sink_);
     initialized_ = true;
     return SL_OK;
 }
@@ -570,6 +571,7 @@ void Renderer::shutdown() {
     resources_.materials.clear();
     resources_.textures.clear();
     models_.clear();
+    packs_.shutdown(); // its loads finished, before the sink they check against goes
     sink_->destroy();
     sink_ = nullptr;
     recording_ = nullptr;
@@ -717,9 +719,32 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     copy_name(t.name, desc.debug_name);
     if (capture_frames_)
         t.hash = texture_hash(t, desc.data);
+    // A pack's entry counts only while its packs are in use, and never for a copy target (sl_texture_desc.pack).
+    t.pack = 0;
+    if (const uint32_t generation = texture_pack_generation();
+        generation != 0 && (desc.flags & SL_TEXTURE_COPY_TARGET) == 0) {
+        packs_.count_made();
+        if (desc.pack && texture_pack_entry_generation(desc.pack) == generation)
+            t.pack = desc.pack;
+    }
     sink_->texture_created(id, t, desc.data);
+    if (t.pack)
+        packs_.texture_made(id, t, serial_);
     textures_.fetch_add(1, std::memory_order_relaxed);
     return {id};
+}
+
+void Renderer::texture_set_pack(sl_texture texture, uint64_t pack) {
+    // An entry of the packs in use stays: a texture's names, and so its entry, are the same while they are.
+    Texture* t = resources_.textures.get(texture.id);
+    const uint32_t generation = texture_pack_generation();
+    if (!t || t->released || generation == 0 || (t->flags & SL_TEXTURE_COPY_TARGET) != 0 ||
+        (t->pack && texture_pack_entry_generation(t->pack) == generation))
+        return;
+    packs_.count_made();
+    t->pack = pack && texture_pack_entry_generation(pack) == generation ? pack : 0;
+    if (t->pack)
+        packs_.texture_made(texture.id, *t, serial_);
 }
 
 void Renderer::texture_release(sl_texture texture) {
@@ -728,6 +753,7 @@ void Renderer::texture_release(sl_texture texture) {
         return;
     t->released = true;
     t->last_serial = serial_;
+    packs_.texture_released(texture.id);
     pending_[pending_count_++] = {texture.id, Kind::texture};
     collect();
 }
@@ -1483,6 +1509,7 @@ sl_result Renderer::submit(Frame* frame) {
     }
     last_hash_.store(frame->hash, std::memory_order_relaxed);
     const uint32_t slot = static_cast<uint32_t>(frame - frames_);
+    packs_.follow_packs();
     jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
     // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs
@@ -1506,7 +1533,26 @@ sl_result Renderer::submit(Frame* frame) {
     submitted_.fetch_add(1, std::memory_order_relaxed);
     submit_sim_ns_.store(frame->sim_ns, std::memory_order_release);
     window_frame_submitted(frame->serial);
+    packs_.deliver(*sink_, frame->serial); // the replacements loaded, each drawn from the next frame's present
     collect();
+    return SL_OK;
+}
+
+void Renderer::settle_texture_packs() {
+    if (texture_pack_generation() == 0)
+        return;
+    const std::lock_guard presenting(present_mutex_);
+    for (Preparation& p : preparations_)
+        jobs_.wait(p.done); // the sink's prepared draws are not being written
+    sink_->settle_replacements();
+}
+
+sl_result Renderer::set_texture_packs(bool on) {
+    // While the target follows a window, its sonar.video.texture_packs decides (present()).
+    if (const WindowSystem* windows = window_system(); windows && windows->followed(nullptr))
+        return SL_ERROR_BUSY;
+    packs_asked_ = on;
+    packs_.set(on && !packs_held_off_.load(std::memory_order_relaxed));
     return SL_OK;
 }
 
@@ -1536,6 +1582,7 @@ void Renderer::stats(sl_render_stats& out) const {
     out.frames_drawn_unpresented = drawn_unpresented_.load(std::memory_order_relaxed);
     if (sink_)
         sink_->stats(out);
+    packs_.stats(out);
 }
 
 } // namespace sonar::render

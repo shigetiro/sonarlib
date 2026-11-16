@@ -27,6 +27,11 @@ uint64_t sl_hash64(const void* data, size_t size, uint64_t seed) {
     return XXH3_64bits_withSeed(data, size, seed);
 }
 
+uint64_t sl_xxh64(const void* data, size_t size, uint64_t seed) {
+    SL_ASSERT(data || size == 0);
+    return XXH64(data, size, seed);
+}
+
 void sl_hash_reset(sl_hash_state* state, uint64_t seed) {
     SL_ASSERT(state);
     // Value-initialized: XXH3's reset reads the previous seed to decide whether to rebuild its secret, which

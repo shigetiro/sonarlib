@@ -78,6 +78,7 @@ struct Caps {
     bool sample_msaa_depth; // sampling a multisampled depth texture
     bool depth_clamp;       // RasterizerState's depth_clamp
     bool texture_bc;        // BC1 to BC3 sampled 2D textures
+    bool texture_bc7;       // BC7 sampled 2D textures
     bool texture_b5g6r5;    // b5g6r5_unorm sampled 2D textures
     bool depth24_stencil8;  // d24_unorm_s8_uint depth targets
     bool compute;           // compute pipelines and passes
@@ -112,6 +113,7 @@ enum class Format : uint8_t {
     d32_float,
     d24_unorm_s8_uint,
     d32_float_s8_uint,
+    bc7_unorm, // last, so the formats before it keep their numbers
     count
 };
 

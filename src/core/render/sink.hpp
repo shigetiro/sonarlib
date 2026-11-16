@@ -294,6 +294,11 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_exact_materials, applied at once.
+    virtual sl_result set_exact_materials(bool on) {
+        (void)on;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Any thread: sl_render_set_shader_wait.
     virtual sl_result set_shader_wait(bool on) {
         (void)on;
@@ -312,6 +317,9 @@ class RenderSink {
     // Any thread: the goldens library's hold of the whole render scale, applied at the next present: a followed
     // window's target at it, and the draw scale at its ceiling.
     virtual void hold_whole_scale(bool hold) { (void)hold; }
+    // Main thread: the goldens library's hold of GX's exact steps, applied at once, or at the next present while
+    // the target follows a window.
+    virtual void hold_exact_materials(bool hold) { (void)hold; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

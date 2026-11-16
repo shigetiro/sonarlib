@@ -69,7 +69,14 @@ struct ShaderVariant {
     bool motion, depth_color, particles, skinned, blended;
     bool points;    // a point list's, whose vertex writes its point size
     bool gradients; // every read by its gradients: a draw whose textures' biases pass ±2 (gpu_sink.cpp)
+    // The combiner, fog and alpha test in floats from 0 to 1 where floats_fit() takes the record; GX's 8-bit steps
+    // otherwise, and where this is false (docs/steps/m6-16p.md).
+    bool floats;
 };
+
+// Whether a record draws in floats when its variant asks: no indirect lookup, compare operation or depth texture, and
+// no stage's coordinate that wraps or adds the previous stage's.
+[[nodiscard]] bool floats_fit(const Specialization& special);
 
 struct LoweredShaders {
     material_ir::Spirv vertex, fragment;
@@ -77,7 +84,7 @@ struct LoweredShaders {
 
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
-// combiner, motion, depth_color, particles, skinned, blended, points and gradients.
+// combiner, motion, depth_color, particles, skinned, blended, points, gradients and floats.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

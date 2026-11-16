@@ -1642,6 +1642,20 @@ SL_API sl_result sl_render_set_samples(uint32_t samples);
    (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
    stopped. Main thread. */
 SL_API sl_result sl_render_set_specialized_shaders(int on);
+/* Whether the specialized shaders compute GX's 8-bit steps exactly, on or off; on at sl_render_init. On, a native
+   shader computes each stage's 8-bit result, its wraps, the fog's 8-bit blend and the dither as GX does, and draws
+   the general shader's pixels byte for byte: the Exact tier. Off, it draws its material's stages, fog and alpha
+   test in floats from 0 to 1, as the GPU's own math does, which costs the GPU less: the Presentation tier, whose
+   colors differ from GX's by a level or two and whose alpha-tested edges move by a pixel where the alpha meets its
+   reference. A material with an indirect lookup, a compare operation, a depth texture, or a coordinate that wraps
+   or adds the previous stage's computes GX's steps either way (rendering.md, Native shaders). It decides only what
+   the specialized shaders draw (sl_render_set_specialized_shaders): a change draws by the general shader until the
+   other choice's pipelines are made, and the pipeline list keeps both. Frames, their hashes and
+   sl_render_stats.pipelines and draws do not change. Where the device takes no native shader the call succeeds and
+   changes nothing. SL_ERROR_BUSY while the target follows a window, whose sonar.video.exact_materials sets it
+   (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while
+   stopped. Main thread. */
+SL_API sl_result sl_render_set_exact_materials(int on);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

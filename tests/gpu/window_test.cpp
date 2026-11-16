@@ -1738,6 +1738,105 @@ TEST_CASE("gpu window: specialized shaders follow the setting") {
     CHECK(Pixels(other, width, height) == general);
 }
 
+TEST_CASE("gpu window: exact materials follow the setting") {
+    constexpr uint32_t width = 96, height = 72;
+    Library lib;
+    Library::start_render();
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting setting = sl_settings_find("sonar.video.exact_materials");
+    REQUIRE(setting.id != 0);
+    CHECK_EQ(sl_settings_get_bool(setting), 0);
+
+    // Two stages, on the left half of a dark ground: the first writes three quarters of white twice, unclamped, to
+    // a register; the second takes it as its a. GX keeps a's low 8 bits, 382's 126; in floats it is clamped to 1.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 2;
+    combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_2, 0,          SL_TEVREG0};
+    combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[1].color = {SL_CC_C0,   SL_CC_ZERO,    SL_CC_ZERO, SL_CC_ZERO, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[1].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_APREV, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].konst_color = SL_KCSEL_3_4;
+    combiner.stages[0].konst_alpha = SL_KCSEL_1;
+    for (sl_combiner_stage& stage : combiner.stages) {
+        stage.texture = SL_COMBINER_NO_TEXTURE;
+        stage.channel = SL_COLOR0A0;
+    }
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_material_desc material{};
+    material.combiner = &combiner;
+    const sl_material classic = sl_material_create(&material);
+    REQUIRE(classic.id != 0);
+    const sl_mesh left = quad(-1.0f, -1.0f, 0.0f, 1.0f);
+    const sl_view_desc main = view({0.05f, 0.1f, 0.3f, 1.0f});
+    // A port's loop, once. Its return is how many of its draws specialized pipelines drew.
+    const auto pass = [&](sl_window shown) {
+        sl_render_stats before{}, after{};
+        sl_render_get_stats(&before);
+        REQUIRE(sl_window_frame_begin(shown) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        draw(frame, sl_frame_view(frame, &main), left, classic, {1.0f, 1.0f, 1.0f, 1.0f});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_window_present(shown, 1.0f), SL_OK);
+        sl_render_get_stats(&after);
+        CHECK_EQ(after.draws - before.draws, 1u);
+        return after.draws_specialized - before.draws_specialized;
+    };
+    const auto made = [] {
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        return stats.pipelines_specialized;
+    };
+
+    // The first frame is drawn by the general shader, GX's steps; the next by a specialized pipeline, in floats.
+    CHECK_EQ(pass(window), 0u);
+    const Pixels steps(window, width, height);
+    CHECK_PIXEL(steps, 20, 36, 126, 126, 126, 255);
+    CHECK_PIXEL(steps, 60, 36, 13, 26, 77, 255);
+    CHECK_EQ(pass(window), 1u);
+    const Pixels floats(window, width, height);
+    CHECK_PIXEL(floats, 20, 36, 255, 255, 255, 255);
+    CHECK_PIXEL(floats, 60, 36, 13, 26, 77, 255);
+    CHECK_EQ(made(), 1u);
+
+    // While it follows the window the sink refuses the call.
+    CHECK_EQ(sl_render_set_exact_materials(0), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_exact_materials(1), SL_ERROR_BUSY);
+
+    // On, the frame that applies it asked for the floats' pipeline, and the general shader draws it; the next asks
+    // for one in GX's steps, waits, and is drawn by it, the general shader's picture. Off again, the floats'
+    // pipeline is made already, so the frame that applies it is drawn by it. The list keeps both.
+    REQUIRE_EQ(sl_settings_set_bool(setting, 1), SL_OK);
+    CHECK_EQ(pass(window), 0u);
+    CHECK(Pixels(window, width, height) == steps);
+    CHECK_EQ(pass(window), 1u);
+    CHECK(Pixels(window, width, height) == steps);
+    CHECK_EQ(made(), 2u);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 0), SL_OK);
+    CHECK_EQ(pass(window), 1u);
+    CHECK(Pixels(window, width, height) == floats);
+    CHECK_EQ(made(), 2u);
+
+    // With the window gone the sink keeps the choice it followed last, floats, until the call asks again.
+    const sl_window other = virtual_window(width, height);
+    sl_window_destroy(window);
+    CHECK_EQ(pass(other), 1u);
+    CHECK(Pixels(other, width, height) == floats);
+    REQUIRE_EQ(sl_render_set_exact_materials(1), SL_OK);
+    CHECK_EQ(pass(other), 1u);
+    CHECK(Pixels(other, width, height) == steps);
+    CHECK_EQ(made(), 2u);
+}
+
 TEST_CASE("gpu window: supersampling multiplies the window's scale and averages down") {
     Library lib;
     Library::start_render_at(160, 120);

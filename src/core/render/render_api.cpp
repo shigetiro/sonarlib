@@ -89,6 +89,11 @@ void render_hold_whole_scale(bool hold) {
         r->hold_whole_scale(hold);
 }
 
+void render_hold_exact_materials(bool hold) {
+    if (Use r; r)
+        r->hold_exact_materials(hold);
+}
+
 } // namespace sonar
 
 using namespace sonar;
@@ -387,6 +392,11 @@ sl_result sl_render_set_samples(uint32_t samples) {
 sl_result sl_render_set_specialized_shaders(int on) {
     Use r;
     return r ? r->set_specialized_shaders(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_exact_materials(int on) {
+    Use r;
+    return r ? r->set_exact_materials(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_set_shader_wait(int on) {

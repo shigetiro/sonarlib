@@ -4,7 +4,10 @@
 // moved and presented halfway between them, in a library whose materials draw natively, each shader made before its
 // frame is drawn, and again in one whose materials keep the general shader (the sink's test hook,
 // render/gpu_sink.hpp). Every frame's pixels, and its motion vectors when the case draws them, must be the same byte
-// for byte. Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device is llvmpipe.
+// for byte. In floats (docs/steps/m6-16p.md, Proof), cells that fit are drawn natively in floats against GX's steps:
+// each channel within a bound each case states, and the alpha test's pixels the same where the alpha is a step or
+// more from its reference. Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device
+// is llvmpipe.
 // Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
 #include "render/gpu_sink.hpp"
 #include "render/material_lowering.hpp"
@@ -301,6 +304,7 @@ struct Options {
     uint32_t scale = 1;
     uint32_t samples = 0; // the main target's, as sl_render_desc takes them
     bool motion = false;  // SL_RENDER_MOTION_VECTORS: the motion variant, its vectors compared too
+    bool floats = false;  // sl_render_set_exact_materials off: the native shaders draw in floats
 };
 
 // What the hook saw: each combiner material's record in the order the materials were made, which is the cells'
@@ -539,6 +543,7 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_exact_materials(options.floats ? 0 : 1), SL_OK);
         REQUIRE_EQ(sl_render_get_target_size(&out.target_width, &out.target_height), SL_OK);
 
         // The cells' materials first, in their order, so the hook's records are the cells'.
@@ -821,6 +826,85 @@ Variants compare(const char* name, const std::vector<Cell>& list, const Options&
     return v;
 }
 
+// The case's cells drawn natively in floats and by the general shader, GX's steps: every record lowered in floats,
+// every draw of a combiner native, every channel within `bound` levels of GX's but `allowed` in a million, and the
+// channels `mean` levels apart on average at most. Prints how far apart they are; channels past the bound name the
+// first one's page, frame, pixel and cell.
+void compare_floats(const char* name, const std::vector<Cell>& list, uint32_t bound, uint32_t allowed, double mean) {
+    Options options;
+    options.floats = true;
+    const Drawn floats = draw_cells(list, options, true);
+    const Drawn steps = draw_cells(list, Options{}, false);
+    REQUIRE_EQ(floats.made.size(), list.size());
+    CHECK(floats.stats.draws_specialized > 0);
+    CHECK_EQ(floats.stats.draws_unspecialized, uint64_t{0});
+    for (const std::string& line : floats.lowered) {
+        render::Specialization record;
+        render::ShaderVariant variant{};
+        REQUIRE(render::parse_native(line.c_str(), &record, &variant));
+        CHECK(variant.floats);
+        CHECK(render::floats_fit(record));
+    }
+    REQUIRE_EQ(floats.pixels.size(), steps.pixels.size());
+    uint64_t differ = 0, over = 0, sum = 0;
+    uint32_t largest = 0;
+    size_t first = floats.pixels.size();
+    for (size_t i = 0; i < floats.pixels.size(); ++i) {
+        const auto d = static_cast<uint32_t>(std::abs(int{floats.pixels[i]} - int{steps.pixels[i]}));
+        differ += d != 0;
+        sum += d;
+        largest = std::max(largest, d);
+        if (d > bound) {
+            ++over;
+            first = std::min(first, i);
+        }
+    }
+    const double channels = static_cast<double>(floats.pixels.size());
+    std::printf("  %s: %zu cells in floats, %.3f%% of channels differ, by %.3f levels on average, at most %u; %llu "
+                "past %u\n",
+                name, list.size(), 100.0 * static_cast<double>(differ) / channels, static_cast<double>(sum) / channels,
+                largest, static_cast<unsigned long long>(over), bound);
+    CHECK(static_cast<double>(sum) <= mean * channels);
+    if (static_cast<double>(over) * 1e6 > static_cast<double>(allowed) * channels) {
+        const uint32_t w = floats.target_width, h = floats.target_height;
+        const size_t pixel = first / 4, frame = pixel / (size_t{w} * h), at = pixel % (size_t{w} * h);
+        const auto x = static_cast<uint32_t>(at % w), y = static_cast<uint32_t>(at / w);
+        const size_t cell = frame / 2 * page_cells + (y / cell_size) * columns + x / cell_size;
+        const uint8_t* a = &floats.pixels[pixel * 4];
+        const uint8_t* g = &steps.pixels[pixel * 4];
+        char values[96];
+        std::snprintf(values, sizeof values, ": floats %u %u %u %u, GX's steps %u %u %u %u", a[0], a[1], a[2], a[3],
+                      g[0], g[1], g[2], g[3]);
+        fail(std::string(name) + ": " + std::to_string(over) + " channels past " + std::to_string(bound) +
+             " levels, the first in page " + std::to_string(frame / 2) + ", frame " + std::to_string(frame % 2) +
+             ", at (" + std::to_string(x) + ", " + std::to_string(y) + "), cell " + std::to_string(cell) + values);
+    }
+}
+
+// A cell that draws in floats (render::floats_fit): no indirect lookup, compare operation, depth texture or
+// coordinate that wraps or adds, every stage clamped, its registers and konst colors 0 to 255, written as RGBA8.
+void fit_floats(Cell& c, Rng& rng) {
+    sl_combiner_desc& k = c.combiner;
+    k.indirect_count = 0;
+    k.depth_texture = 0;
+    k.output = SL_COMBINER_OUTPUT_RGBA8;
+    for (sl_combiner_stage& s : k.stages) {
+        for (sl_combiner_unit* u : {&s.color, &s.alpha}) {
+            if (u->op > SL_TEV_SUB) {
+                u->op = rng.byte(2);
+                u->bias = rng.byte(3);
+                u->scale = rng.byte(4);
+            }
+            u->clamp = 1;
+        }
+        s.indirect = {};
+    }
+    for (auto* table : {&c.params.registers, &c.params.konst})
+        for (auto& r : *table)
+            for (int16_t& v : r)
+                v = static_cast<int16_t>(rng.below(256));
+}
+
 // ---- The device -----------------------------------------------------------------------------------------------------
 
 // gpu_material_lowering_lavapipe: the device must be the one asked for, so a missing ICD fails instead of skipping.
@@ -1068,6 +1152,47 @@ TEST_CASE("material lowering: lighting, with lights present and absent") {
 // ---- Variants -------------------------------------------------------------------------------------------------------
 
 TEST_CASE("material lowering: random combiners of every feature") { compare("random", cells(256, 0x16C09)); }
+
+// ---- In floats ------------------------------------------------------------------------------------------------------
+
+TEST_CASE("material lowering in floats: random combiners, clamped") {
+    // Every input, operation, bias and scale, the swap tables and konst and the fog's kinds, with no alpha test or
+    // cutoff, whose edges move: what the floats change is the colors' last levels. A few channels are further
+    // apart: the furthest where a range table's k is near 0 and multiplies the depth's last bit, the rest where
+    // stages' scales of 2 and 4 multiply a level's difference.
+    const std::vector<Cell> list = cells(256, 0x16D01, [](Cell& c, uint32_t, Rng& rng) {
+        fit_floats(c, rng);
+        c.combiner.alpha_test = 0;
+        c.cutoff = 0.0f;
+    });
+    compare_floats("random in floats", list, 4, 500, 0.25);
+}
+
+TEST_CASE("material lowering in floats: the alpha test about its reference") {
+    // Each first compare under each operation, the last stage's alpha a konst a level below the first reference, at
+    // it or a level above, the second reference random: the same pixels as GX's steps, as the color is a konst too.
+    const std::vector<Cell> list = cells(8 * 4 * 3, 0x16D02, [](Cell& c, uint32_t i, Rng& rng) {
+        fit_floats(c, rng);
+        sl_combiner_desc& k = c.combiner;
+        k.stage_count = 1;
+        sl_combiner_stage& s = k.stages[0];
+        s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD, 0, 0, 1, 0};
+        s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, 0, 0, 1, 0};
+        s.konst_color = SL_KCSEL_K0;
+        s.konst_alpha = SL_KCSEL_K0_A;
+        const auto reference = static_cast<uint8_t>(1 + rng.below(254));
+        c.params.konst[0][3] = static_cast<int16_t>(reference + static_cast<int>(i / 32) - 1);
+        k.alpha_test = 1;
+        k.alpha_comp[0] = static_cast<uint8_t>(i % 8);
+        k.alpha_ref[0] = reference;
+        k.alpha_op = static_cast<uint8_t>(i / 8 % 4);
+        k.fog = SL_FOG_NONE;
+        c.cutoff = 0.0f;
+        c.blend = SL_BLEND_OPAQUE;
+        c.kind = Kind::mesh;
+    });
+    compare_floats("alpha test in floats", list, 0, 0, 0.0);
+}
 
 TEST_CASE("material lowering: every variant") {
     // Each kind of draw: meshes, frame meshes (blended), meshes with joints (skinned), points and particles, with

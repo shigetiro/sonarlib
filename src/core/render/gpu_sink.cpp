@@ -96,9 +96,12 @@ bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
 
 // What a mesh pipeline bakes: the mesh's primitive and vertex layout, whether the draw samples a texture or runs a
 // combiner, and the material's state.
-// A specialized key's bit beside its CombinerShader: its draw samples every read by its gradients, since a texture's
-// bias passes ±2 (own_pipeline()). A general key never has it.
+// A specialized key's bits beside its CombinerShader: its draw samples every read by its gradients, since a texture's
+// bias passes ±2 (own_pipeline()), and its material is drawn in floats, not GX's exact steps (ShaderVariant::floats).
+// A general key has neither.
 constexpr uint8_t combiner_gradients = 0x80;
+constexpr uint8_t combiner_floats = 0x40;
+constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats;
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -110,7 +113,7 @@ struct PipelineKey {
     // SL_MATERIAL_NO_DEPTH_TEST and SL_MATERIAL_NO_DEPTH_WRITE, and in bits 2 to 4 the sl_depth_compare.
     uint8_t depth = 0;
     // The combiner's CombinerShader, whose shaders read color 1 and coordinates 1 to 7 too; 0: none. With
-    // combiner_gradients beside it on a specialized key.
+    // combiner_variant_bits beside it on a specialized key.
     uint8_t combiner = 0;
     uint16_t stride = 0;
     uint16_t position_offset = 0;
@@ -287,7 +290,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
                                : (format == SL_VERTEX_FLOAT2 || format == SL_VERTEX_SNORM16X2) && fits(format, offset);
     };
     // Only a combiner draw has the extra sets.
-    const uint8_t shader = key.combiner & ~combiner_gradients;
+    const uint8_t shader = key.combiner & ~combiner_variant_bits;
     bool extras = shader <= combiner_writes_depth && (shader != 0 || key.combiner == 0) &&
                   color_fits(key.color1_format, key.color1_offset) && (key.combiner || key.color1_format == no_color);
     for (uint32_t i = 0; i < extra_uvs; ++i)
@@ -1518,6 +1521,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         use_specialized(on);
         return SL_OK;
     }
+    sl_result set_exact_materials(bool on) override {
+        if (following())
+            return SL_ERROR_BUSY;
+        exact_asked_ = on;
+        use_floats(!on && !exact_held_);
+        return SL_OK;
+    }
     sl_result set_shader_wait(bool on) override {
         shader_wait_.store(on, std::memory_order_relaxed);
         return SL_OK;
@@ -1525,6 +1535,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result set_draw_scale(uint32_t sixteenths) override;
     sl_result set_dynamic_resolution(uint64_t target_ns) override;
     void hold_whole_scale(bool hold) override { hold_whole_scale_.store(hold, std::memory_order_relaxed); }
+    void hold_exact_materials(bool hold) override {
+        exact_held_ = hold;
+        if (!following())
+            use_floats(!exact_asked_ && !hold);
+    }
     // Each window's present: the main target into its letterbox, through the post chain; below the render scale,
     // its drawn region into the same letterbox (rendering.md, Dynamic resolution). In the held command buffer, the
     // present's main pass first, straight into the bound window's image where it may be. Main thread.
@@ -1652,21 +1667,25 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // test of its block's biases (mesh_combiner.frag.hlsl).
     static constexpr float implicit_bias_limit = 2.0f;
     static constexpr uint32_t own_gradients = 1u << 16;
-    // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, and own_gradients where
-    // a texture's bias passes the guard.
+    static constexpr uint32_t own_floats = 1u << 17;
+    // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
+    // texture's bias passes the guard, and own_floats while materials are drawn in floats.
     uint32_t own_pipeline(const sl_draw_desc& d, const MaterialMirror& material) const {
         if (!specialized_ || material.specialization == 0)
             return 0;
+        const uint32_t own = material.specialization | (floats_ ? own_floats : 0u);
         for (uint32_t t = 0; t < d.texture_count; ++t)
             if (std::fabs(d.textures[t].sampler.lod_bias) > implicit_bias_limit)
-                return material.specialization | own_gradients;
-        return material.specialization;
+                return own | own_gradients;
+        return own;
     }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
         key.specialization = static_cast<uint16_t>(own);
         if (own & own_gradients)
             key.combiner |= combiner_gradients;
+        if (own & own_floats)
+            key.combiner |= combiner_floats;
         return key;
     }
 
@@ -1748,6 +1767,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Main thread: whether draws take specialized pipelines, from the next present. The first time they are on,
     // the slots warm_pipelines() held are queued, once change_lock_ is let go.
     void use_specialized(bool on);
+    // Main thread: whether specialized pipelines draw their materials in floats, from the next present, as
+    // use_specialized() changes its choice.
+    void use_floats(bool on);
     // A key's pipeline, null when it cannot be made. A specialized key's with `native`'s modules, which it must give.
     // Any thread.
     gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key, const LoweredShaders* native = nullptr) const;
@@ -2589,6 +2611,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Whether draws take specialized pipelines: the main thread's, which changes it holding change_lock_ alone;
     // the submit and the preparation read it under the lock.
     bool specialized_ = false;
+    // Whether they draw their materials in floats, kept as specialized_ is. Main thread: what
+    // sl_render_set_exact_materials asked, and the goldens library's hold of GX's steps.
+    bool floats_ = false;
+    bool exact_asked_ = true;
+    bool exact_held_ = false;
     std::atomic<bool> shader_wait_{false}; // sl_render_set_shader_wait
     std::atomic<bool> stopping_{false};    // the sink is being destroyed: a job still queued makes nothing
     // Makes the specialized pipelines, on workers of its own: a thread that waits on jobs_ runs any job queued
@@ -3463,8 +3490,10 @@ void GpuSink::make_specialized(uint32_t index) {
             return;
         }
         const uint32_t modules[2] = {intern_module(lowered.vertex), intern_module(lowered.fragment)};
+        // A record that draws GX's steps in either choice shares its pipeline between them.
         PipelineKey state = slot.key;
         state.specialization = 0;
+        state.combiner &= ~combiner_floats;
         for (uint32_t i = 0; modules[0] && modules[1] && i < native_pipelines_.size(); ++i) {
             const NativePipeline& p = native_pipelines_[i];
             if (p.modules[0] == modules[0] && p.modules[1] == modules[1] && p.key == state) {
@@ -3539,8 +3568,9 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         (key.color1_format != no_color ? 1u << 9 : 0u) | (key.normal_format != no_vector ? 1u << 10 : 0u) |
         (key.binormal_format != no_vector ? 1u << 11 : 0u) | (key.tangent_format != no_vector ? 1u << 12 : 0u));
     v.inputs = combiner_inputs(key, special.texgen_count, special.projected, special.channel_count);
-    v.combiner = key.combiner & ~combiner_gradients;
+    v.combiner = key.combiner & ~combiner_variant_bits;
     v.gradients = (key.combiner & combiner_gradients) != 0;
+    v.floats = (key.combiner & combiner_floats) != 0;
     v.motion = motion_vectors_ && !layer;
     v.depth_color = depth_colors_ && !layer;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
@@ -3651,6 +3681,18 @@ void GpuSink::use_specialized(bool on) {
         queue_specialized(special_listed_);
 }
 
+void GpuSink::use_floats(bool on) {
+    if (!special_ready_ || on == floats_)
+        return;
+    {
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        floats_ = on;
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    }
+    ++pair_generation_;
+}
+
 uint32_t GpuSink::make_claimed() {
     const auto make = [this](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
@@ -3715,7 +3757,7 @@ void GpuSink::warm_pipelines() {
             continue;
         }
         if (named == 0) {
-            if (key.combiner & combiner_gradients) {
+            if (key.combiner & combiner_variant_bits) {
                 ++bad;
                 continue;
             }
@@ -3740,7 +3782,7 @@ void GpuSink::warm_pipelines() {
                 ++bad;
             }
         }
-        if (entry == refused || !shader_fits(key.combiner & ~combiner_gradients, specializations_[entry - 1u])) {
+        if (entry == refused || !shader_fits(key.combiner & ~combiner_variant_bits, specializations_[entry - 1u])) {
             ++bad;
             continue;
         }
@@ -3878,10 +3920,11 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.vertex_layout.attribute_count = 8;
         d.vertex =
             shaders_[(key.combiner ? vs_particles_combiner : vs_particles) + (motion ? particle_motion_vertex : 0)];
-        d.fragment = shaders_[(key.combiner ? fs_mesh_combiner + ((key.combiner & ~combiner_gradients) - combiner_plain)
-                               : textured   ? fs_mesh_textured
-                                            : fs_mesh) +
-                              fs];
+        d.fragment =
+            shaders_[(key.combiner ? fs_mesh_combiner + ((key.combiner & ~combiner_variant_bits) - combiner_plain)
+                      : textured   ? fs_mesh_textured
+                                   : fs_mesh) +
+                     fs];
     } else if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shaders ignore (inputs).
@@ -3889,7 +3932,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
                              : points ? vs_mesh_combiner_points
                                       : vs_mesh_combiner) +
                             vs];
-        d.fragment = shaders_[fs_mesh_combiner + ((key.combiner & ~combiner_gradients) - combiner_plain) + fs];
+        d.fragment = shaders_[fs_mesh_combiner + ((key.combiner & ~combiner_variant_bits) - combiner_plain) + fs];
         const auto add = [&d, &key](uint32_t location, uint8_t format, uint16_t offset, bool missing) {
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {
                 location, 0, vertex_format(missing ? key.position_format : format),
@@ -5612,6 +5655,7 @@ void GpuSink::fit_target() {
             post_->set(window.post, window.supersampling > 1);
         // And whether draws take specialized shaders, from this present.
         use_specialized(window.specialized_shaders);
+        use_floats(!window.exact_materials && !exact_held_);
     }
     pending_scale_ = pending_display_ = pending_samples_ = 0;
     // The 2D's place for this present and the windows' layers after it, on the display the target has now.

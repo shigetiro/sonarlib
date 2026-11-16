@@ -4835,13 +4835,15 @@ TEST_CASE("the samples call") {
 TEST_CASE("the specialized shader calls") {
     for (const int on : {0, 1}) { // stopped
         CHECK_EQ(sl_render_set_specialized_shaders(on), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_render_set_exact_materials(on), SL_ERROR_NOT_INITIALIZED);
         CHECK_EQ(sl_render_set_shader_wait(on), SL_ERROR_NOT_INITIALIZED);
     }
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
-    // The null sink draws nothing, so it has no shader to choose and none to wait for.
+    // The null sink draws nothing, so it has no shader to choose, no materials' math and no shader to wait for.
     for (const int on : {0, 1}) {
         CHECK_EQ(sl_render_set_specialized_shaders(on), SL_ERROR_UNSUPPORTED);
+        CHECK_EQ(sl_render_set_exact_materials(on), SL_ERROR_UNSUPPORTED);
         CHECK_EQ(sl_render_set_shader_wait(on), SL_ERROR_UNSUPPORTED);
     }
     sl_render_stats stats{};

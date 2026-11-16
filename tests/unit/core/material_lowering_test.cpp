@@ -5,7 +5,9 @@
 // channels write no varying; the fragment's block words are read once a vertex and passed flat (docs/steps/m6-16o.md);
 // every F add, sub, mul and div is exact and no dot, vector_times_scalar or
 // vector_times_matrix is written; a null out is refused; every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves
-// the out alone and leaks nothing; and a record and variant's text reads back as them.
+// the out alone and leaks nothing; and a record and variant's text reads back as them. In floats (docs/steps/m6-16p.md,
+// Proof): spirv-val accepts every module of the corpus drawn in floats; a record that fits converts no float to an
+// integer in its fragment program, and one that does not lowers to GX's steps' words.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
@@ -18,6 +20,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,12 +45,12 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[176];
+    char text[192];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-                  "blended %d points %d gradients %d",
+                  "blended %d points %d gradients %d floats %d",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
-                  v.particles, v.skinned, v.blended, v.points, v.gradients);
+                  v.particles, v.skinned, v.blended, v.points, v.gradients, v.floats);
     return text;
 }
 
@@ -123,12 +126,24 @@ std::vector<Lowered> full_corpus() {
 bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
-           a.skinned == b.skinned && a.blended == b.blended && a.points == b.points && a.gradients == b.gradients;
+           a.skinned == b.skinned && a.blended == b.blended && a.points == b.points && a.gradients == b.gradients &&
+           a.floats == b.floats;
+}
+
+// The unit's corpus drawn in floats.
+std::vector<Lowered> floats_corpus() {
+    std::vector<Lowered> out = full_corpus();
+    for (Lowered& c : out) {
+        c.variant.floats = true;
+    }
+    return out;
 }
 
 TEST_CASE("spirv-val accepts every module of the corpus") {
-    const std::vector<Lowered> cases = full_corpus();
+    std::vector<Lowered> cases = full_corpus();
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
+    std::vector<Lowered> floats = floats_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(floats.begin()), std::make_move_iterator(floats.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -425,11 +440,13 @@ TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix prod
             print_case(c, before);
             return;
         }
+        // In floats nothing is held to the same bits.
+        const bool floats = c.variant.floats && floats_fit(c.special);
         for (const ir::Program* p : {&programs.vertex, &programs.fragment}) {
             for (const ir::Instruction& in : p->instructions()) {
                 CHECK(in.op != Op::dot && in.op != Op::vector_times_matrix && in.op != Op::vector_times_scalar);
                 const bool arithmetic = in.op == Op::add || in.op == Op::sub || in.op == Op::mul || in.op == Op::div;
-                if (arithmetic && in.type.scalar == ir::Scalar::f32) {
+                if (arithmetic && in.type.scalar == ir::Scalar::f32 && !floats) {
                     CHECK(in.exact);
                 }
             }
@@ -439,6 +456,47 @@ TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix prod
             return;
         }
     }
+}
+
+// A record that fits converts no float to an integer in its fragment program, but for the index into the fog's range
+// table, which is not a step of GX's.
+TEST_CASE("in floats, a record that fits converts no float to an integer, and one that does not is GX's steps") {
+    uint32_t fit = 0, exact = 0;
+    for (const Lowered& c : floats_corpus()) {
+        const int before = sonar::test::case_failures();
+        if (floats_fit(c.special)) {
+            ++fit;
+            LoweredPrograms programs;
+            if (!lower(c, &programs)) {
+                print_case(c, before);
+                return;
+            }
+            const std::span<const ir::Instruction> code = programs.fragment.instructions();
+            uint32_t converts = 0;
+            for (const ir::Instruction& in : code) {
+                converts += in.op == Op::convert && code[in.operands[0]].type.scalar == ir::Scalar::f32 &&
+                            in.type.scalar != ir::Scalar::f32;
+            }
+            const uint32_t fog = c.special.constants[special_fog];
+            CHECK_EQ(converts, (fog & 7) != 0 && (fog & 16) != 0 ? 1u : 0u);
+        } else {
+            ++exact;
+            Lowered steps = c;
+            steps.variant.floats = false;
+            LoweredShaders a, b;
+            REQUIRE_EQ(lower_material(c.special, c.variant, &a, nullptr), SL_OK);
+            REQUIRE_EQ(lower_material(steps.special, steps.variant, &b, nullptr), SL_OK);
+            CHECK(bytes(a.vertex) == bytes(b.vertex));
+            CHECK(bytes(a.fragment) == bytes(b.fragment));
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  %u records in floats, %u in GX's steps\n", fit, exact);
+    CHECK(fit > 0);
+    CHECK(exact > 0);
 }
 
 TEST_CASE("a null out is refused") {
@@ -515,7 +573,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     }
     CHECK(upper == text || !parse_native(upper.c_str(), &special, &variant));
     std::string flag = text;
-    flag.back() = '2'; // gradients, a bool
+    flag.back() = '2'; // floats, a bool
     CHECK(!parse_native(flag.c_str(), &special, &variant));
 }
 

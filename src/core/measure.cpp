@@ -176,10 +176,12 @@ sl_result sl_measure_open(const sl_measure_desc* desc) {
     m.open = true;
     lock.unlock();
     // A measured run draws what a player's draws once its shaders are made, whatever the host's speed: the wait on,
-    // then specialized shaders, so that open returns once the pipeline list's are made and each frame waits for its
-    // own. A host measuring the general shader turns the switch off after.
+    // then specialized shaders, in floats as a window's are, so that open returns once the pipeline list's are made
+    // and each frame waits for its own. A host measuring the general shader or GX's exact steps turns the switch
+    // after.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
+    (void)sl_render_set_exact_materials(0);
     return SL_OK;
 }
 

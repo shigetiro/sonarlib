@@ -125,6 +125,9 @@ class Graph {
     Type type(Value v) const { return node(v).type; }
     uint32_t rows(Value v) const { return node(v).type.rows; }
     void set_early_fragment_tests() { early_ = true; }
+    // A contracted graph's float arithmetic is not exact, and its constants and identities fold.
+    void set_contracted(bool c) { contracted_ = c; }
+    bool contracted() const { return contracted_; }
 
     // Constants.
     Value constant(Type t, std::span<const uint32_t> bits) {
@@ -275,6 +278,7 @@ class Graph {
     }
     Value make(Op op, Type t, std::span<const Value> operands, std::span<const uint32_t> literals = {});
     bool fold(const ir::Instruction& in, Value* out);
+    bool fold_float(const ir::Instruction& in, const std::array<ir::Instruction, 4>& ops, Value* out);
     Value intern(const ir::Instruction& in);
     Value append(const ir::Instruction& in);
     bool grow();
@@ -308,6 +312,7 @@ class Graph {
     Stage stage_;
     bool early_ = false;
     bool failed_ = false;
+    bool contracted_ = false;
 };
 
 uint32_t Graph::hash(const ir::Instruction& in) {
@@ -343,6 +348,90 @@ bool Graph::same(const ir::Instruction& a, const ir::Instruction& b) {
     return true;
 }
 
+// A contracted graph's float constants and identities: x + 0, x - 0, x * 1, x * 0, x / 1, and operations on
+// constants, which the host works out.
+bool Graph::fold_float(const ir::Instruction& in, const std::array<ir::Instruction, 4>& ops, Value* out) {
+    const uint32_t n = in.operand_count;
+    bool constants = true;
+    for (uint32_t k = 0; k < n; ++k) {
+        constants = constants && ops[k].op == Op::constant;
+    }
+    const auto f = [&ops](uint32_t k, uint32_t c) {
+        return std::bit_cast<float>(ops[k].literals[ops[k].literal_count == 1 ? 0u : c]);
+    };
+    if (constants) {
+        std::array<uint32_t, 4> bits{};
+        for (uint32_t c = 0; c < in.type.rows; ++c) {
+            float r = 0.0f;
+            switch (in.op) {
+            case Op::add: r = f(0, c) + f(1, c); break;
+            case Op::sub: r = f(0, c) - f(1, c); break;
+            case Op::mul: r = f(0, c) * f(1, c); break;
+            case Op::div: r = f(0, c) / f(1, c); break;
+            case Op::neg: r = -f(0, c); break;
+            case Op::min: r = std::min(f(0, c), f(1, c)); break;
+            case Op::max: r = std::max(f(0, c), f(1, c)); break;
+            case Op::clamp: r = std::min(std::max(f(0, c), f(1, c)), f(2, c)); break;
+            default: return false;
+            }
+            bits[c] = std::bit_cast<uint32_t>(r);
+        }
+        *out = constant(in.type, bits);
+        return true;
+    }
+    // A constant all of whose components are the float v.
+    const auto is = [&ops, n](uint32_t k, float v) {
+        if (k >= n || ops[k].op != Op::constant) {
+            return false;
+        }
+        for (uint32_t c = 0; c < ops[k].literal_count; ++c) {
+            if (std::bit_cast<float>(ops[k].literals[c]) != v) {
+                return false;
+            }
+        }
+        return true;
+    };
+    switch (in.op) {
+    case Op::add:
+        if (is(1, 0.0f)) {
+            *out = keep(in, 0);
+            return true;
+        }
+        if (is(0, 0.0f)) {
+            *out = keep(in, 1);
+            return true;
+        }
+        return false;
+    case Op::sub:
+        if (is(1, 0.0f)) {
+            *out = keep(in, 0);
+            return true;
+        }
+        return false;
+    case Op::mul:
+        if (is(1, 1.0f)) {
+            *out = keep(in, 0);
+            return true;
+        }
+        if (is(0, 1.0f)) {
+            *out = keep(in, 1);
+            return true;
+        }
+        if (is(0, 0.0f) || is(1, 0.0f)) {
+            *out = zero(in.type);
+            return true;
+        }
+        return false;
+    case Op::div:
+        if (is(1, 1.0f)) {
+            *out = keep(in, 0);
+            return true;
+        }
+        return false;
+    default: return false;
+    }
+}
+
 Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<const uint32_t> literals) {
     if (failed_) {
         return {0};
@@ -350,7 +439,7 @@ Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<cons
     ir::Instruction in{};
     in.op = op;
     in.type = t;
-    in.exact = t.scalar == f32 && (op == Op::add || op == Op::sub || op == Op::mul || op == Op::div);
+    in.exact = !contracted_ && t.scalar == f32 && (op == Op::add || op == Op::sub || op == Op::mul || op == Op::div);
     in.operand_count = static_cast<uint8_t>(operands.size());
     in.literal_count = static_cast<uint8_t>(literals.size());
     for (size_t k = 0; k < operands.size() && k < 4; ++k) {
@@ -481,6 +570,9 @@ bool Graph::fold(const ir::Instruction& in, Value* out) {
     default: break;
     }
     const Scalar s = n > 0 ? ops[0].type.scalar : in.type.scalar;
+    if (contracted_ && n > 0 && s == f32 && in.type.scalar == f32) {
+        return fold_float(in, ops, out);
+    }
     if (n == 0 || !integral(s)) {
         return false;
     }
@@ -741,7 +833,10 @@ class FragmentLowering {
     FragmentLowering(Graph& g, const Specialization& special, const ShaderVariant& variant)
         : g_(g), special_(special), inputs_(variant.inputs), variant_(variant) {}
 
+    // GX's 8-bit steps, computed exactly: the Exact tier.
     void run();
+    // The material in floats from 0 to 1, as a GPU's own math does: no 8-bit steps (docs/steps/m6-16p.md).
+    void run_floats();
 
   private:
     uint32_t constant(uint32_t k) const { return special_.constants[k]; }
@@ -770,10 +865,20 @@ class FragmentLowering {
     Value sample_fixed(uint32_t map, Value coord, Value dx, Value dy);
     Value fixed_at(uint32_t map, Value coord);
     Value fixed_texel(uint32_t map, Value sample);
+    // A sample swizzled as its texture's format reads it, 0 to 1.
+    Value texel(uint32_t map, Value sample);
     Value rgb(Value v) { return g_.construct({g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)}); }
     Value aaa(Value v) { return g_.splat(g_.extract(v, 3), 3); }
     Value swapped(Value v, uint32_t t);
-    Value konst_word(uint32_t n, uint32_t c) { return iword((8 + n) * 4 + c); }
+    // A level of 0 to 255: the integer, or in floats its fraction of 255.
+    Value level(int32_t v) { return floats_ ? g_.cf(static_cast<float>(v) / 255.0f) : g_.ci(v); }
+    Type levels(uint32_t n) const { return of(floats_ ? f32 : i32, n); }
+    // An integer level as its fraction of 255.
+    Value unit(Value v) { return g_.mul(g_.to(v, f32), g_.cf(1.0f / 255.0f)); }
+    Value konst_word(uint32_t n, uint32_t c) {
+        const Value k = iword((8 + n) * 4 + c);
+        return floats_ ? unit(k) : k;
+    }
     Value konst_color(uint32_t sel);
     Value konst_alpha(uint32_t sel);
     Value color_input(uint32_t sel);
@@ -786,6 +891,12 @@ class FragmentLowering {
         return g_.div(g_.cast(g_.load(0, g_.add(g_.add(base_, g_.cu(56)), n)), f32), g_.cf(64.0f));
     }
     Value apply_fog(Value color, Value z);
+    Value fog_density(Value ze, Value fog_c);
+    Value float_regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale);
+    Value float_compares(uint32_t comp, Value alpha255, Value ref);
+    Value float_fog(Value color);
+    // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
+    void finish(Value color, Value z);
     Value position() { return g_.frag_coord(); }
 
     Graph& g_;
@@ -795,6 +906,7 @@ class FragmentLowering {
     Value base_{};
     std::array<Value, 4> reg_{};
     Value tex_{}, ras_{}, konst_rgb_{}, konst_a_{};
+    bool floats_ = false;
 };
 
 Value FragmentLowering::coord_dims(uint32_t n, uint32_t map) {
@@ -832,13 +944,16 @@ Value FragmentLowering::sample_fixed(uint32_t map, Value coord, Value dx, Value 
     return fixed_texel(map, g_.sample_grad(map, fixed_at(map, coord), g_.mul(dx, scale), g_.mul(dy, scale)));
 }
 
-Value FragmentLowering::fixed_texel(uint32_t map, Value s) {
+Value FragmentLowering::texel(uint32_t map, Value s) {
     const Value swizzle = g_.band(g_.shr(word(3), g_.cu(2 * map)), g_.cu(3));
     const Value one = g_.eq(swizzle, g_.cu(1)), two = g_.eq(swizzle, g_.cu(2));
     const Value r = g_.extract(s, 0), gg = g_.extract(s, 1), b = g_.extract(s, 2), a = g_.extract(s, 3);
     const Value red = g_.lor(one, two);
-    const Value swizzled = g_.construct({r, g_.sel(red, r, gg), g_.sel(red, r, b), g_.sel(one, r, g_.sel(two, gg, a))});
-    const Value scaled = g_.round_even(g_.mul(g_.clamp(swizzled, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f)));
+    return g_.construct({r, g_.sel(red, r, gg), g_.sel(red, r, b), g_.sel(one, r, g_.sel(two, gg, a))});
+}
+
+Value FragmentLowering::fixed_texel(uint32_t map, Value s) {
+    const Value scaled = g_.round_even(g_.mul(g_.clamp(texel(map, s), g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f)));
     return g_.to(scaled, i32);
 }
 
@@ -855,10 +970,10 @@ int32_t fraction(uint32_t sel) {
 
 Value FragmentLowering::konst_color(uint32_t sel) {
     if (sel < 8) {
-        return g_.splat(g_.ci(fraction(sel)), 3);
+        return g_.splat(level(fraction(sel)), 3);
     }
     if (sel < 12) {
-        return g_.zero(of(i32, 3));
+        return g_.zero(levels(3));
     }
     if (sel < 16) {
         return g_.construct({konst_word(sel - 12, 0), konst_word(sel - 12, 1), konst_word(sel - 12, 2)});
@@ -868,10 +983,10 @@ Value FragmentLowering::konst_color(uint32_t sel) {
 
 Value FragmentLowering::konst_alpha(uint32_t sel) {
     if (sel < 8) {
-        return g_.ci(fraction(sel));
+        return level(fraction(sel));
     }
     if (sel < 16) {
-        return g_.ci(0);
+        return level(0);
     }
     return konst_word(sel & 3, (sel - 16) >> 2);
 }
@@ -886,10 +1001,10 @@ Value FragmentLowering::color_input(uint32_t sel) {
     case 9: return aaa(tex_);
     case 10: return rgb(ras_);
     case 11: return aaa(ras_);
-    case 12: return g_.splat(g_.ci(255), 3);
-    case 13: return g_.splat(g_.ci(128), 3);
+    case 12: return g_.splat(level(255), 3);
+    case 13: return g_.splat(level(128), 3);
     case 14: return konst_rgb_;
-    default: return g_.zero(of(i32, 3));
+    default: return g_.zero(levels(3));
     }
 }
 
@@ -901,7 +1016,7 @@ Value FragmentLowering::alpha_input(uint32_t sel) {
     case 4: return g_.extract(tex_, 3);
     case 5: return g_.extract(ras_, 3);
     case 6: return konst_a_;
-    default: return g_.ci(0);
+    default: return level(0);
     }
 }
 
@@ -964,6 +1079,17 @@ Value FragmentLowering::apply_fog(Value color, Value z) {
         ze = g_.div(g_.mul(fog_a, g_.cf(16777216.0f)),
                     g_.to(g_.sub(magnitude, g_.shr(z, g_.shr(fog_b, g_.cu(24)))), f32));
     }
+    const Value density = fog_density(ze, fog_c);
+    const Value f = g_.to(g_.round_even(g_.mul(density, g_.cf(256.0f))), i32);
+    const Value fog_rgb = g_.construct({g_.cast(g_.band(fog_color, g_.cu(255)), i32),
+                                        g_.cast(g_.band(g_.shr(fog_color, g_.cu(8)), g_.cu(255)), i32),
+                                        g_.cast(g_.band(g_.shr(fog_color, g_.cu(16)), g_.cu(255)), i32)});
+    return g_.shr(g_.add(g_.mul(color, g_.sub(g_.ci(256), f)), g_.mul(fog_rgb, f)), g_.ci(8));
+}
+
+// The fog's density, 0 to 1, from its ze and c: through the range adjustment and the fog's curve.
+Value FragmentLowering::fog_density(Value ze, Value fog_c) {
+    const uint32_t fog = constant(special_fog);
     if ((fog & 16) != 0) {
         const Value x = g_.mul(g_.sub(g_.extract(position(), 0), fword(52)), fword(53));
         const Value index = g_.clamp(g_.sub(g_.cf(9.0f), g_.mul(g_.abs(x), g_.cf(9.0f))), g_.cf(0.0f), g_.cf(9.0f));
@@ -986,11 +1112,7 @@ Value FragmentLowering::apply_fog(Value color, Value z) {
     }
     default: break;
     }
-    const Value f = g_.to(g_.round_even(g_.mul(density, g_.cf(256.0f))), i32);
-    const Value fog_rgb = g_.construct({g_.cast(g_.band(fog_color, g_.cu(255)), i32),
-                                        g_.cast(g_.band(g_.shr(fog_color, g_.cu(8)), g_.cu(255)), i32),
-                                        g_.cast(g_.band(g_.shr(fog_color, g_.cu(16)), g_.cu(255)), i32)});
-    return g_.shr(g_.add(g_.mul(color, g_.sub(g_.ci(256), f)), g_.mul(fog_rgb, f)), g_.ci(8));
+    return density;
 }
 
 void FragmentLowering::run() {
@@ -1240,7 +1362,13 @@ void FragmentLowering::run() {
         const Value shown = output != 0 ? g_.bor(g_.shl(g_.shr(a, g_.ci(2)), g_.ci(2)), g_.shr(a, g_.ci(6))) : a;
         out[3] = g_.sel(g_.ne(on, g_.cu(0)), g_.div(g_.to(shown, f32), g_.cf(255.0f)), out[3]);
     }
-    g_.color_out(g_.construct(out), 0);
+    // The depth written where the material writes it, in 24 bits; the fragment's own where it does not.
+    const bool writes_depth = variant_.combiner == combiner_writes_depth;
+    finish(g_.construct(out), writes_depth ? g_.div(g_.to(z, f32), g_.cf(16777215.0f)) : g_.extract(position(), 2));
+}
+
+void FragmentLowering::finish(Value color, Value z) {
+    g_.color_out(color, 0);
     if (variant_.motion) {
         const Value current = g_.varying(10, of(f32, 4), Interpolation::smooth);
         const Value previous = g_.varying(11, of(f32, 4), Interpolation::smooth);
@@ -1250,17 +1378,191 @@ void FragmentLowering::run() {
         };
         g_.color_out(g_.construct({moved(0), moved(1)}), 1);
     }
-    const bool writes_depth = variant_.combiner == combiner_writes_depth;
-    const Value written_z = writes_depth ? g_.div(g_.to(z, f32), g_.cf(16777215.0f)) : Value{};
-    if (writes_depth) {
-        g_.depth_out(written_z);
+    if (variant_.combiner == combiner_writes_depth) {
+        g_.depth_out(z);
     }
     if (variant_.depth_color) {
-        g_.color_out(writes_depth ? written_z : g_.extract(position(), 2), variant_.motion ? 2 : 1);
+        g_.color_out(z, variant_.motion ? 2 : 1);
     }
     if (variant_.combiner == combiner_early_depth) {
         g_.set_early_fragment_tests();
     }
+}
+
+// d + lerp(a, b, c) or d - lerp(a, b, c), with the bias and the scale, in fractions of 255.
+Value FragmentLowering::float_regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale) {
+    const Value lerp = g_.add(a, g_.mul(g_.sub(b, a), c));
+    Value result = d;
+    if (bias == 1 || bias == 2) {
+        result = g_.add(result, g_.cf(bias == 1 ? 128.0f / 255.0f : -128.0f / 255.0f));
+    }
+    result = op == 1 ? g_.sub(result, lerp) : g_.add(result, lerp);
+    if (scale != 0) {
+        result = g_.mul(result, g_.cf(scale == 1 ? 2.0f : scale == 2 ? 4.0f : 0.5f));
+    }
+    return result;
+}
+
+// The compare of the 8-bit alpha that a, 0 to 255 and not rounded, rounds to, against ref: by the half steps
+// either side of ref.
+Value FragmentLowering::float_compares(uint32_t comp, Value a, Value ref) {
+    const Value below = g_.lt(a, g_.sub(ref, g_.cf(0.5f))), within = g_.lt(a, g_.add(ref, g_.cf(0.5f)));
+    switch (comp) {
+    case 1: return below;
+    case 2: return g_.land(g_.lnot(below), within);
+    case 3: return within;
+    case 4: return g_.lnot(within);
+    case 5: return g_.lor(below, g_.lnot(within));
+    case 6: return g_.lnot(below);
+    case 7: return g_.cb(true);
+    default: return g_.cb(false);
+    }
+}
+
+// The fog over a color in 0 to 1, from the fragment's depth in 0 to 1.
+Value FragmentLowering::float_fog(Value color) {
+    const uint32_t fog = constant(special_fog);
+    const Value fog_a = fword(48), fog_c = fword(49), fog_b = word(50), fog_color = word(51);
+    const Value z = g_.extract(position(), 2);
+    Value ze;
+    if ((fog & 8) != 0) {
+        ze = g_.mul(g_.mul(fog_a, g_.cf(16777215.0f / 16777216.0f)), z);
+    } else {
+        const Value magnitude = g_.to(g_.band(fog_b, g_.cu(0xFFFFFFu)), f32);
+        const Value step = g_.mul(g_.cf(16777215.0f), g_.exp2(g_.neg(g_.to(g_.shr(fog_b, g_.cu(24)), f32))));
+        ze = g_.div(g_.mul(fog_a, g_.cf(16777216.0f)), g_.sub(magnitude, g_.mul(z, step)));
+    }
+    const Value density = fog_density(ze, fog_c);
+    const Value fog_rgb =
+        unit(g_.construct({g_.band(fog_color, g_.cu(255)), g_.band(g_.shr(fog_color, g_.cu(8)), g_.cu(255)),
+                           g_.band(g_.shr(fog_color, g_.cu(16)), g_.cu(255))}));
+    return g_.add(color, g_.mul(g_.sub(fog_rgb, color), density));
+}
+
+void FragmentLowering::run_floats() {
+    floats_ = true;
+    const Value row = g_.varying(row_location, of(u32), Interpolation::flat);
+    base_ = g_.mul(row, g_.cu(4));
+    const Type f4 = of(f32, 4);
+    const auto saturate = [this](Value v) { return g_.clamp(v, g_.cf(0.0f), g_.cf(1.0f)); };
+
+    // The rasterized colors, 0 to 1, for the colors the mesh has.
+    const auto rasterized = [this, f4, saturate](uint32_t bit, uint32_t location) {
+        if ((inputs_ & bit) == 0) {
+            return g_.zero(f4);
+        }
+        return saturate(g_.varying(location, f4, Interpolation::smooth));
+    };
+    const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
+
+    for (uint32_t r = 0; r < 4; ++r) {
+        reg_[r] = unit(row_i4(4 + r));
+    }
+    uint32_t color_dest = 0, alpha_dest = 0;
+    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t cu = constant(special_stages + 4 * i), au = constant(special_stages + 4 * i + 1);
+        const uint32_t misc = constant(special_stages + 4 * i + 2);
+
+        // The stage's texel, at its coordinate scaled to the texture.
+        const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
+        tex_ = g_.splat(g_.cf(1.0f), 4);
+        if (map < 8) {
+            const Value scale = g_.div(g_.to(coord_dims(coord, map), f32), g_.to(texture_dims(map), f32));
+            const Value at = g_.mul(coords(coord), scale);
+            const Value bias = fword(8 + map);
+            Value s;
+            if (variant_.gradients) {
+                const Value b = g_.exp2(bias);
+                s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
+            } else {
+                s = g_.sample_bias(map, at, bias);
+            }
+            tex_ = swapped(texel(map, s), (misc >> 28) & 3);
+        }
+        const uint32_t channel = (misc >> 12) & 15;
+        ras_ = channel == 4 ? color0 : channel == 5 ? color1 : g_.zero(f4);
+        ras_ = swapped(ras_, (misc >> 26) & 3);
+        konst_rgb_ = konst_color((misc >> 16) & 31);
+        konst_a_ = konst_alpha((misc >> 21) & 31);
+
+        // Both units read their inputs before either writes; a, b and c in 0 to 1, as their low 8 bits keep them.
+        const auto in_color = [this, saturate](uint32_t sel) {
+            const Value v = color_input(sel);
+            return sel < 8 ? saturate(v) : v;
+        };
+        const auto in_alpha = [this, saturate](uint32_t sel) {
+            const Value v = alpha_input(sel);
+            return sel < 4 ? saturate(v) : v;
+        };
+        const Value ca = in_color(cu & 15), cb = in_color((cu >> 4) & 15), cc = in_color((cu >> 8) & 15);
+        const Value cd = color_input((cu >> 12) & 15);
+        const Value aa = in_alpha(au & 15), ab = in_alpha((au >> 4) & 15), ac = in_alpha((au >> 8) & 15);
+        const Value ad = alpha_input((au >> 12) & 15);
+
+        const Value low = g_.cf(-1024.0f / 255.0f), high = g_.cf(1023.0f / 255.0f);
+        Value color = float_regular(ca, cb, cc, cd, (cu >> 16) & 15, (cu >> 20) & 3, (cu >> 22) & 3);
+        color = ((cu >> 24) & 1) != 0 ? saturate(color) : g_.clamp(color, low, high);
+        Value alpha = float_regular(aa, ab, ac, ad, (au >> 16) & 15, (au >> 20) & 3, (au >> 22) & 3);
+        alpha = ((au >> 24) & 1) != 0 ? saturate(alpha) : g_.clamp(alpha, low, high);
+
+        color_dest = (cu >> 25) & 3;
+        alpha_dest = (au >> 25) & 3;
+        reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
+        reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
+    }
+
+    // The last stage's outputs, 0 to 1, through the alpha test.
+    const Value out_value = saturate(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}));
+    const uint32_t alpha_test = constant(special_alpha_test);
+    if ((alpha_test >> 24) != 0) {
+        const Value w = word(5), a = g_.mul(g_.extract(out_value, 3), g_.cf(255.0f));
+        const uint32_t runtime = 0x00FFFF00u;
+        const Value first = float_compares(alpha_test & 7, a, g_.to(field(w, alpha_test, runtime, 8, 255), f32));
+        const Value second =
+            float_compares((alpha_test >> 3) & 7, a, g_.to(field(w, alpha_test, runtime, 16, 255), f32));
+        Value passes;
+        switch ((alpha_test >> 6) & 3) {
+        case 0: passes = g_.land(first, second); break;
+        case 1: passes = g_.lor(first, second); break;
+        case 2: passes = g_.ne(first, second); break;
+        default: passes = g_.eq(first, second); break;
+        }
+        g_.discard_if(g_.lnot(passes));
+    }
+
+    // The fog; no RGBA6 steps or dither.
+    const uint32_t fog = constant(special_fog);
+    const uint32_t flags = constant(special_flags);
+    const Value fog_word = word(6);
+    const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
+    const uint32_t output = (fog >> 8) & 3;
+    Value fogged = rgb(out_value);
+    if ((fog & 7) != 0) {
+        fogged = float_fog(fogged);
+    }
+    const Value result = g_.construct({fogged, g_.extract(out_value, 3)});
+    if ((flags & 2) != 0) {
+        g_.discard_if(g_.lt(g_.extract(result, 3), fword(4)));
+    }
+
+    // The write, and the constant alpha.
+    Value written = result;
+    switch ((fog >> 13) & 3) {
+    case 1: written = g_.zero(f4); break;
+    case 2: written = g_.splat(g_.cf(1.0f), 4); break;
+    case 3: written = g_.sub(g_.splat(g_.cf(1.0f), 4), result); break;
+    default: break;
+    }
+    std::array<Value, 4> out{g_.extract(written, 0), g_.extract(written, 1), g_.extract(written, 2),
+                             g_.extract(written, 3)};
+    {
+        const Value on = field(fog_word, fog, fog_runtime, 12, 1);
+        const Value a = g_.cast(field(fog_word, fog, fog_runtime, 16, 255), i32);
+        const Value shown = output != 0 ? g_.bor(g_.shl(g_.shr(a, g_.ci(2)), g_.ci(2)), g_.shr(a, g_.ci(6))) : a;
+        out[3] = g_.sel(g_.ne(on, g_.cu(0)), unit(shown), out[3]);
+    }
+    finish(g_.construct(out), g_.extract(position(), 2));
 }
 
 using F3 = std::array<Value, 3>;
@@ -1889,7 +2191,9 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
         if (live[i] == 0) {
             continue;
         }
-        bool same = is_row(in) || (same_in_both(in.op) && !makes_no_value(in.op) &&
+        // A contracted graph's floats need not give the same bits in both: its divisions and math hoist too.
+        const bool relaxed = fs.contracted() && (in.op == Op::div || in.op == Op::exp2);
+        bool same = is_row(in) || ((same_in_both(in.op) || relaxed) && !makes_no_value(in.op) &&
                                    (in.op != Op::storage_load || in.literals[0] == 0));
         uint32_t c = in.op == Op::storage_load ? 6u : in.op == Op::constant || rearranges(in.op) ? 0u : 1u;
         for (uint32_t k = 0; k < in.operand_count && same; ++k) {
@@ -2063,18 +2367,43 @@ bool write_hoisted(const Graph& fs, const Hoisted& plan, Value row, Graph& vs) {
 
 } // namespace
 
+bool floats_fit(const Specialization& special) {
+    const uint32_t* const k = special.constants;
+    if (k[special_indirect_count] != 0 || (k[special_depth_texture] & 3) != 0) {
+        return false;
+    }
+    const uint32_t count = std::min(k[special_stage_count], uint32_t{SL_COMBINER_MAX_STAGES});
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t cu = k[special_stages + 4 * i], au = k[special_stages + 4 * i + 1];
+        const uint32_t ind = k[special_stages + 4 * i + 3];
+        if (((cu >> 16) & 15) >= 8 || ((au >> 16) & 15) >= 8 || ((ind >> 13) & 0x7Fu) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 sl_result lower_programs(const Specialization& special, const ShaderVariant& variant, LoweredPrograms* out,
                          material_ir::Error* error) {
     if (out == nullptr) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
-    FragmentLowering(fragment, special, variant).run();
+    {
+        FragmentLowering lowering(fragment, special, variant);
+        if (variant.floats && floats_fit(special)) {
+            fragment.set_contracted(true);
+            lowering.run_floats();
+        } else {
+            lowering.run();
+        }
+    }
     Hoisted hoisted;
     if (!plan_hoist(fragment, &hoisted)) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
     Graph rebuilt(Stage::fragment);
+    rebuilt.set_contracted(fragment.contracted());
     Graph* const fs = hoisted.slots.empty() ? &fragment : &rebuilt;
     if (!hoisted.slots.empty() && !rebuild_fragment(fragment, hoisted, rebuilt)) {
         return SL_ERROR_OUT_OF_MEMORY;
@@ -2147,10 +2476,10 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
     for (const uint32_t word : words) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, "%08x", word));
     }
-    std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
+    std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
                   variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
                   unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended},
-                  unsigned{variant.points}, unsigned{variant.gradients});
+                  unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats});
 }
 
 bool parse_native(const char* text, Specialization* special, ShaderVariant* variant) {
@@ -2174,7 +2503,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
             word = word << 4 | digit;
         }
     }
-    uint32_t fields[10];
+    uint32_t fields[11];
     for (uint32_t& field : fields) {
         if (*text != ' ') {
             return false;
@@ -2193,7 +2522,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu) {
         return false;
     }
-    for (uint32_t f = 3; f < 10; ++f) {
+    for (uint32_t f = 3; f < 11; ++f) {
         if (fields[f] > 1) {
             return false;
         }
@@ -2209,6 +2538,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->blended = fields[7] != 0;
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;
+    variant->floats = fields[10] != 0;
     return true;
 }
 

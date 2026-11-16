@@ -145,6 +145,7 @@ class WindowSystem {
         uint32_t supersampling;   // sonar.video.supersampling, 1 to 4: 1 is off
         uint32_t samples;         // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
         bool specialized_shaders; // sonar.video.specialized_shaders
+        bool exact_materials;     // sonar.video.exact_materials
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.
         uint64_t dynamic_resolution_ns;
@@ -306,6 +307,7 @@ class WindowSystem {
     uint32_t supersampling_ = 1;                 // sonar.video.supersampling
     uint32_t samples_ = 1;                       // sonar.video.msaa, as Followed has it
     bool specialized_shaders_ = true;            // sonar.video.specialized_shaders
+    bool exact_materials_ = false;               // sonar.video.exact_materials
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

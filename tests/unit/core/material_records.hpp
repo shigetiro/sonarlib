@@ -219,6 +219,9 @@ inline std::vector<Lowered> edges() {
                 ShaderVariant gradients = variant_of(s, layout, combiner_plain, false, false, Draw::mesh);
                 gradients.gradients = true;
                 out.push_back({name, s, gradients});
+                ShaderVariant floats = variant_of(s, layout, combiner_early_depth, true, true, Draw::mesh);
+                floats.floats = true;
+                out.push_back({name, s, floats});
             }
         }
     };

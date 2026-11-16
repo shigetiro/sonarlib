@@ -1,6 +1,6 @@
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
-// that is the same every time. Also the output resampler and its outputs made four at a time, the polyphase
+// that is the same every time. Also the output resampler and its channels in vector lanes, the polyphase
 // weights, the Liberty tier, the aux buses and output modes, and the delay line by blocks.
 #include "audio/delay.hpp"
 #include "audio/polyphase.hpp"
@@ -733,9 +733,9 @@ std::vector<float> resample(const std::vector<float>& in, uint32_t in_rate, uint
     return out;
 }
 
-// Resamples `in`, `channels` to a frame, in calls of `chunk` frames; each call makes at most `most` frames.
+// Resamples `in`, `channels` to a frame, in calls of `chunk` frames.
 std::vector<float> resample(const std::vector<float>& in, uint32_t channels, uint32_t in_rate, uint32_t out_rate,
-                            uint32_t chunk, uint32_t most) {
+                            uint32_t chunk) {
     sonar::audio::Resampler resampler;
     REQUIRE_EQ(resampler.init(in_rate, out_rate, channels, chunk), SL_OK);
     std::vector<float> out;
@@ -744,7 +744,7 @@ std::vector<float> resample(const std::vector<float>& in, uint32_t channels, uin
     for (size_t at = 0; at < frames; at += chunk) {
         const auto n_in = static_cast<uint32_t>(std::min<size_t>(chunk, frames - at));
         const uint32_t n = resampler.process(in.data() + at * channels, n_in, buffer.data());
-        REQUIRE(n <= most);
+        REQUIRE(n <= resampler.max_output());
         out.insert(out.end(), buffer.data(), buffer.data() + size_t{n} * channels);
     }
     return out;
@@ -811,27 +811,51 @@ TEST_CASE("the resampler stops what lies above the lower rate's Nyquist frequenc
     CHECK_EQ(resampler.init(384000, 6000, 2, 160), SL_ERROR_INVALID_ARGUMENT);
 }
 
-TEST_CASE("the resampler's outputs made four at a time are the ones it makes one at a time, bit for bit") {
+TEST_CASE("the resampler sums one and two channels in vector lanes as the plain loop sums them, bit for bit") {
     // Noise from a fixed linear congruential generator, so each tap's weight meets a different sample.
     uint32_t state = 12345;
     const auto noise = [&state] {
         state = state * 1664525u + 1013904223u;
         return static_cast<float>(static_cast<int32_t>(state >> 8) - (1 << 23)) / static_cast<float>(1 << 23);
     };
-    const uint32_t outs[] = {44100, 48000};
-    for (uint32_t channels = 1; channels <= 3; ++channels) {
-        std::vector<float> in(size_t{3000} * channels);
-        for (float& sample : in)
-            sample = noise();
-        for (uint32_t out_rate : outs) {
-            // One input frame a call makes at most two outputs, below 32029 to 48000's ratio of 1.5: every output
-            // is made alone, as the loop made them before blocks of four.
-            const std::vector<float> alone = resample(in, channels, 32029, out_rate, 1, 2);
-            REQUIRE(alone.size() / channels > 2900 * size_t{out_rate} / 32029);
-            for (uint32_t chunk : {7u, 13u, 560u}) {
-                const std::vector<float> split = resample(in, channels, 32029, out_rate, chunk, ~0u);
-                REQUIRE_EQ(split.size(), alone.size());
-                CHECK(std::memcmp(split.data(), alone.data(), alone.size() * sizeof(float)) == 0);
+    // Three channels take the plain loop, each output's sums in tap order. On x86-64 one or two are summed in vector
+    // lanes: AVX's eight where the host runs it, and SSE2's four, which the tests' hook asks for; each lane's sum in
+    // the same order. Each channel comes out the same by either, however the input is split.
+    constexpr size_t length = 3000;
+    std::vector<float> three(length * 3);
+    for (float& sample : three)
+        sample = noise();
+    // The plain loop's output is the resampler's before step 16s, bit for bit: these are its frames and hashes.
+    const struct {
+        uint32_t rate;
+        size_t frames;
+        uint64_t hash;
+    } outs[] = {{44100, 4087, 0x62f89d3bb15ca6ffull}, {48000, 4448, 0x900839df7d8b6e92ull}};
+    struct Hook {
+        ~Hook() { sonar::audio::set_lanes_hook(false); } // off again however the test ends
+    } hook;
+    for (const auto& [out_rate, want_frames, want_hash] : outs) {
+        const std::vector<float> loop = resample(three, 3, 32029, out_rate, 560);
+        const size_t frames = loop.size() / 3;
+        REQUIRE_EQ(frames, want_frames);
+        CHECK_EQ(fnv(loop), want_hash);
+        for (uint32_t chunk : {1u, 7u, 13u})
+            CHECK(resample(three, 3, 32029, out_rate, chunk) == loop);
+        for (const bool four : {false, true}) {
+            sonar::audio::set_lanes_hook(four);
+            for (uint32_t channels : {1u, 2u}) {
+                std::vector<float> in(length * channels);
+                for (size_t i = 0; i < length; ++i)
+                    for (uint32_t c = 0; c < channels; ++c)
+                        in[i * channels + c] = three[i * 3 + c];
+                for (uint32_t chunk : {1u, 7u, 13u, 560u}) {
+                    const std::vector<float> lanes = resample(in, channels, 32029, out_rate, chunk);
+                    REQUIRE_EQ(lanes.size(), frames * channels);
+                    size_t differ = 0;
+                    for (size_t i = 0; i < frames; ++i)
+                        differ += std::memcmp(&lanes[i * channels], &loop[i * 3], channels * sizeof(float)) != 0;
+                    CHECK_EQ(differ, size_t{0});
+                }
             }
         }
     }
@@ -874,7 +898,21 @@ TEST_CASE("the delay line by blocks gives what the line of one sample at a time 
     const std::vector<uint32_t> puts = {3, 7, 0, 9, 2, 12, 1, 5, 7, 4};
     const std::vector<uint32_t> takes = {4, 6, 13, 1, 0, 8, 3, 12, 2, 7};
     float next = 1.0f;
-    for (int round = 0; round < 3; ++round) {
+    for (int round = 0; round < 4; ++round) {
+        if (round == 2) {
+            // A reset after a reset, nothing put or taken between (step 16s).
+            line.reset();
+            reference.reset();
+        }
+        if (round == 3) {
+            // Takes of the silence a reset left, then a reset with nothing put since (step 16s).
+            std::vector<float> got(3, 0.5f), want(3, 0.5f);
+            line.take_add(got.data(), 3, 0.25f);
+            reference.take_add(want.data(), 3, 0.25f);
+            CHECK(got == want);
+            line.reset();
+            reference.reset();
+        }
         for (size_t i = 0; i < puts.size(); ++i) {
             std::vector<float> in(puts[i]);
             for (float& sample : in)

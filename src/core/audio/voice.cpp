@@ -369,10 +369,14 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
             scratch[i] = clamp_sample(scratch[i] * (start + step * static_cast<float>(i)));
         params.volume.value = start + params.volume.delta * static_cast<float>(frame);
     } else {
+        // The ramp held apart from the samples, which the compiler cannot otherwise tell from it.
+        float value = params.volume.value;
+        const float delta = params.volume.delta;
         for (uint32_t i = 0; i < count; ++i) {
-            scratch[i] = clamp_sample(scratch[i] * params.volume.value);
-            params.volume.value += params.volume.delta;
+            scratch[i] = clamp_sample(scratch[i] * value);
+            value += delta;
         }
+        params.volume.value = value;
     }
     if (params.lowpass) {
         float y = voice.lowpass;
@@ -395,10 +399,13 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
                 bus[i] += clamp_sample(scratch[i] * (start + step * static_cast<float>(i)));
             ramp.value = start + ramp.delta * static_cast<float>(frame);
         } else {
+            float value = ramp.value;
+            const float delta = ramp.delta;
             for (uint32_t i = 0; i < count; ++i) {
-                bus[i] += clamp_sample(scratch[i] * ramp.value);
-                ramp.value += ramp.delta;
+                bus[i] += clamp_sample(scratch[i] * value);
+                value += delta;
             }
+            ramp.value = value;
         }
     }
 }

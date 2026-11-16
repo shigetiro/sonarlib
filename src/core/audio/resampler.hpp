@@ -35,15 +35,37 @@ class Resampler {
     uint32_t process(const float* in, uint32_t frames, float* out);
 
   private:
+    struct Taps {
+        const float* row;
+        float blend;
+        size_t first;
+    };
+    Taps next_taps() const;
+    void advance();
+    // The outputs the history holds: one at a time, or for one or two channels in blocks side by side in vector lanes.
+    uint32_t outputs(float* out);
+    template <class Lanes, uint32_t count>
+    uint32_t outputs_in_lanes(float* out);
+
     uint32_t in_rate_ = 0; // both rates divided by their greatest common divisor
     uint32_t out_rate_ = 0;
     uint32_t channels_ = 0;
     uint32_t max_output_ = 0;
-    Vector<float> table_;   // (phases + 1) rows of 2 * taps_per_side weights
-    Vector<float> history_; // interleaved input frames from the oldest the next output needs
+    Vector<float> table_;   // phases rows of 2 * taps_per_side weights, each followed by its differences to the next
+    Vector<float> history_; // each channel's input frames from the oldest the next output needs, stride_ apart
+    uint32_t stride_ = 0;
     uint32_t buffered_ = 0; // frames in history_
     uint64_t position_ = 0; // the next output's whole input sample, as an index into history_
-    uint32_t fraction_ = 0; // and its fraction, in 1 / out_rate_
+    uint32_t row_ = 0;      // and its fraction, (row_ + rest_ / out_rate_) / phases of an input sample
+    uint32_t rest_ = 0;
+    uint32_t step_row_ = 0; // in_rate_ / out_rate_ input samples in rows, and the rest
+    uint32_t step_rest_ = 0;
+    bool avx_ = false; // the host runs AVX
 };
+
+// The tests' hook into the vector lanes (docs/steps/m6-16s.md, Proof), which no build of a port sets: on, a resampler
+// initialized after it sums one or two channels in SSE2's four lanes though the host runs AVX's eight, so a host with
+// AVX checks both. Off clears it.
+void set_lanes_hook(bool four);
 
 } // namespace sonar::audio

@@ -18,16 +18,20 @@ class Delay {
         lag_ = lag;
         if (!ring_.resize(size_t{lag} + most))
             return false;
+        reset_ = false;
         reset();
         return true;
     }
 
-    // Back to `lag` samples of silence.
+    // Back to `lag` samples of silence; nothing to do when nothing was put or taken since the last reset.
     void reset() {
+        if (reset_)
+            return;
         head_ = 0;
         size_ = ring_.empty() ? 0 : lag_;
         if (size_)
             std::memset(ring_.data(), 0, size_ * sizeof(float));
+        reset_ = true;
     }
 
     // Appends `count` samples; past its room, the rest are dropped.
@@ -35,6 +39,7 @@ class Delay {
         const size_t room = ring_.size() - size_, n = count < room ? count : room;
         if (n == 0)
             return;
+        reset_ = false;
         size_t tail = head_ + size_;
         if (tail >= ring_.size())
             tail -= ring_.size();
@@ -50,6 +55,7 @@ class Delay {
         const size_t n = count < size_ ? count : size_;
         if (n == 0)
             return;
+        reset_ = false;
         const size_t first = n < ring_.size() - head_ ? n : ring_.size() - head_;
         const float* a = ring_.data() + head_;
         for (size_t i = 0; i < first; ++i)
@@ -69,6 +75,7 @@ class Delay {
     size_t head_ = 0; // the oldest sample's place
     size_t size_ = 0; // the samples held
     uint32_t lag_ = 0;
+    bool reset_ = false; // as reset() left it
 };
 
 } // namespace sonar::audio

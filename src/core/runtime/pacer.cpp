@@ -15,15 +15,15 @@ Pacer::Plan Pacer::plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate r
     switch (mode) {
     case SL_PACING_MAILBOX:
         if (has(swap_mailbox))
-            return {swap_mailbox, {0, 0}};
-        return {has(swap_fifo) ? swap_fifo : swap_immediate, display};
-    case SL_PACING_IMMEDIATE: return {fastest, {0, 0}};
-    case SL_PACING_LIMITER: return {fastest, sl_rate_is_valid(limit) ? limit : display};
+            return {swap_mailbox, {0, 0}, display};
+        return {has(swap_fifo) ? swap_fifo : swap_immediate, display, display};
+    case SL_PACING_IMMEDIATE: return {fastest, {0, 0}, display};
+    case SL_PACING_LIMITER: return {fastest, sl_rate_is_valid(limit) ? limit : display, display};
     case SL_PACING_VSYNC:
     default:
         if (has(swap_fifo))
-            return {swap_fifo, {0, 0}};
-        return {has(swap_mailbox) ? swap_mailbox : swap_immediate, display};
+            return {swap_fifo, {0, 0}, display};
+        return {has(swap_mailbox) ? swap_mailbox : swap_immediate, display, display};
     }
 }
 
@@ -40,34 +40,40 @@ void Pacer::set_plan(const Plan& plan) {
 }
 
 uint64_t Pacer::wait_for_present(uint64_t now) {
-    uint64_t begin = now;
-    wait_ns_ = 0;
+    uint64_t due = now;
     if (sl_rate_is_valid(plan_.limit)) {
         if (!started_) {
             started_ = true;
             anchor_ = now;
             scheduled_ = 0;
         }
-        uint64_t due = anchor_ + sl_rate_time_ns(plan_.limit, scheduled_);
+        due = anchor_ + sl_rate_time_ns(plan_.limit, scheduled_);
         // More than a period late: begin a new schedule here rather than rush frames out to catch up.
         if (now > due && now - due > sl_rate_period_ns(plan_.limit)) {
             anchor_ = now;
             scheduled_ = 0;
             due = now;
         }
-        if (due > now) {
-            clock_.sleep_until(clock_.sleep_user, due);
-            begin = std::max(clock_.now(), due);
-            wait_ns_ = begin - now;
-        }
         ++scheduled_;
+    }
+    // The last frame waited for no swap: hold this one to the display's rate, under a faster limiter too.
+    if (unshown_) {
+        const sl_rate refresh = sl_rate_is_valid(plan_.refresh) ? plan_.refresh : sl_rate{60, 1};
+        due = std::max(due, begin_ns_ + sl_rate_period_ns(refresh));
+    }
+    uint64_t begin = now;
+    wait_ns_ = 0;
+    if (due > now) {
+        clock_.sleep_until(clock_.sleep_user, due);
+        begin = std::max(clock_.now(), due);
+        wait_ns_ = begin - now;
     }
     begun_ = true;
     begin_ns_ = begin;
     return begin;
 }
 
-void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha) {
+void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown) {
     if (!begun_) {
         begin_ns_ = submit_ns;
         wait_ns_ = 0;
@@ -85,6 +91,7 @@ void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha) {
     r.wait_ns = wait_ns_;
     r.alpha = alpha;
     last_present_ns_ = present_ns;
+    unshown_ = !shown;
     ++frames_;
 }
 

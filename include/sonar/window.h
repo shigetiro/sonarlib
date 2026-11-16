@@ -145,8 +145,9 @@ typedef struct sl_window_desc {
     sl_rate refresh_rate; /* SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
 } sl_window_desc;
 
-/* Opens a window and shows it. The zero handle when the window system is stopped, SL_WINDOW_MAX windows are open,
-   desc is invalid or the platform refuses. Main thread. */
+/* Opens a window and shows it. No resize, the player's or sl_window_set_size's, makes a platform window smaller than
+   320 x 240 screen coordinates, or than its desc's size where that is smaller. The zero handle when the window
+   system is stopped, SL_WINDOW_MAX windows are open, desc is invalid or the platform refuses. Main thread. */
 SL_API sl_window sl_window_create(const sl_window_desc* desc);
 /* Closes the window. Main thread. */
 SL_API void sl_window_destroy(sl_window window);

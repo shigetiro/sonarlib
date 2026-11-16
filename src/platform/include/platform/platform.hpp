@@ -54,7 +54,8 @@ enum class WindowMode : uint8_t { windowed, borderless, exclusive };
 
 struct WindowDesc {
     const char* title;
-    uint32_t width, height; // screen coordinates
+    uint32_t width, height;         // screen coordinates
+    uint32_t min_width, min_height; // the smallest size the player or set_window_size may give it; 0: none
     WindowMode mode;
     uint32_t display; // nonzero
     bool high_dpi;

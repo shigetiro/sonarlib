@@ -8,6 +8,9 @@
 // while the window system runs shares its video driver. One created before starts video on the offscreen driver,
 // which needs no display; windows created while that device lives get the offscreen driver too, so create the
 // window system first.
+//
+// Errors. Calls made every frame log the first few failures of a streak, then that the rest go unlogged until one
+// succeeds: a lost device, or a window that cannot present, fails each frame and would flood the log.
 #include "backend.hpp"
 
 #include <sonar/base/log.h>
@@ -16,6 +19,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 
@@ -23,6 +27,22 @@ namespace sonar::gpu {
 namespace {
 
 constexpr const char* log_module = "gpu";
+
+// A failure streak's failures that are logged.
+constexpr uint32_t logged_failures = 4;
+
+// Logs a failure of call, with SDL's error, while streak, the failures in a row before it, is short.
+void log_failure(uint32_t streak, const char* call) {
+    if (streak < logged_failures)
+        SL_ERROR(log_module, "%s: %s%s", call, SDL_GetError(),
+                 streak + 1 == logged_failures ? " (more failures in a row go unlogged)" : "");
+}
+
+// Ends a streak of failures, logging that it ended when it was long enough to go unlogged.
+void log_streak_end(uint32_t streak) {
+    if (streak >= logged_failures)
+        SL_INFO(log_module, "calls succeed again, after %u failed in a row", streak);
+}
 
 // Fences one wait() takes, and storage buffers one bind takes.
 constexpr uint32_t max_wait_fences = 16;
@@ -343,7 +363,7 @@ class SdlDevice final : public Device {
             return nullptr;
         void* data = SDL_MapGPUTransferBuffer(gpu_, reinterpret_cast<SdlTransfer*>(transfer)->buffer, cycle);
         if (!data)
-            SL_ERROR(log_module, "map: %s", SDL_GetError());
+            device_failed("map");
         return data;
     }
     void unmap(TransferBuffer* transfer) override {
@@ -356,7 +376,7 @@ class SdlDevice final : public Device {
     CommandBuffer* acquire_command_buffer() override {
         SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu_);
         if (!cmd)
-            SL_ERROR(log_module, "acquire_command_buffer: %s", SDL_GetError());
+            device_failed("acquire_command_buffer");
         return reinterpret_cast<CommandBuffer*>(cmd);
     }
     void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data, uint32_t size) override {
@@ -368,23 +388,26 @@ class SdlDevice final : public Device {
             SDL_PushGPUComputeUniformData(sdl(cmd), slot, data, size);
     }
     bool submit(CommandBuffer* cmd) override {
-        if (SDL_SubmitGPUCommandBuffer(sdl(cmd)))
+        if (SDL_SubmitGPUCommandBuffer(sdl(cmd))) {
+            device_succeeded();
             return true;
-        SL_ERROR(log_module, "submit: %s", SDL_GetError());
+        }
+        device_failed("submit");
         return false;
     }
     Fence* submit_with_fence(CommandBuffer* cmd) override {
         SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(sdl(cmd));
         if (!fence) {
-            SL_ERROR(log_module, "submit_with_fence: %s", SDL_GetError());
+            device_failed("submit_with_fence");
             return nullptr;
         }
+        device_succeeded();
         count_created();
         return reinterpret_cast<Fence*>(fence);
     }
     void cancel(CommandBuffer* cmd) override {
         if (!SDL_CancelGPUCommandBuffer(sdl(cmd)))
-            SL_ERROR(log_module, "cancel: %s", SDL_GetError());
+            device_failed("cancel");
     }
     bool wait(Fence* const* fences, uint32_t count, bool all) override {
         if (count == 0 || count > max_wait_fences) {
@@ -396,7 +419,7 @@ class SdlDevice final : public Device {
             sdl_fences[i] = reinterpret_cast<SDL_GPUFence*>(fences[i]);
         if (SDL_WaitForGPUFences(gpu_, all, sdl_fences, count))
             return true;
-        SL_ERROR(log_module, "wait: %s", SDL_GetError());
+        device_failed("wait");
         return false;
     }
     bool signaled(Fence* fence) override { return SDL_QueryGPUFence(gpu_, reinterpret_cast<SDL_GPUFence*>(fence)); }
@@ -566,7 +589,7 @@ class SdlDevice final : public Device {
             return false;
         if (SDL_WaitForGPUSwapchain(gpu_, w->window))
             return true;
-        SL_ERROR(log_module, "wait_for_swapchain: %s", SDL_GetError());
+        log_failure(w->failures++, "wait_for_swapchain");
         return false;
     }
     bool acquire_swapchain_texture(CommandBuffer* cmd, void* native, bool wait, Texture** out, uint32_t* width,
@@ -580,8 +603,12 @@ class SdlDevice final : public Device {
         const bool acquired = wait ? SDL_WaitAndAcquireGPUSwapchainTexture(sdl(cmd), w->window, &texture, &w_px, &h_px)
                                    : SDL_AcquireGPUSwapchainTexture(sdl(cmd), w->window, &texture, &w_px, &h_px);
         if (!acquired) {
-            SL_ERROR(log_module, "acquire_swapchain_texture: %s", SDL_GetError());
+            log_failure(w->failures++, "acquire_swapchain_texture");
             return false;
+        }
+        if (w->failures) {
+            log_streak_end(w->failures);
+            w->failures = 0;
         }
         if (width)
             *width = texture ? w_px : 0;
@@ -969,6 +996,7 @@ class SdlDevice final : public Device {
         SDL_Window* window = nullptr; // null: a free slot
         uint32_t modes = 0;
         SdlTexture image = {}; // the image acquired last
+        uint32_t failures = 0; // swapchain calls failed in a row, ended by an acquire
     };
 
     static SDL_GPUCommandBuffer* sdl(CommandBuffer* cmd) { return reinterpret_cast<SDL_GPUCommandBuffer*>(cmd); }
@@ -992,8 +1020,18 @@ class SdlDevice final : public Device {
         return nullptr;
     }
 
+    // Calls of any thread failed in a row, ended by a submit.
+    void device_failed(const char* call) {
+        log_failure(device_failures_.fetch_add(1, std::memory_order_relaxed), call);
+    }
+    void device_succeeded() {
+        if (device_failures_.load(std::memory_order_relaxed))
+            log_streak_end(device_failures_.exchange(0, std::memory_order_relaxed));
+    }
+
     SDL_GPUDevice* gpu_;
     Window windows_[max_windows];
+    std::atomic<uint32_t> device_failures_{0};
 };
 
 } // namespace

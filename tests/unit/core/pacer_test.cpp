@@ -108,6 +108,66 @@ TEST_CASE("pacer: without a limiter frames begin at once") {
     CHECK_EQ(fake.sleeps, 0u);
 }
 
+TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate") {
+    FakeClock fake;
+    Pacer pacer(fake.clock());
+    pacer.set_plan(Pacer::plan(SL_PACING_VSYNC, all, none, {100, 1})); // 10 ms
+    REQUIRE(same(pacer.plan().refresh, {100, 1}));
+    // Shown: the swap paced it, so the next frame begins at once.
+    pacer.wait_for_present();
+    fake.time.advance(1 * ms);
+    pacer.presented(fake.time.now(), fake.time.now(), 1.0f, true);
+    uint64_t begin = fake.time.now();
+    CHECK_EQ(pacer.wait_for_present(), begin);
+    CHECK_EQ(fake.sleeps, 0u);
+    // Nothing shown, a minimized window's or a failed present: the next frame begins a refresh period after it.
+    fake.time.advance(1 * ms);
+    pacer.presented(fake.time.now(), fake.time.now(), 1.0f, false);
+    CHECK_EQ(pacer.wait_for_present(), begin + 10 * ms);
+    CHECK_EQ(fake.sleeps, 1u);
+    begin += 10 * ms;
+    // Later than that: at once.
+    fake.time.advance(12 * ms);
+    pacer.presented(fake.time.now(), fake.time.now(), 1.0f, false);
+    CHECK_EQ(pacer.wait_for_present(), begin + 12 * ms);
+    CHECK_EQ(fake.sleeps, 1u);
+    sl_frame_record r[1];
+    REQUIRE_EQ(pacer.records(r, 1), 1u);
+    CHECK_EQ(r[0].wait_ns, 9 * ms); // the frame that waited
+    // Shown again: no wait.
+    fake.time.advance(1 * ms);
+    pacer.presented(fake.time.now(), fake.time.now(), 1.0f, true);
+    CHECK_EQ(pacer.wait_for_present(), fake.time.now());
+    CHECK_EQ(fake.sleeps, 1u);
+    // An unknown refresh rate counts as 60 Hz.
+    pacer.set_plan({Pacer::swap_fifo, none});
+    begin = fake.time.now();
+    pacer.presented(fake.time.now(), fake.time.now(), 1.0f, false);
+    CHECK_EQ(pacer.wait_for_present(), begin + 16666666);
+    // A limiter slower than the display keeps its schedule.
+    FakeClock limited;
+    Pacer paced(limited.clock());
+    paced.set_plan(Pacer::plan(SL_PACING_LIMITER, all, {50, 1}, {100, 1})); // 20 ms
+    const uint64_t start = paced.wait_for_present();
+    limited.time.advance(1 * ms);
+    paced.presented(limited.time.now(), limited.time.now(), 1.0f, false);
+    CHECK_EQ(paced.wait_for_present(), start + 20 * ms);
+    // A faster one waits for the refresh too, and once a frame shows its schedule starts again from there.
+    FakeClock fast;
+    Pacer quick(fast.clock());
+    quick.set_plan(Pacer::plan(SL_PACING_LIMITER, all, {1000, 1}, {100, 1})); // 1 ms
+    const uint64_t first = quick.wait_for_present();
+    fast.time.advance(1 * ms);
+    quick.presented(fast.time.now(), fast.time.now(), 1.0f, false);
+    CHECK_EQ(quick.wait_for_present(), first + 10 * ms);
+    quick.presented(fast.time.now(), fast.time.now(), 1.0f, true);
+    CHECK_EQ(quick.wait_for_present(), first + 10 * ms);
+    fast.time.advance(1 * ms / 2);
+    quick.presented(fast.time.now(), fast.time.now(), 1.0f, true);
+    CHECK_EQ(quick.wait_for_present(), first + 11 * ms);
+    CHECK_EQ(fast.sleeps, 2u);
+}
+
 TEST_CASE("pacer: the limiter holds an exact cadence") {
     FakeClock fake;
     Pacer pacer(fake.clock());

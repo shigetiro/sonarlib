@@ -110,6 +110,8 @@ void SwapchainTarget::detach() {
     overlay_ = nullptr;
     follows_ = false;
     modes_ = 0;
+    shown_ = false;
+    failures_ = 0;
 }
 
 bool SwapchainTarget::set_swap(uint32_t swap) {
@@ -126,8 +128,29 @@ gpu::Format SwapchainTarget::format() const {
 }
 
 bool SwapchainTarget::present() {
+    shown_ = false;
     if (!device_)
         return false;
+    // Failing in a row: the frames between tries touch neither the swapchain nor the driver.
+    if (failures_ >= retry_every && failures_ % retry_every != 0) {
+        ++failures_;
+        return false;
+    }
+    if (present_now()) {
+        if (failures_ >= retry_every)
+            SL_INFO(log_module, "presents work again, after %llu failed", static_cast<unsigned long long>(failures_));
+        failures_ = 0;
+        return true;
+    }
+    if (++failures_ == retry_every)
+        SL_ERROR(log_module,
+                 "the last %u presents failed (the GPU device may be lost): nothing is shown, and presents are tried "
+                 "once in %u frames",
+                 retry_every, retry_every);
+    return false;
+}
+
+bool SwapchainTarget::present_now() {
     // Waits for a free image before the overlay's lock, which a frame drawn unpresented on the game thread also
     // takes, so the acquire below finds one at once.
     if (window_ && !device_->wait_for_swapchain(window_))
@@ -158,6 +181,7 @@ bool SwapchainTarget::present() {
         overlay_->submitted(ok, target != nullptr);
     if (ok && offscreen_)
         drawn_ = true;
+    shown_ = ok && target != nullptr;
     return ok;
 }
 

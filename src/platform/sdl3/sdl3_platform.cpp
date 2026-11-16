@@ -345,6 +345,9 @@ uint32_t create_window(const WindowDesc& desc) {
         SL_ERROR(log_module, "cannot create a window: %s", SDL_GetError());
         return 0;
     }
+    if ((desc.min_width || desc.min_height) &&
+        !SDL_SetWindowMinimumSize(window, static_cast<int>(desc.min_width), static_cast<int>(desc.min_height)))
+        SL_WARN(log_module, "cannot set a window's minimum size: %s", SDL_GetError());
     const uint32_t id = SDL_GetWindowID(window);
     if (desc.mode != WindowMode::windowed)
         (void)set_window_mode(id, desc.mode, desc.display); // a refusal is logged there, and the window stays windowed

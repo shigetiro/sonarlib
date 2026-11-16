@@ -9,7 +9,10 @@
 // B8G8R8A8, so a virtual window draws what a platform window draws.
 //
 // Swap modes are the device's present modes: Pacer::swap_fifo is present_vsync, swap_mailbox is present_mailbox and
-// swap_immediate is present_immediate. Main thread.
+// swap_immediate is present_immediate.
+//
+// Presents that keep failing, as they do once the GPU device is lost, are reported once and then tried only every
+// retry_every-th frame, which shows nothing, until one succeeds. Main thread.
 #pragma once
 
 #include "runtime/letterbox.hpp"
@@ -110,6 +113,9 @@ class SwapchainTarget final : public PresentTarget {
     // it, in the overlay's held command buffer when it holds one. With no swapchain image to draw (a minimized
     // window) it presents nothing and succeeds.
     bool present() override;
+    bool shown() const override { return shown_; }
+    // After this many presents failed in a row, presents are tried once in this many.
+    static constexpr uint32_t retry_every = 64;
     // The offscreen image into out as RGBA, 4 bytes a pixel, with rows row_bytes apart (0: packed): false when there
     // is no offscreen image or nothing was presented into it since it was made, or the read fails.
     bool read_pixels(void* out, uint32_t row_bytes);
@@ -117,6 +123,8 @@ class SwapchainTarget final : public PresentTarget {
   private:
     // An offscreen image of width x height pixels on the device; null when it cannot make one.
     static gpu::Texture* create_offscreen(gpu::Device& device, uint32_t width, uint32_t height);
+    // present() once tried: waits, acquires, draws and submits.
+    bool present_now();
     // Draws the image letterboxed into target, of width x height, then the overlay.
     void draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
 
@@ -128,6 +136,8 @@ class SwapchainTarget final : public PresentTarget {
     SwapchainOverlay* overlay_ = nullptr;
     bool follows_ = false;
     uint32_t modes_ = 0;
+    bool shown_ = false;    // the last present showed an image
+    uint64_t failures_ = 0; // presents failed in a row
 };
 
 } // namespace sonar

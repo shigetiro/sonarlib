@@ -34,6 +34,9 @@ constexpr uint32_t poll_batch = 32;
 constexpr uint32_t max_polls = 64;
 // A virtual window's largest side: the largest 2D texture GPUs guarantee.
 constexpr uint32_t max_virtual_size = 16384;
+// The smallest a platform window is resized to, in screen coordinates (sl_window_create): drivers and compositors
+// misbehave around swapchains rebuilt at a few pixels, and the game cannot be seen there anyway.
+constexpr uint32_t min_width = 320, min_height = 240;
 
 platform::WindowMode to_platform(sl_window_mode mode) {
     switch (mode) {
@@ -645,6 +648,8 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         pd.title = desc.title ? desc.title : "sonarlib";
         pd.width = width;
         pd.height = height;
+        pd.min_width = std::min(width, min_width);
+        pd.min_height = std::min(height, min_height);
         pd.mode = to_platform(desc.mode);
         pd.display = display_id;
         pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
@@ -1335,8 +1340,9 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
         return SL_ERROR_INVALID_ARGUMENT;
     const uint64_t submit = w->pacer.clock().now();
     w->swapchain.set_follows(window.id == bound_.id && following_);
-    const bool ok = w->target().present();
-    w->pacer.presented(submit, w->pacer.clock().now(), alpha);
+    PresentTarget& target = w->target();
+    const bool ok = target.present();
+    w->pacer.presented(submit, w->pacer.clock().now(), alpha, ok && target.shown());
     return ok ? SL_OK : SL_ERROR_IO;
 }
 

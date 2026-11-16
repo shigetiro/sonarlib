@@ -1,9 +1,9 @@
-// Windows presenting through a GPU swapchain: the swapchain target's swap modes and presents on a bare SDL window,
-// then window system windows created on a device, moved back to their software surface and to a device again, and
-// the GPU sink's main target following a window bound to the settings through a resize and into fullscreen. Needs a
-// GPU and a video driver that can present with it: SDL's offscreen driver, which needs a Vulkan driver with headless
-// surfaces such as lavapipe, so that no window appears on the desktop. SONAR_GPU_TEST_VIDEO_DRIVER names another
-// (wayland or x11, to watch the windows).
+// Windows presenting through a GPU swapchain: the swapchain target's swap modes, presents and failing presents on a
+// bare SDL window, then window system windows created on a device, moved back to their software surface and to a
+// device again, and the GPU sink's main target following a window bound to the settings through a resize and into
+// fullscreen. Needs a GPU and a video driver that can present with it: SDL's offscreen driver, which needs a Vulkan
+// driver with headless surfaces such as lavapipe, so that no window appears on the desktop. SONAR_GPU_TEST_VIDEO_DRIVER
+// names another (wayland or x11, to watch the windows).
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 namespace gpu = sonar::gpu;
 
@@ -41,6 +42,36 @@ gpu::Device* open() {
     REQUIRE(device != nullptr);
     return device;
 }
+
+// Counts the window module's reports of presents failing and working again, with the console quiet meanwhile.
+class PresentReports {
+  public:
+    PresentReports() : sink_(sl_log_add_sink(on_record, &counts_)) { sl_log_console(0); }
+    ~PresentReports() {
+        sl_log_console(1);
+        sl_log_remove_sink(sink_);
+    }
+    PresentReports(const PresentReports&) = delete;
+    PresentReports& operator=(const PresentReports&) = delete;
+    int failing() const { return counts_.failing; }
+    int working() const { return counts_.working; }
+
+  private:
+    struct Counts {
+        int failing = 0, working = 0;
+    };
+    static void on_record(void* user, const sl_log_record* record) {
+        Counts& counts = *static_cast<Counts*>(user);
+        if (std::strcmp(record->module, "window") != 0)
+            return;
+        if (record->level == SL_LOG_ERROR && std::strstr(record->message, "presents failed"))
+            ++counts.failing;
+        if (record->level == SL_LOG_INFO && std::strstr(record->message, "presents work again"))
+            ++counts.working;
+    }
+    Counts counts_;
+    int sink_;
+};
 
 } // namespace
 
@@ -92,6 +123,44 @@ TEST_CASE("gpu present: a swapchain target's modes and presents") {
         CHECK(target.present());
     }
     CHECK_EQ(device->present_modes(window), 0u);
+    CHECK_EQ(device->live_objects(), 0u);
+    device->destroy();
+    SDL_DestroyWindow(window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
+TEST_CASE("gpu present: presents that keep failing are reported once and tried once in a while") {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, video_driver());
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    SDL_Window* window = SDL_CreateWindow("gpu present test", 160, 120, 0);
+    REQUIRE(window != nullptr);
+    gpu::Device* device = open();
+    {
+        const PresentReports reports;
+        sonar::SwapchainTarget target;
+        REQUIRE_EQ(target.attach(*device, window), SL_OK);
+        CHECK(target.present());
+        CHECK(target.shown());
+        // The swapchain dropped behind the target's back: each present fails and shows nothing, reported once.
+        device->release_window(window);
+        constexpr uint32_t every = sonar::SwapchainTarget::retry_every;
+        for (uint32_t i = 0; i < every * 3 + 5; ++i) {
+            CHECK(!target.present());
+            CHECK(!target.shown());
+        }
+        CHECK_EQ(reports.failing(), 1);
+        // A swapchain again: presents keep failing until the next try, every - 5 later, then work.
+        REQUIRE_EQ(device->claim_window(window), SL_OK);
+        uint32_t failed = 0;
+        while (failed < every && !target.present())
+            ++failed;
+        CHECK_EQ(failed, every - 5);
+        CHECK(target.shown());
+        CHECK_EQ(reports.working(), 1);
+        CHECK(target.present());
+        CHECK_EQ(reports.failing(), 1);
+    }
     CHECK_EQ(device->live_objects(), 0u);
     device->destroy();
     SDL_DestroyWindow(window);

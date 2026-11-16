@@ -1862,7 +1862,7 @@ TEST_CASE("window: the resolution settings") {
 
     REQUIRE_EQ(sl_settings_set_bool(widescreen, 0), SL_OK);
     REQUIRE_EQ(sl_settings_set_int(scale, 3), SL_OK);
-    REQUIRE_EQ(sl_window_set_size(window, 400, 200), SL_OK);
+    REQUIRE_EQ(sl_window_set_size(window, 400, 300), SL_OK);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.width, 320u);
     CHECK(followed.widescreen);
@@ -1870,7 +1870,7 @@ TEST_CASE("window: the resolution settings") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.width, 400u);
-    CHECK_EQ(followed.height, 200u);
+    CHECK_EQ(followed.height, 300u);
     CHECK(!followed.widescreen);
     CHECK_EQ(followed.render_scale, 3u);
 
@@ -2560,13 +2560,34 @@ TEST_CASE("window: a window's size") {
     REQUIRE(shown.id != 0);
     CHECK_EQ(window_info(shown).width, 320u);
     CHECK_EQ(window_info(shown).height, 240u);
-    REQUIRE_EQ(sl_window_set_size(shown, 400, 225), SL_OK);
+    REQUIRE_EQ(sl_window_set_size(shown, 400, 300), SL_OK);
     CHECK_EQ(sl_window_pump(), SL_OK);
     info = window_info(shown);
     CHECK_EQ(info.width, 400u);
-    CHECK_EQ(info.height, 225u);
+    CHECK_EQ(info.height, 300u);
     CHECK_EQ(info.pixel_width, 400u);
-    CHECK_EQ(info.pixel_height, 225u);
+    CHECK_EQ(info.pixel_height, 300u);
     CHECK_EQ(sl_window_set_size(shown, 0, 225), SL_ERROR_INVALID_ARGUMENT);
+    // Never below 320 x 240, each side on its own.
+    REQUIRE_EQ(sl_window_set_size(shown, 10, 10), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    info = window_info(shown);
+    CHECK_EQ(info.width, 320u);
+    CHECK_EQ(info.height, 240u);
+    REQUIRE_EQ(sl_window_set_size(shown, 400, 1), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    info = window_info(shown);
+    CHECK_EQ(info.width, 400u);
+    CHECK_EQ(info.height, 240u);
+    // Opened smaller, never below its own size.
+    platform_desc.width = 200;
+    platform_desc.height = 100;
+    const sl_window small = sl_window_create(&platform_desc);
+    REQUIRE(small.id != 0);
+    REQUIRE_EQ(sl_window_set_size(small, 1, 1), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    info = window_info(small);
+    CHECK_EQ(info.width, 200u);
+    CHECK_EQ(info.height, 100u);
     sl_shutdown();
 }

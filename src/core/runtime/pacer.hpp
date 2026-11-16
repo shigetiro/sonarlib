@@ -7,6 +7,9 @@
 // (sl_time_sleep_until_ns on the host clock: to the deadline on Linux, the last stretch spun elsewhere). A frame
 // more than one period late restarts the schedule from now instead of hurrying to catch up.
 //
+// A frame that showed nothing (a minimized window, a present that failed) waits for no swap either, so the next
+// frame begins no sooner than a refresh period after it began, under a faster limiter too: such frames never spin.
+//
 // The pacer neither owns a loop nor computes alpha: whoever drives presentation calls wait_for_present(), takes
 // alpha for the time it returns, draws, presents and calls presented(). The clock is injected, so tests run it on
 // manual time.
@@ -33,6 +36,9 @@ class PresentTarget {
     virtual bool set_swap(uint32_t swap) = 0;
     // Presents the frame; false on failure.
     virtual bool present() = 0;
+    // Whether the last present showed an image: false when it failed or there was none to show, a minimized
+    // window's. A target that shows nothing by design, a virtual window's, counts as showing.
+    virtual bool shown() const { return true; }
 };
 
 class Pacer {
@@ -44,7 +50,8 @@ class Pacer {
 
     struct Plan {
         uint32_t swap = swap_immediate;
-        sl_rate limit = {0, 0}; // the limiter's rate; {0, 0}: no limiter
+        sl_rate limit = {0, 0};   // the limiter's rate; {0, 0}: no limiter
+        sl_rate refresh = {0, 0}; // the display's, which frames that showed nothing wait for; {0, 0}: 60 Hz
     };
 
     // The plan for a mode on a target supporting `swaps`, with the limiter's rate `limit` ({0, 0}: the refresh
@@ -55,7 +62,8 @@ class Pacer {
     //              images ahead of the display.
     //   Immediate  immediate; else mailbox; else FIFO.
     //   Limiter    immediate, else mailbox, else FIFO, limited to `limit`.
-    // A target supporting nothing gets immediate: presenting without a swap mode waits for nothing.
+    // A target supporting nothing gets immediate: presenting without a swap mode waits for nothing. The plan's
+    // refresh is the display's.
     static Plan plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate refresh);
     // The period a frame is presented in under a plan, in nanoseconds rounded down: the limiter's when the plan has
     // one, else the refresh's ({0, 0} unknown, taken as 60 Hz); and at least the period of `ticks`, the tick rate
@@ -71,14 +79,15 @@ class Pacer {
     void restart() { started_ = false; }
 
     // Waits until the next frame may begin, given that it is ready at now, and returns the time it begins: now
-    // without a limiter or when the frame is late, else the limiter's event time.
+    // without a limiter or when the frame is late, else the limiter's event time. A frame after one that showed
+    // nothing begins no sooner than a refresh period after that one began.
     uint64_t wait_for_present(uint64_t now);
     // wait_for_present() at the clock's now.
     uint64_t wait_for_present() { return wait_for_present(clock_.now()); }
     // Records the frame that last began: it was submitted to the target at submit_ns, the present returned at
-    // present_ns, and it showed the state at alpha. A frame presented without wait_for_present() begins at
-    // submit_ns, having waited for nothing.
-    void presented(uint64_t submit_ns, uint64_t present_ns, float alpha);
+    // present_ns, it showed the state at alpha, and shown: whether the target showed it (PresentTarget::shown). A
+    // frame presented without wait_for_present() begins at submit_ns, having waited for nothing.
+    void presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown = true);
 
     // The records of the latest frames, up to cap and SL_WINDOW_FRAME_RECORDS, oldest first. Returns how many it
     // wrote.
@@ -98,6 +107,7 @@ class Pacer {
     uint64_t begin_ns_ = 0;
     uint64_t wait_ns_ = 0;
     uint64_t last_present_ns_ = 0;
+    bool unshown_ = false; // the frame presented last showed nothing
     uint64_t frames_ = 0;
     sl_frame_record records_[SL_WINDOW_FRAME_RECORDS] = {};
 };

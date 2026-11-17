@@ -106,6 +106,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16u | [No compute pass at a present (dropped)](m6-16u.md) |
 | 16v | [A replay skipped where its inputs repeat (dropped)](m6-16v.md) |
 | 17a | [Texture packs](m6-17a.md) |
+| 17b | [The textures' detail](m6-17b.md) |
 
 ## Numbers before 2026-11-11
 

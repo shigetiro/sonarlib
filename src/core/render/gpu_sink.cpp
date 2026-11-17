@@ -3775,10 +3775,11 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
     }
     replaced_any_.store(true, std::memory_order_relaxed);
     {
-        // It takes the place of the texture's made levels, from its present on, and of those not made yet.
+        // It takes the place of the texture's made levels, from its present on, and of those not made yet; and of
+        // a replacement handed over before it and not yet in place, its first level's when its levels follow (17c).
         const std::lock_guard<std::mutex> lock(staged_.mutex);
         for (Replacement& r : staged_.replacements)
-            r.cancelled = r.cancelled || (r.from && r.id == id);
+            r.cancelled = r.cancelled || r.id == id;
         if (staged_.replacements.push_back(
                 {id, made, false, levels_made ? uint32_t{stand_in_pack_levels} : uint32_t{stand_in_pack}})) {
             t.levels_serial = 0;

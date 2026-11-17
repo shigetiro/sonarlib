@@ -465,13 +465,15 @@ void TexturePacks::texture_made(uint32_t id, const Texture& texture, uint64_t se
 }
 
 void TexturePacks::drop(uint32_t id) {
-    for (size_t i = 0; i < waiting_.size(); ++i) {
-        if (waiting_[i].id != id)
-            continue;
-        if (Load* load = loads_.find(waiting_[i].file))
-            --load->users;
-        waiting_.erase(i);
-        return;
+    for (Vector<Waiting>* list : {&waiting_, &leveling_}) {
+        for (size_t i = 0; i < list->size(); ++i) {
+            if ((*list)[i].id != id)
+                continue;
+            if (Load* load = loads_.find((*list)[i].file))
+                --load->users;
+            list->erase(i);
+            return;
+        }
     }
 }
 
@@ -479,7 +481,8 @@ void TexturePacks::run_loads() {
     String path;
     for (;;) {
         Request request{};
-        bool have = false, named = false, levels = false;
+        LevelJob job;
+        bool have = false, have_job = false, named = false, levels = false;
         {
             std::lock_guard lock(mutex_);
             while (!have && !stopping_ && next_request_ < requests_.size()) {
@@ -492,15 +495,28 @@ void TexturePacks::run_loads() {
             if (!have) {
                 requests_.clear();
                 next_request_ = 0;
-                --loaders_;
-                return;
+                // No load waits: a levels job released, those of packs no longer in use dropped.
+                while (!have_job && !stopping_ && !level_jobs_.empty()) {
+                    job = std::move(level_jobs_[0]);
+                    level_jobs_.erase(0);
+                    have_job = index_ && job.generation == index_->generation && job.file < index_->files.size();
+                    if (have_job)
+                        named = path.assign(index_->chars.data() + index_->files[job.file].path);
+                }
+                if (!have_job) {
+                    --loaders_;
+                    return;
+                }
             }
         }
         Completion completion;
-        completion.file = request.file;
-        completion.generation = request.generation;
-        if (named)
+        completion.file = have ? request.file : job.file;
+        completion.generation = have ? request.generation : job.generation;
+        completion.levels_only = have_job;
+        if (named && have)
             load(path.c_str(), request, levels, &completion);
+        else if (named)
+            make_job_levels(path.c_str(), job, &completion);
         std::lock_guard lock(mutex_);
         if (!completions_.push_back(std::move(completion)))
             SL_WARN("render", "texture packs: memory ran out: %s waits for nothing", path.c_str());
@@ -591,17 +607,19 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
         return;
     }
     // Levels made for a replacement of one level (texture_levels.hpp): BC1, BC2 and BC3 become BC7, so they are made
-    // only where the device samples BC7.
-    bool made = false;
+    // only where the device samples BC7. Where it samples the file's format, the replacement is handed over at that
+    // level first and its levels are made by a job after it (17c); where it does not, they are made now.
+    bool made = false, follows = false;
     if (make && kept == 1 && (levels.width > 1 || levels.height > 1) &&
         (levels.format == SL_TEXTURE_RGBA8 || levels.format == SL_TEXTURE_BC7 || sink_->can_sample(SL_TEXTURE_BC7))) {
-        const uint64_t start = sl_time_now_ns();
-        made = make_levels(&levels.format, levels.width, levels.height, &levels.bytes, &kept);
-        if (made) {
-            levels_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
-            mipmapped_.fetch_add(1, std::memory_order_relaxed);
-        } else {
-            SL_WARN("render", "texture packs: %s is used without levels: memory ran out making them", path);
+        follows = sink_->can_sample(levels.format);
+        if (!follows) {
+            const uint64_t start = sl_time_now_ns();
+            made = make_levels(&levels.format, levels.width, levels.height, &levels.bytes, &kept);
+            if (made)
+                levels_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
+            else
+                SL_WARN("render", "texture packs: %s is used without levels: memory ran out making them", path);
         }
     }
     if (!sink_->can_sample(levels.format)) {
@@ -623,6 +641,8 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
                 "texture packs: %s is %" PRIu32 " x %" PRIu32 ", not a whole multiple of the game's "
                 "texture's %" PRIu32 " x %" PRIu32,
                 path, levels.width, levels.height, request.width, request.height);
+    if (follows && !out->first.assign(levels.bytes.data(), levels.bytes.size()))
+        SL_WARN("render", "texture packs: %s is used without levels: memory ran out making them", path);
     out->ok = true;
     out->made = made;
     out->format = levels.format;
@@ -630,6 +650,28 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
     out->height = levels.height;
     out->levels = kept;
     out->bytes = std::move(levels.bytes);
+}
+
+void TexturePacks::make_job_levels(const char* path, LevelJob& job, Completion* out) const {
+    const uint64_t start = sl_time_now_ns();
+    sl_texture_format format = job.format;
+    uint32_t levels = 1;
+    if (!make_levels(&format, job.width, job.height, &job.bytes, &levels)) {
+        SL_WARN("render", "texture packs: %s is used without levels: memory ran out making them", path);
+        return;
+    }
+    levels_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
+    if (job.bytes.size() > cache_bytes) {
+        SL_WARN("render", "texture packs: %s is used without levels: they are larger than the 256 MiB cache", path);
+        return;
+    }
+    out->ok = true;
+    out->made = true;
+    out->format = format;
+    out->width = job.width;
+    out->height = job.height;
+    out->levels = levels;
+    out->bytes = std::move(job.bytes);
 }
 
 // ---- Delivery -------------------------------------------------------------------------------------------------
@@ -643,23 +685,30 @@ void TexturePacks::follow(uint32_t generation) {
     }
     loads_.clear();
     waiting_.clear();
+    leveling_.clear();
+    releasing_.clear();
     taken_.clear();
     loading_ = 0;
+    levels_pending_ = 0;
     cached_bytes_ = 0;
     cached_.store(0, std::memory_order_relaxed);
     {
         std::lock_guard lock(mutex_);
         requests_.clear();
         next_request_ = 0;
+        level_jobs_.clear();
         completions_.clear();
         if (generation == 0) {
             requests_.reset();
+            level_jobs_.reset();
             completions_.reset();
         }
     }
     if (generation == 0) {
         loads_ = {};
         waiting_.reset();
+        leveling_.reset();
+        releasing_.reset();
         taken_.reset();
     }
     loads_generation_ = generation;
@@ -670,14 +719,30 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
     if (generation != loads_generation_)
         follow(generation);
 
-    // The finished loads.
-    if (loading_ > 0) {
+    // The finished loads, and the levels made for loads taken before.
+    if (loading_ > 0 || levels_pending_ > 0) {
         {
             std::lock_guard lock(mutex_);
             taken_.swap(completions_);
         }
         for (Completion& completion : taken_) {
             Load* load = completion.generation == loads_generation_ ? loads_.find(completion.file) : nullptr;
+            if (completion.levels_only) {
+                if (!load || !load->levels_pending)
+                    continue;
+                load->levels_pending = false;
+                --levels_pending_;
+                if (completion.ok) {
+                    mipmapped_.fetch_add(1, std::memory_order_relaxed);
+                    cached_bytes_ -= load->bytes.size();
+                    load->format = completion.format;
+                    load->levels = completion.levels;
+                    load->made = true;
+                    load->bytes = std::move(completion.bytes);
+                    cached_bytes_ += load->bytes.size();
+                }
+                continue;
+            }
             if (!load || load->state != State::loading)
                 continue;
             --loading_;
@@ -698,6 +763,21 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
             cached_bytes_ += load->bytes.size();
             loads_done_.fetch_add(1, std::memory_order_relaxed);
             ++counts.loaded;
+            if (completion.made)
+                mipmapped_.fetch_add(1, std::memory_order_relaxed);
+            if (!completion.first.empty()) {
+                LevelJob job;
+                job.file = completion.file;
+                job.generation = completion.generation;
+                job.format = completion.format;
+                job.width = completion.width;
+                job.height = completion.height;
+                job.bytes = std::move(completion.first);
+                if (releasing_.push_back(std::move(job))) {
+                    load->levels_pending = true;
+                    ++levels_pending_;
+                }
+            }
         }
         taken_.clear();
     }
@@ -731,7 +811,9 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
         sink.texture_replaced(wait.id, replacement, load->bytes.data(), load->made);
         delivered_ = true;
         sent += bytes;
-        --load->users;
+        // Its levels to come: it waits for them, kept a user of the load.
+        if (!load->levels_pending || !leveling_.push_back(Waiting{wait.id, wait.file, serial, wait.gx_format}))
+            --load->users;
         load->last_used = serial;
         ++counts_[std::min<uint32_t>(wait.gx_format, 15)].replaced;
         replaced_.fetch_add(1, std::memory_order_relaxed);
@@ -742,6 +824,65 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
             wait_most_.store(most, std::memory_order_relaxed);
     }
     (void)waiting_.resize(kept);
+
+    // The textures handed a load's one level whose levels are made, in the order they were handed it, within what
+    // the frame's bytes leave; those whose levels were not made keep their first.
+    kept = 0;
+    for (size_t i = 0; i < leveling_.size(); ++i) {
+        const Waiting wait = leveling_[i];
+        Load* load = loads_.find(wait.file);
+        if (load && load->levels_pending) {
+            leveling_[kept++] = wait;
+            continue;
+        }
+        if (!load || !load->made) {
+            if (load)
+                --load->users;
+            continue;
+        }
+        const uint64_t bytes = load->bytes.size();
+        if (sent > 0 && sent + bytes > frame_bytes) {
+            leveling_[kept++] = wait;
+            continue;
+        }
+        Texture replacement;
+        replacement.width = load->width;
+        replacement.height = load->height;
+        replacement.format = load->format;
+        replacement.mip_count = load->levels;
+        sink.texture_replaced(wait.id, replacement, load->bytes.data(), true);
+        sent += bytes;
+        --load->users;
+        load->last_used = serial;
+        levels_replaced_.fetch_add(1, std::memory_order_relaxed);
+        levels_wait_frames_.fetch_add(serial > wait.serial ? serial - wait.serial : 0, std::memory_order_relaxed);
+    }
+    (void)leveling_.resize(kept);
+
+    // The levels jobs of the loads taken at this submit, released to the workers, one started if fewer than
+    // max_loaders run.
+    if (!releasing_.empty()) {
+        bool start = false;
+        size_t released = 0;
+        {
+            std::lock_guard lock(mutex_);
+            while (released < releasing_.size() && level_jobs_.push_back(std::move(releasing_[released])))
+                ++released;
+            start = released > 0 && loaders_ < max_loaders;
+            loaders_ += start ? 1 : 0;
+        }
+        for (size_t i = released; i < releasing_.size(); ++i) {
+            SL_WARN("render", "texture packs: memory ran out: a replacement is used without levels");
+            if (Load* load = loads_.find(releasing_[i].file); load && load->levels_pending) {
+                load->levels_pending = false;
+                --levels_pending_;
+            }
+        }
+        releasing_.clear();
+        if (start)
+            jobs_.submit(group_, &load_job, this);
+    }
+
     if (cached_bytes_ > cache_bytes)
         evict();
     cached_.store(cached_bytes_, std::memory_order_relaxed);
@@ -754,7 +895,8 @@ void TexturePacks::evict() {
     };
     Vector<Candidate> candidates;
     for (auto [file, load] : loads_)
-        if (load.state == State::ready && load.users == 0 && !candidates.push_back(Candidate{load.last_used, file}))
+        if (load.state == State::ready && load.users == 0 && !load.levels_pending &&
+            !candidates.push_back(Candidate{load.last_used, file}))
             return;
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         return a.last_used != b.last_used ? a.last_used < b.last_used : a.file < b.file;
@@ -804,6 +946,7 @@ void TexturePacks::shutdown() {
         index_serial_.fetch_add(1, std::memory_order_relaxed);
         requests_.clear();
         next_request_ = 0;
+        level_jobs_.clear();
     }
     if (jobs_started_) {
         jobs_.stop(); // the jobs queued return at once
@@ -824,8 +967,8 @@ void TexturePacks::shutdown() {
     on_ = false;
     sink_ = nullptr;
     files_.store(0, std::memory_order_relaxed);
-    for (auto* counter :
-         {&made_, &found_, &loads_done_, &refused_, &replaced_, &wait_frames_, &cached_, &mipmapped_, &levels_ns_})
+    for (auto* counter : {&made_, &found_, &loads_done_, &refused_, &replaced_, &wait_frames_, &levels_replaced_,
+                          &levels_wait_frames_, &cached_, &mipmapped_, &levels_ns_})
         counter->store(0, std::memory_order_relaxed);
     logged_mipmapped_ = logged_levels_ns_ = 0;
     wait_most_.store(0, std::memory_order_relaxed);
@@ -842,6 +985,8 @@ void TexturePacks::stats(sl_render_stats& out) const {
     out.pack_wait_most = wait_most_.load(std::memory_order_relaxed);
     out.pack_cached_bytes = cached_.load(std::memory_order_relaxed);
     out.pack_mipmapped = mipmapped_.load(std::memory_order_relaxed);
+    out.pack_levels_replaced = levels_replaced_.load(std::memory_order_relaxed);
+    out.pack_levels_wait_frames = levels_wait_frames_.load(std::memory_order_relaxed);
 }
 
 } // namespace sonar::render

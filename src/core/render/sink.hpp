@@ -205,7 +205,9 @@ class RenderSink {
     // Its texture pack's replacement for an alive texture given an entry (Texture::pack), in a format the sink
     // samples (can_sample): drawn in its place, with its own channels whatever the texture's format, from a present
     // after the call, at the texture's size, until the texture is destroyed or textures_unreplaced. data as
-    // texture_created's. At most once a texture between two textures_unreplaced.
+    // texture_created's. At most twice a texture between two textures_unreplaced: its file's one level first, then
+    // with levels_made, when the pack loader makes its levels after it (17c). The later takes the earlier's place
+    // from a present after it, and an earlier one not yet in place never is.
     // levels_made: the pack loader made the replacement's levels past its first (TexturePacks::set_levels), drawn
     // by the texture detail's rules for made levels (set_texture_detail).
     virtual void texture_replaced(uint32_t id, const Texture& replacement, const void* data, bool levels_made) {

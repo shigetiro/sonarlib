@@ -57,8 +57,9 @@ class TexturePacks {
     void set(bool on);
     bool on() const { return on_; }
     // Main thread, at each present: sonar.video.mipmaps (17b). On, a replacement of one level is given the rest on
-    // its load's worker (texture_levels.hpp). A change while a pack is in use changes the generation, so every
-    // texture is looked up again and its replacement loaded again, with or without levels.
+    // its load's worker (texture_levels.hpp): handed over at its file's level first and with them after (17c), or with
+    // them at once where the device cannot sample its file's format. A change while a pack is in use changes the
+    // generation, so every texture is looked up again and its replacement loaded again, with or without levels.
     void set_levels(bool on);
 
     // Game thread: sl_texture_pack_find.
@@ -68,9 +69,9 @@ class TexturePacks {
     // A texture given an entry of the packs in use, at its make or since (sl_texture_set_pack): its replacement's
     // load is asked for, unless it is loaded or refused already, and it waits for it.
     void texture_made(uint32_t id, const Texture& texture, uint64_t serial);
-    // A texture released: a replacement it waits for is dropped.
+    // A texture released: a replacement it waits for, or the levels it waits for, dropped.
     void texture_released(uint32_t id) {
-        if (!waiting_.empty())
+        if (!waiting_.empty() || !leveling_.empty())
             drop(id);
     }
     // At a submit, before its frame is prepared: follows a change of the packs in use, so that frame draws no
@@ -79,10 +80,12 @@ class TexturePacks {
         if (const uint32_t generation = texture_pack_generation(); generation != loads_generation_)
             follow(generation);
     }
-    // At the submit of frame `serial`: takes finished loads, and hands the sink the replacements of the textures
-    // that wait for them, at most frame_bytes of them past the first.
+    // At the submit of frame `serial`: takes finished loads and levels, and hands the sink the replacements of the
+    // textures that wait for them, then the levels of those that wait for theirs, at most frame_bytes of them past
+    // the first.
     void deliver(RenderSink& sink, uint64_t serial) {
-        if (waiting_.empty() && loading_ == 0 && loads_generation_ == texture_pack_generation())
+        if (waiting_.empty() && leveling_.empty() && loading_ == 0 && levels_pending_ == 0 &&
+            loads_generation_ == texture_pack_generation())
             return;
         deliver_loads(sink, serial);
     }
@@ -101,9 +104,19 @@ class TexturePacks {
         uint32_t file = 0;
         uint32_t generation = 0;
         bool ok = false;
-        bool made = false; // its levels past the first made (set_levels)
+        bool made = false;        // its levels past the first made (set_levels)
+        bool levels_only = false; // a levels job's: the chain of a load taken already, or ok false for none
         sl_texture_format format = SL_TEXTURE_RGBA8;
         uint32_t width = 0, height = 0, levels = 0;
+        Vector<uint8_t> bytes;
+        Vector<uint8_t> first; // a load's whose levels follow it: a copy of its one level, for its levels job
+    };
+    // A load's levels, made on a worker from a copy of its one level once the game thread has taken the load (17c).
+    struct LevelJob {
+        uint32_t file = 0;
+        uint32_t generation = 0;
+        sl_texture_format format = SL_TEXTURE_RGBA8;
+        uint32_t width = 0, height = 0;
         Vector<uint8_t> bytes;
     };
     enum class State : uint8_t { loading, ready, refused };
@@ -113,14 +126,15 @@ class TexturePacks {
         sl_texture_format format = SL_TEXTURE_RGBA8;
         uint32_t width = 0, height = 0, levels = 0;
         bool made = false;
-        uint32_t users = 0;     // textures waiting for it
-        uint64_t last_used = 0; // the serial it was last asked for or delivered at
+        bool levels_pending = false; // its levels job released and not taken back: not evicted
+        uint32_t users = 0;          // textures waiting for it or for its levels
+        uint64_t last_used = 0;      // the serial it was last asked for or delivered at
         Vector<uint8_t> bytes;
     };
     struct Waiting {
         uint32_t id;
         uint32_t file;
-        uint64_t serial; // the frame begun last when the texture was made
+        uint64_t serial; // waiting_: the frame begun last when the texture was made; leveling_: its first hand-over's
         uint8_t gx_format;
     };
     // Per GX format, 0 to 14, then the rest: what the log's summary gives.
@@ -131,10 +145,14 @@ class TexturePacks {
     static void index_job(void* self) { static_cast<TexturePacks*>(self)->build_index(); }
     static void load_job(void* self) { static_cast<TexturePacks*>(self)->run_loads(); }
     void build_index();
+    // A worker: the loads asked for, then the levels jobs released, until neither waits.
     void run_loads();
-    // On a worker: reads and checks the replacement at path, its levels into *out, those past the first made when it
-    // has one and make_levels is set.
+    // On a worker: reads and checks the replacement at path, its levels into *out. When make_levels is set and it has
+    // one level, out->first is given a copy of it for a levels job, or, where the device cannot sample its file's
+    // format, the levels past the first are made at once.
     void load(const char* path, const Request& request, bool make_levels, Completion* out) const;
+    // On a worker: a levels job's chain into *out.
+    void make_job_levels(const char* path, LevelJob& job, Completion* out) const;
     bool start_jobs(); // main thread
     void drop(uint32_t id);
     void deliver_loads(RenderSink& sink, uint64_t serial);
@@ -158,7 +176,8 @@ class TexturePacks {
     char game_id_[16] = {};
     Vector<Request> requests_;
     size_t next_request_ = 0;
-    uint32_t loaders_ = 0; // load jobs running
+    uint32_t loaders_ = 0;        // load jobs running
+    Vector<LevelJob> level_jobs_; // released, in the order their loads were taken
     Vector<Completion> completions_;
     JobSystem jobs_;
     JobGroup group_;
@@ -168,8 +187,11 @@ class TexturePacks {
     uint32_t loads_generation_ = 0;
     HashMap<uint32_t, Load> loads_; // by file
     Vector<Waiting> waiting_;
-    uint32_t loading_ = 0;   // loads asked for and not taken back
-    bool delivered_ = false; // a replacement went to the sink since the last follow()
+    Vector<Waiting> leveling_; // textures handed a load's one level whose levels are pending, or not yet handed over
+    Vector<LevelJob> releasing_;
+    uint32_t loading_ = 0;        // loads asked for and not taken back
+    uint32_t levels_pending_ = 0; // loads whose levels_pending is set
+    bool delivered_ = false;      // a replacement went to the sink since the last follow()
     uint64_t cached_bytes_ = 0;
     Vector<Completion> taken_;
     Counts counts_[16];
@@ -177,10 +199,12 @@ class TexturePacks {
     // Any thread: sl_render_stats.
     std::atomic<uint32_t> files_{0};
     std::atomic<uint64_t> made_{0}, found_{0}, loads_done_{0}, refused_{0}, replaced_{0}, wait_frames_{0};
+    std::atomic<uint64_t> levels_replaced_{0}, levels_wait_frames_{0};
     std::atomic<uint32_t> wait_most_{0};
     std::atomic<uint64_t> cached_{0};
-    mutable std::atomic<uint64_t> mipmapped_{0}, levels_ns_{0}; // loads given levels, and the time it took
-    uint64_t logged_mipmapped_ = 0, logged_levels_ns_ = 0;      // game thread: what log_summary gave last
+    std::atomic<uint64_t> mipmapped_{0};                   // loads given levels, counted as the game thread takes them
+    mutable std::atomic<uint64_t> levels_ns_{0};           // the workers' time making them
+    uint64_t logged_mipmapped_ = 0, logged_levels_ns_ = 0; // game thread: what log_summary gave last
 };
 
 } // namespace sonar::render

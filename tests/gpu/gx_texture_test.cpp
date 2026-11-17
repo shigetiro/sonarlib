@@ -307,8 +307,8 @@ class Plane {
     Plane(const Plane&) = delete;
     Plane& operator=(const Plane&) = delete;
 
-    // A frame with the plane, read back.
-    std::vector<uint8_t> draw(const sl_texture_binding& binding) {
+    // A frame with the plane, read back; or, without a present, submitted alone.
+    std::vector<uint8_t> draw(const sl_texture_binding& binding, bool present = true) {
         sl_frame* frame = sl_frame_begin();
         REQUIRE(frame != nullptr);
         sl_view_desc vd{};
@@ -328,6 +328,8 @@ class Plane {
         d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        if (!present)
+            return {};
         REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
         std::vector<uint8_t> pixels(size_t{size} * size * 4);
         REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
@@ -827,22 +829,23 @@ TEST_CASE("gpu gx textures: a pack's BC7 replacement of one level is drawn with 
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     REQUIRE(sl_texture_pack_generation() != 0);
     // Draws the texture as the cache finds it again until its replacement is handed over `replaced` times, `made`
-    // of them with levels.
-    const auto loaded = [&](uint64_t replaced, uint64_t made) {
+    // of them given levels and handed those after (17c); with present false, submits its frames without a present.
+    const auto loaded = [&](uint64_t replaced, uint64_t made, bool present = true) {
         sl_render_stats s{};
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (std::chrono::steady_clock::now() < until) {
             sl_gx_texture_cache_frame(cache);
             const sl_texture found = sl_gx_texture_cache_get(cache, &t, 1);
             CHECK_EQ(found.id, game.id);
-            plane.draw(game_sampled(found, SL_GX_LINEAR, SL_GX_LINEAR));
+            plane.draw(game_sampled(found, SL_GX_LINEAR, SL_GX_LINEAR), present);
             sl_render_get_stats(&s);
-            if (s.pack_textures_replaced == replaced && s.pack_mipmapped == made)
+            if (s.pack_textures_replaced == replaced && s.pack_mipmapped == made && s.pack_levels_replaced == made)
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         CHECK_EQ(s.pack_textures_replaced, replaced);
         CHECK_EQ(s.pack_mipmapped, made);
+        CHECK_EQ(s.pack_levels_replaced, made);
         CHECK_EQ(s.pack_loads_refused, 0u);
     };
     const sl_texture_binding linear = game_sampled(game, SL_GX_LINEAR, SL_GX_LINEAR);
@@ -853,9 +856,12 @@ TEST_CASE("gpu gx textures: a pack's BC7 replacement of one level is drawn with 
     const std::vector<uint8_t> one_level = plane.settled(linear);
     const std::vector<uint8_t> one_level_nearest = plane.settled(nearest);
 
-    // With them, loaded again: as the test's by the mean, past the encoder's error; by nearest, the same first level.
+    // With them, loaded again, at a present: its file's level and then its made levels handed over before the next
+    // present, where the later takes the earlier's place. As the test's by the mean, past the encoder's error; by
+    // nearest, the same first level.
     REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
-    loaded(2, 1);
+    plane.draw(linear);
+    loaded(2, 1, false);
     const std::vector<uint8_t> levels = plane.settled(linear);
     int most = 0;
     CHECK_EQ(differing(levels, plane.settled(every_level(reference, SL_FILTER_LINEAR)), 1, 0, size, &most), 0u);

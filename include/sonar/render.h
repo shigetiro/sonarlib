@@ -1584,9 +1584,9 @@ typedef struct sl_render_stats {
     uint64_t pack_textures_found;    /* of those, the textures given an entry of the packs in use */
     uint64_t pack_loads;             /* replacements loaded and checked */
     uint64_t pack_loads_refused;     /* files refused, each logged with why */
-    uint64_t pack_textures_replaced; /* textures handed their replacement */
-    /* Frames submitted between a texture's make and its replacement's hand-over, summed over pack_textures_replaced,
-       and the most for one. */
+    uint64_t pack_textures_replaced; /* textures handed their replacement, the first time */
+    /* Frames submitted between a texture's make and its replacement's first hand-over, summed over
+       pack_textures_replaced, and the most for one. */
     uint64_t pack_wait_frames;
     uint32_t pack_wait_most;
     uint64_t pack_cached_bytes; /* the loaded replacements kept, at most 256 MiB past the frame's */
@@ -1594,6 +1594,10 @@ typedef struct sl_render_stats {
        null sink, and the pack loads given them on their workers, on every sink. */
     uint64_t mipmapped;
     uint64_t pack_mipmapped;
+    /* The textures handed a pack replacement's made levels after its file's one level, and the frames submitted
+       between those two hand-overs, summed over them. */
+    uint64_t pack_levels_replaced;
+    uint64_t pack_levels_wait_frames;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1732,8 +1736,10 @@ SL_API sl_result sl_render_set_texture_packs(int on);
    is held uncompressed in a format the device draws into (RGBA8, R8, RG8 or B5G6R5) is drawn with every level down
    to 1 x 1, made on the GPU from its first by a linear blit each: from the frame submitted after it is made or the
    setting turns on, at most 8 MiB of levels a frame past the first texture. A texture pack's replacement of one
-   level is given its levels on its load's worker, each texel the rounded mean of the four above it, RGBA8 staying
-   RGBA8 and BC1, BC2, BC3 and BC7 becoming BC7, its first level's bytes kept from a BC7 file. A draw that minifies
+   level is given its levels on a worker, each texel the rounded mean of the four above it, RGBA8 staying RGBA8 and
+   BC1, BC2, BC3 and BC7 becoming BC7, its first level's bytes kept from a BC7 file. It is drawn at its file's level
+   from the frame its load is taken at, as with the setting off, and with its levels from a later frame, once they
+   are made; where the device cannot sample its file's format, with its levels from the first. A draw that minifies
    one by a linear filter samples every level by a linear level filter; one that minifies by nearest samples the
    first level alone. A change while a pack is in use changes sl_texture_pack_generation, so its replacements load
    again. Off, every texture is drawn as it is again. */

@@ -1,11 +1,13 @@
 #include "render/texture_pack.hpp"
 
 #include "render/dds.hpp"
+#include "render/texture_levels.hpp"
 
 #include "platform/platform.hpp"
 
 #include <sonar/base/log.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/time.h>
 #include <sonar/fs.h>
 
 #include <algorithm>
@@ -233,6 +235,17 @@ void TexturePacks::set(bool on) {
     jobs_.submit(group_, &index_job, this);
 }
 
+void TexturePacks::set_levels(bool on) {
+    std::lock_guard lock(mutex_);
+    if (on == levels_)
+        return;
+    levels_ = on;
+    if (index_) {
+        index_->generation = next_generation();
+        g_generation.store(index_->generation, std::memory_order_release);
+    }
+}
+
 void TexturePacks::build_index() {
     char id[16];
     uint64_t serial = 0;
@@ -419,14 +432,17 @@ void TexturePacks::texture_made(uint32_t id, const Texture& texture, uint64_t se
     Load* load = loads_.find(file);
     if (!load) {
         load = loads_.try_emplace(file).value;
-        if (!load)
+        if (!load) {
+            sink_->texture_kept(id); // drawn as it is: memory ran out
             return;
+        }
         load->gx_format = gx_format;
         bool start = false;
         {
             std::lock_guard lock(mutex_);
             if (!requests_.push_back(Request{file, generation, texture.width, texture.height})) {
                 (void)loads_.erase(file);
+                sink_->texture_kept(id);
                 return;
             }
             start = loaders_ < max_loaders;
@@ -437,10 +453,13 @@ void TexturePacks::texture_made(uint32_t id, const Texture& texture, uint64_t se
             jobs_.submit(group_, &load_job, this);
         load = loads_.find(file); // unchanged: nothing was inserted since
     } else if (load->state == State::refused) {
+        sink_->texture_kept(id);
         return;
     }
-    if (!waiting_.push_back(Waiting{id, file, serial, gx_format}))
+    if (!waiting_.push_back(Waiting{id, file, serial, gx_format})) {
+        sink_->texture_kept(id);
         return;
+    }
     ++load->users;
     load->last_used = serial;
 }
@@ -460,7 +479,7 @@ void TexturePacks::run_loads() {
     String path;
     for (;;) {
         Request request{};
-        bool have = false, named = false;
+        bool have = false, named = false, levels = false;
         {
             std::lock_guard lock(mutex_);
             while (!have && !stopping_ && next_request_ < requests_.size()) {
@@ -469,6 +488,7 @@ void TexturePacks::run_loads() {
                 if (have)
                     named = path.assign(index_->chars.data() + index_->files[request.file].path);
             }
+            levels = levels_;
             if (!have) {
                 requests_.clear();
                 next_request_ = 0;
@@ -480,14 +500,14 @@ void TexturePacks::run_loads() {
         completion.file = request.file;
         completion.generation = request.generation;
         if (named)
-            load(path.c_str(), request, &completion);
+            load(path.c_str(), request, levels, &completion);
         std::lock_guard lock(mutex_);
         if (!completions_.push_back(std::move(completion)))
             SL_WARN("render", "texture packs: memory ran out: %s waits for nothing", path.c_str());
     }
 }
 
-void TexturePacks::load(const char* path, const Request& request, Completion* out) const {
+void TexturePacks::load(const char* path, const Request& request, bool make, Completion* out) const {
     const std::string_view file(path);
     const size_t dot = file.rfind('.');
     const std::string_view stem = file.substr(0, dot), extension = file.substr(dot);
@@ -570,6 +590,20 @@ void TexturePacks::load(const char* path, const Request& request, Completion* ou
                 levels.width, levels.height, max_side);
         return;
     }
+    // Levels made for a replacement of one level (texture_levels.hpp): BC1, BC2 and BC3 become BC7, so they are made
+    // only where the device samples BC7.
+    bool made = false;
+    if (make && kept == 1 && (levels.width > 1 || levels.height > 1) &&
+        (levels.format == SL_TEXTURE_RGBA8 || levels.format == SL_TEXTURE_BC7 || sink_->can_sample(SL_TEXTURE_BC7))) {
+        const uint64_t start = sl_time_now_ns();
+        made = make_levels(&levels.format, levels.width, levels.height, &levels.bytes, &kept);
+        if (made) {
+            levels_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
+            mipmapped_.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            SL_WARN("render", "texture packs: %s is used without levels: memory ran out making them", path);
+        }
+    }
     if (!sink_->can_sample(levels.format)) {
         SL_WARN("render", "texture packs: %s is not used: the device cannot sample %s", path,
                 format_name(levels.format));
@@ -590,6 +624,7 @@ void TexturePacks::load(const char* path, const Request& request, Completion* ou
                 "texture's %" PRIu32 " x %" PRIu32,
                 path, levels.width, levels.height, request.width, request.height);
     out->ok = true;
+    out->made = made;
     out->format = levels.format;
     out->width = levels.width;
     out->height = levels.height;
@@ -658,6 +693,7 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
             load->width = completion.width;
             load->height = completion.height;
             load->levels = completion.levels;
+            load->made = completion.made;
             load->bytes = std::move(completion.bytes);
             cached_bytes_ += load->bytes.size();
             loads_done_.fetch_add(1, std::memory_order_relaxed);
@@ -679,6 +715,7 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
         if (!load || load->state == State::refused) {
             if (load)
                 --load->users;
+            sink.texture_kept(wait.id);
             continue;
         }
         const uint64_t bytes = load->bytes.size();
@@ -691,7 +728,7 @@ void TexturePacks::deliver_loads(RenderSink& sink, uint64_t serial) {
         replacement.height = load->height;
         replacement.format = load->format;
         replacement.mip_count = load->levels;
-        sink.texture_replaced(wait.id, replacement, load->bytes.data());
+        sink.texture_replaced(wait.id, replacement, load->bytes.data(), load->made);
         delivered_ = true;
         sent += bytes;
         --load->users;
@@ -747,6 +784,13 @@ void TexturePacks::log_summary() {
                     c.found, c.loaded, c.refused, c.replaced);
         counts_[f] = {};
     }
+    const uint64_t mipmapped = mipmapped_.load(std::memory_order_relaxed);
+    const uint64_t levels_ns = levels_ns_.load(std::memory_order_relaxed);
+    if (mipmapped != logged_mipmapped_)
+        SL_INFO("render", "texture packs: levels made for %" PRIu64 " loads in %.1f ms on their workers",
+                mipmapped - logged_mipmapped_, static_cast<double>(levels_ns - logged_levels_ns_) / 1e6);
+    logged_mipmapped_ = mipmapped;
+    logged_levels_ns_ = levels_ns;
 }
 
 // ---- Lifetime -------------------------------------------------------------------------------------------------
@@ -773,14 +817,17 @@ void TexturePacks::shutdown() {
         index_ = nullptr;
         loaders_ = 0;
         stopping_ = false;
+        levels_ = false;
     }
     mem_delete(old);
     g_generation.store(0, std::memory_order_release);
     on_ = false;
     sink_ = nullptr;
     files_.store(0, std::memory_order_relaxed);
-    for (auto* counter : {&made_, &found_, &loads_done_, &refused_, &replaced_, &wait_frames_, &cached_})
+    for (auto* counter :
+         {&made_, &found_, &loads_done_, &refused_, &replaced_, &wait_frames_, &cached_, &mipmapped_, &levels_ns_})
         counter->store(0, std::memory_order_relaxed);
+    logged_mipmapped_ = logged_levels_ns_ = 0;
     wait_most_.store(0, std::memory_order_relaxed);
 }
 
@@ -794,6 +841,7 @@ void TexturePacks::stats(sl_render_stats& out) const {
     out.pack_wait_frames = wait_frames_.load(std::memory_order_relaxed);
     out.pack_wait_most = wait_most_.load(std::memory_order_relaxed);
     out.pack_cached_bytes = cached_.load(std::memory_order_relaxed);
+    out.pack_mipmapped = mipmapped_.load(std::memory_order_relaxed);
 }
 
 } // namespace sonar::render

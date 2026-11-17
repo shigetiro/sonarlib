@@ -2,10 +2,10 @@
 // user:textures, the loads of their files off the game's thread, the cache of loaded replacements, and their
 // delivery to the sink at each frame submit.
 //
-// Threads: set() on the main thread; find(), texture_made(), texture_released(), follow_packs() and deliver() on the
-// game thread; the index and the loads on the packs' own jobs, started when packs first turn on; generation and
-// stats on any thread. With packs off, a submit costs one check of what waits and two atomic loads, and a
-// release one check.
+// Threads: set() and set_levels() on the main thread; find(), texture_made(), texture_released(), follow_packs() and
+// deliver() on the game thread; the index and the loads on the packs' own jobs, started when packs first turn on;
+// generation and stats on any thread. With packs off, a submit costs one check of what waits and two atomic loads, and
+// a release one check.
 #pragma once
 
 #include "render/sink.hpp"
@@ -56,6 +56,10 @@ class TexturePacks {
     // off, the index goes and the generation reads 0 at once.
     void set(bool on);
     bool on() const { return on_; }
+    // Main thread, at each present: sonar.video.mipmaps (17b). On, a replacement of one level is given the rest on
+    // its load's worker (texture_levels.hpp). A change while a pack is in use changes the generation, so every
+    // texture is looked up again and its replacement loaded again, with or without levels.
+    void set_levels(bool on);
 
     // Game thread: sl_texture_pack_find.
     uint64_t find(const char* const* names, uint32_t count);
@@ -97,6 +101,7 @@ class TexturePacks {
         uint32_t file = 0;
         uint32_t generation = 0;
         bool ok = false;
+        bool made = false; // its levels past the first made (set_levels)
         sl_texture_format format = SL_TEXTURE_RGBA8;
         uint32_t width = 0, height = 0, levels = 0;
         Vector<uint8_t> bytes;
@@ -107,6 +112,7 @@ class TexturePacks {
         uint8_t gx_format = 255;
         sl_texture_format format = SL_TEXTURE_RGBA8;
         uint32_t width = 0, height = 0, levels = 0;
+        bool made = false;
         uint32_t users = 0;     // textures waiting for it
         uint64_t last_used = 0; // the serial it was last asked for or delivered at
         Vector<uint8_t> bytes;
@@ -126,8 +132,9 @@ class TexturePacks {
     static void load_job(void* self) { static_cast<TexturePacks*>(self)->run_loads(); }
     void build_index();
     void run_loads();
-    // On a worker: reads and checks the replacement at path, its levels into *out.
-    void load(const char* path, const Request& request, Completion* out) const;
+    // On a worker: reads and checks the replacement at path, its levels into *out, those past the first made when it
+    // has one and make_levels is set.
+    void load(const char* path, const Request& request, bool make_levels, Completion* out) const;
     bool start_jobs(); // main thread
     void drop(uint32_t id);
     void deliver_loads(RenderSink& sink, uint64_t serial);
@@ -147,6 +154,7 @@ class TexturePacks {
     // stale. Changed under mutex_, read anywhere.
     std::atomic<uint64_t> index_serial_{0};
     bool stopping_ = false;
+    bool levels_ = false; // set_levels: of the index's generation
     char game_id_[16] = {};
     Vector<Request> requests_;
     size_t next_request_ = 0;
@@ -171,6 +179,8 @@ class TexturePacks {
     std::atomic<uint64_t> made_{0}, found_{0}, loads_done_{0}, refused_{0}, replaced_{0}, wait_frames_{0};
     std::atomic<uint32_t> wait_most_{0};
     std::atomic<uint64_t> cached_{0};
+    mutable std::atomic<uint64_t> mipmapped_{0}, levels_ns_{0}; // loads given levels, and the time it took
+    uint64_t logged_mipmapped_ = 0, logged_levels_ns_ = 0;      // game thread: what log_summary gave last
 };
 
 } // namespace sonar::render

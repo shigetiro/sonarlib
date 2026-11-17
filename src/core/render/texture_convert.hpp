@@ -1,5 +1,6 @@
 // Texture conversions for GPUs that lack a format (rendering.md, GPU sink): the GPU sink turns RGB565 and BC1
-// textures into RGBA8 at creation when the device cannot sample them as they are.
+// textures into RGBA8 at creation when the device cannot sample them as they are. A pack's BC1, BC2 and BC3
+// replacements are decoded to make their levels (texture_levels.hpp).
 #pragma once
 
 #include <cstdint>
@@ -16,5 +17,15 @@ void rgb565_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t
 // lie a third and two thirds of the way to the second; otherwise the third color is halfway and the fourth is
 // transparent black.
 void bc1_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
+
+// One level of BC2 texels into RGBA8, its blocks as BC1's: 4 bits of alpha a texel, row by row, the first texel in
+// the lowest bits, widened by 17, then a BC1 color block always of four colors.
+void bc2_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
+
+// One level of BC3 texels into RGBA8, its blocks as BC1's: two alpha endpoints, then 3 bits a texel, row by row, the
+// first texel in the lowest bits, then a BC1 color block always of four colors. When the first endpoint is larger,
+// the six other alphas lie a seventh apart from it to the second; otherwise the first four lie a fifth apart, the
+// fifth is 0 and the sixth 255. Each mix is rounded to nearest.
+void bc3_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
 
 } // namespace sonar::render

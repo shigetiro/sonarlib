@@ -55,6 +55,7 @@ add_library(sonar_core STATIC
     render/renderer.cpp
     render/resolve.cpp
     render/texture_convert.cpp
+    render/texture_levels.cpp
     render/texture_pack.cpp
     runtime/init.cpp
     runtime/pacer.cpp
@@ -72,7 +73,7 @@ add_library(sonar::core ALIAS sonar_core)
 target_include_directories(sonar_core
     PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
+target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu sonar_basisu)
 # The GPU sink draws with the built-in shaders; without them it is a stub that fails to start.
 if(SONAR_BUILD_SHADERS)
     target_sources(sonar_core PRIVATE render/gpu_clock.cpp render/gpu_sink.cpp render/material_lowering.cpp

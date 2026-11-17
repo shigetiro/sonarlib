@@ -457,6 +457,27 @@ bool Device::blit(CommandBuffer* cmd, const BlitDesc& desc) {
     return true;
 }
 
+bool Device::generate_mipmaps(CommandBuffer* cmd, Texture* texture) {
+    constexpr const char* call = "generate_mipmaps";
+    if (!cmd || !texture)
+        return reject(call, nullptr, "no command buffer or texture");
+    const TextureDesc& t = texture_desc(texture);
+    if (t.type != TextureType::tex2d || t.mip_levels < 2 || t.samples > 1)
+        return reject(call, t.debug_name, "a 2D texture of one sample and more than one level");
+    if ((t.usage & (texture_sampler | texture_color_target)) != (texture_sampler | texture_color_target) ||
+        !color_format(t.format) || format_info(t.format).block_size != 1)
+        return reject(call, t.debug_name, "it needs sampler and color target usage and an uncompressed color format");
+    for (uint32_t level = 1; level < t.mip_levels; ++level) {
+        BlitDesc desc{};
+        desc.source = {texture, level - 1, 0, 0, 0, 0, extent(t.width, level - 1), extent(t.height, level - 1), 1};
+        desc.destination = {texture, level, 0, 0, 0, 0, extent(t.width, level), extent(t.height, level), 1};
+        desc.filter = Filter::linear;
+        desc.load = LoadOp::dont_care;
+        do_blit(cmd, desc);
+    }
+    return true;
+}
+
 bool Device::upload(CopyPass* pass, const TextureTransfer& source, const TextureRegion& destination, bool cycle) {
     TextureRegion region;
     TextureTransfer transfer;

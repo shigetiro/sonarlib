@@ -198,6 +198,14 @@ class Renderer {
     void settle_texture_packs(); // render_settle_texture_packs
     uint64_t texture_pack_find(const char* const* names, uint32_t count) { return packs_.find(names, count); }
     void texture_set_pack(sl_texture texture, uint64_t pack); // sl_texture_set_pack
+    // sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias (rendering.md, Texture detail); a
+    // present takes them, or the followed window's sonar.video.mipmaps, anisotropy and lod_bias, all three off while
+    // goldens hold them off (hold_texture_detail_off, any thread). Main thread.
+    sl_result set_mipmaps(bool on);
+    sl_result set_anisotropy(uint32_t samples);
+    sl_result set_lod_bias(float levels);
+    void hold_texture_detail_off(bool hold) { detail_held_off_.store(hold, std::memory_order_relaxed); }
+    void take_display_texture_detail(); // render_take_display_texture_detail
     sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
@@ -256,6 +264,10 @@ class Renderer {
     void wait_prepared(uint32_t slot, std::atomic<uint64_t>& waits, std::atomic<uint64_t>& wait_ns);
     // Destroys released resources no frame in a slot can still use.
     void collect();
+    // While the target follows a window, its sonar.video.mipmaps, anisotropy and lod_bias decide (present()).
+    bool detail_follows() const;
+    // At each present, after the packs: the detail asked for, or the followed window's, to the sink and the packs.
+    void apply_texture_detail();
     uint64_t oldest_in_use(); // the oldest serial in a slot or latched; UINT64_MAX when none
     // Presenter: matches the pair's transforms, views and draws. prev may be null.
     void match(const Frame* prev, const Frame& cur);
@@ -386,6 +398,9 @@ class Renderer {
     TexturePacks packs_;
     bool packs_asked_ = false; // sl_render_set_texture_packs's; main thread
     std::atomic<bool> packs_held_off_{false};
+    TextureDetail detail_asked_;   // sl_render_set_mipmaps, anisotropy and lod_bias's; main thread
+    TextureDetail detail_applied_; // as the sink and the packs last had it; main thread
+    std::atomic<bool> detail_held_off_{false};
 
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
@@ -430,9 +445,17 @@ void render_hold_whole_scale(bool hold);
 void render_hold_exact_materials(bool hold);
 // Goldens hold texture packs off while they run, whatever sl_render_set_texture_packs or a window asks.
 void render_hold_texture_packs_off(bool hold);
-// Goldens' capture, before its present, while the game thread waits: with packs in use, the replacements loaded so
-// far are drawn from that present on, the captured frame's too (Sink::settle_replacements). A player's window
-// presents every frame, each drawing those its frame was prepared with. Nothing while stopped. Main thread.
+// Goldens hold generated mipmaps, anisotropy and the LOD bias off while they run, whatever the three calls or a
+// window ask.
+void render_hold_texture_detail_off(bool hold);
+// Goldens' display (sl_goldens_display): asks for the bound window's sonar.video.mipmaps, anisotropy and lod_bias, as
+// its bind read them, and applies them now, so the textures the game uses get their levels before the first capture,
+// the first present. Nothing while stopped. Main thread.
+void render_take_display_texture_detail();
+// Goldens' capture, before its present, while the game thread waits: with packs in use or generated mipmaps on, the
+// replacements loaded and the levels staged so far are drawn from that present on, the captured frame's too
+// (Sink::settle_replacements). A player's window presents every frame, each drawing those its frame was prepared
+// with. Nothing while stopped. Main thread.
 void render_settle_texture_packs();
 // The runtime's tick boundary: stamps the frames submitted from now on with the tick's simulation time, which the
 // history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.

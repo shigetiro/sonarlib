@@ -4,7 +4,10 @@
 // CMPR's endpoints included; each level of a mipmapped texture samples as that level decodes; and the kit's tiles
 // read their palettes as GX does, loaded in the host's byte order (decisions.md D16); and a texture pack's BC1, BC7
 // and PNG replacements, written by the test, sample in place of the textures they replace, an I8 texture's with the
-// replacement's own channels, until packs go off. Needs a GPU.
+// replacement's own channels, until packs go off. The textures' detail on a plane leaning away: a texture's levels
+// made by the GPU, and a pack's BC7 replacement's on its load, draw as the levels the test makes by the mean, nearest
+// as without them; anisotropy changes the far part but for both filters nearest; a bias of a level draws as the
+// game's; and with all three off, as before. Needs a GPU.
 #include <sonar/base/hash.h>
 #include <sonar/base/math.hpp>
 #include <sonar/emu64/texture.h>
@@ -213,7 +216,25 @@ Replacement bc1() {
     return r;
 }
 
-// BC7: each block mode 6, its two endpoints the same color of odd channels, both p-bits 1, every index 0.
+// A BC7 block of one color of odd channels: mode 6, its two endpoints the color, both p-bits 1, every index 0.
+void bc7_solid(const uint8_t rgba[4], std::string* blocks) {
+    uint8_t block[16] = {};
+    uint32_t at = 0;
+    const auto put = [&](uint32_t value, uint32_t bits) {
+        for (uint32_t i = 0; i < bits; ++i, ++at)
+            block[at / 8] = static_cast<uint8_t>(block[at / 8] | ((value >> i) & 1u) << (at % 8));
+    };
+    put(1u << 6, 7); // mode 6
+    for (int c = 0; c < 4; ++c) {
+        put(rgba[c] >> 1u, 7);
+        put(rgba[c] >> 1u, 7);
+    }
+    put(1, 1);
+    put(1, 1);
+    blocks->append(reinterpret_cast<const char*>(block), 16);
+}
+
+// BC7: each block one color of odd channels.
 Replacement bc7() {
     Replacement r;
     r.texels.resize(size_t{size} * size * 4);
@@ -221,20 +242,7 @@ Replacement bc7() {
     for (uint32_t b = 0; b < (size / 4) * (size / 4); ++b) {
         const uint8_t rgba[4] = {static_cast<uint8_t>(channel(b, 0) | 1), static_cast<uint8_t>(channel(b, 1) | 1),
                                  static_cast<uint8_t>(channel(b, 2) | 1), 0xff};
-        uint8_t block[16] = {};
-        uint32_t at = 0;
-        const auto put = [&](uint32_t value, uint32_t bits) {
-            for (uint32_t i = 0; i < bits; ++i, ++at)
-                block[at / 8] = static_cast<uint8_t>(block[at / 8] | ((value >> i) & 1u) << (at % 8));
-        };
-        put(1u << 6, 7); // mode 6
-        for (const uint8_t c : rgba) {
-            put(c >> 1, 7);
-            put(c >> 1, 7);
-        }
-        put(1, 1);
-        put(1, 1);
-        blocks.append(reinterpret_cast<const char*>(block), 16);
+        bc7_solid(rgba, &blocks);
         const uint32_t bx = b % (size / 4) * 4, by = b / (size / 4) * 4;
         for (uint32_t y = by; y < by + 4; ++y)
             for (uint32_t x = bx; x < bx + 4; ++x)
@@ -264,6 +272,193 @@ std::string pack_name(const sl_gx_texture& t) {
     std::snprintf(name, sizeof name, "tex1_16x16_%016" PRIx64 "_%u", sl_xxh64(t.data, t.size, 0),
                   static_cast<unsigned>(t.format));
     return name;
+}
+
+// The textures' detail (rendering.md, Texture detail; Samplers) on a plane leaning away from the camera, its far part
+// minified to the last levels, with each texel coordinate repeating, a 64 x 64 texture 16 times its size across.
+class Plane {
+  public:
+    Plane() {
+        // In view space: from 1 below and 1 ahead of the camera, rising 20 degrees as it goes 60 away; texture
+        // coordinates a repeat every 4 units.
+        const float rise = 0.342f, ahead = 0.940f, far = 60, half = 40;
+        const float y0 = -1, z0 = -1, y1 = y0 + far * rise, z1 = z0 - far * ahead;
+        const float r = half / 4, t = far / 4;
+        const float vertices[] = {-half, y0, z0, -r, 0, half, y0, z0, r, 0, half,  y1, z1, r,  t,
+                                  -half, y0, z0, -r, 0, half, y1, z1, r, t, -half, y1, z1, -r, t};
+        const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        sl_mesh_desc m{};
+        m.vertex_count = 6;
+        m.vertex_stride = 20;
+        m.attributes = attributes;
+        m.attribute_count = 2;
+        m.vertices = vertices;
+        mesh_ = sl_mesh_create(&m);
+        REQUIRE(mesh_.id != 0);
+        const sl_material_desc material{};
+        material_ = sl_material_create(&material);
+        REQUIRE(material_.id != 0);
+    }
+    ~Plane() {
+        sl_mesh_release(mesh_);
+        sl_material_release(material_);
+    }
+    Plane(const Plane&) = delete;
+    Plane& operator=(const Plane&) = delete;
+
+    // A frame with the plane, read back.
+    std::vector<uint8_t> draw(const sl_texture_binding& binding) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc vd{};
+        vd.camera.view = sonar::Mat34{};
+        // 90 degrees each way, depth 0 at 0.5 and 1 at 100, looking down -z.
+        const float near_z = 0.5f, far_z = 100, depth = far_z / (near_z - far_z);
+        vd.camera.projection = sonar::Mat44{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, depth, depth * near_z, 0, 0, -1, 0};
+        vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        vd.clear_color = {0, 0, 0, 1};
+        vd.clear_depth = 1;
+        const sl_view view = sl_frame_view(frame, &vd);
+        sl_draw_desc d{};
+        d.mesh = mesh_;
+        d.material = material_;
+        d.color = {1, 1, 1, 1};
+        d.textures = &binding;
+        d.texture_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        std::vector<uint8_t> pixels(size_t{size} * size * 4);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        return pixels;
+    }
+    // The frame once a change of the settings has had its frames: applied at a present, the levels made at the next
+    // submit and bound from the one after.
+    std::vector<uint8_t> settled(const sl_texture_binding& binding) {
+        for (int i = 0; i < 3; ++i)
+            draw(binding);
+        return draw(binding);
+    }
+
+  private:
+    sl_mesh mesh_{};
+    sl_material material_{};
+};
+
+// Pixels whose channels differ by more than tolerance, in rows first to last; the greatest difference in *most.
+uint32_t differing(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int tolerance, uint32_t first = 0,
+                   uint32_t last = size, int* most = nullptr) {
+    uint32_t count = 0;
+    int greatest = 0;
+    for (size_t i = size_t{first} * size * 4; i < size_t{last} * size * 4; i += 4) {
+        bool differs = false;
+        for (size_t c = 0; c < 4; ++c) {
+            const int d = std::abs(a[i + c] - b[i + c]);
+            greatest = std::max(greatest, d);
+            differs = differs || d > tolerance;
+        }
+        count += differs ? 1u : 0u;
+    }
+    if (most)
+        *most = greatest;
+    return count;
+}
+
+// The rows that sample the plane's far part, its last levels.
+constexpr uint32_t far_first = 20, far_last = 32;
+
+// A side x side RGBA8 image, opaque, each of red, green and blue a checkerboard of low and high in squares of its
+// period's side, so the texels' color tells the level sampled. Each level's means are whole numbers where low + high
+// is even.
+std::vector<uint8_t> checkers(uint32_t side, uint8_t low, uint8_t high, const uint32_t (&periods)[3]) {
+    std::vector<uint8_t> out(size_t{side} * side * 4);
+    for (uint32_t y = 0; y < side; ++y)
+        for (uint32_t x = 0; x < side; ++x) {
+            uint8_t* t = &out[(size_t{y} * side + x) * 4];
+            for (uint32_t c = 0; c < 3; ++c)
+                t[c] = ((x / periods[c] + y / periods[c]) & 1) ? high : low;
+            t[3] = 0xff;
+        }
+    return out;
+}
+
+// GX's RGBA8 of side x side texels: 4 x 4 tiles, each its alphas and reds, then its greens and blues.
+std::vector<uint8_t> gx_rgba8(const std::vector<uint8_t>& texels, uint32_t side) {
+    std::vector<uint8_t> out(texels.size());
+    size_t at = 0;
+    for (uint32_t ty = 0; ty < side; ty += 4)
+        for (uint32_t tx = 0; tx < side; tx += 4, at += 64)
+            for (uint32_t i = 0; i < 16; ++i) {
+                const uint8_t* t = &texels[(size_t{ty + i / 4} * side + tx + i % 4) * 4];
+                out[at + 2 * i] = t[3];
+                out[at + 2 * i + 1] = t[0];
+                out[at + 32 + 2 * i] = t[1];
+                out[at + 32 + 2 * i + 1] = t[2];
+            }
+    return out;
+}
+
+// Every level of a side x side RGBA8 image, each texel the rounded mean of the four above it.
+std::vector<uint8_t> mean_chain(const std::vector<uint8_t>& texels, uint32_t side, uint32_t* levels) {
+    std::vector<uint8_t> out = texels;
+    *levels = 1;
+    size_t from = 0;
+    for (uint32_t s = side; s > 1; s /= 2, ++*levels) {
+        const uint32_t half = s / 2;
+        const size_t to = out.size();
+        out.resize(to + size_t{half} * half * 4);
+        for (uint32_t y = 0; y < half; ++y)
+            for (uint32_t x = 0; x < half; ++x)
+                for (size_t c = 0; c < 4; ++c) {
+                    const auto at = [&](uint32_t xx, uint32_t yy) {
+                        return uint32_t{out[from + (size_t{yy} * s + xx) * 4 + c]};
+                    };
+                    out[to + (size_t{y} * half + x) * 4 + c] =
+                        static_cast<uint8_t>((at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) +
+                                              at(2 * x + 1, 2 * y + 1) + 2) /
+                                             4);
+                }
+        from = to;
+    }
+    return out;
+}
+
+// A texture made with every level of a side x side RGBA8 image by the mean.
+sl_texture mean_texture(const std::vector<uint8_t>& texels, uint32_t side) {
+    uint32_t levels = 0;
+    const std::vector<uint8_t> chain = mean_chain(texels, side, &levels);
+    sl_texture_desc desc{};
+    desc.width = desc.height = side;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.mip_count = levels;
+    desc.data = chain.data();
+    const sl_texture texture = sl_texture_create(&desc);
+    REQUIRE(texture.id != 0);
+    return texture;
+}
+
+// A game's sampling of a texture of one level, repeating: GX's filters without levels, its LOD 0 to 0, and a bias.
+sl_texture_binding game_sampled(sl_texture texture, uint8_t min_filter, uint8_t mag_filter, float bias = 0) {
+    sl_gx_texmap sampling{};
+    sampling.min_filter = min_filter;
+    sampling.mag_filter = mag_filter;
+    sampling.wrap_s = sampling.wrap_t = SL_GX_REPEAT;
+    sampling.lod_bias = bias;
+    sl_texture_binding b{};
+    b.texture = texture;
+    sl_gx_sampler(&sampling, &b.sampler);
+    return b;
+}
+
+// Every level of a texture, repeating, filtered by filter in each and between them, with a bias.
+sl_texture_binding every_level(sl_texture texture, sl_filter filter, float bias = 0) {
+    sl_texture_binding b{};
+    b.texture = texture;
+    b.sampler.wrap_u = b.sampler.wrap_v = SL_WRAP_REPEAT;
+    b.sampler.min_filter = b.sampler.mag_filter = b.sampler.mip_filter = filter;
+    b.sampler.lod_bias = bias;
+    return b;
 }
 
 std::vector<uint8_t> big_endian(const std::vector<uint16_t>& entries) {
@@ -513,4 +708,165 @@ TEST_CASE("gpu gx textures: emu64's tiles sample their texels, through palettes 
         CHECK_EQ(mismatches(c.name, target.draw(b), decoded(t), 32, 16), 0u);
     }
     sl_emu64_textures_destroy(textures);
+}
+
+TEST_CASE("gpu gx textures: generated levels, anisotropy and a LOD bias draw a leaning plane by their rules, and with "
+          "all three off as before") {
+    Library library;
+    Plane plane;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    // 64 x 64, red changing every texel, green every 2 and blue every 4.
+    const uint32_t side = 64;
+    const std::vector<uint8_t> texels = checkers(side, 0, 252, {1, 2, 4});
+    const std::vector<uint8_t> gx = gx_rgba8(texels, side);
+    sl_gx_texture t{};
+    t.format = SL_GX_TF_RGBA8;
+    t.width = t.height = side;
+    t.data = gx.data();
+    t.size = gx.size();
+    REQUIRE(decoded(t) == texels);
+    const sl_texture game = sl_gx_texture_cache_get(cache, &t, 1);
+    REQUIRE(game.id != 0);
+    // The same texels with their levels made by the test.
+    const sl_texture reference = mean_texture(texels, side);
+    const sl_texture_binding linear = game_sampled(game, SL_GX_LINEAR, SL_GX_LINEAR);
+    const sl_texture_binding nearest = game_sampled(game, SL_GX_NEAR, SL_GX_LINEAR);
+    const sl_texture_binding both_nearest = game_sampled(game, SL_GX_NEAR, SL_GX_NEAR);
+    const sl_texture_binding reference_linear = every_level(reference, SL_FILTER_LINEAR);
+    const sl_texture_binding reference_nearest = every_level(reference, SL_FILTER_NEAREST);
+    const auto mipmapped = [] {
+        sl_render_stats s{};
+        sl_render_get_stats(&s);
+        return s.mipmapped;
+    };
+
+    // All three off.
+    const std::vector<uint8_t> off_linear = plane.settled(linear);
+    const std::vector<uint8_t> off_nearest = plane.settled(nearest);
+    const std::vector<uint8_t> off_both_nearest = plane.settled(both_nearest);
+    const std::vector<uint8_t> off_reference = plane.settled(reference_linear);
+    const std::vector<uint8_t> off_reference_nearest = plane.settled(reference_nearest);
+    CHECK_EQ(mipmapped(), 0u);
+
+    // Levels: the texture's, made by the GPU's blit, sample as the test's by the mean; a draw that minifies by nearest
+    // samples the texture itself.
+    REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
+    const std::vector<uint8_t> on_linear = plane.settled(linear);
+    CHECK_EQ(mipmapped(), 1u);
+    CHECK_EQ(differing(on_linear, off_reference, 1), 0u);
+    CHECK(differing(on_linear, off_linear, 1, far_first, far_last) > 0);
+    CHECK_EQ(differing(plane.settled(nearest), off_nearest, 0), 0u);
+    // Off, and on again: the levels made again.
+    REQUIRE_EQ(sl_render_set_mipmaps(0), SL_OK);
+    CHECK_EQ(differing(plane.settled(linear), off_linear, 0), 0u);
+    REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
+    CHECK_EQ(differing(plane.settled(linear), on_linear, 0), 0u);
+    CHECK_EQ(mipmapped(), 2u);
+    REQUIRE_EQ(sl_render_set_mipmaps(0), SL_OK);
+
+    // Anisotropy at 16x: the far part sharper, a sampler with both filters nearest as it was.
+    REQUIRE_EQ(sl_render_set_anisotropy(16), SL_OK);
+    CHECK(differing(plane.settled(reference_linear), off_reference, 1, far_first, far_last) > 0);
+    CHECK(differing(plane.settled(linear), off_linear, 1, far_first, far_last) > 0);
+    CHECK_EQ(differing(plane.settled(both_nearest), off_both_nearest, 0), 0u);
+    CHECK_EQ(differing(plane.settled(reference_nearest), off_reference_nearest, 0), 0u);
+    REQUIRE_EQ(sl_render_set_anisotropy(0), SL_OK);
+
+    // A bias of a level, 100 hundredths: the picture of the game's own bias of 1.
+    REQUIRE_EQ(sl_render_set_lod_bias(1), SL_OK);
+    const std::vector<uint8_t> biased = plane.settled(reference_linear);
+    REQUIRE_EQ(sl_render_set_lod_bias(0), SL_OK);
+    CHECK_EQ(differing(biased, plane.settled(every_level(reference, SL_FILTER_LINEAR, 1)), 0), 0u);
+    CHECK(differing(biased, off_reference, 1) > 0);
+
+    // All three off again: as before.
+    CHECK_EQ(differing(plane.settled(linear), off_linear, 0), 0u);
+    CHECK_EQ(differing(plane.settled(nearest), off_nearest, 0), 0u);
+    CHECK_EQ(differing(plane.settled(reference_linear), off_reference, 0), 0u);
+    sl_texture_release(reference);
+    sl_gx_texture_cache_destroy(cache);
+}
+
+TEST_CASE("gpu gx textures: a pack's BC7 replacement of one level is drawn with the levels its load made, and by "
+          "nearest as without them") {
+    const sonar::test::TempDir dir("gpu_gx_texture_levels");
+    const std::string root = dir.str();
+    Library library("GAFE01", root.c_str());
+    Plane plane;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+
+    // A 16 x 16 texture replaced by 64 x 64 texels, a grey checkerboard of 4 x 4 squares, one color a BC7 block, so
+    // each made level is a checkerboard of two colors, or one, as BC7 holds exactly.
+    Bytes bytes(0x1e7e15);
+    const std::vector<uint8_t> texels = bytes.take(sl_gx_texture_size(SL_GX_TF_RGBA8, 16, 16));
+    sl_gx_texture t{};
+    t.format = SL_GX_TF_RGBA8;
+    t.width = t.height = 16;
+    t.data = texels.data();
+    t.size = texels.size();
+    const std::vector<uint8_t> replacement = checkers(size, 1, 253, {4, 4, 4});
+    std::string blocks;
+    for (uint32_t by = 0; by < size; by += 4)
+        for (uint32_t bx = 0; bx < size; bx += 4)
+            bc7_solid(&replacement[(size_t{by} * size + bx) * 4], &blocks);
+    sonar::test::DdsFile f;
+    f.width = f.height = size;
+    f.fourcc = sonar::test::dds_fourcc("DX10");
+    f.dxgi = 98;
+    f.texels = blocks;
+    sonar::test::write_host_file(dir / ("textures/GAFE01/" + pack_name(t) + ".dds").c_str(), f.bytes());
+    const sl_texture reference = mean_texture(replacement, size);
+
+    const sl_texture game = sl_gx_texture_cache_get(cache, &t, 1);
+    REQUIRE(game.id != 0);
+    REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(sl_texture_pack_generation() != 0);
+    // Draws the texture as the cache finds it again until its replacement is handed over `replaced` times, `made`
+    // of them with levels.
+    const auto loaded = [&](uint64_t replaced, uint64_t made) {
+        sl_render_stats s{};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < until) {
+            sl_gx_texture_cache_frame(cache);
+            const sl_texture found = sl_gx_texture_cache_get(cache, &t, 1);
+            CHECK_EQ(found.id, game.id);
+            plane.draw(game_sampled(found, SL_GX_LINEAR, SL_GX_LINEAR));
+            sl_render_get_stats(&s);
+            if (s.pack_textures_replaced == replaced && s.pack_mipmapped == made)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK_EQ(s.pack_textures_replaced, replaced);
+        CHECK_EQ(s.pack_mipmapped, made);
+        CHECK_EQ(s.pack_loads_refused, 0u);
+    };
+    const sl_texture_binding linear = game_sampled(game, SL_GX_LINEAR, SL_GX_LINEAR);
+    const sl_texture_binding nearest = game_sampled(game, SL_GX_NEAR, SL_GX_LINEAR);
+
+    // Without levels.
+    loaded(1, 0);
+    const std::vector<uint8_t> one_level = plane.settled(linear);
+    const std::vector<uint8_t> one_level_nearest = plane.settled(nearest);
+
+    // With them, loaded again: as the test's by the mean, past the encoder's error; by nearest, the same first level.
+    REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
+    loaded(2, 1);
+    const std::vector<uint8_t> levels = plane.settled(linear);
+    int most = 0;
+    CHECK_EQ(differing(levels, plane.settled(every_level(reference, SL_FILTER_LINEAR)), 1, 0, size, &most), 0u);
+    std::fprintf(stderr, "  the pack's made levels drawn: %d at most from the mean's\n", most);
+    CHECK(differing(levels, one_level, 1, far_first, far_last) > 0);
+    CHECK_EQ(differing(plane.settled(nearest), one_level_nearest, 0), 0u);
+
+    // Off: loaded again without them.
+    REQUIRE_EQ(sl_render_set_mipmaps(0), SL_OK);
+    loaded(3, 1);
+    CHECK_EQ(differing(plane.settled(linear), one_level, 0), 0u);
+    sl_texture_release(reference);
+    sl_gx_texture_cache_destroy(cache);
 }

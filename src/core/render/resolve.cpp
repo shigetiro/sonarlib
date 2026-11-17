@@ -534,6 +534,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     if (const WindowSystem* windows = window_system(); windows)
         (void)windows->followed_texture_packs(&packs);
     packs_.set(packs && !packs_held_off_.load(std::memory_order_relaxed));
+    apply_texture_detail();
     // The older frame, replaced once before any present showed it: this is the last present that can run its copies
     // (rendering.md, Copies). Drawn into the target the present fitted, as its own present would have drawn it, and
     // before the match, which leaves the presenter's state as it was.

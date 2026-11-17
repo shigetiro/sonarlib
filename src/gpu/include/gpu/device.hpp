@@ -130,6 +130,11 @@ class Device {
 
     // Copies a region between textures, scaling and converting formats, outside any pass. False when invalid.
     bool blit(CommandBuffer* cmd, const BlitDesc& desc);
+    // Makes each level of a 2D texture past the first from the one above, by a linear blit, each side halved down
+    // to 1, outside any pass. The texture needs more than one level, sampler and color target usage and an
+    // uncompressed color format. False, recording nothing, when invalid. One blit a level, not SDL_GPU's own
+    // generation, whose Vulkan backend gives a side 0 past a narrow texture's last level (SDL 3.4.18).
+    bool generate_mipmaps(CommandBuffer* cmd, Texture* texture);
 
     // ---- Copy passes ------------------------------------------------------------------------------------------------
 

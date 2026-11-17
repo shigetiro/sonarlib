@@ -228,13 +228,13 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
 
    For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen,
    sonar.video.render_scale, sonar.video.dynamic_resolution, sonar.video.supersampling, sonar.video.msaa,
-   sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.texture_packs, sonar.video.ui_scale,
-   sonar.video.safe_area and the post chain's four,
+   sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.texture_packs, sonar.video.mipmaps,
+   sonar.video.anisotropy, sonar.video.lod_bias, sonar.video.ui_scale, sonar.video.safe_area and the post chain's four,
    sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply,
    for the GPU sink to follow: the next sl_render_present makes the main target again when the size, widescreen,
    the render scale, supersampling or the samples ask for another, times the GPU against the window's frame or
    stops, draws with specialized shaders or without and in GX's steps or floats, turns texture packs on or off,
-   places the game's 2D by the UI scale and the safe area, and
+   samples textures by the three settings of their detail, places the game's 2D by the UI scale and the safe area, and
    takes the post chain for the windows' presents after it (sl_window_settings_bind). A window with no size, as when
    minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
@@ -314,23 +314,30 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
      sonar.video.texture_packs  bool, off: on, the files of Dolphin's texture packs for the game's ID, in
                               user:textures, replace the textures the game makes through formats/gx's cache, drawn
                               at the textures' sizes (render.h, sl_render_set_texture_packs)
+     sonar.video.mipmaps      bool, off: on, each texture of one level, the game's or a pack's, is drawn with the
+                              rest of its levels, made by the GPU or on a pack's load (render.h,
+                              sl_render_set_mipmaps)
+     sonar.video.anisotropy   choice: off, 2x, 4x, 8x, 16x: the anisotropic filtering of each sampler with a linear
+                              filter (render.h, sl_render_set_anisotropy)
+     sonar.video.lod_bias     int, -200 to 200: hundredths of a level added to each texture's LOD bias, below 0
+                              sharper (render.h, sl_render_set_lod_bias)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, dynamic resolution off, UI scale 100, the safe area 16x9, no antialiasing,
    bilinear, no sharpening, a sharpness of 87, supersampling 1, multisampling off, specialized shaders on, exact
-   materials off and texture packs off;
+   materials off, texture packs off, generated mipmaps off, anisotropy off and a LOD bias of 0;
    values the settings file or the command line hold are adopted. One a port registered first is kept as it registered
    it: the safe area is read by its chosen name, so a port may list other ratios, each side a whole number from 1 to
-   65535, and a name of no such form is read as display; a UI scale outside 50 to 100 is drawn at the nearest of them.
-   Antialiasing, the upscale, sharpening and multisampling are read by their chosen names too, so a port may list fewer
-   modes or counts, in another order or with another default: a name that is no mode or count is read as off, and as
-   bilinear for the upscale. A sharpness outside 1 to 100 and a supersampling outside 1 to 4 are held to the nearest. A
-   sharpness of 87 is 0.87, the nearest percent to the chain's own default, which a 0 in sl_post_desc asks for and no
-   setting does. Interpolation, widescreen, the render scale, dynamic resolution, the UI scale, the safe area, the post
-   chain's four, supersampling, multisampling, specialized shaders and exact materials change what is shown or how
-   it is drawn, never
-   what is simulated: a recording holds none of them, and a replay may set them. A window that is not bound
-   interpolates.
+   65535, and a name of no such form is read as display; a UI scale outside 50 to 100 is drawn at the nearest of them,
+   and a LOD bias outside -200 to 200 at the nearest of them. Antialiasing, the upscale, sharpening, multisampling
+   and anisotropy are read by their chosen names too, so a port may list fewer modes or counts, in another order or
+   with another default: a name that is no mode or count is read as off, and as bilinear for the upscale. A
+   sharpness outside 1 to 100 and a supersampling outside 1 to 4 are held to the nearest. A sharpness of 87 is 0.87,
+   the nearest percent to the chain's own default, which a 0 in sl_post_desc asks for and no setting does.
+   Interpolation, widescreen, the render scale, dynamic resolution, the UI scale, the safe area, the post chain's
+   four, supersampling, multisampling, specialized shaders, exact materials, texture packs and the textures' detail
+   change what is shown or how it is drawn, never what is simulated: a recording holds none of them, and a replay may
+   set them. A window that is not bound interpolates.
 
    Every call binds the window, replacing any window bound before, and applies the first four settings' values in
    effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
@@ -396,6 +403,10 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    frame recorded it, as sl_render_set_exact_materials would set it. Off, the native shaders compute in floats; the
    frame that applies a change asked for the other choice's pipelines, so the general shader draws it, and the next
    waits for or draws by the native pipelines of the choice. Pipelines made for either choice stay made.
+   Texture packs and the textures' detail follow the same way: each sl_render_present takes sonar.video.texture_packs,
+   sonar.video.mipmaps, sonar.video.anisotropy and sonar.video.lod_bias as the window's frame recorded them, as
+   sl_render_set_texture_packs, sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias would
+   set them, and draws prepared before a change of the detail are prepared again with it.
    The post chain follows too: each sl_render_present takes it from sonar.video.antialiasing, sonar.video.upscale,
    sonar.video.sharpen and sonar.video.sharpness as the window's frame recorded them, as sl_render_set_post would,
    for the windows' presents after it. The chain is the sink's, not a window's: every window that shows the main
@@ -416,7 +427,8 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    window's image from its first frame, B8G8R8A8 on the desktop's GPUs, made again as at a change of samples; a
    virtual window's image takes the format a swapchain takes on the device. None of this changes a pixel shown.
    Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_specialized_shaders,
-   sl_render_set_exact_materials, sl_render_set_dynamic_resolution, sl_render_set_ui_scale, sl_render_set_safe_area
+   sl_render_set_exact_materials, sl_render_set_texture_packs, sl_render_set_mipmaps, sl_render_set_anisotropy,
+   sl_render_set_lod_bias, sl_render_set_dynamic_resolution, sl_render_set_ui_scale, sl_render_set_safe_area
    and sl_render_set_post return SL_ERROR_BUSY, and sl_render_set_draw_scale does while
    sonar.video.dynamic_resolution is on. Afterwards the sink keeps what it followed last, the count and the switches
    with the rest, and the calls work again: sl_render_set_post replaces the chain whole, supersampling's averaging

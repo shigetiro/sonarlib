@@ -514,6 +514,59 @@ TEST_CASE("texture packs: loads, their _mip files, and the files refused") {
     CHECK_EQ(s.pack_textures_replaced, 3u);
 }
 
+TEST_CASE("texture packs: generated mipmaps give a replacement of one level the rest, on its load's worker") {
+    Packs packs("texture_pack_levels", "GAFE01");
+    packs.file("GAFE01/tex1_one_6.dds", rgba_dds(16, 16));
+    packs.file("GAFE01/tex1_mips_6.dds", rgba_dds(16, 16));
+    packs.file("GAFE01/tex1_mips_6_mip1.dds", rgba_dds(8, 8));
+    DdsFile bc1 = block_file(8, 8, "DXT1");
+    bc1.texels = blocks(4, 8);
+    packs.file("GAFE01/tex1_bc1_6.dds", bc1.bytes());
+    REQUIRE(packs.on());
+
+    // The setting applies at a present, where the packs' generation changes so their replacements load again.
+    const auto present = [] {
+        submit();
+        sl_resolved_frame r{};
+        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    };
+    const uint64_t without = sl_texture_pack_generation();
+    REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
+    CHECK_EQ(sl_texture_pack_generation(), without);
+    present();
+    const uint64_t with = sl_texture_pack_generation();
+    CHECK(with != 0);
+    CHECK(with != without);
+
+    // One level of RGBA8 gets every level down to 1 x 1; a file with its own levels is kept as it is; BC1 becomes BC7.
+    uint64_t replaced = 0, cached = 0;
+    const auto settle = [&](const char* name, uint64_t bytes) {
+        make(name);
+        ++replaced;
+        CHECK(submit_until([&](const sl_render_stats& s) { return s.pack_textures_replaced == replaced; }));
+        cached += bytes;
+        CHECK_EQ(stats().pack_cached_bytes, cached);
+    };
+    settle("tex1_one_6", (16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) * 4);
+    CHECK_EQ(stats().pack_mipmapped, 1u);
+    settle("tex1_mips_6", (16 * 16 + 8 * 8) * 4);
+    CHECK_EQ(stats().pack_mipmapped, 1u);
+    settle("tex1_bc1_6", (4 + 1 + 1 + 1) * 16);
+    CHECK_EQ(stats().pack_mipmapped, 2u);
+    CHECK_EQ(stats().pack_loads_refused, 0u);
+    CHECK_EQ(stats().mipmapped, 0u); // the null sink makes none for the game's own textures
+
+    // Off: the generation changes again, and a replacement loads as its file holds it.
+    REQUIRE_EQ(sl_render_set_mipmaps(0), SL_OK);
+    present();
+    CHECK(sl_texture_pack_generation() != with);
+    CHECK(sl_texture_pack_generation() != 0);
+    const uint64_t loads = stats().pack_loads;
+    make("tex1_one_6");
+    CHECK(submit_until([&](const sl_render_stats& s) { return s.pack_loads == loads + 1; }));
+    CHECK_EQ(stats().pack_mipmapped, 2u);
+}
+
 #if SONAR_TEST_PNG
 TEST_CASE("texture packs: PNG files, and _mip files of PNG") {
     Packs packs("texture_pack_png", "GAFE01");

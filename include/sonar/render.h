@@ -1590,6 +1590,10 @@ typedef struct sl_render_stats {
     uint64_t pack_wait_frames;
     uint32_t pack_wait_most;
     uint64_t pack_cached_bytes; /* the loaded replacements kept, at most 256 MiB past the frame's */
+    /* Generated mipmaps (sl_render_set_mipmaps): the game's textures of one level the GPU sink gave the rest, 0 on the
+       null sink, and the pack loads given them on their workers, on every sink. */
+    uint64_t mipmapped;
+    uint64_t pack_mipmapped;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1717,6 +1721,33 @@ SL_API sl_result sl_render_set_exact_materials(int on);
    display's settings (goldens.h). SL_ERROR_BUSY while the target follows a window, whose sonar.video.texture_packs
    sets it (sl_window_settings_bind, window.h); SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_texture_packs(int on);
+/* The textures' detail (rendering.md, Texture detail): each off at sl_render_init, and with each off nothing a frame
+   draws changes. They change what is shown, never what is simulated: frames and their hashes do not change.
+   Goldens hold all three off while they run but for a display's settings (goldens.h). Each applies from the next
+   sl_render_present, where draws prepared before are prepared again; SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.mipmaps, anisotropy and lod_bias set them (sl_window_settings_bind, window.h);
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread.
+
+   Generated mipmaps, on or off. On, a texture of one level that is not a copy target, has a side longer than 1 and
+   is held uncompressed in a format the device draws into (RGBA8, R8, RG8 or B5G6R5) is drawn with every level down
+   to 1 x 1, made on the GPU from its first by a linear blit each: from the frame submitted after it is made or the
+   setting turns on, at most 8 MiB of levels a frame past the first texture. A texture pack's replacement of one
+   level is given its levels on its load's worker, each texel the rounded mean of the four above it, RGBA8 staying
+   RGBA8 and BC1, BC2, BC3 and BC7 becoming BC7, its first level's bytes kept from a BC7 file. A draw that minifies
+   one by a linear filter samples every level by a linear level filter; one that minifies by nearest samples the
+   first level alone. A change while a pack is in use changes sl_texture_pack_generation, so its replacements load
+   again. Off, every texture is drawn as it is again. */
+SL_API sl_result sl_render_set_mipmaps(int on);
+/* Anisotropic filtering: 0 or 1 off, or 2, 4, 8 or 16 samples. On, each sampler a draw uses whose minifying or
+   magnifying filter is linear is made with both linear, its level filter linear unless the draw samples a first
+   level alone, and the device's anisotropy at that count; one with both filters nearest stays as it is.
+   SL_ERROR_INVALID_ARGUMENT for another count. */
+SL_API sl_result sl_render_set_anisotropy(uint32_t samples);
+/* A LOD bias in levels, -2 to 2, 0 at sl_render_init, a negative one sharper: added to each texture's own bias
+   (sl_sampler_desc.lod_bias) in the shader. A combiner draw whose bias then passes +-2 samples every read by its
+   gradients, as one whose own bias passes it. Kept in hundredths of a level, rounded to nearest.
+   SL_ERROR_INVALID_ARGUMENT for a bias that is not finite or is past +-2. */
+SL_API sl_result sl_render_set_lod_bias(float levels);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

@@ -122,6 +122,15 @@ struct Texture {
     }
 };
 
+// The textures' detail (rendering.md, Texture detail): levels made for textures of one level, the anisotropy,
+// 0 for off or 2 to 16, and a bias added to each texture's own, in hundredths of a level from -200 to 200.
+struct TextureDetail {
+    bool mipmaps = false;
+    uint8_t anisotropy = 0;
+    int16_t lod_bias = 0;
+    bool operator==(const TextureDetail&) const = default;
+};
+
 struct Material {
     sl_blend blend = SL_BLEND_OPAQUE;
     sl_cull cull = SL_CULL_BACK;
@@ -197,11 +206,17 @@ class RenderSink {
     // samples (can_sample): drawn in its place, with its own channels whatever the texture's format, from a present
     // after the call, at the texture's size, until the texture is destroyed or textures_unreplaced. data as
     // texture_created's. At most once a texture between two textures_unreplaced.
-    virtual void texture_replaced(uint32_t id, const Texture& replacement, const void* data) {
+    // levels_made: the pack loader made the replacement's levels past its first (TexturePacks::set_levels), drawn
+    // by the texture detail's rules for made levels (set_texture_detail).
+    virtual void texture_replaced(uint32_t id, const Texture& replacement, const void* data, bool levels_made) {
         (void)id;
         (void)replacement;
         (void)data;
+        (void)levels_made;
     }
+    // An alive texture given an entry that no replacement takes the place of: its load failed or was refused, or a
+    // look-up after a change of packs found none. The sink may then give it made levels. Game thread.
+    virtual void texture_kept(uint32_t id) { (void)id; }
     // The texture packs in use changed: every replacement handed over so far stops being drawn, from a frame
     // submitted after the call, and those not yet in place never are.
     virtual void textures_unreplaced() {}
@@ -321,6 +336,9 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: the textures' detail, sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias
+    // or the followed window's, applied at once; called at each present with what it asks, the same mostly.
+    virtual void set_texture_detail(const TextureDetail& detail) { (void)detail; }
     // Main thread: sl_render_set_exact_materials, applied at once.
     virtual sl_result set_exact_materials(bool on) {
         (void)on;

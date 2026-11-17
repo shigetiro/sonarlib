@@ -113,6 +113,9 @@ constexpr const char* msaa = "sonar.video.msaa";
 constexpr const char* specialized_shaders = "sonar.video.specialized_shaders";
 constexpr const char* exact_materials = "sonar.video.exact_materials";
 constexpr const char* texture_packs = "sonar.video.texture_packs";
+constexpr const char* mipmaps = "sonar.video.mipmaps";
+constexpr const char* anisotropy = "sonar.video.anisotropy";
+constexpr const char* lod_bias = "sonar.video.lod_bias";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -150,6 +153,12 @@ constexpr const char* msaa_names[] = {"off", "2x", "4x", "8x"};
 constexpr uint32_t msaa_samples[] = {1, 2, 4, 8};
 constexpr uint32_t msaa_count = std::size(msaa_names);
 static_assert(std::size(msaa_samples) == msaa_count);
+// sonar.video.anisotropy's, read by name, and the samples each is, 0 off: the first its default.
+constexpr const char* anisotropy_names[] = {"off", "2x", "4x", "8x", "16x"};
+constexpr uint32_t anisotropy_samples[] = {0, 2, 4, 8, 16};
+constexpr uint32_t anisotropy_count = std::size(anisotropy_names);
+static_assert(std::size(anisotropy_samples) == anisotropy_count);
+constexpr int64_t max_lod_bias = 200; // sonar.video.lod_bias's, in hundredths of a level either way
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -352,12 +361,37 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::texture_packs).id)
+    if (!sl_settings_find(video_key::texture_packs).id) {
+        const sl_result result =
+            register_bool(video_key::texture_packs, "Texture packs",
+                          "Draws the game's textures from Dolphin texture packs in the textures folder, where one "
+                          "holds them; off draws the original textures",
+                          false);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::mipmaps).id) {
+        const sl_result result = register_bool(
+            video_key::mipmaps, "Generated mipmaps",
+            "Gives each texture made without smaller levels, the game's or a pack's, the rest of them, which far and "
+            "slanted surfaces are drawn from: less shimmer, and less for the GPU to read; off draws them as they are",
+            false);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::anisotropy).id) {
+        const sl_result result =
+            register_choice(video_key::anisotropy, "Anisotropic filtering", anisotropy_names, anisotropy_count, 0,
+                            "Keeps textures sharp on surfaces seen at a slant, with up to this many samples a pixel");
+        if (result != SL_OK)
+            return result;
+    }
+    if (sl_settings_find(video_key::lod_bias).id)
         return SL_OK;
-    return register_bool(video_key::texture_packs, "Texture packs",
-                         "Draws the game's textures from Dolphin texture packs in the textures folder, where one holds "
-                         "them; off draws the original textures",
-                         false);
+    return register_int(video_key::lod_bias, "LOD bias",
+                        "Moves which of a texture's levels is drawn, in hundredths of a level: below 0 sharper, "
+                        "above 0 softer",
+                        0, -max_lod_bias, max_lod_bias);
 }
 
 // A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
@@ -1143,7 +1177,10 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::msaa)) ||
              same(setting, sl_settings_find(video_key::specialized_shaders)) ||
              same(setting, sl_settings_find(video_key::exact_materials)) ||
-             same(setting, sl_settings_find(video_key::texture_packs)))
+             same(setting, sl_settings_find(video_key::texture_packs)) ||
+             same(setting, sl_settings_find(video_key::mipmaps)) ||
+             same(setting, sl_settings_find(video_key::anisotropy)) ||
+             same(setting, sl_settings_find(video_key::lod_bias)))
         apply_video_picture();
 }
 
@@ -1225,6 +1262,14 @@ void WindowSystem::apply_video_picture() {
     exact_materials_ = exact.id && sl_settings_get_bool(exact) != 0;
     const sl_setting packs = sl_settings_find(video_key::texture_packs);
     texture_packs_ = packs.id && sl_settings_get_bool(packs) != 0;
+    const sl_setting mipmaps = sl_settings_find(video_key::mipmaps);
+    mipmaps_ = mipmaps.id && sl_settings_get_bool(mipmaps) != 0;
+    anisotropy_ =
+        anisotropy_samples[read_choice(sl_settings_find(video_key::anisotropy), anisotropy_names, anisotropy_count)];
+    // A port that registered it first may give it another range.
+    const sl_setting bias = sl_settings_find(video_key::lod_bias);
+    lod_bias_ =
+        bias.id ? static_cast<int32_t>(std::clamp<int64_t>(sl_settings_get_int(bias), -max_lod_bias, max_lod_bias)) : 0;
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1290,6 +1335,9 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.specialized_shaders = specialized_shaders_;
         followed_.exact_materials = exact_materials_;
         followed_.texture_packs = texture_packs_;
+        followed_.mipmaps = mipmaps_;
+        followed_.anisotropy = anisotropy_;
+        followed_.lod_bias = lod_bias_;
         // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
         // a tick's, as each frame then waits for one.
         followed_.dynamic_resolution_ns =

@@ -59,6 +59,7 @@ set(SONAR_SHADERS_DXIL AUTO CACHE STRING
 set_property(CACHE SONAR_SHADERS_DXIL PROPERTY STRINGS AUTO ON OFF)
 
 find_package(Threads REQUIRED)
+include(SonarBasisu)
 if(SONAR_WITH_SDL3)
     include(SonarSdl3)
 endif()

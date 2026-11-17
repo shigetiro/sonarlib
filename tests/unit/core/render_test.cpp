@@ -4,7 +4,9 @@
 #include "render/dynamic_resolution.hpp"
 #include "render/place.hpp"
 #include "render/render.hpp"
+#include "render/sampler_key.hpp"
 #include "render/texture_convert.hpp"
+#include "render/texture_levels.hpp"
 
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
@@ -1674,6 +1676,272 @@ TEST_CASE("RGB565 and BC1 convert to RGBA8 for GPUs that cannot sample them") {
     CHECK_EQ(out[3 * 4 + 0], 255);
     CHECK_EQ(out[4 * 4 + 0], 0);
     CHECK_EQ(out[5 * 4 + 1], 255);
+}
+
+TEST_CASE("BC2 and BC3 convert to RGBA8 for a pack's levels") {
+    using sonar::render::bc2_to_rgba8;
+    using sonar::render::bc3_to_rgba8;
+    uint8_t out[16 * 4] = {};
+    // Blue then red, the first smaller, which BC1 would read as three colors: BC2 has four. Alphas 0, 1, 8 and 15
+    // widened by 17 along row 0, the rest 0.
+    const uint8_t bc2[16] = {0x10, 0xf8, 0, 0, 0, 0, 0, 0, 0x1f, 0x00, 0x00, 0xf8, 0xe4, 0, 0, 0};
+    bc2_to_rgba8(bc2, 4, 4, out);
+    const uint8_t row2[16] = {0, 0, 255, 0, 255, 0, 0, 17, 85, 0, 170, 136, 170, 0, 85, 255};
+    CHECK(std::memcmp(out, row2, sizeof row2) == 0);
+    const uint8_t blue_clear[4] = {0, 0, 255, 0};
+    CHECK(std::memcmp(out + 4 * 4, blue_clear, 4) == 0);
+
+    // Alpha 255 then 0, the first larger: the six others a seventh apart, rounded. Texels 0 to 7 take indices 0 to 7,
+    // the rest index 0; the color is green throughout.
+    const uint8_t seven[16] = {255, 0, 0x88, 0xc6, 0xfa, 0, 0, 0, 0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0};
+    bc3_to_rgba8(seven, 4, 4, out);
+    const uint8_t alphas7[16] = {255, 0, 219, 182, 146, 109, 73, 36, 255, 255, 255, 255, 255, 255, 255, 255};
+    for (uint32_t i = 0; i < 16; ++i) {
+        CHECK_EQ(out[i * 4 + 1], 255);
+        CHECK_EQ(out[i * 4 + 3], alphas7[i]);
+    }
+    // Alpha 0 then 255: the four others a fifth apart, then 0 and 255.
+    const uint8_t five[16] = {0, 255, 0x88, 0xc6, 0xfa, 0, 0, 0, 0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0};
+    bc3_to_rgba8(five, 4, 4, out);
+    const uint8_t alphas5[8] = {0, 255, 51, 102, 153, 204, 0, 255};
+    for (uint32_t i = 0; i < 8; ++i)
+        CHECK_EQ(out[i * 4 + 3], alphas5[i]);
+}
+
+TEST_CASE("a texture's made levels are each texel the rounded mean of the four above it") {
+    using sonar::render::make_levels;
+    // 4 x 4: red steps by 10 along the rows; green has one texel of 1, 2, 3 and 6 in each quarter, so the means of
+    // 0.25, 0.5, 0.75 and 1.5 round to 0, 1, 1 and 2; alpha is 0, 85, 170 and 255 across.
+    sonar::Vector<uint8_t> bytes;
+    REQUIRE(bytes.resize(4 * 4 * 4));
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 4; ++x) {
+            uint8_t* t = bytes.data() + (y * 4 + x) * 4;
+            t[0] = static_cast<uint8_t>(10 * (y * 4 + x));
+            t[1] = 0;
+            t[2] = 255;
+            t[3] = static_cast<uint8_t>(85 * x);
+        }
+    bytes[(0 * 4 + 0) * 4 + 1] = 1;
+    bytes[(0 * 4 + 2) * 4 + 1] = 2;
+    bytes[(2 * 4 + 0) * 4 + 1] = 3;
+    bytes[(2 * 4 + 2) * 4 + 1] = 6;
+    sl_texture_format format = SL_TEXTURE_RGBA8;
+    uint32_t levels = 0;
+    REQUIRE(make_levels(&format, 4, 4, &bytes, &levels));
+    CHECK_EQ(format, SL_TEXTURE_RGBA8);
+    CHECK_EQ(levels, 3u);
+    REQUIRE_EQ(bytes.size(), size_t{(16 + 4 + 1) * 4});
+    const uint8_t first_texel[4] = {0, 1, 255, 0};
+    CHECK(std::memcmp(bytes.data(), first_texel, 4) == 0); // the first level is kept
+    const uint8_t second[16] = {25, 0, 255, 43, 45, 1, 255, 213, 105, 1, 255, 43, 125, 2, 255, 213};
+    CHECK(std::memcmp(bytes.data() + 64, second, sizeof second) == 0);
+    const uint8_t third[4] = {75, 1, 255, 128};
+    CHECK(std::memcmp(bytes.data() + 80, third, sizeof third) == 0);
+
+    // 3 x 5 halves to 1 x 2, the third column and fifth row left out, then to 1 x 1, its one column read twice.
+    REQUIRE(bytes.resize(3 * 5 * 4));
+    for (uint32_t y = 0; y < 5; ++y)
+        for (uint32_t x = 0; x < 3; ++x) {
+            uint8_t* t = bytes.data() + (y * 3 + x) * 4;
+            t[0] = static_cast<uint8_t>(10 * x + 50 * y);
+            t[1] = t[2] = t[3] = 255;
+        }
+    REQUIRE(make_levels(&format, 3, 5, &bytes, &levels));
+    CHECK_EQ(levels, 3u);
+    REQUIRE_EQ(bytes.size(), size_t{(15 + 2 + 1) * 4});
+    CHECK_EQ(bytes[60], 30);
+    CHECK_EQ(bytes[64], 130);
+    CHECK_EQ(bytes[68], 80);
+    CHECK_EQ(bytes[71], 255);
+
+    // 8 x 1: its one row read twice, down to 1 x 1.
+    const uint8_t row[8] = {0, 3, 10, 20, 30, 41, 100, 255};
+    REQUIRE(bytes.resize(8 * 4));
+    for (uint32_t x = 0; x < 8; ++x) {
+        uint8_t* t = bytes.data() + x * 4;
+        t[0] = row[x];
+        t[1] = t[2] = t[3] = 0;
+    }
+    REQUIRE(make_levels(&format, 8, 1, &bytes, &levels));
+    CHECK_EQ(levels, 4u);
+    REQUIRE_EQ(bytes.size(), size_t{(8 + 4 + 2 + 1) * 4});
+    const uint8_t reds[7] = {2, 15, 36, 178, 9, 107, 58};
+    for (uint32_t i = 0; i < 7; ++i)
+        CHECK_EQ(bytes[(8 + i) * 4], reds[i]);
+
+    // Refused, the bytes as they were: another format, both sides 1, and too few bytes.
+    REQUIRE(bytes.resize(16));
+    format = SL_TEXTURE_R8;
+    CHECK(!make_levels(&format, 4, 4, &bytes, &levels));
+    format = SL_TEXTURE_RGBA8;
+    CHECK(!make_levels(&format, 1, 1, &bytes, &levels));
+    CHECK(!make_levels(&format, 4, 2, &bytes, &levels));
+    CHECK_EQ(bytes.size(), size_t{16});
+    CHECK_EQ(format, SL_TEXTURE_RGBA8);
+}
+
+TEST_CASE("a block texture's made levels are BC7, a BC7 file's first level kept") {
+    using sonar::render::bc1_to_rgba8;
+    using sonar::render::bc7_to_rgba8;
+    using sonar::render::halve_rgba8;
+    using sonar::render::make_levels;
+    using sonar::render::rgba8_to_bc7;
+    // An 8 x 8 gradient along one line of colors, as BC7 holds a block best, encoded to stand for a pack's file.
+    uint8_t rgba[8 * 8 * 4];
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; ++x) {
+            uint8_t* t = rgba + (y * 8 + x) * 4;
+            t[0] = static_cast<uint8_t>(16 * (x + y));
+            t[1] = static_cast<uint8_t>(255 - 16 * (x + y));
+            t[2] = static_cast<uint8_t>(128 + 8 * (x + y));
+            t[3] = 255;
+        }
+    uint8_t file[4 * 16];
+    rgba8_to_bc7(rgba, 8, 8, file);
+    sonar::Vector<uint8_t> bytes;
+    REQUIRE(bytes.resize(sizeof file));
+    std::memcpy(bytes.data(), file, sizeof file);
+    sl_texture_format format = SL_TEXTURE_BC7;
+    uint32_t levels = 0;
+    REQUIRE(make_levels(&format, 8, 8, &bytes, &levels));
+    CHECK_EQ(format, SL_TEXTURE_BC7);
+    CHECK_EQ(levels, 4u);
+    REQUIRE_EQ(bytes.size(), size_t{(4 + 1 + 1 + 1) * 16});
+    CHECK(std::memcmp(bytes.data(), file, sizeof file) == 0);
+    // Each made level decodes to within 8 of the rounded means of the file's decoded first level: about half the
+    // step between BC7's 16 weights across these colors.
+    uint8_t chain[(64 + 16 + 4 + 1) * 4], made[64 * 4];
+    bc7_to_rgba8(file, 8, 8, chain);
+    uint8_t* level = chain;
+    const uint8_t* blocks = bytes.data() + sizeof file;
+    for (uint32_t l = 1, side = 8; l < 4; ++l, side /= 2) {
+        uint8_t* next = level + side * side * 4;
+        halve_rgba8(level, side, side, next);
+        bc7_to_rgba8(blocks, side / 2, side / 2, made);
+        int worst = 0;
+        for (uint32_t i = 0; i < side / 2 * side / 2 * 4; ++i)
+            worst = std::max(worst, std::abs(int{made[i]} - int{next[i]}));
+        CHECK(worst <= 8);
+        level = next;
+        blocks += 16;
+    }
+
+    // BC1 becomes BC7 throughout: a 4 x 4 block of one color stays that color at every level, as BC7 holds any one
+    // color exactly.
+    const uint8_t bc1[8] = {0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0}; // red
+    REQUIRE(bytes.resize(sizeof bc1));
+    std::memcpy(bytes.data(), bc1, sizeof bc1);
+    format = SL_TEXTURE_BC1;
+    REQUIRE(make_levels(&format, 4, 4, &bytes, &levels));
+    CHECK_EQ(format, SL_TEXTURE_BC7);
+    CHECK_EQ(levels, 3u);
+    REQUIRE_EQ(bytes.size(), size_t{3 * 16});
+    uint8_t red[16 * 4];
+    bc1_to_rgba8(bc1, 4, 4, red);
+    for (uint32_t l = 0, side = 4; l < 3; ++l, side /= 2) {
+        bc7_to_rgba8(bytes.data() + l * 16, side, side, made);
+        CHECK(std::memcmp(made, red, size_t{side} * side * 4) == 0);
+    }
+}
+
+TEST_CASE("the textures' detail changes a draw's sampler and bias by its rules") {
+    using namespace sonar::render;
+    const auto key = [](sl_filter min, sl_filter mag, sl_filter mip, float min_lod = 0.0f, float max_lod = 0.0f) {
+        sl_sampler_desc desc{};
+        desc.wrap_u = SL_WRAP_CLAMP;
+        desc.wrap_v = SL_WRAP_MIRROR;
+        desc.min_filter = min;
+        desc.mag_filter = mag;
+        desc.mip_filter = mip;
+        desc.min_lod = min_lod;
+        desc.max_lod = max_lod;
+        return sampler_key(desc);
+    };
+    const sl_filter filters[] = {SL_FILTER_LINEAR, SL_FILTER_NEAREST};
+    const uint32_t stand_ins[] = {stand_in_none, stand_in_pack, stand_in_pack_levels, stand_in_levels};
+    // Off, every sampler is the game's.
+    for (const sl_filter min : filters)
+        for (const sl_filter mag : filters)
+            for (const sl_filter mip : filters)
+                for (const float max_lod : {0.0f, 0.25f, 3.0f}) {
+                    const SamplerKey game = key(min, mag, mip, 0.0f, max_lod);
+                    for (const uint32_t anisotropy : {0u, 1u})
+                        for (const uint32_t stand_in : {stand_in_none, stand_in_pack})
+                            CHECK(detail_key(game, stand_in, anisotropy) == game);
+                    // Made levels with a nearest minifying filter: a game texture's first level alone, as the game's.
+                    if (min == SL_FILTER_NEAREST)
+                        CHECK(detail_key(game, stand_in_levels, 0) == game);
+                }
+    // Made levels with a linear minifying filter: every level, by a linear level filter.
+    for (const uint32_t stand_in : {stand_in_levels, stand_in_pack_levels})
+        for (const sl_filter mip : filters) {
+            SamplerKey expected = key(SL_FILTER_LINEAR, SL_FILTER_NEAREST, SL_FILTER_LINEAR);
+            CHECK(detail_key(key(SL_FILTER_LINEAR, SL_FILTER_NEAREST, mip, 0.0f, 0.25f), stand_in, 0) == expected);
+            CHECK(detail_key(key(SL_FILTER_LINEAR, SL_FILTER_NEAREST, mip, 1.0f, 2.0f), stand_in, 0) == expected);
+        }
+    // A pack's made levels with a nearest one: the first level alone, by LOD 0 to 0.25 and a nearest level filter.
+    const SamplerKey pack_first = key(SL_FILTER_NEAREST, SL_FILTER_LINEAR, SL_FILTER_NEAREST, 0.0f, 0.25f);
+    CHECK(detail_key(key(SL_FILTER_NEAREST, SL_FILTER_LINEAR, SL_FILTER_LINEAR), stand_in_pack_levels, 0) ==
+          pack_first);
+
+    // Anisotropy: both filters linear, the level filter linear unless a first level is sampled alone, its count in
+    // the key; none with both filters nearest.
+    for (const uint32_t anisotropy : {2u, 4u, 8u, 16u})
+        for (const uint32_t stand_in : stand_ins) {
+            const SamplerKey nearest = key(SL_FILTER_NEAREST, SL_FILTER_NEAREST, SL_FILTER_NEAREST, 0.0f, 0.25f);
+            if (stand_in != stand_in_pack_levels)
+                CHECK(detail_key(nearest, stand_in, anisotropy) == nearest);
+            for (const float max_lod : {0.0f, 0.75f, 3.0f}) {
+                SamplerKey expected = key(SL_FILTER_LINEAR, SL_FILTER_LINEAR, SL_FILTER_LINEAR, 0.0f, max_lod);
+                expected.anisotropy = static_cast<uint8_t>(anisotropy);
+                if (stand_in == stand_in_levels || stand_in == stand_in_pack_levels)
+                    expected.min_lod = expected.max_lod = 0; // every level
+                CHECK(detail_key(key(SL_FILTER_LINEAR, SL_FILTER_NEAREST, SL_FILTER_NEAREST, 0.0f, max_lod), stand_in,
+                                 anisotropy) == expected);
+            }
+            if (stand_in == stand_in_none || stand_in == stand_in_pack) {
+                SamplerKey first = key(SL_FILTER_LINEAR, SL_FILTER_LINEAR, SL_FILTER_NEAREST, 0.0f, 0.5f);
+                first.anisotropy = static_cast<uint8_t>(anisotropy);
+                CHECK(detail_key(key(SL_FILTER_NEAREST, SL_FILTER_LINEAR, SL_FILTER_NEAREST, 0.0f, 0.5f), stand_in,
+                                 anisotropy) == first);
+            }
+        }
+    SamplerKey pack_anisotropic = key(SL_FILTER_LINEAR, SL_FILTER_LINEAR, SL_FILTER_NEAREST, 0.0f, 0.25f);
+    pack_anisotropic.anisotropy = 16;
+    CHECK(detail_key(key(SL_FILTER_NEAREST, SL_FILTER_LINEAR, SL_FILTER_LINEAR), stand_in_pack_levels, 16) ==
+          pack_anisotropic);
+    // Both nearest stays itself even on a pack's made levels but for which level it reads.
+    CHECK(detail_key(key(SL_FILTER_NEAREST, SL_FILTER_NEAREST, SL_FILTER_LINEAR), stand_in_pack_levels, 16) ==
+          key(SL_FILTER_NEAREST, SL_FILTER_NEAREST, SL_FILTER_NEAREST, 0.0f, 0.25f));
+
+    // The bias: the game's as it is at 0, -0 included, else the hundredths added.
+    CHECK(std::signbit(detail_bias(-0.0f, 0)));
+    CHECK_EQ(detail_bias(0.5f, 0), 0.5f);
+    CHECK_EQ(detail_bias(1.0f, 100), 2.0f);
+    CHECK_EQ(detail_bias(0.25f, -50), -0.25f);
+    CHECK_EQ(detail_bias(-2.0f, -200), -4.0f);
+}
+
+TEST_CASE("the texture detail calls") {
+    CHECK_EQ(sl_render_set_mipmaps(1), SL_ERROR_NOT_INITIALIZED); // stopped
+    CHECK_EQ(sl_render_set_anisotropy(16), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_render_set_lod_bias(1.0f), SL_ERROR_NOT_INITIALIZED);
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The null sink takes them all: a pack's levels are made on its workers whatever the sink.
+    for (const int on : {1, 0})
+        CHECK_EQ(sl_render_set_mipmaps(on), SL_OK);
+    for (const uint32_t samples : {0u, 1u, 2u, 4u, 8u, 16u})
+        CHECK_EQ(sl_render_set_anisotropy(samples), SL_OK);
+    for (const uint32_t samples : {3u, 5u, 6u, 12u, 32u, UINT32_MAX})
+        CHECK_EQ(sl_render_set_anisotropy(samples), SL_ERROR_INVALID_ARGUMENT);
+    for (const float levels : {-2.0f, -0.004f, 0.0f, 1.0f, 2.0f})
+        CHECK_EQ(sl_render_set_lod_bias(levels), SL_OK);
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const float levels : {-2.01f, 2.01f, inf, -inf, std::numeric_limits<float>::quiet_NaN()})
+        CHECK_EQ(sl_render_set_lod_bias(levels), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().mipmapped, 0u); // the null sink gives its textures none
 }
 
 TEST_CASE("a released resource lives until no queued or presented frame can use it") {

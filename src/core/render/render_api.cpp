@@ -118,6 +118,16 @@ void render_hold_texture_packs_off(bool hold) {
         r->hold_texture_packs_off(hold);
 }
 
+void render_hold_texture_detail_off(bool hold) {
+    if (Use r; r)
+        r->hold_texture_detail_off(hold);
+}
+
+void render_take_display_texture_detail() {
+    if (Use r; r)
+        r->take_display_texture_detail();
+}
+
 void render_settle_texture_packs() {
     if (Use r; r)
         r->settle_texture_packs();
@@ -450,6 +460,21 @@ sl_result sl_render_set_exact_materials(int on) {
 sl_result sl_render_set_texture_packs(int on) {
     Use r;
     return r ? r->set_texture_packs(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_mipmaps(int on) {
+    Use r;
+    return r ? r->set_mipmaps(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_anisotropy(uint32_t samples) {
+    Use r;
+    return r ? r->set_anisotropy(samples) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_lod_bias(float levels) {
+    Use r;
+    return r ? r->set_lod_bias(levels) : SL_ERROR_NOT_INITIALIZED;
 }
 
 uint64_t sl_texture_pack_find(const char* const* names, uint32_t count) {

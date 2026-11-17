@@ -147,6 +147,9 @@ class WindowSystem {
         bool specialized_shaders; // sonar.video.specialized_shaders
         bool exact_materials;     // sonar.video.exact_materials
         bool texture_packs;       // sonar.video.texture_packs
+        bool mipmaps;             // sonar.video.mipmaps
+        uint32_t anisotropy;      // sonar.video.anisotropy, read by its chosen name: 0 off, or 2, 4, 8 or 16 samples
+        int32_t lod_bias;         // sonar.video.lod_bias, in hundredths of a level, -200 to 200
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.
         uint64_t dynamic_resolution_ns;
@@ -161,6 +164,25 @@ class WindowSystem {
         if (following_)
             *on = followed_.texture_packs;
         return following_;
+    }
+    // followed() for sonar.video.mipmaps, anisotropy and lod_bias alone, read the same way.
+    bool followed_texture_detail(bool* mipmaps, uint32_t* anisotropy, int32_t* lod_bias) const {
+        if (following_) {
+            *mipmaps = followed_.mipmaps;
+            *anisotropy = followed_.anisotropy;
+            *lod_bias = followed_.lod_bias;
+        }
+        return following_;
+    }
+    // The bound window's sonar.video.mipmaps, anisotropy and lod_bias as its bind read them, before its first
+    // frame_begin too; false with no window bound.
+    bool bound_texture_detail(bool* mipmaps, uint32_t* anisotropy, int32_t* lod_bias) const {
+        if (bound_.id) {
+            *mipmaps = mipmaps_;
+            *anisotropy = anisotropy_;
+            *lod_bias = lod_bias_;
+        }
+        return bound_.id != 0;
     }
     // sl_window_alpha.
     float alpha(sl_window window, uint64_t present_ns) const;
@@ -316,6 +338,9 @@ class WindowSystem {
     bool specialized_shaders_ = true;            // sonar.video.specialized_shaders
     bool exact_materials_ = false;               // sonar.video.exact_materials
     bool texture_packs_ = false;                 // sonar.video.texture_packs
+    bool mipmaps_ = false;                       // sonar.video.mipmaps
+    uint32_t anisotropy_ = 0;                    // sonar.video.anisotropy, as Followed has it
+    int32_t lod_bias_ = 0;                       // sonar.video.lod_bias
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

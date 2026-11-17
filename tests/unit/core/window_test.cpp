@@ -2441,6 +2441,162 @@ TEST_CASE("window: the specialized shaders setting") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the texture settings") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // Two bools, a choice and a number, each off by default.
+    const auto info_of = [](const char* key, sl_setting_type type, const char* label, const char* help) {
+        const sl_setting setting = sl_settings_find(key);
+        REQUIRE(setting.id != 0);
+        sl_setting_info info{};
+        REQUIRE_EQ(sl_settings_get_info(setting, &info), SL_OK);
+        CHECK_EQ(info.type, type);
+        CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+        CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+        CHECK_EQ(std::strcmp(info.label, label), 0);
+        CHECK_EQ(std::strcmp(info.help, help), 0);
+        return info;
+    };
+    info_of("sonar.video.texture_packs", SL_SETTING_BOOL, "Texture packs",
+            "Draws the game's textures from Dolphin texture packs in the textures folder, where one holds them; off "
+            "draws the original textures");
+    info_of("sonar.video.mipmaps", SL_SETTING_BOOL, "Generated mipmaps",
+            "Gives each texture made without smaller levels, the game's or a pack's, the rest of them, which far and "
+            "slanted surfaces are drawn from: less shimmer, and less for the GPU to read; off draws them as they are");
+    const sl_setting_info anisotropy_info =
+        info_of("sonar.video.anisotropy", SL_SETTING_CHOICE, "Anisotropic filtering",
+                "Keeps textures sharp on surfaces seen at a slant, with up to this many samples a pixel");
+    const sl_setting_info bias_info = info_of("sonar.video.lod_bias", SL_SETTING_INT, "LOD bias",
+                                              "Moves which of a texture's levels is drawn, in hundredths of a level: "
+                                              "below 0 sharper, above 0 softer");
+    const sl_setting packs = sl_settings_find("sonar.video.texture_packs");
+    const sl_setting mipmaps = sl_settings_find("sonar.video.mipmaps");
+    const sl_setting anisotropy = sl_settings_find("sonar.video.anisotropy");
+    const sl_setting bias = sl_settings_find("sonar.video.lod_bias");
+    const char* const names[] = {"off", "2x", "4x", "8x", "16x"};
+    const uint32_t samples[] = {0, 2, 4, 8, 16};
+    REQUIRE_EQ(anisotropy_info.choice_count, 5u);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK_EQ(std::strcmp(sl_settings_choice_name(anisotropy, i), names[i]), 0);
+    CHECK_EQ(bias_info.min_int, int64_t{-200});
+    CHECK_EQ(bias_info.max_int, int64_t{200});
+    CHECK_EQ(sl_settings_get_bool(packs), 0);
+    CHECK_EQ(sl_settings_get_bool(mipmaps), 0);
+    CHECK_EQ(sl_settings_get_choice(anisotropy), 0u);
+    CHECK_EQ(sl_settings_get_int(bias), int64_t{0});
+    CHECK_EQ(sl_settings_set_int(bias, 201), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_int(bias, -201), SL_ERROR_INVALID_ARGUMENT);
+
+    // What the bound window's frames record of them for the renderer: all off by default, and a change by the next
+    // frame's begin, not before.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    bool on = true, mipmapped = true;
+    uint32_t samples_now = 99;
+    int32_t hundredths = 99;
+    CHECK(!windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths)); // no frame begun yet
+    present_frame(window);
+    sonar::WindowSystem::Followed followed{};
+    REQUIRE(windows->followed(&followed));
+    CHECK(!followed.texture_packs);
+    CHECK(!followed.mipmaps);
+    CHECK_EQ(followed.anisotropy, 0u);
+    CHECK_EQ(followed.lod_bias, 0);
+    REQUIRE_EQ(sl_settings_set_bool(packs, 1), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(mipmaps, 1), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(anisotropy, "8x"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(bias, -75), SL_OK);
+    REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
+    CHECK(!mipmapped);
+    CHECK_EQ(samples_now, 0u);
+    CHECK_EQ(hundredths, 0);
+    present_frame(window);
+    REQUIRE(windows->followed_texture_packs(&on));
+    CHECK(on);
+    REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
+    CHECK(mipmapped);
+    CHECK_EQ(samples_now, 8u);
+    CHECK_EQ(hundredths, -75);
+    REQUIRE(windows->followed(&followed));
+    CHECK(followed.texture_packs);
+    CHECK(followed.mipmaps);
+    CHECK_EQ(followed.anisotropy, 8u);
+    CHECK_EQ(followed.lod_bias, -75);
+    for (uint32_t i = 0; i < 5; ++i) {
+        REQUIRE_EQ(sl_settings_set_text(anisotropy, names[i]), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
+        CHECK_EQ(samples_now, samples[i]);
+    }
+
+    // While the window decides them, the renderer's own calls are refused, a bad value first.
+    REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+    CHECK_EQ(sl_render_set_texture_packs(0), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_mipmaps(0), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_anisotropy(4), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_anisotropy(3), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_set_lod_bias(0.5f), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_lod_bias(3.0f), SL_ERROR_INVALID_ARGUMENT);
+    sl_window_destroy(window); // no window followed: they are the renderer's again
+    CHECK_EQ(sl_render_set_mipmaps(1), SL_OK);
+    CHECK_EQ(sl_render_set_anisotropy(4), SL_OK);
+    CHECK_EQ(sl_render_set_lod_bias(0.5f), SL_OK);
+    sl_shutdown();
+
+    // A port that registered them first keeps its own: its anisotropy read by name, a name of no count as off, and
+    // its bias held to +-2 levels.
+    start();
+    const char* const mine_names[] = {"16x", "trilinear", "2x"};
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.anisotropy";
+    mine.type = SL_SETTING_CHOICE;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Mine";
+    mine.choices = mine_names;
+    mine.choice_count = 3;
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    sl_setting_desc my_bias{};
+    my_bias.key = "sonar.video.lod_bias";
+    my_bias.type = SL_SETTING_INT;
+    my_bias.apply = SL_SETTING_APPLY_FRAME;
+    my_bias.label = "Mine";
+    my_bias.min_int = -1000;
+    my_bias.max_int = 1000;
+    my_bias.default_int = 900;
+    sl_setting registered_bias{};
+    REQUIRE_EQ(sl_settings_register(&my_bias, &registered_bias), SL_OK);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    CHECK(sl_settings_find("sonar.video.mipmaps").id != 0); // the others are registered beside them
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    present_frame(again);
+    REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
+    CHECK_EQ(samples_now, 16u);
+    CHECK_EQ(hundredths, 200);
+    REQUIRE_EQ(sl_settings_set_text(registered, "trilinear"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(registered_bias, -1000), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
+    CHECK_EQ(samples_now, 0u);
+    CHECK_EQ(hundredths, -200);
+    REQUIRE_EQ(sl_settings_set_text(registered, "2x"), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
+    CHECK_EQ(samples_now, 2u);
+    sl_shutdown();
+}
+
 TEST_CASE("window: the dynamic resolution setting") {
     start();
     sl_window_desc desc{};

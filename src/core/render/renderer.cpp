@@ -745,6 +745,8 @@ void Renderer::texture_set_pack(sl_texture texture, uint64_t pack) {
     t->pack = pack && texture_pack_entry_generation(pack) == generation ? pack : 0;
     if (t->pack)
         packs_.texture_made(texture.id, *t, serial_);
+    else
+        sink_->texture_kept(texture.id); // drawn as it is, so its levels may be made
 }
 
 void Renderer::texture_release(sl_texture texture) {
@@ -1539,7 +1541,8 @@ sl_result Renderer::submit(Frame* frame) {
 }
 
 void Renderer::settle_texture_packs() {
-    if (texture_pack_generation() == 0)
+    // The stand-ins staged so far: packs' replacements, and with generated mipmaps the levels made.
+    if (texture_pack_generation() == 0 && !detail_applied_.mipmaps)
         return;
     const std::lock_guard presenting(present_mutex_);
     for (Preparation& p : preparations_)
@@ -1554,6 +1557,78 @@ sl_result Renderer::set_texture_packs(bool on) {
     packs_asked_ = on;
     packs_.set(on && !packs_held_off_.load(std::memory_order_relaxed));
     return SL_OK;
+}
+
+bool Renderer::detail_follows() const {
+    const WindowSystem* windows = window_system();
+    return windows && windows->followed(nullptr);
+}
+
+sl_result Renderer::set_mipmaps(bool on) {
+    if (detail_follows())
+        return SL_ERROR_BUSY;
+    detail_asked_.mipmaps = on;
+    return SL_OK;
+}
+
+sl_result Renderer::set_anisotropy(uint32_t samples) {
+    if (samples > 16 || (samples > 1 && (samples & (samples - 1)) != 0))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (detail_follows())
+        return SL_ERROR_BUSY;
+    detail_asked_.anisotropy = static_cast<uint8_t>(samples > 1 ? samples : 0);
+    return SL_OK;
+}
+
+sl_result Renderer::set_lod_bias(float levels) {
+    if (!std::isfinite(levels) || levels < -2.0f || levels > 2.0f)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (detail_follows())
+        return SL_ERROR_BUSY;
+    detail_asked_.lod_bias = static_cast<int16_t>(std::lround(levels * 100.0f));
+    return SL_OK;
+}
+
+namespace {
+
+// A window's sonar.video.mipmaps, anisotropy and lod_bias as the sink takes them.
+TextureDetail window_detail(bool mipmaps, uint32_t anisotropy, int32_t lod_bias) {
+    TextureDetail detail;
+    detail.mipmaps = mipmaps;
+    detail.anisotropy = static_cast<uint8_t>(anisotropy > 1 ? std::min<uint32_t>(anisotropy, 16) : 0);
+    detail.lod_bias = static_cast<int16_t>(std::clamp<int32_t>(lod_bias, -200, 200));
+    return detail;
+}
+
+} // namespace
+
+void Renderer::take_display_texture_detail() {
+    bool mipmaps = false;
+    uint32_t anisotropy = 0;
+    int32_t lod_bias = 0;
+    if (const WindowSystem* windows = window_system();
+        windows && windows->bound_texture_detail(&mipmaps, &anisotropy, &lod_bias))
+        detail_asked_ = window_detail(mipmaps, anisotropy, lod_bias);
+    const std::lock_guard presenting(present_mutex_);
+    apply_texture_detail();
+}
+
+void Renderer::apply_texture_detail() {
+    TextureDetail detail = detail_asked_;
+    if (const WindowSystem* windows = window_system(); windows) {
+        bool mipmaps = false;
+        uint32_t anisotropy = 0;
+        int32_t lod_bias = 0;
+        if (windows->followed_texture_detail(&mipmaps, &anisotropy, &lod_bias))
+            detail = window_detail(mipmaps, anisotropy, lod_bias);
+    }
+    if (detail_held_off_.load(std::memory_order_relaxed))
+        detail = {};
+    if (detail == detail_applied_)
+        return;
+    detail_applied_ = detail;
+    sink_->set_texture_detail(detail);
+    packs_.set_levels(detail.mipmaps);
 }
 
 sl_capture* Renderer::capture_take() {

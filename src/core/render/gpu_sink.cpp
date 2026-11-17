@@ -10,7 +10,9 @@
 #include "render/pipeline_list.hpp"
 #include "render/place.hpp"
 #include "render/post_chain.hpp"
+#include "render/sampler_key.hpp"
 #include "render/texture_convert.hpp"
+#include "render/texture_pack.hpp"
 #include "render/valid_combiner.hpp"
 #include "runtime/swapchain_target.hpp"
 #include "runtime/window.hpp"
@@ -317,48 +319,6 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
            uv_fits(key.uv_format, key.uv_offset) && extras;
 }
 
-// What a sampler is made from: an sl_sampler_desc without the level bias, which the shader applies, with its levels
-// made canonical and the floats kept as their bits.
-struct SamplerKey {
-    uint8_t wrap_u = 0, wrap_v = 0;                         // sl_wrap
-    uint8_t min_filter = 0, mag_filter = 0, mip_filter = 0; // sl_filter
-    uint8_t unused[3] = {};
-    uint32_t min_lod = 0, max_lod = 0; // float bits; both 0: every level
-
-    bool operator==(const SamplerKey&) const = default;
-};
-static_assert(sizeof(SamplerKey) == 16 && std::has_unique_object_representations_v<SamplerKey>);
-
-uint32_t float_bits(float f) {
-    uint32_t bits;
-    std::memcpy(&bits, &f, sizeof bits);
-    return bits;
-}
-
-float bits_float(uint32_t bits) {
-    float f;
-    std::memcpy(&f, &bits, sizeof f);
-    return f;
-}
-
-// The sampler of a binding, which passed the checks at submit: known enums and finite values.
-SamplerKey sampler_key(const sl_sampler_desc& desc) {
-    SamplerKey key;
-    key.wrap_u = static_cast<uint8_t>(desc.wrap_u);
-    key.wrap_v = static_cast<uint8_t>(desc.wrap_v);
-    key.min_filter = static_cast<uint8_t>(desc.min_filter);
-    key.mag_filter = static_cast<uint8_t>(desc.mag_filter);
-    key.mip_filter = static_cast<uint8_t>(desc.mip_filter);
-    // Adding 0 turns -0 into 0, so equal ranges have equal bits.
-    const float min_lod = std::max(desc.min_lod, 0.0f) + 0.0f;
-    const float max_lod = std::max(desc.max_lod, 0.0f) + 0.0f;
-    if (min_lod != 0.0f || max_lod != 0.0f) {
-        key.min_lod = float_bits(min_lod);
-        key.max_lod = float_bits(std::max(max_lod, min_lod));
-    }
-    return key;
-}
-
 uint32_t hash_bytes(const void* data, size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(data);
     uint32_t h = 2166136261u; // FNV-1a
@@ -478,14 +438,23 @@ struct TextureMirror {
     uint32_t size = 0; // the width in 16 bits and the height in 16 from bit 16
     bool copy_target = false;
     uint8_t scale = 1; // a copy target's render scale when it was made
+    // Game thread, for made levels (GpuSink::stage_levels): its format on the device; whether it can have them, of
+    // one level in a format the device draws into; the pack generation its entry gave no replacement at
+    // (texture_kept), 0 for none; and the levels serial it was queued or given levels at, 0 for neither.
+    gpu::Format format = gpu::Format::invalid;
+    bool levels_fit = false;
+    uint32_t kept_generation = 0;
+    uint64_t levels_serial = 0;
 };
 
 // What stands in for the game thread's texture (GpuSink::device_texture): a copy target made again after a change of
-// render scale, or a texture pack's replacement once its upload is submitted. Under draw_mutex_.
+// render scale, or a texture pack's replacement once its upload is submitted; and its made levels once their
+// command buffer is submitted. Under draw_mutex_.
 struct ScaledCopy {
     uint32_t id = 0; // the texture's handle; 0: none
     gpu::Texture* texture = nullptr;
     uint32_t scale = 0;
+    gpu::Texture* levels = nullptr;
 };
 
 struct MaterialMirror {
@@ -753,6 +722,7 @@ struct SamplerSet {
     gpu::Sampler* samplers[SL_DRAW_MAX_TEXTURES] = {};
     uint32_t count = 0;
     uint32_t replaced = 0; // bit n: slot n binds its texture's pack replacement, which its swizzle was chosen for
+    uint32_t levels = 0;   // bit n: slot n binds its texture's made levels, where they are in place
     bool operator==(const SamplerSet&) const = default;
 };
 static_assert(SL_DRAW_MAX_TEXTURES <= 32);
@@ -1491,8 +1461,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
     void texture_created(uint32_t id, const Texture& texture, const void* data) override;
     void texture_destroyed(uint32_t id) override;
-    void texture_replaced(uint32_t id, const Texture& replacement, const void* data) override;
+    void texture_replaced(uint32_t id, const Texture& replacement, const void* data, bool levels_made) override;
+    void texture_kept(uint32_t id) override;
     void textures_unreplaced() override;
+    void set_texture_detail(const TextureDetail& detail) override;
     void settle_replacements() override;
     bool can_sample(sl_texture_format format) const override;
     void submitted(Frame& frame, const Resources& resources) override;
@@ -1614,6 +1586,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.resolution_target_ns = resolution_target_ns_.load(std::memory_order_relaxed);
         out.draw_scale_changes = draw_scale_changes_.load(std::memory_order_relaxed);
         out.draw_scale = published_layout().draw_scale;
+        out.mipmapped = mipmapped_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -1630,17 +1603,22 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // Main thread: the texture a mirror's draws sample and its copies write. After a change of render scale a copy
     // target's is the one rescale_copy_target() made, holding what copies wrote since; for a draw prepared to bind a
-    // texture's pack replacement (SamplerSet::replaced), the replacement.
-    gpu::Texture* device_texture(const TextureMirror& t, bool replaced = false) const {
-        if (!t.copy_target && !replaced)
+    // texture's pack replacement (SamplerSet::replaced), the replacement; and for one prepared to bind its made
+    // levels (SamplerSet::levels), those while they are in place, the texture itself once they are dropped.
+    gpu::Texture* device_texture(const TextureMirror& t, bool replaced = false, bool levels = false) const {
+        if (!t.copy_target && !replaced && !levels)
             return t.texture;
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
-        return c.id == t.id ? c.texture : t.texture;
+        if (c.id != t.id)
+            return t.texture;
+        gpu::Texture* const stand_in = levels ? c.levels : c.texture;
+        return stand_in ? stand_in : t.texture;
     }
-    // Whether a draw prepared now binds the texture's pack replacement (stand_ins_), its swizzle then RGBA's. Any
-    // thread.
-    bool stands_in(const TextureMirror& t) const {
-        return std::atomic_ref<uint32_t>(stand_ins_[handle_index(t.id)]).load(std::memory_order_acquire) == t.id;
+    // What stands in for the texture in a draw prepared now (stand_ins_): a pack's replacement, its swizzle then
+    // RGBA's, or its made levels, with its own. Any thread.
+    uint32_t stand_in(const TextureMirror& t) const {
+        const uint64_t s = std::atomic_ref<uint64_t>(stand_ins_[handle_index(t.id)]).load(std::memory_order_acquire);
+        return static_cast<uint32_t>(s) == t.id ? static_cast<uint32_t>(s >> 32) : uint32_t{stand_in_none};
     }
     uint32_t device_scale(const TextureMirror& t) const {
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
@@ -1689,10 +1667,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             return 0;
         const uint32_t own = material.specialization | (floats_ ? own_floats : 0u);
         for (uint32_t t = 0; t < d.texture_count; ++t)
-            if (std::fabs(d.textures[t].sampler.lod_bias) > implicit_bias_limit)
+            if (std::fabs(texture_bias(d.textures[t].sampler.lod_bias)) > implicit_bias_limit)
                 return own | own_gradients;
         return own;
     }
+    // A texture's bias as its draws apply it: the game's, with the texture detail's added (set_texture_detail).
+    float texture_bias(float game) const { return detail_bias(game, detail_.lod_bias); }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
         key.specialization = static_cast<uint16_t>(own);
@@ -1793,11 +1773,34 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Sampler* sampler = nullptr;
         bool found = false;
     };
-    gpu::Sampler* find_sampler(const sl_sampler_desc& desc, LastSampler& last) const {
-        const SamplerKey key = sampler_key(desc);
+    gpu::Sampler* find_sampler(const SamplerKey& key, LastSampler& last) const {
         if (!last.found || !(key == last.key))
             last = {key, find_sampler(key), true};
         return last.sampler;
+    }
+    // A texture's binding in a draw prepared now: its sampler, null when none is made, and what stands in for it,
+    // stand_in_none where the draw binds the texture itself. The texture detail's sampler (detail_key) where it is
+    // made; until the next submit makes it, the game's, with the texture itself in place of its made levels.
+    struct TextureBinding {
+        gpu::Sampler* sampler;
+        uint32_t stand_in;
+    };
+    TextureBinding texture_binding(const TextureMirror& t, const sl_sampler_desc& desc, LastSampler& last,
+                                   bool stand_ins) const {
+        uint32_t kind = stand_ins ? stand_in(t) : uint32_t{stand_in_none};
+        if (kind == stand_in_levels && desc.min_filter == SL_FILTER_NEAREST)
+            kind = stand_in_none; // its first level alone: the texture itself
+        const SamplerKey key = sampler_key(desc);
+        if (kind == stand_in_none && detail_.anisotropy < 2)
+            return {find_sampler(key, last), kind};
+        const SamplerKey detail = detail_key(key, kind, detail_.anisotropy);
+        gpu::Sampler* sampler = find_sampler(detail, last);
+        if (!sampler && !(detail == key)) {
+            if (kind == stand_in_levels)
+                kind = stand_in_none;
+            sampler = find_sampler(key, last);
+        }
+        return {sampler, kind};
     }
     // A combiner draw's texture bindings, slot by slot: the draw's texture and sampler where the texture is on the
     // device, the white texture elsewhere, and each texture's Swizzle. False when a sampler is missing: the draw is
@@ -2190,6 +2193,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void rescale_copy_target(gpu::CommandBuffer* cmd, sl_texture texture);
     // Releases the textures rescaling replaced, once the frame that last used them is submitted.
     void release_retired();
+    // A texture no longer bound, released after the next submit (release_retired). Main thread, holding
+    // draw_mutex_.
+    void retire(gpu::Texture* texture) {
+        if (texture && !retired_.push_back(texture))
+            device_->release(texture); // a texture destroyed before the present that releases it
+    }
+    // Game thread, at a submit: the textures queued for levels, at most levels_frame_bytes of them past the first,
+    // each given a stand-in its next upload's command buffer makes the levels of (record_staged), and the queue
+    // filled again after levels turn on, the packs change, or their replacements stop being drawn.
+    void stage_levels(const Resources& resources);
+    void queue_levels(TextureMirror& t, uint64_t serial) {
+        t.levels_serial = levels_queue_.push_back(t.id) ? serial : 0;
+    }
     // The windows' overlay is the sink itself, which draws the 2D layer, then the UI.
     SwapchainOverlay* overlay() { return this; }
 
@@ -2349,13 +2365,34 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Vector<ScaledCopy> scaled_copies_;      // by handle index; under draw_mutex_
     std::atomic<bool> replaced_any_{false}; // a replacement was staged, so destroys look for theirs
     Vector<gpu::Texture*> retired_;         // replaced by rescaling, released after the frame's submit
-    // By handle index, the texture whose pack replacement draws prepared from now on bind in its place, 0 for none:
-    // set once the replacement's upload is submitted (staged_done) and cleared for every texture when the packs
-    // change (textures_unreplaced), under staged_.mutex; read through std::atomic_ref on any thread. A draw's
-    // swizzle and binding are chosen together when it is prepared, so a frame never samples a replacement with a
-    // one-channel texture's swizzle or the reverse.
-    mutable Vector<uint32_t> stand_ins_;
+    // By handle index, the texture whose stand-in draws prepared from now on bind in its place, 0 for none, with
+    // its StandIn from bit 32: set once the stand-in's upload, or its levels' making, is submitted (staged_done);
+    // cleared for every pack's replacement when the packs change (textures_unreplaced), and for every texture's
+    // made levels when they turn off (set_texture_detail), under staged_.mutex; read through std::atomic_ref on any
+    // thread. A draw's swizzle and binding are chosen together when it is prepared, so a frame never samples a
+    // replacement with a one-channel texture's swizzle or the reverse.
+    mutable Vector<uint64_t> stand_ins_;
+    static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
     std::atomic<bool> any_stand_in_{false}; // stand_ins_ holds a texture's
+    // The textures' detail (set_texture_detail): the main thread's, which changes it holding change_lock_ alone; the
+    // submit and the preparation read it under the lock.
+    TextureDetail detail_;
+    // 0 while levels are not made for the game's textures, else a serial new each time they turn on: the game
+    // thread queues every texture again at a new one. Written by the main thread holding change_lock_ alone; any
+    // thread.
+    std::atomic<uint64_t> levels_serial_{0};
+    uint64_t levels_turned_on_ = 0; // main thread
+    // Game thread: the textures to give levels at the next submits (stage_levels); the serial and the pack
+    // generation every alive texture was queued at; whether replacements stopped being drawn since
+    // (textures_unreplaced); and whether a failure was logged.
+    Vector<uint32_t> levels_queue_;
+    uint64_t levels_scanned_ = 0;
+    uint32_t levels_generation_ = 0;
+    bool levels_rescan_ = false;
+    bool levels_warned_ = false;
+    uint64_t levels_formats_ = 0;                            // bit f: gpu::Format f takes made levels; fixed after init
+    std::atomic<uint64_t> mipmapped_{0};                     // sl_render_stats::mipmapped
+    static constexpr uint64_t levels_frame_bytes = 8u << 20; // the most levels made a frame past the first texture's
     // Serializes what records the main target or the shared draw state: present() and read_pixels(),
     // read_motion() and wait_gpu() on the main thread, draw_unpresented() on the main or the game thread, and each
     // window's present from begin_draw() to submitted(). After the renderer's present lock, never before it.
@@ -2374,11 +2411,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t to = 0, size = 0;                 // a buffer range's
     };
     // A texture pack's replacement, staged: it stands in for its texture once its copies are submitted, unless the
-    // packs changed since.
+    // packs changed since. Or a texture's made levels (from set): they stand in once the command buffer that copies
+    // its first level into them and makes the rest is submitted, unless levels turned off or the texture was
+    // replaced since.
+    enum class Making : uint8_t { waiting, recording, made };
     struct Replacement {
         uint32_t id = 0;
         gpu::Texture* texture = nullptr;
         bool cancelled = false;
+        uint32_t stand_in = stand_in_pack;
+        gpu::Texture* from = nullptr; // made levels': the texture
+        uint64_t serial = 0;          // the levels serial they were made at
+        Making making = Making::waiting;
+        uint32_t width = 0, height = 0; // and the texture's size
     };
     struct Staged {
         std::mutex mutex; // guards bytes, copies, the recorded counts and replacements
@@ -2778,8 +2823,10 @@ GpuSink::~GpuSink() {
         device_->release(r.texture);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
-    for (ScaledCopy& c : scaled_copies_)
+    for (ScaledCopy& c : scaled_copies_) {
         device_->release(c.texture);
+        device_->release(c.levels);
+    }
     for (gpu::Texture* t : retired_)
         device_->release(t);
     device_->release(white_);
@@ -2828,7 +2875,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
-        !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) || !retired_.reserve(max_textures) ||
+        !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) ||
+        !retired_.reserve(2 * size_t{max_textures}) || !levels_queue_.reserve(max_textures) ||
         !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots) ||
         !remade_.reserve(pipeline_slots) || !special_claimed_.reserve(pipeline_slots) ||
         !requeued_.reserve(pipeline_slots) || !special_listed_.reserve(pipeline_slots) ||
@@ -2887,6 +2935,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         SL_ERROR("render", "the GPU has no depth format the GPU sink can use");
         return SL_ERROR_UNSUPPORTED;
     }
+    // The formats made levels can be drawn in, from their first by the device's blits (generate_mipmaps).
+    for (gpu::Format f :
+         {gpu::Format::rgba8_unorm, gpu::Format::r8_unorm, gpu::Format::rg8_unorm, gpu::Format::b5g6r5_unorm})
+        if (device_->supports_format(f, gpu::TextureType::tex2d, gpu::texture_sampler | gpu::texture_color_target))
+            levels_formats_ |= uint64_t{1} << static_cast<uint32_t>(f);
 
     if (desc.flags & SL_RENDER_MOTION_VECTORS) {
         motion_vectors_ = device_->supports_format(motion_format, gpu::TextureType::tex2d,
@@ -3246,6 +3299,12 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
                                                     : gpu::Format::bc7_unorm;
         break;
     }
+    // Made levels are for a texture of one level held uncompressed, in a format the device draws into.
+    t.format = format;
+    t.levels_fit = !t.copy_target && texture.mip_count <= 1 && (texture.width > 1 || texture.height > 1) &&
+                   (texture.format == SL_TEXTURE_RGBA8 || texture.format == SL_TEXTURE_R8 ||
+                    texture.format == SL_TEXTURE_RG8 || texture.format == SL_TEXTURE_RGB565) &&
+                   (levels_formats_ >> static_cast<uint32_t>(format) & 1) != 0;
 
     const uint64_t total = upload_bytes(format, texture);
     if (total > UINT32_MAX) {
@@ -3268,14 +3327,15 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         return;
     }
     t.texture = made;
+    if (const uint64_t serial = levels_serial_.load(std::memory_order_acquire); serial && t.levels_fit)
+        queue_levels(t, serial);
 }
 
 void GpuSink::texture_destroyed(uint32_t id) {
     TextureMirror& t = textures_[handle_index(id)];
     drop_staged(id, true);
-    device_->release(t.texture);
-    // The main thread may hold a rescaled copy of it or its replacement, which it releases at the next present; a
-    // replacement still staged goes now.
+    // The main thread may hold a rescaled copy of it, its replacement or its made levels, which it releases at the
+    // next present; a replacement or levels still staged go now, before the texture their making copies from.
     const bool replaced = replaced_any_.load(std::memory_order_relaxed);
     if (replaced) {
         const std::lock_guard<std::mutex> lock(staged_.mutex);
@@ -3286,6 +3346,7 @@ void GpuSink::texture_destroyed(uint32_t id) {
             staged_.replacements.erase(i);
         }
     }
+    device_->release(t.texture);
     if ((t.copy_target && rescaled_.load(std::memory_order_acquire)) || replaced) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         if (!destroyed_copies_.push_back(id))
@@ -3372,46 +3433,66 @@ bool GpuSink::record_staged(gpu::CommandBuffer* cmd) {
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     const auto bytes = static_cast<uint32_t>(staged_.bytes.size());
     staged_.recorded = staged_.recorded_bytes = 0;
-    if (staged_.copies.empty()) {
+    bool levels = false; // made levels wait for their making
+    for (const Replacement& r : staged_.replacements)
+        levels = levels || (r.from && !r.cancelled && r.making == Making::waiting);
+    if (staged_.copies.empty() && !levels) {
         staged_.recorded_bytes = bytes; // the bytes of copies dropped go once it is submitted
         return true;
     }
     gpu::TransferBuffer* transfer = staged_.transfer;
-    bool own = false;
-    if (bytes > staged_.capacity) {
-        const uint64_t capacity = std::bit_ceil(uint64_t{std::max(bytes, staged_least)});
-        own = capacity > staged_most;
-        transfer = device_->create_transfer_buffer(
-            {gpu::TransferUsage::upload, own ? bytes : static_cast<uint32_t>(capacity), "uploads"});
-        if (!transfer)
-            return false;
-        if (!own) {
-            device_->release(staged_.transfer);
-            staged_.transfer = transfer;
-            staged_.capacity = static_cast<uint32_t>(capacity);
+    bool own = false, ok = true;
+    if (!staged_.copies.empty()) {
+        if (bytes > staged_.capacity) {
+            const uint64_t capacity = std::bit_ceil(uint64_t{std::max(bytes, staged_least)});
+            own = capacity > staged_most;
+            transfer = device_->create_transfer_buffer(
+                {gpu::TransferUsage::upload, own ? bytes : static_cast<uint32_t>(capacity), "uploads"});
+            if (!transfer)
+                return false;
+            if (!own) {
+                device_->release(staged_.transfer);
+                staged_.transfer = transfer;
+                staged_.capacity = static_cast<uint32_t>(capacity);
+            }
+        }
+        auto* to = static_cast<uint8_t*>(device_->map(transfer, true));
+        ok = to != nullptr;
+        if (to) {
+            std::memcpy(to, staged_.bytes.data(), bytes);
+            device_->unmap(transfer);
         }
     }
-    auto* to = static_cast<uint8_t*>(device_->map(transfer, true));
-    bool ok = to != nullptr;
-    if (to) {
-        std::memcpy(to, staged_.bytes.data(), bytes);
-        device_->unmap(transfer);
-        gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
-        ok = pass != nullptr;
-        for (uint32_t i = 0; ok && i < staged_.copies.size(); ++i) {
-            const StagedCopy& c = staged_.copies[i];
-            ok = c.texture ? device_->upload(pass, {transfer, c.from, 0, 0},
-                                             {c.texture, c.level, 0, 0, 0, 0, c.width, c.height, 1}, false)
-                           : device_->upload(pass, transfer, c.from, {c.buffer, c.to, c.size}, false);
-        }
-        if (pass)
-            device_->end_copy_pass(pass);
+    gpu::CopyPass* pass = ok ? device_->begin_copy_pass(cmd) : nullptr;
+    ok = pass != nullptr;
+    for (uint32_t i = 0; ok && i < staged_.copies.size(); ++i) {
+        const StagedCopy& c = staged_.copies[i];
+        ok = c.texture ? device_->upload(pass, {transfer, c.from, 0, 0},
+                                         {c.texture, c.level, 0, 0, 0, 0, c.width, c.height, 1}, false)
+                       : device_->upload(pass, transfer, c.from, {c.buffer, c.to, c.size}, false);
     }
+    // Made levels: the texture's first level copied into its stand-in, after the uploads that may write it, and
+    // the rest made from it once the pass ends.
+    for (Replacement& r : staged_.replacements) {
+        if (!ok || !r.from || r.cancelled || r.making != Making::waiting)
+            continue;
+        ok = device_->copy(pass, {r.from, 0, 0, 0, 0, 0, r.width, r.height, 1}, {r.texture, 0, 0, 0, 0, 0}, false);
+        r.making = Making::recording;
+    }
+    if (pass)
+        device_->end_copy_pass(pass);
+    for (const Replacement& r : staged_.replacements)
+        if (ok && r.making == Making::recording)
+            ok = device_->generate_mipmaps(cmd, r.texture);
     if (own)
         device_->release(transfer); // freed once the copies finished
     if (ok) {
         staged_.recorded = static_cast<uint32_t>(staged_.copies.size());
         staged_.recorded_bytes = bytes;
+    } else {
+        for (Replacement& r : staged_.replacements)
+            if (r.making == Making::recording)
+                r.making = Making::waiting; // made again by the next command buffer
     }
     return ok;
 }
@@ -3420,6 +3501,9 @@ void GpuSink::staged_done(bool submitted) {
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     const uint32_t recorded = staged_.recorded, recorded_bytes = staged_.recorded_bytes;
     staged_.recorded = staged_.recorded_bytes = 0;
+    for (Replacement& r : staged_.replacements)
+        if (r.making == Making::recording)
+            r.making = submitted ? Making::made : Making::waiting;
     if (!submitted)
         return;
     const size_t left = staged_.copies.size() - recorded;
@@ -3434,25 +3518,32 @@ void GpuSink::staged_done(bool submitted) {
     (void)staged_.bytes.resize(bytes);
     if (bytes == 0 && staged_.bytes.capacity() > staged_most)
         staged_.bytes.reset(); // after a load's burst, back to growing from none
-    // The replacements whose copies are all submitted stand in for their textures in the draws prepared from here;
-    // those the packs changed since go.
+    // The replacements whose copies are all submitted, and the made levels whose making is, stand in for their
+    // textures in the draws prepared from here; those the packs changed since go, and the levels of a texture
+    // replaced since or made before levels turned off.
+    const uint64_t levels_serial = levels_serial_.load(std::memory_order_relaxed);
     for (size_t i = staged_.replacements.size(); i-- > 0;) {
         const Replacement r = staged_.replacements[i];
         bool staged = false;
         for (const StagedCopy& c : staged_.copies)
             staged = staged || c.texture == r.texture;
-        if (staged)
+        if (staged || (r.from && r.making == Making::waiting && !r.cancelled))
             continue;
         staged_.replacements.erase(i);
-        if (r.cancelled) {
+        const size_t index = handle_index(r.id);
+        std::atomic_ref<uint64_t> stand_in(stand_ins_[index]);
+        const uint64_t now = stand_in.load(std::memory_order_relaxed);
+        const auto kind = static_cast<uint32_t>(now >> 32);
+        const bool pack = static_cast<uint32_t>(now) == r.id && (kind == stand_in_pack || kind == stand_in_pack_levels);
+        if (r.cancelled || (r.from && (r.serial != levels_serial || pack))) {
             device_->release(r.texture); // after the command buffer that wrote it
             continue;
         }
-        ScaledCopy& c = scaled_copies_[handle_index(r.id)];
-        if (c.texture && !retired_.push_back(c.texture))
-            device_->release(c.texture); // a texture destroyed before the present that releases it
-        c = {r.id, r.texture, 1};
-        std::atomic_ref<uint32_t>(stand_ins_[handle_index(r.id)]).store(r.id, std::memory_order_release);
+        ScaledCopy& c = scaled_copies_[index];
+        retire(c.texture);
+        retire(c.levels);
+        c = r.from ? ScaledCopy{r.id, nullptr, 1, r.texture} : ScaledCopy{r.id, r.texture, 1, nullptr};
+        stand_in.store(uint64_t{r.id} | uint64_t{r.stand_in} << 32, std::memory_order_release);
         any_stand_in_.store(true, std::memory_order_release);
     }
 }
@@ -3492,15 +3583,148 @@ void GpuSink::settle_replacements() {
 }
 
 void GpuSink::textures_unreplaced() {
+    levels_rescan_ = true; // the textures replaced may have levels made now
     if (!replaced_any_.load(std::memory_order_relaxed))
         return;
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     for (Replacement& r : staged_.replacements)
-        r.cancelled = true;
-    // A replacement in place stays in scaled_copies_, unbound, until its texture goes or is replaced again.
-    if (any_stand_in_.exchange(false, std::memory_order_acq_rel))
-        for (uint32_t& id : stand_ins_)
-            std::atomic_ref<uint32_t>(id).store(0, std::memory_order_relaxed);
+        r.cancelled = r.cancelled || !r.from;
+    // A replacement in place stays in scaled_copies_, unbound, until its texture goes or is replaced again. Made
+    // levels stay.
+    if (!any_stand_in_.load(std::memory_order_relaxed))
+        return;
+    bool any = false;
+    for (uint64_t& entry : stand_ins_) {
+        std::atomic_ref<uint64_t> stand_in(entry);
+        const uint64_t now = stand_in.load(std::memory_order_relaxed);
+        const auto kind = static_cast<uint32_t>(now >> 32);
+        if (kind == stand_in_pack || kind == stand_in_pack_levels)
+            stand_in.store(0, std::memory_order_relaxed);
+        else
+            any = any || now != 0;
+    }
+    any_stand_in_.store(any, std::memory_order_release);
+}
+
+void GpuSink::texture_kept(uint32_t id) {
+    TextureMirror& t = textures_[handle_index(id)];
+    if (t.id != id)
+        return;
+    t.kept_generation = texture_pack_generation();
+    if (const uint64_t serial = levels_serial_.load(std::memory_order_acquire);
+        serial && t.texture && t.levels_fit && t.levels_serial != serial)
+        queue_levels(t, serial);
+}
+
+void GpuSink::stage_levels(const Resources& resources) {
+    const uint64_t serial = levels_serial_.load(std::memory_order_acquire);
+    if (serial == 0) {
+        levels_queue_.clear();
+        return;
+    }
+    // Every alive texture that can have them, once levels turn on, the packs change or their replacements stop
+    // being drawn: a texture of a pack's entry waits for its replacement, or for texture_kept.
+    const uint32_t packs = texture_pack_generation();
+    if (serial != levels_scanned_ || packs != levels_generation_ || levels_rescan_) {
+        levels_scanned_ = serial;
+        levels_generation_ = packs;
+        levels_rescan_ = false;
+        for (TextureMirror& t : textures_)
+            if (t.texture && t.levels_fit && t.levels_serial != serial)
+                queue_levels(t, serial);
+    }
+    if (levels_queue_.empty())
+        return;
+    uint64_t bytes = 0;
+    size_t next = 0;
+    for (; next < levels_queue_.size(); ++next) {
+        const uint32_t id = levels_queue_[next];
+        TextureMirror& t = textures_[handle_index(id)];
+        if (t.id != id || !t.texture || t.levels_serial != serial)
+            continue; // gone, replaced or queued again since
+        const uint32_t kind = stand_in(t);
+        const Texture* logical = resources.textures.get(id);
+        if (kind == stand_in_pack || kind == stand_in_pack_levels ||
+            (packs && logical && logical->pack && t.kept_generation != packs)) {
+            t.levels_serial = 0; // a pack's replacement takes its place, or may: texture_kept queues it again
+            continue;
+        }
+        const uint32_t width = t.size & 0xFFFFu, height = t.size >> 16;
+        const uint32_t levels = texture_max_levels(width, height);
+        uint64_t chain = 0;
+        for (uint32_t level = 0; level < levels; ++level)
+            chain += gpu::format_bytes(t.format, texture_level_side(width, level), texture_level_side(height, level));
+        if (bytes && bytes + chain > levels_frame_bytes)
+            break; // the rest at the next submits
+        bytes += chain;
+        gpu::TextureDesc desc{};
+        desc.type = gpu::TextureType::tex2d;
+        desc.format = t.format;
+        desc.usage = gpu::texture_sampler | gpu::texture_color_target;
+        desc.width = width;
+        desc.height = height;
+        desc.mip_levels = levels;
+        desc.debug_name = "made levels";
+        gpu::Texture* made = device_->create_texture(desc);
+        bool kept = made != nullptr;
+        if (kept) {
+            const std::lock_guard<std::mutex> lock(staged_.mutex);
+            kept = staged_.replacements.push_back(
+                {id, made, false, stand_in_levels, t.texture, serial, Making::waiting, width, height});
+        }
+        if (!kept) {
+            device_->release(made);
+            t.levels_serial = 0;
+            if (!levels_warned_)
+                SL_WARN("render", "levels could not be made for a texture on the GPU: it is drawn as it is");
+            levels_warned_ = true;
+            continue;
+        }
+        replaced_any_.store(true, std::memory_order_relaxed);
+        mipmapped_.fetch_add(1, std::memory_order_relaxed);
+    }
+    const size_t left = levels_queue_.size() - next;
+    for (size_t i = 0; i < left; ++i)
+        levels_queue_[i] = levels_queue_[next + i];
+    (void)levels_queue_.resize(left); // smaller, so it cannot fail
+}
+
+void GpuSink::set_texture_detail(const TextureDetail& detail) {
+    if (detail == detail_)
+        return;
+    const bool levels_off = detail_.mipmaps && !detail.mipmaps;
+    const uint64_t serial = !detail.mipmaps   ? 0
+                            : detail_.mipmaps ? levels_serial_.load(std::memory_order_relaxed)
+                                              : ++levels_turned_on_;
+    // The submit and the preparation running end first; a frame prepared before is prepared again by its present.
+    {
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        detail_ = detail;
+        levels_serial_.store(serial, std::memory_order_release);
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    }
+    ++pair_generation_;
+    if (!levels_off)
+        return;
+    // Off: the made levels go from this present, released after its submit, and those not made yet never are.
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    for (Replacement& r : staged_.replacements)
+        r.cancelled = r.cancelled || r.from != nullptr;
+    bool any = false;
+    for (size_t i = 0; i < stand_ins_.size(); ++i) {
+        std::atomic_ref<uint64_t> stand_in(stand_ins_[i]);
+        const uint64_t now = stand_in.load(std::memory_order_relaxed);
+        if (static_cast<uint32_t>(now >> 32) == stand_in_levels)
+            stand_in.store(0, std::memory_order_relaxed);
+        else
+            any = any || now != 0;
+        ScaledCopy& c = scaled_copies_[i];
+        retire(c.levels);
+        c.levels = nullptr;
+    }
+    any_stand_in_.store(any, std::memory_order_release);
 }
 
 bool GpuSink::can_sample(sl_texture_format format) const {
@@ -3513,8 +3737,8 @@ bool GpuSink::can_sample(sl_texture_format format) const {
     }
 }
 
-void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const void* data) {
-    const TextureMirror& t = textures_[handle_index(id)];
+void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const void* data, bool levels_made) {
+    TextureMirror& t = textures_[handle_index(id)];
     if (t.id != id || !t.texture || t.copy_target)
         return; // drawn untextured, or a copy target, which a pack never replaces
     gpu::Format format = gpu::Format::rgba8_unorm;
@@ -3527,11 +3751,13 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
     case SL_TEXTURE_BC2: format = gpu::Format::bc2_unorm; break;
     case SL_TEXTURE_BC3: format = gpu::Format::bc3_unorm; break;
     case SL_TEXTURE_BC7: format = gpu::Format::bc7_unorm; break;
-    default: return; // the packs give none of the others
+    default: texture_kept(id); return; // the packs give none of the others
     }
     const uint64_t total = upload_bytes(format, replacement);
-    if (!can_sample(replacement.format) || total > UINT32_MAX)
+    if (!can_sample(replacement.format) || total > UINT32_MAX) {
+        texture_kept(id);
         return; // the packs refuse these
+    }
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
     desc.format = format;
@@ -3544,21 +3770,31 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
     if (!made || !stage_texture(id, made, replacement, format, static_cast<uint32_t>(total), data)) {
         SL_WARN("render", "a texture pack's replacement could not be made on the GPU: its texture is drawn as it is");
         device_->release(made);
+        texture_kept(id);
         return;
     }
     replaced_any_.store(true, std::memory_order_relaxed);
-    const std::lock_guard<std::mutex> lock(staged_.mutex);
-    if (staged_.replacements.push_back({id, made}))
-        return;
-    for (size_t i = staged_.copies.size(); i-- > 0;) {
-        if (staged_.copies[i].texture != made)
-            continue;
-        staged_.copies.erase(i);
-        if (i < staged_.recorded)
-            --staged_.recorded;
+    {
+        // It takes the place of the texture's made levels, from its present on, and of those not made yet.
+        const std::lock_guard<std::mutex> lock(staged_.mutex);
+        for (Replacement& r : staged_.replacements)
+            r.cancelled = r.cancelled || (r.from && r.id == id);
+        if (staged_.replacements.push_back(
+                {id, made, false, levels_made ? uint32_t{stand_in_pack_levels} : uint32_t{stand_in_pack}})) {
+            t.levels_serial = 0;
+            return;
+        }
+        for (size_t i = staged_.copies.size(); i-- > 0;) {
+            if (staged_.copies[i].texture != made)
+                continue;
+            staged_.copies.erase(i);
+            if (i < staged_.recorded)
+                --staged_.recorded;
+        }
     }
     device_->release(made);
     SL_WARN("render", "a texture pack's replacement could not be kept: its texture is drawn as it is");
+    texture_kept(id);
 }
 
 // ---- Pipelines ------------------------------------------------------------------------------------------------
@@ -4400,6 +4636,7 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
         d.address_w = gpu::AddressMode::repeat;
         d.min_lod = bits_float(key.min_lod);
         d.max_lod = bits_float(key.max_lod);
+        d.max_anisotropy = key.anisotropy >= 2 ? static_cast<float>(key.anisotropy) : 0.0f;
         d.debug_name = "mesh texture";
         slot.key = key;
         slot.claimed = true;
@@ -4420,6 +4657,7 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
+    stage_levels(resources);
     // Pipelines are claimed, made and listed apart from a change of the main target's samples, which makes them
     // again: one made here is of the count before the change or of the count after it, never between.
     std::shared_lock<ChangeLock> lock(change_lock_);
@@ -4429,6 +4667,31 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     PipelineKey last;
     uint32_t last_own = 0;
     bool have_last = false, last_layer = false;
+    // Each texture's sampler, and with the texture detail on the one it makes, for what stands in for the texture
+    // now or its made levels once they are in place: a draw prepared after their present finds it. Draws in a row
+    // mostly share theirs.
+    const bool stand_ins = any_stand_in_.load(std::memory_order_acquire);
+    const uint64_t levels_serial = levels_serial_.load(std::memory_order_relaxed);
+    SamplerKey last_key;
+    uint32_t last_kind = stand_in_none;
+    bool have_key = false;
+    const auto claim_samplers = [&](const TextureMirror& t, const sl_sampler_desc& desc) {
+        const SamplerKey key = sampler_key(desc);
+        uint32_t kind = stand_ins ? stand_in(t) : uint32_t{stand_in_none};
+        if (kind == stand_in_none && levels_serial && t.levels_serial == levels_serial)
+            kind = stand_in_levels;
+        if (kind == stand_in_levels && desc.min_filter == SL_FILTER_NEAREST)
+            kind = stand_in_none;
+        if (have_key && kind == last_kind && key == last_key)
+            return;
+        have_key = true;
+        last_key = key;
+        last_kind = kind;
+        claim_sampler(key);
+        if (kind != stand_in_none || detail_.anisotropy >= 2)
+            if (const SamplerKey detail = detail_key(key, kind, detail_.anisotropy); !(detail == key))
+                claim_sampler(detail);
+    };
     const auto claim = [this](const PipelineKey& key, uint32_t own) {
         claim_pipeline(key);
         if (own)
@@ -4442,13 +4705,18 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         if (!mesh.vertices)
             continue;
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
-        const bool textured = !material.combiner && draw_texture(d, mesh) != nullptr;
+        const TextureMirror* const texture = material.combiner ? nullptr : draw_texture(d, mesh);
+        const bool textured = texture != nullptr;
         if (textured)
-            claim_sampler(sampler_key(d.textures[0].sampler));
+            claim_samplers(*texture, d.textures[0].sampler);
         if (material.combiner)
-            for (uint32_t t = 0; t < d.texture_count; ++t)
-                if (d.textures[t].texture.id && textures_[handle_index(d.textures[t].texture.id)].texture)
-                    claim_sampler(sampler_key(d.textures[t].sampler));
+            for (uint32_t t = 0; t < d.texture_count; ++t) {
+                if (!d.textures[t].texture.id)
+                    continue;
+                const TextureMirror& m = textures_[handle_index(d.textures[t].texture.id)];
+                if (m.texture)
+                    claim_samplers(m, d.textures[t].sampler);
+            }
         // The 2D layer's draws need one for each format of window it is drawn into.
         const bool layer = frame.views[frame.draws[i].view.id - 1].target == SL_TARGET_LAYER;
         const uint32_t own = own_pipeline(d, material);
@@ -4841,10 +5109,12 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
         SamplerSet set;
         if (texture) {
+            const TextureBinding binding = texture_binding(*texture, d.textures[0].sampler, last_sampler, stand_ins);
             set.textures[0] = texture;
-            set.samplers[0] = find_sampler(d.textures[0].sampler, last_sampler);
+            set.samplers[0] = binding.sampler;
             set.count = 1;
-            set.replaced = stand_ins && stands_in(*texture) ? 1u : 0u;
+            set.replaced = binding.stand_in == stand_in_pack || binding.stand_in == stand_in_pack_levels ? 1u : 0u;
+            set.levels = binding.stand_in == stand_in_levels ? 1u : 0u;
             if (!set.samplers[0])
                 continue;
         }
@@ -4887,7 +5157,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             fs.alpha_cutoff = material.alpha_cutoff;
             fs.alpha_test = material.alpha_test;
             for (uint32_t t = 0; t < d.texture_count; ++t)
-                fs.lod_bias[t] = d.textures[t].sampler.lod_bias;
+                fs.lod_bias[t] = texture_bias(d.textures[t].sampler.lod_bias);
             fs.fog = material.fog | (passes[0].constant ? 1u << 12 : 0u);
             fs.depth_texture = material.depth_texture;
             fs.indirect_count = material.indirect_count;
@@ -4903,7 +5173,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         } else {
             const DrawUniforms plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
                                         material.alpha_cutoff,
-                                        texture ? d.textures[0].sampler.lod_bias : 0.0f,
+                                        texture ? texture_bias(d.textures[0].sampler.lod_bias) : 0.0f,
                                         texture && !set.replaced ? texture->swizzle : uint32_t{swizzle_rgba},
                                         target ? 1u : samples_};
             if (!add(out.plain, plain, uniforms))
@@ -5851,6 +6121,7 @@ void GpuSink::fit_target() {
             ScaledCopy& c = scaled_copies_[handle_index(id)];
             if (c.id == id) {
                 device_->release(c.texture);
+                device_->release(c.levels);
                 c = {};
             }
         }
@@ -7114,7 +7385,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             const SamplerSet& set = prepared.sampler_sets[entry.samplers];
             gpu::TextureSamplerBinding bindings[SL_DRAW_MAX_TEXTURES];
             for (uint32_t t = 0; t < set.count; ++t)
-                bindings[t] = {set.textures[t] ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0)
+                bindings[t] = {set.textures[t] ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0,
+                                                                (set.levels >> t & 1u) != 0)
                                                : white_,
                                set.samplers[t]};
             if (std::memcmp(bindings, bound_samplers, set.count * sizeof bindings[0]) != 0) {
@@ -7279,12 +7551,14 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t
         const TextureMirror& texture = textures_[handle_index(d.textures[t].texture.id)];
         if (!texture.texture)
             continue; // reported when it was made: it samples as white
+        const TextureBinding binding = texture_binding(texture, d.textures[t].sampler, last, stand_ins);
         out.textures[t] = &texture;
-        out.samplers[t] = find_sampler(d.textures[t].sampler, last);
+        out.samplers[t] = binding.sampler;
         if (!out.samplers[t])
             return false;
-        const bool replaced = stand_ins && stands_in(texture);
+        const bool replaced = binding.stand_in == stand_in_pack || binding.stand_in == stand_in_pack_levels;
         out.replaced |= uint32_t{replaced} << t;
+        out.levels |= uint32_t{binding.stand_in == stand_in_levels} << t;
         swizzles |= (replaced ? uint32_t{swizzle_rgba} : texture.swizzle) << (2 * t);
         sizes[t] = texture.size;
     }

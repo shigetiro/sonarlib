@@ -59,8 +59,9 @@ def command_check(port, args):
 
 def command_lock(port, args):
     lock = write_lock_at_head(port, args.repin)
-    print(f"sl_port: port.lock at {lock['decomp']['commit'][:12]}, {len(lock['overrides'])} overrides and "
-          f"{len(lock['headers'])} shadowed headers")
+    overrides, headers = len(lock["overrides"]), len(lock["headers"])
+    print(f"sl_port: port.lock at {lock['decomp']['commit'][:12]}, {overrides} override{'' if overrides == 1 else 's'}"
+          f" and {headers} shadowed header{'' if headers == 1 else 's'}")
 
 
 def command_update(port, args):

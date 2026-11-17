@@ -129,8 +129,9 @@ def plan(port, old, new, tree, resolved):
         moved = located.source != entry["source"] or located.begin != entry["begin"]
         if located.sha256 == entry["text_sha256"]:
             if moved:
-                result.report.append(f"moved     {file}: {entry['source']}:{entry['begin']} -> "
-                                     f"{located.source}:{located.begin}")
+                old_line = dc.show(decomp.root, old, entry["source"])[:entry["begin"]].count(b"\n") + 1
+                result.report.append(f"moved     {file}: {entry['source']}:{old_line} -> "
+                                     f"{located.source}:{located.line}")
         else:
             base = dc.show(decomp.root, old, entry["source"])[entry["begin"]:entry["end"]]
             merged, conflicts = merge(line_ended(text), line_ended(base), line_ended(located.text), labels_for(file))
@@ -241,8 +242,9 @@ def update(port, ref=None, dry_run=False, resolved=None):
             with open(os.path.join(state, name), "wb") as handle:
                 handle.write(data)
         names = ", ".join(sorted(result.conflicts))
-        raise Error(f"{len(result.conflicts)} merges conflict, nothing changed: {names}; resolve them in "
-                    f"{os.path.relpath(state, manifest.root)} and run update again with --resolved")
+        count = len(result.conflicts)
+        raise Error(f"{count} {'merge conflicts' if count == 1 else 'merges conflict'}, nothing changed: {names}; "
+                    f"resolve them in {os.path.relpath(state, manifest.root)} and run update again with --resolved")
     if dry_run:
         print("sl_port: --dry-run: nothing changed")
         return

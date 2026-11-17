@@ -67,6 +67,7 @@ class Definition:
 
 
 _cindex = None
+_warned = set()  # the sources whose parse errors were reported: once a source, however many edits it holds
 
 
 def cindex():
@@ -227,7 +228,8 @@ def definitions(decomp, source, extra):
     except ci.TranslationUnitLoadError as error:
         raise Error(f"clang cannot parse {source}: {error}")
     errors = [d for d in unit.diagnostics if d.severity >= ci.Diagnostic.Error]
-    if errors:
+    if errors and path not in _warned:
+        _warned.add(path)
         first = errors[0]
         where = f"{first.location.file.name}:{first.location.line}: " if first.location.file else ""
         sys.stderr.write(f"sl_port: warning: {len(errors)} errors in clang's parse of {source}, kept as warnings; "

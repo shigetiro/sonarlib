@@ -569,7 +569,7 @@ class Commands(unittest.TestCase):
     def test_lock(self):
         ws = workspace(self, locked=False)
         result = ws.ok(self, "lock")
-        self.assertIn(", 3 overrides and 1 shadowed headers", result.stdout)
+        self.assertIn(", 3 overrides and 1 shadowed header\n", result.stdout)
         first = read(ws.path("port.lock"))
         self.assertTrue(first.endswith(b"}\n"))
         ws.ok(self, "lock")
@@ -605,7 +605,7 @@ class Update(unittest.TestCase):
             ("src/main/calculator.c", "int fn_800030C0(int x)", "int triple(int x)")])
         out = self.update(ws).stdout
         self.assertIn("  merged    override/fn_800030C0.c: its original changed\n", out)
-        self.assertIn("  moved     override/calc_value.c: src/main/calc.c:", out)
+        self.assertIn("  moved     override/calc_value.c: src/main/calc.c:19 -> src/main/calculator.c:19\n", out)
         self.assertIn("  added     unit fixture/main/calculator\n", out)
         self.assertIn("  removed   unit fixture/main/calc\n", out)
         self.passed(ws, b)
@@ -633,8 +633,8 @@ class Update(unittest.TestCase):
             files={"src/main/actor_total.cpp": '#include "actor_local.h"\n#include "game/shape.h"\n\n'
                    "int get_seven();\n\n" + moved})
         out = self.update(ws).stdout
-        self.assertIn("  moved     override/actor_total.cpp: src/main/actor.cpp:", out)
-        self.assertIn(" -> src/main/actor_total.cpp:", out)
+        self.assertIn("  moved     override/actor_total.cpp: src/main/actor.cpp:57 -> src/main/actor_total.cpp:11\n",
+                      out)
         self.assertIn("  added     unit fixture/main/actor_total\n", out)
         self.passed(ws, b)
         units = {e["file"]: e["unit"] for e in ws.lock()["overrides"]}
@@ -663,7 +663,7 @@ class Update(unittest.TestCase):
         a = ws.head()
         b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10) + BONUS_VALUE + 0;")])
         before = snapshot(ws.port)
-        ws.fails(self, "1 merges conflict, nothing changed: calc_value.c; resolve them in .sl_port/update", "update")
+        ws.fails(self, "1 merge conflicts, nothing changed: calc_value.c; resolve them in .sl_port/update", "update")
         self.assertEqual((snapshot(ws.port), ws.head()), (before, a))
         conflict = read(ws.path(".sl_port/update/calc_value.c")).decode()
         self.assertTrue(conflict.startswith(TAG_CALC_VALUE + "int calc_value(void)\n{\n<<<<<<< "

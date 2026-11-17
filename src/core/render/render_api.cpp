@@ -128,6 +128,16 @@ void render_take_display_texture_detail() {
         r->take_display_texture_detail();
 }
 
+void render_hold_effects_off(bool hold) {
+    if (Use r; r)
+        r->hold_effects_off(hold);
+}
+
+void render_take_display_effects() {
+    if (Use r; r)
+        r->take_display_effects();
+}
+
 void render_settle_texture_packs() {
     if (Use r; r)
         r->settle_texture_packs();
@@ -475,6 +485,21 @@ sl_result sl_render_set_anisotropy(uint32_t samples) {
 sl_result sl_render_set_lod_bias(float levels) {
     Use r;
     return r ? r->set_lod_bias(levels) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_bloom(sl_bloom bloom) {
+    Use r;
+    return r ? r->set_bloom(bloom) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_ambient_occlusion(int on) {
+    Use r;
+    return r ? r->set_ambient_occlusion(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning) {
+    Use r;
+    return r ? r->set_effects_tuning(tuning) : SL_ERROR_NOT_INITIALIZED;
 }
 
 uint64_t sl_texture_pack_find(const char* const* names, uint32_t count) {

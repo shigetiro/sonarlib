@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <type_traits>
 
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
@@ -1629,6 +1630,80 @@ void Renderer::apply_texture_detail() {
     detail_applied_ = detail;
     sink_->set_texture_detail(detail);
     packs_.set_levels(detail.mipmaps);
+}
+
+sl_result Renderer::set_bloom(sl_bloom bloom) {
+    if (bloom != SL_BLOOM_OFF && bloom != SL_BLOOM_SUBTLE && bloom != SL_BLOOM_STRONG)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sink_->draws_effects())
+        return SL_ERROR_UNSUPPORTED;
+    if (detail_follows())
+        return SL_ERROR_BUSY;
+    effects_asked_.bloom = bloom;
+    return SL_OK;
+}
+
+sl_result Renderer::set_ambient_occlusion(bool on) {
+    if (!sink_->draws_effects())
+        return SL_ERROR_UNSUPPORTED;
+    if (detail_follows())
+        return SL_ERROR_BUSY;
+    effects_asked_.occlusion = on;
+    return SL_OK;
+}
+
+namespace {
+
+// sl_effects_tuning's fields and their ranges (render.h).
+struct TuningField {
+    float sl_effects_tuning::* field;
+    float most;
+};
+constexpr TuningField tuning_fields[] = {
+    {&sl_effects_tuning::bloom_threshold, 1.0f},   {&sl_effects_tuning::bloom_knee, 1.0f},
+    {&sl_effects_tuning::bloom_subtle, 8.0f},      {&sl_effects_tuning::bloom_strong, 8.0f},
+    {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
+    {&sl_effects_tuning::occlusion_fade, 1.0f},
+};
+static_assert(std::size(tuning_fields) * sizeof(float) == sizeof(sl_effects_tuning));
+
+} // namespace
+
+sl_result Renderer::set_effects_tuning(const sl_effects_tuning* tuning) {
+    sl_effects_tuning resolved{};
+    for (const TuningField& f : tuning_fields) {
+        const float v = tuning ? tuning->*f.field : 0.0f;
+        if (!std::isfinite(v) || v < 0.0f || v > f.most)
+            return SL_ERROR_INVALID_ARGUMENT;
+        resolved.*f.field = v > 0.0f ? v : default_effects_tuning.*f.field;
+    }
+    if (!sink_->draws_effects())
+        return SL_ERROR_UNSUPPORTED;
+    effects_asked_.tuning = resolved;
+    return SL_OK;
+}
+
+void Renderer::take_display_effects() {
+    sl_bloom bloom = SL_BLOOM_OFF;
+    bool occlusion = false;
+    if (const WindowSystem* windows = window_system(); windows && windows->bound_effects(&bloom, &occlusion)) {
+        effects_asked_.bloom = bloom;
+        effects_asked_.occlusion = occlusion;
+    }
+}
+
+void Renderer::apply_effects() {
+    Effects effects = effects_asked_;
+    if (const WindowSystem* windows = window_system(); windows)
+        (void)windows->followed_effects(&effects.bloom, &effects.occlusion);
+    if (effects_held_off_.load(std::memory_order_relaxed)) {
+        effects.bloom = SL_BLOOM_OFF;
+        effects.occlusion = false;
+    }
+    if (effects == effects_applied_)
+        return;
+    effects_applied_ = effects;
+    sink_->set_effects(effects);
 }
 
 sl_capture* Renderer::capture_take() {

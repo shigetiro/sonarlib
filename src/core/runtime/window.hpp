@@ -150,6 +150,8 @@ class WindowSystem {
         bool mipmaps;             // sonar.video.mipmaps
         uint32_t anisotropy;      // sonar.video.anisotropy, read by its chosen name: 0 off, or 2, 4, 8 or 16 samples
         int32_t lod_bias;         // sonar.video.lod_bias, in hundredths of a level, -200 to 200
+        sl_bloom bloom;           // sonar.video.bloom, read by its chosen name
+        bool occlusion;           // sonar.video.ambient_occlusion
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.
         uint64_t dynamic_resolution_ns;
@@ -181,6 +183,22 @@ class WindowSystem {
             *mipmaps = mipmaps_;
             *anisotropy = anisotropy_;
             *lod_bias = lod_bias_;
+        }
+        return bound_.id != 0;
+    }
+    // followed() for sonar.video.bloom and ambient_occlusion alone, read the same way.
+    bool followed_effects(sl_bloom* bloom, bool* occlusion) const {
+        if (following_) {
+            *bloom = followed_.bloom;
+            *occlusion = followed_.occlusion;
+        }
+        return following_;
+    }
+    // The bound window's sonar.video.bloom and ambient_occlusion as its bind read them, as bound_texture_detail.
+    bool bound_effects(sl_bloom* bloom, bool* occlusion) const {
+        if (bound_.id) {
+            *bloom = bloom_;
+            *occlusion = occlusion_;
         }
         return bound_.id != 0;
     }
@@ -307,9 +325,14 @@ class WindowSystem {
     void apply_video_interpolation();
     // Reads sonar.video.widescreen and sonar.video.render_scale, for the bound window's next frame_begin.
     void apply_video_resolution();
-    // Reads the picture settings, sonar.video.antialiasing, upscale, sharpen, sharpness, supersampling and msaa, for
-    // the bound window's next frame_begin.
+    // Reads the picture settings, sonar.video.antialiasing, upscale, sharpen, sharpness, supersampling and msaa, the
+    // shaders', the textures' and the effects', for the bound window's next frame_begin.
     void apply_video_picture();
+    // sonar.video.preset (window.h): sets its settings to the level chosen, stored, or for the session while the
+    // preset is overridden on the command line; custom, or a name not known, changes nothing.
+    void choose_preset();
+    // Sets sonar.video.preset to the first level in its list its settings' targets match, else custom.
+    void follow_preset();
     // Interpolation off (wait): waits for a frame newer than the last one resolved, or a tick's end without one.
     // Either way, spends the ticks without a frame so far.
     void wait_for_frame(bool wait);
@@ -341,6 +364,10 @@ class WindowSystem {
     bool mipmaps_ = false;                       // sonar.video.mipmaps
     uint32_t anisotropy_ = 0;                    // sonar.video.anisotropy, as Followed has it
     int32_t lod_bias_ = 0;                       // sonar.video.lod_bias
+    sl_bloom bloom_ = SL_BLOOM_OFF;              // sonar.video.bloom
+    bool occlusion_ = false;                     // sonar.video.ambient_occlusion
+    bool preset_writing_ = false;                // choose_preset or follow_preset is setting settings
+    uint32_t preset_overrode_ = 0;               // bits of the preset's settings it overrode for the session
     bool following_ = false;                     // the bound window had a frame_begin
     Followed followed_ = {};                     // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them

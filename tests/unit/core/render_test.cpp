@@ -2,6 +2,7 @@
 // capacities, the null sink's checks and hashes, matching and blending by identity, the preparation's memo, and the
 // two threads meeting only at submission. Also the GPU sink's texture conversions, which need no GPU.
 #include "render/dynamic_resolution.hpp"
+#include "render/effects.hpp"
 #include "render/place.hpp"
 #include "render/render.hpp"
 #include "render/sampler_key.hpp"
@@ -1942,6 +1943,197 @@ TEST_CASE("the texture detail calls") {
     for (const float levels : {-2.01f, 2.01f, inf, -inf, std::numeric_limits<float>::quiet_NaN()})
         CHECK_EQ(sl_render_set_lod_bias(levels), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(stats().mipmapped, 0u); // the null sink gives its textures none
+}
+
+TEST_CASE("the effect calls") {
+    CHECK_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_ERROR_NOT_INITIALIZED); // stopped
+    CHECK_EQ(sl_render_set_ambient_occlusion(1), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_ERROR_NOT_INITIALIZED);
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // A value that is none of the choices or out of its range is refused before anything else.
+    CHECK_EQ(sl_render_set_bloom(static_cast<sl_bloom>(3)), SL_ERROR_INVALID_ARGUMENT);
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    struct Field {
+        float sl_effects_tuning::* field;
+        float most;
+    };
+    const Field fields[] = {
+        {&sl_effects_tuning::bloom_threshold, 1.0f},   {&sl_effects_tuning::bloom_knee, 1.0f},
+        {&sl_effects_tuning::bloom_subtle, 8.0f},      {&sl_effects_tuning::bloom_strong, 8.0f},
+        {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
+        {&sl_effects_tuning::occlusion_fade, 1.0f},
+    };
+    for (const Field& f : fields) {
+        for (const float bad : {-0.01f, f.most * 1.01f, inf, -inf, nan}) {
+            sl_effects_tuning tuning{};
+            tuning.*f.field = bad;
+            CHECK_EQ(sl_render_set_effects_tuning(&tuning), SL_ERROR_INVALID_ARGUMENT);
+        }
+    }
+    // The null sink draws nothing, so it has no effects to draw or tune.
+    for (const sl_bloom bloom : {SL_BLOOM_OFF, SL_BLOOM_SUBTLE, SL_BLOOM_STRONG})
+        CHECK_EQ(sl_render_set_bloom(bloom), SL_ERROR_UNSUPPORTED);
+    for (const int on : {0, 1})
+        CHECK_EQ(sl_render_set_ambient_occlusion(on), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_ERROR_UNSUPPORTED);
+    sl_effects_tuning most{1.0f, 1.0f, 8.0f, 8.0f, 0.25f, 4.0f, 1.0f};
+    CHECK_EQ(sl_render_set_effects_tuning(&most), SL_ERROR_UNSUPPORTED);
+    const sl_render_stats s = stats();
+    CHECK_EQ(s.bloom_presents, 0u);
+    CHECK_EQ(s.occlusion_presents, 0u);
+    CHECK_EQ(s.effects_unplaced, 0u);
+}
+
+namespace effect {
+
+constexpr uint32_t scene = 0, flat = 1, ortho = 2; // a perspective view, a 2D one, an orthographic one not 2D
+
+sl_view_desc view(uint32_t kind, uint32_t target = SL_TARGET_MAIN, sl_anchor anchor = SL_ANCHOR_CENTER) {
+    sl_view_desc v{};
+    v.target = target;
+    v.anchor = anchor;
+    v.flags = kind == flat ? SL_VIEW_2D : 0u;
+    v.camera.projection.m[0][0] = v.camera.projection.m[1][1] = 1.0f;
+    if (kind == scene) {
+        v.camera.projection.m[2][2] = -1.0f;
+        v.camera.projection.m[2][3] = -1.0f;
+        v.camera.projection.m[3][2] = -1.0f;
+    } else {
+        v.camera.projection.m[2][2] = -1.0f;
+        v.camera.projection.m[3][3] = 1.0f;
+    }
+    return v;
+}
+
+sonar::render::EffectPoint point(std::initializer_list<sl_view_desc> views, const std::vector<bool>& drawn = {}) {
+    const std::vector<sl_view_desc> v(views);
+    return sonar::render::effect_point(v.data(), static_cast<uint32_t>(v.size()), [&](uint32_t i) {
+        return v[i].target == SL_TARGET_MAIN && (drawn.empty() || drawn[i]);
+    });
+}
+
+} // namespace effect
+
+TEST_CASE("the effect point and the scene view") {
+    using effect::flat;
+    using effect::ortho;
+    using effect::point;
+    using effect::scene;
+    using effect::view;
+    using sonar::render::EffectPoint;
+    const uint32_t none = EffectPoint::no_scene;
+    { // a scene, then its 2D: between them
+        const EffectPoint at = point({view(scene), view(flat), view(flat)});
+        CHECK_EQ(at.before, 1u);
+        CHECK_EQ(at.scene, 0u);
+    }
+    { // a 2D backdrop, the scene and its 2D: the backdrop takes the effects with the scene
+        const EffectPoint at = point({view(flat), view(scene), view(flat)});
+        CHECK_EQ(at.before, 2u);
+        CHECK_EQ(at.scene, 1u);
+    }
+    { // no 2D view: after the last, from the last perspective view
+        const EffectPoint at = point({view(scene), view(scene)});
+        CHECK_EQ(at.before, 2u);
+        CHECK_EQ(at.scene, 1u);
+    }
+    { // 2D alone: after the last, with no scene
+        const EffectPoint at = point({view(flat), view(flat)});
+        CHECK_EQ(at.before, 2u);
+        CHECK_EQ(at.scene, none);
+    }
+    { // an orthographic view not marked 2D places the point, but is no scene
+        const EffectPoint at = point({view(ortho), view(flat)});
+        CHECK_EQ(at.before, 1u);
+        CHECK_EQ(at.scene, none);
+        const EffectPoint after = point({view(scene), view(ortho), view(flat)});
+        CHECK_EQ(after.before, 2u);
+        CHECK_EQ(after.scene, 0u);
+    }
+    { // views of other targets and views not drawn are passed over
+        const EffectPoint at = point({view(scene), view(flat, SL_TARGET_LAYER), view(scene), view(flat)});
+        CHECK_EQ(at.before, 3u);
+        CHECK_EQ(at.scene, 2u);
+        const EffectPoint undrawn =
+            point({view(scene), view(flat), view(scene), view(flat)}, {true, false, false, true});
+        CHECK_EQ(undrawn.before, 3u);
+        CHECK_EQ(undrawn.scene, 0u);
+        const EffectPoint layer = point({view(scene, SL_TARGET_LAYER), view(flat)});
+        CHECK_EQ(layer.before, 2u);
+        CHECK_EQ(layer.scene, none);
+    }
+    { // a stretched scene with a 2D view anchored left
+        const EffectPoint at =
+            point({view(scene, SL_TARGET_MAIN, SL_ANCHOR_STRETCH), view(flat, SL_TARGET_MAIN, SL_ANCHOR_LEFT)});
+        CHECK_EQ(at.before, 1u);
+        CHECK_EQ(at.scene, 0u);
+    }
+    { // no views
+        const EffectPoint at = sonar::render::effect_point(nullptr, 0, [](uint32_t) { return true; });
+        CHECK_EQ(at.before, 0u);
+        CHECK_EQ(at.scene, none);
+    }
+}
+
+TEST_CASE("a depth gives back the w it was drawn at") {
+    // GX's perspective projection as emu64 makes it (record.cpp, projection): C_MTXPerspective's rows with GX's depth,
+    // -w to 0, moved to 0 to w by adding row 3 to row 2.
+    const auto gx = [](float n, float f) {
+        sl_mat44 p{};
+        p.m[0][0] = p.m[1][1] = 1.0f;
+        p.m[2][2] = -n / (f - n) - 1.0f;
+        p.m[2][3] = -(f * n) / (f - n);
+        p.m[3][2] = -1.0f;
+        return p;
+    };
+    // A 0-to-1 projection looking down +z, its w the eye's z.
+    const auto forward = [](float n, float f) {
+        sl_mat44 p{};
+        p.m[0][0] = p.m[1][1] = 1.0f;
+        p.m[2][2] = f / (f - n);
+        p.m[2][3] = -(f * n) / (f - n);
+        p.m[3][2] = 1.0f;
+        return p;
+    };
+    struct Case {
+        sl_mat44 p;
+        float near, far, sign; // the eye's z is sign · w
+    };
+    const Case cases[] = {{gx(1.0f, 1000.0f), 1.0f, 1000.0f, -1.0f},
+                          {gx(10.0f, 30000.0f), 10.0f, 30000.0f, -1.0f},
+                          {forward(0.5f, 500.0f), 0.5f, 500.0f, 1.0f}};
+    const float ranges[][2] = {{0.0f, 1.0f}, {0.25f, 0.75f}, {0.5f, 1.0f}};
+    for (const Case& c : cases) {
+        for (const auto& range : ranges) {
+            const sonar::render::DepthToW to = sonar::render::depth_to_w(c.p, range[0], range[1]);
+            REQUIRE(to.valid);
+            // The far plane only to the float projection's own precision: p22 holds f / (f - n) to a float's.
+            CHECK_NEAR(to.far, c.far, 1e-3 * c.far);
+            // Distances up to 30 times the near plane's: past that a float depth no longer holds w to 1e-5.
+            for (const float times : {1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 10.0f, 20.0f, 30.0f}) {
+                const double w = double{c.near} * times;
+                const double z = c.sign * w;
+                const double clip_z = double{c.p.m[2][2]} * z + c.p.m[2][3];
+                const double clip_w = double{c.p.m[3][2]} * z + c.p.m[3][3];
+                REQUIRE(std::fabs(clip_w - w) < 1e-9 * w);
+                const float depth = static_cast<float>(range[0] + clip_z / clip_w * (double{range[1]} - range[0]));
+                const float got = sonar::render::depth_w(to, depth);
+                CHECK_NEAR(double{got}, w, 1e-5 * w);
+            }
+            // The far plane and past it, the far clear, give 0.
+            CHECK_EQ(sonar::render::depth_w(to, range[1]), 0.0f);
+            CHECK_EQ(sonar::render::depth_w(to, range[1] + 0.01f), 0.0f);
+        }
+    }
+    // An orthographic projection, or no depth range, has no w by depth.
+    sl_mat44 ortho{};
+    ortho.m[0][0] = ortho.m[1][1] = ortho.m[3][3] = 1.0f;
+    ortho.m[2][2] = -1.0f;
+    CHECK(!sonar::render::depth_to_w(ortho, 0.0f, 1.0f).valid);
+    CHECK(!sonar::render::depth_to_w(gx(1.0f, 100.0f), 0.5f, 0.5f).valid);
+    CHECK_EQ(sonar::render::depth_w(sonar::render::depth_to_w(ortho, 0.0f, 1.0f), 0.5f), 0.0f);
 }
 
 TEST_CASE("a released resource lives until no queued or presented frame can use it") {

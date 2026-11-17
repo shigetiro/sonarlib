@@ -15,7 +15,9 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cinttypes>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -116,6 +118,9 @@ constexpr const char* texture_packs = "sonar.video.texture_packs";
 constexpr const char* mipmaps = "sonar.video.mipmaps";
 constexpr const char* anisotropy = "sonar.video.anisotropy";
 constexpr const char* lod_bias = "sonar.video.lod_bias";
+constexpr const char* bloom = "sonar.video.bloom";
+constexpr const char* ambient_occlusion = "sonar.video.ambient_occlusion";
+constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
 // Choices are the enums' values in order.
@@ -159,6 +164,46 @@ constexpr uint32_t anisotropy_samples[] = {0, 2, 4, 8, 16};
 constexpr uint32_t anisotropy_count = std::size(anisotropy_names);
 static_assert(std::size(anisotropy_samples) == anisotropy_count);
 constexpr int64_t max_lod_bias = 200; // sonar.video.lod_bias's, in hundredths of a level either way
+// sonar.video.bloom's, read by name: the enum's values in order, the first its default.
+constexpr const char* bloom_names[] = {"off", "subtle", "strong"};
+static_assert(SL_BLOOM_OFF == 0 && SL_BLOOM_SUBTLE == 1 && SL_BLOOM_STRONG == 2);
+constexpr uint32_t bloom_count = std::size(bloom_names);
+
+// sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
+constexpr const char* preset_names[] = {"original", "performance", "enhanced", "ultra", "custom"};
+constexpr uint32_t preset_count = std::size(preset_names);
+constexpr uint32_t preset_custom = preset_count - 1;
+// The settings a level sets, and only these: the picture's quality, never the effects or what changes how the game
+// looks.
+constexpr const char* preset_members[] = {
+    video_key::render_scale, video_key::dynamic_resolution, video_key::supersampling,
+    video_key::msaa,         video_key::antialiasing,       video_key::upscale,
+    video_key::sharpen,      video_key::sharpness,          video_key::mipmaps,
+    video_key::anisotropy,   video_key::lod_bias,
+};
+constexpr uint32_t preset_member_count = std::size(preset_members);
+static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
+// A level's value for one of its settings: a bool's or an int's, or a choice's name, read by name.
+struct PresetChange {
+    const char* key;
+    int64_t value;
+    const char* choice;
+};
+// Each level but custom: its settings at their registered defaults but for these.
+struct PresetLevel {
+    PresetChange changes[3];
+};
+constexpr PresetLevel preset_levels[] = {
+    // original
+    {},
+    // performance
+    {{{video_key::dynamic_resolution, 1, nullptr}}},
+    // enhanced
+    {{{video_key::msaa, 0, "4x"}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "8x"}}},
+    // ultra
+    {{{video_key::supersampling, 2, nullptr}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "16x"}}},
+};
+static_assert(std::size(preset_levels) == preset_custom);
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -386,12 +431,107 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (sl_settings_find(video_key::lod_bias).id)
+    if (!sl_settings_find(video_key::lod_bias).id) {
+        const sl_result result =
+            register_int(video_key::lod_bias, "LOD bias",
+                         "Moves which of a texture's levels is drawn, in hundredths of a level: below 0 sharper, "
+                         "above 0 softer",
+                         0, -max_lod_bias, max_lod_bias);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::bloom).id) {
+        const sl_result result =
+            register_choice(video_key::bloom, "Bloom", bloom_names, bloom_count, 0,
+                            "Makes the scene's bright parts glow into what is around them, by this much");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::ambient_occlusion).id) {
+        const sl_result result =
+            register_bool(video_key::ambient_occlusion, "Ambient occlusion",
+                          "Darkens the scene's corners and creases and the ground under things, where less light "
+                          "would reach",
+                          false);
+        if (result != SL_OK)
+            return result;
+    }
+    // Last, so its settings are there to read; applied at once, as it applies nothing itself, and never saved.
+    if (sl_settings_find(video_key::preset).id)
         return SL_OK;
-    return register_int(video_key::lod_bias, "LOD bias",
-                        "Moves which of a texture's levels is drawn, in hundredths of a level: below 0 sharper, "
-                        "above 0 softer",
-                        0, -max_lod_bias, max_lod_bias);
+    sl_setting_desc desc{};
+    desc.key = video_key::preset;
+    desc.type = SL_SETTING_CHOICE;
+    desc.apply = SL_SETTING_APPLY_NOW;
+    desc.flags = SL_SETTING_TRANSIENT;
+    desc.label = "Preset";
+    desc.help = "Sets the picture's quality settings together: original as the game draws it, performance lowering "
+                "the resolution while the GPU cannot keep up, enhanced and ultra drawing more for a stronger GPU; "
+                "custom is any other mix";
+    desc.choices = preset_names;
+    desc.choice_count = preset_count;
+    desc.default_int = 0;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+// The level a preset's name is, or preset_count for a name the window system does not know.
+uint32_t preset_level(const char* name) {
+    for (uint32_t i = 0; name && i < preset_count; ++i)
+        if (!std::strcmp(name, preset_names[i]))
+            return i;
+    return preset_count;
+}
+
+// The value a level, not custom, gives one of the preset's settings in *out, as the setting's info has its target:
+// a bool's 0 or 1, an int, a choice's index. The level's change for it, else its default; also the default for a
+// change the setting cannot take, a name its list lacks or a number outside its range, as a port's own registration
+// may make. False for a setting that is not registered or is not a bool, an int or a choice.
+bool preset_value(uint32_t level, const char* key, sl_setting setting, const sl_setting_info& info, int64_t* out) {
+    if (!setting.id || !settings_default_int(setting, out))
+        return false;
+    for (const PresetChange& change : preset_levels[level].changes) {
+        if (!change.key || std::strcmp(change.key, key))
+            continue;
+        if (change.choice) {
+            for (uint32_t i = 0; info.type == SL_SETTING_CHOICE && i < info.choice_count; ++i)
+                if (const char* name = sl_settings_choice_name(setting, i); name && !std::strcmp(name, change.choice))
+                    *out = i;
+        } else if (info.type == SL_SETTING_BOOL ||
+                   (info.type == SL_SETTING_INT && change.value >= info.min_int && change.value <= info.max_int)) {
+            *out = change.value;
+        }
+    }
+    return true;
+}
+
+// Whether each of the preset's registered settings has the level's value as its target.
+bool preset_matches(uint32_t level) {
+    for (const char* key : preset_members) {
+        const sl_setting setting = sl_settings_find(key);
+        sl_setting_info info{};
+        int64_t value;
+        if (setting.id && sl_settings_get_info(setting, &info) == SL_OK &&
+            preset_value(level, key, setting, info, &value) && info.target_int != value)
+            return false;
+    }
+    return true;
+}
+
+// "key=value" for sl_settings_override, the value as sl_settings_set_text reads it; false when it does not fit.
+bool override_text(char (&out)[128], const char* key, sl_setting setting, const sl_setting_info& info, int64_t value) {
+    int written;
+    if (info.type == SL_SETTING_CHOICE) {
+        const char* const name = sl_settings_choice_name(setting, static_cast<uint32_t>(value));
+        if (!name)
+            return false;
+        written = std::snprintf(out, sizeof out, "%s=%s", key, name);
+    } else if (info.type == SL_SETTING_BOOL) {
+        written = std::snprintf(out, sizeof out, "%s=%s", key, value ? "true" : "false");
+    } else {
+        written = std::snprintf(out, sizeof out, "%s=%" PRId64, key, value);
+    }
+    return written > 0 && static_cast<size_t>(written) < sizeof out;
 }
 
 // A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
@@ -607,6 +747,7 @@ void WindowSystem::shutdown() {
     bound_ = sl_window{0};
     following_ = false;
     clear_display();
+    preset_overrode_ = 0;
     last_fullscreen_ = SL_WINDOW_BORDERLESS;
     wants_ = 0;
     alt_ = 0;
@@ -1149,6 +1290,11 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     apply_video_interpolation();
     apply_video_resolution();
     apply_video_picture();
+    // A preset on the command line, taken before it was registered, overrides its settings for the session.
+    if (const sl_setting preset = sl_settings_find(video_key::preset); preset.id && sl_settings_is_overridden(preset))
+        choose_preset();
+    else
+        follow_preset();
     // The display, from the bind: a frame recorded before the window's first frame_begin asks for it too.
     if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height)
         set_display(now.pixel_width, now.pixel_height, widescreen_);
@@ -1180,8 +1326,85 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::texture_packs)) ||
              same(setting, sl_settings_find(video_key::mipmaps)) ||
              same(setting, sl_settings_find(video_key::anisotropy)) ||
-             same(setting, sl_settings_find(video_key::lod_bias)))
+             same(setting, sl_settings_find(video_key::lod_bias)) ||
+             same(setting, sl_settings_find(video_key::bloom)) ||
+             same(setting, sl_settings_find(video_key::ambient_occlusion)))
         apply_video_picture();
+    else if (same(setting, sl_settings_find(video_key::preset)))
+        choose_preset();
+    for (const char* key : preset_members)
+        if (same(setting, sl_settings_find(key)))
+            follow_preset();
+}
+
+void WindowSystem::choose_preset() {
+    const sl_setting preset = sl_settings_find(video_key::preset);
+    sl_setting_info info{};
+    if (preset_writing_ || !preset.id || sl_settings_get_info(preset, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
+        return;
+    const uint32_t level = preset_level(sl_settings_choice_name(preset, static_cast<uint32_t>(info.target_int)));
+    if (level >= preset_custom)
+        return;
+    // Its settings are set together, and a setting a port registered to apply at once runs its watch meanwhile: the
+    // preset follows them once, at the end.
+    preset_writing_ = true;
+    for (uint32_t m = 0; m < preset_member_count; ++m) {
+        const char* const key = preset_members[m];
+        const sl_setting setting = sl_settings_find(key);
+        sl_setting_info member{};
+        int64_t value;
+        if (!setting.id || sl_settings_get_info(setting, &member) != SL_OK ||
+            !preset_value(level, key, setting, member, &value))
+            continue;
+        if (info.overridden) {
+            // For the session; a setting the command line names itself keeps its own value.
+            char text[128];
+            if ((member.overridden && !(preset_overrode_ & (1u << m))) ||
+                !override_text(text, key, setting, member, value))
+                continue;
+            if (sl_settings_override(text) == SL_OK)
+                preset_overrode_ |= 1u << m;
+        } else if (member.target_int != value) {
+            if (member.type == SL_SETTING_BOOL)
+                (void)sl_settings_set_bool(setting, value != 0);
+            else if (member.type == SL_SETTING_INT)
+                (void)sl_settings_set_int(setting, value);
+            else
+                (void)sl_settings_set_choice(setting, static_cast<uint32_t>(value));
+        }
+    }
+    preset_writing_ = false;
+    follow_preset();
+}
+
+void WindowSystem::follow_preset() {
+    const sl_setting preset = sl_settings_find(video_key::preset);
+    sl_setting_info info{};
+    if (preset_writing_ || !preset.id || sl_settings_get_info(preset, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
+        return;
+    // By name, in the preset's own list, which a port that registered it first may shorten or reorder.
+    uint32_t matched = info.choice_count, custom = info.choice_count;
+    for (uint32_t i = 0; i < info.choice_count && matched == info.choice_count; ++i) {
+        const uint32_t level = preset_level(sl_settings_choice_name(preset, i));
+        if (level == preset_custom)
+            custom = i;
+        else if (level < preset_custom && preset_matches(level))
+            matched = i;
+    }
+    if (matched == info.choice_count)
+        matched = custom;
+    if (matched == info.choice_count || matched == static_cast<uint64_t>(info.target_int))
+        return;
+    preset_writing_ = true;
+    if (info.overridden) {
+        // The override stays in effect over a stored choice, so the preset reads custom by overriding it again.
+        char text[128];
+        if (override_text(text, video_key::preset, preset, info, matched))
+            (void)sl_settings_override(text);
+    } else {
+        (void)sl_settings_set_choice(preset, matched);
+    }
+    preset_writing_ = false;
 }
 
 void WindowSystem::apply_video_mode() {
@@ -1270,6 +1493,9 @@ void WindowSystem::apply_video_picture() {
     const sl_setting bias = sl_settings_find(video_key::lod_bias);
     lod_bias_ =
         bias.id ? static_cast<int32_t>(std::clamp<int64_t>(sl_settings_get_int(bias), -max_lod_bias, max_lod_bias)) : 0;
+    bloom_ = static_cast<sl_bloom>(read_choice(sl_settings_find(video_key::bloom), bloom_names, bloom_count));
+    const sl_setting occlusion = sl_settings_find(video_key::ambient_occlusion);
+    occlusion_ = occlusion.id && sl_settings_get_bool(occlusion) != 0;
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1338,6 +1564,8 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.mipmaps = mipmaps_;
         followed_.anisotropy = anisotropy_;
         followed_.lod_bias = lod_bias_;
+        followed_.bloom = bloom_;
+        followed_.occlusion = occlusion_;
         // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
         // a tick's, as each frame then waits for one.
         followed_.dynamic_resolution_ns =

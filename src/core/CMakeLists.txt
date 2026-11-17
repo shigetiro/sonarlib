@@ -76,8 +76,8 @@ target_include_directories(sonar_core
 target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu sonar_basisu)
 # The GPU sink draws with the built-in shaders; without them it is a stub that fails to start.
 if(SONAR_BUILD_SHADERS)
-    target_sources(sonar_core PRIVATE render/gpu_clock.cpp render/gpu_sink.cpp render/material_lowering.cpp
-        render/post_chain.cpp)
+    target_sources(sonar_core PRIVATE render/effect_chain.cpp render/gpu_clock.cpp render/gpu_sink.cpp
+        render/material_lowering.cpp render/post_chain.cpp)
     # SMAA's area and search textures, which the post chain uploads.
     target_include_directories(sonar_core PRIVATE "${PROJECT_SOURCE_DIR}/third_party/smaa")
     # Each classic material's native shaders, lowered through the material IR (rendering.md, Classic materials'

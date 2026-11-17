@@ -142,6 +142,14 @@ bool Settings::current(uint32_t id, Value& out) const {
     return true;
 }
 
+bool Settings::fallback(uint32_t id, Value& out) const {
+    const Slot* slot = registered_slot(id);
+    if (!slot)
+        return false;
+    out = {slot->fallback.i, slot->fallback.f, slot->fallback.s.view()};
+    return true;
+}
+
 bool Settings::overridden(uint32_t id) const {
     const Slot* slot = registered_slot(id);
     return slot && slot->has_override;

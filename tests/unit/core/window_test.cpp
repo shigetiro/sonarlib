@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <thread>
 
 namespace {
@@ -2594,6 +2595,329 @@ TEST_CASE("window: the texture settings") {
     present_frame(again);
     REQUIRE(windows->followed_texture_detail(&mipmapped, &samples_now, &hundredths));
     CHECK_EQ(samples_now, 2u);
+    sl_shutdown();
+}
+
+TEST_CASE("window: the effect settings") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    // A choice and a bool, each off by default.
+    const sl_setting bloom = sl_settings_find("sonar.video.bloom");
+    const sl_setting occlusion = sl_settings_find("sonar.video.ambient_occlusion");
+    REQUIRE(bloom.id != 0);
+    REQUIRE(occlusion.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_CHOICE);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(std::strcmp(info.label, "Bloom"), 0);
+    CHECK_EQ(std::strcmp(info.help, "Makes the scene's bright parts glow into what is around them, by this much"), 0);
+    const char* const names[] = {"off", "subtle", "strong"};
+    REQUIRE_EQ(info.choice_count, 3u);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(std::strcmp(sl_settings_choice_name(bloom, i), names[i]), 0);
+    REQUIRE_EQ(sl_settings_get_info(occlusion, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(std::strcmp(info.label, "Ambient occlusion"), 0);
+    CHECK_EQ(std::strcmp(info.help, "Darkens the scene's corners and creases and the ground under things, where less "
+                                    "light would reach"),
+             0);
+    CHECK_EQ(sl_settings_get_choice(bloom), 0u);
+    CHECK_EQ(sl_settings_get_bool(occlusion), 0);
+
+    // What the bound window's frames record of them: off by default, and a change by the next frame's begin.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sl_bloom bloom_now = SL_BLOOM_STRONG;
+    bool occlusion_now = true;
+    CHECK(!windows->followed_effects(&bloom_now, &occlusion_now)); // no frame begun yet
+    REQUIRE(windows->bound_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_OFF);
+    CHECK(!occlusion_now);
+    present_frame(window);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_OFF);
+    CHECK(!occlusion_now);
+    REQUIRE_EQ(sl_settings_set_text(bloom, "strong"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(occlusion, 1), SL_OK);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_OFF);
+    present_frame(window);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_STRONG);
+    CHECK(occlusion_now);
+    sonar::WindowSystem::Followed followed{};
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.bloom, SL_BLOOM_STRONG);
+    CHECK(followed.occlusion);
+    REQUIRE_EQ(sl_settings_set_text(bloom, "subtle"), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_SUBTLE);
+    // The preset never sets them.
+    const sl_setting preset = sl_settings_find("sonar.video.preset");
+    REQUIRE(preset.id != 0);
+    for (uint32_t level = 0; level < 4; ++level) {
+        REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
+        CHECK_EQ(sl_settings_get_choice(bloom), 1u);
+        CHECK_EQ(sl_settings_get_bool(occlusion), 1);
+    }
+    sl_shutdown();
+
+    // A port that registered bloom first keeps its own list, read by name, a name of no strength as off.
+    start();
+    const char* const mine_names[] = {"strong", "dreamy", "off"};
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.bloom";
+    mine.type = SL_SETTING_CHOICE;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Mine";
+    mine.choices = mine_names;
+    mine.choice_count = 3;
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    present_frame(again);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_STRONG);
+    REQUIRE_EQ(sl_settings_set_text(registered, "dreamy"), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_OFF);
+    sl_shutdown();
+}
+
+namespace {
+
+// sonar.video.preset's settings, as each level sets them with every default the window system's: render_scale,
+// dynamic_resolution, supersampling, msaa, antialiasing, upscale, sharpen, sharpness, mipmaps, anisotropy and
+// lod_bias.
+struct PresetValues {
+    int64_t render_scale, dynamic_resolution, supersampling;
+    const char* msaa;
+    const char* antialiasing;
+    const char* upscale;
+    const char* sharpen;
+    int64_t sharpness, mipmaps;
+    const char* anisotropy;
+    int64_t lod_bias;
+};
+constexpr PresetValues preset_original{0, 0, 1, "off", "off", "bilinear", "off", 87, 0, "off", 0};
+
+// The text of a setting's target, as sl_settings_set_text reads it.
+std::string target_text(const char* key) {
+    const sl_setting setting = sl_settings_find(key);
+    sl_setting_info info{};
+    if (!setting.id || sl_settings_get_info(setting, &info) != SL_OK)
+        return "?";
+    if (info.type == SL_SETTING_CHOICE)
+        return sl_settings_choice_name(setting, static_cast<uint32_t>(info.target_int));
+    return std::to_string(info.target_int);
+}
+
+void check_preset_values(const PresetValues& v) {
+    CHECK_EQ(target_text("sonar.video.render_scale"), std::to_string(v.render_scale));
+    CHECK_EQ(target_text("sonar.video.dynamic_resolution"), std::to_string(v.dynamic_resolution));
+    CHECK_EQ(target_text("sonar.video.supersampling"), std::to_string(v.supersampling));
+    CHECK_EQ(target_text("sonar.video.msaa"), std::string(v.msaa));
+    CHECK_EQ(target_text("sonar.video.antialiasing"), std::string(v.antialiasing));
+    CHECK_EQ(target_text("sonar.video.upscale"), std::string(v.upscale));
+    CHECK_EQ(target_text("sonar.video.sharpen"), std::string(v.sharpen));
+    CHECK_EQ(target_text("sonar.video.sharpness"), std::to_string(v.sharpness));
+    CHECK_EQ(target_text("sonar.video.mipmaps"), std::to_string(v.mipmaps));
+    CHECK_EQ(target_text("sonar.video.anisotropy"), std::string(v.anisotropy));
+    CHECK_EQ(target_text("sonar.video.lod_bias"), std::to_string(v.lod_bias));
+}
+
+// The settings file's text: what sl_settings_save_text writes.
+std::string saved_settings() {
+    std::string text(64 * 1024, '\0');
+    size_t length = 0;
+    if (sl_settings_save_text(text.data(), text.size(), &length) != SL_OK)
+        return "?";
+    text.resize(length);
+    return text;
+}
+
+sl_window preset_window() {
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    return sl_window_create(&desc);
+}
+
+} // namespace
+
+TEST_CASE("window: the preset") {
+    start();
+    const sl_window window = preset_window();
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting preset = sl_settings_find("sonar.video.preset");
+    REQUIRE(preset.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(preset, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_CHOICE);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_NOW);
+    CHECK_EQ(info.flags & SL_SETTING_TRANSIENT, SL_SETTING_TRANSIENT);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Preset"), 0);
+    const char* const levels[] = {"original", "performance", "enhanced", "ultra", "custom"};
+    REQUIRE_EQ(info.choice_count, 5u);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK_EQ(std::strcmp(sl_settings_choice_name(preset, i), levels[i]), 0);
+    // Every setting at its default: original.
+    CHECK_EQ(sl_settings_get_choice(preset), 0u);
+    check_preset_values(preset_original);
+
+    // Each level sets its settings, applied together at the next present.
+    PresetValues performance = preset_original;
+    performance.dynamic_resolution = 1;
+    PresetValues enhanced = preset_original;
+    enhanced.msaa = "4x";
+    enhanced.mipmaps = 1;
+    enhanced.anisotropy = "8x";
+    PresetValues ultra = preset_original;
+    ultra.supersampling = 2;
+    ultra.mipmaps = 1;
+    ultra.anisotropy = "16x";
+    const PresetValues* values[] = {&preset_original, &performance, &enhanced, &ultra};
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    present_frame(window);
+    sonar::WindowSystem::Followed followed{};
+    for (const uint32_t level : {2u, 0u, 3u, 1u, 2u}) {
+        REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
+        CHECK_EQ(sl_settings_get_choice(preset), level);
+        check_preset_values(*values[level]);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.samples, level == 2 ? 4u : 1u);
+        CHECK_EQ(followed.supersampling, level == 3 ? 2u : 1u);
+        CHECK_EQ(followed.mipmaps, level >= 2);
+        CHECK_EQ(followed.anisotropy, level == 2 ? 8u : level == 3 ? 16u : 0u);
+        CHECK_EQ(followed.dynamic_resolution_ns != 0, level == 1);
+    }
+    CHECK_EQ(sl_settings_get_choice(preset), 2u); // enhanced
+
+    // A change of one of its settings reads custom, and back to a level's values reads that level.
+    const sl_setting anisotropy = sl_settings_find("sonar.video.anisotropy");
+    REQUIRE_EQ(sl_settings_set_text(anisotropy, "16x"), SL_OK);
+    present_frame(window);
+    CHECK_EQ(sl_settings_get_choice(preset), 4u);
+    REQUIRE_EQ(sl_settings_set_text(anisotropy, "8x"), SL_OK);
+    present_frame(window);
+    CHECK_EQ(sl_settings_get_choice(preset), 2u);
+    REQUIRE_EQ(sl_settings_set_text(anisotropy, "16x"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "off"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.supersampling"), 2), SL_OK);
+    present_frame(window);
+    CHECK_EQ(sl_settings_get_choice(preset), 3u); // ultra's values, set by hand
+    // Choosing custom changes nothing, and reads custom only while the settings match no level.
+    REQUIRE_EQ(sl_settings_set_choice(preset, 4), SL_OK);
+    check_preset_values(ultra);
+    // The settings a level sets are stored and saved; the preset never is.
+    REQUIRE_EQ(sl_settings_set_choice(preset, 2), SL_OK);
+    present_frame(window);
+    const std::string saved = saved_settings(); // in its [sonar.video] table
+    CHECK(saved.find("[sonar.video]") != std::string::npos);
+    CHECK(saved.find("\nmsaa = \"4x\"") != std::string::npos);
+    CHECK(saved.find("\nanisotropy = \"8x\"") != std::string::npos);
+    CHECK(saved.find("preset") == std::string::npos);
+    sl_shutdown();
+
+    // On the command line it overrides its settings for the session, but not one the command line names itself,
+    // and then reads custom; nothing it set is saved.
+    start();
+    REQUIRE_EQ(sl_settings_override("sonar.video.preset=ultra"), SL_OK);
+    REQUIRE_EQ(sl_settings_override("sonar.video.msaa=2x"), SL_OK);
+    const sl_window overridden = preset_window();
+    REQUIRE(overridden.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(overridden), SL_OK);
+    const sl_setting preset_now = sl_settings_find("sonar.video.preset");
+    PresetValues ultra_but_msaa = ultra;
+    ultra_but_msaa.msaa = "2x";
+    check_preset_values(ultra_but_msaa);
+    CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.supersampling")));
+    CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.anisotropy")));
+    CHECK_EQ(std::string(sl_settings_choice_name(preset_now, sl_settings_get_choice(preset_now))), "custom");
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    present_frame(overridden);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.supersampling, 2u);
+    CHECK_EQ(followed.samples, 2u);
+    CHECK_EQ(followed.anisotropy, 16u);
+    const std::string session = saved_settings();
+    CHECK(session.find("supersampling") == std::string::npos);
+    CHECK(session.find("anisotropy") == std::string::npos);
+    CHECK(session.find("preset") == std::string::npos);
+    sl_shutdown();
+
+    // A port's own default for a setting counts in original.
+    start();
+    const char* const msaa_names[] = {"off", "2x", "4x", "8x"};
+    sl_setting_desc msaa{};
+    msaa.key = "sonar.video.msaa";
+    msaa.type = SL_SETTING_CHOICE;
+    msaa.apply = SL_SETTING_APPLY_FRAME;
+    msaa.label = "Mine";
+    msaa.choices = msaa_names;
+    msaa.choice_count = 4;
+    msaa.default_int = 1; // 2x
+    sl_setting port_msaa{};
+    REQUIRE_EQ(sl_settings_register(&msaa, &port_msaa), SL_OK);
+    const sl_window ported = preset_window();
+    REQUIRE(ported.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(ported), SL_OK);
+    const sl_setting port_preset = sl_settings_find("sonar.video.preset");
+    CHECK_EQ(sl_settings_get_choice(port_preset), 0u); // original, with 2x
+    REQUIRE_EQ(sl_settings_set_choice(port_preset, 2), SL_OK);
+    CHECK_EQ(target_text("sonar.video.msaa"), std::string("4x"));
+    REQUIRE_EQ(sl_settings_set_choice(port_preset, 0), SL_OK);
+    CHECK_EQ(target_text("sonar.video.msaa"), std::string("2x"));
+    sl_shutdown();
+
+    // A port that registers the preset first may list fewer levels, read by name; one the window system does not
+    // know changes nothing.
+    start();
+    const char* const port_levels[] = {"custom", "mine", "original", "enhanced"};
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.preset";
+    mine.type = SL_SETTING_CHOICE;
+    mine.apply = SL_SETTING_APPLY_NOW;
+    mine.flags = SL_SETTING_TRANSIENT;
+    mine.label = "Mine";
+    mine.choices = port_levels;
+    mine.choice_count = 4;
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    const sl_window own = preset_window();
+    REQUIRE(own.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(own), SL_OK);
+    CHECK_EQ(sl_settings_get_choice(registered), 2u); // original, by name
+    REQUIRE_EQ(sl_settings_set_choice(registered, 3), SL_OK);
+    check_preset_values(enhanced);
+    REQUIRE_EQ(sl_settings_set_choice(registered, 1), SL_OK); // mine: unknown, changes nothing
+    check_preset_values(enhanced);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.anisotropy"), "2x"), SL_OK);
+    present_frame(own);
+    CHECK_EQ(sl_settings_get_choice(registered), 0u); // custom, by name
     sl_shutdown();
 }
 

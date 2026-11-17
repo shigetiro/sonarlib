@@ -5,6 +5,11 @@ add_library(sonar::shaders ALIAS sonar_shaders)
 sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     clear.vert.hlsl
     copy.frag.hlsl
+    effects_bright.frag.hlsl
+    effects_composite.frag.hlsl
+    effects_occlusion.frag.hlsl
+    effects_tent.frag.hlsl
+    effects_upsample.frag.hlsl
     fsr_easu.frag.hlsl
     fsr_rcas.frag.hlsl
     fullscreen.vert.hlsl

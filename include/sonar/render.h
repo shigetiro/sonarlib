@@ -1598,6 +1598,12 @@ typedef struct sl_render_stats {
        between those two hand-overs, summed over them. */
     uint64_t pack_levels_replaced;
     uint64_t pack_levels_wait_frames;
+    /* The effects (sl_render_set_bloom, sl_render_set_ambient_occlusion): the main passes the GPU sink drew with
+       bloom, and with ambient occlusion; and those with either on that had no scene view before the effect point,
+       so drew neither. 0 on the null sink. */
+    uint64_t bloom_presents;
+    uint64_t occlusion_presents;
+    uint64_t effects_unplaced;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1754,6 +1760,48 @@ SL_API sl_result sl_render_set_anisotropy(uint32_t samples);
    gradients, as one whose own bias passes it. Kept in hundredths of a level, rounded to nearest.
    SL_ERROR_INVALID_ARGUMENT for a bias that is not finite or is past +-2. */
 SL_API sl_result sl_render_set_lod_bias(float levels);
+/* The effects (rendering.md, Post-processing and upscaling, The effects), of the Liberty tier: each off at
+   sl_render_init, and with both off nothing a frame draws changes. They are drawn into the main target once a main
+   pass, at its effect point: before the first view marked SL_VIEW_2D that comes after one not marked, among the
+   frame's views of the main target the sink draws, or after the last view with no such one. They read the scene
+   view, the last view before the point that is not marked SL_VIEW_2D and whose projection's w depends on the
+   depth, and apply within its pixels; a main pass with none draws neither (sl_render_stats::effects_unplaced).
+   While one is on, the main target, sl_render_read_pixels and copies after the point hold it; frames and their
+   hashes do not change, nor does what is simulated. Goldens hold both off while they run but for a display's
+   settings (goldens.h). Each applies from the next sl_render_present; SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.bloom and sonar.video.ambient_occlusion set them (sl_window_settings_bind, window.h);
+   SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while stopped. Main thread. A device that cannot
+   make what one needs draws without it, logged once. */
+typedef enum sl_bloom {
+    SL_BLOOM_OFF = 0,
+    SL_BLOOM_SUBTLE = 1, /* sl_effects_tuning::bloom_subtle's strength */
+    SL_BLOOM_STRONG = 2  /* bloom_strong's */
+} sl_bloom;
+/* Bloom: the bright parts of the scene, each pixel weighted by smoothstep(threshold - knee, threshold + knee) of
+   its largest channel, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer
+   side, and added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
+SL_API sl_result sl_render_set_bloom(sl_bloom bloom);
+/* Ambient occlusion, on or off: Scalable Ambient Obscurance (McGuire, Mara and Luebke, 2012) from the main depth,
+   at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene view's
+   height at every depth, blurred across and down by depth, and multiplied into the target's color. It fades out
+   from a share of the projection's far distance to the far distance, and never darkens a pixel at the far depth.
+   A device that samples neither the depth nor, multisampled, a resolved copy of it draws none, logged once. */
+SL_API sl_result sl_render_set_ambient_occlusion(int on);
+/* A port's tuning of the effects for its game: each field 0 for its default. */
+typedef struct sl_effects_tuning {
+    float bloom_threshold;    /* the largest channel at the middle of the bright pass's ramp; 0.6; 0 to 1 */
+    float bloom_knee;         /* half the ramp's width; 0.2; 0 to 1 */
+    float bloom_subtle;       /* SL_BLOOM_SUBTLE's strength; 0.6; 0 to 8 */
+    float bloom_strong;       /* SL_BLOOM_STRONG's; 1.5; 0 to 8 */
+    float occlusion_radius;   /* the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
+    float occlusion_strength; /* 1; 0 to 4 */
+    float occlusion_fade;     /* where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
+} sl_effects_tuning;
+/* Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
+   follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field
+   that is not finite or is outside its range; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
+   stopped. Main thread. */
+SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

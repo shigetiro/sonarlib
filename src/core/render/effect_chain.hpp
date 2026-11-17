@@ -1,0 +1,148 @@
+// The GPU sink's effects (render.h, sl_render_set_bloom and sl_render_set_ambient_occlusion; rendering.md, The
+// effects): bloom and ambient occlusion, drawn into the main target once a present at its effect point, between the
+// game's scene and its 2D. The GPU sink makes one on its device; record_main_pass ends the main pass at the point,
+// calls draw(), begins the pass again and calls composite().
+//
+// Bloom. The bright pass (effects_bright.frag) draws the scene's pixels into the first of 6 levels, half their size
+// and at most 1280 pixels on the longer side, each level half the one before; each level is the one above it
+// through a 9-tap tent (effects_tent.frag), and from the last up each level's tent is added to the one above it.
+//
+// Ambient occlusion. Scalable Ambient Obscurance at the first level's size (effects_occlusion.frag): the estimator
+// from the main depth, then a depth-aware blur across and one down, then an upsample to the target's size
+// (effects_upsample.frag), weighted by how close each half-size texel's w is to the pixel's.
+//
+// The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level
+// as the color, added, and the occlusion as the alpha, which the blend multiplies the target by.
+//
+// Textures. Made at the first draw with an effect on, for the target's size at its ceiling, and again when it
+// changes; below the ceiling the passes draw into their top-left part. An effect turned off releases its own.
+//
+// Failures. Shaders, pipelines and textures the device cannot make leave the effect undrawn, logged once. Main
+// thread.
+#pragma once
+
+#include "render/effects.hpp"
+#include "render/sink.hpp"
+
+#include <gpu/types.hpp>
+#include <sonar/render.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sonar::gpu {
+class Device;
+}
+
+namespace sonar::render {
+
+class EffectChain {
+  public:
+    // The fragment shaders, by Stage; with fullscreen.vert.
+    static constexpr const char* fragment_names[] = {"effects_bright.frag", "effects_tent.frag",
+                                                     "effects_occlusion.frag", "effects_upsample.frag",
+                                                     "effects_composite.frag"};
+
+    explicit EffectChain(gpu::Device& device) : device_(device) {}
+    EffectChain(const EffectChain&) = delete;
+    EffectChain& operator=(const EffectChain&) = delete;
+    // Releases every object; the device must still exist.
+    ~EffectChain();
+
+    // Creates the shaders and samplers. False, logged, when the device cannot: draw() then draws nothing.
+    bool init();
+
+    // The main target the effects read, as the main pass leaves it at the point.
+    struct Target {
+        gpu::Texture* color;    // resolved
+        gpu::Texture* depth;    // sampled, or its resolved color; null: no occlusion, logged once
+        uint32_t width, height; // its size at its ceiling, which the textures are made for
+    };
+    // The scene view, as the sink drew it.
+    struct Scene {
+        gpu::Rect region;       // its pixels in the target
+        gpu::Viewport viewport; // mapped
+        sl_mat44 projection;    // widened for the display
+    };
+    // Records the passes before the composite in cmd, outside any pass, and keeps what the composite draws. False
+    // when it draws nothing: both effects off or undrawable, or the scene's pixels empty.
+    bool draw(gpu::CommandBuffer* cmd, const Effects& effects, const Target& target, const Scene& scene);
+    // What draw() drew last.
+    bool drew_bloom() const { return drawn_.bloom; }
+    bool drew_occlusion() const { return drawn_.occlusion; }
+
+    // The main pass's attachments, which the composite's pipeline is made for.
+    struct Attachments {
+        gpu::Format color = gpu::Format::invalid;
+        gpu::Format motion = gpu::Format::invalid;      // invalid: none
+        gpu::Format depth_color = gpu::Format::invalid; // invalid: none
+        gpu::Format depth = gpu::Format::invalid;
+        uint32_t samples = 1;
+        bool operator==(const Attachments&) const = default;
+    };
+    // After a draw() that drew, records the composite into pass, the main pass begun again on the target. False,
+    // logged once, when its pipeline cannot be made.
+    bool composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& attachments);
+    // Releases every texture: both effects are off.
+    void release_textures();
+
+  private:
+    enum Stage : uint32_t { stage_bright, stage_tent, stage_occlusion, stage_upsample, stage_composite, stage_count };
+    static constexpr uint32_t levels = 6;
+
+    // One fullscreen draw into rect of `into`.
+    struct Pass {
+        gpu::Texture* into;
+        gpu::Rect rect;
+        bool add; // added to what it holds (the tent's way up), else drawn over it
+        gpu::GraphicsPipeline* pipeline;
+        const gpu::TextureSamplerBinding* textures;
+        uint32_t texture_count;
+        const void* uniforms;
+        size_t uniform_size;
+    };
+    // What the composite draws, as draw() left it.
+    struct Drawn {
+        bool bloom = false, occlusion = false;
+        float strength = 0.0f;
+        gpu::Rect region{};
+        uint32_t level_width = 0, level_height = 0; // the first level's part drawn
+    };
+
+    gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format, bool add);
+    // The textures for a target of width x height, made or made again; false, logged, when they cannot be.
+    bool bloom_textures(uint32_t width, uint32_t height);
+    bool occlusion_textures(uint32_t width, uint32_t height);
+    void release_bloom();
+    void release_occlusion();
+    bool record(gpu::CommandBuffer* cmd, const Pass& pass);
+    void fail(const char* message, bool& logged);
+
+    gpu::Device& device_;
+    gpu::Shader* vertex_shader_ = nullptr;
+    gpu::Shader* fragment_shaders_[stage_count] = {};
+    gpu::Sampler* linear_ = nullptr; // clamped
+    gpu::Sampler* point_ = nullptr;  // clamped
+    bool ready_ = false;
+    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; occlusion into rg16_float;
+    // the upsample into r8_unorm.
+    gpu::GraphicsPipeline* bright_ = nullptr;
+    gpu::GraphicsPipeline* tent_ = nullptr;
+    gpu::GraphicsPipeline* tent_add_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_ = nullptr;
+    gpu::GraphicsPipeline* upsample_ = nullptr;
+    gpu::GraphicsPipeline* composite_ = nullptr;
+    Attachments composite_for_{};
+    bool composite_failed_ = false; // for composite_for_
+    // The textures, for a target of width_ x height_.
+    gpu::Texture* bloom_[levels] = {};
+    uint32_t bloom_width_ = 0, bloom_height_ = 0;
+    gpu::Texture* occlusion_half_[2] = {};
+    gpu::Texture* occlusion_full_ = nullptr;
+    uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
+    bool bloom_failed_ = false, occlusion_failed_ = false; // logged, for their sizes
+    Drawn drawn_;
+    bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
+};
+
+} // namespace sonar::render

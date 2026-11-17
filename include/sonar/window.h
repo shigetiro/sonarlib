@@ -229,13 +229,14 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    For the bound window, it also records the window's size in pixels and the settings sonar.video.widescreen,
    sonar.video.render_scale, sonar.video.dynamic_resolution, sonar.video.supersampling, sonar.video.msaa,
    sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.texture_packs, sonar.video.mipmaps,
-   sonar.video.anisotropy, sonar.video.lod_bias, sonar.video.ui_scale, sonar.video.safe_area and the post chain's four,
-   sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply,
-   for the GPU sink to follow: the next sl_render_present makes the main target again when the size, widescreen,
-   the render scale, supersampling or the samples ask for another, times the GPU against the window's frame or
-   stops, draws with specialized shaders or without and in GX's steps or floats, turns texture packs on or off,
-   samples textures by the three settings of their detail, places the game's 2D by the UI scale and the safe area, and
-   takes the post chain for the windows' presents after it (sl_window_settings_bind). A window with no size, as when
+   sonar.video.anisotropy, sonar.video.lod_bias, sonar.video.bloom, sonar.video.ambient_occlusion,
+   sonar.video.ui_scale, sonar.video.safe_area and the post chain's four, sonar.video.antialiasing,
+   sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to follow:
+   the next sl_render_present makes the main target again when the size, widescreen, the render scale, supersampling
+   or the samples ask for another, times the GPU against the window's frame or stops, draws with specialized shaders
+   or without and in GX's steps or floats, turns texture packs on or off, samples textures by the three settings of
+   their detail, draws the effects, places the game's 2D by the UI scale and the safe area, and takes the post chain
+   for the windows' presents after it (sl_window_settings_bind). A window with no size, as when
    minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
@@ -321,23 +322,45 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               filter (render.h, sl_render_set_anisotropy)
      sonar.video.lod_bias     int, -200 to 200: hundredths of a level added to each texture's LOD bias, below 0
                               sharper (render.h, sl_render_set_lod_bias)
+     sonar.video.bloom        choice: off, subtle, strong: the scene's bright parts glow into what is around them,
+                              by that strength (render.h, sl_render_set_bloom)
+     sonar.video.ambient_occlusion  bool, off: on, the scene's corners and creases and the ground under things
+                              are darkened (render.h, sl_render_set_ambient_occlusion)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, dynamic resolution off, UI scale 100, the safe area 16x9, no antialiasing,
    bilinear, no sharpening, a sharpness of 87, supersampling 1, multisampling off, specialized shaders on, exact
-   materials off, texture packs off, generated mipmaps off, anisotropy off and a LOD bias of 0;
+   materials off, texture packs off, generated mipmaps off, anisotropy off, a LOD bias of 0, bloom off and ambient
+   occlusion off;
    values the settings file or the command line hold are adopted. One a port registered first is kept as it registered
    it: the safe area is read by its chosen name, so a port may list other ratios, each side a whole number from 1 to
    65535, and a name of no such form is read as display; a UI scale outside 50 to 100 is drawn at the nearest of them,
-   and a LOD bias outside -200 to 200 at the nearest of them. Antialiasing, the upscale, sharpening, multisampling
-   and anisotropy are read by their chosen names too, so a port may list fewer modes or counts, in another order or
-   with another default: a name that is no mode or count is read as off, and as bilinear for the upscale. A
+   and a LOD bias outside -200 to 200 at the nearest of them. Antialiasing, the upscale, sharpening, multisampling,
+   anisotropy and bloom are read by their chosen names too, so a port may list fewer modes or counts, in another
+   order or with another default: a name that is no mode or count is read as off, and as bilinear for the upscale. A
    sharpness outside 1 to 100 and a supersampling outside 1 to 4 are held to the nearest. A sharpness of 87 is 0.87,
    the nearest percent to the chain's own default, which a 0 in sl_post_desc asks for and no setting does.
    Interpolation, widescreen, the render scale, dynamic resolution, the UI scale, the safe area, the post chain's
-   four, supersampling, multisampling, specialized shaders, exact materials, texture packs and the textures' detail
-   change what is shown or how it is drawn, never what is simulated: a recording holds none of them, and a replay may
-   set them. A window that is not bound interpolates.
+   four, supersampling, multisampling, specialized shaders, exact materials, texture packs, the textures' detail and
+   the effects change what is shown or how it is drawn, never what is simulated: a recording holds none of them, and
+   a replay may set them. A window that is not bound interpolates.
+
+   The preset. Last, it registers sonar.video.preset, a choice: original, performance, enhanced, ultra, custom,
+   labelled "Preset", which sets the picture's quality settings together: sonar.video.render_scale,
+   dynamic_resolution, supersampling, msaa, antialiasing, upscale, sharpen, sharpness, mipmaps, anisotropy and
+   lod_bias, and nothing else, never the effects. original is each of them at its registered default, so a port's
+   own default counts; performance is original with dynamic resolution on; enhanced is original with msaa 4x,
+   mipmaps on and anisotropy 8x; ultra is original with supersampling 2, mipmaps on and anisotropy 16x; custom is
+   chosen by nothing. It applies at once (SL_SETTING_APPLY_NOW) and is never written to the settings file
+   (SL_SETTING_TRANSIENT): at its registration, and after any of its settings changes, it reads the first level, in
+   its own list, whose values its settings' targets all hold, and custom where none does.
+     - Choosing a level sets each of its settings to the level's together, so they apply at the next present as one
+       change. Set from the settings page or sl_settings_set_choice, the settings are stored and saved; overridden on
+       the command line, they are overridden for the session as each would be, but a setting the command line names
+       itself keeps its own value, and the preset then reads custom. Choosing custom changes nothing.
+     - Read by name: a port that registers the preset first may list fewer levels or another order, and a name the
+       window system does not know changes nothing. A level's value a setting cannot take, a choice its list lacks or
+       a number outside its range, is that setting's default.
 
    Every call binds the window, replacing any window bound before, and applies the first four settings' values in
    effect to it at once: sl_window_set_mode on the display it is on, when the platform reports another mode,
@@ -407,6 +430,9 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    sonar.video.mipmaps, sonar.video.anisotropy and sonar.video.lod_bias as the window's frame recorded them, as
    sl_render_set_texture_packs, sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias would
    set them, and draws prepared before a change of the detail are prepared again with it.
+   The effects follow the same way: each sl_render_present takes sonar.video.bloom and
+   sonar.video.ambient_occlusion as the window's frame recorded them, as sl_render_set_bloom and
+   sl_render_set_ambient_occlusion would set them. Their tuning stays the port's (sl_render_set_effects_tuning).
    The post chain follows too: each sl_render_present takes it from sonar.video.antialiasing, sonar.video.upscale,
    sonar.video.sharpen and sonar.video.sharpness as the window's frame recorded them, as sl_render_set_post would,
    for the windows' presents after it. The chain is the sink's, not a window's: every window that shows the main
@@ -428,11 +454,12 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    virtual window's image takes the format a swapchain takes on the device. None of this changes a pixel shown.
    Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_specialized_shaders,
    sl_render_set_exact_materials, sl_render_set_texture_packs, sl_render_set_mipmaps, sl_render_set_anisotropy,
-   sl_render_set_lod_bias, sl_render_set_dynamic_resolution, sl_render_set_ui_scale, sl_render_set_safe_area
-   and sl_render_set_post return SL_ERROR_BUSY, and sl_render_set_draw_scale does while
-   sonar.video.dynamic_resolution is on. Afterwards the sink keeps what it followed last, the count and the switches
-   with the rest, and the calls work again: sl_render_set_post replaces the chain whole, supersampling's averaging
-   with it. Other windows show the target letterboxed, and the null sink follows nothing.
+   sl_render_set_lod_bias, sl_render_set_bloom, sl_render_set_ambient_occlusion, sl_render_set_dynamic_resolution,
+   sl_render_set_ui_scale, sl_render_set_safe_area and sl_render_set_post return SL_ERROR_BUSY, and
+   sl_render_set_draw_scale does while sonar.video.dynamic_resolution is on. Afterwards the sink keeps what it
+   followed last, the count and the switches with the rest, and the calls work again: sl_render_set_post replaces the
+   chain whole, supersampling's averaging with it. Other windows show the target letterboxed, and the null sink
+   follows nothing.
 
    The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
    is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise

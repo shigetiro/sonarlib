@@ -131,6 +131,25 @@ struct TextureDetail {
     bool operator==(const TextureDetail&) const = default;
 };
 
+// sl_effects_tuning's defaults (render.h).
+inline constexpr sl_effects_tuning default_effects_tuning = {0.6f, 0.2f, 0.6f, 1.5f, 0.04f, 1.0f, 0.5f};
+
+// The effects (render.h, sl_render_set_bloom; rendering.md, The effects): bloom's level, ambient occlusion, and the
+// port's tuning with each 0 replaced by its default.
+struct Effects {
+    sl_bloom bloom = SL_BLOOM_OFF;
+    bool occlusion = false;
+    sl_effects_tuning tuning = default_effects_tuning;
+    bool on() const { return bloom != SL_BLOOM_OFF || occlusion; }
+    bool operator==(const Effects& other) const {
+        const sl_effects_tuning &a = tuning, &b = other.tuning;
+        return bloom == other.bloom && occlusion == other.occlusion && a.bloom_threshold == b.bloom_threshold &&
+               a.bloom_knee == b.bloom_knee && a.bloom_subtle == b.bloom_subtle && a.bloom_strong == b.bloom_strong &&
+               a.occlusion_radius == b.occlusion_radius && a.occlusion_strength == b.occlusion_strength &&
+               a.occlusion_fade == b.occlusion_fade;
+    }
+};
+
 struct Material {
     sl_blend blend = SL_BLEND_OPAQUE;
     sl_cull cull = SL_CULL_BACK;
@@ -341,6 +360,12 @@ class RenderSink {
     // Main thread: the textures' detail, sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias
     // or the followed window's, applied at once; called at each present with what it asks, the same mostly.
     virtual void set_texture_detail(const TextureDetail& detail) { (void)detail; }
+    // Whether the sink draws the effects: false on the null sink, which refuses their calls.
+    virtual bool draws_effects() const { return false; }
+    // Main thread: the effects, sl_render_set_bloom, sl_render_set_ambient_occlusion and
+    // sl_render_set_effects_tuning or the followed window's, from the next main pass; called at a present when they
+    // change.
+    virtual void set_effects(const Effects& effects) { (void)effects; }
     // Main thread: sl_render_set_exact_materials, applied at once.
     virtual sl_result set_exact_materials(bool on) {
         (void)on;

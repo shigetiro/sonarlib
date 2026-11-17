@@ -206,6 +206,14 @@ class Renderer {
     sl_result set_lod_bias(float levels);
     void hold_texture_detail_off(bool hold) { detail_held_off_.store(hold, std::memory_order_relaxed); }
     void take_display_texture_detail(); // render_take_display_texture_detail
+    // sl_render_set_bloom, sl_render_set_ambient_occlusion and sl_render_set_effects_tuning (rendering.md, The
+    // effects); a present takes them, or the followed window's sonar.video.bloom and ambient_occlusion with the
+    // tuning asked, both off while goldens hold them off (hold_effects_off, any thread). Main thread.
+    sl_result set_bloom(sl_bloom bloom);
+    sl_result set_ambient_occlusion(bool on);
+    sl_result set_effects_tuning(const sl_effects_tuning* tuning);
+    void hold_effects_off(bool hold) { effects_held_off_.store(hold, std::memory_order_relaxed); }
+    void take_display_effects(); // render_take_display_effects
     sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
@@ -268,6 +276,8 @@ class Renderer {
     bool detail_follows() const;
     // At each present, after the packs: the detail asked for, or the followed window's, to the sink and the packs.
     void apply_texture_detail();
+    // At each present, after the detail: the effects asked for, or the followed window's, to the sink.
+    void apply_effects();
     uint64_t oldest_in_use(); // the oldest serial in a slot or latched; UINT64_MAX when none
     // Presenter: matches the pair's transforms, views and draws. prev may be null.
     void match(const Frame* prev, const Frame& cur);
@@ -401,6 +411,9 @@ class Renderer {
     TextureDetail detail_asked_;   // sl_render_set_mipmaps, anisotropy and lod_bias's; main thread
     TextureDetail detail_applied_; // as the sink and the packs last had it; main thread
     std::atomic<bool> detail_held_off_{false};
+    Effects effects_asked_;   // sl_render_set_bloom, ambient_occlusion and effects_tuning's; main thread
+    Effects effects_applied_; // as the sink last had them; main thread
+    std::atomic<bool> effects_held_off_{false};
 
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
@@ -452,6 +465,11 @@ void render_hold_texture_detail_off(bool hold);
 // its bind read them, and applies them now, so the textures the game uses get their levels before the first capture,
 // the first present. Nothing while stopped. Main thread.
 void render_take_display_texture_detail();
+// Goldens hold bloom and ambient occlusion off while they run, whatever their calls or a window ask.
+void render_hold_effects_off(bool hold);
+// Goldens' display (sl_goldens_display): asks for the bound window's sonar.video.bloom and ambient_occlusion, as its
+// bind read them, from the next present. Nothing while stopped. Main thread.
+void render_take_display_effects();
 // Goldens' capture, before its present, while the game thread waits: with packs in use or generated mipmaps on, the
 // replacements loaded and the levels staged so far are drawn from that present on, the captured frame's too
 // (Sink::settle_replacements). A player's window presents every frame, each drawing those its frame was prepared

@@ -151,6 +151,12 @@ int sl_test_render_c(void) {
          resolved.draw_count == 1 && resolved.draws[0].desc.xform_count == 1 &&
          resolved.draws[0].desc.xforms[0].id == joint.id;
     sl_model_release(model);
+    /* The effects: the null sink draws none, and a tuning is refused out of range first. */
+    sl_effects_tuning tuning = {.bloom_threshold = 0.7f, .occlusion_radius = 0.5f};
+    ok = ok && sl_render_set_bloom((sl_bloom)77) == SL_ERROR_INVALID_ARGUMENT &&
+         sl_render_set_bloom(SL_BLOOM_SUBTLE) == SL_ERROR_UNSUPPORTED &&
+         sl_render_set_ambient_occlusion(1) == SL_ERROR_UNSUPPORTED &&
+         sl_render_set_effects_tuning(&tuning) == SL_ERROR_INVALID_ARGUMENT && stats.effects_unplaced == 0;
 
     sl_mesh_release(mesh);
     sl_material_release(material);

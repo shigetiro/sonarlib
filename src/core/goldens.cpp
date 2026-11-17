@@ -431,13 +431,15 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     // sonar.video.exact_materials asks: goldens are of the Exact tier. They draw the game's own textures, packs held
     // off, but a run with a display takes its window's sonar.video.texture_packs, off unless the run sets it; and
     // without generated mipmaps, anisotropy or a LOD bias, but for a display's sonar.video.mipmaps, anisotropy and
-    // lod_bias, off unless the run sets them.
+    // lod_bias, off unless the run sets them. Bloom and ambient occlusion are held off the same way, but for a
+    // display's sonar.video.bloom and ambient_occlusion.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
     sonar::render_hold_whole_scale(true);
     sonar::render_hold_exact_materials(true);
     sonar::render_hold_texture_packs_off(true);
     sonar::render_hold_texture_detail_off(true);
+    sonar::render_hold_effects_off(true);
     return SL_OK;
 }
 
@@ -480,6 +482,9 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     // comes before the first capture's, so the game's textures would get no levels before it.
     sonar::render_hold_texture_detail_off(false);
     sonar::render_take_display_texture_detail();
+    // And its sonar.video.bloom and ambient_occlusion, for a picture to look at.
+    sonar::render_hold_effects_off(false);
+    sonar::render_take_display_effects();
     g.display = window;
     return SL_OK;
 }
@@ -593,12 +598,15 @@ void sl_goldens_close(void) {
     sonar::render_hold_exact_materials(false);
     sonar::render_hold_texture_packs_off(false);
     sonar::render_hold_texture_detail_off(false);
+    sonar::render_hold_effects_off(false);
     if (display.id) {
         sl_window_destroy(display);
         (void)sl_render_set_texture_packs(0); // the display's settings end with it
         (void)sl_render_set_mipmaps(0);
         (void)sl_render_set_anisotropy(0);
         (void)sl_render_set_lod_bias(0.0f);
+        (void)sl_render_set_bloom(SL_BLOOM_OFF);
+        (void)sl_render_set_ambient_occlusion(0);
     }
 }
 

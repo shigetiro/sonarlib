@@ -165,6 +165,20 @@ bool settings_replaying() {
     return state().settings.replaying();
 }
 
+bool settings_default_int(sl_setting setting, int64_t* out) {
+    if (!sl_is_initialized())
+        return false;
+    std::lock_guard lock(state().mutex);
+    const Settings& settings = state().settings;
+    const sl_setting_type type = settings.type(setting.id);
+    Settings::Value value;
+    if ((type != SL_SETTING_BOOL && type != SL_SETTING_INT && type != SL_SETTING_CHOICE) ||
+        !settings.fallback(setting.id, value))
+        return false;
+    *out = value.i;
+    return true;
+}
+
 const char* settings_check_text(std::string_view key, std::string_view text) {
     std::lock_guard lock(state().mutex);
     return state().settings.check_text(key, text);

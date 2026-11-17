@@ -9,6 +9,7 @@
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/place.hpp"
+#include "render/effect_chain.hpp"
 #include "render/post_chain.hpp"
 #include "render/sampler_key.hpp"
 #include "render/texture_convert.hpp"
@@ -1344,6 +1345,8 @@ uint32_t library_formats() {
         take(name);
     for (const char* name : PostChain::fragment_names)
         take(name);
+    for (const char* name : EffectChain::fragment_names)
+        take(name);
 #if SONAR_WITH_UI
     for (const char* name : ui_shader_names)
         take(name);
@@ -1465,6 +1468,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void texture_kept(uint32_t id) override;
     void textures_unreplaced() override;
     void set_texture_detail(const TextureDetail& detail) override;
+    bool draws_effects() const override { return true; }
+    void set_effects(const Effects& effects) override;
     void settle_replacements() override;
     bool can_sample(sl_texture_format format) const override;
     void submitted(Frame& frame, const Resources& resources) override;
@@ -1587,6 +1592,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.draw_scale_changes = draw_scale_changes_.load(std::memory_order_relaxed);
         out.draw_scale = published_layout().draw_scale;
         out.mipmapped = mipmapped_.load(std::memory_order_relaxed);
+        out.bloom_presents = bloom_presents_.load(std::memory_order_relaxed);
+        out.occlusion_presents = occlusion_presents_.load(std::memory_order_relaxed);
+        out.effects_unplaced = effects_unplaced_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -2313,11 +2321,25 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const PreparedDraws* prepared = nullptr;
         uint32_t views = 0;
         bool recorded = false; // the views' records are on the GPU
-        bool keep = false;     // the frame has copies
+        bool keep = false;     // the frame has copies, or the effects are drawn
         uint32_t draw_scale = draw_scale_floor;
         Mapping map;
+        // A present's effects, both off but with the chain on a presented frame, and where they are drawn among its
+        // views.
+        Effects effects{};
+        EffectPoint effects_at{};
     };
     MainPass main_pass_;
+    // The effects (set_effects) and what draws them; the chain is null when it could not be made. Holding
+    // draw_mutex_.
+    Effects effects_;
+    EffectChain* effects_chain_ = nullptr;
+    // Ends the main pass at the effect point, draws the effects, and begins it again with their composite drawn.
+    // Null when it cannot begin again, logged.
+    gpu::RenderPass* draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass);
+    std::atomic<uint64_t> bloom_presents_{0};     // sl_render_stats::bloom_presents
+    std::atomic<uint64_t> occlusion_presents_{0}; // ::occlusion_presents
+    std::atomic<uint64_t> effects_unplaced_{0};   // ::effects_unplaced
     // While record_main_pass begins its first pass: 1 + the view whose clear is the pass's load op, and its values.
     uint32_t load_view_ = 0;
     sl_vec4 load_color_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -2778,6 +2800,7 @@ GpuSink::~GpuSink() {
     mem_delete(ui_);
 #endif
     mem_delete(post_);
+    mem_delete(effects_chain_);
     for (SharedPool& p : pools_) {
         for (SharedBuffer* b : p.buffers) {
             device_->release(b->buffer);
@@ -3027,6 +3050,12 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     } else {
         SL_WARN("render", "the GPU sink has no post chain: windows show the target bilinear");
     }
+    // Without it the effects are not drawn, as when their parts cannot be made.
+    effects_chain_ = mem_new<EffectChain>(*device_);
+    if (effects_chain_)
+        (void)effects_chain_->init();
+    else
+        SL_WARN("render", "the GPU sink has no effects: bloom and ambient occlusion are not drawn");
 #if SONAR_WITH_UI
     // Without it the game still runs; only the overlay is not drawn.
     ui_ = mem_new<UiRenderer>(*device_);
@@ -3725,6 +3754,14 @@ void GpuSink::set_texture_detail(const TextureDetail& detail) {
         c.levels = nullptr;
     }
     any_stand_in_.store(any, std::memory_order_release);
+}
+
+void GpuSink::set_effects(const Effects& effects) {
+    const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    effects_ = effects;
+    // The device defers each release until the GPU is done with it.
+    if (!effects.on() && effects_chain_)
+        effects_chain_->release_textures();
 }
 
 bool GpuSink::can_sample(sl_texture_format format) const {
@@ -6324,7 +6361,15 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
                         bool presented, bool hold) {
     skin_transforms_.ready = false; // until this draw copies the frame's
     bool began = false, held = false;
-    const bool keep = frame.copy_count != 0;
+    // A present's effects, drawn when it has a scene view before their point (rendering.md, The effects); the main
+    // pass then keeps its attachments across the split, as it does at a copy.
+    const Effects effects = presented && effects_chain_ ? effects_ : Effects{};
+    EffectPoint effects_at{views, EffectPoint::no_scene};
+    if (effects.on())
+        effects_at = effect_point(frame.views, views, [&](uint32_t v) {
+            return frame.views[v].target == SL_TARGET_MAIN && drawable(frame.views[v]);
+        });
+    const bool keep = frame.copy_count != 0 || effects_at.scene != EffectPoint::no_scene;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
     // where each view is placed by its anchor.
     const Mapping map = main_mapping();
@@ -6408,7 +6453,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         }
         // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
         // into its image, or recorded here.
-        main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map};
+        main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_at};
         held = presented && hold;
         began = held || record_main_pass(cmd, nullptr, 0, 0);
         if (!began)
@@ -6530,10 +6575,15 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
 
     const float drawn_w = static_cast<float>(drawn_width(m.draw_scale)),
                 drawn_h = static_cast<float>(drawn_height(m.draw_scale));
+    const bool placed = m.effects.on() && m.effects_at.scene != EffectPoint::no_scene;
+    if (m.effects.on() && !placed)
+        effects_unplaced_.fetch_add(1, std::memory_order_relaxed);
     for (uint32_t v = 0; v < m.views; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
             continue;
+        if (placed && v == m.effects_at.before && !(pass = draw_effects(cmd, pass)))
+            break;
         if (m.recorded && r.views[v].written)
             draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
 
@@ -6566,14 +6616,46 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
         if (!pass)
             break;
     }
+    if (pass && placed && m.effects_at.before == m.views)
+        pass = draw_effects(cmd, pass);
     load_view_ = 0;
     if (pass)
         device_->end_render_pass(pass);
     else if (!present_failed_logged_) {
-        SL_ERROR("render", "the GPU sink could not resume a frame after a copy: the rest is not drawn");
+        SL_ERROR("render", "the GPU sink could not resume a frame after a copy or its effects: the rest is not drawn");
         present_failed_logged_ = true;
     }
     return true;
+}
+
+gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass) {
+    const MainPass& m = main_pass_;
+    const uint32_t v = m.effects_at.scene;
+    const sl_view_desc& view = m.frame.views[v];
+    // The scene view's pixels and its projection as its draws had them: a stretched view's centered draws widened.
+    const ViewArea area = view_area(view, m.map);
+    Mat44 projection = view.camera.projection;
+    if (area.at.stretched)
+        apply_columns(projection, column_place(SL_ANCHOR_CENTER, view.viewport));
+    const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor), area.viewport, projection};
+    // The depth it reads: the main depth at one sample, else its resolved color; neither, no occlusion.
+    gpu::Texture* const depth =
+        samples_ > 1 ? (depth_colors_ ? depth_color_ : nullptr) : (depth_sampled_ ? depth_ : nullptr);
+    device_->end_render_pass(pass);
+    const bool drew = effects_chain_->draw(cmd, m.effects, {color_, depth, target_width_, target_height_}, scene);
+    pass = begin_main_pass(cmd, false, m.keep);
+    if (!pass)
+        return nullptr;
+    const EffectChain::Attachments attachments{color_format_, motion_ ? motion_format : gpu::Format::invalid,
+                                               depth_color_ms_ ? depth_color_format : gpu::Format::invalid,
+                                               depth_format_, samples_};
+    if (drew && effects_chain_->composite(cmd, pass, attachments)) {
+        if (effects_chain_->drew_bloom())
+            bloom_presents_.fetch_add(1, std::memory_order_relaxed);
+        if (effects_chain_->drew_occlusion())
+            occlusion_presents_.fetch_add(1, std::memory_order_relaxed);
+    }
+    return pass;
 }
 
 bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t height) {

@@ -1,0 +1,462 @@
+#include "render/effect_chain.hpp"
+
+#include <gpu/device.hpp>
+
+#include <sonar/base/log.h>
+#include <sonar/shaders/builtin_shaders.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+namespace sonar::render {
+namespace {
+
+// effects_bright.frag's and effects_tent.frag's Pass: a destination pixel p reads the source at origin + p · ratio,
+// its taps kept between low and high, in source pixels.
+struct PassUniforms {
+    float origin[2];
+    float ratio[2];
+    float low[2];
+    float high[2];
+    float texel[2]; // 1 / the source texture's size
+    float threshold;
+    float knee;
+};
+static_assert(sizeof(PassUniforms) == 48);
+
+// effects.hlsli's Occlusion, for the estimator, the blur and the upsample.
+struct OcclusionUniforms {
+    uint32_t mode; // effects_occlusion.frag: 0, the estimator; 1, the blur along `step`
+    float strength;
+    float fade; // where the fade starts, as a share of far
+    float far;  // the far distance's w; 0: no fade
+    float origin[2];
+    float ratio[2];
+    float center[2]; // the projection's center, in the target's pixels
+    float focal[2];  // pixels for a unit of x / w and y / w
+    float numerator, p32, p22, min_depth;
+    float depth_scale;
+    float w_unit; // 1 / the unit of the w kept with the occlusion
+    float z_scale;
+    float radius; // in the target's pixels
+    int32_t low[2];
+    int32_t high[2];
+    int32_t step[2]; // the blur's: a texel along its axis
+    int32_t pad[2];
+};
+static_assert(sizeof(OcclusionUniforms) == 112);
+
+// effects_composite.frag's Composite.
+struct CompositeUniforms {
+    float origin[2];
+    float ratio[2];
+    float high[2];
+    float texel[2];
+    float strength; // the bloom's, over its levels; 0: none
+    uint32_t occlusion;
+    float pad[2];
+};
+static_assert(sizeof(CompositeUniforms) == 48);
+
+constexpr gpu::Format bloom_format = gpu::Format::rgba16_float;
+constexpr gpu::Format half_format = gpu::Format::rg16_float;
+constexpr gpu::Format full_format = gpu::Format::r8_unorm;
+constexpr uint32_t most_level = 1280; // the first level's longer side, at most
+
+gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height,
+                            const char* name) {
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = format;
+    desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+    desc.width = width;
+    desc.height = height;
+    desc.debug_name = name;
+    return device.create_texture(desc);
+}
+
+// The first level's size for a target of width x height: half of it, at most most_level on either side, which
+// holds the first level of any region in it.
+uint32_t level_side(uint32_t side) { return std::clamp((side + 1) / 2, 1u, most_level); }
+uint32_t next_side(uint32_t side) { return std::max(1u, (side + 1) / 2); }
+
+} // namespace
+
+EffectChain::~EffectChain() {
+    release_textures();
+    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, occlusion_, upsample_, composite_})
+        device_.release(p);
+    device_.release(linear_);
+    device_.release(point_);
+    for (gpu::Shader* s : fragment_shaders_)
+        device_.release(s);
+    device_.release(vertex_shader_);
+}
+
+bool EffectChain::init() {
+    const sl_shader_blob_set* vs = sl_shader_blob_library_find(&builtin_shaders, "fullscreen.vert");
+    vertex_shader_ = vs ? gpu::create_shader(device_, *vs) : nullptr;
+    bool made = vertex_shader_ != nullptr;
+    for (uint32_t i = 0; i < stage_count; ++i) {
+        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, fragment_names[i]);
+        fragment_shaders_[i] = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        made = made && fragment_shaders_[i];
+    }
+    gpu::SamplerDesc sampler{};
+    sampler.min_filter = sampler.mag_filter = gpu::Filter::linear;
+    sampler.address_u = sampler.address_v = sampler.address_w = gpu::AddressMode::clamp_to_edge;
+    sampler.debug_name = "effects linear";
+    linear_ = device_.create_sampler(sampler);
+    sampler.min_filter = sampler.mag_filter = gpu::Filter::nearest;
+    sampler.debug_name = "effects point";
+    point_ = device_.create_sampler(sampler);
+    ready_ = made && linear_ && point_;
+    if (!ready_)
+        SL_ERROR("render", "the GPU sink's effects cannot create their shaders or samplers: bloom and ambient "
+                           "occlusion are not drawn");
+    return ready_;
+}
+
+void EffectChain::fail(const char* message, bool& logged) {
+    if (!logged)
+        SL_WARN("render", "%s", message);
+    logged = true;
+}
+
+gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bool add) {
+    static constexpr const char* names[] = {"effects bright", "effects tent", "effects occlusion", "effects upsample",
+                                            "effects composite"};
+    gpu::GraphicsPipelineDesc d{};
+    d.vertex = vertex_shader_;
+    d.fragment = fragment_shaders_[stage];
+    d.rasterizer.cull = gpu::CullMode::none;
+    d.color_targets[0].format = format;
+    if (add) {
+        gpu::ColorTarget& t = d.color_targets[0];
+        t.blend = true;
+        t.src_color = t.dst_color = t.src_alpha = t.dst_alpha = gpu::BlendFactor::one;
+        t.color_op = t.alpha_op = gpu::BlendOp::add;
+    }
+    d.color_target_count = 1;
+    d.debug_name = add ? "effects tent added" : names[stage];
+    return device_.create_pipeline(d);
+}
+
+void EffectChain::release_bloom() {
+    for (gpu::Texture*& t : bloom_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    bloom_width_ = bloom_height_ = 0;
+    bloom_failed_ = false;
+}
+
+void EffectChain::release_occlusion() {
+    for (gpu::Texture*& t : occlusion_half_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    device_.release(occlusion_full_);
+    occlusion_full_ = nullptr;
+    occlusion_width_ = occlusion_height_ = 0;
+    occlusion_failed_ = false;
+}
+
+void EffectChain::release_textures() {
+    release_bloom();
+    release_occlusion();
+}
+
+bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {
+    if (bloom_width_ == width && bloom_height_ == height)
+        return !bloom_failed_;
+    release_bloom();
+    bloom_width_ = width;
+    bloom_height_ = height;
+    bool made = (bright_ || (bright_ = pipeline(stage_bright, bloom_format, false))) &&
+                (tent_ || (tent_ = pipeline(stage_tent, bloom_format, false))) &&
+                (tent_add_ || (tent_add_ = pipeline(stage_tent, bloom_format, true)));
+    uint32_t w = level_side(width), h = level_side(height);
+    for (uint32_t k = 0; made && k < levels; ++k) {
+        bloom_[k] = create_target(device_, bloom_format, w, h, "effects bloom");
+        made = bloom_[k] != nullptr;
+        w = next_side(w);
+        h = next_side(h);
+    }
+    if (made)
+        return true;
+    for (gpu::Texture*& t : bloom_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    bloom_failed_ = true; // at this size
+    fail("the GPU sink's effects cannot make bloom's textures or pipelines: bloom is not drawn", logged_);
+    return false;
+}
+
+bool EffectChain::occlusion_textures(uint32_t width, uint32_t height) {
+    if (occlusion_width_ == width && occlusion_height_ == height)
+        return !occlusion_failed_;
+    release_occlusion();
+    occlusion_width_ = width;
+    occlusion_height_ = height;
+    const uint32_t w = level_side(width), h = level_side(height);
+    bool made = (occlusion_ || (occlusion_ = pipeline(stage_occlusion, half_format, false))) &&
+                (upsample_ || (upsample_ = pipeline(stage_upsample, full_format, false)));
+    for (gpu::Texture*& t : occlusion_half_)
+        made = made && (t = create_target(device_, half_format, w, h, "effects occlusion")) != nullptr;
+    made = made && (occlusion_full_ = create_target(device_, full_format, width, height, "effects occlusion full"));
+    if (made)
+        return true;
+    for (gpu::Texture*& t : occlusion_half_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    device_.release(occlusion_full_);
+    occlusion_full_ = nullptr;
+    occlusion_failed_ = true; // at this size
+    fail("the GPU sink's effects cannot make ambient occlusion's textures or pipelines: it is not drawn", logged_);
+    return false;
+}
+
+bool EffectChain::record(gpu::CommandBuffer* cmd, const Pass& p) {
+    gpu::RenderPassDesc desc{};
+    desc.color[0].texture = p.into;
+    // Only the part drawn is read again, so what the rest holds does not matter; an added pass keeps what it holds.
+    desc.color[0].load = p.add ? gpu::LoadOp::load : gpu::LoadOp::dont_care;
+    desc.color[0].store = gpu::StoreOp::store;
+    desc.color[0].cycle = !p.add;
+    desc.color_count = 1;
+    gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
+    if (!pass) {
+        fail("the GPU sink's effects cannot begin a pass: they are not drawn", logged_);
+        return false;
+    }
+    device_.bind_pipeline(pass, p.pipeline);
+    device_.set_viewport(pass, {static_cast<float>(p.rect.x), static_cast<float>(p.rect.y),
+                                static_cast<float>(p.rect.width), static_cast<float>(p.rect.height), 0.0f, 1.0f});
+    device_.set_scissor(pass, p.rect);
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, p.textures, p.texture_count);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, p.uniforms, static_cast<uint32_t>(p.uniform_size));
+    device_.draw(pass, 3, 1, 0, 0);
+    device_.end_render_pass(pass);
+    return true;
+}
+
+bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Target& target, const Scene& scene) {
+    drawn_ = {};
+    const bool bloom_on = effects.bloom != SL_BLOOM_OFF;
+    if (!bloom_on)
+        release_bloom();
+    if (!effects.occlusion)
+        release_occlusion();
+    const gpu::Rect& region = scene.region;
+    if (!ready_ || !effects.on() || !target.color || region.width <= 0 || region.height <= 0)
+        return false;
+    const DepthToW to = depth_to_w(scene.projection, scene.viewport.min_depth, scene.viewport.max_depth);
+    if (effects.occlusion && !target.depth)
+        fail("the GPU cannot sample the GPU sink's depth, or resolve it as a color when multisampled: ambient "
+             "occlusion is not drawn",
+             depth_logged_);
+    const bool bloom = bloom_on && bloom_textures(target.width, target.height);
+    const bool occlusion = effects.occlusion && target.depth && to.valid && scene.viewport.height != 0.0f &&
+                           occlusion_textures(target.width, target.height);
+    if (!bloom && !occlusion)
+        return false;
+
+    // The first level's part: half the region, at most most_level on its longer side.
+    const auto rw = static_cast<uint32_t>(region.width), rh = static_cast<uint32_t>(region.height);
+    const double scale = std::min(0.5, static_cast<double>(most_level) / std::max(rw, rh));
+    const uint32_t lw = std::clamp(static_cast<uint32_t>(std::lround(rw * scale)), 1u, level_side(target.width));
+    const uint32_t lh = std::clamp(static_cast<uint32_t>(std::lround(rh * scale)), 1u, level_side(target.height));
+    const auto fx = static_cast<float>(region.x), fy = static_cast<float>(region.y);
+    const auto top_left = [](uint32_t w, uint32_t h) {
+        return gpu::Rect{0, 0, static_cast<int32_t>(w), static_cast<int32_t>(h)};
+    };
+
+    if (bloom) {
+        const sl_effects_tuning& t = effects.tuning;
+        const gpu::TextureDesc& color = device_.texture_desc(target.color);
+        PassUniforms u{};
+        u.origin[0] = fx;
+        u.origin[1] = fy;
+        u.ratio[0] = static_cast<float>(rw) / static_cast<float>(lw);
+        u.ratio[1] = static_cast<float>(rh) / static_cast<float>(lh);
+        u.low[0] = fx + 0.5f;
+        u.low[1] = fy + 0.5f;
+        u.high[0] = fx + static_cast<float>(rw) - 0.5f;
+        u.high[1] = fy + static_cast<float>(rh) - 0.5f;
+        u.texel[0] = 1.0f / static_cast<float>(color.width);
+        u.texel[1] = 1.0f / static_cast<float>(color.height);
+        u.threshold = t.bloom_threshold;
+        u.knee = t.bloom_knee;
+        const gpu::TextureSamplerBinding bright_in[] = {{target.color, linear_}};
+        if (!record(cmd, {bloom_[0], top_left(lw, lh), false, bright_, bright_in, 1, &u, sizeof u}))
+            return false;
+        // Each level's part, and its texture's size.
+        uint32_t w[levels], h[levels], tw[levels], th[levels];
+        w[0] = lw;
+        h[0] = lh;
+        tw[0] = level_side(target.width);
+        th[0] = level_side(target.height);
+        for (uint32_t k = 1; k < levels; ++k) {
+            w[k] = next_side(w[k - 1]);
+            h[k] = next_side(h[k - 1]);
+            tw[k] = next_side(tw[k - 1]);
+            th[k] = next_side(th[k - 1]);
+        }
+        // Down, each level from the one above it, then up, each level's tent added to the one above it.
+        const auto tent = [&](uint32_t from, uint32_t into, bool add) {
+            PassUniforms p{};
+            p.ratio[0] = static_cast<float>(w[from]) / static_cast<float>(w[into]);
+            p.ratio[1] = static_cast<float>(h[from]) / static_cast<float>(h[into]);
+            p.low[0] = p.low[1] = 0.5f;
+            p.high[0] = static_cast<float>(w[from]) - 0.5f;
+            p.high[1] = static_cast<float>(h[from]) - 0.5f;
+            p.texel[0] = 1.0f / static_cast<float>(tw[from]);
+            p.texel[1] = 1.0f / static_cast<float>(th[from]);
+            const gpu::TextureSamplerBinding in[] = {{bloom_[from], linear_}};
+            return record(
+                cmd, {bloom_[into], top_left(w[into], h[into]), add, add ? tent_add_ : tent_, in, 1, &p, sizeof p});
+        };
+        for (uint32_t k = 1; k < levels; ++k)
+            if (!tent(k - 1, k, false))
+                return false;
+        for (uint32_t k = levels - 1; k > 0; --k)
+            if (!tent(k, k - 1, true))
+                return false;
+        drawn_.bloom = true;
+        drawn_.strength =
+            (effects.bloom == SL_BLOOM_STRONG ? t.bloom_strong : t.bloom_subtle) / static_cast<float>(levels);
+    }
+
+    if (occlusion) {
+        const sl_effects_tuning& t = effects.tuning;
+        const gpu::Viewport& vp = scene.viewport;
+        const sl_mat44& p = scene.projection;
+        OcclusionUniforms u{};
+        u.strength = t.occlusion_strength;
+        u.fade = t.occlusion_fade;
+        u.far = to.far;
+        u.origin[0] = fx;
+        u.origin[1] = fy;
+        u.ratio[0] = static_cast<float>(rw) / static_cast<float>(lw);
+        u.ratio[1] = static_cast<float>(rh) / static_cast<float>(lh);
+        // x = (px − cx) w / fx and y = −(py − cy) w / fy, in the units the projection's x and y have.
+        u.center[0] = vp.x + (1.0f + p.m[0][2] / p.m[3][2]) * vp.width * 0.5f;
+        u.center[1] = vp.y + (1.0f - p.m[1][2] / p.m[3][2]) * vp.height * 0.5f;
+        u.focal[0] = p.m[0][0] * vp.width * 0.5f;
+        u.focal[1] = p.m[1][1] * vp.height * 0.5f;
+        u.numerator = to.numerator;
+        u.p32 = to.p32;
+        u.p22 = to.p22;
+        u.min_depth = to.min_depth;
+        u.depth_scale = to.scale;
+        // The w kept with the occlusion in rg16_float, in 4096ths of the far distance, which keep their ratios.
+        u.w_unit = to.far > 0.0f ? 4096.0f / to.far : 1.0f;
+        u.z_scale = 1.0f / std::fabs(to.p32);
+        u.radius = t.occlusion_radius * std::fabs(vp.height);
+        u.low[0] = region.x;
+        u.low[1] = region.y;
+        u.high[0] = region.x + region.width - 1;
+        u.high[1] = region.y + region.height - 1;
+        const gpu::TextureSamplerBinding estimate_in[] = {{target.depth, point_}};
+        if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 1, &u, sizeof u}))
+            return false;
+        // The blurs, across into the second texture and down back into the first, keep to the half-size part.
+        u.mode = 1;
+        u.low[0] = u.low[1] = 0;
+        u.high[0] = static_cast<int32_t>(lw) - 1;
+        u.high[1] = static_cast<int32_t>(lh) - 1;
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            u.step[0] = pass == 0 ? 1 : 0;
+            u.step[1] = pass == 0 ? 0 : 1;
+            const gpu::TextureSamplerBinding blur_in[] = {{occlusion_half_[pass], point_}};
+            if (!record(cmd,
+                        {occlusion_half_[pass ^ 1], top_left(lw, lh), false, occlusion_, blur_in, 1, &u, sizeof u}))
+                return false;
+        }
+        // The upsample, over the region at the target's size: half-size texels a pixel.
+        u.mode = 0;
+        u.ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
+        u.ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
+        const gpu::TextureSamplerBinding upsample_in[] = {{target.depth, point_}, {occlusion_half_[0], point_}};
+        if (!record(cmd, {occlusion_full_, region, false, upsample_, upsample_in, 2, &u, sizeof u}))
+            return false;
+        drawn_.occlusion = true;
+    }
+    drawn_.region = region;
+    drawn_.level_width = lw;
+    drawn_.level_height = lh;
+    return true;
+}
+
+bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
+    if (!drawn_.bloom && !drawn_.occlusion)
+        return false;
+    if (!composite_ || !(composite_for_ == a)) {
+        if (composite_for_ == a && composite_failed_)
+            return false;
+        device_.release(composite_);
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = fragment_shaders_[stage_composite];
+        d.rasterizer.cull = gpu::CullMode::none;
+        // dst · occlusion + bloom; the target's alpha kept.
+        gpu::ColorTarget& c = d.color_targets[0];
+        c.format = a.color;
+        c.blend = true;
+        c.src_color = gpu::BlendFactor::one;
+        c.dst_color = gpu::BlendFactor::src_alpha;
+        c.color_op = gpu::BlendOp::add;
+        c.src_alpha = gpu::BlendFactor::zero;
+        c.dst_alpha = gpu::BlendFactor::one;
+        c.alpha_op = gpu::BlendOp::add;
+        d.color_target_count = 1;
+        for (const gpu::Format f : {a.motion, a.depth_color})
+            if (f != gpu::Format::invalid) {
+                d.color_targets[d.color_target_count].format = f;
+                d.color_targets[d.color_target_count++].write_mask = gpu::write_none;
+            }
+        d.depth_format = a.depth;
+        d.samples = a.samples;
+        d.debug_name = "effects composite";
+        composite_ = device_.create_pipeline(d);
+        composite_for_ = a;
+        composite_failed_ = composite_ == nullptr;
+        if (!composite_) {
+            fail("the GPU sink's effects cannot make their composite's pipeline: they are not drawn",
+                 composite_logged_);
+            return false;
+        }
+    }
+    const gpu::Rect& r = drawn_.region;
+    CompositeUniforms u{};
+    u.origin[0] = static_cast<float>(r.x);
+    u.origin[1] = static_cast<float>(r.y);
+    u.ratio[0] = static_cast<float>(drawn_.level_width) / static_cast<float>(r.width);
+    u.ratio[1] = static_cast<float>(drawn_.level_height) / static_cast<float>(r.height);
+    u.high[0] = static_cast<float>(drawn_.level_width) - 0.5f;
+    u.high[1] = static_cast<float>(drawn_.level_height) - 0.5f;
+    if (drawn_.bloom) {
+        const gpu::TextureDesc& level = device_.texture_desc(bloom_[0]);
+        u.texel[0] = 1.0f / static_cast<float>(level.width);
+        u.texel[1] = 1.0f / static_cast<float>(level.height);
+        u.strength = drawn_.strength;
+    }
+    u.occlusion = drawn_.occlusion ? 1u : 0u;
+    // A slot of an effect not drawn holds the other's texture, which it does not read.
+    gpu::Texture* const occlusion = drawn_.occlusion ? occlusion_full_ : bloom_[0];
+    gpu::Texture* const glow = drawn_.bloom ? bloom_[0] : occlusion_full_;
+    const gpu::TextureSamplerBinding in[] = {{occlusion, point_}, {glow, linear_}};
+    device_.bind_pipeline(pass, composite_);
+    device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                static_cast<float>(r.height), 0.0f, 1.0f});
+    device_.set_scissor(pass, r);
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, in, 2);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+    device_.draw(pass, 3, 1, 0, 0);
+    return true;
+}
+
+} // namespace sonar::render

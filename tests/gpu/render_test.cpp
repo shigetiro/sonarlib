@@ -6042,3 +6042,257 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
     sl_log_set_level("render", SL_LOG_DEFAULT);
     std::filesystem::remove_all(dir);
 }
+
+namespace {
+
+// GX's perspective projection as emu64 makes it: a 90-degree view from 1 to 50, depth 0 at the near plane.
+sl_mat44 effects_projection() {
+    const float n = 1.0f, f = 50.0f;
+    sl_mat44 p{};
+    p.m[0][0] = p.m[1][1] = 1.0f;
+    p.m[2][2] = -f / (f - n);
+    p.m[2][3] = -(f * n) / (f - n);
+    p.m[3][2] = -1.0f;
+    return p;
+}
+
+// A scene for the effects, in the view's own space: a floor, a wall behind it and a white card standing on the floor,
+// floor and wall at a grey `shade`; then, with `overlay`, a 2D view drawing a white quad at the top left.
+class EffectScene {
+  public:
+    EffectScene()
+        : floor_(floor_mesh()), wall_(quad(-4.0f, -1.0f, 4.0f, 3.0f, -6.0f)),
+          card_(quad(-0.5f, -1.0f, 0.5f, 0.0f, -4.0f)), corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)),
+          opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
+
+    // Records the scene's views into `frame`; a copy of the scene view's pixels into `copy` when it is a texture.
+    void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0}) const {
+        sl_view_desc scene = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.05f, 0.05f, 0.1f, 1.0f});
+        scene.camera.projection = effects_projection();
+        const sl_view v = sl_frame_view(frame, &scene);
+        const sl_vec4 grey{shade, shade, shade, 1.0f};
+        draw(frame, v, {floor_, opaque_, grey});
+        draw(frame, v, {wall_, opaque_, grey});
+        if (card)
+            draw(frame, v, {card_, opaque_});
+        if (copy.id) {
+            sl_copy_desc c{};
+            c.view = v;
+            c.texture = copy;
+            c.format = SL_COPY_RGBA8;
+            REQUIRE_EQ(sl_frame_copy(frame, &c), SL_OK);
+        }
+        if (overlay) {
+            const sl_view_desc ui = view(SL_VIEW_2D);
+            draw(frame, sl_frame_view(frame, &ui), {corner_, opaque_});
+        }
+    }
+    void present(float shade, bool card, bool overlay, sl_texture copy = {0}) const {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        record(frame, shade, card, overlay, copy);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    }
+
+  private:
+    // y -1 from z -1.2 to -12, wound counter-clockwise as seen from above.
+    static sl_mesh floor_mesh() {
+        const float v[] = {-4, -1, -1.2f, 4, -1, -1.2f, 4, -1, -12, -4, -1, -1.2f, 4, -1, -12, -4, -1, -12};
+        return mesh(v, 6);
+    }
+    sl_mesh floor_, wall_, card_, corner_;
+    sl_material opaque_;
+};
+
+sl_render_stats effect_stats() {
+    sl_render_stats stats{};
+    sl_render_get_stats(&stats);
+    return stats;
+}
+
+// Whether every color byte of `a` is at least `b`'s (most) or at most it (!most), every alpha the same, and some
+// color byte differs.
+bool every_byte(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, bool most) {
+    if (a.size() != b.size())
+        return false;
+    bool differs = false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (i % 4 == 3) {
+            if (a[i] != b[i])
+                return false;
+            continue;
+        }
+        if (most ? a[i] < b[i] : a[i] > b[i])
+            return false;
+        differs = differs || a[i] != b[i];
+    }
+    return differs;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: an effect turned on and then off draws the picture of the effects never on") {
+    Library lib;
+    const EffectScene scene;
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> off = target_pixels();
+    const uint64_t hash = sl_render_frame_hash();
+    CHECK_EQ(effect_stats().bloom_presents, 0u);
+
+    // Bloom adds to every pixel, and ambient occlusion darkens; neither changes the alpha or the frame's hash.
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> bloom = target_pixels();
+    CHECK(every_byte(bloom, off, true));
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_OFF), SL_OK);
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> occlusion = target_pixels();
+    CHECK(every_byte(occlusion, off, false));
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_SUBTLE), SL_OK);
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> both = target_pixels();
+    CHECK(both != off);
+    CHECK(both != bloom);
+    CHECK(both != occlusion);
+    sl_render_stats stats = effect_stats();
+    CHECK_EQ(stats.bloom_presents, 2u);
+    CHECK_EQ(stats.occlusion_presents, 2u);
+    CHECK_EQ(stats.effects_unplaced, 0u);
+
+    // Off again: the picture of the first present, at once and after the textures are released.
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_OFF), SL_OK);
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(0), SL_OK);
+    for (int i = 0; i < 2; ++i) {
+        scene.present(0.3f, true, false);
+        CHECK(target_pixels() == off);
+        CHECK_EQ(sl_render_frame_hash(), hash);
+    }
+    stats = effect_stats();
+    CHECK_EQ(stats.bloom_presents, 2u);
+    CHECK_EQ(stats.occlusion_presents, 2u);
+
+    // A tuning out of range is refused; one in range is taken, also with the effects off.
+    sl_effects_tuning tuning{};
+    tuning.bloom_threshold = 1.5f;
+    CHECK_EQ(sl_render_set_effects_tuning(&tuning), SL_ERROR_INVALID_ARGUMENT);
+    tuning.bloom_threshold = 0.9f;
+    tuning.occlusion_radius = 0.1f;
+    CHECK_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_OK);
+    CHECK_EQ(sl_render_set_bloom(static_cast<sl_bloom>(3)), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("gpu render: the game's 2D after the effect point takes no effect") {
+    Library lib;
+    const EffectScene scene;
+    // A scene too dark to glow, and a white 2D quad over it: bloom on draws the picture of bloom off, the quad not
+    // glowing.
+    scene.present(0.2f, false, true);
+    const std::vector<uint8_t> off = target_pixels();
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    scene.present(0.2f, false, true);
+    CHECK(target_pixels() == off);
+    CHECK_EQ(effect_stats().bloom_presents, 1u);
+    // Ambient occlusion darkens the scene, but not the quad drawn over it.
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    scene.present(0.2f, false, true);
+    const Pixels on;
+    for (uint32_t y = 0; y < size / 4; ++y)
+        for (uint32_t x = 0; x < size / 4; ++x)
+            CHECK_PIXEL(on, x, y, 255, 255, 255, 255);
+    CHECK_EQ(effect_stats().occlusion_presents, 1u);
+}
+
+TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it") {
+    Library lib;
+    const sl_mesh white = quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
+    const sl_material opaque = material();
+    // An orthographic view, as the identity camera is, then a 2D one: no view of the scene.
+    const auto present_flat = [&] {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc flat = view();
+        draw(frame, sl_frame_view(frame, &flat), {white, opaque});
+        const sl_view_desc ui = view(SL_VIEW_2D);
+        draw(frame, sl_frame_view(frame, &ui), {quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f), opaque});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    };
+    present_flat();
+    const std::vector<uint8_t> off = target_pixels();
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    present_flat();
+    CHECK(target_pixels() == off);
+    const sl_render_stats stats = effect_stats();
+    CHECK_EQ(stats.effects_unplaced, 1u);
+    CHECK_EQ(stats.bloom_presents, 0u);
+    CHECK_EQ(stats.occlusion_presents, 0u);
+}
+
+TEST_CASE("gpu render: a copy before the effect point holds the picture of the effects off") {
+    Library lib;
+    const EffectScene scene;
+    const sl_material opaque = material();
+    const sl_mesh textured = textured_mesh();
+    sl_texture_desc texture_desc{};
+    texture_desc.width = texture_desc.height = size;
+    texture_desc.format = SL_TEXTURE_RGBA8;
+    texture_desc.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copied = sl_texture_create(&texture_desc);
+    REQUIRE(copied.id != 0);
+    // The scene copied before its 2D, then the copy drawn over the whole target in a frame of its own.
+    const auto copy_drawn = [&] {
+        scene.present(0.3f, true, true, copied);
+        const std::vector<uint8_t> scene_pixels = target_pixels();
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc desc = view();
+        const sl_view v = sl_frame_view(frame, &desc);
+        sl_texture_binding binding{};
+        binding.texture = copied;
+        sl_draw_desc d{};
+        d.mesh = textured;
+        d.material = opaque;
+        d.color = {1, 1, 1, 1};
+        d.textures = &binding;
+        d.texture_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return std::pair{scene_pixels, target_pixels()};
+    };
+    const auto [scene_off, copy_off] = copy_drawn();
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    const auto [scene_on, copy_on] = copy_drawn();
+    CHECK(scene_on != scene_off); // the effects drew into the target after the copy
+    CHECK(copy_on == copy_off);
+    const sl_render_stats stats = effect_stats();
+    CHECK_EQ(stats.bloom_presents, 1u);
+    CHECK_EQ(stats.effects_unplaced, 1u); // the frame that draws the copy has no scene
+}
+
+TEST_CASE("gpu render: below the render scale the effects keep to the drawn region") {
+    LibraryAt lib(640, 480, 2);
+    const EffectScene scene;
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    scene.present(0.3f, true, true);
+    check_drawn(32, 1280, 960);
+    REQUIRE_EQ(sl_render_set_draw_scale(24), SL_OK);
+    scene.present(0.3f, true, true);
+    check_drawn(24, 960, 720);
+    const Target t;
+    REQUIRE_EQ(t.width(), 1280u);
+    // Past the region black, and in it the scene.
+    CHECK_EQ(exactly(t, 0, 0, 960, 720, black), 0u);
+    CHECK_EQ(exactly(t, 960, 0, 1280, 960, black), 320u * 960u);
+    CHECK_EQ(exactly(t, 0, 720, 960, 960, black), 960u * 240u);
+    const sl_render_stats stats = effect_stats();
+    CHECK_EQ(stats.bloom_presents, 2u);
+    CHECK_EQ(stats.occlusion_presents, 2u);
+}

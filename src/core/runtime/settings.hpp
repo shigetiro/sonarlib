@@ -46,6 +46,8 @@ class Settings {
 
     // The value in effect. False for an id that names no registered setting.
     bool current(uint32_t id, Value& out) const;
+    // The default, as registered. False for an id that names no registered setting.
+    bool fallback(uint32_t id, Value& out) const;
     bool overridden(uint32_t id) const;
 
     // Each change sets `changed` when the value in effect changed at once (SL_SETTING_APPLY_NOW); otherwise a
@@ -186,6 +188,9 @@ void settings_replay_set(std::string_view key, std::string_view text);
 void settings_replay_end();
 // Whether a replay's settings are in effect, between settings_replay_begin and settings_replay_end.
 bool settings_replaying();
+// A registered BOOL, INT or CHOICE setting's default, as registered, in *out (the choice's index); false for any
+// other setting. For what reads a level from settings, as sonar.video.preset does. Any thread.
+bool settings_default_int(sl_setting setting, int64_t* out);
 // Settings::check_text on the library's store; "not a registered setting" for a key no one registered.
 const char* settings_check_text(std::string_view key, std::string_view text);
 // Calls `fn` with the key and value text (Settings::current_text) of TICK settings, under the settings lock: with

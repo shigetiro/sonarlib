@@ -21,7 +21,7 @@ A matching decompilation builds the same executable at every commit, so the addr
 1. the module's `symbols.txt` gives the symbol at the address;
 2. its `splits.txt` gives the unit whose `.text` holds it;
 3. `objdiff.json` gives the unit's source;
-4. clang, through its Python bindings, gives the definition's extent in that source, matched by the symbol's class, name and parameter count.
+4. clang, through its Python bindings, gives the definition's extent in that source, matched by the symbol's class, name, parameter count and parameters' types.
 
 Only steps 1 to 4 need clang, and only `lock` and `update` take them. A configure reads the lock and checks blob hashes.
 

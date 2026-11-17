@@ -1,0 +1,234 @@
+"""The overlays a port's build compiles in place of the decompilation's files, and the CMake file that names them.
+
+An overlay is the original's text with each overridden definition replaced by an #include of its override and a
+#line back to the original, and each quoted #include the original resolves in its own directory made absolute,
+pointing at that file's overlay or shadow where it has one. A file that includes an overlaid or shadowed header by its
+own directory is overlaid too, until none is left.
+"""
+
+import os
+import re
+from dataclasses import dataclass, field
+
+from .decomp import Error, decomp_units
+from .locate import take
+from .manifest import write_if_changed
+
+_INCLUDE = re.compile(rb'^([ \t]*#[ \t]*include[ \t]*)"([^"\n]+)"', re.M)
+
+
+def _path_bytes(path):
+    text = path.replace(os.sep, "/")
+    if '"' in text or "\n" in text:
+        raise Error(f"a path the overlays cannot name: {path!r}")
+    return text.encode()
+
+
+def own_includes(path, data):
+    """[(start, end, target)] for each quoted #include in data that resolves in path's own directory: the quoted
+    name's span, quotes included, and the absolute path it resolves to."""
+    directory = os.path.dirname(path)
+    found = []
+    for match in _INCLUDE.finditer(data):
+        name = match.group(2).decode("utf-8", "replace")
+        target = os.path.normpath(os.path.join(directory, name))
+        if os.path.isfile(target):
+            found.append((match.start(2) - 1, match.end(2) + 1, target))
+    return found
+
+
+def replacement(data, begin, end, include, original):
+    """(start, end, bytes): the edit that puts an override's #include and a #line back in place of the bytes from
+    begin to end. The rest of the definition's last line goes with it when it is blank."""
+    prefix = b"" if begin == 0 or data[begin - 1:begin] == b"\n" else b"\n"
+    line = data.count(b"\n", 0, end) + 1
+    stop = data.find(b"\n", end)
+    stop = len(data) if stop < 0 else stop
+    if not data[end:stop].strip():
+        end = min(stop + 1, len(data))
+        line += 1
+    text = (prefix + b'#include "' + _path_bytes(include) + b'"\n#line ' + str(line).encode() + b' "' +
+            _path_bytes(original) + b'"\n')
+    return begin, end, text
+
+
+@dataclass
+class Plan:
+    overlays: dict = field(default_factory=dict)  # original's absolute path: its overlay's
+    texts: dict = field(default_factory=dict)  # overlay's absolute path: its bytes
+
+
+def scan_files(manifest, decomp):
+    """The files whose quoted includes can need an overlay: each unit's source and every file under the include
+    roots."""
+    files = set()
+    for unit in decomp.units:
+        if unit.compiles:
+            path = decomp.path(unit.source)
+            if os.path.isfile(path):
+                files.add(path)
+    for root in manifest.include:
+        base = decomp.path(root)
+        for directory, folders, names in os.walk(base):
+            folders[:] = [f for f in folders if not f.startswith(".")]
+            for name in names:
+                files.add(os.path.join(directory, name))
+    return sorted(files)
+
+
+def plan(manifest, decomp, lock, out):
+    """The overlays for the lock's overrides and shadowed headers, read from the decompilation's working tree."""
+    result = Plan()
+    if not lock["overrides"] and not lock["headers"]:
+        return result
+    tree = os.path.join(out, "tree")
+
+    def overlay_of(path):
+        return os.path.join(tree, os.path.relpath(path, decomp.root))
+
+    redirect = {}
+    shadowed = set()
+    for entry in lock["headers"]:
+        original = decomp.path(entry["original"])
+        redirect[original] = os.path.join(manifest.root, entry["file"])
+        shadowed.add(original)
+    by_source = {}
+    for entry in lock["overrides"]:
+        source = decomp.path(entry["source"])
+        if source in shadowed:
+            raise Error(f"{entry['file']} overrides a definition in {entry['source']}, which include/ shadows; "
+                        f"make the edit in the shadow")
+        by_source.setdefault(source, []).append(entry)
+        redirect[source] = overlay_of(source)
+
+    includes = {}
+    includers = {}
+    for path in scan_files(manifest, decomp):
+        try:
+            with open(path, "rb") as file:
+                data = file.read()
+        except OSError:
+            continue
+        if b"include" not in data:
+            continue
+        found = own_includes(path, data)
+        if found:
+            includes[path] = (data, found)
+            for _, _, target in found:
+                includers.setdefault(target, set()).add(path)
+
+    overlaid = set(by_source)
+    queue = list(redirect)
+    while queue:
+        target = queue.pop()
+        for path in sorted(includers.get(target, ())):
+            if path not in overlaid and path not in shadowed:
+                overlaid.add(path)
+                redirect[path] = overlay_of(path)
+                queue.append(path)
+
+    for path in sorted(overlaid):
+        if path in includes:
+            data, found = includes[path]
+        else:
+            with open(path, "rb") as file:
+                data = file.read()
+            found = own_includes(path, data)
+        edits = []
+        for entry in by_source.get(path, ()):
+            edits.append(replacement(data, entry["begin"], entry["end"], os.path.join(manifest.root, entry["file"]),
+                                     path))
+        for start, end, target in found:
+            if any(begin <= start < stop for begin, stop, _ in edits):
+                continue
+            edits.append((start, end, b'"' + _path_bytes(redirect.get(target, target)) + b'"'))
+        edits.sort(key=lambda edit: edit[0], reverse=True)
+        text = data
+        last = len(data) + 1
+        for begin, end, new in edits:
+            if end > last:
+                raise Error(f"two edits overlap in {decomp.relative(path)}")
+            text = text[:begin] + new + text[end:]
+            last = begin
+        result.overlays[path] = overlay_of(path)
+        result.texts[overlay_of(path)] = b'#line 1 "' + _path_bytes(path) + b'"\n' + text
+    return result
+
+
+def write(plan_, out):
+    """Writes each overlay whose text changed and removes those no longer planned."""
+    tree = os.path.join(out, "tree")
+    for path, text in plan_.texts.items():
+        write_if_changed(path, text)
+    for directory, folders, names in os.walk(tree, topdown=False):
+        for name in names:
+            path = os.path.join(directory, name)
+            if path not in plan_.texts:
+                os.remove(path)
+        if directory != tree and not os.listdir(directory):
+            os.rmdir(directory)
+
+
+@dataclass
+class UnitSets:
+    units: list
+    replaced: list
+    left_out: list
+    missing: list
+
+
+def unit_sets(manifest, decomp):
+    """The units the port compiles, replaces, leaves out, and has no source for; a unit both patterns take is an
+    error."""
+    sets = UnitSets([], [], [], [])
+    for unit in decomp.units:
+        replaced = take(manifest.replace, unit.name)
+        left_out = take(manifest.leave_out, unit.name)
+        if replaced and left_out:
+            raise Error(f"the unit {unit.name} is both replaced and left out")
+        if replaced:
+            sets.replaced.append(unit.name)
+        elif left_out:
+            sets.left_out.append(unit.name)
+        elif unit.compiles:
+            sets.units.append(unit.name)
+        else:
+            sets.missing.append(unit.name)
+    return sets
+
+
+def cmake_text(manifest, decomp, lock, plan_, sets, out):
+    prefix = manifest.prefix
+    bracket = decomp_units.bracket
+
+    def names(values):
+        return bracket(";".join(v for v in values if ";" not in v))
+
+    def paths(values):
+        return bracket(";".join(v.replace(os.sep, "/") for v in values))
+
+    include_dirs = [os.path.join(manifest.root, "include")]
+    for root in manifest.include:
+        include_dirs += [os.path.join(out, "tree", root), decomp.path(root)]
+    depends = [manifest.toml, manifest.lock_path]
+    depends += [os.path.join(manifest.root, e["file"]) for e in lock["overrides"]]
+    depends += [os.path.join(manifest.root, e["file"]) for e in lock["headers"]]
+    lines = [
+        f"# Generated by sonarlib's tools/port/sl_port.py configure from {manifest.toml.replace(os.sep, '/')}.",
+        "",
+        f"set({prefix}_DECOMP_ROOT {paths([decomp.root])})",
+        f"set({prefix}_OBJDIFF {paths([decomp.path('objdiff.json')])})",
+        f"set({prefix}_DECOMP_COMMIT {lock['decomp']['commit']})",
+        f"set({prefix}_PORT_UNITS {names(sets.units)})",
+        f"set({prefix}_PORT_REPLACED {names(sets.replaced)})",
+        f"set({prefix}_PORT_LEFT_OUT {names(sets.left_out)})",
+        f"set({prefix}_PORT_MISSING {names(sets.missing)})",
+        f"set({prefix}_PORT_INCLUDE_DIRS {paths(include_dirs)})",
+        f"set({prefix}_PORT_DEPENDS {paths(depends)})",
+    ]
+    for unit in decomp.units:
+        if unit.compiles and ";" not in unit.name:
+            overlay = plan_.overlays.get(decomp.path(unit.source))
+            if overlay:
+                lines.append(f"set({prefix}_UNIT_{unit.name}_OVERLAY {paths([overlay])})")
+    return "\n".join(lines) + "\n", include_dirs

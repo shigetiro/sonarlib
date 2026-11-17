@@ -4,33 +4,51 @@ A sonarlib port is a source port. The decompilation's game code compiles nativel
 
 ## Where a port lives
 
-A port is a branch of the decompilation's repository, or of a fork of it, with one added top-level directory:
+A port is a repository of its own ([decisions.md](decisions.md) D15, D48, D49). The decompilation and sonarlib are submodules in it, each pinned to one commit, and the decompilation's files are never edited:
 
 ```
-<decomp>/
-  src/ include/ config/ ...     the decompilation, as upstream has it
-  port/
-    CMakeLists.txt              native build: lists game sources, substitutes seam files, links sonarlib
-    seam/                       replacement translation units for seam files
-    adapter/                    loop hookup, game-specific kit configuration, interpolation hooks
-    importer/                   game asset import: reads the user's disc, writes native packages
-    tests/                      the game's goldens, sweeps and replays
-    seam-policy.toml            the seam audit policy: which files may name which console APIs
+<port>/
+  decomp/              the decompilation: a submodule, as upstream has it
+  sonarlib/            a submodule
+  port.toml            the manifest: the decompilation's config, configure and include roots, the units replaced or
+                       left out, and the gate
+  port.lock            the pin and each edit's base, written by sl_port.py
+  CMakeLists.txt       native build: sonar_port_read, the units, the seam files, sonarlib
+  seam/                units the port replaces whole
+  override/            functions the port overrides, one a file
+  include/             headers the port shadows, each at its include path
+  adapter/             loop hookup, game-specific kit configuration, interpolation hooks
+  importer/            game asset import: reads the user's disc, writes native packages
+  tests/               the game's goldens, sweeps and replays
+  seam-policy.toml     the seam audit policy: which files may name which console APIs
 ```
 
-The matching build keeps working from the same tree. That keeps upstream decompilation fixes mergeable, and lets the matching build check that edits to shared files did not change code generation.
+The matching build is the submodule's own and is never touched. Animal Crossing's port is still a branch of its decompilation with a `port/` directory holding the files above, until M7's step 1e moves it ([steps/m7-port-layout.md](steps/m7-port-layout.md)).
 
-Edits to the decompilation's own files fall into five declared kinds. The seam audit tags and counts each one:
+Every edit to the game's code is one of three sizes ([steps/m7-1a.md](steps/m7-1a.md)):
+
+- **A replaced unit:** `units.replace` in `port.toml` names it, and the port compiles its own file in `seam/` instead. For a unit that is mostly seam, such as the SDK's.
+- **An overridden function:** `override/<name>.cpp` or `.c`, the function's whole definition after a tag that gives its original's module, its address and the edit's kind. The build compiles it in its unit, where the original definition was, through an overlay of the unit's source that includes it. The override sees the unit's includes, statics and macros. The address finds the original again however upstream renames, splits or folds its file.
+- **A shadowed header:** `include/<path>`, a whole copy compiled in place of the decompilation's header at that include path, after a tag that gives its kind.
+
+An edit that keeps the match goes upstream into the decompilation instead, so the port has nothing to carry for it.
+
+Each override and shadowed header declares one of five kinds, which `sl_port.py status` counts:
 
 | Kind | Example | Form |
 |---|---|---|
-| Seam call site | A GX state block in a game file becomes a material created at init | Port file substitutes the whole file, or a guarded block |
-| Portability | Widening a `u32` pointer field, a C fallback for inline assembly, byte-swapping on load | Portable code that still compiles to the same match, or a guard |
-| Interpolation hook | Marking an object's draw boundary, or snapping on a teleport | A one-line call through a kit macro, which expands to nothing in the matching build |
-| Enhancement | A culling hook that returns a wider drawing result for widescreen ([decisions.md](decisions.md) D40) | Guarded, with a `sonar.*` setting that turns it off |
-| Change | A new item, a rebalanced rule, a hook for new content ([decisions.md](decisions.md) D34) | Guarded by the port build, so the matching build is unchanged. On or off by default, as the port chooses. |
+| Seam call site | A GX state block in a game file becomes a material created at init | The unit replaced, or the function overridden |
+| Portability | Widening a `u32` pointer field, a C fallback for inline assembly, byte-swapping on load | Upstream where it keeps the match; otherwise an override or a shadowed header |
+| Interpolation hook | Marking an object's draw boundary, or snapping on a teleport | An override with a one-line call through a kit macro |
+| Enhancement | A culling hook that returns a wider drawing result for widescreen ([decisions.md](decisions.md) D40) | An override, with a `sonar.*` setting that turns it off |
+| Change | A new item, a rebalanced rule, a hook for new content ([decisions.md](decisions.md) D34) | An override, a shadowed header or the port's own code. On or off by default, as the port chooses. |
 
-File-level substitution is preferred to `#ifdef` blocks. When most of a file is seam, `port/CMakeLists.txt` compiles `port/seam/foo.cpp` instead of `src/foo.cpp`, and the original file stays untouched.
+`sl_port.py` (`python3 sonarlib/tools/port/sl_port.py <command>`) keeps the edits and the pin:
+
+- `new <module> <address> <kind>` starts an override from the original's definition, and `shadow <include path> <kind>` starts a shadowed header;
+- `show <module> <address>` prints a function's symbol, unit and definition, and `status` the units' readiness and the edits by kind;
+- `check` proves the decompilation is at the pin, unmodified, and that each edit's base is the lock's. Every configure runs it;
+- `update` moves the pin, by default to upstream's branch. It finds each override and shadowed header at the new commit and merges upstream's change to it three ways. It keeps the new pin only when the port's gate passes; a conflict or a failed gate changes nothing.
 
 ## The three seams
 
@@ -157,13 +175,13 @@ No library can make game code 64-bit clean on its own: the fields that hold poin
 
 | Problem | Approach |
 |---|---|
-| The console integer typedefs are `long`: `s32` and `u32` in Animal Crossing's `types.h` and `PR/ultratypes.h`, and in the Dolphin and Revolution `types.h` of Twilight Princess. `long` is 64-bit on Linux and macOS, so every `s32` in the game changes size, not only those in edited code. Animal Crossing also defines `size_t` as `unsigned long`, which is 32-bit on 64-bit Windows. | `sonar/legacy_types.h` defines the console typedefs at fixed width and takes `size_t` from the host. The port guards each typedef header so that port builds include it. The matching build keeps `long`, because the original compiler's name mangling encodes it. |
+| The console integer typedefs are `long`: `s32` and `u32` in Animal Crossing's `types.h` and `PR/ultratypes.h`, and in the Dolphin and Revolution `types.h` of Twilight Princess. `long` is 64-bit on Linux and macOS, so every `s32` in the game changes size, not only those in edited code. Animal Crossing also defines `size_t` as `unsigned long`, which is 32-bit on 64-bit Windows. | `sonar/legacy_types.h` defines the console typedefs at fixed width and takes `size_t` from the host. The port shadows each typedef header with one that includes it (Animal Crossing's guards each until 1e). The matching build keeps `long`, because the original compiler's name mangling encodes it. |
 | Signedness of plain `char` is a per-unit compiler flag in the decompilations. Animal Crossing builds its game code with unsigned `char`, and its SDK and several other libraries with signed. Twilight Princess builds its SDK unsigned, except for about 20 units (11 GameCube SDK, 9 Revolution SDK). Hosts differ too: signed on x86-64 and on Apple and Windows ARM64, unsigned on ARM64 Linux. | The CMake helper (`sonar_decomp_read_units` and `sonar_decomp_add_units` in `cmake/SonarDecomp.cmake`) reads each unit's semantic flags from the `objdiff.json` that the decompilation's configure step writes, and applies the host equivalent per unit for `char` signedness. The original's floating-point contraction flag is read too, but only to select the units that the contraction audit checks and that need `SL_FMADD` ([below](#floating-point-determinism)); host contraction is always off. Flags that only affect code generation are ignored. |
 | Decompiled code puns types through pointer casts | Game units build with strict aliasing off. |
-| Size assertions such as `static_assert(sizeof(X) == 0x...)` fail once pointers widen | Guarded to the matching build |
+| Size assertions such as `static_assert(sizeof(X) == 0x...)` fail once pointers widen | Left out of the port's shadowed header or override (guarded to the matching build in Animal Crossing's until 1e) |
 | A structure that holds pointers has padding on the host that the console's did not, and code that sets each field leaves there whatever the memory held, a host pointer's half among it | A kit clears what it initializes, every byte, as an empty initializer need not clear padding. Game code that does the same is found by the clean dump compare ([platform.md](platform.md), State dumps) and fixed as an R18 site ([decisions.md](decisions.md)). |
 | Switch code that assumes LP64 `long` | The inverse problem on Windows. The same typedef header fixes it. |
-| Edits that only the port needs | Guarded by `SONAR_PORT`, which the port's build defines, with the original kept in the other branch for the matching build. An edit that compiles to the same code in both builds, such as a declaration retyped to an address typedef, needs no guard. |
+| Edits that only the port needs | In the port's override, shadowed header or replaced unit, which only the port compiles, so they need no guard. An edit that compiles to the same code in both builds, such as a declaration retyped to an address typedef, goes upstream. Animal Crossing's port guards its edits by `SONAR_PORT` in the decompilation's files until 1e. |
 
 ### Data
 
@@ -431,7 +449,7 @@ zkit's port contract is written for rewrite ports, where the decompilation is th
 | Simulation never depends on presentation | Kept. Game code sees ticks only; sonarlib gives it no frame time. |
 | Time | Kept. sonarlib's retained frames are the default shared presentation mechanism; a port with its own renderer uses state sampling instead. The frame-rate sweep is the required check either way. |
 | Content | Kept. Original formats on disc are read only by the importer, and the game loads converted packages. Data the game builds at runtime goes through the format modules ([Import](#import)). |
-| Edits | New. Every edit to a decompilation file is one of the five declared kinds, and the matching build still builds and matches. |
+| Edits | New. Every edit is a replaced unit, an overridden function or a shadowed header of one of the five declared kinds, in the port's own files; the decompilation's are never edited, and the matching build is upstream's own. |
 | Changes to the game | New. A port may change rules, add content and systems, and replace parts ([decisions.md](decisions.md) D34). Changes are Change edits or the port's own code, marked Liberty, and parity tests skip what they change. |
 
 The variant is still being written. The terms above are what sonarlib relies on.

@@ -1,0 +1,58 @@
+name: framework
+object_base: orig/GZ2E01
+object: sys/main.dol
+hash: 4997d93b9692620c40e90374a0f1dbf0e4889395
+splits: config/GZ2E01/splits.txt
+symbols: config/GZ2E01/symbols.txt
+mw_comment_version: 11 # GC Linker 2.7
+quick_analysis: true # Initial analysis completed
+force_active: [
+  _MetroTRK_Has_Framing,
+]
+
+block_relocations:
+- source: .sdata:0x804505ac
+add_relocations:
+- source: extab:0x80005624
+  type: abs
+  target: __dt__26__partial_array_destructorFv
+- source: extab:0x80005644
+  type: abs
+  target: __dt__26__partial_array_destructorFv
+- source: .sdata:0x804505ac
+  type: abs
+  target: buffer__14mDoMtx_stack_c
+  addend: 0x300
+
+modules:
+- object: files/RELS.arc:rels/mmem/f_pc_profile_lst.rel
+  hash: 183231361986731ad6bd26624a03a44dceda905b
+  symbols: config/GZ2E01/rels/f_pc_profile_lst/symbols.txt
+  splits: config/GZ2E01/rels/f_pc_profile_lst/splits.txt
+- object: files/RELS.arc:rels/amem/d_a_grass.rel
+  hash: 22fc05a1e8059a065914ca60d162bf8d79327455
+  symbols: config/GZ2E01/rels/d_a_grass/symbols.txt
+  splits: config/GZ2E01/rels/d_a_grass/splits.txt
+  extract:
+  - symbol: l_M_kusa05_RGBATEX
+    binary: assets/l_M_kusa05_RGBATEX.bin
+    header: assets/l_M_kusa05_RGBATEX.h
+  - symbol: l_M_Hijiki00TEX
+    binary: assets/l_M_Hijiki00TEX.bin
+    header: assets/l_M_Hijiki00TEX.h
+- object: files/RELS.arc:rels/mmem/d_a_obj_ito.rel
+  hash: 1636218c4fcabdcb6bd484f6ebce887478afa444
+  symbols: config/GZ2E01/rels/d_a_obj_ito/symbols.txt
+  splits: config/GZ2E01/rels/d_a_obj_ito/splits.txt
+- object: files/rel/Final/Release/d_a_mant.rel
+  hash: 06ea29fcd01b9a6c6924d32a2732496e10541b24
+  symbols: config/GZ2E01/rels/d_a_mant/symbols.txt
+  splits: config/GZ2E01/rels/d_a_mant/splits.txt
+
+extract:
+- symbol: black_tex
+  binary: assets/black_tex.bin
+  header: assets/black_tex.h
+- symbol: msg_data
+  binary: assets/msg_data.bin
+  header: assets/msg_data.h

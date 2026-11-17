@@ -48,6 +48,7 @@ endfunction()
 # sonar_decomp_add_units(<target> PREFIX <prefix> ROOT <decomp root> UNITS <name>... [DROP_DEFINES <macro>...])
 #
 # Adds the units' sources to a target, read by sonar_decomp_read_units, each with its char signedness and its macros.
+# A unit with <prefix>_UNIT_<name>_OVERLAY, which sonar_port_read sets, compiles that file in place of its source.
 # DROP_DEFINES leaves out macros that select the matching build, such as MUST_MATCH. Host contraction stays off
 # whatever the original did (porting-model.md, Floating-point determinism), so FP_CONTRACT is not applied. Units
 # without a source, and assembly units, are an error: a port leaves them out or substitutes its own file.
@@ -73,7 +74,12 @@ function(sonar_decomp_add_units target)
             message(FATAL_ERROR "sonar_decomp_add_units(${target}): ${name} has no C or C++ source; leave it out or "
                                 "substitute a port file")
         endif()
-        set(source "${arg_ROOT}/${${key}_SOURCE}")
+        # A port's overlay (SonarPort.cmake) carries its overrides in place of the source.
+        if(DEFINED ${key}_OVERLAY)
+            set(source "${${key}_OVERLAY}")
+        else()
+            set(source "${arg_ROOT}/${${key}_SOURCE}")
+        endif()
         set(defines "")
         set(undefines "")
         foreach(define IN LISTS ${key}_DEFINES)

@@ -1,0 +1,790 @@
+#!/usr/bin/env python3
+"""tools_port: tools/port/sl_port.py and cmake/SonarPort.cmake on a fixture decompilation and its port
+(docs/steps/m7-1a.md).
+
+fixture/decomp is a decompilation in dtk-template's form, a DOL and two RELs with C and C++ units, and a configure.py
+that writes objdiff.json and compile_commands.json; fixture/port is a port of it with three overrides, a shadowed
+header, a replaced unit and units left out. Each case copies them to a temporary directory, the decompilation as a
+git repository, "origin", that the port's decomp/ is a clone of, its changes commits there.
+
+ctest runs it with SL_TEST_CMAKE, SL_TEST_GENERATOR, SL_TEST_C_COMPILER and SL_TEST_CXX_COMPILER for the build case,
+and SL_TEST_TMP_DIR for its files. Run by hand without them, the build case is skipped.
+"""
+
+import atexit
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+SONARLIB = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+TOOL = os.path.join(SONARLIB, "tools", "port", "sl_port.py")
+FIXTURE = os.path.join(HERE, "fixture")
+sys.path.insert(0, os.path.join(SONARLIB, "tools", "port"))
+
+from slport import cwnames  # noqa: E402
+from slport import decomp as dc  # noqa: E402
+from slport.decomp import Error  # noqa: E402
+from slport.locate import locate  # noqa: E402
+from slport.update import link_disc  # noqa: E402
+
+# Commits made the same way on every machine, whatever the user's git configuration.
+os.environ.update({
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@none", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@none",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z", "PYTHONDONTWRITEBYTECODE": "1",
+})
+
+TMP_ROOT = os.environ.get("SL_TEST_TMP_DIR") or None
+if TMP_ROOT:
+    os.makedirs(TMP_ROOT, exist_ok=True)
+
+
+def git(root, *args):
+    result = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)}: {result.stderr}")
+    return result.stdout.strip()
+
+
+def read(path):
+    with open(path, "rb") as file:
+        return file.read()
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as file:
+        file.write(data.encode() if isinstance(data, str) else data)
+
+
+def snapshot(root):
+    """{path: bytes} of a port's own files: decomp/, .sl_port/ and build/ left out."""
+    found = {}
+    for directory, folders, names in os.walk(root):
+        if directory == root:
+            folders[:] = [f for f in folders if f not in ("decomp", ".sl_port", "build")]
+        for name in names:
+            path = os.path.join(directory, name)
+            found[os.path.relpath(path, root)] = read(path)
+    return found
+
+
+class Workspace:
+    """A copy of the fixture: origin, the decompilation's repository, at commit A on main; port, the port, with
+    decomp/ a clone of origin detached at A."""
+
+    def __init__(self, root):
+        self.root = root
+        self.origin = os.path.join(root, "origin")
+        self.port = os.path.join(root, "port")
+        self.decomp = os.path.join(self.port, "decomp")
+
+    def sl(self, *args):
+        return subprocess.run([sys.executable, TOOL, "--port", self.port, *args], capture_output=True, text=True)
+
+    def ok(self, case, *args):
+        result = self.sl(*args)
+        case.assertEqual(result.returncode, 0, f"sl_port.py {' '.join(args)}:\n{result.stdout}\n{result.stderr}")
+        return result
+
+    def fails(self, case, text, *args):
+        result = self.sl(*args)
+        case.assertEqual(result.returncode, 1, f"sl_port.py {' '.join(args)} passed:\n{result.stdout}")
+        case.assertIn(text, result.stderr)
+        return result
+
+    def path(self, relative):
+        return os.path.join(self.port, relative)
+
+    def lock(self):
+        with open(self.path("port.lock"), encoding="utf-8") as file:
+            return json.load(file)
+
+    def set_lock(self, lock):
+        write(self.path("port.lock"), json.dumps(lock, sort_keys=True, indent=2) + "\n")
+
+    def edit(self, relative, old, new, root=None):
+        path = os.path.join(root or self.port, relative)
+        text = read(path).decode()
+        if old not in text:
+            raise AssertionError(f"{relative} has no {old!r}")
+        write(path, text.replace(old, new, 1))
+
+    def commit(self, message, edits=(), moves=(), files=None, removes=()):
+        """Commits to origin: moves (old, new) by git mv, then edits (path, old, new), files {path: text} and
+        removes; returns the commit."""
+        for old, new in moves:
+            git(self.origin, "mv", old, new)
+        for path, old, new in edits:
+            self.edit(path, old, new, self.origin)
+        for path, text in (files or {}).items():
+            write(os.path.join(self.origin, path), text)
+        for path in removes:
+            git(self.origin, "rm", "-q", path)
+        git(self.origin, "add", "-A")
+        git(self.origin, "commit", "-q", "-m", message)
+        return git(self.origin, "rev-parse", "HEAD")
+
+    def head(self):
+        return git(self.decomp, "rev-parse", "HEAD")
+
+
+_TEMPLATES = {}
+
+
+def _template(locked):
+    """A workspace made once, copied for each case."""
+    if locked in _TEMPLATES:
+        return _TEMPLATES[locked]
+    root = tempfile.mkdtemp(prefix="sl_port-template-", dir=TMP_ROOT)
+    atexit.register(shutil.rmtree, root, True)
+    ws = Workspace(os.path.realpath(root))
+    shutil.copytree(os.path.join(FIXTURE, "decomp"), ws.origin)
+    git(ws.origin, "init", "-q", "-b", "main")
+    git(ws.origin, "add", "-A")
+    git(ws.origin, "commit", "-q", "-m", "A")
+    shutil.copytree(os.path.join(FIXTURE, "port"), ws.port)
+    subprocess.run(["git", "clone", "-q", ws.origin, ws.decomp], check=True)
+    git(ws.decomp, "checkout", "-q", "--detach")
+    if locked:
+        result = ws.sl("lock")
+        if result.returncode != 0:
+            raise AssertionError(f"sl_port.py lock: {result.stderr}")
+    _TEMPLATES[locked] = ws
+    return ws
+
+
+def workspace(case, locked=True, cleanup=None):
+    template = _template(locked)
+    root = os.path.realpath(tempfile.mkdtemp(prefix="sl_port-test-", dir=TMP_ROOT))
+    (cleanup or case.addCleanup)(shutil.rmtree, root, True)
+    shutil.copytree(template.root, root, symlinks=True, dirs_exist_ok=True)
+    ws = Workspace(root)
+    git(ws.decomp, "remote", "set-url", "origin", ws.origin)
+    # Their absolute paths are the template's: the next command's configure writes them again.
+    for name in ("objdiff.json", "compile_commands.json"):
+        if os.path.exists(os.path.join(ws.decomp, name)):
+            os.remove(os.path.join(ws.decomp, name))
+    return ws
+
+
+def configured_decomp(cls):
+    """A workspace, for a test class, whose decompilation has run its configure, and a Decomp of it."""
+    ws = workspace(cls, locked=False, cleanup=cls.addClassCleanup)
+    subprocess.run([sys.executable, "configure.py"], cwd=ws.decomp, check=True)
+    return ws, dc.Decomp(ws.decomp, "config/GFXE01/config.yml")
+
+
+class Names(unittest.TestCase):
+    def name(self, mangled, qualifiers, base, params, const=False, signature=None):
+        name = cwnames.parse(mangled)
+        self.assertEqual((name.qualifiers, name.base, name.params, name.const), (qualifiers, base, params, const),
+                         mangled)
+        if signature is not None:
+            self.assertEqual(name.signature, signature, mangled)
+
+    def test_c_names(self):
+        self.name("OSReport", [], "OSReport", None)
+        self.name("fn_80012345", [], "fn_80012345", None)
+        self.assertTrue(cwnames.parse("fn_80012345").is_c)
+        self.assertIsNone(cwnames.parse("OSReport").signature)
+
+    def test_free_function_and_methods(self):
+        self.name("dKyr_odour_init__Fv", [], "dKyr_odour_init", 0, signature="v")
+        self.name("create__10daObjIto_cFv", ["daObjIto_c"], "create", 0)
+        self.name("value__Q24game5ValueCFv", ["game", "Value"], "value", 0, True)
+        self.name("getMainBckData__9daAlink_cCFQ29daAlink_c11daAlink_ANM", ["daAlink_c"], "getMainBckData", 1, True)
+
+    def test_special_names(self):
+        self.name("__ct__5ActorFv", ["Actor"], "Actor", 0)
+        self.name("__dt__5ActorFv", ["Actor"], "~Actor", 0)
+        self.name("__eq__5ActorCFRC5Actor", ["Actor"], "operator==", 1, True, signature="RC5Actor")
+        self.name("__as__5ActorFRC5Actor", ["Actor"], "operator=", 1)
+
+    def test_templates(self):
+        self.name("set__8TVec3<f>Ffff", ["TVec3"], "set", 3)
+        self.name("sinShort__Q25JMath18TSinCosTable<13,f>CFs", ["JMath", "TSinCosTable"], "sinShort", 1, True)
+
+    def test_parameters(self):
+        self.name("f__FPiRCiPA4_iPFi_vPM5ActorFPvi_v", [], "f", 5, signature="PiRCiPA4_iPFi_vPM5ActorFPvi_v")
+        self.name("mtx_to_posAngle__FPA4_fP4cXyzP5csXyz", [], "mtx_to_posAngle", 3)
+        self.name("DspBoot__FPFPv_v", [], "DspBoot", 1)
+        self.name("setProcess__10daBullet_cFM10daBullet_cFPCvPvPv_i", ["daBullet_c"], "setProcess", 1)
+        self.name("checkBck__8daE_YM_cFPCci", ["daE_YM_c"], "checkBck", 2)
+
+
+class Tables(unittest.TestCase):
+    def test_fixture_modules(self):
+        modules = dc.read_modules(os.path.join(FIXTURE, "decomp"), "config/GFXE01/config.yml")
+        self.assertEqual(sorted(modules), ["fixture", "r_obj", "r_two"])
+        self.assertEqual(modules["r_obj"].splits, "config/GFXE01/rels/r_obj/splits.txt")
+        self.assertEqual(dc.module_name("files/RELS.arc:rels/mmem/d_a_obj_ito.rel"), "d_a_obj_ito")
+        self.assertEqual(dc.module_name("files/rel/Final/Release/d_a_obj_ito.rel"), "d_a_obj_ito")
+
+    def test_fixture_splits_and_symbols(self):
+        root = os.path.join(FIXTURE, "decomp", "config", "GFXE01")
+        splits = dc.read_splits(os.path.join(root, "splits.txt"))
+        self.assertEqual([path for path, _ in splits], ["main/boot.c", "main/calc.c", "main/actor.cpp",
+                                                        "main/legacy.c"])
+        self.assertEqual(dict(splits)["main/calc.c"], {".text": (0x80003040, 0x80003200),
+                                                       ".data": (0x80004000, 0x80004010)})
+        self.assertEqual(dc.split_of(splits, ".text", 0x800031FC), "main/calc.c")
+        self.assertEqual(dc.split_of(splits, ".text", 0x80003200), "main/actor.cpp")
+        self.assertIsNone(dc.split_of(splits, ".text", 0x80003700))
+        symbols = dc.read_symbols(os.path.join(root, "symbols.txt"))
+        self.assertEqual(symbols[(".text", 0x80003080)], ("fn_80003080", {"type": "function", "size": "0x40",
+                                                                          "scope": "local"}))
+        self.assertEqual(symbols[(".data", 0x80004000)][1]["type"], "object")
+        self.assertEqual(dc.parse_address("0x80003080"), (".text", 0x80003080))
+        self.assertEqual(dc.parse_address(".data:0x80004000"), (".data", 0x80004000))
+        self.assertEqual(dc.format_address(".text", 0xEC), ".text:0x000000EC")
+
+    def test_twilight_princess_form(self):
+        forms = os.path.join(FIXTURE, "forms", "tp")
+        config = dc.read_config(os.path.join(forms, "config.yml"))
+        self.assertEqual(config["name"], "framework")
+        self.assertEqual(config["splits"], "config/GZ2E01/splits.txt")
+        self.assertEqual([dc.module_name(m["object"]) for m in config["modules"]],
+                         ["f_pc_profile_lst", "d_a_grass", "d_a_obj_ito", "d_a_mant"])
+        self.assertEqual(config["modules"][1]["splits"], "config/GZ2E01/rels/d_a_grass/splits.txt")
+        splits = dict(dc.read_splits(os.path.join(forms, "splits.txt")))
+        self.assertEqual(splits["REL/executor.c"], {".text": (0, 0x78)})
+        self.assertEqual(splits["REL/global_destructor_chain.c"][".dtors"], (0, 8))
+        self.assertEqual(splits["d/actor/d_a_obj_ito.cpp"][".text"], (0xEC, 0x25FC))
+        symbols = dc.read_symbols(os.path.join(forms, "symbols.txt"))
+        self.assertEqual(symbols[(".text", 0x25C0)], ("__sinit_d_a_obj_ito_cpp", {"type": "function",
+                                                                                  "size": "0x3C",
+                                                                                  "scope": "local"}))
+        self.assertEqual(symbols[(".rodata", 0)][1]["type"], "object")
+
+    def test_phantasy_star_online_form(self):
+        forms = os.path.join(FIXTURE, "forms", "pso")
+        config = dc.read_config(os.path.join(forms, "config.yml"))
+        self.assertEqual(config["name"], "psov3")
+        self.assertEqual(config["symbols"], "config/GPOE8P/psov3/symbols.txt")
+        self.assertEqual(config["modules"], [])
+        splits = dict(dc.read_splits(os.path.join(forms, "splits.txt")))
+        self.assertEqual(splits["pso/unk/text_8000F740.cpp"], {".text": (0x8000F740, 0x8000F764)})
+        self.assertEqual(splits["pso/player/TObjPlayer_80011014.cpp"][".sdata2"], (0x805D7D18, 0x805D7DCC))
+        symbols = dc.read_symbols(os.path.join(forms, "symbols.txt"))
+        self.assertEqual(symbols[(".init", 0x8000C040)], ("__start", {"type": "function", "size": "0x138",
+                                                                      "scope": "weak"}))
+        self.assertEqual(symbols[(".text", 0x80019038)][0], "__ct__9TObjCharaFP7TObject")
+
+
+class Locate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ws, cls.decomp = configured_decomp(cls)
+
+    def text(self, module, address, name=None, override=None, section=".text"):
+        override = override.encode() if override is not None else None
+        return locate(self.decomp, module, section, address, (), name, override).text.decode()
+
+    def error(self, text, module, address, name=None, override=None, section=".text"):
+        override = override.encode() if override is not None else None
+        with self.assertRaises(Error) as caught:
+            locate(self.decomp, module, section, address, (), name, override)
+        self.assertIn(text, str(caught.exception))
+
+    def test_c_function(self):
+        located = locate(self.decomp, "fixture", ".text", 0x80003040)
+        self.assertEqual((located.source, located.line, located.symbol.unit.name),
+                         ("src/main/calc.c", 4, "fixture/main/calc"))
+        self.assertEqual(located.text, b"int calc_add(int a, int b)\n{\n    return a + b;\n}")
+        source = read(os.path.join(self.ws.decomp, "src/main/calc.c"))
+        self.assertEqual(source[located.begin:located.end], located.text)
+
+    def test_methods(self):
+        self.assertEqual(self.text("fixture", 0x80003280), "int Actor::get() const\n{\n    return m_value;\n}")
+        self.assertTrue(self.text("fixture", 0x80003200).startswith("Actor::Actor()\n"))
+        self.assertTrue(self.text("fixture", 0x80003240).startswith("Actor::~Actor()\n"))
+        self.assertTrue(self.text("fixture", 0x80003480).startswith("int Actor::operator==(const Actor& other)"))
+
+    def test_static_by_name(self):
+        self.assertEqual(self.text("fixture", 0x80003080, name="helper"),
+                         "static int helper(int x)\n{\n    return x + CALC_LOCAL_STEP;\n}")
+        self.error("no definition of fn_80003080", "fixture", 0x80003080)
+
+    def test_overloads(self):
+        # By the count of parameters, then by their types.
+        self.assertTrue(self.text("fixture", 0x80003300).startswith("void Actor::set(int a, int b)\n"))
+        self.assertTrue(self.text("fixture", 0x800032C0).startswith("void Actor::set(int v)\n"))
+        self.assertTrue(self.text("fixture", 0x80003340).startswith("void Actor::scale(int v)\n"))
+        self.assertTrue(self.text("fixture", 0x80003380).startswith("void Actor::scale(float v)\n"))
+        self.assertTrue(self.text("fixture", 0x800033C0).startswith("void Actor::twin(long v)\n"))
+        self.assertTrue(self.text("fixture", 0x80003400).startswith("void Actor::twin(char v)\n"))
+
+    def test_overloads_by_text(self):
+        # A tag's name has no parameters: the override's text decides, when it is near enough one definition.
+        nearer = "void Actor::scale(int v)\n{\n    m_value = m_value * v * 2;\n}\n"
+        self.assertTrue(self.text("fixture", 0x80003340, "Actor::scale", nearer).startswith("void Actor::scale(int"))
+        self.error("2 definitions of scale__5ActorFi", "fixture", 0x80003340, "Actor::scale")
+        twin = "void Actor::twin(long v)\n{\n    m_value += (int)v;\n}\n"
+        self.error("too near the override's text to tell apart", "fixture", 0x800033C0, "Actor::twin", twin)
+
+    def test_inline_in_a_header(self):
+        located = locate(self.decomp, "fixture", ".text", 0x80003500)
+        self.assertEqual((located.source, located.line, located.symbol.unit.name),
+                         ("include/game/value.h", 9, "fixture/main/actor"))
+        self.assertEqual(located.text, b"int value() const\n    {\n        return v + BONUS_VALUE;\n    }")
+
+    def test_a_rel(self):
+        located = locate(self.decomp, "r_obj", ".text", 0x20)
+        self.assertEqual((located.source, located.symbol.unit.name), ("src/r_obj/r_obj.cpp", "r_obj/r_obj/r_obj"))
+
+    def test_errors(self):
+        self.error("fixture: no symbol at .text:0x80003020", "fixture", 0x80003020)
+        self.error("calc_table at .data:0x80004000 is not a function", "fixture", 0x80004000, section=".data")
+        self.error("unit fixture/main/legacy has no source", "fixture", 0x80003600)
+        self.error("defined by a macro or across files at src/main/actor.cpp:", "fixture", 0x80003440)
+        self.error("no module nothing", "nothing", 0x0)
+
+
+def cmake_variables(text):
+    found = {}
+    for match in re.finditer(r"^set\((\S+) (?:\[(=*)\[(.*?)\]\2\]|(\S*))\)$", text, re.M | re.S):
+        found[match.group(1)] = match.group(3) if match.group(3) is not None else match.group(4)
+    return found
+
+
+class Overlay(unittest.TestCase):
+    def test_overlays_and_cmake_file(self):
+        ws = workspace(self)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        decomp, port, tree = ws.decomp, ws.port, os.path.join(out, "tree")
+        calc = f"{decomp}/src/main/calc.c"
+        self.assertEqual(read(f"{tree}/src/main/calc.c").decode(), (
+            f'#line 1 "{calc}"\n'
+            '#include "game/bonus.h"\n'
+            f'#include "{decomp}/src/main/calc_local.h"\n'
+            "\n"
+            "int calc_add(int a, int b)\n{\n    return a + b;\n}\n"
+            "\n"
+            f'#include "{port}/override/helper.c"\n'
+            f'#line 13 "{calc}"\n'
+            "\n"
+            "int fn_800030C0(int x)\n{\n    return x * 3;\n}\n"
+            "\n"
+            f'#include "{port}/override/calc_value.c"\n'
+            f'#line 23 "{calc}"\n'
+            "\n"
+            "int calc_table[4] = {1, 2, 3, 4};\n"))
+        value = f"{decomp}/include/game/value.h"
+        original = read(value).decode()
+        self.assertEqual(read(f"{tree}/include/game/value.h").decode(), f'#line 1 "{value}"\n' + original.replace(
+            '#include "bonus.h"', f'#include "{port}/include/game/bonus.h"').replace(
+            "    int value() const\n    {\n        return v + BONUS_VALUE;\n    }\n",
+            f'    \n#include "{port}/override/game_Value_value.cpp"\n#line 13 "{value}"\n'))
+        shape = f"{decomp}/include/game/shape.h"
+        self.assertEqual(read(f"{tree}/include/game/shape.h").decode(), f'#line 1 "{shape}"\n' + read(
+            shape).decode().replace('#include "value.h"', f'#include "{tree}/include/game/value.h"'))
+        self.assertEqual(sorted(os.path.relpath(os.path.join(d, n), tree) for d, _, ns in os.walk(tree) for n in ns),
+                         ["include/game/shape.h", "include/game/value.h", "src/main/calc.c"])
+
+        variables = cmake_variables(read(f"{out}/sl_port.cmake").decode())
+        self.assertEqual(variables, {
+            "FX_DECOMP_ROOT": decomp,
+            "FX_OBJDIFF": f"{decomp}/objdiff.json",
+            "FX_DECOMP_COMMIT": ws.head(),
+            "FX_PORT_UNITS": "fixture/main/calc;fixture/main/actor;r_obj/r_obj/r_obj",
+            "FX_PORT_REPLACED": "fixture/main/boot",
+            "FX_PORT_LEFT_OUT": "r_obj/REL/executor;r_two/REL/executor",
+            "FX_PORT_MISSING": "fixture/main/legacy",
+            "FX_PORT_INCLUDE_DIRS": f"{port}/include;{tree}/include;{decomp}/include;{tree}/src;{decomp}/src",
+            "FX_PORT_DEPENDS": ";".join(f"{port}/{f}" for f in (
+                "port.toml", "port.lock", "override/calc_value.c", "override/game_Value_value.cpp",
+                "override/helper.c", "include/game/bonus.h")),
+            "FX_UNIT_fixture/main/calc_OVERLAY": f"{tree}/src/main/calc.c",
+        })
+
+    def test_unchanged_kept_and_stale_removed(self):
+        ws = workspace(self)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        overlay = os.path.join(out, "tree", "src", "main", "calc.c")
+        os.utime(overlay, (1, 1))
+        ws.ok(self, "configure", "--out", out)
+        self.assertEqual(os.path.getmtime(overlay), 1)
+        os.remove(ws.path("override/game_Value_value.cpp"))
+        os.remove(ws.path("include/game/bonus.h"))
+        ws.ok(self, "lock")
+        ws.ok(self, "configure", "--out", out)
+        self.assertFalse(os.path.exists(os.path.join(out, "tree", "include", "game")))
+        self.assertTrue(os.path.exists(overlay))
+
+
+class Check(unittest.TestCase):
+    def test_passes(self):
+        ws = workspace(self)
+        self.assertEqual(ws.ok(self, "check").stdout, "sl_port: check passed\n")
+
+    def failure(self, text, change):
+        ws = workspace(self)
+        change(ws)
+        ws.fails(self, text, "check")
+
+    def lock_edit(self, ws, function):
+        lock = ws.lock()
+        function(lock)
+        ws.set_lock(lock)
+
+    def test_failures(self):
+        def entry(ws, file):
+            return next(e for e in ws.lock()["overrides"] if e["file"] == file)
+
+        cases = {
+            "no port.lock": lambda ws: os.remove(ws.path("port.lock")),
+            "port.lock is for the decompilation at elsewhere": lambda ws: self.lock_edit(
+                ws, lambda lock: lock["decomp"].update(path="elsewhere")),
+            "the decompilation is at": lambda ws: (
+                ws.commit("B", edits=[("src/main/calc.c", "a + b", "b + a")]),
+                git(ws.decomp, "fetch", "-q", "origin"), git(ws.decomp, "checkout", "-q", "origin/main")),
+            "the decompilation's files are modified": lambda ws: ws.edit("decomp/src/main/calc.c", "a + b", "b + a"),
+            "override/extra.c has no lock entry": lambda ws: write(
+                ws.path("override/extra.c"),
+                "// sonar-override: fixture 0x80003040 change\nint calc_add(int a, int b)\n{\n    return b + a;\n}\n"),
+            "override/calc_value.c's tag is not its lock entry's": lambda ws: ws.edit(
+                "override/calc_value.c", " change\n", " seam\n"),
+            "port.lock has override/helper.c, which does not exist": lambda ws: os.remove(
+                ws.path("override/helper.c")),
+            "override/calc_value.c: the first line is not": lambda ws: ws.edit(
+                "override/calc_value.c", "// sonar-override:", "// override:"),
+            "include/game/shape.h has no lock entry": lambda ws: write(
+                ws.path("include/game/shape.h"), "// sonar-shadow: change\n"),
+            "include/game/bonus.h's tag is not its lock entry's": lambda ws: ws.edit(
+                "include/game/bonus.h", "sonar-shadow: change", "sonar-shadow: portability"),
+            "port.lock has include/game/bonus.h, which does not exist": lambda ws: os.remove(
+                ws.path("include/game/bonus.h")),
+            "which the decompilation does not have": lambda ws: self.lock_edit(
+                ws, lambda lock: lock["headers"][0].update(original="include/game/gone.h")),
+            "override/helper.c's original, src/main/calc.c, is not the lock's": lambda ws: self.lock_edit(
+                ws, lambda lock: next(e for e in lock["overrides"] if e["file"] == "override/helper.c").update(
+                    blob="0" * 40)),
+            "override/helper.c's original definition in src/main/calc.c is not the lock's": lambda ws: self.lock_edit(
+                ws, lambda lock: next(e for e in lock["overrides"] if e["file"] == "override/helper.c").update(
+                    text_sha256="0" * 64)),
+            "include/game/bonus.h's original, include/game/bonus.h, is not the lock's": lambda ws: self.lock_edit(
+                ws, lambda lock: lock["headers"][0].update(base="0" * 40)),
+            "units.replace's pattern 'nothing/*' takes no unit": lambda ws: ws.edit(
+                "port.toml", 'replace = ["fixture/main/boot"]', 'replace = ["fixture/main/boot", "nothing/*"]'),
+            "override/calc_value.c is in fixture/main/calc, which units.replace takes": lambda ws: ws.edit(
+                "port.toml", 'replace = ["fixture/main/boot"]', 'replace = ["fixture/main/boot", "*/calc"]'),
+            "override/calc_value.c is in fixture/main/calc, which units.leave_out takes": lambda ws: ws.edit(
+                "port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["*/REL/executor", "*/calc"]'),
+            "port.toml: unknown key decomp.branches": lambda ws: ws.edit(
+                "port.toml", 'branch = "main"', 'branches = "main"'),
+            "port.toml: port.prefix 'F X' is not a CMake name": lambda ws: ws.edit(
+                "port.toml", 'prefix = "FX"', 'prefix = "F X"'),
+            "port.toml: decomp.config is required": lambda ws: ws.edit(
+                "port.toml", 'config = "config/GFXE01/config.yml"\n', ""),
+        }
+        self.assertTrue(entry)
+        for text, change in cases.items():
+            with self.subTest(text):
+                self.failure(text, change)
+
+    def test_configure_commands(self):
+        ws = workspace(self)
+        ws.edit("port.toml", 'configure = ["python3", "configure.py"]',
+                'configure = [["python3", "-c", "print(1)"], ["python3", "configure.py"]]')
+        ws.ok(self, "check")
+        ws.edit("port.toml", '[["python3", "-c", "print(1)"], ["python3", "configure.py"]]',
+                '[["python3", "-c", "import sys; sys.exit(3)"]]')
+        ws.ok(self, "check")  # its outputs are newer than HEAD and configure.py: not run
+        os.remove(os.path.join(ws.decomp, "objdiff.json"))
+        ws.fails(self, "the decompilation's configure, python3 -c import sys; sys.exit(3), failed with 3", "check")
+
+
+class Commands(unittest.TestCase):
+    def test_new(self):
+        ws = workspace(self)
+        result = ws.ok(self, "new", "fixture", "0x80003040", "portability")
+        self.assertEqual(result.stdout, "sl_port: wrote override/calc_add.c, calc_add from src/main/calc.c:4\n")
+        self.assertEqual(read(ws.path("override/calc_add.c")).decode(),
+                         "// sonar-override: fixture .text:0x80003040 portability\n"
+                         "int calc_add(int a, int b)\n{\n    return a + b;\n}\n")
+        source = read(os.path.join(ws.decomp, "src/main/calc.c"))
+        entry = next(e for e in ws.lock()["overrides"] if e["file"] == "override/calc_add.c")
+        begin = source.index(b"int calc_add")
+        self.assertEqual(entry, {
+            "file": "override/calc_add.c", "module": "fixture", "address": ".text:0x80003040", "kind": "portability",
+            "symbol": "calc_add", "unit": "fixture/main/calc", "source": "src/main/calc.c",
+            "blob": git(ws.decomp, "rev-parse", "HEAD:src/main/calc.c"), "begin": begin, "end": begin + 48,
+            "text_sha256": hashlib.sha256(source[begin:begin + 48]).hexdigest(),
+        })
+        ws.ok(self, "check")
+        ws.ok(self, "new", "fixture", ".text:0x80003300", "interpolation")
+        self.assertTrue(os.path.exists(ws.path("override/Actor_set.cpp")))
+        ws.ok(self, "new", "r_obj", "0x20", "seam", "rel/obj_value.cpp")
+        self.assertTrue(read(ws.path("override/rel/obj_value.cpp")).startswith(
+            b"// sonar-override: r_obj .text:0x00000020 seam\nint obj_value()\n"))
+        ws.ok(self, "check")
+        ws.fails(self, "fixture .text:0x80003100 already has an override", "new", "fixture", "0x80003100", "change",
+                 "other.c")
+        ws.fails(self, "override/calc_add.c exists", "new", "fixture", "0x800030C0", "change", "calc_add.c")
+        ws.fails(self, "the kind 'tweak' is not one of", "new", "fixture", "0x800030C0", "tweak")
+
+    def test_shadow(self):
+        ws = workspace(self)
+        result = ws.ok(self, "shadow", "game/shape.h", "portability")
+        self.assertEqual(result.stdout, "sl_port: wrote include/game/shape.h, a copy of include/game/shape.h\n")
+        original = read(os.path.join(ws.decomp, "include/game/shape.h"))
+        self.assertEqual(read(ws.path("include/game/shape.h")), b"// sonar-shadow: portability\n" + original)
+        self.assertIn({"file": "include/game/shape.h", "original": "include/game/shape.h", "kind": "portability",
+                       "base": git(ws.decomp, "rev-parse", "HEAD:include/game/shape.h")}, ws.lock()["headers"])
+        ws.ok(self, "shadow", "main/calc_local.h", "change")
+        self.assertIn("src/main/calc_local.h", [h["original"] for h in ws.lock()["headers"]])
+        ws.ok(self, "check")
+        ws.fails(self, "no include root of the decompilation has game/none.h", "shadow", "game/none.h", "change")
+        ws.fails(self, "include/game/bonus.h exists", "shadow", "game/bonus.h", "change")
+
+    def test_show(self):
+        ws = workspace(self)
+        self.assertEqual(ws.ok(self, "show", "fixture", "0x80003100").stdout,
+                         "symbol  calc_value\nunit    fixture/main/calc\nsource  src/main/calc.c:19-22\n"
+                         "int calc_value(void)\n{\n    return helper(10) + BONUS_VALUE;\n}\n")
+        self.assertIn("source  src/main/calc.c:9-12\nstatic int helper", ws.ok(self, "show", "fixture",
+                                                                             "0x80003080").stdout)
+        before = snapshot(ws.port)
+        ws.ok(self, "show", "fixture", "0x80003500")
+        self.assertEqual(snapshot(ws.port), before)
+
+    def test_status(self):
+        ws = workspace(self)
+        self.assertEqual(ws.ok(self, "status").stdout,
+                         "units       7\nmatched     7\nwith source 6\nreplaced    1\nleft out    2\nmissing     1\n"
+                         "overrides   3 (change 3)\nheaders     1 (change 1)\nmissing units:\n  fixture/main/legacy\n")
+
+    def test_lock(self):
+        ws = workspace(self, locked=False)
+        result = ws.ok(self, "lock")
+        self.assertIn(", 3 overrides and 1 shadowed headers", result.stdout)
+        first = read(ws.path("port.lock"))
+        self.assertTrue(first.endswith(b"}\n"))
+        ws.ok(self, "lock")
+        self.assertEqual(read(ws.path("port.lock")), first)
+        ws.commit("B", edits=[("src/main/calc.c", "a + b", "b + a")])
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.fails(self, "'lock --repin' takes the decompilation's HEAD", "lock")
+        ws.ok(self, "lock", "--repin")
+        self.assertEqual(ws.lock()["decomp"]["commit"], ws.head())
+
+
+TAG_CALC_VALUE = "// sonar-override: fixture .text:0x80003100 change\n"
+
+
+class Update(unittest.TestCase):
+    def update(self, ws, *args):
+        return ws.ok(self, "update", *args)
+
+    def passed(self, ws, commit):
+        self.assertEqual(ws.head(), commit)
+        self.assertEqual(ws.lock()["decomp"]["commit"], commit)
+        ws.ok(self, "check")
+        self.assertEqual(read(ws.path(".sl_port/update/gate.log")), b"gate: passed\n")
+
+    def test_renamed_file_and_placeholder(self):
+        ws = workspace(self)
+        ws.ok(self, "new", "fixture", "0x800030C0", "change")
+        ws.edit("override/fn_800030C0.c", "x * 3;", "x * 3 + 1;")
+        b = ws.commit("rename calc.c and fn_800030C0", moves=[("src/main/calc.c", "src/main/calculator.c")], edits=[
+            ("config/GFXE01/splits.txt", "main/calc.c:", "main/calculator.c:"),
+            ("config/GFXE01/symbols.txt", "fn_800030C0 = ", "triple = "),
+            ("src/main/calculator.c", "int fn_800030C0(int x)", "int triple(int x)")])
+        out = self.update(ws).stdout
+        self.assertIn("  merged    override/fn_800030C0.c: its original changed\n", out)
+        self.assertIn("  moved     override/calc_value.c: src/main/calc.c:", out)
+        self.assertIn("  added     unit fixture/main/calculator\n", out)
+        self.assertIn("  removed   unit fixture/main/calc\n", out)
+        self.passed(ws, b)
+        self.assertEqual(read(ws.path("override/fn_800030C0.c")).decode(),
+                         "// sonar-override: fixture .text:0x800030C0 change\nint triple(int x)\n{\n"
+                         "    return x * 3 + 1;\n}\n")
+        entry = next(e for e in ws.lock()["overrides"] if e["file"] == "override/fn_800030C0.c")
+        self.assertEqual((entry["symbol"], entry["source"], entry["unit"]),
+                         ("triple", "src/main/calculator.c", "fixture/main/calculator"))
+        out_dir = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out_dir)
+        self.assertIn(f'#include "{ws.port}/override/fn_800030C0.c"',
+                      read(os.path.join(out_dir, "tree/src/main/calculator.c")).decode())
+
+    def test_unit_split_in_two(self):
+        ws = workspace(self)
+        ws.ok(self, "new", "fixture", "0x80003540", "change")
+        ws.edit("override/actor_total.cpp", "ACTOR_START, 2", "ACTOR_START, 4")
+        actor = read(os.path.join(ws.origin, "src/main/actor.cpp")).decode()
+        moved = actor[actor.index("int Actor::operator=="):]
+        b = ws.commit("split actor_total.cpp from actor.cpp", edits=[
+            ("src/main/actor.cpp", moved, ""),
+            ("config/GFXE01/splits.txt", "end:0x80003600\n", "end:0x80003480\n\nmain/actor_total.cpp:\n"
+             "\t.text       start:0x80003480 end:0x80003600\n")],
+            files={"src/main/actor_total.cpp": '#include "actor_local.h"\n#include "game/shape.h"\n\n'
+                   "int get_seven();\n\n" + moved})
+        out = self.update(ws).stdout
+        self.assertIn("  moved     override/actor_total.cpp: src/main/actor.cpp:", out)
+        self.assertIn(" -> src/main/actor_total.cpp:", out)
+        self.assertIn("  added     unit fixture/main/actor_total\n", out)
+        self.passed(ws, b)
+        units = {e["file"]: e["unit"] for e in ws.lock()["overrides"]}
+        self.assertEqual(units["override/actor_total.cpp"], "fixture/main/actor_total")
+        self.assertEqual(units["override/game_Value_value.cpp"], "fixture/main/actor_total")
+
+    def test_clean_merge_and_dry_run(self):
+        ws = workspace(self)
+        a = ws.head()
+        b = ws.commit("B", edits=[("src/main/calc.c", "int calc_value(void)", "int calc_value()")])
+        before = snapshot(ws.port)
+        out = ws.ok(self, "update", "--dry-run").stdout
+        self.assertEqual(out, f"sl_port: update from {a[:12]} to {b[:12]}\n"
+                              "  merged    override/calc_value.c: its original changed\n"
+                              "sl_port: --dry-run: nothing changed\n")
+        self.assertEqual((snapshot(ws.port), ws.head()), (before, a))
+        out = self.update(ws).stdout
+        self.assertTrue(out.endswith(f"sl_port: the pin is at {b[:12]}; the gate passed; commit the port's changes "
+                                     "and the submodule\n"))
+        self.passed(ws, b)
+        self.assertEqual(read(ws.path("override/calc_value.c")).decode(),
+                         TAG_CALC_VALUE + "int calc_value()\n{\n    return helper(20) + BONUS_VALUE;\n}\n")
+
+    def test_conflict_and_resolved(self):
+        ws = workspace(self)
+        a = ws.head()
+        b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10) + BONUS_VALUE + 0;")])
+        before = snapshot(ws.port)
+        ws.fails(self, "1 merges conflict, nothing changed: calc_value.c; resolve them in .sl_port/update", "update")
+        self.assertEqual((snapshot(ws.port), ws.head()), (before, a))
+        conflict = read(ws.path(".sl_port/update/calc_value.c")).decode()
+        self.assertTrue(conflict.startswith(TAG_CALC_VALUE + "int calc_value(void)\n{\n<<<<<<< "
+                                            "override/calc_value.c (the port)\n"))
+        resolved = os.path.join(ws.root, "resolved")
+        write(os.path.join(resolved, "calc_value.c"), conflict)
+        ws.fails(self, "still holds a conflict's marker", "update", "--resolved", resolved)
+        write(os.path.join(resolved, "calc_value.c"), "// sonar-override: fixture 0x80003080 change\n")
+        ws.fails(self, "the resolved calc_value.c is tagged for another function", "update", "--resolved", resolved)
+        text = TAG_CALC_VALUE + "int calc_value(void)\n{\n    return helper(20) + BONUS_VALUE + 0;\n}\n"
+        write(os.path.join(resolved, "calc_value.c"), text)
+        out = self.update(ws, "--resolved", resolved).stdout
+        self.assertIn("  resolved  override/calc_value.c\n", out)
+        self.passed(ws, b)
+        self.assertEqual(read(ws.path("override/calc_value.c")).decode(), text)
+
+    def test_gate_fails(self):
+        ws = workspace(self)
+        a = ws.head()
+        lock = read(ws.path("port.lock"))
+        ws.commit("B", edits=[("src/main/calc.c", "int calc_value(void)", "int calc_value()")])
+        write(ws.path("gate_fails"), "")
+        before = snapshot(ws.port)
+        ws.fails(self, "the gate failed with 1, everything restored; its output is in .sl_port/update/gate.log",
+                 "update")
+        self.assertEqual((snapshot(ws.port), ws.head(), read(ws.path("port.lock"))), (before, a, lock))
+        self.assertIn(b"gate_fails is here", read(ws.path(".sl_port/update/gate.log")))
+        ws.ok(self, "check")
+
+    def test_shadowed_header_merged(self):
+        ws = workspace(self)
+        b = ws.commit("B", edits=[("include/game/bonus.h", "BONUS_STEP 1", "BONUS_STEP 2")])
+        self.assertIn("  merged    include/game/bonus.h: its original changed\n", self.update(ws).stdout)
+        self.passed(ws, b)
+        header = read(ws.path("include/game/bonus.h")).decode()
+        self.assertEqual(header, "// sonar-shadow: change\n" + read(os.path.join(
+            ws.decomp, "include/game/bonus.h")).decode().replace("BONUS_VALUE 100", "BONUS_VALUE 200"))
+        self.assertIn("BONUS_STEP 2", header)
+
+    def test_shadowed_header_renamed(self):
+        ws = workspace(self)
+        shadow = read(ws.path("include/game/bonus.h"))
+        b = ws.commit("B", moves=[("include/game/bonus.h", "include/game/reward.h")], edits=[
+            ("include/game/value.h", '"bonus.h"', '"reward.h"'),
+            ("src/main/calc.c", '"game/bonus.h"', '"game/reward.h"')])
+        self.assertIn("  renamed   include/game/bonus.h -> include/game/reward.h, as its original was\n",
+                      self.update(ws).stdout)
+        self.passed(ws, b)
+        self.assertFalse(os.path.exists(ws.path("include/game/bonus.h")))
+        self.assertEqual(read(ws.path("include/game/reward.h")), shadow)
+        self.assertEqual([(h["file"], h["original"]) for h in ws.lock()["headers"]],
+                         [("include/game/reward.h", "include/game/reward.h")])
+
+    def test_pattern_left_without_a_unit(self):
+        ws = workspace(self)
+        a = ws.head()
+        ws.commit("B", removes=["src/main/boot.c"], edits=[
+            ("config/GFXE01/splits.txt", "main/boot.c:\n\t.text       start:0x80003000 end:0x80003040\n\n", "")])
+        before = snapshot(ws.port)
+        ws.fails(self, "units.replace's pattern 'fixture/main/boot' takes no unit at", "update")
+        self.assertEqual((snapshot(ws.port), ws.head()), (before, a))
+
+    def test_already_pinned_and_a_named_commit(self):
+        ws = workspace(self)
+        self.assertIn("the pin is already at", self.update(ws).stdout)
+        b = ws.commit("B", edits=[("src/main/calc.c", "a + b", "b + a")])
+        c = ws.commit("C", edits=[("src/main/calc.c", "b + a", "a + b")])
+        self.update(ws, b[:12])
+        self.passed(ws, b)
+        self.update(ws)
+        self.passed(ws, c)
+
+    def test_disc_linked_into_the_new_tree(self):
+        with tempfile.TemporaryDirectory(prefix="sl_port-disc-", dir=TMP_ROOT) as folder:
+            root, tree, elsewhere = (os.path.join(folder, name) for name in ("decomp", "tree", "elsewhere"))
+            disc = os.path.join(root, "orig", "GFXE01")
+            write(os.path.join(disc, "disc.iso"), "iso")
+            write(os.path.join(disc, "sys", "main.dol"), "main")
+            write(os.path.join(disc, "sys", "apploader.img"), "apploader")
+            write(os.path.join(elsewhere, "files", "game.rel"), "rel")
+            os.symlink(os.path.join(elsewhere, "files"), os.path.join(disc, "files"))  # a disc extracted elsewhere
+            write(os.path.join(tree, "orig", "GFXE01", "sys", "main.dol"), "its own")
+            link_disc(root, tree)
+            linked = os.path.join(tree, "orig", "GFXE01")
+            self.assertEqual(read(os.path.join(linked, "disc.iso")), b"iso")
+            self.assertEqual(read(os.path.join(linked, "sys", "apploader.img")), b"apploader")
+            self.assertEqual(read(os.path.join(linked, "files", "game.rel")), b"rel")
+            self.assertEqual(read(os.path.join(linked, "sys", "main.dol")), b"its own")
+
+
+@unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")
+class Build(unittest.TestCase):
+    def test_fixture_port_builds_and_runs(self):
+        ws = workspace(self)
+        build = os.path.join(ws.root, "build")
+        command = [os.environ["SL_TEST_CMAKE"], "-S", ws.port, "-B", build, f"-DSONARLIB_DIR={SONARLIB}",
+                   "-DCMAKE_BUILD_TYPE=Debug"]
+        for variable, key in (("SL_TEST_GENERATOR", "-G"), ("SL_TEST_C_COMPILER", "-DCMAKE_C_COMPILER="),
+                              ("SL_TEST_CXX_COMPILER", "-DCMAKE_CXX_COMPILER="),
+                              ("SL_TEST_MAKE_PROGRAM", "-DCMAKE_MAKE_PROGRAM=")):
+            if os.environ.get(variable):
+                command += [key, os.environ[variable]] if key == "-G" else [key + os.environ[variable]]
+
+        def run(*args):
+            result = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{' '.join(args)}:\n{result.stdout}\n{result.stderr}")
+            return result.stdout
+
+        run(*command)
+        run(os.environ["SL_TEST_CMAKE"], "--build", build, "--config", "Debug")
+        names = ("fixture_port", "fixture_port.exe")
+        programs = [os.path.join(build, *d, n) for d in ((), ("Debug",)) for n in names
+                    if os.path.isfile(os.path.join(build, *d, n))]
+        self.assertTrue(programs, f"no fixture_port in {build}")
+        program = programs[0]
+        self.assertEqual(run(program), "calc_value 222\nactor_total 1212\nobj_value 7\n")
+        # An override's change rebuilds its unit through the overlay's #include.
+        ws.edit("override/calc_value.c", "helper(20)", "helper(30)")
+        run(os.environ["SL_TEST_CMAKE"], "--build", build, "--config", "Debug")
+        self.assertEqual(run(program), "calc_value 232\nactor_total 1212\nobj_value 7\n")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

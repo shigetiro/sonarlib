@@ -1,0 +1,37 @@
+name: fixture
+object_base: orig/GFXE01
+object: sys/main.dol
+hash: 0000000000000000000000000000000000000000
+splits: config/GFXE01/splits.txt
+symbols: config/GFXE01/symbols.txt
+mw_comment_version: 10 # GC Linker 1.3.2
+quick_analysis: false
+force_active: [
+  calc_table,
+]
+
+block_relocations:
+- source: .data:0x80004000
+add_relocations:
+- source: .data:0x80004004
+  type: abs
+  target: calc_add
+
+modules:
+- object: files/rel/Final/Release/r_obj.rel
+  hash: 0000000000000000000000000000000000000001
+  symbols: config/GFXE01/rels/r_obj/symbols.txt
+  splits: config/GFXE01/rels/r_obj/splits.txt
+  extract:
+  - symbol: obj_table
+    binary: assets/obj_table.bin
+    header: assets/obj_table.h
+- object: files/RELS.arc:rels/mmem/r_two.rel
+  hash: 0000000000000000000000000000000000000002
+  symbols: config/GFXE01/rels/r_two/symbols.txt
+  splits: config/GFXE01/rels/r_two/splits.txt
+
+extract:
+- symbol: calc_table
+  binary: assets/calc_table.bin
+  header: assets/calc_table.h

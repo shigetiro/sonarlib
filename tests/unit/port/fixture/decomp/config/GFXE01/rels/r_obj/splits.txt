@@ -1,0 +1,8 @@
+Sections:
+	.text       type:code align:4
+
+REL/executor.c:
+	.text       start:0x00000000 end:0x00000020
+
+r_obj/r_obj.cpp:
+	.text       start:0x00000020 end:0x00000100

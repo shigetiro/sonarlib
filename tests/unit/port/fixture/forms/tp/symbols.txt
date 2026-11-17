@@ -1,0 +1,8 @@
+_prolog = .text:0x00000000; // type:function size:0x2C scope:global
+_epilog = .text:0x0000002C; // type:function size:0x2C scope:global
+_unresolved = .text:0x00000058; // type:function size:0x20 scope:global
+__register_global_object = .text:0x00000078; // type:function size:0x1C scope:global
+__sinit_d_a_obj_ito_cpp = .text:0x000025C0; // type:function size:0x3C scope:local
+...rodata.0 = .rodata:0x00000000; // type:label scope:local
+@3770 = .rodata:0x00000000; // type:object size:0x4 scope:local
+@3771 = .rodata:0x00000004; // type:object size:0x4 scope:local align:4 data:float

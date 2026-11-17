@@ -1,0 +1,297 @@
+"""Moving a port's pin to a new commit of its decompilation: each edit located again and, where its original
+changed, merged three ways; the units reported; then the pin moved and the gate run, everything restored when it
+fails."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from . import decomp as dc
+from .decomp import Error
+from .locate import locate, take
+from .manifest import empty_lock, lock_text, parse_override, read_override, read_shadow, write_if_changed
+from .port import check, entry_of, include_path, run_configure, sha256
+
+MARKERS = (b"<<<<<<< ", b"=======", b">>>>>>> ")
+
+
+def has_markers(data):
+    return any(line.startswith(marker) for line in data.splitlines() for marker in MARKERS)
+
+
+def merge(ours, base, theirs, labels):
+    """git merge-file of three texts: (the merged bytes, the count of conflicts)."""
+    with tempfile.TemporaryDirectory(prefix="sl_port-merge-") as folder:
+        paths = []
+        for name, data in (("ours", ours), ("base", base), ("theirs", theirs)):
+            path = os.path.join(folder, name)
+            with open(path, "wb") as file:
+                file.write(data)
+            paths.append(path)
+        command = ["git", "merge-file", "-p"]
+        for label in labels:
+            command += ["-L", label]
+        result = subprocess.run(command + paths, capture_output=True)
+    if result.returncode < 0 or result.returncode > 127:
+        raise Error(f"git merge-file failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout, result.returncode
+
+
+def line_ended(data):
+    """The text with a newline at its end: an override's file ends in one, its original's definition does not, and
+    without it a change to the definition's last line would always conflict."""
+    return data if data.endswith(b"\n") else data + b"\n"
+
+
+def resolve_commit(root, manifest, ref):
+    """The commit to move to: the ref, fetching the remote when it is not known here, or the manifest's remote
+    branch after a fetch."""
+    if ref is None:
+        if not manifest.branch:
+            raise Error("port.toml has no decomp.branch; name the commit to move to")
+        dc.git(root, "fetch", manifest.remote, manifest.branch)
+        return dc.git(root, "rev-parse", "FETCH_HEAD^{commit}").stdout.strip()
+    found = dc.git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    if found.returncode != 0:
+        dc.git(root, "fetch", manifest.remote)
+        for name in (ref, f"{manifest.remote}/{ref}"):
+            found = dc.git(root, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", check=False)
+            if found.returncode == 0:
+                break
+        else:
+            raise Error(f"no commit {ref} in the decompilation or its remote {manifest.remote}")
+    return found.stdout.strip()
+
+
+def link_disc(root, tree):
+    """Links each file under the decompilation's orig/, where dtk-template keeps the disc and git ignores it, into
+    the new tree where it has none. A linked folder, such as a disc's files extracted elsewhere, is linked whole:
+    os.walk lists it with the folders but does not go into it."""
+    base = os.path.join(root, "orig")
+    for directory, folders, names in os.walk(base):
+        linked = [folder for folder in folders if os.path.islink(os.path.join(directory, folder))]
+        for name in names + linked:
+            source = os.path.join(directory, name)
+            target = os.path.join(tree, os.path.relpath(source, root))
+            if not os.path.lexists(target):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.symlink(source, target)
+
+
+def renames(root, old, new):
+    """{old path: new path} for the files git's rename detection finds moved between the commits."""
+    out = dc.git(root, "diff", "-M", "--name-status", old, new).stdout
+    moved = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if parts[0].startswith("R") and len(parts) == 3:
+            moved[parts[1]] = parts[2]
+    return moved
+
+
+class Update:
+    """What an update will write: {port file: bytes or None to remove}, the new lock, and its report."""
+
+    def __init__(self):
+        self.writes = {}
+        self.conflicts = {}  # file name: the conflicting merge, tag and markers
+        self.report = []
+
+
+def _resolved(resolved, file):
+    if not resolved:
+        return None
+    path = os.path.join(resolved, os.path.basename(file))
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if has_markers(data):
+        raise Error(f"{path} still holds a conflict's marker")
+    return data
+
+
+def plan(port, old, new, tree, resolved):
+    manifest, decomp, lock = port.manifest, port.decomp, port.lock
+    newd = dc.Decomp(tree, manifest.config)
+    result = Update()
+    result.lock = empty_lock(manifest.decomp_path, new)
+
+    def labels_for(what):
+        return [f"{what} (the port)", f"original at {old[:12]}", f"original at {new[:12]}"]
+
+    for entry in lock["overrides"]:
+        file = entry["file"]
+        tag, text = read_override(port.path(file))
+        located = locate(newd, tag.module, tag.section, tag.address, manifest.resolve_flags, tag.name, text)
+        moved = located.source != entry["source"] or located.begin != entry["begin"]
+        if located.sha256 == entry["text_sha256"]:
+            if moved:
+                result.report.append(f"moved     {file}: {entry['source']}:{entry['begin']} -> "
+                                     f"{located.source}:{located.begin}")
+        else:
+            base = dc.show(decomp.root, old, entry["source"])[entry["begin"]:entry["end"]]
+            merged, conflicts = merge(line_ended(text), line_ended(base), line_ended(located.text), labels_for(file))
+            whole = tag.line().encode() + merged
+            if conflicts:
+                taken = _resolved(resolved, file)
+                if taken is None:
+                    result.conflicts[os.path.basename(file)] = whole
+                    continue
+                taken_tag, _ = parse_override(taken, file)
+                if (taken_tag.module, taken_tag.address_text) != (tag.module, tag.address_text):
+                    raise Error(f"the resolved {os.path.basename(file)} is tagged for another function")
+                whole = taken
+                result.report.append(f"resolved  {file}")
+            else:
+                result.report.append(f"merged    {file}: its original changed")
+            result.writes[file] = whole
+        result.lock["overrides"].append(entry_of(file, tag, located, newd))
+
+    moved_paths = renames(decomp.root, old, new) if lock["headers"] else {}
+    for entry in lock["headers"]:
+        file = entry["file"]
+        original = entry["original"]
+        if dc.blob_at(decomp.root, new, original) is None:
+            if original not in moved_paths:
+                raise Error(f"{file} shadows {original}, which is gone at {new[:12]}")
+            original = moved_paths[original]
+        found = include_path(manifest, newd, original)
+        if found is None:
+            raise Error(f"{file} shadows {original}, which is under no include root at {new[:12]}")
+        new_file = "include/" + found[1]
+        kind, text = read_shadow(port.path(file))
+        theirs = dc.show(decomp.root, new, original)
+        whole = None
+        if dc.blob_at(decomp.root, new, original) != entry["base"]:
+            base = dc.git_bytes(decomp.root, "cat-file", "blob", entry["base"])
+            merged, conflicts = merge(text, base, theirs, labels_for(file))
+            whole = f"// sonar-shadow: {kind}\n".encode() + merged
+            if conflicts:
+                taken = _resolved(resolved, new_file)
+                if taken is None:
+                    result.conflicts[os.path.basename(new_file)] = whole
+                    continue
+                whole = taken
+                result.report.append(f"resolved  {new_file}")
+            else:
+                result.report.append(f"merged    {new_file}: its original changed")
+        if new_file != file:
+            result.report.append(f"renamed   {file} -> {new_file}, as its original was")
+            if whole is None:
+                with open(port.path(file), "rb") as handle:
+                    whole = handle.read()
+            result.writes[file] = None
+        if whole is not None:
+            result.writes[new_file] = whole
+        result.lock["headers"].append({"file": new_file, "original": original, "kind": kind,
+                                       "base": dc.blob_at(decomp.root, new, original)})
+
+    old_units = {unit.name for unit in decomp.units}
+    new_units = {unit.name for unit in newd.units}
+    for name in sorted(new_units - old_units):
+        result.report.append(f"added     unit {name}")
+    for name in sorted(old_units - new_units):
+        result.report.append(f"removed   unit {name}")
+    for key, patterns in (("replace", manifest.replace), ("leave_out", manifest.leave_out)):
+        for name in sorted(old_units - new_units):
+            if take(patterns, name):
+                result.report.append(f"no longer taken by units.{key}: {name}, which is gone")
+        for pattern in patterns:
+            if not any(take([pattern], name) for name in new_units):
+                raise Error(f"units.{key}'s pattern {pattern!r} takes no unit at {new[:12]}: fix port.toml first")
+    for entry in result.lock["overrides"]:
+        for key, patterns in (("replace", manifest.replace), ("leave_out", manifest.leave_out)):
+            if take(patterns, entry["unit"]):
+                raise Error(f"{entry['file']} moves into {entry['unit']}, which units.{key} takes")
+    return result
+
+
+def update(port, ref=None, dry_run=False, resolved=None):
+    manifest, decomp = port.manifest, port.decomp
+    check(port)
+    old = port.lock["decomp"]["commit"]
+    new = resolve_commit(decomp.root, manifest, ref)
+    state = os.path.join(manifest.root, ".sl_port", "update")
+    if os.path.isdir(state):
+        shutil.rmtree(state)
+    if new == old:
+        print(f"sl_port: the pin is already at {new[:12]}")
+        return
+    folder = tempfile.mkdtemp(prefix="sl_port-update-")
+    tree = os.path.join(folder, "decomp")
+    try:
+        dc.git(decomp.root, "worktree", "add", "--detach", tree, new)
+        link_disc(decomp.root, tree)
+        run_configure(manifest, tree, force=True)
+        result = plan(port, old, new, tree, resolved)
+    finally:
+        dc.git(decomp.root, "worktree", "remove", "--force", tree, check=False)
+        shutil.rmtree(folder, ignore_errors=True)
+        dc.git(decomp.root, "worktree", "prune", check=False)
+
+    print(f"sl_port: update from {old[:12]} to {new[:12]}")
+    for line in result.report:
+        print(f"  {line}")
+    if result.conflicts:
+        os.makedirs(state, exist_ok=True)
+        for name, data in sorted(result.conflicts.items()):
+            with open(os.path.join(state, name), "wb") as handle:
+                handle.write(data)
+        names = ", ".join(sorted(result.conflicts))
+        raise Error(f"{len(result.conflicts)} merges conflict, nothing changed: {names}; resolve them in "
+                    f"{os.path.relpath(state, manifest.root)} and run update again with --resolved")
+    if dry_run:
+        print("sl_port: --dry-run: nothing changed")
+        return
+
+    result.writes["port.lock"] = lock_text(result.lock).encode()
+    saved = {}
+    for file in result.writes:
+        path = port.path(file)
+        saved[file] = None
+        if os.path.exists(path):
+            with open(path, "rb") as handle:
+                saved[file] = handle.read()
+
+    def restore():
+        for file, data in saved.items():
+            path = port.path(file)
+            if data is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                write_if_changed(path, data)
+        dc.git(decomp.root, "checkout", "--quiet", "--detach", old, check=False)
+        try:
+            run_configure(manifest, decomp.root, force=True)
+        except Error as error:
+            sys.stderr.write(f"sl_port: configuring the old commit again failed: {error}\n")
+
+    try:
+        for file, data in result.writes.items():
+            path = port.path(file)
+            if data is None:
+                os.remove(path)
+            else:
+                write_if_changed(path, data)
+        dc.git(decomp.root, "checkout", "--quiet", "--detach", new)
+        run_configure(manifest, decomp.root, force=True)
+        port._lock = None
+        port.decomp = dc.Decomp(decomp.root, manifest.config)
+        check(port)
+    except (Error, OSError) as error:
+        restore()
+        raise Error(f"moving the pin failed, everything restored: {error}")
+    if manifest.gate:
+        os.makedirs(state, exist_ok=True)
+        log = os.path.join(state, "gate.log")
+        with open(log, "wb") as handle:
+            gate = subprocess.run(manifest.gate, cwd=manifest.root, stdout=handle, stderr=subprocess.STDOUT)
+        if gate.returncode != 0:
+            restore()
+            raise Error(f"the gate failed with {gate.returncode}, everything restored; its output is in "
+                        f"{os.path.relpath(log, manifest.root)}")
+    print(f"sl_port: the pin is at {new[:12]}; the gate passed; commit the port's changes and the submodule")

@@ -505,6 +505,28 @@ if(Python3_Interpreter_FOUND)
         file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/decomp_read/decomp_read.h" "${read}")
         target_include_directories(decomp_units PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/decomp_read")
     endif()
+
+    # A port in a repository of its own on a decompilation it never edits (tools/port/sl_port.py,
+    # cmake/SonarPort.cmake, docs/steps/m7-1a.md), on a fixture decompilation and port. Needs Python 3.11 for tomllib,
+    # git, and clang's Python bindings with their library.
+    if(Python3_VERSION VERSION_LESS 3.11)
+        message(STATUS "tools_port: no test, since Python ${Python3_VERSION} is older than 3.11")
+    elseif(NOT GIT_FOUND)
+        message(STATUS "tools_port: no test, since git is not found")
+    else()
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import tomllib, clang.cindex; clang.cindex.Index.create()"
+                        RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+        if(NOT result EQUAL 0)
+            message(STATUS "tools_port: no test, since clang's Python bindings (clang.cindex) or libclang do not load")
+        else()
+            sl_add_test(tools_port TIER unit COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/unit/port/test_sl_port.py")
+            if(TEST tools_port)
+                set_tests_properties(tools_port PROPERTIES ENVIRONMENT
+                    "SL_TEST_CMAKE=${CMAKE_COMMAND};SL_TEST_GENERATOR=${CMAKE_GENERATOR};SL_TEST_C_COMPILER=${CMAKE_C_COMPILER};SL_TEST_CXX_COMPILER=${CMAKE_CXX_COMPILER};SL_TEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM};SL_TEST_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_port")
+            endif()
+        endif()
+    endif()
 endif()
 
 sl_add_test(render_budget TIER synthetic SOURCES synthetic/render_budget_test.cpp LIBRARIES sonar_core_internal)

@@ -395,6 +395,12 @@ The module gives each time's count, total, maximum and median, the median over t
 
 Animal Crossing's port is the first to run it, as its test `ac_seam_audit` ([roadmap.md](roadmap.md), M6 step 6h). The port's CMake exports `compile_commands.json`, and the test runs `sl-seam-audit` over it with the port's `seam-policy.toml` and the decomp's root, with no disc. It passes when nothing is unlisted or stale, and its last line gives the counts: `seam GX transitional <files> calls <sites> sdk <files> glue <files> unlisted 0 stale 0 skipped <files>`. A file that starts using GX fails it until the policy lists it, and a converted file fails it until its entry goes. sonarlib's own test, `tools_seam_audit`, checks the scan, the policy and the report on files it writes.
 
+## Port layout
+
+A port kept as a repository of its own ([porting-model.md](porting-model.md), Where a port lives; M7 step 1a) runs `sl_port.py check` in its configure, which fails when the check does; CMake configures again when an override, a shadowed header, the manifest, the lock or the decompilation's `HEAD` changes; `sl_port.py check` runs it alone. The check passes when the decompilation is at the lock's commit with nothing in its tracked files changed, and each override and shadowed header is tagged, of a declared kind, and still at the lock's place with the lock's text of its original. An update moves the pin only when every merge is clean or resolved and the port's own gate passes, and restores everything when it fails, so a pull of the decompilation never leaves a port that builds from edits it has not checked.
+
+sonarlib's own test, `tools_port` (unit, where Python 3.11, git and clang's Python bindings are found), runs the tool on a fixture decompilation it builds in git under the test's temporary folder: the CodeWarrior names it parses, the tables it reads (the fixture's, and Twilight Princess's and Phantasy Star Online's forms), each way it locates a function, overloads by count, by type and by text among them, the overlays byte for byte, every failure of the check, each command, and each update case, from a renamed file to a conflict resolved and a gate that fails. Where the build's CMake, generator and compilers are passed to it, it also builds the fixture port with `SonarPort.cmake`, runs it, and runs it again after an override's edit.
+
 ## Captures
 
 `tools/capture` (`sl-capture`) drives Dolphin for the port references ([steps/m6-6n.md](steps/m6-6n.md)). As built it does two things:

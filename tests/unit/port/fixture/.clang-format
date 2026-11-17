@@ -1,0 +1,3 @@
+# The fixture stands in for a decompilation and its ports, whose sources keep their own style: tests/unit/port/
+# test_sl_port.py checks their bytes, lines and offsets.
+DisableFormat: true

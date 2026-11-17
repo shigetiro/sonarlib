@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""A port built from a decompilation it never edits (docs/steps/m7-1a.md; decisions.md D15, D48, D49).
+
+  configure --out <dir>      the decompilation's configure where needed, check, then the overlays and sl_port.cmake
+  check                      the pin, the decompilation untouched, and each edit against the lock
+  lock [--repin]             locate each edit at the decompilation's HEAD and write port.lock
+  update [<commit-ish>] [--dry-run] [--resolved <dir>]
+                             move the pin, merging each edit, and run the gate
+  new <module> <address> <kind> [<file>]
+                             start an override of a function: its tag and the original's definition
+  shadow <include path> <kind>
+                             start a shadowed header: its tag and the original's text
+  show <module> <address>    the symbol, unit, source and definition of a function
+  status                     the readiness counts and the units with no source
+
+Every command takes --port <dir>, the port's root, by default the current directory. Each exits 1 with a message on
+stderr at its first failure.
+"""
+
+import argparse
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True  # nothing written into sonarlib's tree, a port's submodule
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from slport import cwnames, overlay  # noqa: E402
+from slport import decomp as dc  # noqa: E402
+from slport.decomp import Error, parse_address  # noqa: E402
+from slport.locate import locate  # noqa: E402
+from slport.manifest import KINDS, Tag, read_override, write_if_changed, write_lock  # noqa: E402
+from slport.port import (Port, check, entry_of, header_entry, original_header, run_configure,  # noqa: E402
+                         write_lock_at_head)
+from slport.update import update  # noqa: E402
+
+EXTENSIONS = {"C": ".c", "CXX": ".cpp"}
+# The commands that read the decompilation's objdiff.json or compile_commands.json, which its configure writes.
+READS_UNITS = ("check", "lock", "update", "new", "show", "status")
+
+
+def command_configure(port, args):
+    run_configure(port.manifest, port.decomp.root)
+    check(port)
+    out = os.path.abspath(args.out)
+    plan = overlay.plan(port.manifest, port.decomp, port.lock, out)
+    overlay.write(plan, out)
+    sets = overlay.unit_sets(port.manifest, port.decomp)
+    text, include_dirs = overlay.cmake_text(port.manifest, port.decomp, port.lock, plan, sets, out)
+    for root in port.manifest.include:
+        os.makedirs(os.path.join(out, "tree", root), exist_ok=True)
+    write_if_changed(os.path.join(out, "sl_port.cmake"), text.encode())
+
+
+def command_check(port, args):
+    check(port)
+    print("sl_port: check passed")
+
+
+def command_lock(port, args):
+    lock = write_lock_at_head(port, args.repin)
+    print(f"sl_port: port.lock at {lock['decomp']['commit'][:12]}, {len(lock['overrides'])} overrides and "
+          f"{len(lock['headers'])} shadowed headers")
+
+
+def command_update(port, args):
+    update(port, args.commit, args.dry_run, os.path.abspath(args.resolved) if args.resolved else None)
+
+
+def _pinned(port):
+    head = dc.head(port.decomp.root)
+    if head != port.lock["decomp"]["commit"]:
+        raise Error(f"the decompilation is at {head[:12]}, the lock at {port.lock['decomp']['commit'][:12]}: "
+                    f"run 'sl_port.py check'")
+
+
+def default_file(located):
+    """The symbol's qualified name, '::' written '_', with the unit's extension."""
+    name = cwnames.parse(located.symbol.name)
+    text = "_".join(name.qualifiers + [name.base]) if not name.is_c else name.base
+    text = re.sub(r"[^A-Za-z0-9_]", "_", text)
+    return text + EXTENSIONS[located.symbol.unit.language]
+
+
+def command_new(port, args):
+    _pinned(port)
+    if args.kind not in KINDS:
+        raise Error(f"the kind {args.kind!r} is not one of {', '.join(KINDS)}")
+    section, address = parse_address(args.address)
+    located = locate(port.decomp, args.module, section, address, port.manifest.resolve_flags)
+    file = "override/" + (args.file or default_file(located))
+    if os.path.exists(port.path(file)):
+        raise Error(f"{file} exists; give another file name")
+    if any(entry["module"] == args.module and entry["address"] == dc.format_address(section, address)
+           for entry in port.lock["overrides"]):
+        raise Error(f"{args.module} {dc.format_address(section, address)} already has an override")
+    tag = Tag(args.module, section, address, args.kind, None)
+    write_if_changed(port.path(file), tag.line().encode() + located.text + b"\n")
+    port.lock["overrides"].append(entry_of(file, tag, located, port.decomp))
+    write_lock(port.manifest, port.lock)
+    print(f"sl_port: wrote {file}, {located.symbol.name} from {located.source}:{located.line}")
+
+
+def command_shadow(port, args):
+    _pinned(port)
+    if args.kind not in KINDS:
+        raise Error(f"the kind {args.kind!r} is not one of {', '.join(KINDS)}")
+    include = args.path.replace("\\", "/").lstrip("/")
+    original = original_header(port.manifest, port.decomp, include)
+    if original is None:
+        raise Error(f"no include root of the decompilation has {include}")
+    file = "include/" + include
+    if os.path.exists(port.path(file)):
+        raise Error(f"{file} exists")
+    with open(port.decomp.path(original), "rb") as handle:
+        data = handle.read()
+    write_if_changed(port.path(file), f"// sonar-shadow: {args.kind}\n".encode() + data)
+    port.lock["headers"].append(header_entry(port, port.decomp, file))
+    write_lock(port.manifest, port.lock)
+    print(f"sl_port: wrote {file}, a copy of {original}")
+
+
+def command_show(port, args):
+    section, address = parse_address(args.address)
+    name = text = None
+    for entry in port.lock["overrides"] if port.has_lock() else ():
+        if entry["module"] == args.module and entry["address"] == dc.format_address(section, address):
+            tag, text = read_override(port.path(entry["file"]))
+            name = tag.name
+    located = locate(port.decomp, args.module, section, address, port.manifest.resolve_flags, name, text)
+    last = located.line + located.text.count(b"\n")
+    print(f"symbol  {located.symbol.name}")
+    print(f"unit    {located.symbol.unit.name}")
+    print(f"source  {located.source}:{located.line}-{last}")
+    sys.stdout.flush()
+    sys.stdout.buffer.write(located.text + b"\n")
+
+
+def command_status(port, args):
+    units = port.decomp.units
+    sets = overlay.unit_sets(port.manifest, port.decomp)
+    rows = [
+        ("units", len(units)),
+        ("matched", sum(1 for unit in units if unit.complete)),
+        ("with source", sum(1 for unit in units if unit.compiles)),
+        ("replaced", len(sets.replaced)),
+        ("left out", len(sets.left_out)),
+        ("missing", len(sets.missing)),
+    ]
+    for label, count in rows:
+        print(f"{label:<12}{count}")
+    lock = port.lock if port.has_lock() else {"overrides": [], "headers": []}
+    for label, entries in (("overrides", lock["overrides"]), ("headers", lock["headers"])):
+        kinds = {}
+        for entry in entries:
+            kinds[entry["kind"]] = kinds.get(entry["kind"], 0) + 1
+        detail = ", ".join(f"{kind} {kinds[kind]}" for kind in KINDS if kind in kinds)
+        print(f"{label:<12}{len(entries)}" + (f" ({detail})" if detail else ""))
+    if sets.missing:
+        print("missing units:")
+        for name in sets.missing:
+            print(f"  {name}")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--port", default=".", help="the port's root (default: the current directory)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    sub = commands.add_parser("configure")
+    sub.add_argument("--out", required=True)
+    commands.add_parser("check")
+    sub = commands.add_parser("lock")
+    sub.add_argument("--repin", action="store_true")
+    sub = commands.add_parser("update")
+    sub.add_argument("commit", nargs="?")
+    sub.add_argument("--dry-run", action="store_true")
+    sub.add_argument("--resolved")
+    sub = commands.add_parser("new")
+    sub.add_argument("module")
+    sub.add_argument("address")
+    sub.add_argument("kind")
+    sub.add_argument("file", nargs="?")
+    sub = commands.add_parser("shadow")
+    sub.add_argument("path")
+    sub.add_argument("kind")
+    sub = commands.add_parser("show")
+    sub.add_argument("module")
+    sub.add_argument("address")
+    commands.add_parser("status")
+    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status"):
+        commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv[1:])
+    try:
+        port = Port(args.port)
+        if args.command in READS_UNITS:
+            run_configure(port.manifest, port.decomp.root)
+        globals()["command_" + args.command](port, args)
+    except Error as error:
+        sys.stderr.write(f"sl_port: {error}\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

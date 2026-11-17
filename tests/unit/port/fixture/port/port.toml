@@ -1,0 +1,21 @@
+# The fixture's port: the units of fixture/decomp, which it never edits, with three functions overridden, a header
+# shadowed, the boot unit replaced and the RELs' executor left out.
+
+[port]
+name = "fixture"
+prefix = "FX"
+
+[decomp]
+path = "decomp"
+config = "config/GFXE01/config.yml"
+remote = "origin"
+branch = "main"
+configure = ["python3", "configure.py"]
+include = ["include", "src"]
+
+[units]
+replace = ["fixture/main/boot"]
+leave_out = ["*/REL/executor"]
+
+[gate]
+command = ["python3", "gate.py"]

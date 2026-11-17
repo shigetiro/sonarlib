@@ -1,0 +1,52 @@
+name: psov3
+object_base: orig/GPOE8P
+object: files/PsoV3.dol
+hash: 0d85744b51d7379efb025a943d0cd5aaae2191a3
+splits: config/GPOE8P/psov3/splits.txt
+symbols: config/GPOE8P/psov3/symbols.txt
+quick_analysis: false
+symbols_known: false
+# fill_gaps MUST be true: with false, dtk drops bytes not covered by symbols
+# during extraction, sections shrink, and the relinked DOL no longer matches.
+fill_gaps: true
+detect_objects: true
+detect_strings: true
+mw_comment_version: 10
+# --- force_active (BEGIN) ---
+force_active:
+  - "@14"
+  - "@28@__dt__17TMedicalCenterMesFv"
+  - "@28@__dt__22TQuestVmDownLoadServerFv"
+  - "@4"
+  - "@891"
+  - "@990"
+# --- force_active (END) ---
+# False pointers: packed data words whose values happen to land on code/data
+# addresses. dtk would emit a relocation and export the target symbol.
+block_relocations:
+  # 0x8000F513 inside lobby_font_texture_prs_data; would export MusyX hardware.c's @eti_8000F50C.
+  - source: 0x8049C198
+  # Bit patterns inside the glyph table of TQuestVmDownLoadServer_803E6970 (glyph_bits+0x11C, +0x23C) read as
+  # pointers into .text; with them the split object zeroes table bytes the compiled one has.
+  - source: 0x8047EB44
+  - source: 0x8047EC64
+  # Bytes 0x80 0x0A 0x20 0x20 inside TPlayerBattleCtrl4P's team-battle message string (lbl_80475A34+0x1C) read as a pointer into .text.
+  - source: 0x80475A50
+  # Entry bytes of quest_download_lz_match_entry_table (TQuestVmDownLoadServer_803E9A24) read as pointers into .text.
+  - source: 0x8047F20C
+  - source: 0x8047F298
+  - source: 0x8047F2D8
+  - source: 0x8047F2E8
+  - source: 0x8047F30C
+  - source: 0x8047F330
+
+# MetroTRK code templates are copied as data, so CFA does not discover their references.
+add_relocations:
+  - source: .init:0x8000C3FC
+    type: rel24
+    target: __TRK_reset
+  - source: .init:0x8000C534
+    type: hi
+    target: TRKInterruptHandler
+  - source: .init:0x8000C538
+    type: l

@@ -15,6 +15,7 @@ include(GNUInstallDirs)
 include(SonarTargets)
 include(SonarTools)
 include(SonarDecomp)
+include(SonarPort)
 include(SonarProfile)
 
 option(SONAR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (the CI presets enable this)" OFF)

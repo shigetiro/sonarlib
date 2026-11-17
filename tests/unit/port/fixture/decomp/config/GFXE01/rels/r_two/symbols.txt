@@ -1,0 +1,1 @@
+_prolog = .text:0x00000000; // type:function size:0x20 scope:global

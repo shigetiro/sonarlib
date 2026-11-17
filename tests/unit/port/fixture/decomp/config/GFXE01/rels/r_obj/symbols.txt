@@ -1,0 +1,2 @@
+_prolog = .text:0x00000000; // type:function size:0x20 scope:global
+obj_value__Fv = .text:0x00000020; // type:function size:0x40 scope:global

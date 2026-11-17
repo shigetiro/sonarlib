@@ -110,7 +110,7 @@ The public API is C, so C game code, such as Animal Crossing's Zelda64 engine, c
 - **Threading.** Every function's header comment states which threads may call it: any thread, the game thread, or the main thread. A header whose functions all follow one rule may state it once at the top instead, as the GX format's headers and `gx_frontend.h` do.
 - **Memory.** The game can supply an allocator through `sl_init`. The library never allocates per presented frame; see [validation.md](validation.md).
 - **Lifetime.** `sl_shutdown` stops the modules that depend on others first: the overlay, then input, render, windows, the runtime, the CPU model (`sl_os_stop`), the file system, settings, state dumps and hashes, and logging. The overlay stops before the renderer because it releases its textures there, and the file system after the CPU model because game threads read through it.
-- **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0. Before 1.0 the API can change in any release.
+- **Versioning.** `SL_API_VERSION` follows semantic versioning starting at 1.0, for the API and the ABI alike ([decisions.md](decisions.md) D50). Before 1.0 both can change in any release. The rules that keep the ABI stable are written here with 1.0's work ([roadmap.md](roadmap.md), [1.0](roadmap.md#10-a-stable-api-and-abi)).
 
 Example of the style, from `render.h`:
 

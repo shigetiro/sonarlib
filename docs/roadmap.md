@@ -15,7 +15,7 @@ The work is in M6, the first port, built one step at a time ([M6's steps](#steps
 - **Found after 16k:** both targets are still missed. Offscreen at 1000 fps every thread takes 15.8 to 16.0 % of a core, the present's thread 101 to 103 µs a present, and the GPU's frame about 207 thousand of its cycles: 124 to 125 µs at the 1650 to 1680 MHz the driver picked, where the same work read 106 to 115 at 1800 to 1950 after 16j. Of a present, encoding its draws takes 48 µs, 36 of it SDL_GPU's descriptor sets and the driver's binds after 30 pipeline and 122 texture binds; acquiring, submitting and beginning the pass take 28, and the blend's dispatch 9. The GPU's one measured cut is the dispatch and the main pass's wait on it, about 8 µs. A walk through a town, from a player's save, replayed with a window, found the main pass drawn again at about every tick's latch, which a latch that lets go of no frame does not need: about 1 point of a core at 1000 fps by a prototype, in replays and recordings alone, as play does not latch. Played, the walk binds textures at about three of four calls and a pipeline at one of five, emu64 marking no draw order-independent. 16l to 16v cut what can be cut within SDL_GPU ([their overview](steps/m6-16l-to-16v.md)).
 - **Found after 16v:** the picture's settings work, but change little at a followed window. In the title's demo at 2560 × 1369, drawn at the window's own box, SMAA, RCAS, supersampling by 2 and MSAA 4x each change 0.5 to 1.7 % of the pixels by more than 8 levels in 255. What keeps the game soft is its textures, which none of them reach. ACGC-PC-Port, a PC port of the same game, drawn with a Dolphin texture pack of textures 8 times the size, looks far sharper, and sonarlib loads no pack ([reference-projects.md](reference-projects.md)). 17a to 17c add the picture's detail, each by a setting of its own, off by default.
 - **Next:** 17c, bloom, ambient occlusion and presets: the post chain's Effects stage and `sonar.video.preset`. Then 17d, the `gl` backend, sonarlib's own for OpenGL 3.3 and GLES 3.0, which M2 lists and nothing has built yet ([rendering.md](rendering.md), GPU layer). Then 17e, the town's identity and marks, and 17f, the town against Dolphin. Each is specified before it starts ([How a step is built](#how-a-step-is-built), [17e's and 17f's survey](steps/m6-presentation.md)).
-- **Beside M6:** M7's steps 1a to 1c, the port layout, built at the developer's direction on 2026-11-17: a port as a repository of its own, its decompilation a pinned submodule it never edits, and `tp-sonarlib` and `pso-sonarlib` on it, neither compiling a unit yet ([M7's steps](#m7s-steps)). Animal Crossing's port stays as it is until 1e.
+- **Beside M6:** M7's steps 1a to 1c, the port layout, built at the developer's direction on 2026-11-17: a port as a repository of its own, its decompilation a pinned submodule it never edits, and `tp-sonarlib` and `pso-sonarlib` on it, neither compiling a unit yet ([M7's steps](#m7s-steps)). Animal Crossing's port stays as it is until 1e. Phantasy Star Online's port waits for 1.0, a stable API and ABI, after M7's exit ([1.0](#10-a-stable-api-and-abi)).
 - **Waiting for their hosts:** 16w to 16y, the rest of the native renderer ([their overview](steps/m6-native-renderer.md)). 16w waits for a Mac and 16x for a Windows host, and 16y for both ([Order](#steps)).
 
 M6's other work and its exit are under [M6](#m6-first-port-animal-crossing).
@@ -341,6 +341,33 @@ M7 is built in the order of this table, each step as [How a step is built](#how-
 - Seam audit counts are published.
 - A comparison with Dusklight is published: lines of port code, decompilation files edited, CPU time per tick and per presented frame at 144 Hz and 360 Hz, GPU draw calls per frame, and snaps per hour of replay.
 
+## 1.0: a stable API and ABI
+
+On 2026-11-17 the developer directed that sonarlib become a library versioned semantically, with a stable API and ABI ([decisions.md](decisions.md) D50). Until then, the API can change in any release, as it does now with almost every step.
+
+1.0 comes after M7's exit. By then a second game, Twilight Princess, has used the API beside Animal Crossing, so what is frozen has been tried by two ports, and their two middlewares. 1.0 also comes before M8, whose native mods load against a library they were not built with. Phantasy Star Online's port waits for 1.0, at the developer's direction on the same day.
+
+Work:
+
+- **The API reviewed:** every public header, sonarlib's and the kits', read against what the two ports call and against the conventions ([architecture.md](architecture.md), Public API conventions). What neither port needs comes out, or waits for a minor release that adds it.
+- **The ABI's rules** written into the conventions:
+  - handles stay opaque;
+  - a struct the caller fills grows only at its end, and is read as the caller's version wrote it, through the version `sl_init_desc` already carries or a size field of its own;
+  - enumerations and constants keep their values;
+  - callbacks keep their signatures;
+  - no C++ type crosses the API.
+- **A shared library** built beside the static one, by an option, with its soname the major version and only the `SL_API` declarations exported; every other symbol is hidden.
+- **Kits:** which kits' headers 1.0 covers, and how their versions follow sonarlib's.
+- **The ABI check:** each release's ABI against the last release's, by libabigail's `abidiff`, in the gate. A change that breaks the ABI fails the check unless the major version moves.
+- **Deprecation:** a declaration a major release removes is marked deprecated for at least one minor release before it.
+- **Releases:** tags, and a changelog of each release's additions, deprecations and fixes.
+
+**Exit:**
+
+- Animal Crossing's and Twilight Princess's ports pass their gates linked to the shared library, as they do linked to the static one.
+- The ABI check runs in the gate. The same headers built by GCC and by Clang give the same ABI.
+- The conventions state the ABI's rules, and every public header follows them.
+
 ## M8: Enhancements, scene understanding and mods
 
 - Temporal anti-aliasing and upscaling.
@@ -391,4 +418,4 @@ Wii games draw through the same GPU pipeline as the GameCube, so `formats/gx`, c
 
 Other decompilations serve as test content without becoming ports. Their FIFO logs join the oracle corpus, and their middleware tests kit design. Melee (HSD) is the first candidate, because it is fully matched and has a different middleware from both ports. A kit or port for it is built only when it tests something the first two do not.
 
-Phantasy Star Online Episode I & II Plus becomes a port once its decompilation is matched. Its repository, `pso-sonarlib`, is started early on the port layout, in M7's step 1c, at the developer's direction. The port will need Ninja and Ginja's models compiled into core models through the retained path, MusyX through `kits/musyx`, and the GX calls its game files make converted to kits and seam files. pso-rewritten is the reference for its presentation and menus.
+Phantasy Star Online Episode I & II Plus becomes a port once its decompilation is matched. Its repository, `pso-sonarlib`, is started early on the port layout, in M7's step 1c, at the developer's direction. Its port's work waits for sonarlib's 1.0, so it is built on a stable API ([1.0](#10-a-stable-api-and-abi)). The port will need Ninja and Ginja's models compiled into core models through the retained path, MusyX through `kits/musyx`, and the GX calls its game files make converted to kits and seam files. pso-rewritten is the reference for its presentation and menus.

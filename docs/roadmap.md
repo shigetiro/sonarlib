@@ -15,6 +15,7 @@ The work is in M6, the first port, built one step at a time ([M6's steps](#steps
 - **Found after 16k:** both targets are still missed. Offscreen at 1000 fps every thread takes 15.8 to 16.0 % of a core, the present's thread 101 to 103 µs a present, and the GPU's frame about 207 thousand of its cycles: 124 to 125 µs at the 1650 to 1680 MHz the driver picked, where the same work read 106 to 115 at 1800 to 1950 after 16j. Of a present, encoding its draws takes 48 µs, 36 of it SDL_GPU's descriptor sets and the driver's binds after 30 pipeline and 122 texture binds; acquiring, submitting and beginning the pass take 28, and the blend's dispatch 9. The GPU's one measured cut is the dispatch and the main pass's wait on it, about 8 µs. A walk through a town, from a player's save, replayed with a window, found the main pass drawn again at about every tick's latch, which a latch that lets go of no frame does not need: about 1 point of a core at 1000 fps by a prototype, in replays and recordings alone, as play does not latch. Played, the walk binds textures at about three of four calls and a pipeline at one of five, emu64 marking no draw order-independent. 16l to 16v cut what can be cut within SDL_GPU ([their overview](steps/m6-16l-to-16v.md)).
 - **Found after 16v:** the picture's settings work, but change little at a followed window. In the title's demo at 2560 × 1369, drawn at the window's own box, SMAA, RCAS, supersampling by 2 and MSAA 4x each change 0.5 to 1.7 % of the pixels by more than 8 levels in 255. What keeps the game soft is its textures, which none of them reach. ACGC-PC-Port, a PC port of the same game, drawn with a Dolphin texture pack of textures 8 times the size, looks far sharper, and sonarlib loads no pack ([reference-projects.md](reference-projects.md)). 17a to 17c add the picture's detail, each by a setting of its own, off by default.
 - **Next:** 17c, bloom, ambient occlusion and presets: the post chain's Effects stage and `sonar.video.preset`. Then 17d, the `gl` backend, sonarlib's own for OpenGL 3.3 and GLES 3.0, which M2 lists and nothing has built yet ([rendering.md](rendering.md), GPU layer). Then 17e, the town's identity and marks, and 17f, the town against Dolphin. Each is specified before it starts ([How a step is built](#how-a-step-is-built), [17e's and 17f's survey](steps/m6-presentation.md)).
+- **Beside M6:** M7's steps 1a to 1c, the port layout, at the developer's direction on 2026-11-17: a port as a repository of its own, its decompilation a pinned submodule it never edits, and repositories for Twilight Princess and Phantasy Star Online on it ([M7's steps](#m7s-steps)). Animal Crossing's port stays as it is until 1e.
 - **Waiting for their hosts:** 16w to 16y, the rest of the native renderer ([their overview](steps/m6-native-renderer.md)). 16w waits for a Mac and 16x for a Windows host, and 16y for both ([Order](#steps)).
 
 M6's other work and its exit are under [M6](#m6-first-port-animal-crossing).
@@ -308,6 +309,8 @@ Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work
 
 Twilight Princess is the second test platform. It completes `kits/jsys`, the kit most likely to be reused, because JSystem underlies many other GameCube and Wii games. It is also the one target with a mature aurora-based port, Dusklight, so the two approaches can be measured on the same game.
 
+M7 starts with the port layout ([decisions.md](decisions.md) D15, D48, D49; [the overview](steps/m7-port-layout.md)). A port is a repository of its own, with the decompilation and sonarlib as pinned submodules and every edit in the port's own files. Twilight Princess's port is `tp-sonarlib`.
+
 Work:
 
 - **Kits:** the rest of `kits/jsys` (J3D, JPA, JFW) and of `kits/jaudio` (JAudio2). J3D's models compile at import into core models, through M6's retained path: shapes' display lists through `formats/gx`, envelopes as weighted skinning, joints from `J3DMtxBuffer`, and animated material values as instance values. JPA's particles are particle sets.
@@ -318,6 +321,18 @@ Work:
   - the save seam: `m_Do_MemCard` replaced by `sl_save`, with export to original files;
   - Twilight Princess's RELs linked statically;
   - movies through `formats/thp`.
+
+### M7's steps
+
+M7 is built in the order of this table, each step as [How a step is built](#how-a-step-is-built) says. Its first steps, the port layout, are built beside M6's last at the developer's direction on 2026-11-17. The kits' and the port's steps are added after M6's exit.
+
+| Step | Work | Proof |
+|---|---|---|
+| [1a](steps/m7-1a.md) | The port layout's tools: `sl_port.py` locks a port's edits to the decompilation's commit, checks them, writes the overlays a build compiles, and moves the pin with a three-way merge and the gate. `SonarPort.cmake` gives a port's build its units, overlays and include directories | `tools_port`: names, tables, locating, overlays, each check, each update case, and a fixture port built by CMake. Every other test is unchanged, and so is Animal Crossing's port |
+| [1b](steps/m7-1b.md) | Twilight Princess's repository, `tp-sonarlib`, on the layout, its decompilation upstream's | Its gate from a fresh clone; `status`'s counts against `objdiff.json`; a DOL function and a REL function located where zkit finds them; `update --dry-run` |
+| [1c](steps/m7-1c.md) | Phantasy Star Online's repository, `pso-sonarlib`, on the layout, before its decompilation is matched | As 1b's, with the units that have no source listed |
+| 1d | The Dolphin SDK's glue in sonarlib: the SDK's OS, DVD, card, pad, video, audio, DSP, ARAM and GBA functions over the kits, for any GameCube port, with Animal Crossing's port defining none of them | Specified later |
+| 1e | Animal Crossing's port in a repository of its own on the layout, its edited files turned into overrides, shadowed headers and replaced units | Every test, golden and hash of the port unchanged. Specified later |
 
 **Exit:**
 
@@ -376,4 +391,4 @@ Wii games draw through the same GPU pipeline as the GameCube, so `formats/gx`, c
 
 Other decompilations serve as test content without becoming ports. Their FIFO logs join the oracle corpus, and their middleware tests kit design. Melee (HSD) is the first candidate, because it is fully matched and has a different middleware from both ports. A kit or port for it is built only when it tests something the first two do not.
 
-Phantasy Star Online Episode I & II Plus becomes a port once its decompilation is matched: Ninja and Ginja's models compiled into core models through the retained path, MusyX through `kits/musyx`, and the GX calls its game files make converted to kits and seam files. pso-rewritten is the reference for its presentation and menus.
+Phantasy Star Online Episode I & II Plus becomes a port once its decompilation is matched. Its repository, `pso-sonarlib`, is started early on the port layout, in M7's step 1c, at the developer's direction. The port will need Ninja and Ginja's models compiled into core models through the retained path, MusyX through `kits/musyx`, and the GX calls its game files make converted to kits and seam files. pso-rewritten is the reference for its presentation and menus.

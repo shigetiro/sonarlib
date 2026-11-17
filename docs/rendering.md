@@ -723,10 +723,10 @@ Three settings of the textures' detail work for any game, in core and the GPU si
 
 **Goldens** hold all three off while they run, as they hold packs off. A run with a display takes its window's three from `sl_goldens_display`, for a picture to look at, and before each capture the sink submits the stand-ins staged so far with the replacements (`Sink::settle_replacements`). The settings change what is shown, never what is simulated: frames and their hashes do not change, a recording holds none of them, and a replay may set them.
 
-**Cost,** measured at step 17b's build on the town walk at 2560 × 1369 ([its spec](steps/m6-17b.md)):
+**Cost,** measured at step 17b's build on the town walk at 2560 × 1369 ([its spec](steps/m6-17b.md)), a pack's levels' wait at 17c's ([its spec](steps/m6-17c.md)):
 - **Off:** with all three off a frame records what it recorded before, and the GPU's frame and every thread are unchanged.
 - **On, at 1000 fps:** levels and the bias move nothing measured. Anisotropy at 16x costs a few percent of the GPU's time, by its extra reads through L2 and VRAM, which its taps must make.
-- **A pack's levels** cost its load's workers about 7.6 million cycles a load, more than half of it decoding BC7, and keep a replacement waiting about 4 times as many frames.
+- **A pack's levels** cost the pack's workers about 7.6 million cycles a load, more than half of it decoding BC7. A replacement is shown at its file's level first, at 1000 fps after 0.38 to 0.46 frames on average against the pack alone's 0.26 to 0.36, and its levels follow about 2.2 frames later. The levels' work is inherent to making them on the CPU; the frames between are what a faster encoder or more workers would shorten.
 - **On lavapipe,** the CPU's device, 16x triples a frame's time.
 
 **Left out:** levels for a texture the device cannot draw into, CMPR's BC1 among them; levels kept across a change, made again when the setting turns on again; and the bias Dolphin gives a pack's replacement with arbitrary levels (`_arb`), which comes with the custom mip chains the importer flags (Texture replacement).

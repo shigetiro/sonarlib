@@ -45,7 +45,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 7g | [Indirect draws](m6-7g.md) |
 | 7h | [Uploads in the present's command buffer](m6-7h.md) |
 | 8 | [Compiling at import (dropped)](m6-8.md) |
-| 9a, 9b, 11a to 12g, 15b, 15c, 17e, 17f | [Presentation](m6-presentation.md), the overview |
+| 9a, 9b, 11a to 12g, 15b, 15c, 17f, 17g | [Presentation](m6-presentation.md), the overview |
 | 9a | [A frame's time at its submit, and measured runs at a display's rate](m6-9a.md) |
 | 9b | [Animal Crossing's identity and marks](m6-9b.md) |
 | 10a to 10d | [Playing and saving](m6-10a-to-10d.md), the overview |
@@ -107,6 +107,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 16v | [A replay skipped where its inputs repeat (dropped)](m6-16v.md) |
 | 17a | [Texture packs](m6-17a.md) |
 | 17b | [The textures' detail](m6-17b.md) |
+| 17c | [A pack's replacement before its levels](m6-17c.md) |
 
 ## M7: JSystem and Twilight Princess
 
@@ -265,3 +266,14 @@ On 2026-11-16, after 16v and with 16w to 16y waiting for their hosts, the pictur
 | 17a, 17b | 17e, 17f |
 
 Records before this change that name 17a and 17b mean the town's identity and marks and the town against Dolphin.
+
+## Numbers before 17c's insertion
+
+On 2026-11-17, after 17b, a step found in 17b's measure, a pack's replacement handed over before its made levels, was put after 17b as 17c, before bloom, ambient occlusion and presets ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 17c, 17d | 17d, 17e |
+| 17e, 17f | 17f, 17g |
+
+Records between commit 3e00b37 and this change that name 17c to 17f mean the steps one letter later.

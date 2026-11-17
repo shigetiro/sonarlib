@@ -108,6 +108,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 17a | [Texture packs](m6-17a.md) |
 | 17b | [The textures' detail](m6-17b.md) |
 | 17c | [A pack's replacement before its levels](m6-17c.md) |
+| 17d | [Bloom, ambient occlusion and presets](m6-17d.md) |
 
 ## M7: JSystem and Twilight Princess
 

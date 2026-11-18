@@ -45,7 +45,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 7g | [Indirect draws](m6-7g.md) |
 | 7h | [Uploads in the present's command buffer](m6-7h.md) |
 | 8 | [Compiling at import (dropped)](m6-8.md) |
-| 9a, 9b, 11a to 12g, 15b, 15c, 17g, 17h | [Presentation](m6-presentation.md), the overview |
+| 9a, 9b, 11a to 12g, 15b, 15c, 17g, 17n | [Presentation](m6-presentation.md), the overview |
 | 9a | [A frame's time at its submit, and measured runs at a display's rate](m6-9a.md) |
 | 9b | [Animal Crossing's identity and marks](m6-9b.md) |
 | 10a to 10d | [Playing and saving](m6-10a-to-10d.md), the overview |
@@ -111,6 +111,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 17d | [Bloom, ambient occlusion and presets](m6-17d.md) |
 | 17e | [The occlusion by its horizons, and a faint bloom](m6-17e.md) |
 | 17f | [The 2D at the window's own edges](m6-17f.md) |
+| 17h to 17m | [Lights, shadows, reflections and ray tracing](m6-17h-to-17m.md), the overview |
 
 ## M7: JSystem and Twilight Princess
 
@@ -301,3 +302,14 @@ On 2026-11-17, after 17e, the 2D at the window's own edges, which the developer 
 | 17h | 17i |
 
 Records between commit 890967a and this change that name 17f to 17h mean the steps one letter later.
+
+## Numbers before 17h's insertion
+
+On 2026-11-17, after 17f and before 17g was built, the scene's classes, dynamic lighting, shadows and reflections, and ray tracing, which the developer asked for soon after the town's identity, were put after 17g as 17h to 17m ([their overview](m6-17h-to-17m.md)):
+
+| Old | New |
+|---|---|
+| 17h | 17n |
+| 17i | 17o |
+
+17g keeps its number. Records between commit d571d03 and this change that name 17h and 17i mean the town against Dolphin and the `gl` backend.

@@ -743,7 +743,7 @@ The post chain runs between the 3D scene and the 2D layer. Every stage is option
 | Anti-aliasing | MSAA on scene targets, supersampling, SMAA, FXAA | Presentation | All |
 | Temporal (later) | TAA, temporal upscaling (FSR 2 sources, Snapdragon GSR 2) | Presentation | `sdlgpu` first |
 | Color | Tone mapping, color grading lookup tables, gamma, color-vision filters | Liberty | All |
-| Effects | Bloom and ambient occlusion (The effects, below); depth of field and screen-space reflections later | Liberty | `sdlgpu`; `gl` with its shaders (M6 step 17i) |
+| Effects | Bloom and ambient occlusion (The effects, below); screen-space reflections (M6 step 17k); depth of field later | Liberty | `sdlgpu`; `gl` with its shaders (M6 step 17o) |
 | Output | SDR, HDR10, extended linear | Platform | `sdlgpu` |
 
 **In core today.** `sl_render_desc.post`, or `sl_render_set_post` from each window's next present, sets an antialias, an upscale and a sharpen (`sl_post_desc`), in the order they run; the null sink refuses it. The GPU sink draws the main target into each window's letterbox through them, in place of the swapchain's blit, and the 2D layer and the UI over that. SMAA 1x antialiases the main target at its own size first, with luma edges, at its high preset or its ultra one (`SL_ANTIALIAS_SMAA_ULTRA`), which finds edges of half the contrast and searches twice as far along lines and diagonals: `smaa_edges.frag`, `smaa_weights.frag` and `smaa_blend.frag`, the first two also built at the ultra preset, around Jorge Jimenez et al.'s `SMAA.hlsl`, vendored unmodified in `third_party/smaa` under MIT, with its area and search textures, uploaded on first use. It blends the target's stored values, which are gamma-encoded, and runs at each window's present, so two windows antialias the same image twice. Point, bilinear, sharp bilinear (whole-texel scaling, then bilinear for the remainder), area (each window pixel averages the texels it covers, for windows smaller than the target) and bicubic (Catmull-Rom) are `upscale.frag`; FSR 1's EASU is `fsr_easu.frag`, and a letterbox smaller than the target in either axis takes area instead, since EASU only upscales. RCAS (`fsr_rcas.frag`) sharpens the upscale at the letterbox's size, from `sharpness`, 0 to 1, defaulting to FSR 1's 0.2 stops. Both FSR 1 shaders are adapted from AMD's FidelityFX SDK v2.4.0, from `ffx_fsr1.h` and `ffx_core_gpu_common.h`, which its license lists under MIT. RCAS has two changes: its limiters cannot divide 0 by 0 on black or white, and its resolve divides exactly, so flat colors stay as they are. Bilinear with no antialiasing and no sharpening is the blit, as before, but for a supersampled target's average (Supersampling, below). A target at its window's box is shown at 1:1, where there is nothing to scale, so there the blit stands in for every filter, a copy pixel for pixel; antialiasing and sharpening still draw, at 1:1. The chain changes only what windows show, never the main target, its readback or the frame's hash. What the device cannot make leaves the window to the blit, logged once. MSAA is the main target's (Multisampling, below).
@@ -829,10 +829,10 @@ The post chain runs between the 3D scene and the 2D layer. Every stage is option
 - **Not taken:**
   - bloom of only the energy above white, which waits for a float target with the Color and Output stages;
   - occlusion of only the ambient light, which needs the native shaders to read the occlusion and know their ambient term, with the draw classes;
-  - marks a port gives, what glows, what takes no occlusion and a port's own effect point, which come with M8's draw classes and hooks ([decisions.md](decisions.md) D40);
+  - marks a port gives, what glows, what takes no occlusion and a port's own effect point, which come with M6 step 17h's draw classes and M8's hooks ([decisions.md](decisions.md) D40);
   - temporal accumulation of the occlusion, with the temporal stage;
   - other ways of drawing the occlusion: HBAO+ and VXAO are NVIDIA's, under licenses GPLv3 code cannot take, and a voxel occlusion needs the scene's geometry (Scene understanding); more slices and steps can come as a tuning;
-  - depth of field and screen-space reflections.
+  - depth of field, later, and screen-space reflections, M6 step 17k's.
 
 **Presets.** `sonar.video.preset` sets the picture's quality settings together, so a player picks a level their host can run in one choice (M6 step 17d, window.h):
 
@@ -868,9 +868,29 @@ sonarlib provides the passes that read them:
 - planar, probe and screen-space reflections for reflective classes;
 - per-pixel lighting from the game's own light parameters;
 - clustered dynamic lights;
+- shadows, occlusion and reflections by rays ([Ray tracing](#ray-tracing));
 - volumetric fog.
 
 All of them are Liberty tier and off by default. With replacement shadows on, the game's blob shadows can be hidden by class. [capabilities.md](capabilities.md) covers extra views of a recorded frame, which shadow maps and planar reflections use, and their limits.
+
+M6's steps 17h to 17m build them, for any game, after the town's identity: the classes from the hardware model, the kits, analysis and rule files by texture hash (17h); the game's lights per pixel and lights added from what gives light (17i); the key light's shadows (17j); screen-space and planar reflections (17k); and ray tracing (17l and 17m). Probe reflections and volumetric fog come later ([their overview](steps/m6-17h-to-17m.md)).
+
+## Ray tracing
+
+Shadows, occlusion and reflections can be traced as rays against the scene's own geometry, where the raster passes draw them from maps and the screen ([decisions.md](decisions.md) D51, proposed; [the overview](steps/m6-17h-to-17m.md#ray-tracing)). SDL_GPU 3.4 has no acceleration structures or ray queries, and gives out no handle a program could build them with, so the GPU's ray-tracing hardware is out of reach through it today.
+
+- **One trace interface** in core. Effects ask it for rays, each an origin, a direction, an extent and a mask of classes, and read back hits or visibility. How the rays are traversed is the backend's.
+- **On compute first.** sonarlib's own BVH, traversed in compute shaders within SDL_GPU, on every backend that has compute. `gl` has none, so there ray tracing is off and the raster effects stand in.
+- **The hardware later.** Vulkan's ray queries, DXR 1.1's and Metal's intersection queries are all inline queries against two-level structures. When SDL_GPU exposes them, the trace interface gains a backend for them and no effect changes. Never a backend of sonarlib's own ([decisions.md](decisions.md) D3).
+- **What keeps it open.** Every step from 17h on follows these rules:
+  - the BVH is in two levels, as the hardware's: a bottom level for each retained mesh made once, a top level over each tick's instances;
+  - skinned positions are written by a compute pass from the joints in storage buffers, and frame meshes are built each tick;
+  - hits and lights carry identity, for accumulating rays across frames;
+  - classes give rays 8-bit masks, the hardware's instance mask;
+  - a material's albedo at a hit is a function the material IR writes, reading a texture array of small copies, since SDL_GPU binds no texture by index;
+  - rays keep to a fixed budget, filtered across space and frames;
+  - a culling hook's drawing result widens to the rays' reach (R19).
+- **Off costs nothing.** No bottom level is made and no pass runs while every ray-traced effect is off.
 
 ## Texture replacement
 

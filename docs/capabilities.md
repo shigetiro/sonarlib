@@ -44,9 +44,10 @@ A translation layer sees GX register writes and matrices already multiplied by t
 | Draw-only middleware work on the GPU | Shared | — | None | M6, M7 |
 | Render scale, supersampling, dynamic resolution, upscaling | Shared | Presentation | None | M4, M6, M8 |
 | Temporal anti-aliasing and upscaling | Structural | Presentation | None | M8 |
-| Extra views: shadow maps, reflections, photo mode | Structural | Liberty | Culling hooks | M8 |
-| Draw classes without hand tagging | Structural | Liberty | Rule files only | M8 |
-| Per-pixel lighting from the game's own lights | Structural | Liberty | None | M8 |
+| Extra views: shadow maps, reflections, photo mode | Structural | Liberty | Culling hooks | M6, M8 |
+| Draw classes without hand tagging | Structural | Liberty | Rule files only | M6, M8 |
+| Per-pixel lighting from the game's own lights | Structural | Liberty | None | M6 |
+| Ray-traced shadows, occlusion and reflections, on compute on every SDL_GPU backend | Structural | Liberty | Culling hooks | M6 |
 | Deterministic replays and headless runs | Structural | — | One registration call per structure in the state hash | M1, M5 |
 | State dumps that name the first diverging variable | Structural | — | None | M1 |
 | Snapshots: rewind, run-ahead, rollback | Structural | Liberty | The port keeps all game-visible state in the arena | Not planned; a port can opt in |
@@ -186,7 +187,11 @@ Shadows, reflections and lights need to know what each draw is. pso-rewritten ta
 3. analysis;
 4. rule files, which are data that a tool proposes and the overlay edits live.
 
-Per-game code is never one of the sources. [rendering.md](rendering.md) has the details.
+Per-game code is never one of the sources. [rendering.md](rendering.md) has the details. M6's steps 17h to 17k build the classes, and the lighting, shadows and reflections that read them ([their overview](steps/m6-17h-to-17m.md)).
+
+### Ray tracing
+
+Shadows, occlusion and reflections can be traced as rays against the scene's own geometry, which sonarlib keeps on the GPU as retained models (D43). SDL_GPU gives no access to the GPU's ray-tracing hardware, so the rays are traversed in compute shaders, on sonarlib's own BVH, through one trace interface that takes the hardware's ray queries once SDL_GPU exposes them, with no effect written again (M6 steps 17l and 17m; [rendering.md](rendering.md), Ray tracing). Rays see only what the game drew this tick, as extra views do, and culling hooks widen it (R19).
 
 ### Lighting and materials
 

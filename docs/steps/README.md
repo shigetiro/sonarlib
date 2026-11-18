@@ -109,6 +109,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 17b | [The textures' detail](m6-17b.md) |
 | 17c | [A pack's replacement before its levels](m6-17c.md) |
 | 17d | [Bloom, ambient occlusion and presets](m6-17d.md) |
+| 17e | [The occlusion by its horizons, and a faint bloom](m6-17e.md) |
 
 ## M7: JSystem and Twilight Princess
 
@@ -278,3 +279,13 @@ On 2026-11-17, after 17b, a step found in 17b's measure, a pack's replacement ha
 | 17e, 17f | 17f, 17g |
 
 Records between commit 3e00b37 and this change that name 17c to 17f mean the steps one letter later.
+
+## Numbers before 17e's insertion
+
+On 2026-11-17, after 17d, the occlusion by its horizons and a faint bloom, which the developer asked for on looking at 17d's, was put after 17d as 17e. The `gl` backend, which the developer held until later, went after the town against Dolphin ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 17e | 17h |
+
+17f and 17g keep their numbers. Records between commit 36d93ef and this change that name 17e mean the `gl` backend.

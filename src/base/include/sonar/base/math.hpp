@@ -522,15 +522,31 @@ constexpr Mat34 compose(const Trs& trs) {
     return r;
 }
 
+// Below this squared length an axis column counts as scaled to nothing; its direction is rounding noise.
+inline constexpr float degenerate_axis_sq = 1e-30f;
+
 // Splits an affine transform so that compose(decompose(m)) reproduces m up to rounding when m has no shear.
 // - Scale is the length of each axis column. A mirroring transform (negative determinant) gets a negative x scale.
 // - Shear is not representable: the rotation comes from the normalized axis columns as they are.
 // - A zero-length axis keeps scale 0; its rotation axis is rebuilt from the others, so blending still works while
-//   an object is scaled to nothing.
+//   an object is scaled to nothing on one axis or two. Scaled to nothing on all three, it has no orientation, and
+//   its rotation is the identity (oriented).
 SL_API Trs decompose(const Mat34& m);
 
+// Whether a decomposed transform has an orientation: not when every axis is scaled to nothing.
+constexpr bool oriented(const Trs& t) {
+    return t.scale.x * t.scale.x > degenerate_axis_sq || t.scale.y * t.scale.y > degenerate_axis_sq ||
+           t.scale.z * t.scale.z > degenerate_axis_sq;
+}
+
+// The rotation a blends from toward b: its own, or b's when a has none (oriented). An object that grows from nothing
+// or shrinks to it shows only the orientation it has on the other side, so it keeps that one throughout, and no turn
+// is read between the two.
+constexpr const Quat& blend_rotation(const Trs& a, const Trs& b) { return oriented(a) ? a.rotation : b.rotation; }
+
 // Blends two transforms for presentation between ticks: translation and scale are lerped and rotation slerped
-// along the shorter arc, which avoids the flattening a per-element matrix lerp shows under large rotations.
+// along the shorter arc, which avoids the flattening a per-element matrix lerp shows under large rotations. Each
+// rotation is its blend_rotation.
 // t <= 0 returns a and t >= 1 returns b exactly, so alpha 1 is bit-identical to the uninterpolated frame.
 SL_API Mat34 interpolate(const Mat34& a, const Mat34& b, float t);
 

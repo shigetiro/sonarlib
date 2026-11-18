@@ -4,7 +4,8 @@
 // decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
 // run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 12b
 // adds the anchor marker and the copy clear as a view of the whole display. Step 14b adds the port's memory for the
-// GX lists' copies. Step 16k adds static texels' hashes, kept until a write over them or a refresh.
+// GX lists' copies. Step 16k adds static texels' hashes, kept until a write over them or a refresh. Step 17g adds
+// the views' ids, by kind and order, and the lights' snap.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -99,6 +100,12 @@ Gfx owner(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_OWNER << 16, id); 
 // A part marker: a G_NOOP of tag SL_EMU64_TAG_PART, the part in w1; an owner marker of 0 closes it.
 Gfx part(uintptr_t id) { return gfx(cmd(0x00) | SL_EMU64_TAG_PART << 16, id); }
 Gfx prim(uint32_t color) { return gfx(cmd(0xFA), color); } // G_SETPRIMCOLOR
+// G_MOVEWORD's G_MW_NUMLIGHT: the count times 24.
+Gfx numlight(uint32_t n) { return gfx(cmd(0xDB) | 0x02 << 16, n * 24); }
+// G_MOVEMEM's G_MV_LIGHT (10) for light n: offset (n + 1) * 3, so idx = n and the slot (idx - 1) & 7 = n - 1.
+Gfx light(uint32_t n, const uint8_t* at) { return gfx(cmd(0xDC) | (n + 1) * 3 << 8 | 10, addr(at)); }
+// A directional light, as record_test.cpp has it: color (0x40, 0x80, 0xC0), kc 0, its direction (0, 64, -32).
+const uint8_t dir_light[16] = {0x40, 0x80, 0xC0, 0, 0x40, 0x80, 0xC0, 0, 0, 64, 0xE0, 0, 0, 0, 0, 0};
 // gsDPFillRectangle(ulx, uly, lrx, lry): the lower right in w0, the upper left in w1.
 Gfx fill(uint32_t ulx, uint32_t uly, uint32_t lrx, uint32_t lry) {
     return gfx(cmd(0xF6) | lrx << 14 | lry << 2, ulx << 14 | uly << 2);
@@ -524,6 +531,112 @@ TEST_CASE("kit emu64: texture matrices snap with their owner after sl_emu64_forg
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_ALL});
     task(e.emu, list.data(), r, 0.5f);
     check(SL_SNAP_NONE);
+    CHECK_EQ(stats(e.emu).refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: sl_emu64_snap_lights snaps the next task's lights and nothing else") {
+    Library library;
+    Emu e;
+    Scene scene;
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    // Owner 1: its joint, transform 0, then its light's, transform 1, as the instance records the lights.
+    const std::vector<Gfx> list = {
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, scene.v),
+        numlight(1),
+        light(1, dir_light),
+        owner(1),
+        mtx(mv_load, scene.a),
+        call(model),
+        owner(0),
+        end_dl,
+    };
+    add_static(e.emu, list);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    const auto check = [&](uint8_t light) {
+        REQUIRE_EQ(r.xform_count, 2u);
+        REQUIRE_EQ(r.light_count, 1u);
+        CHECK_EQ(r.lights[0].xform.id, 2u);
+        CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
+        CHECK_EQ(r.snaps[1], light);
+    };
+    task(e.emu, list.data(), r);
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_NONE);
+    sl_emu64_snap_lights(e.emu);
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_EXPLICIT);
+    // For the next task alone.
+    task(e.emu, list.data(), r, 0.5f);
+    check(SL_SNAP_NONE);
+    CHECK_EQ(stats(e.emu).refused, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit emu64: a view keeps its id when a task adds a 2D view before it, and its camera blends") {
+    Library library;
+    Emu e;
+    Scene scene;
+    // V moved by 2 along x by the second task.
+    const float v2_rows[4][4] = {{0, -2, 0, 12}, {2, 0, 0, 20}, {0, 0, 2, 30}, {0, 0, 0, 1}};
+    const N64Mtx v2 = n64(v2_rows);
+    const std::vector<Gfx> model = {vtx(0, 3, scene.verts.data()), tri1(0, 1, 2), end_dl};
+    // The scene's view, then the rectangles' 2D view.
+    const std::vector<Gfx> first = {
+        mtx(proj_load, scene.pp), mtx(proj_mul, scene.v),
+        mtx(mv_load, scene.a),    call(model),
+        fill(20, 10, 100, 60),    end_dl,
+    };
+    // A 2D view before the scene's, then the scene's and a second 2D view.
+    const std::vector<Gfx> second = {
+        fill(20, 10, 100, 60),
+        mtx(proj_load, scene.pp),
+        mtx(proj_mul, v2),
+        mtx(mv_load, scene.a),
+        call(model),
+        fill(20, 10, 100, 60),
+        end_dl,
+    };
+    add_static(e.emu, first);
+    add_static(e.emu, second);
+    add_static(e.emu, model);
+    add_static(e.emu, scene.verts);
+    sl_resolved_frame r;
+    task(e.emu, first.data(), r);
+    REQUIRE_EQ(r.view_count, 2u);
+    const uint64_t scene_id = r.views[0].id, flat_id = r.views[1].id;
+    CHECK_EQ(r.views[0].anchor, SL_ANCHOR_STRETCH);
+    CHECK_EQ(r.views[1].flags & SL_VIEW_2D, SL_VIEW_2D);
+    CHECK(scene_id != 0u);
+    CHECK(flat_id != 0u);
+    CHECK(scene_id != flat_id);
+
+    // The scene's view at place 1 keeps its id and blends its camera halfway, with history; the first 2D view keeps
+    // the 2D view's id, and the second, of a new order, has its own and no previous.
+    task(e.emu, second.data(), r, 0.5f);
+    REQUIRE_EQ(r.view_count, 3u);
+    CHECK_EQ(r.views[0].id, flat_id);
+    CHECK_EQ(r.views[1].id, scene_id);
+    CHECK(r.views[2].id != 0u);
+    CHECK(r.views[2].id != flat_id);
+    CHECK(r.views[2].id != scene_id);
+    CHECK_NEAR(r.views[1].camera.view.m[0][3], 11.0f, 1e-5f);
+    CHECK_EQ(r.view_history[0], 1u);
+    CHECK_EQ(r.view_history[1], 1u);
+    CHECK_EQ(r.view_history[2], 0u);
+    CHECK_EQ(r.previous_cameras[1].view.m[0][3], 10.0f);
+
+    // Again, the same: each view keeps its id at its place.
+    const uint64_t second_ids[3] = {r.views[0].id, r.views[1].id, r.views[2].id};
+    task(e.emu, second.data(), r, 0.5f);
+    REQUIRE_EQ(r.view_count, 3u);
+    for (uint32_t v = 0; v < 3; ++v) {
+        CHECK_EQ(r.views[v].id, second_ids[v]);
+        CHECK_EQ(r.view_history[v], 1u);
+    }
     CHECK_EQ(stats(e.emu).refused, 0u);
     CHECK_EQ(problems(), 0u);
 }

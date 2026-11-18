@@ -9,6 +9,7 @@
 #include "render/texture_convert.hpp"
 #include "render/texture_levels.hpp"
 
+#include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 
@@ -24,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -1477,6 +1479,225 @@ TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's vie
     CHECK_EQ(r.snap_counts[SL_SNAP_CUT], 2u);
 }
 
+TEST_CASE("a texture scroll that wraps blends the short way") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_texture texture = make_texture();
+    // Generator 0 takes the position through its texture matrix and post matrix, for slot 0's lookup and, with two
+    // stages, slot 1's.
+    auto material = [](uint8_t projected, uint32_t stages) {
+        sl_combiner_desc c = combiner_desc();
+        c.texgen_count = 1;
+        c.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_POSITION, projected, 0, 0, 0};
+        if (stages == 2) {
+            c.stage_count = 2;
+            c.stages[1] = c.stages[0];
+            c.stages[1].texture = 1;
+        }
+        sl_material_desc desc{};
+        desc.combiner = &c;
+        const sl_material m = sl_material_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    const sl_material one = material(0, 1), two = material(0, 2), projected = material(1, 1);
+    auto bound = [&](sl_wrap u, sl_wrap v) {
+        sl_texture_binding b = binding(texture);
+        b.sampler.wrap_u = u;
+        b.sampler.wrap_v = v;
+        return b;
+    };
+    // Two frames of a draw whose texture matrix, and with post its post matrix too, moves its translation from
+    // `from` to `to` in s and in t; then the present at 0.5: the texture matrix's and the post matrix's.
+    uint64_t owner = 1;
+    struct Blended {
+        sl_mat34 matrix, post;
+    };
+    auto blend = [&](sl_material m, std::initializer_list<sl_texture_binding> textures, bool post, float from,
+                     float to) {
+        const uint64_t id = SL_ID(owner, 0), post_id = SL_ID(owner, 1);
+        ++owner;
+        sl_xform tx[SL_COMBINER_MAX_TEXGENS + 1] = {};
+        for (const float at : {from, to}) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f);
+            const sl_view_desc vd = view_desc();
+            const sl_view view = sl_frame_view(f, &vd);
+            const Mat34 still = place(0, 0, 0), scroll = place(at, at, 0);
+            const sl_xform x = sl_xform_set(f, 0, &still, 0);
+            tx[0] = sl_xform_set(f, id, &scroll, SL_XF_LERP);
+            if (post)
+                tx[SL_COMBINER_MAX_TEXGENS] = sl_xform_set(f, post_id, &scroll, SL_XF_LERP);
+            sl_draw_desc d = draw_desc(mesh, m, &x, 1);
+            d.textures = textures.begin();
+            d.texture_count = static_cast<uint32_t>(textures.size());
+            d.texture_xforms = tx;
+            d.texture_xform_count = post ? SL_COMBINER_MAX_TEXGENS + 1 : 1;
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+            CHECK_EQ(sl_frame_submit(f), SL_OK);
+        }
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+        CHECK_EQ(r.snaps[tx[0].id - 1], SL_SNAP_NONE);
+        return Blended{r.xforms[tx[0].id - 1], post ? r.xforms[tx[SL_COMBINER_MAX_TEXGENS].id - 1] : sl_mat34{}};
+    };
+    const sl_texture_binding repeat = bound(SL_WRAP_REPEAT, SL_WRAP_REPEAT);
+    const sl_texture_binding clamp = bound(SL_WRAP_CLAMP, SL_WRAP_CLAMP);
+    const sl_texture_binding mirror = bound(SL_WRAP_MIRROR, SL_WRAP_MIRROR);
+    // Repeating, from 0.9 to 0.1 it blends from -0.1: 0.0 at 0.5, the same picture as 1.0.
+    Blended b = blend(one, {repeat}, false, 0.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.0, 1e-6);
+    CHECK_NEAR(b.matrix.m[1][3], 0.0, 1e-6);
+    CHECK_EQ(b.matrix.m[2][3], 0.0f);
+    CHECK_EQ(b.matrix.m[0][0], 1.0f);
+    // Clamped, or one of each, or a projected generator: 0.5, as before.
+    for (const Blended& c : {blend(one, {clamp}, false, 0.9f, 0.1f), blend(two, {repeat, clamp}, false, 0.9f, 0.1f),
+                             blend(projected, {repeat}, false, 0.9f, 0.1f)}) {
+        CHECK_NEAR(c.matrix.m[0][3], 0.5, 1e-6);
+        CHECK_NEAR(c.matrix.m[1][3], 0.5, 1e-6);
+    }
+    // Repeating and mirrored: the same picture every two.
+    b = blend(two, {repeat, mirror}, false, 1.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.0, 1e-6);
+    b = blend(two, {repeat, mirror}, false, 0.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
+    // Mirrored, the picture repeats every two: from 1.9 to 0.1 it is 0.0 at 0.5, and from 0.9 to 0.1, 0.5.
+    b = blend(one, {mirror}, false, 1.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.0, 1e-6);
+    CHECK_NEAR(b.matrix.m[1][3], 0.0, 1e-6);
+    b = blend(one, {mirror}, false, 0.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
+    // A change of 0.3 blends as before.
+    b = blend(one, {repeat}, false, 0.2f, 0.5f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.35, 1e-6);
+    // Each axis by its own wraps.
+    b = blend(one, {bound(SL_WRAP_REPEAT, SL_WRAP_CLAMP)}, false, 0.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.0, 1e-6);
+    CHECK_NEAR(b.matrix.m[1][3], 0.5, 1e-6);
+    // With a post matrix, the post matrix gives the last coordinates, and the texture matrix blends as before.
+    b = blend(one, {repeat}, true, 0.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
+    CHECK_NEAR(b.post.m[0][3], 0.0, 1e-6);
+    CHECK_NEAR(b.post.m[1][3], 0.0, 1e-6);
+    // A material without a combiner has no generators: as before.
+    b = blend(make_material(), {repeat}, false, 0.9f, 0.1f);
+    CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
+
+    // Presented at 0 and at 1, a wrapped scroll is its frames' own matrices.
+    b = blend(one, {repeat}, false, 0.9f, 0.1f);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    CHECK_EQ(r.xforms[1].m[0][3], 0.9f);
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    CHECK_EQ(r.xforms[1].m[0][3], 0.1f);
+}
+
+TEST_CASE("the debug log names an unexplained snap") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    struct Lines {
+        std::vector<std::string> lines;
+        static void sink(void* user, const sl_log_record* record) {
+            if (std::strcmp(record->module, "render") == 0 && std::strstr(record->message, "unexplained snap"))
+                static_cast<Lines*>(user)->lines.emplace_back(record->message);
+        }
+    } lines;
+    sl_log_console(0);
+    const int sink = sl_log_add_sink(&Lines::sink, &lines);
+    REQUIRE(sink < SL_LOG_MAX_SINKS);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(5, 0);
+    const uint64_t ids[2] = {SL_ID(5, 1), id};
+    auto turn = [&](float angle) {
+        const Mat34 worlds[2] = {place(0, 0, 0), place(0, 0, 0, angle)};
+        submit_frame(mesh, material, ids, worlds, 2);
+    };
+    // At debug: the frame, the cause, the transform and its id, its owner's part and the view.
+    sl_log_set_level("render", SL_LOG_DEBUG);
+    turn(0.0f);
+    turn(2.0f);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 1u);
+    REQUIRE_EQ(lines.lines.size(), 1u);
+    char want[160];
+    std::snprintf(want, sizeof want, ", rotation, transform 2 id %016llx owner %llx, view 1",
+                  static_cast<unsigned long long>(id), static_cast<unsigned long long>(id >> 24));
+    CHECK(lines.lines[0].find(want) != std::string::npos);
+    CHECK(lines.lines[0].find("unexplained snap: frame ") == 0);
+    // At info, nothing.
+    sl_log_set_level("render", SL_LOG_INFO);
+    turn(0.0f);
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 1u);
+    CHECK_EQ(lines.lines.size(), 1u);
+    sl_log_remove_sink(sink);
+    sl_log_set_level("render", SL_LOG_DEFAULT);
+    sl_log_console(1);
+}
+
+TEST_CASE("a transform scaled to nothing turns with its pair") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t ids[2] = {SL_ID(6, 1), SL_ID(6, 2)};
+    // Scaled to nothing on every axis, its decomposition's rotation is the identity, which is no orientation of the
+    // model's: grown from nothing to 120 degrees, it is not a turn, and it grows at 120 degrees.
+    Mat34 nothing = place(2, 0, 0);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            nothing.m[i][j] = 0.0f;
+    const float angle = 2.0f * pi / 3.0f;
+    const Mat34 grown = place(4, 0, 0, angle);
+    const auto pair = [&](const Mat34& from, const Mat34& to) {
+        const Mat34 a[2] = {place(0, 0, 0), from};
+        const Mat34 b[2] = {place(0, 0, 0), to};
+        submit_frame(mesh, material, ids, a, 2);
+        submit_frame(mesh, material, ids, b, 2);
+    };
+    const auto halfway = [&]() {
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+        CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 0u);
+        CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 0u);
+        // Half its size, at the orientation it has, halfway along.
+        const Mat34 m = r.xforms[1];
+        CHECK_NEAR(m.m[0][3], 3.0, 1e-6);
+        CHECK_NEAR(m.m[0][0], 0.5 * std::cos(angle), 1e-6);
+        CHECK_NEAR(m.m[0][2], 0.5 * std::sin(angle), 1e-6);
+        CHECK_NEAR(m.m[2][0], -0.5 * std::sin(angle), 1e-6);
+        CHECK_NEAR(m.m[1][1], 0.5, 1e-6);
+        CHECK_NEAR(m.m[0][1], 0.0, 1e-6);
+        // At 0 and 1, the frames' own.
+        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+        return r.xforms[1];
+    };
+    pair(nothing, grown);
+    CHECK(same(halfway(), grown));
+    // Shrunk to nothing, the same.
+    pair(grown, nothing);
+    CHECK(same(halfway(), nothing));
+    // Nothing to nothing: still nothing, moved halfway.
+    Mat34 moved = nothing;
+    moved.m[0][3] = 6.0f;
+    pair(nothing, moved);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 0u);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            CHECK_EQ(r.xforms[1].m[i][j], 0.0f);
+    CHECK_NEAR(r.xforms[1].m[0][3], 4.0, 1e-6);
+    // The base blend agrees.
+    const Mat34 base = interpolate(nothing, grown, 0.5f);
+    CHECK_NEAR(base.m[0][0], 0.5 * std::cos(angle), 1e-6);
+    CHECK_NEAR(base.m[0][2], 0.5 * std::sin(angle), 1e-6);
+    CHECK_NEAR(base.m[1][1], 0.5, 1e-6);
+}
+
 TEST_CASE("frames hold lights at their transforms, draws reference them, and a frame's hash covers both") {
     sl_render_desc rd = Library::hashing();
     rd.max_lights = 2;
@@ -2822,6 +3043,58 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     REQUIRE_EQ(r.view_count, 2u);
     CHECK(same(r.views[0].camera, cams[0]));
     CHECK(same(r.views[1].camera, cams[0]));
+}
+
+TEST_CASE("views with no id pair by place only when alike") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The scene's view in perspective, or the game's 2D, orthographic, its camera's eye at x.
+    auto view = [](bool flat, float x) {
+        sl_view_desc vd = flat ? view_desc() : perspective_view_desc();
+        vd.flags = flat ? SL_VIEW_2D : 0u;
+        vd.camera.view = place(x, 0, 0);
+        return vd;
+    };
+    auto record = [](std::initializer_list<sl_view_desc> views) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        for (const sl_view_desc& vd : views)
+            (void)sl_frame_view(f, &vd);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    sl_resolved_frame r;
+    record({view(false, 0), view(true, 10), view(true, 20)});
+    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    // A 2D view put before the scene's: at the first two places the views are not alike, and are not paired.
+    record({view(true, 30), view(false, 40), view(true, 50)});
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 3u);
+    CHECK(same(r.views[0].camera, view(true, 30).camera));
+    CHECK(same(r.views[1].camera, view(false, 40).camera));
+    CHECK(same(r.views[2].camera, view(true, 20).camera));
+    CHECK(same(r.previous_cameras[0], view(true, 30).camera));
+    CHECK(same(r.previous_cameras[1], view(false, 40).camera));
+    CHECK(same(r.previous_cameras[2], view(true, 20).camera));
+    CHECK_EQ(r.view_history[0], 0u);
+    CHECK_EQ(r.view_history[1], 0u);
+    CHECK_EQ(r.view_history[2], 1u);
+    // Alike at each place, they pair and blend as before.
+    record({view(true, 60), view(false, 70), view(true, 80)});
+    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    for (uint32_t v = 0; v < 3; ++v) {
+        CHECK_NEAR(r.views[v].camera.view.m[0][3], 45.0 + 10.0 * v, 1e-4);
+        CHECK_EQ(r.view_history[v], 1u);
+    }
+    // A view of another target, or orthographic where it was in perspective, is not alike either.
+    sl_view_desc other = view(true, 90);
+    other.target = SL_TARGET_LAYER;
+    sl_view_desc flat_scene = view(false, 100);
+    flat_scene.camera.projection = Mat44{};
+    record({other, flat_scene, view(true, 110)});
+    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    CHECK(same(r.views[0].camera, other.camera));
+    CHECK(same(r.views[1].camera, flat_scene.camera));
+    CHECK(same(r.views[2].camera, view(true, 80).camera));
 }
 
 // The camera between two as the resolve blended it before step 16j: the eyes by interpolate(), which decomposes both

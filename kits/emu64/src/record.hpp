@@ -80,6 +80,8 @@ class Recorder final : public Visitor {
     // The memory a GX list's copies write (sl_emu64_set_memory): size bytes at a GameCube address, or NULL out of
     // reach. Until it is set, every list is refused.
     void set_memory(const void* (*memory)(void* user, uint32_t address, size_t size), void* user);
+    // Every light this task records snaps (sl_emu64_snap_lights).
+    void set_snap_lights() { snap_lights_ = true; }
     // Closes the owners and parts left open, each counted in open_owners.
     void finish();
     const RecordCounts& counts() const { return counts_; }
@@ -119,6 +121,8 @@ class Recorder final : public Visitor {
                          const Viewport& viewport, const Scissor& scissor, sl_view_desc& d);
     bool append_view(const sl_mat34& camera, const float (&projection)[4][4], uint8_t type, const Viewport& viewport,
                      const Scissor& scissor, uint32_t mark);
+    enum class ViewClass : uint8_t { clear, copy, scene, other };
+    bool add_view(sl_view_desc& d, ViewClass c, sl_view& out);
     bool clear_view();
     bool copy_view(sl_view& out);
     void record_copy(const ListCopy& copy);
@@ -150,6 +154,13 @@ class Recorder final : public Visitor {
     uint32_t view_mark_ = 0;
     bool view_scene_ = false;
     float widening_ = 1.0f;
+    // The task's views by kind (add_view): each kind's key and how many views of it the task has added.
+    struct ViewKind {
+        uint32_t key, count;
+    };
+    static constexpr uint32_t max_view_kinds = 16;
+    ViewKind view_kinds_[max_view_kinds]{};
+    uint32_t view_kind_count_ = 0;
     // The copy clear, until its view is added.
     bool clear_pending_ = false;
     sl_vec4 clear_color_{};
@@ -165,7 +176,7 @@ class Recorder final : public Visitor {
     uint32_t light_count_ = 0;
     Light light_from_[7]{};
     sl_mat34 light_v_{};
-    bool lights_set_ = false, lights_ok_ = true;
+    bool lights_set_ = false, lights_ok_ = true, snap_lights_ = false;
     sl_light lights_[7]{};
 
     // A draw's scratch.

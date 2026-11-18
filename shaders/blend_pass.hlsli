@@ -17,7 +17,8 @@
 StructuredBuffer<uint4> ops : register(t0, space0);
 // The pair's blend inputs, 19 rows a transform: its kinds, its root's index and its previous's in the last present's
 // transforms, across a new pair and within this one; the current and previous world matrices; the decomposed pair,
-// translations with the angle and its sine's reciprocal, scales and rotations; the current and previous normals.
+// translations with the angle and its sine's reciprocal, scales and rotations, or for one that blends element by
+// element a scroll's wrap in the first row; the current and previous normals.
 StructuredBuffer<uint4> inputs : register(t1, space0);
 #ifdef BLEND_MOTION
 // The last present's transforms, 6 rows each, as this dispatch writes its own.
@@ -164,8 +165,18 @@ Mat34 own_world(Transform t) {
         return t.current;
     if (alpha <= 0.0f)
         return t.before;
-    if (kind == KIND_LERP)
-        return lerp_elements(t.before, t.current, alpha);
+    if (kind == KIND_LERP) {
+        // A texture scroll that wrapped blends from its previous matrix moved by whole repeats, its s and t in a_t's x
+        // and y, which are 0 for any other (gpu_sink.cpp, pack_inputs; resolve.cpp, Renderer::shifted).
+        Mat34 before = t.before;
+        if (t.a_t.x != 0.0f || t.a_t.y != 0.0f) {
+            precise const float s = before.r0.w + t.a_t.x;
+            precise const float u = before.r1.w + t.a_t.y;
+            before.r0.w = s;
+            before.r1.w = u;
+        }
+        return lerp_elements(before, t.current, alpha);
+    }
     const float4 rotation = slerp_at(t.a_q, t.b_q, t.a_t.w, t.b_t.w, (t.head.x & NLERP) != 0u, alpha);
     return compose(lerp_exact(t.a_t.xyz, t.b_t.xyz, alpha), rotation, lerp_exact(t.a_s.xyz, t.b_s.xyz, alpha));
 }

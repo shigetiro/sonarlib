@@ -1036,7 +1036,9 @@ typedef struct sl_view_desc {
     sl_camera camera;
     sl_viewport viewport;
     sl_rect scissor;
-    /* Matches the view with the previous frame's to blend the camera; 0: its place among the frame's views. */
+    /* Matches the view with the previous frame's to blend the camera; 0: its place among the frame's views, where
+       the previous frame's view had no id and is alike: the same target, both orthographic or both not, and both
+       SL_VIEW_2D or neither. Otherwise the view has no previous: its camera does not blend and has no history. */
     uint64_t id;
     uint32_t flags; /* SL_VIEW_* */
     sl_vec4 clear_color;
@@ -1140,8 +1142,14 @@ typedef struct sl_draw_desc {
     /* A combiner's generators' matrices (sl_combiner_texgen), as transforms of this frame, which blend by id as the
        others do: entry n is generator n's texture matrix and entry SL_COMBINER_MAX_TEXGENS + n its post matrix. A
        zero handle, or an entry past the count, is the identity. Record them with SL_XF_LERP, as a projection's rows
-       do not decompose, and snap one that jumps, such as a scroll that wraps around (SL_XF_SNAP); they snap with a
-       cut of the draw's view, but do not count toward detecting one. Copied. */
+       do not decompose. A scroll that wraps around blends the short way: where a matrix gives its generator's last
+       coordinates, the post matrix, or the texture matrix of a generator without one, and every texture sampled at
+       them repeats in an axis, its translation in that axis (row 0's or row 1's last element, s or t) blends from
+       the previous one moved by the whole repeats nearest the change, 1 a repeat for SL_WRAP_REPEAT and 2 for
+       SL_WRAP_MIRROR, as a whole repeat leaves the picture as it was. That holds for a matrix generator not
+       projected, whose texture matrix is not normalized nor of the color, its coordinates offset by no dynamic
+       indirect matrix nor added to another stage's, and a matrix used as nothing else. Snap any other jump
+       (SL_XF_SNAP). They snap with a cut of the draw's view, but do not count toward detecting one. Copied. */
     const sl_xform* texture_xforms;
     uint32_t texture_xform_count; /* at most 2 * SL_COMBINER_MAX_TEXGENS */
     /* A combiner's lights (sl_combiner_lighting and its emboss generators), lights of this frame: entry n is light

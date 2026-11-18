@@ -197,6 +197,16 @@ namespace sonar::render {
 
 using Frame = sl_frame;
 
+// A projection whose clip w does not depend on position, its last row (0, 0, 0, w): an orthographic view's, whose
+// units are its own (a screen's, a layout's or a font's), not the world's.
+inline bool orthographic(const sl_mat44& p) { return p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f; }
+
+// What two views with no id paired by their place must share (render.h, sl_view_desc::id): the target, whether the
+// projection is orthographic, and SL_VIEW_2D.
+inline uint64_t view_kind(const sl_view_desc& v) {
+    return uint64_t{v.target} << 2 | (orthographic(v.camera.projection) ? 2u : 0u) | ((v.flags & SL_VIEW_2D) ? 1u : 0u);
+}
+
 // The prefix of every id SL_ID(owner, n) gives: bits 24 to 63.
 constexpr uint64_t owner_prefix(uint64_t id) { return id >> 24; }
 

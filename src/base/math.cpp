@@ -6,9 +6,6 @@ namespace sonar {
 
 namespace {
 
-// Below this squared length an axis column counts as scaled to nothing; its direction is rounding noise.
-constexpr float degenerate_axis_sq = 1e-30f;
-
 // Any unit vector perpendicular to the unit vector v.
 Vec3 any_perpendicular(const Vec3& v) {
     const Vec3 helper = std::fabs(v.x) < 0.9f ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
@@ -136,7 +133,7 @@ Mat34 interpolate(const Mat34& a, const Mat34& b, float t) {
     const Trs tb = decompose(b);
     Trs blended;
     blended.translation = lerp(ta.translation, tb.translation, t);
-    blended.rotation = slerp(ta.rotation, tb.rotation, t);
+    blended.rotation = slerp(blend_rotation(ta, tb), blend_rotation(tb, ta), t);
     blended.scale = lerp(ta.scale, tb.scale, t);
     return compose(blended);
 }

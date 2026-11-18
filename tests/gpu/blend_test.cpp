@@ -1,17 +1,17 @@
-// The blend between ticks on the GPU (M6 step 16e) against the CPU's, byte for byte: the same frames presented at
-// the same alphas by a GPU sink that blends on the CPU (render::BlendHook::cpu) and by one that blends on the GPU,
-// each present's records, transforms and previous transforms read back through the hook and compared. The frames
-// hold every kind of transform (unblended, element by element, decomposed, a joint of a joint, a turn small enough
-// for nlerp, a turn whose sign flips, snapped, new), normal matrices set in both frames and in the current one alone,
-// lights, generators, lit, skinned and particle draws, depth offsets, draws whose color and combiner constants blend,
-// order-independent batches, a stretched view on a wider display with draws anchored to its sides, a camera that moves,
-// the 2D layer of a virtual window, and enough blended constants that the present's rows go to storage, not uniforms;
-// with motion vectors and without, each pair presented at alpha 0, 1 and 64 alphas between, and some presents asked
-// for their result. Then pairs presented at alpha 1 as with interpolation off or while the game stalls, once, three
-// times, and with presents below 1 after and before: without motion vectors a pair's first present at 1 takes the
-// CPU's path, with no dispatch (M6 step 16j), and is still the CPU's blend byte for byte. Needs a GPU that runs SPIR-V
-// and compute, where the sink blends on the GPU; elsewhere there is nothing to compare, which the test says, and on
-// Linux, Vulkan alone, it fails.
+// The blend between ticks on the GPU (M6 step 16e) against the CPU's, byte for byte: the same frames presented at the
+// same alphas by a GPU sink that blends on the CPU (render::BlendHook::cpu) and by one that blends on the GPU, each
+// present's records, transforms and previous transforms read back through the hook and compared. The frames hold every
+// kind of transform (unblended, element by element, decomposed, a joint of a joint, a turn small enough for nlerp, a
+// turn whose sign flips, one that shrinks to nothing and grows again, snapped, new), normal matrices set in both frames
+// and in the current one alone, lights, generators and a texture scroll that wraps, lit, skinned and particle draws,
+// depth offsets, draws whose color and combiner constants blend, order-independent batches, a stretched view on a wider
+// display with draws anchored to its sides, a camera that moves, the 2D layer of a virtual window, and enough blended
+// constants that the present's rows go to storage, not uniforms; with motion vectors and without, each pair presented
+// at alpha 0, 1 and 64 alphas between, and some presents asked for their result. Then pairs presented at alpha 1 as
+// with interpolation off or while the game stalls, once, three times, and with presents below 1 after and before:
+// without motion vectors a pair's first present at 1 takes the CPU's path, with no dispatch (M6 step 16j), and is still
+// the CPU's blend byte for byte. Needs a GPU that runs SPIR-V and compute, where the sink blends on the GPU; elsewhere
+// there is nothing to compare, which the test says, and on Linux, Vulkan alone, it fails.
 //
 // SDL's GPU device needs a video driver with Vulkan: SONAR_GPU_TEST_VIDEO_DRIVER names one, such as "offscreen" on
 // lavapipe, else the platform's default runs. No window appears either way: a virtual window has none.
@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -233,10 +234,25 @@ sl_material konst_material() {
     return made(combiner);
 }
 
+// Four colors in 2 x 2, sampled repeating, which the generated draws scroll.
+sl_texture_binding repeating() {
+    static const uint8_t texels[2 * 2 * 4] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255};
+    sl_texture_desc desc{};
+    desc.width = desc.height = 2;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.data = texels;
+    sl_texture_binding b{};
+    b.texture = sl_texture_create(&desc);
+    REQUIRE(b.texture.id != 0);
+    b.sampler.wrap_u = b.sampler.wrap_v = SL_WRAP_REPEAT;
+    return b;
+}
+
 struct Assets {
     sl_mesh rigid = square(0.2f, false), skinned = square(0.2f, true), small = square(0.05f, false);
     sl_material opaque = plain(), alpha = plain(SL_BLEND_ALPHA), offset = plain(SL_BLEND_OPAQUE, -0.002f);
     sl_material lit = lit_material(), generated = generated_material(), konst = konst_material();
+    sl_texture_binding scrolled = repeating();
 };
 
 Mat34 trs(Vec3 at, Vec3 axis, float radians, Vec3 scale) {
@@ -246,6 +262,12 @@ Mat34 trs(Vec3 at, Vec3 axis, float radians, Vec3 scale) {
 // A turn about -y that Quat::from_matrix takes by w at frame 2 and by y at frame 3: the two quaternions lie on
 // opposite sides, so their pair's blend flips one's sign.
 Mat34 flipping(float t) { return trs({0.6f, -0.2f, 0.1f}, Vec3{0, -1, 0}, 0.9f * t, {1, 1, 1}); }
+// Scaled to nothing in frame 1, which has no orientation, and turned past 90 degrees from the identity, its
+// decomposition there, in the others: it shrinks to nothing and grows again, and turns with its pair (M6 step 17g).
+Mat34 growing(uint32_t k) {
+    const float s = k == 1 ? 0.0f : 1.0f;
+    return trs({-0.2f, 0.6f, 0.1f}, Vec3{0, 0, 1}, 2.1f + 0.4f * static_cast<float>(k), {s, s, s});
+}
 
 // Frame k of the scene, k from 0: the cases above, moving and changing from frame to frame.
 void record(const Assets& a, const Run& run, uint32_t k) {
@@ -291,7 +313,10 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     const sl_xform x_jumping = sl_xform_set(f, SL_ID(1, 4), &jumping, k == 2 ? SL_XF_SNAP : 0);
     const Mat34 flipped = flipping(t);
     const sl_xform x_flipped = sl_xform_set(f, SL_ID(1, 6), &flipped, 0);
-    REQUIRE(x_decomposed.id && x_sheared.id && x_fixed.id && x_limb.id && x_small.id && x_jumping.id && x_flipped.id);
+    const Mat34 grows = growing(k);
+    const sl_xform x_growing = sl_xform_set(f, SL_ID(1, 7), &grows, 0);
+    REQUIRE(x_decomposed.id && x_sheared.id && x_fixed.id && x_limb.id && x_small.id && x_jumping.id && x_flipped.id &&
+            x_growing.id);
     sl_xform x_new{};
     if (k >= 2) {
         x_new = sl_xform_set(f, SL_ID(1, 5), &newcomer, 0);
@@ -302,8 +327,9 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     REQUIRE_EQ(sl_xform_set_normal(f, x_decomposed, &normal), SL_OK);
     if (k >= 1)
         REQUIRE_EQ(sl_xform_set_normal(f, x_limb, &normal), SL_OK);
+    // Generator 0's scroll wraps from frame 1 to 2, 0.85 to 0.2 in s, and blends the short way (M6 step 17g).
     Mat34 texture_matrix = Mat34::from_scale(Vec3{0.5f, -0.5f, 1.0f});
-    texture_matrix.m[0][3] = 0.5f + 0.05f * t;
+    texture_matrix.m[0][3] = std::fmod(0.5f + 0.35f * t, 1.0f);
     texture_matrix.m[1][3] = 0.5f;
     const Mat34 post = trs({0.1f * t, 0.0f, 0.0f}, Vec3{0, 0, 1}, 0.0f, {0.5f, 0.5f, 1.0f});
     // Generator 0's texture matrix, generator 1's and its post matrix.
@@ -357,11 +383,13 @@ void record(const Assets& a, const Run& run, uint32_t k) {
         } else if (material.id == a.generated.id) {
             d.texture_xforms = generators;
             d.texture_xform_count = 10;
+            d.textures = &a.scrolled;
+            d.texture_count = 1;
         }
         REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
     };
     // Plain draws by each transform, and none; a draw's color that blends, one that does not, and depth offsets.
-    for (const sl_xform& x : {x_decomposed, x_sheared, x_fixed, x_limb, x_small, x_jumping, x_flipped})
+    for (const sl_xform& x : {x_decomposed, x_sheared, x_fixed, x_limb, x_small, x_jumping, x_flipped, x_growing})
         draw(a.rigid, a.opaque, &x, 1);
     draw(a.small, a.opaque, nullptr, 0);
     draw(a.rigid, a.alpha, &x_decomposed, 1, {1.0f, 0.5f * t, 0.2f, 0.5f});
@@ -448,6 +476,8 @@ void record(const Assets& a, const Run& run, uint32_t k) {
         d.combiner_params = nullptr;
         d.texture_xforms = generators;
         d.texture_xform_count = 10;
+        d.textures = &a.scrolled;
+        d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(f, w, &d), SL_OK);
     }
     // The 2D layer: a draw by a transform that blends, a skinned one, and a color that blends.
@@ -620,6 +650,9 @@ bool same(const Run& run, const char* name) {
 TEST_CASE("gpu blend: a present blended on the GPU is the CPU's, byte for byte") {
     // The flipped pair is one: decomposed as the presenter decomposes it, frames 2 and 3 lie on opposite sides.
     CHECK(sonar::dot(sonar::decompose(flipping(2.0f)).rotation, sonar::decompose(flipping(3.0f)).rotation) < 0.0f);
+    // The growing one is one: read by its decompositions alone, frame 1's identity and frame 2 are a turn past 90.
+    CHECK(std::fabs(sonar::dot(sonar::decompose(growing(1)).rotation, sonar::decompose(growing(2)).rotation)) <
+          0.70710678f);
     if (!same({}, "plain"))
         return;
     same({SL_RENDER_MOTION_VECTORS, false, false, 15}, "motion vectors and three blocks of uniform rows");

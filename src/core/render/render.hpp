@@ -124,6 +124,21 @@ struct PrepareMemo {
     [[nodiscard]] bool allocate(const Capacities& caps);
 };
 
+// What a material's generators' coordinates reach, for a texture scroll's wrap (render.h,
+// sl_draw_desc::texture_xforms). count is its generators', 0 without a combiner. slots[n] has bit k when texture slot
+// k is sampled at generator n's coordinates: by a stage, an indirect lookup, or a stage or lookup at the coordinates
+// of an emboss generator made from n's. matrix_last has bit n when n's texture matrix moves its coordinates by its
+// translation where n has no post matrix: a matrix generator, not projected or normalized, of a source whose fourth
+// component is 1, its coordinates offset by no dynamic indirect matrix nor added to another stage's; post_last has bit
+// n when its post matrix does, which a normalized generator's also does.
+struct TexgenUse {
+    uint8_t slots[SL_COMBINER_MAX_TEXGENS] = {};
+    uint8_t matrix_last = 0;
+    uint8_t post_last = 0;
+    uint8_t count = 0;
+};
+TexgenUse texgen_use(const Material& material);
+
 class Renderer {
   public:
     Renderer() = default;
@@ -283,6 +298,13 @@ class Renderer {
     // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
     void detect_cuts(const Frame& cur);
     bool cut_detected(uint32_t view) const;
+    // After detect_cuts, with wrap candidates: the shifts that blend their scrolls the short way (wrap_shifts_).
+    void wrap_scrolls(const Frame& prev, const Frame& cur);
+    // A matched transform's previous matrix, moved by its wrap shift where it has one: what its blend starts from,
+    // the same picture, which the GPU sink's inputs hold too.
+    sl_mat34 shifted(const sl_mat34& before, uint32_t xform) const;
+    // With the render channel at debug: each unexplained snap of the pair, by its frame, cause, id and view.
+    void log_unexplained(const Frame& cur) const;
     // After blending: each transform's and view's previous shown value against what the last present showed,
     // then remembers this present's. Without cpu, the transforms were not blended: it keeps only the sink's pairing.
     // Returns whether the last present showed the same current frame.
@@ -330,7 +352,18 @@ class Renderer {
     // Per matched view, its cameras' pair, made at the pair's first present between 0 and 1, so a pair presented only
     // at 0 or 1, as with interpolation off, makes none.
     Vector<CameraPair> camera_pairs_;
-    bool cameras_paired_ = false;      // camera_pairs_ holds the pair matched_ names
+    bool cameras_paired_ = false; // camera_pairs_ holds the pair matched_ names
+    // Texture scrolls that wrap (render.h, sl_draw_desc::texture_xforms): the matched SL_XF_LERP transforms whose
+    // translation moved half a repeat or more, and per transform their wraps while wrap_scrolls reads the draws, 0
+    // otherwise; then the pair's shifts (sink.hpp, Pairing).
+    Vector<uint32_t> wrap_candidates_;
+    uint32_t wrap_candidate_count_ = 0;
+    Vector<uint8_t> xform_wrap_;
+    Vector<WrapShift> wrap_shifts_;
+    uint32_t wrap_shift_count_ = 0;
+    // Per material by handle index, from its creation on the game thread, read for the materials of the frames the
+    // presenter holds, as the sinks' mirrors are.
+    Vector<TexgenUse> texgen_uses_;
     Vector<uint32_t> view_candidates_; // per view, for cut detection: uses of transforms its previous frame had
     Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
@@ -360,7 +393,8 @@ class Renderer {
         sl_mat34 world; // valid while shown_worlds_
     };
     struct ShownView {
-        uint64_t id; // 0: matched by place
+        uint64_t id;   // 0: matched by place
+        uint64_t kind; // view_kind, which a view matched by place shares
         sl_camera camera;
     };
     uint64_t shown_serial_ = 0; // the current frame's serial at the last present; 0: nothing shown yet

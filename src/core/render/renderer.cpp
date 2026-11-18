@@ -294,10 +294,6 @@ DrawState draw_state(const sl_draw_desc& d) {
     return s;
 }
 
-// A projection whose clip w does not depend on position, its last row (0, 0, 0, w): an orthographic view's, whose
-// units are its own (a screen's, a layout's or a font's), not the world's.
-bool orthographic(const sl_mat44& p) { return p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f; }
-
 bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
     const DrawState sa = draw_state(a), sb = draw_state(b);
     return std::memcmp(&sa, &sb, sizeof sa) == 0 &&
@@ -520,6 +516,8 @@ sl_result Renderer::init(const sl_render_desc& desc) {
         !pending_.resize(size_t{max_meshes} + max_materials + max_textures + max_models) ||
         !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
+        !wrap_candidates_.resize(caps_.xforms) || !xform_wrap_.resize(caps_.xforms) ||
+        !wrap_shifts_.resize(caps_.xforms) || !texgen_uses_.resize(max_materials) ||
         !camera_pairs_.resize(caps_.views) || !view_candidates_.resize(caps_.views) ||
         !view_jumps_.resize(caps_.views) || !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) ||
         !shown_xforms_.resize(caps_.xforms) || !shown_views_.resize(caps_.views) ||
@@ -689,6 +687,7 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
         std::memcpy(m.combiner.lighting, desc.combiner->lighting, sizeof m.combiner.lighting);
     }
     copy_name(m.name, desc.debug_name);
+    texgen_uses_[handle_index(id)] = texgen_use(m);
     sink_->material_created(id, m);
     materials_.fetch_add(1, std::memory_order_relaxed);
     return {id};

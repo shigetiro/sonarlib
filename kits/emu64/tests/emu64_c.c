@@ -19,6 +19,7 @@ int sl_test_emu64_c(void) {
     sl_emu64_forget(emu, 5);
     sl_emu64_snap(emu, sl_emu64_part(5, 1));
     sl_emu64_snap_all(emu);
+    sl_emu64_snap_lights(emu);
     sl_emu64_set_memory(emu, NULL, NULL);
     sl_emu64_task(emu, frame, list);
     int failed = sl_frame_submit(frame) != SL_OK;

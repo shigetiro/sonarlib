@@ -8,6 +8,10 @@
    a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale against the
    display's edges, and the anchor of the task's mark, the center until a port's anchor marker says another (gfx.h,
    SL_EMU64_TAG_ANCHOR). A draw's anchor is the mark's too.
+   Each view the kit adds has an id (sl_view_desc::id) from its kind and its order among the task's views of that
+   kind. Its kind is whether it is the copy clear's, a copy's, the scene's or another, its target, whether its
+   projection is orthographic, SL_VIEW_2D and its anchor. So a 2D view a task adds or drops leaves the scene's view
+   paired with the scene's, and its camera blends; a view whose kind the previous task lacked has no previous.
    A fill rectangle of the whole frame, a fade or a clear, in a view that spans the frame's width
    (sl_view_spans_width) is stretched whatever the mark, so it covers the display.
    G_CULLDL, which only draws, tests a list's volume against the display's sides in place of the frame's
@@ -91,6 +95,9 @@ SL_API void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user,
 /* emu64_refresh: every program hashes its ranges again at its next use, and all static texels at their next bind. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);
 SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
+/* The game's lights changed which light is where: every light the next task records snaps (SL_XF_SNAP), as lights
+   are matched by their place in a draw's list. For a light added to the game's list or taken out of it. */
+SL_API void sl_emu64_snap_lights(sl_emu64* emu);
 
 SL_EXTERN_C_END
 

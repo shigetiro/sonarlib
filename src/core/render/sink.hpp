@@ -195,12 +195,21 @@ struct Resources {
 //   or none; set at a present that is not same_pair;
 // - same: the same within the pair: its own index, or none for a transform with no id or one its frame repeats.
 // same_pair: the last present showed the same current frame.
+// shifts: the matched texture matrices whose scroll wrapped (render.h, sl_draw_desc::texture_xforms), each blended
+// from its previous matrix with s and t added to its translation, m[0][3] and m[1][3]; shift_count of them, for the
+// pair.
+struct WrapShift {
+    uint32_t xform;
+    float s, t;
+};
 struct Pairing {
     const uint32_t* match = nullptr;
     const uint8_t* relative = nullptr;
     const uint32_t* cross = nullptr;
     const uint32_t* same = nullptr;
     bool same_pair = false;
+    const WrapShift* shifts = nullptr;
+    uint32_t shift_count = 0;
 };
 
 class RenderSink {

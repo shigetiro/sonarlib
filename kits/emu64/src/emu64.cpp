@@ -66,6 +66,7 @@ struct sl_emu64 {
     sonar::Vector<uint64_t> forgets; // the owners the next task forgets, in the order queued
     sonar::Vector<uint64_t> snaps;   // the owners the next task's frame snaps, in the order queued
     bool snap_all = false;           // the next task's frame snaps everything
+    bool snap_lights = false;        // the next task's lights snap
     sl_emu64_stats stats{};          // the counts the kit adds up; get_stats takes the cache's from the cache
     bool clears = false;             // set_clear was called: each task's first view clears to these
     sl_vec4 clear_color{};
@@ -140,6 +141,9 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     recorder.set_memory(emu->memory, emu->memory_user);
     if (emu->clears)
         recorder.set_clear(emu->clear_color, emu->clear_depth);
+    if (emu->snap_lights)
+        recorder.set_snap_lights();
+    emu->snap_lights = false;
     // The game writes no memory while its task runs, so a tile's texels find the texture a draw of the task found.
     emu->textures.textures->in_task = true;
     if (!emu->replay.run(gfx, recorder))
@@ -174,6 +178,11 @@ void sl_emu64_snap(sl_emu64* emu, uint64_t owner) {
 void sl_emu64_snap_all(sl_emu64* emu) {
     if (emu)
         emu->snap_all = true;
+}
+
+void sl_emu64_snap_lights(sl_emu64* emu) {
+    if (emu)
+        emu->snap_lights = true;
 }
 
 void sl_emu64_set_clear(sl_emu64* emu, uint32_t rgba, uint32_t z) {

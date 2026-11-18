@@ -3,6 +3,7 @@
 #include "render/render.hpp"
 #include "runtime/window.hpp"
 
+#include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
 
 #include <algorithm>
@@ -26,6 +27,35 @@ constexpr uint32_t min_cut_uses = 4;
 
 bool jumped(uint8_t cause) { return cause == SL_SNAP_ROTATION || cause == SL_SNAP_DISTANCE; }
 
+// The snaps measure.h counts as unexplained: a cause the game did not give.
+bool unexplained(uint8_t cause) { return jumped(cause) || cause == SL_SNAP_DUPLICATE || cause == SL_SNAP_AUTO_CUT; }
+
+// A texture scroll's wrap (render.h, sl_draw_desc::texture_xforms), per axis in two bits of Renderer::xform_wrap_,
+// s in bits 0 and 1 and t in 2 and 3: the repeat every texture its coordinates reach has, in whole coordinates, or
+// none. Bit 7 marks a candidate while wrap_scrolls reads the draws.
+constexpr uint8_t wrap_unseen = 0, wrap_repeat = 1, wrap_mirror = 2, wrap_none = 3;
+constexpr uint8_t wrap_candidate = 0x80;
+
+// A sampler's axis: a repeat of 1, a mirror's of 2, or none for a clamp.
+uint8_t wrap_of(const sl_wrap& wrap) {
+    switch (raw(wrap)) {
+    case SL_WRAP_REPEAT: return wrap_repeat;
+    case SL_WRAP_MIRROR: return wrap_mirror;
+    default: return wrap_none;
+    }
+}
+
+// Two uses of one axis: none when either has none, else the longer repeat, which is a whole number of the other's.
+uint8_t join_wrap(uint8_t a, uint8_t b) { return a == wrap_none || b == wrap_none ? wrap_none : std::max(a, b); }
+
+// The whole repeats nearest a change of the translation, for an axis's wrap; 0 for none.
+float whole_repeats(float change, uint8_t wrap) {
+    if (wrap != wrap_repeat && wrap != wrap_mirror)
+        return 0.0f;
+    const float period = wrap == wrap_mirror ? 2.0f : 1.0f;
+    return std::nearbyint(change / period) * period;
+}
+
 float largest_scale(const Vec3& s) { return std::max({std::fabs(s.x), std::fabs(s.y), std::fabs(s.z)}); }
 
 sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
@@ -36,11 +66,11 @@ sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
     return r;
 }
 
-// Translation and scale lerped, rotation slerped (time-and-interpolation.md, Model).
+// Translation and scale lerped, rotation slerped, each side's its blend_rotation (time-and-interpolation.md, Model).
 Mat34 blend(const Trs& a, const Trs& b, float t) {
     Trs r;
     r.translation = lerp(a.translation, b.translation, t);
-    r.rotation = slerp(a.rotation, b.rotation, t);
+    r.rotation = slerp(blend_rotation(a, b), blend_rotation(b, a), t);
     r.scale = lerp(a.scale, b.scale, t);
     return compose(r);
 }
@@ -171,10 +201,58 @@ void blend_params(const sl_combiner_params& a, const sl_combiner_params& b, floa
 
 } // namespace
 
+TexgenUse texgen_use(const Material& material) {
+    TexgenUse use;
+    const sl_combiner_desc& c = material.combiner;
+    const uint32_t count = std::min<uint32_t>(c.texgen_count, SL_COMBINER_MAX_TEXGENS);
+    if (!material.has_combiner || count == 0)
+        return use;
+    use.count = static_cast<uint8_t>(count);
+    // By coordinates: the slots sampled at them, and those a stage offsets by a dynamic matrix, whose offset is the
+    // coordinates' own; a stage that adds the previous stage's coordinates moves any it reaches.
+    uint8_t slots[SL_COMBINER_MAX_TEXGENS] = {};
+    uint32_t offset = 0;
+    bool add_prev = false;
+    const uint32_t indirects = std::min<uint32_t>(c.indirect_count, SL_COMBINER_MAX_INDIRECTS);
+    for (uint32_t s = 0; s < std::min<uint32_t>(c.stage_count, SL_COMBINER_MAX_STAGES); ++s) {
+        const sl_combiner_stage& stage = c.stages[s];
+        const uint32_t k = stage.texcoord & 7u;
+        if (stage.texture != SL_COMBINER_NO_TEXTURE)
+            slots[k] |= static_cast<uint8_t>(1u << (stage.texture & 7u));
+        const uint32_t kind = stage.indirect.matrix >> 2 & 3u;
+        if (stage.indirect.lookup < indirects && (stage.indirect.matrix & 3u) && (kind == 1 || kind == 2))
+            offset |= 1u << k;
+        add_prev = add_prev || stage.indirect.add_prev;
+    }
+    for (uint32_t i = 0; i < indirects; ++i)
+        slots[c.indirects[i].texcoord & 7u] |= static_cast<uint8_t>(1u << (c.indirects[i].texture & 7u));
+    // An emboss generator's coordinates are its source's moved, so what samples them reaches its source's: last to
+    // first, as a source is always earlier.
+    for (uint32_t g = count; g-- > 0;) {
+        const sl_combiner_texgen& gen = c.texgens[g];
+        if (gen.type == SL_TEXGEN_EMBOSS && gen.source < g) {
+            slots[gen.source] |= slots[g];
+            offset |= (offset >> g & 1u) << gen.source;
+        }
+    }
+    for (uint32_t n = 0; n < count; ++n) {
+        const sl_combiner_texgen& gen = c.texgens[n];
+        use.slots[n] = slots[n];
+        const bool moves = gen.type == SL_TEXGEN_MATRIX && !gen.projected && !add_prev && !(offset >> n & 1u);
+        if (moves)
+            use.post_last |= static_cast<uint8_t>(1u << n);
+        if (moves && !gen.normalize && gen.source != SL_TEXGEN_FROM_COLOR)
+            use.matrix_last |= static_cast<uint8_t>(1u << n);
+    }
+    return use;
+}
+
 void Renderer::match(const Frame* prev, const Frame& cur) {
     matched_[0] = prev ? prev->serial : 0;
     matched_[1] = cur.serial;
     cameras_paired_ = false;
+    wrap_candidate_count_ = 0;
+    wrap_shift_count_ = 0;
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         xform_match_[i] = none;
         xform_cause_[i] = cur.snap_cause[i];
@@ -215,7 +293,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             // Relative translations are in the root's units: its scale turns them back into world distances.
             const float moved =
                 length(b.translation - a.translation) * (relative ? largest_scale(cur.trs[xb.root - 1].scale) : 1.0f);
-            if (std::fabs(dot(a.rotation, b.rotation)) < max_turn_dot) {
+            // One scaled to nothing has no orientation, so it turns with the other (blend_rotation).
+            if (std::fabs(dot(blend_rotation(a, b), blend_rotation(b, a))) < max_turn_dot) {
                 xform_cause_[c.index] = SL_SNAP_ROTATION;
             } else if (snap_distance_ > 0.0f && cur.places[c.index] &&
                        moved > snap_distance_ * std::max(1.0f, largest_scale(cur.trs[c.index].scale))) {
@@ -223,26 +302,38 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             } else {
                 xform_match_[c.index] = p;
                 xform_relative_[c.index] = relative ? 1 : 0;
+                // A texture matrix whose translation moved half a repeat or more may have wrapped.
+                if ((xb.flags & SL_XF_LERP) && (std::fabs(xb.world.m[0][3] - xa.world.m[0][3]) >= 0.5f ||
+                                                std::fabs(xb.world.m[1][3] - xa.world.m[1][3]) >= 0.5f))
+                    wrap_candidates_[wrap_candidate_count_++] = c.index;
             }
         }
     }
     if (prev)
         detect_cuts(cur);
+    if (prev && wrap_candidate_count_)
+        wrap_scrolls(*prev, cur);
     std::fill(std::begin(snap_counts_), std::end(snap_counts_), 0u);
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         if (xform_cause_[i] == SL_SNAP_NONE && xform_match_[i] == none)
             xform_cause_[i] = SL_SNAP_UNMATCHED;
         ++snap_counts_[xform_cause_[i]];
     }
+    if (prev &&
+        snap_counts_[SL_SNAP_ROTATION] + snap_counts_[SL_SNAP_DISTANCE] + snap_counts_[SL_SNAP_DUPLICATE] +
+            snap_counts_[SL_SNAP_AUTO_CUT] &&
+        sl_log_enabled("render", SL_LOG_DEBUG))
+        log_unexplained(cur);
 
-    // Views match by id, or by their place among the frame's views when both have none. A scene load cuts them all.
+    // Views match by id, or by their place among the frame's views when both have none and are alike. A scene load
+    // cuts them all.
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         view_match_[v] = none;
         if (!prev || cur.snap_all || cur.cut[v] || cut_detected(v))
             continue;
         const uint64_t id = cur.views[v].id;
         if (id == 0) {
-            if (v < prev->view_count && prev->views[v].id == 0)
+            if (v < prev->view_count && prev->views[v].id == 0 && view_kind(prev->views[v]) == view_kind(cur.views[v]))
                 view_match_[v] = v;
             continue;
         }
@@ -394,6 +485,97 @@ bool Renderer::cut_detected(uint32_t view) const {
     return view_candidates_[view] >= min_cut_uses && view_jumps_[view] * 2 > view_candidates_[view];
 }
 
+void Renderer::wrap_scrolls(const Frame& prev, const Frame& cur) {
+    for (uint32_t k = 0; k < wrap_candidate_count_; ++k)
+        xform_wrap_[wrap_candidates_[k]] = wrap_candidate;
+    // Each candidate's uses: as the last matrix of a generator's coordinates, the wraps of the textures they reach;
+    // as any other matrix of a generator, a draw's transform or a light's, none.
+    const auto use = [this](sl_xform x, uint8_t s, uint8_t t) {
+        if (x.id == 0 || !(xform_wrap_[x.id - 1] & wrap_candidate))
+            return;
+        uint8_t& w = xform_wrap_[x.id - 1];
+        w = static_cast<uint8_t>(wrap_candidate | join_wrap(w & 3u, s) | join_wrap(w >> 2 & 3u, t) << 2);
+    };
+    for (uint32_t d = 0; d < cur.draw_count; ++d) {
+        const sl_draw_desc& desc = cur.draws[d].desc;
+        for (uint32_t r = 0; r < desc.xform_count; ++r)
+            use(desc.xforms[r], wrap_none, wrap_none);
+        const uint32_t entries = desc.texture_xform_count;
+        for (uint32_t e = 0; e < entries; ++e) {
+            const sl_xform x = desc.texture_xforms[e];
+            if (x.id == 0 || !(xform_wrap_[x.id - 1] & wrap_candidate))
+                continue;
+            const TexgenUse& gens = texgen_uses_[handle_index(desc.material.id)];
+            const uint32_t n = e % SL_COMBINER_MAX_TEXGENS;
+            if (n >= gens.count)
+                continue; // no generator reads it
+            const bool post = e >= SL_COMBINER_MAX_TEXGENS;
+            const bool has_post = !post && n + SL_COMBINER_MAX_TEXGENS < entries &&
+                                  desc.texture_xforms[n + SL_COMBINER_MAX_TEXGENS].id != 0;
+            if (has_post || !((post ? gens.post_last : gens.matrix_last) >> n & 1u)) {
+                use(x, wrap_none, wrap_none);
+                continue;
+            }
+            for (uint32_t slot = 0; slot < desc.texture_count && slot < SL_DRAW_MAX_TEXTURES; ++slot)
+                if ((gens.slots[n] >> slot & 1u) && desc.textures[slot].texture.id)
+                    use(x, wrap_of(desc.textures[slot].sampler.wrap_u), wrap_of(desc.textures[slot].sampler.wrap_v));
+        }
+    }
+    for (uint32_t l = 0; l < cur.light_count; ++l)
+        use(cur.lights[l].xform, wrap_none, wrap_none);
+    for (uint32_t k = 0; k < wrap_candidate_count_; ++k) {
+        const uint32_t i = wrap_candidates_[k];
+        const uint8_t w = xform_wrap_[i];
+        xform_wrap_[i] = wrap_unseen;
+        const uint32_t p = xform_match_[i];
+        if (p == none)
+            continue; // a cut snapped it
+        const sl_mat34& a = prev.xforms[p].world;
+        const sl_mat34& b = cur.xforms[i].world;
+        const float s = whole_repeats(b.m[0][3] - a.m[0][3], w & 3u);
+        const float t = whole_repeats(b.m[1][3] - a.m[1][3], w >> 2 & 3u);
+        if (s != 0.0f || t != 0.0f)
+            wrap_shifts_[wrap_shift_count_++] = {i, s, t};
+    }
+}
+
+sl_mat34 Renderer::shifted(const sl_mat34& before, uint32_t xform) const {
+    sl_mat34 m = before;
+    for (uint32_t k = 0; k < wrap_shift_count_; ++k) {
+        if (wrap_shifts_[k].xform == xform) {
+            m.m[0][3] += wrap_shifts_[k].s;
+            m.m[1][3] += wrap_shifts_[k].t;
+        }
+    }
+    return m;
+}
+
+void Renderer::log_unexplained(const Frame& cur) const {
+    for (uint32_t i = 0; i < cur.xform_count; ++i) {
+        if (!unexplained(xform_cause_[i]))
+            continue;
+        // The view of the first draw that uses it.
+        uint32_t view = 0;
+        for (uint32_t d = 0; d < cur.draw_count && !view; ++d) {
+            const sl_draw_desc& desc = cur.draws[d].desc;
+            for (uint32_t r = 0; r < desc.xform_count && !view; ++r)
+                view = desc.xforms[r].id == i + 1 ? cur.draws[d].view.id : 0;
+            for (uint32_t r = 0; r < desc.texture_xform_count && !view; ++r)
+                view = desc.texture_xforms[r].id == i + 1 ? cur.draws[d].view.id : 0;
+        }
+        static constexpr const char* causes[SL_SNAP_CAUSE_COUNT] = {"none",     "unmatched", "explicit",  "forget",
+                                                                    "cut",      "all",       "duplicate", "rotation",
+                                                                    "distance", "gap",       "auto-cut"};
+        const uint8_t cause = xform_cause_[i];
+        SL_DEBUGLOG(
+            "render", "unexplained snap: frame %llu at %.3f ms, %s, transform %u id %016llx owner %llx, view %u",
+            static_cast<unsigned long long>(cur.serial),
+            cur.sim_ns == UINT64_MAX ? -1.0 : static_cast<double>(cur.sim_ns) / 1e6,
+            cause < SL_SNAP_CAUSE_COUNT ? causes[cause] : "?", i + 1, static_cast<unsigned long long>(cur.xforms[i].id),
+            static_cast<unsigned long long>(cur.xforms[i].id >> 24), view);
+    }
+}
+
 bool Renderer::track_motion(const Frame& cur, bool cpu) {
     // The last present's values are this one's history while the pair is the same, or across a new pair for what
     // the pair matched. A frame the display skipped is not judged: a snap inside it goes unseen.
@@ -440,12 +622,12 @@ bool Renderer::track_motion(const Frame& cur, bool cpu) {
     }
     shown_worlds_ = cpu;
 
-    // Views as match() pairs them: by id, or by place when neither has one.
+    // Views as match() pairs them: by id, or by place when neither has one and they are alike.
     for (uint32_t v = 0; v < cur.view_count; ++v) {
         const uint64_t id = cur.views[v].id;
         uint32_t u = none;
         if (id == 0) {
-            if (v < shown_view_count_ && shown_views_[v].id == 0)
+            if (v < shown_view_count_ && shown_views_[v].id == 0 && shown_views_[v].kind == view_kind(cur.views[v]))
                 u = v;
         } else {
             for (uint32_t w = 0; w < shown_view_count_ && u == none; ++w)
@@ -457,7 +639,7 @@ bool Renderer::track_motion(const Frame& cur, bool cpu) {
         view_history_[v] = history ? 1 : 0;
     }
     for (uint32_t v = 0; v < cur.view_count; ++v)
-        shown_views_[v] = {cur.views[v].id, out_views_[v].camera};
+        shown_views_[v] = {cur.views[v].id, view_kind(cur.views[v]), out_views_[v].camera};
     shown_view_count_ = cur.view_count;
     shown_serial_ = cur.serial;
     return same_pair;
@@ -565,7 +747,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             } else if (t <= 0.0f) {
                 out_xforms_[i] = prev->xforms[p].world;
             } else if (b.flags & SL_XF_LERP) {
-                out_xforms_[i] = lerp_elements(prev->xforms[p].world, b.world, t);
+                out_xforms_[i] = wrap_shift_count_ ? lerp_elements(shifted(prev->xforms[p].world, i), b.world, t)
+                                                   : lerp_elements(prev->xforms[p].world, b.world, t);
             } else if (xform_relative_[i]) {
                 // The root is earlier, so its presented matrix is already out, blended or snapped.
                 out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend(prev->local[p], cur.local[i], t);
@@ -656,7 +839,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
     if (sink_->blends()) {
         const Pairing pairing{xform_match_.data(), xform_relative_.data(), xform_cross_.data(), xform_same_.data(),
-                              same_pair};
+                              same_pair,           wrap_shifts_.data(),    wrap_shift_count_};
         sink_->present(r, cur, prev, &pairing);
     } else {
         sink_->present(r, cur, prev, nullptr);

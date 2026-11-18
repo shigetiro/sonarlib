@@ -5717,7 +5717,7 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
             if (kind == kind_trs || kind == kind_relative) {
                 a = kind == kind_trs ? &previous->trs[p] : &previous->local[p];
                 c = kind == kind_trs ? &current.trs[i] : &current.local[i];
-                pair = slerp_pair(a->rotation, c->rotation);
+                pair = slerp_pair(blend_rotation(*a, *c), blend_rotation(*c, *a)); // as resolve.cpp's blend()
             }
             in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u),
                       kind == kind_relative ? x.root - 1 : blend_none, pairing.cross[i], pairing.same[i]}};
@@ -5739,6 +5739,12 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
             const sl_mat34& normal_before = normal == normal_lerp ? previous->normals[p] : normal_now;
             std::memcpy(&in[13], normal_now.m, sizeof normal_now.m);
             std::memcpy(&in[16], normal_before.m, sizeof normal_before.m);
+        }
+        // A scroll that wrapped blends from its previous matrix moved by whole repeats (sink.hpp, Pairing), which
+        // blend_pass.hlsli adds between 0 and 1: s and t in row 7, which is 0 for every other element-by-element blend.
+        for (uint32_t k = 0; previous && k < pairing.shift_count; ++k) {
+            const WrapShift& w = pairing.shifts[k];
+            put(mapped[size_t{w.xform} * input_rows + 7], {w.s, w.t, 0.0f, 0.0f});
         }
         device_->unmap(b.inputs_transfer);
         b.pending = true;

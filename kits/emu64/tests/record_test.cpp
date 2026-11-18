@@ -363,7 +363,7 @@ class Scene {
 // The frame hash of the scene's marked list: the one value taken from a run. A change to the scene, the recorder or
 // the null render sink's encoding (rendering.md, Null render sink) changes it on purpose: update it in the same
 // commit.
-constexpr uint64_t final_frame = 0x1390840becc90284ull;
+constexpr uint64_t final_frame = 0x2f0c46b923eedebeull;
 
 } // namespace
 
@@ -784,12 +784,19 @@ TEST_CASE("kit emu64 record: a menu's orthographic projection is its own view, a
     for (uint32_t i = 0; i < 5; ++i) {
         const sl_view_desc& vd = r.views[i];
         CHECK_EQ(vd.target, uint32_t{SL_TARGET_MAIN});
-        CHECK_EQ(vd.id, 0u);
         CHECK_EQ(vd.viewport.x, 0.0f);
         CHECK_EQ(vd.viewport.width, 640.0f);
         CHECK_EQ(vd.viewport.height, 480.0f);
         CHECK_EQ(vd.viewport.min_depth, 0.0f);
         CHECK_EQ(vd.viewport.max_depth, 1.0f);
+    }
+    // Ids by kind and order (emu64.h): the scene's, then five 2D views of one kind, orthographic and centered, the
+    // menu's and the NDC views alike, 0 to 4 in their order under one owner part.
+    CHECK(r.views[0].id != 0u);
+    CHECK(r.views[0].id >> 24 != r.views[1].id >> 24);
+    for (uint32_t i = 1; i < 6; ++i) {
+        CHECK_EQ(r.views[i].id >> 24, r.views[1].id >> 24);
+        CHECK_EQ(r.views[i].id & 0xFFFFFFu, uint64_t{i - 1});
     }
     CHECK_EQ(r.views[3].scissor.width, 640u);
     CHECK_EQ(r.views[4].scissor.x, 10);

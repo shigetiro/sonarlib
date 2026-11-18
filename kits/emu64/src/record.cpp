@@ -39,6 +39,8 @@ constexpr sl_anchor mark_anchor(uint32_t mark) {
 // take ordinals below 2^24 each. A part marker's w1 below 2^24 opens a part.
 constexpr uint64_t joint_end = 1u << 23, instance_end = joint_end + (1u << 22), mesh_end = 1u << 24;
 constexpr uint64_t count_end = 1u << 24;
+// The owner of the kit's views' ids (Recorder::add_view), "emu64vw" in its bytes.
+constexpr uint64_t view_owner = 0x656d7536347677ull;
 constexpr uint32_t part_end = 1u << 24;
 
 // The BP registers a GX list the kit takes may write: those a copy reads and no draw after it does. The copy
@@ -320,11 +322,31 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
     }
     if (!clear_view())
         return false;
-    view_ = sl_frame_view(frame_, &d);
-    if (view_.id == 0) {
+    return add_view(d, view_scene_ ? ViewClass::scene : ViewClass::other, view_);
+}
+
+// Adds a view with its id (emu64.h): its kind's, the class, the target, whether its projection is orthographic,
+// SL_VIEW_2D and the anchor, under the kit's owner, and its order among the task's views of that kind. So a view the
+// game adds or drops moves no view of another kind to its place. Past max_view_kinds kinds a view has none, and core
+// pairs it by its place. False, counted in views_over, when core refuses it, which takes no place in the order.
+bool Recorder::add_view(sl_view_desc& d, ViewClass c, sl_view& out) {
+    const sl_mat44& p = d.camera.projection;
+    const bool orthographic = p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f;
+    const uint32_t key = static_cast<uint32_t>(c) | (orthographic ? 4u : 0u) | ((d.flags & SL_VIEW_2D) ? 8u : 0u) |
+                         (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8 | (d.target & 0xFFu) << 16;
+    uint32_t k = 0;
+    while (k < view_kind_count_ && view_kinds_[k].key != key)
+        ++k;
+    if (k == view_kind_count_ && k < max_view_kinds)
+        view_kinds_[view_kind_count_++] = ViewKind{key, 0};
+    d.id = k < view_kind_count_ ? sl_id_make(view_owner + key, view_kinds_[k].count) : 0;
+    out = sl_frame_view(frame_, &d);
+    if (out.id == 0) {
         ++counts_.views_over;
         return false;
     }
+    if (k < view_kind_count_)
+        ++view_kinds_[k].count;
     return true;
 }
 
@@ -342,10 +364,9 @@ bool Recorder::clear_view() {
     clear.clear_color = clear_color_;
     clear.clear_depth = clear_depth_;
     clear.anchor = SL_ANCHOR_STRETCH;
-    if (sl_frame_view(frame_, &clear).id == 0) {
-        ++counts_.views_over;
+    sl_view view;
+    if (!add_view(clear, ViewClass::clear, view))
         return false;
-    }
     clear_pending_ = false;
     return true;
 }
@@ -362,13 +383,8 @@ bool Recorder::copy_view(sl_view& out) {
     d.camera.view = sl_mat34_identity();
     d.camera.projection = sl_mat44_identity();
     d.anchor = SL_ANCHOR_STRETCH;
-    out = sl_frame_view(frame_, &d);
     dirty_ = true;
-    if (out.id == 0) {
-        ++counts_.views_over;
-        return false;
-    }
-    return true;
+    return add_view(d, ViewClass::copy, out);
 }
 
 // A list the game built, which emu64 hands GXCallDisplayList, read once as data (rendering.md, Retained models):
@@ -517,7 +533,7 @@ bool Recorder::record_lights(const Replay& replay) {
             lights_ok_ = false;
             continue;
         }
-        d.xform = sl_xform_set(frame_, id, &x, SL_XF_LERP);
+        d.xform = sl_xform_set(frame_, id, &x, snap_lights_ ? SL_XF_LERP | SL_XF_SNAP : SL_XF_LERP);
         if (d.xform.id != 0)
             lights_[i] = sl_frame_light(frame_, &d);
         if (lights_[i].id == 0) {

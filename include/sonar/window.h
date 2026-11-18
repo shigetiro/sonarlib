@@ -322,8 +322,8 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               filter (render.h, sl_render_set_anisotropy)
      sonar.video.lod_bias     int, -200 to 200: hundredths of a level added to each texture's LOD bias, below 0
                               sharper (render.h, sl_render_set_lod_bias)
-     sonar.video.bloom        choice: off, subtle, strong: the scene's bright parts glow into what is around them,
-                              by that strength (render.h, sl_render_set_bloom)
+     sonar.video.bloom        choice: off, faint, subtle, strong: the scene's bright parts glow into what is around
+                              them, by that strength (render.h, sl_render_set_bloom)
      sonar.video.ambient_occlusion  bool, off: on, the scene's corners and creases and the ground under things
                               are darkened (render.h, sl_render_set_ambient_occlusion)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's

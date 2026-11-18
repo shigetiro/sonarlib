@@ -1384,6 +1384,22 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.depth_color) {
         g_.color_out(z, variant_.motion ? 2 : 1);
     }
+    // The cover's mark (rendering.md, Main target): 1 - z, then the share of what is behind that the blend hides.
+    if (variant_.cover != cover_none) {
+        const Value one = g_.cf(1.0f);
+        Value hidden = one;
+        if (variant_.cover == cover_alpha || variant_.cover == cover_inv_alpha) {
+            hidden = g_.extract(color, 3);
+        } else if (variant_.cover == cover_color || variant_.cover == cover_inv_color) {
+            hidden = g_.mul(g_.add(g_.add(g_.extract(color, 0), g_.extract(color, 1)), g_.extract(color, 2)),
+                            g_.cf(1.0f / 3.0f));
+        }
+        if (variant_.cover == cover_inv_alpha || variant_.cover == cover_inv_color) {
+            hidden = g_.sub(one, hidden);
+        }
+        g_.color_out(g_.construct({g_.sub(one, z), hidden, g_.cf(0.0f), g_.cf(0.0f)}),
+                     1 + (variant_.motion ? 1 : 0) + (variant_.depth_color ? 1 : 0));
+    }
     if (variant_.combiner == combiner_early_depth) {
         g_.set_early_fragment_tests();
     }
@@ -2476,10 +2492,14 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
     for (const uint32_t word : words) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, "%08x", word));
     }
-    std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
-                  variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
-                  unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended},
-                  unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats});
+    at += static_cast<size_t>(std::snprintf(
+        out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
+        variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
+        unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended}, unsigned{variant.points},
+        unsigned{variant.gradients}, unsigned{variant.floats}));
+    if (variant.cover != cover_none) {
+        std::snprintf(out + at, native_text_size - at, " %x", unsigned{variant.cover});
+    }
 }
 
 bool parse_native(const char* text, Specialization* special, ShaderVariant* variant) {
@@ -2516,6 +2536,17 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
+    // The cover, when there is one, as a twelfth field.
+    uint32_t cover = cover_none;
+    if (*text == ' ' && text[1] >= '0' && text[1] <= '9') {
+        char* end = nullptr;
+        const unsigned long value = std::strtoul(text + 1, &end, 16);
+        if (end == text + 1 || value == cover_none || value > cover_full) {
+            return false;
+        }
+        cover = static_cast<uint32_t>(value);
+        text = end;
+    }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
     }
@@ -2539,6 +2570,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;
     variant->floats = fields[10] != 0;
+    variant->cover = static_cast<uint8_t>(cover);
     return true;
 }
 

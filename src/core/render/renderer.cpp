@@ -1633,7 +1633,7 @@ void Renderer::apply_texture_detail() {
 }
 
 sl_result Renderer::set_bloom(sl_bloom bloom) {
-    if (bloom != SL_BLOOM_OFF && bloom != SL_BLOOM_SUBTLE && bloom != SL_BLOOM_STRONG)
+    if (bloom != SL_BLOOM_OFF && bloom != SL_BLOOM_SUBTLE && bloom != SL_BLOOM_STRONG && bloom != SL_BLOOM_FAINT)
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sink_->draws_effects())
         return SL_ERROR_UNSUPPORTED;
@@ -1663,7 +1663,7 @@ constexpr TuningField tuning_fields[] = {
     {&sl_effects_tuning::bloom_threshold, 1.0f},   {&sl_effects_tuning::bloom_knee, 1.0f},
     {&sl_effects_tuning::bloom_subtle, 8.0f},      {&sl_effects_tuning::bloom_strong, 8.0f},
     {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
-    {&sl_effects_tuning::occlusion_fade, 1.0f},
+    {&sl_effects_tuning::occlusion_fade, 1.0f},    {&sl_effects_tuning::bloom_faint, 8.0f},
 };
 static_assert(std::size(tuning_fields) * sizeof(float) == sizeof(sl_effects_tuning));
 

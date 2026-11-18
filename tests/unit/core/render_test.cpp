@@ -1951,8 +1951,8 @@ TEST_CASE("the effect calls") {
     CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_ERROR_NOT_INITIALIZED);
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
-    // A value that is none of the choices or out of its range is refused before anything else.
-    CHECK_EQ(sl_render_set_bloom(static_cast<sl_bloom>(3)), SL_ERROR_INVALID_ARGUMENT);
+    // A tuning out of its range is refused before anything else. (Every value of sl_bloom C++ can hold is a choice;
+    // the one a C caller passes past them is refused as well.)
     const float inf = std::numeric_limits<float>::infinity();
     const float nan = std::numeric_limits<float>::quiet_NaN();
     struct Field {
@@ -1963,7 +1963,7 @@ TEST_CASE("the effect calls") {
         {&sl_effects_tuning::bloom_threshold, 1.0f},   {&sl_effects_tuning::bloom_knee, 1.0f},
         {&sl_effects_tuning::bloom_subtle, 8.0f},      {&sl_effects_tuning::bloom_strong, 8.0f},
         {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
-        {&sl_effects_tuning::occlusion_fade, 1.0f},
+        {&sl_effects_tuning::occlusion_fade, 1.0f},    {&sl_effects_tuning::bloom_faint, 8.0f},
     };
     for (const Field& f : fields) {
         for (const float bad : {-0.01f, f.most * 1.01f, inf, -inf, nan}) {
@@ -1973,12 +1973,12 @@ TEST_CASE("the effect calls") {
         }
     }
     // The null sink draws nothing, so it has no effects to draw or tune.
-    for (const sl_bloom bloom : {SL_BLOOM_OFF, SL_BLOOM_SUBTLE, SL_BLOOM_STRONG})
+    for (const sl_bloom bloom : {SL_BLOOM_OFF, SL_BLOOM_FAINT, SL_BLOOM_SUBTLE, SL_BLOOM_STRONG})
         CHECK_EQ(sl_render_set_bloom(bloom), SL_ERROR_UNSUPPORTED);
     for (const int on : {0, 1})
         CHECK_EQ(sl_render_set_ambient_occlusion(on), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_ERROR_UNSUPPORTED);
-    sl_effects_tuning most{1.0f, 1.0f, 8.0f, 8.0f, 0.25f, 4.0f, 1.0f};
+    sl_effects_tuning most{1.0f, 1.0f, 8.0f, 8.0f, 0.25f, 4.0f, 1.0f, 8.0f};
     CHECK_EQ(sl_render_set_effects_tuning(&most), SL_ERROR_UNSUPPORTED);
     const sl_render_stats s = stats();
     CHECK_EQ(s.bloom_presents, 0u);

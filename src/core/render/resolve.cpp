@@ -527,15 +527,16 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     wait_prepared(cur_slot, present_waits_, present_wait_ns_);
     const Frame& cur = frames_[cur_slot];
     const Frame* prev = prev_slot == none ? nullptr : &frames_[prev_slot];
-    // The target this present draws into, before anything is drawn into it; and the texture packs asked for, or a
+    // The effects first, since the target keeps a cover while the occlusion is on (rendering.md, Main target); then
+    // the target this present draws into, before anything is drawn into it; and the texture packs asked for, or a
     // followed window's settings ask for, unless goldens hold them off.
+    apply_effects();
     sink_->fit_target();
     bool packs = packs_asked_;
     if (const WindowSystem* windows = window_system(); windows)
         (void)windows->followed_texture_packs(&packs);
     packs_.set(packs && !packs_held_off_.load(std::memory_order_relaxed));
     apply_texture_detail();
-    apply_effects();
     // The older frame, replaced once before any present showed it: this is the last present that can run its copies
     // (rendering.md, Copies). Drawn into the target the present fitted, as its own present would have drawn it, and
     // before the match, which leaves the presenter's state as it was.

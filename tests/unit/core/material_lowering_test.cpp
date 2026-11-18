@@ -45,12 +45,12 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[192];
+    char text[200];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-                  "blended %d points %d gradients %d floats %d",
+                  "blended %d points %d gradients %d floats %d cover %u",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
-                  v.particles, v.skinned, v.blended, v.points, v.gradients, v.floats);
+                  v.particles, v.skinned, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover});
     return text;
 }
 
@@ -127,7 +127,7 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
            a.skinned == b.skinned && a.blended == b.blended && a.points == b.points && a.gradients == b.gradients &&
-           a.floats == b.floats;
+           a.floats == b.floats && a.cover == b.cover;
 }
 
 // The unit's corpus drawn in floats.
@@ -139,11 +139,24 @@ std::vector<Lowered> floats_corpus() {
     return out;
 }
 
+// material_records.hpp's records each marking the cover, its kinds in turn, with and without motion and depth color.
+std::vector<Lowered> cover_corpus() {
+    std::vector<Lowered> out = corpus();
+    for (size_t k = 0; k < out.size(); ++k) {
+        out[k].variant.cover = static_cast<uint8_t>(cover_alpha + k % cover_full);
+        out[k].variant.motion = (k & 1) != 0;
+        out[k].variant.depth_color = (k & 2) != 0;
+    }
+    return out;
+}
+
 TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> cases = full_corpus();
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
     std::vector<Lowered> floats = floats_corpus();
     cases.insert(cases.end(), std::make_move_iterator(floats.begin()), std::make_move_iterator(floats.end()));
+    std::vector<Lowered> covers = cover_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(covers.begin()), std::make_move_iterator(covers.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -548,7 +561,10 @@ TEST_CASE("every failing allocation gives out of memory and leaks nothing") {
 } // namespace
 
 TEST_CASE("a record and variant's text reads back as them") {
-    for (const Lowered& c : full_corpus()) {
+    std::vector<Lowered> cases = full_corpus();
+    std::vector<Lowered> covers = cover_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(covers.begin()), std::make_move_iterator(covers.end()));
+    for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);
         Specialization special;
@@ -566,7 +582,14 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(parse_native((std::string("  ") + text + " \r\n").c_str(), &special, &variant));
     CHECK(!parse_native("", &special, &variant));
     CHECK(!parse_native(std::string(text).substr(0, 8 * record_words - 1).c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 1").c_str(), &special, &variant));
+    // A twelfth field is the cover, which is never cover_none there; a thirteenth is refused.
+    CHECK(!parse_native((std::string(text) + " 1 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 6").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 3").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native(text, &special, &variant));
+    CHECK_EQ(variant.cover, cover_none);
     std::string upper = text;
     for (char& ch : upper) {
         ch = ch >= 'a' && ch <= 'f' ? static_cast<char>(ch - 'a' + 'A') : ch;
@@ -575,6 +598,30 @@ TEST_CASE("a record and variant's text reads back as them") {
     std::string flag = text;
     flag.back() = '2'; // floats, a bool
     CHECK(!parse_native(flag.c_str(), &special, &variant));
+}
+
+TEST_CASE("a cover's mark is the fragment's last output, after its color, motion and depth color") {
+    for (const Lowered& c : cover_corpus()) {
+        for (const uint8_t cover : {uint8_t{cover_none}, c.variant.cover}) {
+            Lowered v = c;
+            v.variant.cover = cover;
+            LoweredPrograms programs;
+            if (!lower(v, &programs)) {
+                break;
+            }
+            std::vector<uint32_t> targets;
+            for (const ir::Instruction& in : programs.fragment.instructions()) {
+                if (in.op == Op::color_out) {
+                    targets.push_back(in.literals[0]);
+                }
+            }
+            const uint32_t expected = 1u + v.variant.motion + v.variant.depth_color + (cover != cover_none);
+            CHECK_EQ(targets.size(), expected);
+            for (uint32_t t = 0; t < targets.size() && t < expected; ++t) {
+                CHECK_EQ(targets[t], t);
+            }
+        }
+    }
 }
 
 TEST_CASE("a read nothing moves samples implicitly, and a moved one or a gradients draw's with its gradients") {

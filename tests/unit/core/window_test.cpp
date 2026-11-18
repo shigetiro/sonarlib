@@ -2620,9 +2620,9 @@ TEST_CASE("window: the effect settings") {
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(std::strcmp(info.label, "Bloom"), 0);
     CHECK_EQ(std::strcmp(info.help, "Makes the scene's bright parts glow into what is around them, by this much"), 0);
-    const char* const names[] = {"off", "subtle", "strong"};
-    REQUIRE_EQ(info.choice_count, 3u);
-    for (uint32_t i = 0; i < 3; ++i)
+    const char* const names[] = {"off", "faint", "subtle", "strong"};
+    REQUIRE_EQ(info.choice_count, 4u);
+    for (uint32_t i = 0; i < 4; ++i)
         CHECK_EQ(std::strcmp(sl_settings_choice_name(bloom, i), names[i]), 0);
     REQUIRE_EQ(sl_settings_get_info(occlusion, &info), SL_OK);
     CHECK_EQ(info.type, SL_SETTING_BOOL);
@@ -2659,6 +2659,10 @@ TEST_CASE("window: the effect settings") {
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.bloom, SL_BLOOM_STRONG);
     CHECK(followed.occlusion);
+    REQUIRE_EQ(sl_settings_set_text(bloom, "faint"), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
+    CHECK_EQ(bloom_now, SL_BLOOM_FAINT);
     REQUIRE_EQ(sl_settings_set_text(bloom, "subtle"), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
@@ -2668,7 +2672,7 @@ TEST_CASE("window: the effect settings") {
     REQUIRE(preset.id != 0);
     for (uint32_t level = 0; level < 4; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
-        CHECK_EQ(sl_settings_get_choice(bloom), 1u);
+        CHECK_EQ(sl_settings_get_choice(bloom), 2u);
         CHECK_EQ(sl_settings_get_bool(occlusion), 1);
     }
     sl_shutdown();

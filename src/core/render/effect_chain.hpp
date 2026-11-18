@@ -7,9 +7,10 @@
 // and at most 1280 pixels on the longer side, each level half the one before; each level is the one above it
 // through a 9-tap tent (effects_tent.frag), and from the last up each level's tent is added to the one above it.
 //
-// Ambient occlusion. Scalable Ambient Obscurance at the first level's size (effects_occlusion.frag): the estimator
-// from the main depth, then a depth-aware blur across and one down, then an upsample to the target's size
-// (effects_upsample.frag), weighted by how close each half-size texel's w is to the pixel's.
+// Ambient occlusion, at the first level's size: the main depth's w (effects_occlusion_w.frag), ground-truth ambient
+// occlusion from it (effects_occlusion.frag), a depth-aware blur across and one down (effects_occlusion_blur.frag),
+// then an upsample to the target's size (effects_upsample.frag), weighted by how close each half-size texel's w is to
+// the pixel's, which keeps from the darkening what the main target's cover marks as hidden by see-through layers.
 //
 // The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level
 // as the color, added, and the occlusion as the alpha, which the blend multiplies the target by.
@@ -39,9 +40,9 @@ namespace sonar::render {
 class EffectChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"effects_bright.frag", "effects_tent.frag",
-                                                     "effects_occlusion.frag", "effects_upsample.frag",
-                                                     "effects_composite.frag"};
+    static constexpr const char* fragment_names[] = {
+        "effects_bright.frag",         "effects_tent.frag",     "effects_occlusion_w.frag", "effects_occlusion.frag",
+        "effects_occlusion_blur.frag", "effects_upsample.frag", "effects_composite.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -56,6 +57,7 @@ class EffectChain {
     struct Target {
         gpu::Texture* color;    // resolved
         gpu::Texture* depth;    // sampled, or its resolved color; null: no occlusion, logged once
+        gpu::Texture* cover;    // the see-through layers' marks (rendering.md, Main target); null: none
         uint32_t width, height; // its size at its ceiling, which the textures are made for
     };
     // The scene view, as the sink drew it.
@@ -76,6 +78,7 @@ class EffectChain {
         gpu::Format color = gpu::Format::invalid;
         gpu::Format motion = gpu::Format::invalid;      // invalid: none
         gpu::Format depth_color = gpu::Format::invalid; // invalid: none
+        gpu::Format cover = gpu::Format::invalid;       // invalid: none
         gpu::Format depth = gpu::Format::invalid;
         uint32_t samples = 1;
         bool operator==(const Attachments&) const = default;
@@ -87,7 +90,16 @@ class EffectChain {
     void release_textures();
 
   private:
-    enum Stage : uint32_t { stage_bright, stage_tent, stage_occlusion, stage_upsample, stage_composite, stage_count };
+    enum Stage : uint32_t {
+        stage_bright,
+        stage_tent,
+        stage_occlusion_w,
+        stage_occlusion,
+        stage_occlusion_blur,
+        stage_upsample,
+        stage_composite,
+        stage_count
+    };
     static constexpr uint32_t levels = 6;
 
     // One fullscreen draw into rect of `into`.
@@ -124,12 +136,14 @@ class EffectChain {
     gpu::Sampler* linear_ = nullptr; // clamped
     gpu::Sampler* point_ = nullptr;  // clamped
     bool ready_ = false;
-    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; occlusion into rg16_float;
-    // the upsample into r8_unorm.
+    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the w into r32_float; the
+    // occlusion and its blur into rg16_float; the upsample into r8_unorm.
     gpu::GraphicsPipeline* bright_ = nullptr;
     gpu::GraphicsPipeline* tent_ = nullptr;
     gpu::GraphicsPipeline* tent_add_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_w_ = nullptr;
     gpu::GraphicsPipeline* occlusion_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
     gpu::GraphicsPipeline* upsample_ = nullptr;
     gpu::GraphicsPipeline* composite_ = nullptr;
     Attachments composite_for_{};
@@ -137,6 +151,7 @@ class EffectChain {
     // The textures, for a target of width_ x height_.
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;
+    gpu::Texture* w_half_ = nullptr;
     gpu::Texture* occlusion_half_[2] = {};
     gpu::Texture* occlusion_full_ = nullptr;
     uint32_t occlusion_width_ = 0, occlusion_height_ = 0;

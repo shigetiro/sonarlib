@@ -8,6 +8,8 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_bright.frag.hlsl
     effects_composite.frag.hlsl
     effects_occlusion.frag.hlsl
+    effects_occlusion_blur.frag.hlsl
+    effects_occlusion_w.frag.hlsl
     effects_tent.frag.hlsl
     effects_upsample.frag.hlsl
     fsr_easu.frag.hlsl
@@ -19,9 +21,13 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     smaa_weights.frag.hlsl
     smaa_weights_ultra.frag.hlsl
     solid_color.frag.hlsl
+    solid_color_cover.frag.hlsl
     solid_color_motion.frag.hlsl
+    solid_color_motion_cover.frag.hlsl
     solid_color_motion_ms.frag.hlsl
+    solid_color_motion_ms_cover.frag.hlsl
     solid_color_ms.frag.hlsl
+    solid_color_ms_cover.frag.hlsl
     textured.frag.hlsl
     transform.vert.hlsl
     ui.frag.hlsl

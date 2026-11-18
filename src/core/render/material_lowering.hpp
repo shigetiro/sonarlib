@@ -61,6 +61,10 @@ struct Specialization {
 };
 static_assert(std::has_unique_object_representations_v<Specialization>);
 
+// What a see-through draw marks in the main target's cover as the share of what is behind it that it hides
+// (ShaderVariant::cover): none, its alpha, 1 - its alpha, its color's mean, 1 - that, or all of it.
+enum Cover : uint8_t { cover_none, cover_alpha, cover_inv_alpha, cover_color, cover_inv_color, cover_full };
+
 // The pipeline key's bits a module depends on.
 struct ShaderVariant {
     uint16_t vertex_inputs; // the layout's bits, as mesh.hlsli reads them: 0-7 uvs, 8-9 colors, 10-12 vectors
@@ -72,6 +76,9 @@ struct ShaderVariant {
     // The combiner, fog and alpha test in floats from 0 to 1 where floats_fit() takes the record; GX's 8-bit steps
     // otherwise, and where this is false (docs/steps/m6-16p.md).
     bool floats;
+    // With a cover on the main target, what the draw marks in it (rendering.md, Main target): a fragment output
+    // after the color, motion and depth color of (1 - z, the share), which a cover_none variant does not have.
+    uint8_t cover;
 };
 
 // Whether a record draws in floats when its variant asks: no indirect lookup, compare operation or depth texture, and
@@ -84,7 +91,8 @@ struct LoweredShaders {
 
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
-// combiner, motion, depth_color, particles, skinned, blended, points, gradients and floats.
+// combiner, motion, depth_color, particles, skinned, blended, points, gradients and floats, then cover where it is not
+// cover_none.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

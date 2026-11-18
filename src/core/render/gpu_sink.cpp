@@ -1103,11 +1103,15 @@ enum ShaderId : uint32_t {
     fs_mesh_combiner_motion_ms,
     fs_mesh_combiner_early_motion_ms,
     fs_mesh_combiner_depth_motion_ms,
-    // Plain, with motion, writing the depth as a color, with both.
+    // Plain, with motion, writing the depth as a color, with both; then each clearing the cover too.
     fs_solid_color,
     fs_solid_color_motion,
     fs_solid_color_ms,
     fs_solid_color_motion_ms,
+    fs_solid_color_cover,
+    fs_solid_color_motion_cover,
+    fs_solid_color_ms_cover,
+    fs_solid_color_motion_ms_cover,
     fs_copy,
     shader_count
 };
@@ -1197,6 +1201,10 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "solid_color_motion.frag",
                                                     "solid_color_ms.frag",
                                                     "solid_color_motion_ms.frag",
+                                                    "solid_color_cover.frag",
+                                                    "solid_color_motion_cover.frag",
+                                                    "solid_color_ms_cover.frag",
+                                                    "solid_color_motion_ms_cover.frag",
                                                     "copy.frag"};
 
 // A mesh with joints is never points.
@@ -1304,6 +1312,51 @@ gpu::ColorTarget motion_target(bool writes) {
     gpu::ColorTarget t{};
     t.format = motion_format;
     t.write_mask = writes ? 0 : gpu::write_none;
+    return t;
+}
+
+// The cover (rendering.md, Main target): where see-through layers lie over the scene, for the occlusion, which keeps
+// from its darkening what they hide. Cleared to 0 with the color.
+constexpr gpu::Format cover_format = gpu::Format::rg16_float;
+
+// What a main-target draw marks in the cover. A see-through draw, blended without writing depth, marks 1 - z and the
+// share of what is behind it that it hides, from its blend's destination factor, each kept at its largest
+// (cover_target); every other draw, and one that subtracts or whose source factor reads the destination, marks
+// nothing.
+Cover cover_kind(const PipelineKey& key) {
+    if (key.target != 0 || key.blend == SL_BLEND_OPAQUE || !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE) ||
+        (key.writes & SL_MATERIAL_NO_COLOR_WRITE))
+        return cover_none;
+    const sl_blend_equation e = custom_equation(key.blend, key.equation);
+    if (e.color_op != SL_BLEND_OP_ADD)
+        return cover_none;
+    switch (e.color_src) {
+    case SL_BLEND_FACTOR_DST_COLOR:
+    case SL_BLEND_FACTOR_INV_DST_COLOR:
+    case SL_BLEND_FACTOR_DST_ALPHA:
+    case SL_BLEND_FACTOR_INV_DST_ALPHA: return cover_none; // scales what is behind, which stays
+    default: break;
+    }
+    switch (e.color_dst) {
+    case SL_BLEND_FACTOR_ZERO: return cover_full;
+    case SL_BLEND_FACTOR_SRC_ALPHA: return cover_inv_alpha;
+    case SL_BLEND_FACTOR_INV_SRC_ALPHA: return cover_alpha;
+    case SL_BLEND_FACTOR_SRC_COLOR: return cover_inv_color;
+    case SL_BLEND_FACTOR_INV_SRC_COLOR: return cover_color;
+    default: return cover_none; // one, and the destination's: what is behind stays whole
+    }
+}
+
+gpu::ColorTarget cover_target(uint8_t kind) {
+    gpu::ColorTarget t{};
+    t.format = cover_format;
+    if (kind == cover_none) {
+        t.write_mask = gpu::write_none;
+        return t;
+    }
+    t.blend = true;
+    t.color_op = t.alpha_op = gpu::BlendOp::max;
+    t.src_color = t.dst_color = t.src_alpha = t.dst_alpha = gpu::BlendFactor::one;
     return t;
 }
 
@@ -1826,6 +1879,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* motion_ms = nullptr;
         gpu::Texture* depth_color = nullptr;
         gpu::Texture* depth_color_ms = nullptr;
+        gpu::Texture* cover = nullptr;
+        gpu::Texture* cover_ms = nullptr;
     };
     // The most samples a pixel, of 8, 4 and 2 and not above those asked for, that every format of the main target
     // takes, its color in format; 1 when it takes none of them.
@@ -1833,13 +1888,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Sets the count that targets, clears and pipelines are made at from here on, and how depth copies read the
     // depth at it. At init, and in a change, alone under change_lock_.
     void use_samples(uint32_t samples);
+    // Whether the main target takes the cover at that many samples, with the occlusion on.
+    bool can_cover(uint32_t samples) const {
+        return cover_format_ && (samples == 1 || device_->supports_samples(cover_format, samples));
+    }
     // Makes every general pipeline of the main target again, at samples_, together on jobs_, and releases the old
     // ones. One that cannot be made is left null, its draws skipped, and the next change tries it again. A
     // specialized one is released and noted in requeued_, for the change to queue once it lets go of the lock; one
     // whose job has not run yet is left to it. In a change, alone under change_lock_.
     void remake_pipelines();
     bool create_targets(uint32_t width, uint32_t height, Targets& out);
-    Targets targets() const { return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_}; }
+    Targets targets() const {
+        return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_, cover_, cover_ms_};
+    }
     void set_targets(const Targets& t);
     void release(const Targets& t);
     // At init: makes the general pipelines the list at list_path_ names, and claims its specialized ones, held in
@@ -1994,12 +2055,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Main thread, at the start of a present: makes the main target at a render scale and display width, of
     // target_width x target_height pixels, the whole scale's or a followed window's box (followed_target,
     // render/place.hpp), with the most samples a pixel the GPU can of those asked for, and points the windows at it.
-    // Where the count changes, its clears and every pipeline that draws to it are made again too and the frames'
-    // preparations forgotten, alone under change_lock_; an ask that gives the count, scale, display and size the
-    // target has makes nothing. False, keeping the old target, count and pipelines, when the GPU cannot make the
-    // target or a clear.
+    // Where the count changes, or the cover comes or goes with the occlusion, its clears and every pipeline that
+    // draws to it are made again too and the frames' preparations forgotten, alone under change_lock_; an ask that
+    // gives the count, cover, scale, display and size the target has makes nothing. False, keeping the old target,
+    // count, cover and pipelines, when the GPU cannot make the target or a clear.
     bool apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
-                      uint32_t asked_samples, gpu::Format format);
+                      uint32_t asked_samples, gpu::Format format, bool asked_covers);
     // The render scale, display width and target that follow a window (WindowSystem::followed): the window's aspect
     // ratio while widescreen, the scale its settings ask for (window_scale, render/place.hpp), and at the render
     // scale 0 or with supersampling the window's box or a whole multiple of it (followed_target), else the whole
@@ -2229,11 +2290,20 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // With depth_colors_, the multisampled depth as a color, resolved into depth_color_ for depth copies; else null.
     gpu::Texture* depth_color_ = nullptr;
     gpu::Texture* depth_color_ms_ = nullptr;
+    // With covers_, the see-through layers' marks (cover_kind), which the occlusion's upsample reads; cover_ms_
+    // resolves into cover_ where the target is multisampled. Else null.
+    gpu::Texture* cover_ = nullptr;
+    gpu::Texture* cover_ms_ = nullptr;
     // The main target's samples a pixel, which its textures, clears and pipelines bake, and with it how depth
     // copies read the depth (use_samples): written at init and by a change of the count, which holds change_lock_
     // alone, and read on the main thread or holding it shared.
     uint32_t samples_ = 1;
-    bool depth_colors_ = false;              // multisampled, and the GPU resolves depth_color_format
+    bool depth_colors_ = false; // multisampled, and the GPU resolves depth_color_format
+    // With the occlusion on, where the GPU draws cover_format at samples_: main-target pipelines take the cover too
+    // (cover_kind). Baked like samples_, and changed the same way.
+    bool covers_ = false;
+    bool asked_covers_ = false; // the occlusion's, as the target took it last
+    bool failed_covers_ = false;
     std::atomic<uint32_t> shown_samples_{1}; // samples_ for any thread (samples()), set once a change is made
     uint32_t asked_samples_ = 1;             // the count asked for last that the target took: samples_ or above
     uint32_t pending_samples_ = 0;           // sl_render_set_samples', for the next present; 0: none
@@ -2241,6 +2311,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     TargetSize failed_target_;               // the followed target's size the GPU could not make; 0: none
     bool depth_samplable_ = false;           // set by init: depth_format_ can be sampled, at one sample
     bool motion_vectors_ = false;            // set by init: main-target pipelines then write motion_ too
+    bool cover_format_ = false;              // set by init: the GPU draws to and samples cover_format
     gpu::Format depth_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
@@ -2970,6 +3041,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         if (!motion_vectors_)
             SL_WARN("render", "the GPU cannot draw motion vectors: the GPU sink draws without them");
     }
+    cover_format_ = device_->supports_format(cover_format, gpu::TextureType::tex2d,
+                                             gpu::texture_color_target | gpu::texture_sampler);
     asked_samples_ = std::max(desc.samples, 1u);
     use_samples(supported_samples(asked_samples_, color_format_));
     shown_samples_.store(samples_, std::memory_order_relaxed);
@@ -4027,6 +4100,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.floats = (key.combiner & combiner_floats) != 0;
     v.motion = motion_vectors_ && !layer;
     v.depth_color = depth_colors_ && !layer;
+    v.cover = covers_ && !layer ? cover_kind(key) : cover_none;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
     v.skinned = key.joints_offset != no_joints;
     v.blended = key.vertex_blend != 0;
@@ -4445,6 +4519,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.color_targets[d.color_target_count++] = motion_target(moves);
     if (depth_color)
         d.color_targets[d.color_target_count++] = depth_color_target(d.depth_stencil.depth_write);
+    // Only native shaders mark the cover: a general pipeline's draws mark nothing until their own are made.
+    if (covers_ && !layer)
+        d.color_targets[d.color_target_count++] = cover_target(native ? cover_kind(key) : cover_none);
     d.depth_format = layer ? gpu::Format::invalid : depth_format_;
     d.samples = layer ? 1 : samples_;
     d.debug_name = layer ? "layer" : "mesh";
@@ -4549,8 +4626,14 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
         t.depth_color = make(depth_color_format, sampled, 1, "main depth color");
         t.depth_color_ms = make(depth_color_format, gpu::texture_color_target, samples_, "main depth color samples");
     }
-    if (!t.color || !t.depth || (motion_vectors_ && !t.motion) || (ms && !t.color_ms) ||
-        (ms && motion_vectors_ && !t.motion_ms) || (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
+    if (covers_) {
+        t.cover = make(cover_format, sampled, 1, "main cover");
+        if (ms)
+            t.cover_ms = make(cover_format, gpu::texture_color_target, samples_, "main cover samples");
+    }
+    if ((covers_ && (!t.cover || (ms && !t.cover_ms))) || !t.color || !t.depth || (motion_vectors_ && !t.motion) ||
+        (ms && !t.color_ms) || (ms && motion_vectors_ && !t.motion_ms) ||
+        (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
         release(t);
         return false;
     }
@@ -4566,10 +4649,13 @@ void GpuSink::set_targets(const Targets& t) {
     motion_ms_ = t.motion_ms;
     depth_color_ = t.depth_color;
     depth_color_ms_ = t.depth_color_ms;
+    cover_ = t.cover;
+    cover_ms_ = t.cover_ms;
 }
 
 void GpuSink::release(const Targets& t) {
-    for (gpu::Texture* texture : {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms})
+    for (gpu::Texture* texture :
+         {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms, t.cover, t.cover_ms})
         device_->release(texture);
 }
 
@@ -4608,11 +4694,11 @@ bool GpuSink::create_white() {
 }
 
 gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth) {
-    // A color clear of the main target clears its motion too, and a depth clear its depth color.
-    const bool motion = motion_vectors_ && depth, depth_color = depth_colors_ && depth;
+    // A color clear of the main target clears its motion and cover too, and a depth clear its depth color.
+    const bool motion = motion_vectors_ && depth, depth_color = depth_colors_ && depth, cover = covers_ && depth;
     gpu::GraphicsPipelineDesc d{};
     d.vertex = shaders_[vs_clear];
-    d.fragment = shaders_[fs_solid_color + (motion ? 1u : 0u) + (depth_color ? 2u : 0u)];
+    d.fragment = shaders_[fs_solid_color + (motion ? 1u : 0u) + (depth_color ? 2u : 0u) + (cover ? 4u : 0u)];
     d.rasterizer.cull = gpu::CullMode::none;
     d.depth_stencil.depth_test = kind != clear_color;
     d.depth_stencil.depth_write = kind != clear_color;
@@ -4625,6 +4711,12 @@ gpu::GraphicsPipeline* GpuSink::create_clear_pipeline(ClearKind kind, gpu::Forma
         d.color_targets[d.color_target_count++] = motion_target(kind != clear_depth);
     if (depth_color)
         d.color_targets[d.color_target_count++] = depth_color_target(kind != clear_color);
+    if (cover) {
+        d.color_targets[d.color_target_count].format = cover_format;
+        if (kind == clear_depth)
+            d.color_targets[d.color_target_count].write_mask = gpu::write_none;
+        ++d.color_target_count;
+    }
     d.depth_format = depth ? depth_format_ : gpu::Format::invalid;
     d.samples = depth ? samples_ : 1;
     d.debug_name = depth ? "view clear" : "layer clear";
@@ -5250,6 +5342,8 @@ bool GpuSink::clear_target() {
         pass.color[pass.color_count++] = main_attachment(motion_, motion_ms_, gpu::LoadOp::clear, false, false, {});
     if (depth_color_ms_)
         pass.color[pass.color_count++] = depth_color_attachment(gpu::LoadOp::clear, false, false);
+    if (cover_)
+        pass.color[pass.color_count++] = main_attachment(cover_, cover_ms_, gpu::LoadOp::clear, false, false, {});
     pass.depth.texture = depth_;
     pass.depth.load = gpu::LoadOp::clear;
     pass.depth.store = gpu::StoreOp::store;
@@ -5351,7 +5445,7 @@ void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint
 }
 
 bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
-                           uint32_t asked_samples, gpu::Format format) {
+                           uint32_t asked_samples, gpu::Format format, bool asked_covers) {
     // An ask the target has not taken yet gives the count the GPU can, said once: the ask is kept below. So does a
     // format it has not taken.
     const bool reformatted = format != color_format_;
@@ -5363,11 +5457,14 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
     }
     const uint32_t old_samples = samples_;
     const gpu::Format old_format = color_format_;
+    const bool old_covers = covers_;
+    const bool covers = asked_covers && can_cover(samples);
     const bool resampled = samples != old_samples;
-    const bool remade = resampled || reformatted; // what bakes the count or the format is made again
+    const bool remade = resampled || reformatted || covers != old_covers; // what bakes them is made again
     if (!remade && scale == scale_ && display_width == display_width_ && target_width == target_width_ &&
         target_height == target_height_) {
         asked_samples_ = asked_samples; // the count and size the target has: nothing is made again
+        asked_covers_ = asked_covers;
         return true;
     }
     // A change of the count or the format waits for the submit and the preparation that are running, and holds off
@@ -5378,6 +5475,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
         if (resampled)
             use_samples(samples);
         color_format_ = format;
+        covers_ = covers;
     }
     const Targets old = targets();
     Targets made;
@@ -5397,6 +5495,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
         if (resampled)
             use_samples(old_samples);
         color_format_ = old_format;
+        covers_ = old_covers;
         SL_ERROR("render",
                  "the GPU cannot make a target of %u x %u with %u samples a pixel: it stays at %u x %u with %u",
                  target_width, target_height, samples, target_width_, target_height_, old_samples);
@@ -5432,6 +5531,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
         queue_specialized(requeued_);
     }
     asked_samples_ = asked_samples;
+    asked_covers_ = asked_covers;
     if (scale != scale_) {
         copy_scale_.store(scale, std::memory_order_release);
         rescaled_.store(true, std::memory_order_release);
@@ -5853,6 +5953,8 @@ gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, b
         desc.color[desc.color_count++] = main_attachment(motion_, motion_ms_, load, keep, first, {});
     if (depth_color_ms_)
         desc.color[desc.color_count++] = depth_color_attachment(load, keep, first, depth);
+    if (cover_)
+        desc.color[desc.color_count++] = main_attachment(cover_, cover_ms_, load, keep, first, {});
     desc.depth = {image_depth ? image_depth : depth_,
                   load,
                   keep ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
@@ -6086,6 +6188,8 @@ void GpuSink::fit_target() {
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
+    // The cover is drawn while the occlusion is on (rendering.md, Main target).
+    const bool next_covers = effects_.occlusion && effects_chain_ != nullptr;
     // A scale or display set makes the whole scale's target; with neither the target keeps its size, a box a window
     // followed last included.
     const TargetSize target{target_width_, target_height_};
@@ -6113,17 +6217,18 @@ void GpuSink::fit_target() {
     }
     const bool failed = followed && next_scale == failed_scale_ && next_display == failed_display_ &&
                         next_target == failed_target_ && next_samples == failed_samples_ &&
-                        next_format == failed_format_;
+                        next_format == failed_format_ && next_covers == failed_covers_;
     if ((next_scale != scale_ || next_display != display_width_ || next_target != target ||
-         next_samples != asked_samples_ || next_format != color_format_) &&
+         next_samples != asked_samples_ || next_format != color_format_ || next_covers != asked_covers_) &&
         !failed) {
         const bool made = apply_target(next_scale, next_display, next_target.width, next_target.height, next_samples,
-                                       next_format); // logs a failure
+                                       next_format, next_covers); // logs a failure
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
         failed_target_ = made ? TargetSize{} : next_target;
         failed_samples_ = made ? 0 : next_samples;
         failed_format_ = made ? gpu::Format::invalid : next_format;
+        failed_covers_ = made ? false : next_covers;
     }
     // A bound window that presents draws the present (pending_), in a command buffer it records its own drawing into.
     // Not with the tests' blend hook, which reads what the present wrote once it is submitted.
@@ -6642,13 +6747,17 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     gpu::Texture* const depth =
         samples_ > 1 ? (depth_colors_ ? depth_color_ : nullptr) : (depth_sampled_ ? depth_ : nullptr);
     device_->end_render_pass(pass);
-    const bool drew = effects_chain_->draw(cmd, m.effects, {color_, depth, target_width_, target_height_}, scene);
+    const bool drew =
+        effects_chain_->draw(cmd, m.effects, {color_, depth, cover_, target_width_, target_height_}, scene);
     pass = begin_main_pass(cmd, false, m.keep);
     if (!pass)
         return nullptr;
-    const EffectChain::Attachments attachments{color_format_, motion_ ? motion_format : gpu::Format::invalid,
+    const EffectChain::Attachments attachments{color_format_,
+                                               motion_ ? motion_format : gpu::Format::invalid,
                                                depth_color_ms_ ? depth_color_format : gpu::Format::invalid,
-                                               depth_format_, samples_};
+                                               cover_ ? cover_format : gpu::Format::invalid,
+                                               depth_format_,
+                                               samples_};
     if (drew && effects_chain_->composite(cmd, pass, attachments)) {
         if (effects_chain_->drew_bloom())
             bloom_presents_.fetch_add(1, std::memory_order_relaxed);
@@ -6665,7 +6774,7 @@ bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t heigh
         return false;
     // Motion vectors are drawn at the target's size, which a larger image's attachments cannot mix with.
     const bool larger = width != tw || height != th;
-    if (larger && motion_)
+    if (larger && (motion_ || cover_))
         return false;
     const Letterbox box = letterbox(tw, th, width, height);
     if (box.x != 0 || box.y != 0 || box.width != tw || box.height != th ||

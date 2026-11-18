@@ -7,7 +7,7 @@
 #include "fullscreen.hlsli"
 
 cbuffer Occlusion : register(b0, space3) {
-    uint mode;      // effects_occlusion.frag: 0, the estimator; 1, the blur along blur_step
+    uint mode;      // effects_upsample.frag: 1, the cover holds the see-through layers' marks
     float strength; // the estimator's
     float fade;     // where the darkening starts to fade, as a share of far_w
     float far_w;    // the far distance's w; 0: no fade
@@ -26,7 +26,7 @@ cbuffer Occlusion : register(b0, space3) {
     int2 low;      // the pixels read, clamped to these
     int2 high;
     int2 blur_step; // the blur's: a texel along its axis
-    int2 pad;
+    int2 half_high; // the half-size part's last texel
 };
 
 // The w of a depth; 0 at the far plane and past it, where nothing is darkened.

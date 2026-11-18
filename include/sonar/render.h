@@ -1775,17 +1775,22 @@ SL_API sl_result sl_render_set_lod_bias(float levels);
 typedef enum sl_bloom {
     SL_BLOOM_OFF = 0,
     SL_BLOOM_SUBTLE = 1, /* sl_effects_tuning::bloom_subtle's strength */
-    SL_BLOOM_STRONG = 2  /* bloom_strong's */
+    SL_BLOOM_STRONG = 2, /* bloom_strong's */
+    SL_BLOOM_FAINT = 3   /* bloom_faint's, the least */
 } sl_bloom;
 /* Bloom: the bright parts of the scene, each pixel weighted by smoothstep(threshold - knee, threshold + knee) of
    its largest channel, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer
    side, and added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
 SL_API sl_result sl_render_set_bloom(sl_bloom bloom);
-/* Ambient occlusion, on or off: Scalable Ambient Obscurance (McGuire, Mara and Luebke, 2012) from the main depth,
-   at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene view's
-   height at every depth, blurred across and down by depth, and multiplied into the target's color. It fades out
-   from a share of the projection's far distance to the far distance, and never darkens a pixel at the far depth.
-   A device that samples neither the depth nor, multisampled, a resolved copy of it draws none, logged once. */
+/* Ambient occlusion, on or off: ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) from the main
+   depth, at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene
+   view's height at every depth, blurred across and down by depth, and multiplied into the target's color. Faces
+   that meet at a shallow angle do not darken each other. Where a see-through draw, blended without writing the
+   depth, lies well in front of what it darkens, the darkening is lessened by the share of what is behind that the
+   draw's blend hides. It fades out from a share of the projection's far distance to the far distance, and never
+   darkens a pixel at the far depth. Turning it on or off makes the main target and the pipelines that draw into it
+   again, as a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor,
+   multisampled, a resolved copy of it draws none, logged once. */
 SL_API sl_result sl_render_set_ambient_occlusion(int on);
 /* A port's tuning of the effects for its game: each field 0 for its default. */
 typedef struct sl_effects_tuning {
@@ -1796,6 +1801,7 @@ typedef struct sl_effects_tuning {
     float occlusion_radius;   /* the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
     float occlusion_strength; /* 1; 0 to 4 */
     float occlusion_fade;     /* where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
+    float bloom_faint;        /* SL_BLOOM_FAINT's strength; 0.3; 0 to 8 */
 } sl_effects_tuning;
 /* Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
    follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field

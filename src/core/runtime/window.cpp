@@ -164,10 +164,11 @@ constexpr uint32_t anisotropy_samples[] = {0, 2, 4, 8, 16};
 constexpr uint32_t anisotropy_count = std::size(anisotropy_names);
 static_assert(std::size(anisotropy_samples) == anisotropy_count);
 constexpr int64_t max_lod_bias = 200; // sonar.video.lod_bias's, in hundredths of a level either way
-// sonar.video.bloom's, read by name: the enum's values in order, the first its default.
-constexpr const char* bloom_names[] = {"off", "subtle", "strong"};
-static_assert(SL_BLOOM_OFF == 0 && SL_BLOOM_SUBTLE == 1 && SL_BLOOM_STRONG == 2);
+// sonar.video.bloom's, read by name, from the least strength to the most, and the level each is: the first its default.
+constexpr const char* bloom_names[] = {"off", "faint", "subtle", "strong"};
+constexpr sl_bloom bloom_levels[] = {SL_BLOOM_OFF, SL_BLOOM_FAINT, SL_BLOOM_SUBTLE, SL_BLOOM_STRONG};
 constexpr uint32_t bloom_count = std::size(bloom_names);
+static_assert(std::size(bloom_levels) == bloom_count);
 
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
 constexpr const char* preset_names[] = {"original", "performance", "enhanced", "ultra", "custom"};
@@ -1493,7 +1494,7 @@ void WindowSystem::apply_video_picture() {
     const sl_setting bias = sl_settings_find(video_key::lod_bias);
     lod_bias_ =
         bias.id ? static_cast<int32_t>(std::clamp<int64_t>(sl_settings_get_int(bias), -max_lod_bias, max_lod_bias)) : 0;
-    bloom_ = static_cast<sl_bloom>(read_choice(sl_settings_find(video_key::bloom), bloom_names, bloom_count));
+    bloom_ = bloom_levels[read_choice(sl_settings_find(video_key::bloom), bloom_names, bloom_count)];
     const sl_setting occlusion = sl_settings_find(video_key::ambient_occlusion);
     occlusion_ = occlusion.id && sl_settings_get_bool(occlusion) != 0;
 }

@@ -1,105 +1,159 @@
-// The GPU sink's ambient occlusion (rendering.md, The effects), drawn with fullscreen.vert into the top-left of a
-// half-size texture. Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0 is the source,
-// read by its texels.
+// The GPU sink's ambient occlusion's estimator (rendering.md, The effects), drawn with fullscreen.vert into the
+// top-left of a half-size texture. Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0
+// is the half-size w (effects_occlusion_w.frag), read by its texels.
 //
-// The estimator (mode 0), Scalable Ambient Obscurance (McGuire, Mara and Luebke, 2012) from the main depth: 12 taps
-// on a spiral of 7 turns out to the radius, turned at each texel by one of 16 turns in a 4 x 4 ordered pattern that
-// does not change from frame to frame, which the blur's 7 taps average out (interleaved gradient noise left a ripple
-// 8 texels long that they could not). Each tap darkens by max(1 - v.v / r^2, 0)^3 * max(v.n - bias, 0) * r /
-// (v.v + epsilon), v from the pixel to the tap in view space, r the radius in view space at the pixel's distance and
-// n the pixel's normal, from its neighbors on each axis whose w is nearer its own. It writes the occlusion, faded out
-// toward the far distance, and the pixel's w; a pixel at the far plane, (1, 0).
+// Ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) as XeGTAO computes it at its medium quality:
+// 2 slices of the view's hemisphere, turned by an R2 sequence over a 4 x 4 ordered pattern that does not change from
+// frame to frame, which the blur's 7 taps average out, with 2 steps each way out to the radius, squared toward the
+// texel. Each side's horizon is the highest angle of what lies within reach, weighted down over the last 61.5% of the
+// radius; the two bound the arc the texel sees, integrated against the cosine about the normal projected into the
+// slice. The normal is from the texel's neighbors on each axis whose w is nearer its own. Unlike XeGTAO, each horizon
+// is first lowered by an angle bias of 30 degrees, scaled so a right-angle corner keeps all its darkening: the creases
+// of low-poly ground, where faces meet at shallow angles, are not drawn as lines. And the slices turn evenly about
+// the texel's own ray where XeGTAO turns them evenly across the screen, so open ground off the screen's center is not
+// darkened or lightened by the angle it is seen at. The visibility, raised to 2.2 times the strength and kept above
+// 0.03, fades out toward the far distance. It writes the occlusion and the texel's w; a texel at the far plane, (1, 0).
 //
-// The blur (mode 1) along blur_step, 7 Gaussian taps (sigma 2), each weighted down as its w strays from the plane
-// through the texel along the axis, so edges stay sharp. A texel at the far plane is kept.
+// Adapted from XeGTAO (github.com/GameTechDev/XeGTAO, commit a5b1686c), Source/Rendering/Shaders/XeGTAO.hlsli:
+// XeGTAO_MainPass and XeGTAO_FastACos, under MIT:
+//
+// Copyright (C) 2016-2021, Intel Corporation
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 #include "effects.hlsli"
 
 Texture2D<float4> source_texture : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
 
-static const float tau = 6.28318531;
-static const int taps = 12;
-static const float turns = 7.0;
+static const int slices = 2;
+static const int steps = 2;
+static const float pi = 3.14159265;
+static const float half_pi = 1.57079633;
+static const float angle_bias = 0.52359878; // 30 degrees
+static const float radius_multiplier = 1.457;
+static const float falloff = 0.615; // the share of the radius over which a sample's weight falls to 0
+static const float power = 2.2;
 
-float depth_at(int2 p) { return source_texture.Load(int3(p, 0)).r; }
+float w_at(int2 q) { return source_texture.Load(int3(q, 0)).r; }
 
-// The difference along one axis from the pixel to the neighbor whose w is nearer its own; 0 with neither.
-float3 side(int2 p, int2 axis, float3 c, float w) {
-    const int2 a = clamp(p + axis, low, high);
-    const int2 b = clamp(p - axis, low, high);
-    const float wa = w_of(depth_at(a));
-    const float wb = w_of(depth_at(b));
-    const bool use_a = wa > 0.0 && any(a != p);
-    const bool use_b = wb > 0.0 && any(b != p);
+// The center, in the target's pixels, of the pixel a half-size texel holds the w of.
+float2 pixel_of(int2 q) { return float2(clamp(int2(floor(origin + (float2(q) + 0.5) * ratio)), low, high)) + 0.5; }
+
+// The difference along one axis from the texel to the neighbor whose w is nearer its own; 0 with neither.
+float3 side(int2 q, int2 axis, float3 c, float w) {
+    const int2 a = clamp(q + axis, int2(0, 0), half_high);
+    const int2 b = clamp(q - axis, int2(0, 0), half_high);
+    const float wa = w_at(a);
+    const float wb = w_at(b);
+    const bool use_a = wa > 0.0 && any(a != q);
+    const bool use_b = wb > 0.0 && any(b != q);
     if (use_a && (!use_b || abs(wa - w) <= abs(wb - w)))
-        return view_position(float2(a) + 0.5, wa) - c;
+        return view_position(pixel_of(a), wa) - c;
     if (use_b)
-        return c - view_position(float2(b) + 0.5, wb);
+        return c - view_position(pixel_of(b), wb);
     return float3(0.0, 0.0, 0.0);
 }
 
+// XeGTAO_FastACos: within 0.0007 radians.
+float fast_acos(float x) {
+    const float r = (-0.156583 * abs(x) + half_pi) * sqrt(1.0 - abs(x));
+    return x >= 0.0 ? r : pi - r;
+}
+
+// An angle e above the tangent plane, from 0 to pi, lowered by the bias and scaled back so pi / 2 stays.
+float biased(float e) { return e >= half_pi ? e : max(e - angle_bias, 0.0) * (half_pi / (half_pi - angle_bias)); }
+
 float4 estimate(float2 position) {
-    const int2 p = clamp(int2(floor(origin + position * ratio)), low, high);
-    const float w = w_of(depth_at(p));
+    const int2 q = int2(position);
+    const float w = w_at(q);
     if (w <= 0.0)
         return float4(1.0, 0.0, 0.0, 0.0);
-    const float2 pc = float2(p) + 0.5;
-    const float3 c = view_position(pc, w);
-    float3 n = cross(side(p, int2(1, 0), c, w), side(p, int2(0, 1), c, w));
+    const float2 pc = pixel_of(q);
+    const float3 c0 = view_position(pc, w);
+    float3 n = cross(side(q, int2(1, 0), c0, w), side(q, int2(0, 1), c0, w));
     const float nn = dot(n, n);
-    n = nn > 1.0e-20 ? n * rsqrt(nn) : -normalize(c);
-    if (dot(n, c) > 0.0)
+    n = nn > 1.0e-20 ? n * rsqrt(nn) : -normalize(c0);
+    if (dot(n, c0) > 0.0)
         n = -n;
-    const float r = radius * w / abs(focal.y);
-    const float r2 = r * r;
+    // Pulled toward the eye a little, as XeGTAO does, so the texel's own plane does not shade it.
+    const float3 c = view_position(pc, w * 0.99999);
+    const float3 view = normalize(-c);
+    const float screen_radius = radius_multiplier * radius;
+    const float half_radius = screen_radius / ratio.y; // in half-size texels
+    const float effect_radius = screen_radius * w / abs(focal.y);
+    const float falloff_mul = -1.0 / (falloff * effect_radius);
+    const float falloff_add = (1.0 - falloff) / falloff + 1.0;
     static const uint order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-    const uint2 q = uint2(position) & 3u;
-    const float turn = (float(order[q.y * 4u + q.x]) + 0.5) / 16.0 * tau;
-    float sum = 0.0;
-    [unroll] for (int i = 0; i < taps; ++i) {
-        const float alpha = (float(i) + 0.5) / float(taps);
-        const float angle = alpha * turns * tau + turn;
-        const int2 t = clamp(int2(floor(pc + alpha * radius * float2(cos(angle), sin(angle)))), low, high);
-        const float tw = w_of(depth_at(t));
-        if (tw > 0.0) {
-            const float3 v = view_position(float2(t) + 0.5, tw) - c;
-            const float vv = dot(v, v);
-            const float f = max(1.0 - vv / r2, 0.0);
-            sum += f * f * f * max(dot(v, n) - 0.02 * r, 0.0) * r / (vv + 0.01 * r2);
+    const uint2 m = uint2(q) & 3u;
+    const float2 noise = frac(0.5 + float(order[m.y * 4u + m.x]) * float2(0.75487766624669276, 0.56984029099805327));
+    // A radius of under 10 texels is faded out, as in XeGTAO.
+    float visibility = saturate((10.0 - half_radius) / 100.0) * 0.5;
+    const float min_s = 1.3 / half_radius; // the first step leaves the texel
+    // The slices turn evenly about the texel's own ray, from the view's x across it toward its y, where XeGTAO turns
+    // them evenly across the screen: off the screen's center its slices crowd, and open ground there came out darker
+    // or lighter by the angle it is seen at. Each steps along its direction's line on the screen.
+    const float3 across = normalize(float3(1.0, 0.0, 0.0) - view.x * view);
+    const float3 up = cross(across, view);
+    [unroll] for (int slice = 0; slice < slices; ++slice) {
+        const float phi = (float(slice) + noise.x) / float(slices) * pi;
+        const float3 ortho = cos(phi) * across + sin(phi) * up;
+        const float2 on_screen =
+            float2(focal.x * (ortho.x * c.z - c.x * ortho.z), -focal.y * (ortho.y * c.z - c.y * ortho.z));
+        const float2 omega = normalize(on_screen) * half_radius;
+        const float3 axis = normalize(cross(ortho, view));
+        const float3 projected = n - axis * dot(n, axis);
+        const float sign_n = sign(dot(ortho, projected));
+        float projected_length = length(projected);
+        const float cos_n = saturate(dot(projected, view) / projected_length);
+        const float an = sign_n * fast_acos(cos_n);
+        const float low0 = cos(an + half_pi), low1 = cos(an - half_pi);
+        float h0c = low0, h1c = low1;
+        [unroll] for (int k = 0; k < steps; ++k) {
+            const float step_noise = frac(noise.y + float(slice + k * steps) * 0.6180339887);
+            float s = (float(k) + step_noise) / float(steps);
+            s = s * s + min_s;
+            const int2 offset = int2(round(s * omega));
+            const int2 t0 = clamp(q + offset, int2(0, 0), half_high);
+            const int2 t1 = clamp(q - offset, int2(0, 0), half_high);
+            const float w0 = w_at(t0);
+            const float w1 = w_at(t1);
+            const float3 d0 = view_position(pixel_of(t0), w0) - c;
+            const float3 d1 = view_position(pixel_of(t1), w1) - c;
+            const float l0 = length(d0), l1 = length(d1);
+            const float wt0 = w0 > 0.0 ? saturate(l0 * falloff_mul + falloff_add) : 0.0;
+            const float wt1 = w1 > 0.0 ? saturate(l1 * falloff_mul + falloff_add) : 0.0;
+            h0c = max(h0c, lerp(low0, dot(d0, view) / max(l0, 1.0e-20), wt0));
+            h1c = max(h1c, lerp(low1, dot(d1, view) / max(l1, 1.0e-20), wt1));
         }
+        projected_length = lerp(projected_length, 1.0, 0.05);
+        // The horizons as angles from the view, each then measured from the tangent plane and biased.
+        const float h0 = an - half_pi + biased(-fast_acos(h1c) - (an - half_pi));
+        const float h1 = an + half_pi - biased(an + half_pi - fast_acos(h0c));
+        const float a0 = (cos_n + 2.0 * h0 * sin(an) - cos(2.0 * h0 - an)) / 4.0;
+        const float a1 = (cos_n + 2.0 * h1 * sin(an) - cos(2.0 * h1 - an)) / 4.0;
+        visibility += projected_length * (a0 + a1);
     }
-    float ao = saturate(1.0 - strength * (5.0 / float(taps)) * sum);
+    visibility /= float(slices);
+    float ao = max(0.03, pow(max(visibility, 0.0), power * strength));
     if (far_w > 0.0)
         ao = lerp(ao, 1.0, smoothstep(fade * far_w, far_w, w));
     return float4(ao, min(w * w_unit, 65000.0), 0.0, 0.0);
 }
 
-float4 blur(float2 position) {
-    static const float gauss[4] = {1.0, 0.8824969, 0.6065307, 0.3246525};
-    const int2 p = int2(position);
-    const float2 c = source_texture.Load(int3(p, 0)).rg;
-    if (c.y <= 0.0)
-        return float4(c, 0.0, 0.0);
-    // The plane's slope along the axis, from the neighbor whose w is nearer.
-    const float wa = source_texture.Load(int3(clamp(p + blur_step, low, high), 0)).g;
-    const float wb = source_texture.Load(int3(clamp(p - blur_step, low, high), 0)).g;
-    float slope = 0.0;
-    if (wa > 0.0 && (wb <= 0.0 || abs(wa - c.y) <= abs(wb - c.y)))
-        slope = wa - c.y;
-    else if (wb > 0.0)
-        slope = c.y - wb;
-    float sum = 0.0, total = 0.0;
-    [unroll] for (int k = -3; k <= 3; ++k) {
-        const float2 s = source_texture.Load(int3(clamp(p + k * blur_step, low, high), 0)).rg;
-        if (s.y > 0.0) {
-            const float weight = gauss[abs(k)] * max(0.0, 1.0 - abs(s.y - (c.y + float(k) * slope)) * 20.0 / c.y);
-            sum += s.x * weight;
-            total += weight;
-        }
-    }
-    return float4(sum / total, c.y, 0.0, 0.0);
-}
-
-float4 main(FullscreenVertex v) : SV_Target0 {
-    return mode == 0u ? estimate(v.position.xy) : blur(v.position.xy);
-}
+float4 main(FullscreenVertex v) : SV_Target0 { return estimate(v.position.xy); }

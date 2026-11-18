@@ -45,7 +45,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 7g | [Indirect draws](m6-7g.md) |
 | 7h | [Uploads in the present's command buffer](m6-7h.md) |
 | 8 | [Compiling at import (dropped)](m6-8.md) |
-| 9a, 9b, 11a to 12g, 15b, 15c, 17f, 17g | [Presentation](m6-presentation.md), the overview |
+| 9a, 9b, 11a to 12g, 15b, 15c, 17g, 17h | [Presentation](m6-presentation.md), the overview |
 | 9a | [A frame's time at its submit, and measured runs at a display's rate](m6-9a.md) |
 | 9b | [Animal Crossing's identity and marks](m6-9b.md) |
 | 10a to 10d | [Playing and saving](m6-10a-to-10d.md), the overview |
@@ -110,6 +110,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 17c | [A pack's replacement before its levels](m6-17c.md) |
 | 17d | [Bloom, ambient occlusion and presets](m6-17d.md) |
 | 17e | [The occlusion by its horizons, and a faint bloom](m6-17e.md) |
+| 17f | [The 2D at the window's own edges](m6-17f.md) |
 
 ## M7: JSystem and Twilight Princess
 
@@ -289,3 +290,14 @@ On 2026-11-17, after 17d, the occlusion by its horizons and a faint bloom, which
 | 17e | 17h |
 
 17f and 17g keep their numbers. Records between commit 36d93ef and this change that name 17e mean the `gl` backend.
+
+## Numbers before 17f's insertion
+
+On 2026-11-17, after 17e, the 2D at the window's own edges, which the developer asked for in place of the safe area, was put after 17e as 17f, before the town's steps ([roadmap.md](../roadmap.md#steps), Order):
+
+| Old | New |
+|---|---|
+| 17f, 17g | 17g, 17h |
+| 17h | 17i |
+
+Records between commit 890967a and this change that name 17f to 17h mean the steps one letter later.

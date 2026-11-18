@@ -5,8 +5,8 @@
    A view the kit adds is one of two kinds, by its shape at emu64's 640 columns (sl_view_wide_anchor). A perspective
    view of the whole frame's columns is the scene: stretched, so a display wider than the frame
    (sl_render_set_aspect) shows more of it. Every other is the game's 2D, an orthographic view, the rectangles' and
-   a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale inside the
-   safe area, and the anchor of the task's mark, the center until a port's anchor marker says another (gfx.h,
+   a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale against the
+   display's edges, and the anchor of the task's mark, the center until a port's anchor marker says another (gfx.h,
    SL_EMU64_TAG_ANCHOR). A draw's anchor is the mark's too.
    A fill rectangle of the whole frame, a fade or a clear, in a view that spans the frame's width
    (sl_view_spans_width) is stretched whatever the mark, so it covers the display.

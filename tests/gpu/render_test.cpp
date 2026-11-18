@@ -3285,7 +3285,7 @@ TEST_CASE("gpu render: dynamic resolution lowers the draw scale while presents t
     CHECK(Target().bytes() == off.bytes());
 }
 
-TEST_CASE("gpu render: 2D views keep to the safe area and scale about their anchors") {
+TEST_CASE("gpu render: 2D views stand at the display's edges and scale about their anchors") {
     Library640 lib;
     REQUIRE_EQ(sl_render_set_aspect(21, 9), SL_OK); // 1120 columns
     const sl_material opaque = material();
@@ -3344,7 +3344,7 @@ TEST_CASE("gpu render: 2D views keep to the safe area and scale about their anch
         return count;
     };
     // What the latest present drew, each colour in its box and nowhere else, and the layout it left.
-    const auto check = [&](Box green_at, Box blue_at, Box red_at, Box white_at, uint32_t safe, uint32_t scale) {
+    const auto check = [&](Box green_at, Box blue_at, Box red_at, Box white_at, uint32_t scale) {
         const Target t;
         REQUIRE_EQ(t.width(), 1120u);
         CHECK_EQ(misplaced(t, green, green_at), 0u);
@@ -3355,40 +3355,31 @@ TEST_CASE("gpu render: 2D views keep to the safe area and scale about their anch
         sl_target_layout layout{};
         REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
         CHECK_EQ(layout.added_columns, 480u);
-        CHECK_EQ(layout.safe_columns, safe);
         CHECK_EQ(layout.ui_scale, scale);
     };
 
-    // As made the safe area is the display and the scale 100: every view and the draw at the display's edges.
+    // At 100 every view and the draw stand at the display's edges, as a view that is not 2D does, and the
+    // centered 2D in its middle.
     present_views();
-    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 1120, 100);
+    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 100);
 
-    // A 16:9 safe area, the columns 133 to 987, from the next present: the left and right 2D and the draw stand
-    // against its edges, and the centered 2D stays.
-    REQUIRE_EQ(sl_render_set_safe_area(16, 9), SL_OK);
-    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 1120, 100);
-    present_views();
-    check({133, 420, 213, 480}, {907, 0, 987, 60}, {520, 210, 600, 270}, {133, 210, 213, 270}, 854, 100);
-
-    // At half size each is drawn toward what its anchor holds: the bottom left corner, the top right, the middle,
-    // and for the draw the safe area's left edge and the view's bottom row.
+    // At half size, from the next present, each is drawn toward what its anchor holds: the display's bottom left
+    // corner, its top right, its middle, and for the draw the display's left edge and the view's bottom row.
     REQUIRE_EQ(sl_render_set_ui_scale(50), SL_OK);
+    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 100);
     present_views();
-    check({133, 450, 173, 480}, {947, 0, 987, 30}, {540, 225, 580, 255}, {133, 345, 173, 375}, 854, 50);
+    check({0, 450, 40, 480}, {1080, 0, 1120, 30}, {540, 225, 580, 255}, {0, 345, 40, 375}, 50);
 
-    // Refused, with nothing changed: a scale outside 50 to 100, and a ratio with one side 0.
+    // Refused, with nothing changed: a scale outside 50 to 100.
     CHECK_EQ(sl_render_set_ui_scale(49), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_render_set_ui_scale(101), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_render_set_safe_area(16, 0), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_render_set_safe_area(0, 9), SL_ERROR_INVALID_ARGUMENT);
     present_views();
-    check({133, 450, 173, 480}, {947, 0, 987, 30}, {540, 225, 580, 255}, {133, 345, 173, 375}, 854, 50);
+    check({0, 450, 40, 480}, {1080, 0, 1120, 30}, {540, 225, 580, 255}, {0, 345, 40, 375}, 50);
 
-    // 0 : 0 and 100 are the display and the game's size again.
-    REQUIRE_EQ(sl_render_set_safe_area(0, 0), SL_OK);
+    // 100 is the game's size again.
     REQUIRE_EQ(sl_render_set_ui_scale(100), SL_OK);
     present_views();
-    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 1120, 100);
+    check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 100);
 }
 
 TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init too") {

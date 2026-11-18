@@ -5174,18 +5174,8 @@ TEST_CASE("a 2D view's place on the display") {
     const uint32_t center = SL_ANCHOR_CENTER, left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT;
     const uint32_t top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
     CHECK_EQ(render::display_width(640, 480, 21, 9), 1120u);
-
-    // The safe area's columns: a display's of its ratio, never fewer than the frame's nor more than this display's.
-    const auto safe = [](uint32_t display, uint32_t width, uint32_t height) {
-        return render::safe_columns(640, 480, display, width, height);
-    };
-    CHECK_EQ(safe(1120, 4, 3), 640u);
-    CHECK_EQ(safe(1120, 1, 1), 640u);
-    CHECK_EQ(safe(1120, 16, 9), 854u);
-    CHECK_EQ(safe(854, 16, 9), 854u);
-    CHECK_EQ(safe(640, 16, 9), 640u);
-    CHECK_EQ(safe(1120, 0, 0), 1120u);
-    CHECK_EQ(safe(854, 0, 0), 854u);
+    CHECK_EQ(render::display_width(640, 480, 16, 9), 854u);
+    CHECK_EQ(render::display_width(640, 480, 4, 3), 640u);
 
     // Where a place draws a logical point, which both of its forms must agree on: the whole 200ths a scissor is
     // made of, and the fractions a viewport is.
@@ -5200,26 +5190,28 @@ TEST_CASE("a 2D view's place on the display") {
         CHECK_EQ(at.row(logical.y), drawn.y);
     };
 
-    // At the game's size, with a 16:9 safe area of 854 columns, from 133 to 987: a 2D view's frame begins at the
-    // safe area's left edge, in the middle, or 640 columns before its right edge, and any other view's at the
-    // display's edges as before. Rows stay.
-    const Display wide{640, 480, 1120, 854, 100};
-    check(render::place(wide, left, true), {0, 0}, {133, 0});
+    // At the game's size a 2D view's frame begins at the display's left edge, in its middle, or 640 columns before
+    // its right edge, as any other view's does. Rows stay.
+    const Display wide{640, 480, 1120, 100};
+    check(render::place(wide, left, true), {0, 0}, {0, 0});
     check(render::place(wide, center, true), {0, 0}, {240, 0});
-    check(render::place(wide, right, true), {0, 0}, {347, 0});
-    check(render::place(wide, right, true), {640, 480}, {987, 480});
+    check(render::place(wide, right, true), {0, 0}, {480, 0});
+    check(render::place(wide, right, true), {640, 480}, {1120, 480});
     check(render::place(wide, left, false), {0, 0}, {0, 0});
     check(render::place(wide, center, false), {0, 0}, {240, 0});
     check(render::place(wide, right, false), {0, 0}, {480, 0});
-    CHECK_EQ(render::place(wide, right, true).offset(), 347);
+    CHECK_EQ(render::place(wide, right, true).offset(), 480);
     CHECK_EQ(render::place(wide, right, false).offset(), 480);
+    // A 16:9 display, 854 columns: the right edge at its own.
+    const Display sixteen_nine{640, 480, 854, 100};
+    check(render::place(sixteen_nine, right | bottom, true), {640, 480}, {854, 480});
+    check(render::place(sixteen_nine, center, true), {0, 0}, {107, 0});
 
-    // With the safe area at the display and the scale at 100, the flag and the rows change no place.
-    const Display plain{640, 480, 1120, 1120, 100};
+    // At a scale of 100, the flag and the rows change no place.
     for (const uint32_t column : {center, left, right})
         for (const uint32_t row : {uint32_t{0}, top, bottom}) {
-            const Place flagged = render::place(plain, column | row, true);
-            const Place bare = render::place(plain, column, false);
+            const Place flagged = render::place(wide, column | row, true);
+            const Place bare = render::place(wide, column, false);
             for (const int64_t at : {int64_t{0}, int64_t{37}, int64_t{640}}) {
                 CHECK_EQ(flagged.column200(at), bare.column200(at));
                 CHECK_EQ(flagged.row200(at), bare.row200(at));
@@ -5230,20 +5222,20 @@ TEST_CASE("a 2D view's place on the display") {
         }
 
     // At half size the frame is drawn toward the corner, edge or middle its anchor holds.
-    const Display half{640, 480, 1120, 854, 50};
-    check(render::place(half, right | bottom, true), {0, 0}, {667, 240});
-    check(render::place(half, right | bottom, true), {640, 480}, {987, 480});
-    check(render::place(half, left | top, true), {0, 0}, {133, 0});
-    check(render::place(half, left | top, true), {640, 480}, {453, 240});
+    const Display half{640, 480, 1120, 50};
+    check(render::place(half, right | bottom, true), {0, 0}, {800, 240});
+    check(render::place(half, right | bottom, true), {640, 480}, {1120, 480});
+    check(render::place(half, left | top, true), {0, 0}, {0, 0});
+    check(render::place(half, left | top, true), {640, 480}, {320, 240});
     check(render::place(half, center, true), {0, 0}, {400, 120});
     check(render::place(half, center, true), {640, 480}, {720, 360});
     // A view that is not 2D is not scaled, and its rows are not held.
     check(render::place(half, right | bottom, false), {0, 0}, {480, 0});
-    const Display three_quarters{640, 480, 1120, 854, 75};
-    check(render::place(three_quarters, left, true), {640, 480}, {613, 420});
+    const Display three_quarters{640, 480, 1120, 75};
+    check(render::place(three_quarters, left, true), {640, 480}, {480, 420});
 
-    // A display no wider than the frame leaves every anchor where the frame is.
-    const Display narrow{640, 480, 640, 640, 100};
+    // A display no wider than the frame, at 4:3, leaves every anchor where the frame is: the console's places.
+    const Display narrow{640, 480, 640, 100};
     for (const uint32_t column : {center, left, right})
         for (const bool two_d : {false, true})
             check(render::place(narrow, column | bottom, two_d), {0, 0}, {0, 0});
@@ -5421,76 +5413,68 @@ TEST_CASE("a draw's place in a stretched view") {
     const auto row = [](const DrawPlace& to, float clip_y) {
         return (1.0 - static_cast<double>(to.rows ? to.s * clip_y + to.r : clip_y)) / 2.0 * 480.0;
     };
-    const auto place = [](const Display& on, uint32_t anchor, Viewport view) {
-        return render::draw_place(on, anchor, view.x, view.width);
-    };
+    const auto place = [](const Display& on, uint32_t anchor) { return render::draw_place(on, anchor); };
     const uint32_t left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT;
 
-    // With no safe area and no scale it is the arithmetic of a display without them, to the bit.
-    const Display plain{640, 480, 1120, 1120, 100};
+    // At a scale of 100 it is the widened projection's, moved by a whole half of the added width, to the bit.
+    const Display plain{640, 480, 1120, 100};
     const float a = 640.0f / 1120.0f;
-    for (const Viewport view : {whole, left_half}) {
-        DrawPlace to = place(plain, SL_ANCHOR_CENTER | SL_ANCHOR_TOP, view);
-        CHECK(!to.stretched);
-        CHECK_EQ(to.a, a);
-        CHECK_EQ(to.b, 0.0f);
-        CHECK(!to.rows);
-        to = place(plain, left | SL_ANCHOR_BOTTOM, view);
-        CHECK_EQ(to.a, a);
-        CHECK_EQ(to.b, a - 1.0f);
-        CHECK(!to.rows);
-        to = place(plain, right, view);
-        CHECK_EQ(to.a, a);
-        CHECK_EQ(to.b, 1.0f - a);
-        CHECK(!to.rows);
-        CHECK(place(plain, SL_ANCHOR_STRETCH, view).stretched);
-    }
-
-    // A 16:9 safe area, from column 133 to 987: a left draw's left edge and a right draw's right edge stand on
-    // them, each 640 columns wide as before.
-    const Display safe{640, 480, 1120, 854, 100};
-    DrawPlace to = place(safe, left, whole);
-    CHECK(!to.rows);
-    CHECK_NEAR(column(to, whole, -1.0f), 133.0, 1e-3);
-    CHECK_NEAR(column(to, whole, 1.0f), 773.0, 1e-3);
-    to = place(safe, right, whole);
-    CHECK_NEAR(column(to, whole, -1.0f), 347.0, 1e-3);
-    CHECK_NEAR(column(to, whole, 1.0f), 987.0, 1e-3);
-    // Two views side by side: each one's outer edge is in by the whole margin and its inner edge, the display's
-    // middle column, by none.
-    CHECK_NEAR(column(place(safe, left, left_half), left_half, -1.0f), 133.0, 1e-3);
-    CHECK_NEAR(column(place(safe, right, left_half), left_half, 1.0f), 560.0, 1e-3);
-    CHECK_NEAR(column(place(safe, left, right_half), right_half, -1.0f), 560.0, 1e-3);
-    CHECK_NEAR(column(place(safe, right, right_half), right_half, 1.0f), 987.0, 1e-3);
-    CHECK_NEAR(column(place(safe, right, right_half), right_half, -1.0f), 667.0, 1e-3);
-    // A centered draw, and a stretched one, take neither the safe area nor the scale.
-    const Display half{640, 480, 1120, 854, 50};
-    to = place(half, SL_ANCHOR_CENTER | SL_ANCHOR_BOTTOM, whole);
+    DrawPlace to = place(plain, SL_ANCHOR_CENTER | SL_ANCHOR_TOP);
+    CHECK(!to.stretched);
     CHECK_EQ(to.a, a);
     CHECK_EQ(to.b, 0.0f);
     CHECK(!to.rows);
-    CHECK(place(half, SL_ANCHOR_STRETCH, whole).stretched);
+    to = place(plain, left | SL_ANCHOR_BOTTOM);
+    CHECK_EQ(to.a, a);
+    CHECK_EQ(to.b, a - 1.0f);
+    CHECK(!to.rows);
+    to = place(plain, right);
+    CHECK_EQ(to.a, a);
+    CHECK_EQ(to.b, 1.0f - a);
+    CHECK(!to.rows);
+    CHECK(place(plain, SL_ANCHOR_STRETCH).stretched);
+
+    // A left draw's left edge and a right draw's right edge stand on the display's, each 640 columns wide.
+    to = place(plain, left);
+    CHECK_NEAR(column(to, whole, -1.0f), 0.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 640.0, 1e-3);
+    to = place(plain, right);
+    CHECK_NEAR(column(to, whole, -1.0f), 480.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 1120.0, 1e-3);
+    // Two views side by side: each one's draws stand against its own widened viewport's edges, the outer one the
+    // display's and the inner one its middle column.
+    CHECK_NEAR(column(place(plain, left), left_half, -1.0f), 0.0, 1e-3);
+    CHECK_NEAR(column(place(plain, right), left_half, 1.0f), 560.0, 1e-3);
+    CHECK_NEAR(column(place(plain, left), right_half, -1.0f), 560.0, 1e-3);
+    CHECK_NEAR(column(place(plain, right), right_half, 1.0f), 1120.0, 1e-3);
+    CHECK_NEAR(column(place(plain, right), right_half, -1.0f), 800.0, 1e-3);
+    // A centered draw, and a stretched one, take no scale.
+    const Display half{640, 480, 1120, 50};
+    to = place(half, SL_ANCHOR_CENTER | SL_ANCHOR_BOTTOM);
+    CHECK_EQ(to.a, a);
+    CHECK_EQ(to.b, 0.0f);
+    CHECK(!to.rows);
+    CHECK(place(half, SL_ANCHOR_STRETCH).stretched);
 
     // At half size a draw holds its edge and the row its anchor names: the bottom, the top or the middle.
-    to = place(half, left | SL_ANCHOR_BOTTOM, whole);
+    to = place(half, left | SL_ANCHOR_BOTTOM);
     CHECK(to.rows);
-    CHECK_NEAR(column(to, whole, -1.0f), 133.0, 1e-3);
-    CHECK_NEAR(column(to, whole, 1.0f), 453.0, 1e-3);
-    CHECK_NEAR(row(to, -1.0f), 480.0, 1e-3);
-    CHECK_NEAR(row(to, 1.0f), 240.0, 1e-3);
-    to = place(half, right | SL_ANCHOR_TOP, whole);
-    CHECK_NEAR(column(to, whole, -1.0f), 667.0, 1e-3);
-    CHECK_NEAR(column(to, whole, 1.0f), 987.0, 1e-3);
-    CHECK_NEAR(row(to, 1.0f), 0.0, 1e-3);
-    CHECK_NEAR(row(to, -1.0f), 240.0, 1e-3);
-    to = place(half, right, whole);
-    CHECK_NEAR(row(to, 1.0f), 120.0, 1e-3);
-    CHECK_NEAR(row(to, -1.0f), 360.0, 1e-3);
-    // The scale alone, with the safe area at the display.
-    const Display small{640, 480, 1120, 1120, 50};
-    to = place(small, left, whole);
     CHECK_NEAR(column(to, whole, -1.0f), 0.0, 1e-3);
     CHECK_NEAR(column(to, whole, 1.0f), 320.0, 1e-3);
+    CHECK_NEAR(row(to, -1.0f), 480.0, 1e-3);
+    CHECK_NEAR(row(to, 1.0f), 240.0, 1e-3);
+    to = place(half, right | SL_ANCHOR_TOP);
+    CHECK_NEAR(column(to, whole, -1.0f), 800.0, 1e-3);
+    CHECK_NEAR(column(to, whole, 1.0f), 1120.0, 1e-3);
+    CHECK_NEAR(row(to, 1.0f), 0.0, 1e-3);
+    CHECK_NEAR(row(to, -1.0f), 240.0, 1e-3);
+    to = place(half, right);
+    CHECK_NEAR(row(to, 1.0f), 120.0, 1e-3);
+    CHECK_NEAR(row(to, -1.0f), 360.0, 1e-3);
+    // In the right half's view, a left draw stands at the view's own left edge, the display's middle column.
+    to = place(half, left);
+    CHECK_NEAR(column(to, right_half, -1.0f), 560.0, 1e-3);
+    CHECK_NEAR(column(to, right_half, 1.0f), 720.0, 1e-3);
 }
 
 TEST_CASE("anchors with rows and the 2D flag are checked and hashed") {
@@ -5548,13 +5532,11 @@ TEST_CASE("anchors with rows and the 2D flag are checked and hashed") {
     CHECK(record(SL_ANCHOR_RIGHT, SL_VIEW_2D, SL_ANCHOR_LEFT).hash != base);
 }
 
-TEST_CASE("the 2D's scale and safe area need a display") {
+TEST_CASE("the 2D's scale needs a display") {
     CHECK_EQ(sl_render_set_ui_scale(75), SL_ERROR_NOT_INITIALIZED); // stopped
-    CHECK_EQ(sl_render_set_safe_area(16, 9), SL_ERROR_NOT_INITIALIZED);
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
     CHECK_EQ(sl_render_set_ui_scale(75), SL_ERROR_UNSUPPORTED); // the null sink places nothing
-    CHECK_EQ(sl_render_set_safe_area(16, 9), SL_ERROR_UNSUPPORTED);
     sl_target_layout layout{};
     CHECK_EQ(sl_render_get_target_layout(&layout), SL_ERROR_UNSUPPORTED);
 }

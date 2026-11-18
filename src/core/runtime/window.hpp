@@ -136,9 +136,6 @@ class WindowSystem {
         bool widescreen;        // sonar.video.widescreen
         uint32_t render_scale;  // sonar.video.render_scale, 0 to 16: 0 follows the window's size
         uint32_t ui_scale;      // sonar.video.ui_scale, in percent, 50 to 100
-        // sonar.video.safe_area as an aspect ratio: 0 : 0 for the display, and 0 : 1 for the logical frame, whose
-        // size the window system does not know.
-        uint32_t safe_width, safe_height;
         // sonar.video.antialiasing, sonar.video.upscale and sonar.video.sharpen, each read by its chosen name, and
         // sonar.video.sharpness over 100.
         sl_post_desc post;
@@ -349,28 +346,27 @@ class WindowSystem {
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
 
-    bool interpolate_ = true;                    // sonar.video.interpolation, for the bound window
-    bool widescreen_ = true;                     // sonar.video.widescreen
-    uint32_t render_scale_ = 0;                  // sonar.video.render_scale
-    bool dynamic_resolution_ = false;            // sonar.video.dynamic_resolution
-    uint32_t ui_scale_ = 100;                    // sonar.video.ui_scale
-    uint32_t safe_width_ = 16, safe_height_ = 9; // sonar.video.safe_area, as Followed has it
-    sl_post_desc post_ = {};                     // the picture settings' chain, as Followed has it
-    uint32_t supersampling_ = 1;                 // sonar.video.supersampling
-    uint32_t samples_ = 1;                       // sonar.video.msaa, as Followed has it
-    bool specialized_shaders_ = true;            // sonar.video.specialized_shaders
-    bool exact_materials_ = false;               // sonar.video.exact_materials
-    bool texture_packs_ = false;                 // sonar.video.texture_packs
-    bool mipmaps_ = false;                       // sonar.video.mipmaps
-    uint32_t anisotropy_ = 0;                    // sonar.video.anisotropy, as Followed has it
-    int32_t lod_bias_ = 0;                       // sonar.video.lod_bias
-    sl_bloom bloom_ = SL_BLOOM_OFF;              // sonar.video.bloom
-    bool occlusion_ = false;                     // sonar.video.ambient_occlusion
-    bool preset_writing_ = false;                // choose_preset or follow_preset is setting settings
-    uint32_t preset_overrode_ = 0;               // bits of the preset's settings it overrode for the session
-    bool following_ = false;                     // the bound window had a frame_begin
-    Followed followed_ = {};                     // as that window's last frame_begin read them
-    uint64_t ticks_without_frame_ = 0;           // as the last frame_begin saw them
+    bool interpolate_ = true;          // sonar.video.interpolation, for the bound window
+    bool widescreen_ = true;           // sonar.video.widescreen
+    uint32_t render_scale_ = 0;        // sonar.video.render_scale
+    bool dynamic_resolution_ = false;  // sonar.video.dynamic_resolution
+    uint32_t ui_scale_ = 100;          // sonar.video.ui_scale
+    sl_post_desc post_ = {};           // the picture settings' chain, as Followed has it
+    uint32_t supersampling_ = 1;       // sonar.video.supersampling
+    uint32_t samples_ = 1;             // sonar.video.msaa, as Followed has it
+    bool specialized_shaders_ = true;  // sonar.video.specialized_shaders
+    bool exact_materials_ = false;     // sonar.video.exact_materials
+    bool texture_packs_ = false;       // sonar.video.texture_packs
+    bool mipmaps_ = false;             // sonar.video.mipmaps
+    uint32_t anisotropy_ = 0;          // sonar.video.anisotropy, as Followed has it
+    int32_t lod_bias_ = 0;             // sonar.video.lod_bias
+    sl_bloom bloom_ = SL_BLOOM_OFF;    // sonar.video.bloom
+    bool occlusion_ = false;           // sonar.video.ambient_occlusion
+    bool preset_writing_ = false;      // choose_preset or follow_preset is setting settings
+    uint32_t preset_overrode_ = 0;     // bits of the preset's settings it overrode for the session
+    bool following_ = false;           // the bound window had a frame_begin
+    Followed followed_ = {};           // as that window's last frame_begin read them
+    uint64_t ticks_without_frame_ = 0; // as the last frame_begin saw them
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
     // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.

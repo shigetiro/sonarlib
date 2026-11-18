@@ -105,7 +105,6 @@ constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* render_scale = "sonar.video.render_scale";
 constexpr const char* dynamic_resolution = "sonar.video.dynamic_resolution";
 constexpr const char* ui_scale = "sonar.video.ui_scale";
-constexpr const char* safe_area = "sonar.video.safe_area";
 constexpr const char* antialiasing = "sonar.video.antialiasing";
 constexpr const char* upscale = "sonar.video.upscale";
 constexpr const char* sharpen = "sonar.video.sharpen";
@@ -134,10 +133,6 @@ constexpr int64_t max_frame_limit = 1000;
 constexpr int64_t max_render_scale = 16; // sl_render_set_scale's
 constexpr int64_t min_ui_scale = 50;     // sl_render_set_ui_scale's, in percent
 constexpr int64_t max_ui_scale = 100;
-// sonar.video.safe_area's choices, read by name (read_safe_area).
-constexpr const char* safe_area_names[] = {"frame", "16x9", "21x9", "display"};
-constexpr uint32_t safe_area_count = std::size(safe_area_names);
-constexpr uint32_t safe_area_default = 1;
 // The picture's choices, read by name (read_choice): each list is its enum's values in order, the first its default.
 constexpr const char* antialiasing_names[] = {"off", "smaa", "smaa_ultra"};
 constexpr const char* upscale_names[] = {"bilinear", "point", "sharp_bilinear", "area", "bicubic", "fsr1"};
@@ -343,13 +338,6 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         if (result != SL_OK)
             return result;
     }
-    if (!sl_settings_find(video_key::safe_area).id) {
-        const sl_result result =
-            register_choice(video_key::safe_area, "HUD safe area", safe_area_names, safe_area_count, safe_area_default,
-                            "How far toward the sides of a wide display the HUD's edges go");
-        if (result != SL_OK)
-            return result;
-    }
     if (!sl_settings_find(video_key::antialiasing).id) {
         const sl_result result = register_choice(video_key::antialiasing, "Anti-aliasing", antialiasing_names,
                                                  antialiasing_count, 0, "Smooths edges after the frame is drawn");
@@ -533,36 +521,6 @@ bool override_text(char (&out)[128], const char* key, sl_setting setting, const 
         written = std::snprintf(out, sizeof out, "%s=%" PRId64, key, value);
     }
     return written > 0 && static_cast<size_t>(written) < sizeof out;
-}
-
-// A whole number from 1 to 65535 at *at, which moves past its digits; 0 for anything else.
-uint32_t read_ratio_part(const char** at) {
-    const char* const first = *at;
-    uint32_t value = 0;
-    while (**at >= '0' && **at <= '9' && value <= 0xFFFF)
-        value = value * 10 + static_cast<uint32_t>(*(*at)++ - '0');
-    return *at != first && value <= 0xFFFF ? value : 0;
-}
-
-// sonar.video.safe_area's chosen name as an aspect ratio, as WindowSystem::Followed has it: `frame` the logical
-// frame, 0 : 1; `<width>x<height>`, each a whole number from 1 to 65535, that ratio; and `display`, as any other
-// name, the display, 0 : 0. A port that registered the setting first may list other ratios.
-void read_safe_area(const char* name, uint32_t* width, uint32_t* height) {
-    *width = *height = 0;
-    if (!name)
-        return;
-    if (!std::strcmp(name, "frame")) {
-        *height = 1;
-        return;
-    }
-    const uint32_t w = read_ratio_part(&name);
-    if (!w || *name++ != 'x')
-        return;
-    const uint32_t h = read_ratio_part(&name);
-    if (!h || *name)
-        return;
-    *width = w;
-    *height = h;
 }
 
 // A picture setting's chosen name as its place in `names`, the mode's value: 0, the list's first, for a name that
@@ -1313,8 +1271,7 @@ void WindowSystem::video_changed(sl_setting setting) {
     else if (same(setting, sl_settings_find(video_key::widescreen)) ||
              same(setting, sl_settings_find(video_key::render_scale)) ||
              same(setting, sl_settings_find(video_key::dynamic_resolution)) ||
-             same(setting, sl_settings_find(video_key::ui_scale)) ||
-             same(setting, sl_settings_find(video_key::safe_area)))
+             same(setting, sl_settings_find(video_key::ui_scale)))
         apply_video_resolution();
     else if (same(setting, sl_settings_find(video_key::antialiasing)) ||
              same(setting, sl_settings_find(video_key::upscale)) ||
@@ -1454,13 +1411,8 @@ void WindowSystem::apply_video_resolution() {
     const sl_setting dynamic = sl_settings_find(video_key::dynamic_resolution);
     dynamic_resolution_ = dynamic.id && sl_settings_get_bool(dynamic) != 0;
     const sl_setting ui = sl_settings_find(video_key::ui_scale);
-    const sl_setting safe = sl_settings_find(video_key::safe_area);
     ui_scale_ = ui.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(ui), min_ui_scale, max_ui_scale))
                       : max_ui_scale;
-    // By its name, so a port's own list of ratios is read as well.
-    read_safe_area(safe.id ? sl_settings_choice_name(safe, sl_settings_get_choice(safe))
-                           : safe_area_names[safe_area_default],
-                   &safe_width_, &safe_height_);
 }
 
 void WindowSystem::apply_video_picture() {
@@ -1554,8 +1506,6 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.widescreen = widescreen_;
         followed_.render_scale = render_scale_;
         followed_.ui_scale = ui_scale_;
-        followed_.safe_width = safe_width_;
-        followed_.safe_height = safe_height_;
         followed_.post = post_;
         followed_.supersampling = supersampling_;
         followed_.samples = samples_;

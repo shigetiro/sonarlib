@@ -397,11 +397,6 @@ sl_result sl_render_set_ui_scale(uint32_t percent) {
     return r ? r->set_ui_scale(percent) : SL_ERROR_NOT_INITIALIZED;
 }
 
-sl_result sl_render_set_safe_area(uint32_t width, uint32_t height) {
-    Use r;
-    return r ? r->set_safe_area(width, height) : SL_ERROR_NOT_INITIALIZED;
-}
-
 sl_result sl_render_set_post(const sl_post_desc* post) {
     Use r;
     return r ? r->set_post(post) : SL_ERROR_NOT_INITIALIZED;

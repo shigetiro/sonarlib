@@ -1348,11 +1348,9 @@ TEST_CASE("gpu window: dynamic resolution times a window not bound once a presen
 TEST_CASE("gpu window: the 2D follows the settings") {
     Library lib;
     Library::start_render_at(640, 480);
-    const sl_window window = virtual_window(1120, 480); // 21:9: 1120 columns, a window pixel each
+    const sl_window window = virtual_window(640, 480); // 4:3: the game's 640 columns, a window pixel each
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
-    const sl_setting safe = sl_settings_find("sonar.video.safe_area");
     const sl_setting ui_scale = sl_settings_find("sonar.video.ui_scale");
-    REQUIRE(safe.id != 0);
     REQUIRE(ui_scale.id != 0);
     REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.render_scale"), 1), SL_OK);
     const sl_material material = opaque();
@@ -1398,50 +1396,74 @@ TEST_CASE("gpu window: the 2D follows the settings") {
         return count;
     };
     // What the window shows, the main target's rectangle and the layer's each in its box, and the sink's layout.
-    const auto check = [&](uint32_t width, Box main_at, Box layer_at, uint32_t safe_columns, uint32_t scale) {
+    const auto check = [&](uint32_t width, Box main_at, Box layer_at, uint32_t scale) {
         const Pixels p(window, width, 480);
         CHECK_EQ(misplaced(p, width, {0, 0, 255, 255}, main_at), 0u);
         CHECK_EQ(misplaced(p, width, {0, 255, 0, 255}, layer_at), 0u);
         sl_target_layout layout{};
         REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
         CHECK_EQ(layout.added_columns, width - 640);
-        CHECK_EQ(layout.safe_columns, safe_columns);
         CHECK_EQ(layout.ui_scale, scale);
     };
 
-    // The settings' defaults: a 16:9 safe area, the columns 133 to 987, at the game's size.
+    // At 4:3 the console's places, at the game's size; at 16:9 and 21:9, from the present that shows each size,
+    // against the window's right edge.
     pass();
-    check(1120, {907, 420, 987, 480}, {907, 300, 987, 360}, 854, 100);
-
-    // Changed, they are the next frame's: nothing moves before its present, and then both stand at half size
-    // against the display's edge and the bottom row.
-    REQUIRE_EQ(sl_settings_set_text(safe, "display"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_int(ui_scale, 50), SL_OK);
-    check(1120, {907, 420, 987, 480}, {907, 300, 987, 360}, 854, 100);
-    pass();
-    check(1120, {1080, 450, 1120, 480}, {1080, 390, 1120, 420}, 1120, 50);
-
-    // A resize places them again in the present that shows it.
+    check(640, {560, 420, 640, 480}, {560, 300, 640, 360}, 100);
     REQUIRE_EQ(sl_window_set_size(window, 854, 480), SL_OK);
     pass();
-    check(854, {814, 450, 854, 480}, {814, 390, 854, 420}, 854, 50);
+    check(854, {774, 420, 854, 480}, {774, 300, 854, 360}, 100);
+    REQUIRE_EQ(sl_window_set_size(window, 1120, 480), SL_OK);
+    pass();
+    check(1120, {1040, 420, 1120, 480}, {1040, 300, 1120, 360}, 100);
 
-    // While it follows the window the sink refuses the calls, and with the window gone it keeps what it followed
-    // last until they ask again.
+    // The scale changed is the next frame's: nothing moves before its present, and then both stand at half size
+    // against the window's edge and the bottom row, at each size again.
+    REQUIRE_EQ(sl_settings_set_int(ui_scale, 50), SL_OK);
+    check(1120, {1040, 420, 1120, 480}, {1040, 300, 1120, 360}, 100);
+    pass();
+    check(1120, {1080, 450, 1120, 480}, {1080, 390, 1120, 420}, 50);
+    REQUIRE_EQ(sl_window_set_size(window, 854, 480), SL_OK);
+    pass();
+    check(854, {814, 450, 854, 480}, {814, 390, 854, 420}, 50);
+    REQUIRE_EQ(sl_window_set_size(window, 640, 480), SL_OK);
+    pass();
+    check(640, {600, 450, 640, 480}, {600, 390, 640, 420}, 50);
+
+    // The developer's maximized window, 2560 x 1369: 898 columns, each window pixel 2.85 of the frame's, the main
+    // target's rectangle in the window's bottom right corner, by pixels clear of its edges' filtering.
+    REQUIRE_EQ(sl_window_set_size(window, 2560, 1369), SL_OK);
+    const auto corner = [&](uint32_t inside_x, uint32_t inside_y, uint32_t outside_x, uint32_t outside_y) {
+        const Pixels p(window, 2560, 1369);
+        const Rgba blue{0, 0, 255, 255};
+        CHECK(near(p.at(2559, 1360), blue));
+        CHECK(near(p.at(inside_x, inside_y), blue));
+        CHECK(!near(p.at(outside_x, 1360), blue));
+        CHECK(!near(p.at(2559, outside_y), blue));
+        sl_target_layout layout{};
+        REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+        CHECK_EQ(layout.added_columns, 258u);
+    };
+    pass();
+    corner(2452, 1290, 2440, 1278); // the columns 858 to 898 and the rows 450 to 480: x 2446 on, y 1283 on
+    REQUIRE_EQ(sl_settings_set_int(ui_scale, 100), SL_OK);
+    pass();
+    corner(2340, 1210, 2326, 1190); // the columns 818 to 898 and the rows 420 to 480: x 2332 on, y 1197 on
+
+    // While it follows the window the sink refuses the call, and with the window gone it keeps what it followed
+    // last until a port asks again.
+    REQUIRE_EQ(sl_settings_set_int(ui_scale, 50), SL_OK);
+    pass();
     CHECK_EQ(sl_render_set_ui_scale(100), SL_ERROR_BUSY);
-    CHECK_EQ(sl_render_set_safe_area(16, 9), SL_ERROR_BUSY);
     sl_window_destroy(window);
     pass(false);
     sl_target_layout layout{};
     REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
-    CHECK_EQ(layout.added_columns, 214u);
-    CHECK_EQ(layout.safe_columns, 854u);
+    CHECK_EQ(layout.added_columns, 258u);
     CHECK_EQ(layout.ui_scale, 50u);
     CHECK_EQ(sl_render_set_ui_scale(100), SL_OK);
-    CHECK_EQ(sl_render_set_safe_area(4, 3), SL_OK);
     pass(false);
     REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
-    CHECK_EQ(layout.safe_columns, 640u);
     CHECK_EQ(layout.ui_scale, 100u);
 }
 

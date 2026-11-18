@@ -406,8 +406,7 @@ The library's settings so far, each registered by the call that binds it, which 
 | `sonar.video.interpolation` | on, off: each frame presented once, at alpha 1 ([time-and-interpolation.md](time-and-interpolation.md), Presentation and pacing) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.widescreen` | on, off: the console's 4:3, with bars at the sides ([rendering.md](rendering.md), Logical coordinates, resolution and widescreen) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.render_scale` | 0 to 16: 0 follows the window's size, 1 is the console's resolution | next presented frame | `sl_window_settings_bind` |
-| `sonar.video.ui_scale` | 50 to 100 percent: the size of menus, text and HUD, 100 the game's own ([rendering.md](rendering.md), UI scale and safe area) | next presented frame | `sl_window_settings_bind` |
-| `sonar.video.safe_area` | frame, 16x9, 21x9, display: how far toward the sides of a wide display the HUD's edges go, frame the console's places | next presented frame | `sl_window_settings_bind` |
+| `sonar.video.ui_scale` | 50 to 100 percent: the size of menus, text and HUD, 100 the game's own ([rendering.md](rendering.md), UI scale) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.antialiasing` | off, smaa, smaa_ultra: smooths edges after the frame is drawn ([rendering.md](rendering.md), Post-processing and upscaling) | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.upscale` | bilinear, point, sharp_bilinear, area, bicubic, fsr1: how the frame is scaled to the window's size | next presented frame | `sl_window_settings_bind` |
 | `sonar.video.sharpen` | off, rcas: sharpens the frame after it is scaled | next presented frame | `sl_window_settings_bind` |

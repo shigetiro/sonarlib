@@ -1539,7 +1539,6 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
     sl_result set_ui_scale(uint32_t percent) override;
-    sl_result set_safe_area(uint32_t width, uint32_t height) override;
     // While the target follows a window, its settings choose the chain (present()). A chain set here averages
     // nothing down: supersampling is a followed window's.
     sl_result set_post(const sl_post_desc& post) override {
@@ -2079,9 +2078,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return windows && windows->followed(nullptr);
     }
     // The display as the latest present left it, for a view's place (render/place.hpp), at a UI scale.
-    Display display(uint32_t ui_scale) const { return {width_, height_, display_width_, safe_columns_, ui_scale}; }
-    // Where a view lands on the display, by its anchor: at its size, or for a view of the game's 2D at the UI scale
-    // within the safe area, or stretched, its columns display_width_ / width_ as wide; a stretched view's draws
+    Display display(uint32_t ui_scale) const { return {width_, height_, display_width_, ui_scale}; }
+    // Where a view lands on the display, by its anchor: at its size, or for a view of the game's 2D at the UI scale,
+    // or stretched, its columns display_width_ / width_ as wide; a stretched view's draws
     // then move by their own anchors (column_place()).
     Place place(const sl_view_desc& view) const {
         return render::place(display(ui_scale_), raw(view.anchor), (view.flags & SL_VIEW_2D) != 0);
@@ -2185,10 +2184,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Draws the 2D layer's views of the frame presented last into a window's image, at its resolution, where the
     // main target is letterboxed. Main thread.
     void draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height);
-    // Where a draw in a stretched view of a viewport lands in the widened view: x shrinks by width_ / display_width_
-    // and moves by the draw's anchor, and a left or right draw takes the safe area and the UI scale
-    // (render/place.hpp, draw_place). apply_columns() turns a clip-space matrix into the place's.
-    DrawPlace column_place(uint32_t anchor, const sl_viewport& viewport) const;
+    // Where a draw in a stretched view lands in the widened view: x shrinks by width_ / display_width_ and moves by
+    // the draw's anchor, and a left or right draw takes the UI scale (render/place.hpp, draw_place).
+    // apply_columns() turns a clip-space matrix into the place's.
+    DrawPlace column_place(uint32_t anchor) const { return draw_place(display(ui_scale_), anchor); }
     static void apply_columns(Mat44& clip, const DrawPlace& to);
     // A plain draw's fragment block from its batch's prepared one, with a blended draw's color in place of it.
     static DrawUniforms plain_block(const PreparedDraws& prepared, uint32_t uniforms, const sl_draw_desc* blended);
@@ -2221,17 +2220,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Publishes the layout and the target's size for sl_render_get_target_layout and sl_render_get_target_size.
     // Main thread.
     void store_layout() {
-        const sl_target_layout layout{width_,
-                                      height_,
-                                      display_width_ - width_,
-                                      scale_,
-                                      safe_columns_,
-                                      ui_scale_,
-                                      draw_scale_,
-                                      drawn_width(draw_scale_),
-                                      drawn_height(draw_scale_),
-                                      target_width_,
-                                      target_height_};
+        const sl_target_layout layout{width_,        height_,       display_width_ - width_,  scale_,
+                                      ui_scale_,     draw_scale_,   drawn_width(draw_scale_), drawn_height(draw_scale_),
+                                      target_width_, target_height_};
         const std::lock_guard<std::mutex> lock(layout_mutex_);
         layout_ = layout;
     }
@@ -2326,14 +2317,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The layout and the target's size as store_layout published them, for any thread.
     mutable std::mutex layout_mutex_;
     sl_target_layout layout_{};
-    // The game's 2D, as the latest present placed it: the safe area's logical columns, width_ to display_width_,
-    // and the UI scale in percent.
-    uint32_t safe_columns_ = 0;
+    // The game's 2D's UI scale in percent, as the latest present placed it.
     uint32_t ui_scale_ = max_ui_scale;
-    // What the next present takes for them: sl_render_set_ui_scale's and sl_render_set_safe_area's, or the last a
-    // followed window gave. The safe area as an aspect ratio, 0 : 0 for the display.
+    // What the next present takes for it: sl_render_set_ui_scale's, or the last a followed window gave.
     uint32_t asked_ui_scale_ = max_ui_scale;
-    uint32_t asked_safe_width_ = 0, asked_safe_height_ = 0;
     // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
     // call, or what the target last followed.
     std::atomic<uint32_t> shown_columns_{0};
@@ -2639,8 +2626,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint64_t serial = 0, previous_serial = 0;
         uint64_t generation = 0; // pair_generation_
         Mapping map;
-        uint32_t width = 0, height = 0, display_width = 0, safe_columns = 0, ui_scale = 0, draw_scale = 0, scale = 0,
-                 ceiling = 0, target_width = 0, target_height = 0;
+        uint32_t width = 0, height = 0, display_width = 0, ui_scale = 0, draw_scale = 0, scale = 0, ceiling = 0,
+                 target_width = 0, target_height = 0;
         uint32_t view_count = 0;
         uint8_t format = 0; // 0: the main target; else the window's, for the 2D layer
         bool motion = false;
@@ -2964,7 +2951,6 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     target_height_ = height_ * scale_;
     ceiling_ = draw_scale_floor * scale_;
     draw_scale_ = drawn_scale_ = ceiling_;
-    safe_columns_ = display_width_;
     store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
@@ -5399,16 +5385,6 @@ sl_result GpuSink::set_ui_scale(uint32_t percent) {
     return SL_OK;
 }
 
-sl_result GpuSink::set_safe_area(uint32_t width, uint32_t height) {
-    if (following())
-        return SL_ERROR_BUSY;
-    if ((width == 0) != (height == 0))
-        return SL_ERROR_INVALID_ARGUMENT;
-    asked_safe_width_ = width;
-    asked_safe_height_ = height;
-    return SL_OK;
-}
-
 uint32_t GpuSink::window_columns(uint32_t width, uint32_t height, bool widescreen) const {
     const uint64_t asked = widescreen ? display_width(width_, height_, width, height) : width_;
     return static_cast<uint32_t>(std::min<uint64_t>(asked, widest(1)));
@@ -5542,7 +5518,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
     target_height_ = target_height;
     ceiling_ = draw_scale_ceiling(display_width, height_, target_width, target_height);
     drawn_scale_ = ceiling_; // cleared whole
-    // The present that asked for the target publishes its layout, with the safe area this display gives.
+    // The present that asked for the target publishes its layout, with the 2D's place this display gives.
     if (WindowSystem* windows = window_system())
         windows->set_gpu_image(device_, color_, overlay());
     return true;
@@ -5584,13 +5560,6 @@ gpu::Rect GpuSink::columns(const Place& at, const Mapping& map, int64_t x0, int6
                   bottom = map.y0 + (at.row200(y1) * map.y_num + y_den - 1) / y_den;
     return {static_cast<int32_t>(left), static_cast<int32_t>(top), static_cast<int32_t>(right - left),
             static_cast<int32_t>(bottom - top)};
-}
-
-DrawPlace GpuSink::column_place(uint32_t anchor, const sl_viewport& viewport) const {
-    // A view with no viewport of its own has the logical frame (view_area()).
-    const bool whole = !(viewport.width > 0.0f && viewport.height > 0.0f);
-    return draw_place(display(ui_scale_), anchor, whole ? 0.0f : viewport.x,
-                      whole ? static_cast<float>(width_) : viewport.width);
 }
 
 void GpuSink::apply_columns(Mat44& clip, const DrawPlace& to) {
@@ -5638,7 +5607,6 @@ GpuSink::PairKey GpuSink::pair_key(const sl_resolved_frame& frame, const Mapping
     k.width = width_;
     k.height = height_;
     k.display_width = display_width_;
-    k.safe_columns = safe_columns_;
     k.ui_scale = ui_scale_;
     k.draw_scale = draw_scale_;
     k.scale = scale_;
@@ -6238,12 +6206,8 @@ void GpuSink::fit_target() {
     target_bgra.store(color_format_ == gpu::Format::bgra8_unorm, std::memory_order_relaxed);
     if (followed) { // what the target keeps, and widening() gives, once the window is gone
         shown_columns_.store(display_width_, std::memory_order_release);
-        // The window's settings decide the 2D's scale and safe area too, which the sink keeps the same way. The
-        // window system does not know the logical size, so it asks for the frame as 0 : 1.
+        // The window's settings decide the 2D's scale too, which the sink keeps the same way.
         asked_ui_scale_ = std::clamp(window.ui_scale, min_ui_scale, max_ui_scale);
-        const bool logical = !window.safe_width && window.safe_height;
-        asked_safe_width_ = logical ? width_ : window.safe_width;
-        asked_safe_height_ = logical ? height_ : window.safe_height;
         // And the post chain, with the average a supersampled target is shown through, from each window's next
         // present: the chain is kept the same way.
         if (post_)
@@ -6255,7 +6219,6 @@ void GpuSink::fit_target() {
     pending_scale_ = pending_display_ = pending_samples_ = 0;
     // The 2D's place for this present and the windows' layers after it, on the display the target has now.
     ui_scale_ = asked_ui_scale_;
-    safe_columns_ = safe_columns(width_, height_, display_width_, asked_safe_width_, asked_safe_height_);
     fit_draw_scale(followed, window);
     store_layout();
     if (rescaled_.load(std::memory_order_acquire) || replaced_any_.load(std::memory_order_relaxed)) {
@@ -6741,7 +6704,7 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     const ViewArea area = view_area(view, m.map);
     Mat44 projection = view.camera.projection;
     if (area.at.stretched)
-        apply_columns(projection, column_place(SL_ANCHOR_CENTER, view.viewport));
+        apply_columns(projection, column_place(SL_ANCHOR_CENTER));
     const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor), area.viewport, projection};
     // The depth it reads: the main depth at one sample, else its resolved color; neither, no occlusion.
     gpu::Texture* const depth =
@@ -7163,7 +7126,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         };
         // Where a draw lands in a stretched view, by its anchor; stretched itself in any other.
         const auto place_of = [&](const sl_draw_desc& d) {
-            return at.stretched ? column_place(raw(d.anchor), view.viewport) : DrawPlace{true};
+            return at.stretched ? column_place(raw(d.anchor)) : DrawPlace{true};
         };
         // An operation that writes a draw's matrices at a place.
         const auto placed_op = [&](uint32_t kind, uint32_t flags, uint32_t row, uint32_t x, const DrawPlace& to) {

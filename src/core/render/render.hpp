@@ -222,7 +222,6 @@ class Renderer {
     void hold_exact_materials(bool hold) { sink_->hold_exact_materials(hold); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }
     sl_result set_ui_scale(uint32_t percent) { return sink_->set_ui_scale(percent); }
-    sl_result set_safe_area(uint32_t width, uint32_t height) { return sink_->set_safe_area(width, height); }
     sl_result set_post(const sl_post_desc* post) {
         if (post && !valid_post(*post))
             return SL_ERROR_INVALID_ARGUMENT;

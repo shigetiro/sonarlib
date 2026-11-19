@@ -54,6 +54,11 @@ static_assert(sizeof(sl_particle) == 48 && offsetof(sl_particle, position) == 8 
               offsetof(sl_particle, rotation) == 20 && offsetof(sl_particle, size) == 24 &&
               offsetof(sl_particle, color) == 32);
 
+// The presenter's blends of a transform between ticks (resolve.cpp; time-and-interpolation.md, Model): element by
+// element; and translation and scale lerped, rotation slerped, each side's its blend_rotation.
+sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t);
+Mat34 blend_trs(const Trs& a, const Trs& b, float t);
+
 struct XformRecord {
     sl_mat34 world;
     uint64_t id; // 0: none
@@ -99,6 +104,21 @@ struct DrawClass {
     uint16_t pad;
     uint32_t flags; // SL_DRAW_*: STATIC to REFLECTIVE found, ORDER_INDEPENDENT the draw's
     uint32_t rule;  // the rule's index + 1 in the rules loaded; 0: none
+};
+
+// A light's color packed as light_color_set | 0xRRGGBB; 0 for none.
+constexpr uint32_t light_color_set = 1u << 24;
+
+// The lights a frame's draws give that it keeps: the nearest.
+constexpr uint32_t max_given_lights = 256;
+
+// A light a draw gives (SL_DRAW_GIVES_LIGHT, lights.hpp), while the GPU sink adds lights.
+struct FrameLight {
+    uint32_t draw;   // its draw's index
+    uint32_t xform;  // its draw's first transform, as an index in xforms; UINT32_MAX for none, the identity
+    float center[3]; // its mesh's box's center, in the mesh's units
+    float reach;     // in the world's units
+    float color[3];  // 0 to 255
 };
 
 } // namespace sonar::render
@@ -195,6 +215,9 @@ struct sl_frame {
     // Per draw while the scene's classes are wanted, after the sink's checks: their class, flags and reason (the
     // draws of a hidden class then refused in draw_ok); empty, its memory freed, while they are not.
     sonar::Vector<sonar::render::DrawClass> classes;
+    // While the GPU sink adds lights (SL_LIGHTING_ADDED), after the classes: the lights the draws give, the 256
+    // nearest to the camera of the first view of the world, by their distance then draw; empty otherwise.
+    sonar::Vector<sonar::render::FrameLight> given_lights;
     sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;

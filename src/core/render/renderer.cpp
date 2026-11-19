@@ -1,5 +1,6 @@
 #include "render/capture.hpp"
 #include "render/gpu_sink.hpp"
+#include "render/lights.hpp"
 #include "render/null_sink.hpp"
 #include "render/render.hpp"
 #include "render/valid_combiner.hpp"
@@ -721,6 +722,9 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     copy_name(t.name, desc.debug_name);
     if (capture_frames_)
         t.hash = texture_hash(t, desc.data);
+    // Its means, from which a draw that gives light without a rule's color finds the color it shows (lights.hpp).
+    t.mean_alpha = 0;
+    t.mean_color = classes_wanted(classes_want_lights) ? texture_mean(t, desc.data, &t.mean_alpha) : 0;
     // A pack's entry counts only while its packs are in use, and never for a copy target (sl_texture_desc.pack).
     t.pack = 0;
     if (const uint32_t generation = texture_pack_generation();
@@ -1523,6 +1527,8 @@ sl_result Renderer::submit(Frame* frame) {
     // The scene's classes, while wanted: after the capture and the hash, which keep a hidden class's draws, and before
     // a worker derives the rest, which then passes them by as every sink does.
     classes_.submit(*frame, resources_, capture_frames_);
+    if (!frame->classes.empty())
+        sink_->classified(*frame);
     jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
     // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs

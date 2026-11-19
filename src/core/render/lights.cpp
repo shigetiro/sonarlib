@@ -1,0 +1,524 @@
+#include "render/lights.hpp"
+
+#include "render/texture_convert.hpp"
+
+#include <sonar/base/math.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+
+namespace sonar::render {
+namespace {
+
+constexpr uint32_t mean_samples = 4096; // texels a mean is sampled over
+constexpr uint32_t mean_blocks = 256;   // a BC texture's 4 x 4 blocks, as many texels
+constexpr float cell_margin = 1e-3f;    // a light's cells widened by this much of a cell, for the GPU's rounding
+constexpr float min_w = 1e-6f;          // as the fragment programs clamp w
+constexpr int max_root_depth = 8;       // joints of joints followed to their roots
+constexpr uint32_t none = UINT32_MAX;
+
+struct MeanSum {
+    double rgb[3] = {};
+    double weight = 0.0;
+    uint64_t count = 0;
+    void add(const uint8_t* c) {
+        const double a = c[3];
+        for (int k = 0; k < 3; ++k)
+            rgb[k] += c[k] * a;
+        weight += a;
+        ++count;
+    }
+};
+
+// The presented matrix of current transform i, blended from previous as resolve.cpp blends it.
+Mat34 presented(const Frame& cur, const Frame* prev, const Pairing& pairing, uint32_t i, float t, int depth) {
+    const XformRecord& b = cur.xforms[i];
+    const uint32_t p = prev && pairing.match ? pairing.match[i] : none;
+    if (p == none || p >= prev->xform_count || t >= 1.0f)
+        return Mat34(b.world);
+    if (t <= 0.0f)
+        return Mat34(prev->xforms[p].world);
+    if (b.flags & SL_XF_LERP) {
+        sl_mat34 before = prev->xforms[p].world;
+        for (uint32_t k = 0; k < pairing.shift_count; ++k) {
+            if (pairing.shifts[k].xform == i) {
+                before.m[0][3] += pairing.shifts[k].s;
+                before.m[1][3] += pairing.shifts[k].t;
+            }
+        }
+        return Mat34(lerp_elements(before, b.world, t));
+    }
+    if (pairing.relative && pairing.relative[i] && b.root >= 1 && b.root - 1 < i && depth < max_root_depth)
+        return presented(cur, prev, pairing, b.root - 1, t, depth + 1) * blend_trs(prev->local[p], cur.local[i], t);
+    return blend_trs(prev->trs[p], cur.trs[i], t);
+}
+
+// The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false
+// unless it is a perspective one with a near distance above 0. A far that is not past near, as an infinite one,
+// is taken as 65536 times near.
+bool depth_range(const sl_mat44& projection, float* near, float* far) {
+    const auto& m = projection.m;
+    if (m[3][2] == 0.0f || m[2][2] == 0.0f)
+        return false;
+    const float zn = -m[2][3] / m[2][2];
+    const float n = m[3][2] * zn + m[3][3];
+    if (!std::isfinite(n) || !(n > 0.0f))
+        return false;
+    float f = INFINITY;
+    if (m[2][2] != m[3][2])
+        f = m[3][2] * ((m[3][3] - m[2][3]) / (m[2][2] - m[3][2])) + m[3][3];
+    if (!std::isfinite(f) || !(f > n))
+        f = n * 65536.0f;
+    *near = n;
+    *far = f;
+    return true;
+}
+
+float dot4(const float (&a)[4], const float (&e)[3]) { return a[0] * e[0] + a[1] * e[1] + a[2] * e[2] + a[3]; }
+
+// A cell coordinate's range, inclusive, of a span from lo to hi in cells, widened by the margin and clamped to
+// the n cells; NaN spans take them all.
+void cell_span(float lo, float hi, uint32_t n, uint16_t* first, uint16_t* last) {
+    const float top = static_cast<float>(n - 1);
+    if (!(lo == lo) || !(hi == hi)) { // NaN
+        *first = 0, *last = static_cast<uint16_t>(n - 1);
+        return;
+    }
+    *first = static_cast<uint16_t>(std::floor(std::clamp(lo - cell_margin, 0.0f, top)));
+    *last = static_cast<uint16_t>(std::floor(std::clamp(hi + cell_margin, 0.0f, top)));
+}
+
+} // namespace
+
+uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha) {
+    *alpha = 0;
+    if (!data || t.width == 0 || t.height == 0)
+        return 0;
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    const uint32_t w = t.width, h = t.height;
+    MeanSum sum;
+    switch (t.format) {
+    case SL_TEXTURE_RGBA8:
+    case SL_TEXTURE_R8:
+    case SL_TEXTURE_RG8:
+    case SL_TEXTURE_RGB565: {
+        const uint64_t texels = uint64_t{w} * h;
+        const uint64_t samples = std::min<uint64_t>(texels, mean_samples);
+        const uint64_t step = texels > mean_samples ? texels / mean_samples : 1;
+        for (uint64_t k = 0; k < samples; ++k) {
+            const uint64_t i = k * step;
+            uint8_t c[4];
+            if (t.format == SL_TEXTURE_RGBA8) {
+                std::memcpy(c, bytes + i * 4, 4);
+            } else if (t.format == SL_TEXTURE_R8) {
+                c[0] = c[1] = c[2] = c[3] = bytes[i];
+            } else if (t.format == SL_TEXTURE_RG8) {
+                c[0] = c[1] = c[2] = bytes[i * 2];
+                c[3] = bytes[i * 2 + 1];
+            } else {
+                rgb565_to_rgba8(bytes + i * 2, 1, 1, c);
+            }
+            sum.add(c);
+        }
+        break;
+    }
+    case SL_TEXTURE_BC1:
+    case SL_TEXTURE_BC2:
+    case SL_TEXTURE_BC3: {
+        const uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
+        const uint64_t blocks = uint64_t{bx} * by;
+        const uint64_t samples = std::min<uint64_t>(blocks, mean_blocks);
+        const uint64_t step = blocks > mean_blocks ? blocks / mean_blocks : 1;
+        const uint32_t block_bytes = t.format == SL_TEXTURE_BC1 ? 8 : 16;
+        for (uint64_t k = 0; k < samples; ++k) {
+            const uint64_t b = k * step;
+            const uint8_t* block = bytes + b * block_bytes;
+            uint8_t texels[64];
+            if (t.format == SL_TEXTURE_BC1)
+                bc1_to_rgba8(block, 4, 4, texels);
+            else if (t.format == SL_TEXTURE_BC2)
+                bc2_to_rgba8(block, 4, 4, texels);
+            else
+                bc3_to_rgba8(block, 4, 4, texels);
+            const uint32_t x0 = static_cast<uint32_t>(b % bx) * 4, y0 = static_cast<uint32_t>(b / bx) * 4;
+            for (uint32_t y = 0; y < 4 && y0 + y < h; ++y)
+                for (uint32_t x = 0; x < 4 && x0 + x < w; ++x)
+                    sum.add(texels + (y * 4 + x) * 4);
+        }
+        break;
+    }
+    default: return 0; // BC7: no decoder of its own
+    }
+    if (sum.count == 0)
+        return 0;
+    *alpha = static_cast<uint8_t>(std::clamp(std::round(sum.weight / static_cast<double>(sum.count)), 0.0, 255.0));
+    uint32_t packed = light_color_set;
+    for (int k = 0; k < 3 && sum.weight > 0.0; ++k) {
+        const double v = std::clamp(std::round(sum.rgb[k] / sum.weight), 0.0, 255.0);
+        packed |= static_cast<uint32_t>(v) << (16 - 8 * k);
+    }
+    return packed;
+}
+
+uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count) {
+    const auto unit = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+    // Texture t's means, 0 to 1, or false for none; one the draw does not bind reads 1.
+    const auto mean = [&](uint32_t t, float (&out)[4]) {
+        out[0] = out[1] = out[2] = out[3] = 1.0f;
+        if (t >= count)
+            return true;
+        if (!means[t].known)
+            return false;
+        for (int k = 0; k < 3; ++k)
+            out[k] = unit(means[t].rgb[k] / 255.0f);
+        out[3] = unit(means[t].alpha / 255.0f);
+        return true;
+    };
+    float shown[4];
+    if (!material.has_combiner) {
+        float tex[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        if (count > 0 && !mean(0, tex))
+            return 0;
+        const float color[4] = {d.color.x, d.color.y, d.color.z, d.color.w};
+        for (int k = 0; k < 4; ++k)
+            shown[k] = unit(color[k]) * tex[k];
+    } else {
+        const sl_combiner_desc& c = material.combiner;
+        const sl_combiner_params* p = d.combiner_params;
+        float reg[4][4], konst[4][4];
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k) {
+                reg[r][k] = p ? static_cast<float>(p->registers[r][k]) / 255.0f : 0.0f;
+                konst[r][k] = p ? unit(static_cast<float>(p->konst[r][k] & 255) / 255.0f) : 0.0f;
+            }
+        const auto swapped = [&](float (&v)[4], uint32_t table) {
+            const float in[4] = {v[0], v[1], v[2], v[3]};
+            for (int k = 0; k < 4; ++k)
+                v[k] = in[c.swap[table & 3][k] & 3];
+        };
+        // 255, 223, 191, 159, 128, 96, 64 and 32 over 255, for selections 0 to 7.
+        const auto fraction = [](uint32_t sel) {
+            return static_cast<float>(sel < 4 ? 255 - 32 * static_cast<int>(sel) : 32 * (8 - static_cast<int>(sel))) /
+                   255.0f;
+        };
+        uint32_t color_dest = 0, alpha_dest = 0;
+        const uint32_t stages = std::min<uint32_t>(c.stage_count, SL_COMBINER_MAX_STAGES);
+        for (uint32_t i = 0; i < stages; ++i) {
+            const sl_combiner_stage& s = c.stages[i];
+            float tex[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            if (s.texture != SL_COMBINER_NO_TEXTURE) {
+                if (!mean(s.texture, tex))
+                    return 0;
+                swapped(tex, s.tex_swap);
+            }
+            const float ras_level = s.channel == SL_COLOR0A0 || s.channel == SL_COLOR1A1 ? 1.0f : 0.0f;
+            float kc[3], ka;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t sel = s.konst_color;
+                kc[k] = sel < 8    ? fraction(sel)
+                        : sel < 12 ? 0.0f
+                        : sel < 16 ? konst[sel - 12][k]
+                                   : konst[sel & 3][(sel - 16) >> 2];
+            }
+            ka = s.konst_alpha < 8    ? fraction(s.konst_alpha)
+                 : s.konst_alpha < 16 ? 0.0f
+                                      : konst[s.konst_alpha & 3][(s.konst_alpha - 16) >> 2];
+            // Input sel of a color unit in channel k, or of an alpha unit; a, b and c in 0 to 1.
+            const auto color_in = [&](uint32_t sel, int k, bool abc) {
+                float v;
+                if (sel < 8)
+                    v = reg[sel >> 1][(sel & 1) ? 3 : k];
+                else
+                    switch (sel) {
+                    case SL_CC_TEXC: v = tex[k]; break;
+                    case SL_CC_TEXA: v = tex[3]; break;
+                    case SL_CC_RASC:
+                    case SL_CC_RASA: v = ras_level; break;
+                    case SL_CC_ONE: v = 1.0f; break;
+                    case SL_CC_HALF: v = 128.0f / 255.0f; break;
+                    case SL_CC_KONST: v = kc[k]; break;
+                    default: v = 0.0f; break;
+                    }
+                return abc ? unit(v) : v;
+            };
+            const auto alpha_in = [&](uint32_t sel, bool abc) {
+                float v;
+                if (sel < 4)
+                    v = reg[sel][3];
+                else
+                    v = sel == SL_CA_TEXA ? tex[3] : sel == SL_CA_RASA ? ras_level : sel == SL_CA_KONST ? ka : 0.0f;
+                return abc ? unit(v) : v;
+            };
+            // d + lerp(a, b, c) or d - lerp(a, b, c) with the bias and scale, or d plus c where a comparison holds.
+            const auto regular = [](float a, float b, float cc, float dd, const sl_combiner_unit& u) {
+                const float lerp = a + (b - a) * cc;
+                float v = dd + (u.bias == SL_TB_ADDHALF   ? 128.0f / 255.0f
+                                : u.bias == SL_TB_SUBHALF ? -128.0f / 255.0f
+                                                          : 0.0f);
+                v = u.op == SL_TEV_SUB ? v - lerp : v + lerp;
+                return v * (u.scale == SL_CS_SCALE_2    ? 2.0f
+                            : u.scale == SL_CS_SCALE_4  ? 4.0f
+                            : u.scale == SL_CS_DIVIDE_2 ? 0.5f
+                                                        : 1.0f);
+            };
+            const auto close = [](float a, float b) { return std::fabs(a - b) < 0.5f / 255.0f; };
+            // A comparison of the color inputs a and b by red, by green then red, or by blue, green and red.
+            const auto compares = [&](const sl_combiner_unit& u, bool from_alpha) {
+                float a[3], b[3];
+                for (int k = 0; k < 3; ++k) {
+                    a[k] = color_in(from_alpha ? s.color.a : u.a, k, true);
+                    b[k] = color_in(from_alpha ? s.color.b : u.b, k, true);
+                }
+                const int top = u.op <= SL_TEV_COMP_R8_EQ ? 0 : u.op <= SL_TEV_COMP_GR16_EQ ? 1 : 2;
+                const bool equal = (u.op & 1) != 0;
+                for (int k = top; k >= 0; --k)
+                    if (!close(a[k], b[k]))
+                        return !equal && a[k] > b[k];
+                return equal;
+            };
+            const sl_combiner_unit& cu = s.color;
+            float color[3];
+            for (int k = 0; k < 3; ++k) {
+                const float a = color_in(cu.a, k, true), b = color_in(cu.b, k, true), cc = color_in(cu.c, k, true);
+                const float dd = color_in(cu.d, k, false);
+                if (cu.op <= SL_TEV_SUB)
+                    color[k] = regular(a, b, cc, dd, cu);
+                else if (cu.op >= SL_TEV_COMP_RGB8_GT)
+                    color[k] = dd + (((cu.op & 1) ? close(a, b) : a > b + 0.5f / 255.0f) ? cc : 0.0f);
+                else
+                    color[k] = dd + (compares(cu, false) ? cc : 0.0f);
+                color[k] = cu.clamp ? unit(color[k]) : std::clamp(color[k], -1024.0f / 255.0f, 1023.0f / 255.0f);
+            }
+            const sl_combiner_unit& au = s.alpha;
+            const float a = alpha_in(au.a, true), b = alpha_in(au.b, true), cc = alpha_in(au.c, true);
+            const float dd = alpha_in(au.d, false);
+            float alpha;
+            if (au.op <= SL_TEV_SUB)
+                alpha = regular(a, b, cc, dd, au);
+            else if (au.op >= SL_TEV_COMP_A8_GT)
+                alpha = dd + (((au.op & 1) ? close(a, b) : a > b + 0.5f / 255.0f) ? cc : 0.0f);
+            else
+                alpha = dd + (compares(au, true) ? cc : 0.0f);
+            alpha = au.clamp ? unit(alpha) : std::clamp(alpha, -1024.0f / 255.0f, 1023.0f / 255.0f);
+            // Both units read their inputs before either writes.
+            color_dest = cu.dest & 3;
+            alpha_dest = au.dest & 3;
+            for (int k = 0; k < 3; ++k)
+                reg[color_dest][k] = color[k];
+            reg[alpha_dest][3] = alpha;
+        }
+        for (int k = 0; k < 3; ++k)
+            shown[k] = unit(reg[color_dest][k]);
+        shown[3] = unit(reg[alpha_dest][3]);
+        if (c.write != SL_COMBINER_WRITE_VALUE)
+            for (float& v : shown)
+                v = c.write == SL_COMBINER_WRITE_ZERO ? 0.0f : c.write == SL_COMBINER_WRITE_ONES ? 1.0f : 1.0f - v;
+    }
+
+    // The blend's share of the source.
+    float share[3] = {1.0f, 1.0f, 1.0f};
+    if (material.blend == SL_BLEND_ALPHA || material.blend == SL_BLEND_ADD) {
+        share[0] = share[1] = share[2] = shown[3];
+    } else if (material.blend == SL_BLEND_CUSTOM) {
+        const sl_blend_equation& e = material.blend_equation;
+        for (int k = 0; k < 3; ++k) {
+            switch (e.color_op == SL_BLEND_OP_SUBTRACT ? uint32_t{SL_BLEND_FACTOR_ZERO} : uint32_t{e.color_src}) {
+            case SL_BLEND_FACTOR_ZERO: share[k] = 0.0f; break;
+            case SL_BLEND_FACTOR_SRC_COLOR: share[k] = shown[k]; break;
+            case SL_BLEND_FACTOR_INV_SRC_COLOR: share[k] = 1.0f - shown[k]; break;
+            case SL_BLEND_FACTOR_SRC_ALPHA: share[k] = shown[3]; break;
+            case SL_BLEND_FACTOR_INV_SRC_ALPHA: share[k] = 1.0f - shown[3]; break;
+            default: break; // one, or the destination's, which no light knows
+            }
+        }
+    }
+    uint32_t packed = 0;
+    for (int k = 0; k < 3; ++k) {
+        const float v = std::clamp(std::round(shown[k] * share[k] * 255.0f), 0.0f, 255.0f);
+        packed |= static_cast<uint32_t>(v) << (16 - 8 * k);
+    }
+    return packed ? light_color_set | packed : 0;
+}
+
+bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Frame* previous, const Pairing* pairing,
+                  Vector<PlacedLight>& out) {
+    out.clear();
+    if (!out.reserve(current.given_lights.size()))
+        return false;
+    for (const FrameLight& light : current.given_lights) {
+        Mat34 world;
+        if (light.xform < current.xform_count) {
+            if (pairing)
+                world = presented(current, previous, *pairing, light.xform, frame.alpha, 0);
+            else if (light.xform < frame.xform_count)
+                world = Mat34(frame.xforms[light.xform]);
+        }
+        const Vec3 at = transform_point(world, Vec3{light.center[0], light.center[1], light.center[2]});
+        if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z))
+            continue;
+        PlacedLight placed{{at.x, at.y, at.z}, light.reach, {light.color[0], light.color[1], light.color[2]}};
+        (void)out.push_back(placed);
+    }
+    return true;
+}
+
+bool lights_view(const sl_view_desc& view) {
+    float near = 0.0f, far = 0.0f;
+    return view.target == SL_TARGET_MAIN && (view.flags & SL_VIEW_2D) == 0 &&
+           depth_range(view.camera.projection, &near, &far);
+}
+
+size_t empty_lights_words(uint32_t view_count) { return (size_t{(view_count + 3) / 4} + light_header_rows + 1) * 4; }
+
+void write_empty_lights(uint32_t* out, uint32_t view_count) {
+    const uint32_t empty = (view_count + 3) / 4;
+    const size_t words = empty_lights_words(view_count);
+    std::fill(out, out + words, 0u);
+    for (uint32_t v = 0; v < view_count; ++v)
+        out[v] = empty;
+    uint32_t* e = out + size_t{empty + light_header_rows - 1} * 4;
+    e[1] = (empty + light_header_rows) * 4;
+    e[3] = 1u | 1u << 8 | 1u << 16;
+}
+
+bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
+                         uint32_t view_count, bool one_cell) {
+    words_.clear();
+    const uint32_t gx = one_cell ? 1 : light_grid_x, gy = one_cell ? 1 : light_grid_y;
+    const uint32_t gz = one_cell ? 1 : light_grid_z;
+    const uint32_t cell_count = gx * gy * gz;
+    light_count = std::min(light_count, max_given_lights);
+    // The views' words, then the empty header and its one cell.
+    if (!words_.resize(empty_lights_words(view_count))) {
+        words_.clear();
+        return false;
+    }
+    write_empty_lights(words_.data(), view_count);
+
+    for (uint32_t v = 0; v < view_count; ++v) {
+        const sl_view_desc& view = views[v];
+        float near = 0.0f, far = 0.0f;
+        if (light_count == 0 || view.target != SL_TARGET_MAIN || (view.flags & SL_VIEW_2D) ||
+            !depth_range(view.camera.projection, &near, &far))
+            continue;
+        const auto& p = view.camera.projection.m;
+        float m0[4], m1[4], m3[4];
+        for (int c = 0; c < 4; ++c) {
+            m0[c] = static_cast<float>(gx) * 0.5f * (p[0][c] + p[3][c]);
+            m1[c] = static_cast<float>(gy) * 0.5f * (p[3][c] - p[1][c]);
+            m3[c] = p[3][c];
+        }
+        const float scale = static_cast<float>(gz) / std::log2(far / near);
+        const float bias = -std::log2(near) * scale;
+        const auto slice = [&](float w) { return std::log2(std::max(w, min_w)) * scale + bias; };
+
+        // The lights in eye space, and the cells each one's box covers.
+        const Mat34 view_from_world(view.camera.view);
+        const float view_scale = std::sqrt(std::max(
+            {view_from_world.m[0][0] * view_from_world.m[0][0] + view_from_world.m[1][0] * view_from_world.m[1][0] +
+                 view_from_world.m[2][0] * view_from_world.m[2][0],
+             view_from_world.m[0][1] * view_from_world.m[0][1] + view_from_world.m[1][1] * view_from_world.m[1][1] +
+                 view_from_world.m[2][1] * view_from_world.m[2][1],
+             view_from_world.m[0][2] * view_from_world.m[0][2] + view_from_world.m[1][2] * view_from_world.m[1][2] +
+                 view_from_world.m[2][2] * view_from_world.m[2][2]}));
+        const uint32_t header = static_cast<uint32_t>(words_.size() / 4);
+        const uint32_t light_words = (header + light_header_rows) * 4;
+        const uint32_t cell_words = light_words + light_count * 8;
+        if (!boxes_.resize(light_count) || !cells_.resize(cell_count) ||
+            !words_.resize(size_t{cell_words} + cell_count)) {
+            words_.clear();
+            return false;
+        }
+        std::fill(cells_.begin(), cells_.end(), 0u);
+        uint32_t total = 0;
+        for (uint32_t i = 0; i < light_count; ++i) {
+            const PlacedLight& light = lights[i];
+            const Vec3 c =
+                transform_point(view_from_world, Vec3{light.position[0], light.position[1], light.position[2]});
+            const float reach = light.reach * view_scale;
+            float* row = reinterpret_cast<float*>(&words_[light_words + size_t{i} * 8]);
+            row[0] = c.x, row[1] = c.y, row[2] = c.z, row[3] = reach;
+            row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = 0.0f;
+
+            Box& box = boxes_[i];
+            box.lo[0] = 1, box.hi[0] = 0; // culled
+            float lo_x = INFINITY, hi_x = -INFINITY, lo_y = INFINITY, hi_y = -INFINITY;
+            float lo_w = INFINITY, hi_w = -INFINITY;
+            bool behind = false;
+            for (uint32_t k = 0; k < 8; ++k) {
+                const float corner[3] = {c.x + ((k & 1) ? reach : -reach), c.y + ((k & 2) ? reach : -reach),
+                                         c.z + ((k & 4) ? reach : -reach)};
+                const float w = dot4(m3, corner);
+                lo_w = std::min(lo_w, w), hi_w = std::max(hi_w, w);
+                if (!(w > min_w)) {
+                    behind = true;
+                    continue;
+                }
+                const float x = dot4(m0, corner) / w, y = dot4(m1, corner) / w;
+                lo_x = std::min(lo_x, x), hi_x = std::max(hi_x, x);
+                lo_y = std::min(lo_y, y), hi_y = std::max(hi_y, y);
+            }
+            // Nothing within its reach is between the near plane and the far one.
+            if (!(reach > 0.0f) || hi_w < near || lo_w > far)
+                continue;
+            if (behind) {
+                lo_x = lo_y = 0.0f;
+                hi_x = static_cast<float>(gx), hi_y = static_cast<float>(gy);
+            }
+            cell_span(lo_x, hi_x, gx, &box.lo[0], &box.hi[0]);
+            cell_span(lo_y, hi_y, gy, &box.lo[1], &box.hi[1]);
+            cell_span(slice(lo_w), slice(hi_w), gz, &box.lo[2], &box.hi[2]);
+            for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
+                for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
+                    for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x)
+                        ++cells_[(z * gy + y) * gx + x];
+            total += uint32_t{box.hi[0] - box.lo[0] + 1u} * (box.hi[1] - box.lo[1] + 1u) * (box.hi[2] - box.lo[2] + 1u);
+        }
+        // Each cell's first index, then the indices.
+        const uint32_t index_words = cell_words + cell_count;
+        if (!words_.resize(size_t{index_words} + (total + 3) / 4)) {
+            words_.clear();
+            return false;
+        }
+        uint32_t first = 0;
+        for (uint32_t k = 0; k < cell_count; ++k) {
+            const uint32_t count = cells_[k];
+            words_[cell_words + k] = first | count << light_cell_first_bits;
+            cells_[k] = first; // the next index's place
+            first += count;
+        }
+        std::fill(words_.begin() + index_words, words_.end(), 0u);
+        for (uint32_t i = 0; i < light_count; ++i) {
+            const Box& box = boxes_[i];
+            if (box.lo[0] > box.hi[0])
+                continue;
+            for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
+                for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
+                    for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x) {
+                        const uint32_t at = cells_[(z * gy + y) * gx + x]++;
+                        words_[index_words + at / 4] |= i << (8 * (at & 3));
+                    }
+        }
+        // The header, now that its words are placed.
+        if (!words_.resize((words_.size() + 3) / 4 * 4)) {
+            words_.clear();
+            return false;
+        }
+        float* h = reinterpret_cast<float*>(&words_[size_t{header} * 4]);
+        std::memcpy(h, m0, sizeof m0);
+        std::memcpy(h + 4, m1, sizeof m1);
+        std::memcpy(h + 8, m3, sizeof m3);
+        h[12] = scale, h[13] = bias, h[14] = 0.0f, h[15] = 0.0f;
+        uint32_t* offsets = &words_[size_t{header + light_header_rows - 1} * 4];
+        offsets[0] = light_words;
+        offsets[1] = cell_words;
+        offsets[2] = index_words;
+        offsets[3] = gx | gy << 8 | gz << 16;
+        words_[v] = header;
+    }
+    return true;
+}
+
+} // namespace sonar::render

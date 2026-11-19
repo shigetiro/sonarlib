@@ -2572,11 +2572,13 @@ TEST_CASE("window: the lighting settings") {
     REQUIRE(window.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
 
-    // Two bools, each off by default and applied at a frame.
+    // Three bools, each off by default and applied at a frame.
     const sl_setting pixels = sl_settings_find("sonar.video.pixel_lighting");
     const sl_setting made = sl_settings_find("sonar.video.made_normals");
+    const sl_setting added = sl_settings_find("sonar.video.added_lights");
     REQUIRE(pixels.id != 0);
     REQUIRE(made.id != 0);
+    REQUIRE(added.id != 0);
     sl_setting_info info{};
     REQUIRE_EQ(sl_settings_get_info(pixels, &info), SL_OK);
     CHECK_EQ(info.type, SL_SETTING_BOOL);
@@ -2586,8 +2588,13 @@ TEST_CASE("window: the lighting settings") {
     CHECK_EQ(info.type, SL_SETTING_BOOL);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(std::strcmp(info.label, "Made normals"), 0);
+    REQUIRE_EQ(sl_settings_get_info(added, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(std::strcmp(info.label, "Added lights"), 0);
     CHECK_EQ(sl_settings_get_bool(pixels), 0);
     CHECK_EQ(sl_settings_get_bool(made), 0);
+    CHECK_EQ(sl_settings_get_bool(added), 0);
 
     // What the bound window's frames record of them: no flag by default, each its own by the next frame's begin.
     sonar::WindowSystem* windows = sonar::window_system();
@@ -2610,6 +2617,14 @@ TEST_CASE("window: the lighting settings") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
+    REQUIRE_EQ(sl_settings_set_bool(added, 1), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED);
+    REQUIRE_EQ(sl_settings_set_bool(added, 0), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
     // The preset never sets them.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
@@ -2617,6 +2632,7 @@ TEST_CASE("window: the lighting settings") {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         CHECK_EQ(sl_settings_get_bool(pixels), 1);
         CHECK_EQ(sl_settings_get_bool(made), 0);
+        CHECK_EQ(sl_settings_get_bool(added), 0);
     }
     sl_shutdown();
 }

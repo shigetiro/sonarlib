@@ -1123,6 +1123,10 @@ typedef enum sl_draw_class {
    differ only in their transforms and anchor together, the GPU sink as instances of one draw (rendering.md,
    Ordering). For draws whose result does not depend on order, such as opaque ones that test and write depth. */
 #define SL_DRAW_ORDER_INDEPENDENT 0x20u
+/* The draw gives light (rendering.md, Scene understanding): with SL_LIGHTING_ADDED it adds one light at the center
+   of its mesh's box. A kit may state it; core also sets it on the draws it classes that are additive effects whose
+   material lights no channel, and a rule file's +gives_light sets it. */
+#define SL_DRAW_GIVES_LIGHT 0x40u
 
 /* Most textures one draw binds. */
 #define SL_DRAW_MAX_TEXTURES 8
@@ -1646,6 +1650,12 @@ typedef struct sl_render_stats {
        frames submitted, that would light by made normals but whose mesh was made without them. 0 on the null sink. */
     uint64_t normals_made;
     uint64_t normals_missing;
+    /* The added lights (SL_LIGHTING_ADDED), summed over the frames submitted while it was on: the lights given,
+       those past the 256 nearest dropped, and the draws giving light that added none, their mesh made without a
+       shape or their texture without a mean color. 0 on the null sink. */
+    uint64_t lights_added;
+    uint64_t lights_dropped;
+    uint64_t lights_unshaped;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1849,6 +1859,7 @@ typedef struct sl_effects_tuning {
 SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
 /* sl_render_set_lighting's flags (rendering.md, Classic materials: Per-pixel lighting, Made normals). */
 #define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */
+#define SL_LIGHTING_ADDED 0x2u        /* lights added where draws give light */
 #define SL_LIGHTING_MADE_NORMALS 0x4u /* normals made for meshes made without them */
 /* How the specialized shaders light each classic material, by SL_LIGHTING_* flags; 0, the original's, at
    sl_render_init. With SL_LIGHTING_PER_PIXEL a material that lights a channel sums the game's lights at each pixel,
@@ -1866,6 +1877,14 @@ SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
    texture coordinates is smoothed; a skinned mesh's in its bind pose, turned by its joints as normals are. A draw
    lit at each pixel whose mesh has no SL_VERTEX_NORMAL lights by them, where the original lights by none. A mesh
    made while it was off has none, and its draws light as before (sl_render_stats.normals_missing).
+   With SL_LIGHTING_ADDED each draw of the world that gives light (SL_DRAW_GIVES_LIGHT, the scene's classes being
+   wanted while it is on) adds a light at its mesh's box's center, the 256 nearest the camera a frame: its color its
+   rule's or its first texture's mean, weighted by alpha, taken at sl_texture_create while it is on; its reach its
+   rule's or four times the box's largest side by the transform's scale. A light falls off as (1 - (d/r)^2)^2 and
+   lights by GX's diffuse clamp. It is one more of GX's lights in a lit channel's sum, in its color parts, of the
+   world's, characters' and water's draws lit at each pixel; with SL_LIGHTING_MADE_NORMALS a world draw whose material
+   lights no channel scales its color by one plus the added light over 255, to at most twice. A draw that receives
+   them is lit at each pixel even with SL_LIGHTING_PER_PIXEL off (sl_render_stats.lights_added).
    Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a flag
    not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.pixel_lighting sets it
    (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;

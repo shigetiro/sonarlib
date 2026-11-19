@@ -43,9 +43,14 @@ bool makes_no_value(Op op) {
     case Op::depth_out:
     case Op::position_out:
     case Op::point_size_out:
-    case Op::varying_out: return true;
+    case Op::varying_out:
+    case Op::loop_next:
+    case Op::loop_end: return true;
     default: return false;
     }
+}
+bool is_loop(Op op) {
+    return op == Op::loop_begin || op == Op::loop_carry || op == Op::loop_next || op == Op::loop_end;
 }
 bool is_sample(Op op) {
     return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level;
@@ -216,6 +221,7 @@ class Graph {
     Value sqrt(Value a) { return make(Op::sqrt, type(a), {a}); }
     Value rsqrt(Value a) { return make(Op::inverse_sqrt, type(a), {a}); }
     Value exp2(Value a) { return make(Op::exp2, type(a), {a}); }
+    Value log2(Value a) { return make(Op::log2, type(a), {a}); }
     Value sin(Value a) { return make(Op::sin, type(a), {a}); }
     Value cos(Value a) { return make(Op::cos, type(a), {a}); }
     Value ddx(Value a) { return make(Op::ddx, type(a), {a}); }
@@ -228,9 +234,9 @@ class Graph {
     }
 
     // Inputs and fetches.
-    Value load(uint32_t slot, Value index) {
-        const std::array<uint32_t, 2> literals{slot, 1u};
-        return make(Op::storage_load, of(u32), {index}, literals);
+    Value load(uint32_t slot, Value index, uint32_t count = 1) {
+        const std::array<uint32_t, 2> literals{slot, count};
+        return make(Op::storage_load, of(u32, count), {index}, literals);
     }
     Value uniform_load(uint32_t slot, Value row) {
         return make(Op::uniform_load, of(u32, 4), {row}, std::span<const uint32_t>(&slot, 1));
@@ -257,6 +263,14 @@ class Graph {
         make(Op::varying_out, ir::no_type, {v}, literals);
     }
     void discard_if(Value c) { make(Op::discard_if, ir::no_type, {c}); }
+
+    // A counted loop (docs/steps/m6-17i.md, The loop): its index, from 0 while below count; a carry for each value
+    // the body changes, made directly after; the body; each carry's next; the end. What a loop makes is not shared
+    // with what comes after it, but for its carries.
+    Value loop_begin(Value count) { return make(Op::loop_begin, of(u32), {count}); }
+    Value loop_carry(Value initial) { return make(Op::loop_carry, type(initial), {initial}); }
+    void loop_next(Value carry, Value next) { make(Op::loop_next, ir::no_type, {carry, next}); }
+    void loop_end() { make(Op::loop_end, ir::no_type, {}); }
 
     // Drops what no output needs, emits the rest in order with its resources, and finishes the program; the
     // varyings it reads into *varyings when that is not null.
@@ -307,9 +321,22 @@ class Graph {
     static uint32_t hash(const ir::Instruction& in);
     static bool same(const ir::Instruction& a, const ir::Instruction& b);
 
+    // Whether node id is in a loop that has ended.
+    bool in_ended_loop(uint32_t id) const {
+        for (uint32_t l = 0; l < loops_; ++l) {
+            if (id >= ended_[l][0] && id < ended_[l][1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     Vector<ir::Instruction> nodes_;
     Vector<uint32_t> slots_; // a hashed instruction's index + 1, or 0
     uint32_t hashed_ = 0;
+    uint32_t loop_ = ir::no_instruction; // the open loop's loop_begin
+    uint32_t loops_ = 0;                 // ended, each by its loop_begin and loop_end
+    std::array<std::array<uint32_t, 2>, ir::max_loops> ended_{};
     Stage stage_;
     bool early_ = false;
     bool failed_ = false;
@@ -448,6 +475,18 @@ Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<cons
     }
     for (size_t k = 0; k < literals.size() && k < 4; ++k) {
         in.literals[k] = literals[k];
+    }
+    if (is_loop(op)) {
+        const Value v = append(in);
+        if (op == Op::loop_begin) {
+            loop_ = v.id;
+        } else if (op == Op::loop_end && loop_ != ir::no_instruction) {
+            if (loops_ < ir::max_loops) {
+                ended_[loops_++] = {loop_, v.id};
+            }
+            loop_ = ir::no_instruction;
+        }
+        return v;
     }
     Value folded{};
     if (fold(in, &folded)) {
@@ -727,7 +766,7 @@ Value Graph::intern(const ir::Instruction& in) {
     size_t h = hash(in) & mask;
     while (slots_[h] != 0u) {
         const uint32_t id = slots_[h] - 1u;
-        if (same(nodes_[id], in)) {
+        if (same(nodes_[id], in) && !in_ended_loop(id)) {
             return {id};
         }
         h = (h + 1u) & mask;
@@ -759,10 +798,10 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
     if (!live.resize(count) || !remap.resize(count)) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
-    // Live: the outputs and discards, and what they read; each operand is earlier than its reader.
+    // Live: the outputs, discards and loops, and what they read; each operand is earlier than its reader.
     for (size_t i = count; i-- > 0;) {
         const ir::Instruction& in = nodes_[i];
-        if (makes_no_value(in.op)) {
+        if (makes_no_value(in.op) || is_loop(in.op)) {
             live[i] = 1;
         }
         if (live[i] != 0) {
@@ -830,9 +869,14 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
 using F3 = std::array<Value, 3>;
 using F4 = std::array<Value, 4>;
 
-// Whether a variant lights a record's channels at each pixel: a mesh's, whose material lights one.
+// Whether a variant lights a record's channels at each pixel: a mesh's, whose material lights one or, receiving the
+// added lights by made normals, has one.
 bool lit_per_pixel(const Specialization& special, const ShaderVariant& variant) {
-    return variant.lighting != lighting_vertices && !variant.particles && lights_channels(special);
+    if (variant.lighting == lighting_vertices || variant.particles) {
+        return false;
+    }
+    return lights_channels(special) ||
+           (variant.lighting == lighting_added && variant.made_normals && special.channel_count != 0);
 }
 
 // GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
@@ -867,13 +911,21 @@ class ChannelLighting {
     // The same in floats from 0 to 1, for a vertex color vtx from 0 to 1: the sum of lights over 255, clamped, times
     // the material (docs/steps/m6-17i.md; m6-16p.md).
     F4 channel_color_floats(uint32_t j, const F4& vtx);
+    // The added lights at eye_position by eye_normal, from the header of view in the lights buffer at storage slot 1
+    // (lights.hpp): the lights of the point's cell, each added to the lit channels' sums of lights in their color
+    // parts, and where scale_unlit, scaling the color of a channel that lights nothing (m6-17i.md, Lights added).
+    void add_lights(Value view, bool scale_unlit);
 
     // The point lit, in eye space, and its unit normal there.
     F3 eye_position{}, eye_normal{};
 
   private:
+    // a.x * b.x + a.y * b.y + a.z * b.z, made in that order, as VertexLowering's dot: the same module from any
+    // compiler, and at a vertex the one the vertex program had before the lighting moved here.
     Value dot3(const F3& a, const F3& b) {
-        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
+        Value sum = g_.mul(a[0], b[0]);
+        sum = g_.add(sum, g_.mul(a[1], b[1]));
+        return g_.add(sum, g_.mul(a[2], b[2]));
     }
     Value safe_divide(Value n, Value d) {
         return g_.sel(g_.eq(d, g_.cf(0.0f)), g_.sel(g_.gt(n, g_.cf(0.0f)), g_.cf(1.0f), g_.cf(0.0f)), g_.div(n, d));
@@ -885,11 +937,80 @@ class ChannelLighting {
     // Part p (0 color, 1 alpha) of channel j's sum of lights, 0 to 255 a light, from the register or vertex color.
     F4 sum(uint32_t j, uint32_t part, const F4& vtx);
 
+    // Added light ch's scale of an unlit channel's material, 0 to 255: 256ths, 255 reading as 256, up to twice.
+    Value unlit_scale(uint32_t k) {
+        const Value s = g_.to(g_.clamp(added_[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
+        return g_.add(g_.cu(256), g_.add(s, g_.shr(s, g_.cu(7))));
+    }
+    bool scales_unlit(uint32_t c, uint32_t part) const {
+        return added_on_ && scale_unlit_ && part == 0 && (c & 1) == 0;
+    }
+
     Graph& g_;
     const Specialization& special_;
     Value light4_{};
     std::array<Value, 4> channel_words_{}, light_colors_{};
+    F3 added_{}; // the added lights' color at the point, 0 to 255 a light
+    bool added_on_ = false, scale_unlit_ = false;
 };
+
+void ChannelLighting::add_lights(Value view, bool scale_unlit) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
+    const auto row = [this](Value at) { return g_.cast(g_.load(1, at, 4), f32); };
+    const auto dot_point = [this](Value r, const F3& e) {
+        Value sum = g_.mul(g_.extract(r, 0), e[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            sum = g_.add(sum, g_.mul(g_.extract(r, k), e[k]));
+        }
+        return g_.add(sum, g_.extract(r, 3));
+    };
+    // The point's cell: its column and row by the projection, its slice by its depth.
+    const F3& e = eye_position;
+    const Value w = g_.max(dot_point(row(g_.add(h4, g_.cu(8))), e), g_.cf(1e-6f));
+    const Value slices = row(g_.add(h4, g_.cu(12)));
+    const Value words = g_.load(1, g_.add(h4, g_.cu(16)), 4);
+    const Value dims = g_.extract(words, 3);
+    const Value nx = g_.band(dims, g_.cu(255)), ny = g_.band(g_.shr(dims, g_.cu(8)), g_.cu(255));
+    const Value nz = g_.shr(dims, g_.cu(16));
+    const auto cell = [&](Value v, Value n) {
+        const Value last = g_.sub(n, g_.cu(1));
+        return g_.min(g_.to(g_.clamp(v, zero, g_.to(last, f32)), u32), last);
+    };
+    const Value cx = cell(g_.div(dot_point(row(h4), e), w), nx);
+    const Value cy = cell(g_.div(dot_point(row(g_.add(h4, g_.cu(4))), e), w), ny);
+    const Value cz = cell(g_.add(g_.mul(g_.log2(w), g_.extract(slices, 0)), g_.extract(slices, 1)), nz);
+    const Value at = g_.add(g_.mul(g_.add(g_.mul(cz, ny), cy), nx), cx);
+    const Value cell_word = g_.load(1, g_.add(g_.extract(words, 1), at));
+    const Value first = g_.band(cell_word, g_.cu((1u << 23) - 1u)), count = g_.shr(cell_word, g_.cu(23));
+    const Value light_words = g_.extract(words, 0), index_words = g_.extract(words, 2);
+
+    // Each of its lights: (1 - (d/r)^2)^2 within its reach r, times max(0, n·l), times its color.
+    // The carry's start is made before the loop, which a loop_carry follows directly.
+    const Value none = g_.zero(of(f32, 3));
+    const Value i = g_.loop_begin(count);
+    const Value sum = g_.loop_carry(none);
+    const Value k = g_.add(first, i);
+    const Value index_word = g_.load(1, g_.add(index_words, g_.shr(k, g_.cu(2))));
+    const Value light = g_.band(g_.shr(index_word, g_.mul(g_.band(k, g_.cu(3)), g_.cu(8))), g_.cu(255));
+    const Value l8 = g_.add(light_words, g_.mul(light, g_.cu(8)));
+    const Value place = row(l8), color = row(g_.add(l8, g_.cu(4)));
+    const F3 d{g_.sub(g_.extract(place, 0), e[0]), g_.sub(g_.extract(place, 1), e[1]),
+               g_.sub(g_.extract(place, 2), e[2])};
+    const Value d2 = dot3(d, d);
+    const Value reach = g_.extract(place, 3);
+    const Value near = g_.max(zero, g_.sub(one, g_.div(d2, g_.mul(reach, reach))));
+    const Value diffuse = g_.sel(g_.gt(d2, zero), g_.max(zero, g_.mul(dot3(d, eye_normal), g_.rsqrt(d2))), one);
+    const Value scale = g_.mul(g_.mul(near, near), diffuse);
+    const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
+    g_.loop_next(sum, g_.add(sum, g_.mul(rgb, scale)));
+    g_.loop_end();
+    for (uint32_t c = 0; c < 3; ++c) {
+        added_[c] = g_.extract(sum, c);
+    }
+    added_on_ = true;
+    scale_unlit_ = scale_unlit;
+}
 
 Value ChannelLighting::normalize_nonzero(F3& v) {
     const Value length_squared = dot3(v, v);
@@ -961,6 +1082,10 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
                 l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], scale)), l[k]);
             }
         }
+        // The added lights, one more of GX's lights each, in the color parts alone.
+        for (uint32_t k = 0; added_on_ && part == 0 && k < 3; ++k) {
+            l[k] = g_.add(l[k], added_[k]);
+        }
     }
     return l;
 }
@@ -971,8 +1096,14 @@ F4 ChannelLighting::channel_color(uint32_t j, const F4& vtx) {
         const uint32_t c = special_.channels[j + part * 2];
         const F4 material = (c & 2) != 0 ? vtx : unpack(light_colors_[2 + j]);
         const F4 l = sum(j, part, vtx);
-        // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
+        // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256; a channel that
+        // lights nothing, by one plus the added lights, to at most 255.
         for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
+            if (scales_unlit(c, part)) {
+                const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), unlit_scale(k)), g_.cu(8));
+                result[k] = g_.to(g_.min(lit, g_.cu(255)), f32);
+                continue;
+            }
             const Value li = g_.to(g_.clamp(l[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
             const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), g_.add(li, g_.shr(li, g_.cu(7)))), g_.cu(8));
             result[k] = g_.to(lit, f32);
@@ -994,6 +1125,11 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
         const F4 l = sum(j, part, vtx255);
         for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
             const Value material = (c & 2) != 0 ? vtx[k] : g_.mul(reg[k], to_unit);
+            if (scales_unlit(c, part)) {
+                const Value added = g_.clamp(g_.mul(added_[k], to_unit), g_.cf(0.0f), g_.cf(1.0f));
+                result[k] = g_.min(g_.mul(material, g_.add(g_.cf(1.0f), added)), g_.cf(1.0f));
+                continue;
+            }
             result[k] = g_.mul(material, g_.clamp(g_.mul(l[k], to_unit), g_.cf(0.0f), g_.cf(1.0f)));
         }
     }
@@ -1093,7 +1229,8 @@ void FragmentLowering::read_row() {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
         return;
     }
-    const Value rows = g_.varying(row_location, of(u32, 2), Interpolation::flat);
+    const bool added = variant_.lighting == lighting_added;
+    const Value rows = g_.varying(row_location, of(u32, added ? 3 : 2), Interpolation::flat);
     base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
     lighting_.emplace(g_, special_);
     lighting_->load(g_.mul(g_.extract(rows, 1), g_.cu(4)));
@@ -1104,6 +1241,9 @@ void FragmentLowering::read_row() {
         lighting_->eye_normal[k] = g_.extract(n, k);
     }
     lighting_->normalize_nonzero(lighting_->eye_normal);
+    if (added) {
+        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals);
+    }
 }
 
 Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
@@ -2132,10 +2272,13 @@ void MeshVertex::run() {
     if (per_pixel) {
         out(13, eye_position);
         out(14, eye_normal_unnormalized);
-        // The row of fragment blocks, and the light block's for the fragment's channels.
-        const std::array<Value, 2> rows{g_.extract(table, 1), head[1]};
-        fragment_row_ = g_.construct(rows);
-        out(row_location, rows);
+        // The row of fragment blocks, the light block's for the fragment's channels, and with added lights the view's
+        // index, which its row of the records holds in word 2 (gpu_sink.cpp, write_view).
+        const std::array<Value, 3> rows{g_.extract(table, 1), head[1],
+                                        g_.load(0, g_.add(g_.mul(head[3], g_.cu(4)), g_.cu(2)))};
+        const uint32_t row_count = variant_.lighting == lighting_added ? 3 : 2;
+        fragment_row_ = g_.construct(std::span<const Value>(rows.data(), row_count));
+        out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
         fragment_row_ = g_.extract(table, 1);
         out(row_location, std::span<const Value>(&fragment_row_, 1));
@@ -2334,9 +2477,11 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
         }
     }
     uint32_t reserved = 1u << row_location;
+    bool in_loop = false; // what a loop's body makes stays in it
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
-        if (live[i] == 0) {
+        in_loop = (in_loop || in.op == Op::loop_begin) && in.op != Op::loop_end;
+        if (live[i] == 0 || in_loop) {
             continue;
         }
         // A contracted graph's floats need not give the same bits in both: its divisions and math hoist too.
@@ -2568,7 +2713,9 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     }
     LoweredPrograms lowered;
     Varyings varyings{};
-    sl_result result = fs->finish({1, 0}, &lowered.fragment, &varyings, error);
+    // The records, and the added lights' buffer for a variant that adds them (lights.hpp).
+    const uint32_t fragment_buffers = variant.lighting == lighting_added && lit_per_pixel(special, variant) ? 2 : 1;
+    sl_result result = fs->finish({fragment_buffers, 0}, &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
         return result;
     }
@@ -2694,7 +2841,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     const uint32_t cover = extra[0];
-    if (extras == 2 || cover > cover_full || extra[1] > lighting_pixels || extra[2] > 1 ||
+    if (extras == 2 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 ||
         (extras == 1 && cover == cover_none) || (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0)) {
         return false;
     }

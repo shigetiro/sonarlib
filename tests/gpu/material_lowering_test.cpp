@@ -9,6 +9,7 @@
 // more from its reference. Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device
 // is llvmpipe.
 // Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
+#include "render/classes.hpp"
 #include "render/gpu_sink.hpp"
 #include "render/material_lowering.hpp"
 #include "render/normals.hpp"
@@ -20,6 +21,7 @@
 #include "sl_test.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1319,6 +1321,321 @@ TEST_CASE("material lowering: made normals light as the same normals in a stream
 }
 
 // ---- Variants -------------------------------------------------------------------------------------------------------
+
+// ---- Added lights --------------------------------------------------------------------------------------------------
+
+// Lamps over a lit quad, drawn natively in a library of its own (docs/steps/m6-17i.md, Proof). The quad is lit in
+// channel 0 by an ambient of 20 and a material of 255 from the registers, by none of GX's lights; each lamp is an
+// unseen cube of side 0.5 that gives light by the kit's flag, so its reach is 2, its color its texture's mean. The
+// camera stands at the origin, looking down -z, its near plane 0.5 and its far 100, a quarter turn across.
+constexpr uint32_t lamp_target = 64;
+
+struct Lamp {
+    float at[3];
+    uint32_t color; // which of lamp_texels
+};
+
+// The lamps' textures, two texels each, and their means by alpha: (200 * 255 + 0 * 85) / 340 = 150 and so on.
+constexpr uint8_t lamp_texels[3][8] = {
+    {200, 100, 0, 255, 0, 100, 200, 85}, {255, 255, 255, 255, 255, 255, 255, 255}, {0, 0, 255, 255, 0, 255, 0, 255}};
+constexpr float lamp_means[3][3] = {{150, 100, 50}, {255, 255, 255}, {0, 128, 128}};
+
+struct Quad {
+    float corners[4][3];
+    float normal[3];
+};
+// Facing the camera at z = -4, from -3 to 3 in x and y: pixel x's center is at (x + 0.5) / 8 - 4, y's at 4 - (y +
+// 0.5) / 8, so pixels 8 to 55 each way are on it.
+constexpr Quad facing_quad = {{{-3, -3, -4}, {3, -3, -4}, {3, 3, -4}, {-3, 3, -4}}, {0, 0, 1}};
+// The floor at y = -1, from -8 to 8 in x and from -0.6 to -40 in z.
+constexpr Quad floor_quad = {{{-8, -1, -0.6f}, {8, -1, -0.6f}, {8, -1, -40}, {-8, -1, -40}}, {0, 1, 0}};
+
+// The sink's grid of one cell while it lives.
+struct OneCell {
+    explicit OneCell(bool on) { render::set_light_grid_one_cell(on); }
+    ~OneCell() { render::set_light_grid_one_cell(false); }
+    OneCell(const OneCell&) = delete;
+    OneCell& operator=(const OneCell&) = delete;
+};
+
+struct LampFrames {
+    std::vector<std::vector<uint8_t>> pixels; // each frame's, RGBA8 rows
+    sl_render_stats stats{};
+    bool lights_wanted = false; // the draws' classes wanted for the lights, once the lighting was set
+};
+
+// Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
+LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one_cell,
+                      const std::vector<std::vector<Lamp>>& frames) {
+    LampFrames out;
+    const OneCell grid(one_cell);
+    const Library library(nullptr);
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.app_name = "gpu-material-lowering";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.backend = SL_GPU_BACKEND_SDLGPU;
+    desc.width = lamp_target;
+    desc.height = lamp_target;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_exact_materials(floats ? 0 : 1), SL_OK);
+    // Before the meshes and textures, so that their shapes and means are taken.
+    REQUIRE_EQ(sl_render_set_lighting(lighting), SL_OK);
+    out.lights_wanted = render::classes_wanted(render::classes_want_lights);
+
+    struct SurfaceVertex {
+        float position[3];
+        float normal[3];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    SurfaceVertex quad_vertices[4];
+    for (uint32_t v = 0; v < 4; ++v)
+        for (uint32_t k = 0; k < 3; ++k) {
+            quad_vertices[v].position[k] = quad.corners[v][k];
+            quad_vertices[v].normal[k] = quad.normal[k];
+        }
+    const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = sizeof(SurfaceVertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = quad_vertices;
+    md.indices = quad_indices;
+    const sl_mesh surface = sl_mesh_create(&md);
+    REQUIRE(surface.id != 0);
+    // The lamp: a cube about its origin.
+    float cube[8][3];
+    for (uint32_t v = 0; v < 8; ++v) {
+        const uint32_t x = (v & 1) ^ ((v >> 1) & 1), y = (v >> 1) & 1, z = (v >> 2) & 1;
+        cube[v][0] = x ? 0.25f : -0.25f;
+        cube[v][1] = y ? 0.25f : -0.25f;
+        cube[v][2] = z ? 0.25f : -0.25f;
+    }
+    const uint16_t cube_indices[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                       3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+    sl_mesh_desc cd = md;
+    cd.vertex_count = 8;
+    cd.vertex_stride = 12;
+    cd.attribute_count = 1;
+    cd.index_count = 36;
+    cd.vertices = cube;
+    cd.indices = cube_indices;
+    const sl_mesh lamp_mesh = sl_mesh_create(&cd);
+    REQUIRE(lamp_mesh.id != 0);
+    sl_texture lamp_textures[3];
+    for (uint32_t t = 0; t < 3; ++t) {
+        sl_texture_desc td{};
+        td.width = 2;
+        td.height = 1;
+        td.format = SL_TEXTURE_RGBA8;
+        td.data = lamp_texels[t];
+        lamp_textures[t] = sl_texture_create(&td);
+        REQUIRE(lamp_textures[t].id != 0);
+    }
+
+    // The quad's color rasterized from channel 0, lit, its alpha unlit.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    stage.texture = SL_COMBINER_NO_TEXTURE;
+    stage.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    sl_material_desc surface_material{};
+    surface_material.cull = SL_CULL_NONE;
+    surface_material.combiner = &combiner;
+    const sl_material lit = sl_material_create(&surface_material);
+    REQUIRE(lit.id != 0);
+    sl_combiner_params params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        params.ambient[0][k] = 20;
+        params.material[0][k] = 255;
+    }
+    sl_material_desc lamp_material{};
+    lamp_material.cull = SL_CULL_NONE;
+    lamp_material.flags = SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_DEPTH_WRITE;
+    const sl_material unseen = sl_material_create(&lamp_material);
+    REQUIRE(unseen.id != 0);
+
+    constexpr float near = 0.5f, far = 100.0f;
+    sl_view_desc vd{};
+    vd.camera.view = sl_mat34_identity();
+    vd.camera.projection = sl_mat44_identity();
+    vd.camera.projection.m[2][2] = -far / (far - near);
+    vd.camera.projection.m[2][3] = -near * far / (far - near);
+    vd.camera.projection.m[3][2] = -1.0f;
+    vd.camera.projection.m[3][3] = 0.0f;
+    vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    vd.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+    vd.clear_depth = 1.0f;
+    const size_t frame_bytes = size_t{lamp_target} * lamp_target * 4;
+    for (const std::vector<Lamp>& lamps : frames) {
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view view = sl_frame_view(frame, &vd);
+            REQUIRE(view.id != 0);
+            // Of the world, so that it receives the lights.
+            const sl_mat34 still = sl_mat34_identity();
+            const sl_xform surface_xf = sl_xform_set(frame, 0x8FFu, &still, 0);
+            REQUIRE(surface_xf.id != 0);
+            sl_draw_desc d{};
+            d.mesh = surface;
+            d.material = lit;
+            d.xforms = &surface_xf;
+            d.xform_count = 1;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.combiner_params = &params;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            for (uint32_t n = 0; n < lamps.size(); ++n) {
+                const Lamp& lamp = lamps[n];
+                const sl_mat34 at = translation(lamp.at[0], lamp.at[1], lamp.at[2]);
+                const sl_xform xf = sl_xform_set(frame, 0x900u + n, &at, 0);
+                REQUIRE(xf.id != 0);
+                sl_texture_binding binding{};
+                binding.texture = lamp_textures[lamp.color];
+                sl_draw_desc ld{};
+                ld.mesh = lamp_mesh;
+                ld.material = unseen;
+                ld.color = {1, 1, 1, 1};
+                ld.xforms = &xf;
+                ld.xform_count = 1;
+                ld.cls = SL_DRAW_CLASS_WORLD;
+                ld.flags = SL_DRAW_GIVES_LIGHT;
+                ld.textures = &binding;
+                ld.texture_count = 1;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &ld), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        }
+        std::vector<uint8_t> pixels(frame_bytes);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        out.pixels.push_back(std::move(pixels));
+    }
+    sl_render_get_stats(&out.stats);
+    return out;
+}
+
+// The facing quad's pixel in GX's steps, lit by lamps of the first color, worked by hand: each lamp's light
+// (1 - d^2 / 4)^2 within its reach of 2, times the cosine to it, d from the pixel's point to the lamp; the sum with
+// the ambient truncated to 0 to 255, then the material of 255 scaled by it in 256ths, 255 reading as 256.
+std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<Lamp>& lamps) {
+    const double x = (px + 0.5) / 8.0 - 4.0, y = 4.0 - (py + 0.5) / 8.0;
+    if (std::fabs(x) > 3.0 || std::fabs(y) > 3.0)
+        return {0, 0, 0, 255};
+    double added[3] = {};
+    for (const Lamp& lamp : lamps) {
+        const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
+        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const double near = std::max(0.0, 1.0 - d2 / 4.0);
+        const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
+        for (int k = 0; k < 3; ++k)
+            added[k] += lamp_means[lamp.color][k] * near * near * diffuse;
+    }
+    std::array<int, 4> out{0, 0, 0, 255};
+    for (int k = 0; k < 3; ++k) {
+        const int li = static_cast<int>(std::min(255.0, 20.0 + added[k]));
+        out[static_cast<size_t>(k)] = (255 * (li + (li >> 7))) >> 8;
+    }
+    return out;
+}
+
+TEST_CASE("material lowering: an added light by numbers") {
+    // docs/steps/m6-17i.md, Proof: the facing quad with one lamp over its center, over its edge and past its reach,
+    // in GX's steps; each pixel within 1 of the numbers worked by hand, the last frame the same as with no lights
+    // added.
+    const std::vector<std::vector<Lamp>> frames = {
+        {{{0.0f, 0.0f, -3.0f}, 0}}, {{{3.0f, 0.0f, -3.0f}, 0}}, {{{0.0f, 0.0f, -1.5f}, 0}}};
+    const LampFrames added = draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, false, false, frames);
+    REQUIRE_EQ(added.pixels.size(), frames.size());
+    CHECK(added.lights_wanted);
+    CHECK_EQ(added.stats.lights_added, uint64_t{frames.size() * 2});
+    CHECK_EQ(added.stats.lights_unshaped, uint64_t{0});
+    for (size_t f = 0; f < frames.size(); ++f) {
+        uint32_t off = 0, lit = 0;
+        int worst = 0;
+        for (uint32_t py = 0; py < lamp_target; ++py)
+            for (uint32_t px = 0; px < lamp_target; ++px) {
+                const uint8_t* got = &added.pixels[f][(size_t{py} * lamp_target + px) * 4];
+                const std::array<int, 4> want = facing_by_hand(px, py, frames[f]);
+                int differ = 0;
+                for (size_t k = 0; k < 4; ++k)
+                    differ = std::max(differ, std::abs(int{got[k]} - want[k]));
+                lit += want[0] > 19 ? 1u : 0u;
+                if (differ > 1 && off++ < 4)
+                    std::printf("  frame %zu pixel (%u, %u): %u %u %u %u, by hand %d %d %d %d\n", f, px, py, got[0],
+                                got[1], got[2], got[3], want[0], want[1], want[2], want[3]);
+                worst = std::max(worst, differ);
+            }
+        std::printf("  frame %zu: %u pixels lit by hand, the worst %d from the numbers\n", f, lit, worst);
+        CHECK_EQ(off, 0u);
+        CHECK_EQ(lit > 0, f != 2);
+    }
+    // At the quad's center, under the lamp: 20 + (150, 100, 50) * 0.75^2 truncated, then scaled.
+    const uint8_t* center = &added.pixels[0][(size_t{31} * lamp_target + 31) * 4];
+    std::printf("  under the lamp: %u %u %u\n", center[0], center[1], center[2]);
+
+    // Lights added by none: the same pixels as lit at each pixel alone, and no class wanted for the lights.
+    const LampFrames alone =
+        draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_MADE_NORMALS, false, false, {frames[2]});
+    REQUIRE_EQ(alone.pixels.size(), size_t{1});
+    CHECK(!alone.lights_wanted);
+    CHECK_EQ(alone.stats.lights_added, uint64_t{0});
+    CHECK(alone.pixels[0] == added.pixels[2]);
+}
+
+TEST_CASE("material lowering: clustering the added lights changes no pixel") {
+    // docs/steps/m6-17i.md, Proof: lamps over the floor at every depth, in GX's steps and in floats, the sink's grid
+    // of cells against one cell, the same pixel for pixel; with no lamps, the same as lit at each pixel alone.
+    Rng rng{0x17E1u};
+    std::vector<Lamp> lamps;
+    for (uint32_t n = 0; n < 48; ++n)
+        lamps.push_back({{rng.range(-6.0f, 6.0f), rng.range(-0.9f, 0.5f), rng.range(-36.0f, -1.0f)}, n % 3});
+    const std::vector<std::vector<Lamp>> frames = {lamps, {}};
+    for (const bool floats : {false, true}) {
+        const LampFrames grid =
+            draw_lamps(floor_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, floats, false, frames);
+        const LampFrames one = draw_lamps(floor_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, floats, true, frames);
+        const LampFrames alone = draw_lamps(floor_quad, SL_LIGHTING_PER_PIXEL, floats, false, {{}});
+        REQUIRE_EQ(grid.pixels.size(), size_t{2});
+        REQUIRE_EQ(one.pixels.size(), size_t{2});
+        REQUIRE_EQ(alone.pixels.size(), size_t{1});
+        CHECK_EQ(grid.stats.lights_added, uint64_t{lamps.size() * 2});
+        CHECK(grid.pixels[0] == one.pixels[0]);
+        CHECK(grid.pixels[1] == alone.pixels[0]);
+        size_t lit = 0;
+        for (size_t i = 0; i < grid.pixels[0].size(); ++i)
+            lit += grid.pixels[0][i] != alone.pixels[0][i] ? 1u : 0u;
+        std::printf("  %s: %zu bytes lit by the lamps\n", floats ? "floats" : "GX's steps", lit);
+        CHECK(lit > 0);
+    }
+}
 
 TEST_CASE("material lowering: random combiners of every feature") { compare("random", cells(256, 0x16C09)); }
 

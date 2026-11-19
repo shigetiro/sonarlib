@@ -55,7 +55,9 @@ bool is_output(Op op) {
     default: return false;
     }
 }
-bool makes_no_value(Op op) { return is_output(op) || op == Op::discard_if; }
+bool makes_no_value(Op op) {
+    return is_output(op) || op == Op::discard_if || op == Op::loop_next || op == Op::loop_end;
+}
 
 enum class Stages : uint8_t { both, vertex, fragment };
 
@@ -104,6 +106,7 @@ Counts counts(Op op, Type result) {
     case Op::sqrt:
     case Op::inverse_sqrt:
     case Op::exp2:
+    case Op::log2:
     case Op::sin:
     case Op::cos:
     case Op::ddx:
@@ -124,7 +127,10 @@ Counts counts(Op op, Type result) {
     case Op::sample_grad: return {3, 3, 1, 1};
     case Op::color_out: return {1, 1, 1, 1};
     case Op::varying_out: return {1, 1, 2, 2};
-    default: return {2, 2, 0, 0}; // the binary operations
+    case Op::loop_begin:
+    case Op::loop_carry: return {1, 1, 0, 0};
+    case Op::loop_end: return {0, 0, 0, 0};
+    default: return {2, 2, 0, 0}; // the binary operations and loop_next
     }
 }
 
@@ -198,6 +204,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::sqrt:
     case Op::inverse_sqrt:
     case Op::exp2:
+    case Op::log2:
     case Op::sin:
     case Op::cos:
     case Op::mix:
@@ -316,6 +323,14 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::depth_out:
     case Op::point_size_out: return t[0] == f1 ? pass : fail(Code::operand_type, 0);
     case Op::position_out: return t[0] == f4 ? pass : fail(Code::operand_type, 0);
+    case Op::loop_begin: return exactly(in, t, {u1}, u1);
+    case Op::loop_carry: return same(in, t, any_vector);
+    case Op::loop_next:
+        if (!any_vector(t[0])) {
+            return fail(Code::operand_type, 0);
+        }
+        return t[1] == t[0] ? pass : fail(Code::operand_type, 1);
+    case Op::loop_end: return pass;
     }
     return fail(Code::unknown_op);
 }
@@ -377,6 +392,10 @@ struct Seen {
     uint32_t input_locations = 0, output_locations = 0, color_targets = 0;
     bool vertex_index = false, frag_coord = false, depth = false, position = false, point_size = false;
     bool discard = false;
+    uint32_t loop = no_instruction; // the open loop's loop_begin
+    bool carries = false;           // the instruction before is the open loop's loop_begin or a carry
+    uint32_t loops = 0;             // ended, each by its loop_begin and loop_end
+    std::array<std::array<uint32_t, 2>, max_loops> ended{};
 };
 
 bool claim(uint32_t& mask, uint32_t bit) {
@@ -394,8 +413,88 @@ struct Resources {
     bool early;
 };
 
+// The loops' rules: structure, scope, then what is not in a loop. The instruction's index is prior's size.
+Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Seen& seen) {
+    const auto index = static_cast<uint32_t>(prior.size());
+    const bool in_loop = seen.loop != no_instruction;
+    const bool after_carries = std::exchange(seen.carries, false);
+    // Whether instruction k of the open loop is a loop_next of carry c.
+    const auto next_of = [&prior](uint32_t k, uint32_t c) {
+        return prior[k].op == Op::loop_next && prior[k].operands[0] == c;
+    };
+    switch (in.op) {
+    case Op::loop_begin:
+        if (in_loop || seen.loops == max_loops) {
+            return fail(Code::loop_structure);
+        }
+        seen.loop = index;
+        seen.carries = true;
+        break;
+    case Op::loop_carry:
+        if (!in_loop || !after_carries) {
+            return fail(Code::loop_structure);
+        }
+        if (in.operands[0] >= seen.loop) {
+            return fail(Code::loop_scope, 0);
+        }
+        seen.carries = true;
+        break;
+    case Op::loop_next: {
+        const uint32_t carry = in.operands[0];
+        if (!in_loop) {
+            return fail(Code::loop_structure);
+        }
+        if (carry <= seen.loop || prior[carry].op != Op::loop_carry) {
+            return fail(Code::loop_structure, 0);
+        }
+        for (uint32_t k = carry + 1; k < index; ++k) {
+            if (next_of(k, carry)) {
+                return fail(Code::loop_structure, 0);
+            }
+        }
+        break;
+    }
+    case Op::loop_end:
+        if (!in_loop) {
+            return fail(Code::loop_structure);
+        }
+        for (uint32_t c = seen.loop + 1; c < index && prior[c].op == Op::loop_carry; ++c) {
+            bool next = false;
+            for (uint32_t k = c + 1; k < index && !next; ++k) {
+                next = next_of(k, c);
+            }
+            if (!next) {
+                return fail(Code::loop_structure);
+            }
+        }
+        seen.ended[seen.loops++] = {seen.loop, index};
+        seen.loop = no_instruction;
+        break;
+    default: break;
+    }
+    for (uint32_t k = 0; k < in.operand_count; ++k) {
+        const uint32_t id = in.operands[k];
+        for (uint32_t l = 0; l < seen.loops; ++l) {
+            if (id >= seen.ended[l][0] && id < seen.ended[l][1] && prior[id].op != Op::loop_carry) {
+                return fail(Code::loop_scope, index8(k));
+            }
+        }
+    }
+    if (in_loop) {
+        switch (in.op) {
+        case Op::discard_if:
+        case Op::ddx:
+        case Op::ddy:
+        case Op::sample:
+        case Op::sample_bias: return fail(Code::not_in_loop);
+        default: return is_output(in.op) ? fail(Code::not_in_loop) : pass;
+        }
+    }
+    return pass;
+}
+
 // The rules after the counts, operands and literals, in their order: stage, types, shift amount, resource,
-// exact flag, derivatives after a discard, duplicates, interpolation, early tests with depth.
+// exact flag, derivatives after a discard, duplicates, interpolation, early tests with depth, then the loops'.
 Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction> prior, Stage stage,
               const Resources& res, Seen& seen) {
     const Stages where = stages(in.op);
@@ -505,7 +604,7 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
     if (in.op == Op::depth_out && res.early) {
         return fail(Code::early_tests_with_depth);
     }
-    return pass;
+    return loop_rules(in, prior, seen);
 }
 
 // One instruction, in the order: op, type, counts, operands, literals, rules.
@@ -666,6 +765,10 @@ sl_result Builder::finish(Program* out, Error* error) && {
             return SL_ERROR_INVALID_ARGUMENT;
         }
     }
+    if (seen.loop != no_instruction) {
+        e = {Code::loop_structure, seen.loop, no_operand};
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     if (stage_ == Stage::vertex && !seen.position) {
         e = {Code::missing_position, no_instruction, no_operand};
         return SL_ERROR_INVALID_ARGUMENT;
@@ -705,6 +808,9 @@ const char* describe(Code code) {
     case Code::derivative_after_discard: return "derivative_after_discard";
     case Code::exact_not_arithmetic: return "exact_not_arithmetic";
     case Code::early_tests_with_depth: return "early_tests_with_depth";
+    case Code::loop_structure: return "loop_structure";
+    case Code::loop_scope: return "loop_scope";
+    case Code::not_in_loop: return "not_in_loop";
     }
     return "unknown";
 }

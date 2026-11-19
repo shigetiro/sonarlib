@@ -134,11 +134,12 @@ constexpr uint32_t times_scalar[] = {f1, f2, f3, f0_5, f0_5, f1, f1_5};
 constexpr uint32_t times_matrix_4[] = {f1, f2, f3, f4,  f1,  f2,  f3,  f4,  f5,  f6,
                                        f7, f8, f9, f10, f11, f12, f30, f70, f110};
 constexpr uint32_t times_matrix_2[] = {f1, f2, f3, f4, f5, f6, f11, f17};
-// Math. sin and cos are within 2^-11 of these; π's sine and π/2's cosine are near 0.
+// Math. log2, sin and cos are within 2^-11 of these; π's sine and π/2's cosine are near 0.
 constexpr uint32_t round_even_f[] = {f2_5, f2, f3_5, f4, fm2_5, fm2, f1_5, f2};
 constexpr uint32_t sqrt_f[] = {f4, f2, f2, root2, f0_25, f0_5};
 constexpr uint32_t inverse_sqrt_f[] = {f4, f0_5, f0_25, f2, f2, inv_root2};
 constexpr uint32_t exp2_f[] = {0, f1, f1, f2, fm1, f0_5, f2_5, four_root2};
+constexpr uint32_t log2_f[] = {f1, 0, f2, f1, f0_5, fm1, f8, f3, four_root2, f2_5};
 constexpr uint32_t sin_f[] = {0, 0, half_pi, f1, pi, 0, neg_half_pi, fm1, sixth_pi, f0_5};
 constexpr uint32_t cos_f[] = {0, f1, half_pi, 0, pi, fm1, neg_half_pi, 0, sixth_pi, cos_sixth_pi};
 constexpr uint32_t mix_f[] = {f2, f10, f0_25, f4, 0, f8, f0_5, f4};
@@ -258,6 +259,7 @@ const Case case_table[] = {
     make_case("sqrt", Op::sqrt, F1, {F1}, sqrt_f, {}, Check::ulps, {5, 5, 5, 5}),
     make_case("inverse_sqrt", Op::inverse_sqrt, F1, {F1}, inverse_sqrt_f, {}, Check::ulps, {2, 2, 2, 2}),
     make_case("exp2", Op::exp2, F1, {F1}, exp2_f, {}, Check::ulps, {3, 5, 5, 8}),
+    make_case("log2", Op::log2, F1, {F1}, log2_f, {}, Check::absolute),
     make_case("sin", Op::sin, F1, {F1}, sin_f, {}, Check::absolute),
     make_case("cos", Op::cos, F1, {F1}, cos_f, {}, Check::absolute),
     make_case("mix", Op::mix, F1, {F1, F1, F1}, mix_f),
@@ -406,6 +408,10 @@ constexpr Extra extras[] = {
     {"varying_out_f", Op::varying_out, Stage::vertex, Scalar::f32, 0},
     {"varying_out_i", Op::varying_out, Stage::vertex, Scalar::i32, 0},
     {"varying_out_u", Op::varying_out, Stage::vertex, Scalar::u32, 0},
+    {"loop_begin", Op::loop_begin, Stage::fragment, Scalar::u32, 0},
+    {"loop_carry", Op::loop_carry, Stage::fragment, Scalar::u32, 0},
+    {"loop_next", Op::loop_next, Stage::fragment, Scalar::u32, 0},
+    {"loop_end", Op::loop_end, Stage::fragment, Scalar::u32, 0},
 };
 constexpr uint32_t extra_count = sizeof(extras) / sizeof(extras[0]);
 
@@ -525,6 +531,20 @@ void extra_row(Builder& b, uint32_t n) {
         emit(b, Op::varying_out, no_type, {c}, {15, interpolation});
         break;
     }
+    case Op::loop_begin:
+    case Op::loop_carry:
+    case Op::loop_next:
+    case Op::loop_end: {
+        // The loop's four rows are one program: s = 0, then s + i for i below 5; s after it, 10, to target 0.
+        const Value count = u32(b, 5);
+        const Value zero = u32(b, 0);
+        const Value i = emit(b, Op::loop_begin, U1, {count});
+        const Value sum = emit(b, Op::loop_carry, U1, {zero});
+        emit(b, Op::loop_next, no_type, {sum, emit(b, Op::add, U1, {sum, i})});
+        emit(b, Op::loop_end, no_type);
+        emit(b, Op::color_out, no_type, {sum}, {0});
+        break;
+    }
     default: break;
     }
 }
@@ -564,6 +584,7 @@ const Scene scenes[] = {
     {"sampling_bias1", Stage::fragment, [](Builder& b, uint32_t s) { sampling(b, Sampling{s}); }, 9},
     {"sampling_bias2", Stage::fragment, [](Builder& b, uint32_t s) { sampling(b, Sampling{s}); }, 10},
     {"discard_checker", Stage::fragment, [](Builder& b, uint32_t) { discard_checker(b); }, 0},
+    {"loops", Stage::fragment, [](Builder& b, uint32_t) { loops(b); }, 0},
     {"points", Stage::vertex, [](Builder& b, uint32_t) { points(b); }, 0},
     {"points_first", Stage::fragment, [](Builder& b, uint32_t) { points_first(b); }, 0},
     {"points_second", Stage::fragment, [](Builder& b, uint32_t) { points_second(b); }, 0},
@@ -840,6 +861,24 @@ void discard_checker(Builder& b) {
     const Value discard = emit(b, Op::ne, B1, {odd, u32(b, 0)});
     emit(b, Op::discard_if, no_type, {discard});
     emit(b, Op::color_out, no_type, {u32(b, 0xFFFFFFFF)}, {0});
+}
+
+void loops(Builder& b) {
+    const Pixel px = pixel(b);
+    const Value zero = u32(b, 0);
+    const Value i = emit(b, Op::loop_begin, U1, {px.x});
+    const Value sum = emit(b, Op::loop_carry, U1, {zero});
+    const Value power = emit(b, Op::loop_carry, U1, {zero});
+    const Value tripled = emit(b, Op::mul, U1, {power, u32(b, 3)});
+    emit(b, Op::loop_next, no_type, {power, emit(b, Op::add, U1, {tripled, u32(b, 1)})});
+    emit(b, Op::loop_next, no_type, {sum, emit(b, Op::add, U1, {sum, i})});
+    emit(b, Op::loop_end, no_type);
+    emit(b, Op::loop_begin, U1, {px.y});
+    const Value counted = emit(b, Op::loop_carry, U1, {sum});
+    emit(b, Op::loop_next, no_type, {counted, emit(b, Op::add, U1, {counted, u32(b, 1)})});
+    emit(b, Op::loop_end, no_type);
+    emit(b, Op::color_out, no_type, {counted}, {0});
+    emit(b, Op::color_out, no_type, {power}, {1});
 }
 
 void points(Builder& b) {

@@ -1,6 +1,7 @@
-// The material IR (rendering.md, Classic materials' shaders; docs/steps/m6-16b.md): a typed, branch-free program in
-// SSA form, of 60 operations, with its resources declared by kind and slot. Core lowers classic materials into it
-// (D47), and the SPIR-V writer (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.
+// The material IR (rendering.md, Classic materials' shaders; docs/steps/m6-16b.md): a typed program in SSA form, of
+// 65 operations, without branches but for a counted loop (step 17i), with its resources declared by kind and slot. Core
+// lowers classic materials into it (D47), and the SPIR-V writer (material_ir/spirv.hpp) writes it. Nothing of GX, the
+// GPU layer or SDL is named here.
 //
 // A finished program is made only by Builder::finish, which validates it: every error is reported with its code,
 // its instruction and its operand, and a finished Program is valid. Each instruction's result is named by its index.
@@ -115,8 +116,17 @@ enum class Op : uint8_t {
     position_out,   // F×4 → none; vertex, required
     point_size_out, // F → none; vertex
     varying_out,    // F, I or U ×n → none; vertex. Literals: location 0-15, Interpolation.
+    // The loop (docs/steps/m6-17i.md, The loop). Its body is the instructions after loop_begin up to its loop_end;
+    // loops do not nest, and what the body makes is read in it alone, but for its carries.
+    loop_begin, // U count → U: the iteration's index, from 0 while it is below count
+    loop_carry, // S×n → same: the initial value, then each iteration's loop_next; after the loop, its last. Only
+                // directly after loop_begin or another loop_carry, its operand made before the loop
+    loop_next,  // carry, its type → none: the carry's value in the next iteration; once for each carry
+    loop_end,   // → none
+    // Math, appended with the loop: the depth slices of 17i's light cells are spaced by ratio.
+    log2, // F×n
 };
-inline constexpr uint32_t op_count = 60;
+inline constexpr uint32_t op_count = 65;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -128,7 +138,7 @@ struct Instruction {
     std::array<uint32_t, 4> operands, literals;
 };
 
-// The limits: SDL_GPU's per stage, Vulkan's least uniform buffer range, and the instruction count.
+// The limits: SDL_GPU's per stage, Vulkan's least uniform buffer range, the instruction count and the loops.
 inline constexpr uint32_t max_textures = 16;
 inline constexpr uint32_t max_storage_buffers = 8;
 inline constexpr uint32_t max_uniform_buffers = 4;
@@ -136,6 +146,7 @@ inline constexpr uint32_t max_uniform_rows = 256; // uvec4s: 4096 bytes, what SD
 inline constexpr uint32_t max_instructions = 65536;
 inline constexpr uint32_t max_location = 15;
 inline constexpr uint32_t max_target = 3;
+inline constexpr uint32_t max_loops = 16; // a program's loops, one after another
 
 // The validation errors, in the order of the table in docs/steps/m6-16b.md.
 enum class Code : uint8_t {
@@ -161,8 +172,13 @@ enum class Code : uint8_t {
     derivative_after_discard, // ddx, ddy, sample or sample_bias after a discard_if
     exact_not_arithmetic,     // the exact flag on another operation
     early_tests_with_depth,   // early fragment tests and a depth_out
+    loop_structure, // a loop_begin in a loop or past max_loops; a loop_carry, loop_next or loop_end outside one; a
+                    // loop_carry not directly after loop_begin or a carry; a loop_next not of its loop's carry, or a
+                    // second one; a loop_end before every carry's loop_next; a program that ends in a loop
+    loop_scope,     // an operand made in a loop that has ended, but its carries; a loop_carry's made in its loop
+    not_in_loop,    // an output, discard_if, ddx, ddy, sample or sample_bias in a loop
 };
-inline constexpr uint32_t code_count = 22;
+inline constexpr uint32_t code_count = 25;
 
 inline constexpr uint32_t no_instruction = 0xFFFFFFFF;
 inline constexpr uint8_t no_operand = 0xFF;

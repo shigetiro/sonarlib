@@ -80,12 +80,13 @@ struct ShaderVariant {
     // after the color, motion and depth color of (1 - z, the share), which a cover_none variant does not have.
     uint8_t cover;
     // Where a material's channels are lit (docs/steps/m6-17i.md): 0 at its vertices; lighting_pixels at each pixel,
-    // by the game's lights. A mesh's, whose material lights a channel; a particle's stays 0.
+    // by the game's lights; lighting_added at each pixel, by the game's lights and the lights core adds. A mesh's,
+    // whose material lights a channel or, with made normals and added lights, has one; a particle's stays 0.
     uint8_t lighting;
     // Location 12 read from the mesh's made normals rather than its own (m6-17i.md, Normals made).
     bool made_normals;
 };
-enum Lighting : uint8_t { lighting_vertices, lighting_pixels };
+enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 
 // Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
 [[nodiscard]] bool lights_channels(const Specialization& special);

@@ -1,8 +1,8 @@
 // The material IR's programs drawn on the device (step 16b): every operation at each scalar kind through the harness,
-// frag_coord, NaN compares, the exact flag, the fusing probe (step 16c), derivatives, sampling, discard, the vertex
-// stage, bindings, depth and early tests. SPIR-V on Vulkan; registered again on Linux as gpu_material_ir_lavapipe,
-// which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend can use; without one every case fails
-// rather than skips.
+// frag_coord, NaN compares, the exact flag, the fusing probe (step 16c), derivatives, sampling, discard, loops (step
+// 17i), the vertex stage, bindings, depth and early tests. SPIR-V on Vulkan; registered again on Linux as
+// gpu_material_ir_lavapipe, which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend can use; without
+// one every case fails rather than skips.
 #include <gpu/device.hpp>
 #include <material_ir/spirv.hpp>
 
@@ -704,6 +704,26 @@ TEST_CASE("discard") {
     Image out[1];
     render(*device, draw, 1, out);
     expect_exact("discard_checker", out[0], 0, checker);
+    device->release(draw.pipeline);
+    close(device);
+}
+
+// Loops (step 17i): x times, then y times. Column x's sum and 3p + 1, worked by hand; the count adds the row.
+TEST_CASE("loops") {
+    constexpr uint32_t sums[side] = {0, 0, 1, 3, 6, 10, 15, 21};
+    constexpr uint32_t powers[side] = {0, 1, 4, 13, 40, 121, 364, 1093};
+    gpu::Device* device = open();
+    Draw draw;
+    draw.pipeline = pipeline(*device, "triangle", "loops", {2});
+    Image out[2];
+    render(*device, draw, 2, out);
+    uint32_t counted[pixels], power[pixels];
+    for (uint32_t p = 0; p < pixels; ++p) {
+        counted[p] = sums[p % side] + p / side;
+        power[p] = powers[p % side];
+    }
+    expect_exact("loops count", out[0], 0, counted);
+    expect_exact("loops power", out[1], 1, power);
     device->release(draw.pipeline);
     close(device);
 }

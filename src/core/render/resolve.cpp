@@ -13,6 +13,23 @@
 #include <limits>
 
 namespace sonar::render {
+
+sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
+    sl_mat34 r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            r.m[i][j] = lerp(a.m[i][j], b.m[i][j], t);
+    return r;
+}
+
+Mat34 blend_trs(const Trs& a, const Trs& b, float t) {
+    Trs r;
+    r.translation = lerp(a.translation, b.translation, t);
+    r.rotation = slerp(blend_rotation(a, b), blend_rotation(b, a), t);
+    r.scale = lerp(a.scale, b.scale, t);
+    return compose(r);
+}
+
 namespace {
 
 // |dot| of two unit quaternions is cos(angle / 2): below cos(45 degrees), the rotation turned more than 90.
@@ -57,23 +74,6 @@ float whole_repeats(float change, uint8_t wrap) {
 }
 
 float largest_scale(const Vec3& s) { return std::max({std::fabs(s.x), std::fabs(s.y), std::fabs(s.z)}); }
-
-sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
-    sl_mat34 r;
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 4; ++j)
-            r.m[i][j] = lerp(a.m[i][j], b.m[i][j], t);
-    return r;
-}
-
-// Translation and scale lerped, rotation slerped, each side's its blend_rotation (time-and-interpolation.md, Model).
-Mat34 blend(const Trs& a, const Trs& b, float t) {
-    Trs r;
-    r.translation = lerp(a.translation, b.translation, t);
-    r.rotation = slerp(blend_rotation(a, b), blend_rotation(b, a), t);
-    r.scale = lerp(a.scale, b.scale, t);
-    return compose(r);
-}
 
 // What blending two cameras depends on alone: the eyes (the views' inverses) decomposed, so an orbiting camera's
 // eye moves along the blend rather than its view translation.
@@ -751,9 +751,9 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
                                                    : lerp_elements(prev->xforms[p].world, b.world, t);
             } else if (xform_relative_[i]) {
                 // The root is earlier, so its presented matrix is already out, blended or snapped.
-                out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend(prev->local[p], cur.local[i], t);
+                out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend_trs(prev->local[p], cur.local[i], t);
             } else {
-                out_xforms_[i] = blend(prev->trs[p], cur.trs[i], t);
+                out_xforms_[i] = blend_trs(prev->trs[p], cur.trs[i], t);
             }
         }
         // A normal matrix blends element by element when its transform blends and both frames set one; otherwise it

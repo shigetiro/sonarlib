@@ -5844,6 +5844,8 @@ TEST_CASE("the specialized shader calls") {
     }
     CHECK_EQ(sl_render_set_lighting(SL_LIGHTING_MADE_NORMALS), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL | SL_LIGHTING_MADE_NORMALS), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_render_set_lighting(SL_LIGHTING_ADDED), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_render_set_lighting(SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS), SL_ERROR_UNSUPPORTED);
     // A flag render.h does not define is refused before the sink is asked.
     for (const uint32_t flags : {0x40000000u, 0x80000000u | SL_LIGHTING_PER_PIXEL})
         CHECK_EQ(sl_render_set_lighting(flags), SL_ERROR_INVALID_ARGUMENT);
@@ -5856,6 +5858,9 @@ TEST_CASE("the specialized shader calls") {
     CHECK_EQ(stats.draws_unspecialized, 0u);
     CHECK_EQ(stats.normals_made, 0u);
     CHECK_EQ(stats.normals_missing, 0u);
+    CHECK_EQ(stats.lights_added, 0u);
+    CHECK_EQ(stats.lights_dropped, 0u);
+    CHECK_EQ(stats.lights_unshaped, 0u);
 }
 
 TEST_CASE("the dynamic resolution calls") {

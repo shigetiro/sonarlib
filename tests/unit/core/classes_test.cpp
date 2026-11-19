@@ -3,6 +3,7 @@
 // null sink, from a user directory each case makes below the build directory.
 #include "render/classes.hpp"
 #include "render/frame.hpp"
+#include "render/lights.hpp"
 
 #include <sonar/base/log.h>
 #include <sonar/base/math.hpp>
@@ -40,6 +41,7 @@ using sonar::render::classes_set_hidden;
 using sonar::render::classes_tsv;
 using sonar::render::classes_want;
 using sonar::render::classes_want_goldens;
+using sonar::render::classes_want_lights;
 using sonar::render::classes_want_page;
 using sonar::render::classes_wanted;
 using sonar::render::ClassesRow;
@@ -61,7 +63,7 @@ constexpr uint32_t no_depth_write = SL_MATERIAL_NO_DEPTH_WRITE;
 
 // Wants and hidden classes are the module's, across inits: each case starts and ends with none.
 void unwant() {
-    classes_want(classes_want_page | classes_want_goldens, false);
+    classes_want(classes_want_page | classes_want_goldens | classes_want_lights, false);
     classes_set_hidden(0);
 }
 
@@ -274,6 +276,23 @@ template <size_t N>
 void set_names(sl_texture texture, const char* const (&names)[N]) {
     sl_texture_set_names(texture, names, static_cast<uint32_t>(N));
 }
+
+// A texture of the given RGBA8 texels in a row.
+sl_texture make_texels(const uint8_t* texels, uint32_t count) {
+    sl_texture_desc desc{};
+    desc.width = count;
+    desc.height = 1;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.data = texels;
+    const sl_texture texture = sl_texture_create(&desc);
+    REQUIRE(texture.id != 0);
+    return texture;
+}
+
+// Two texels whose mean by alpha is (150, 100, 50): (200 * 255 + 0 * 85) / 340, 100, (0 * 255 + 200 * 85) / 340.
+const uint8_t lamp_texels[8] = {200, 100, 0, 255, 0, 100, 200, 85};
+// A texel of no alpha, so of no mean.
+const uint8_t clear_texel[4] = {255, 255, 255, 0};
 
 sl_texture_binding binding(sl_texture texture) {
     sl_texture_binding b{};
@@ -1034,7 +1053,7 @@ TEST_CASE("the rule files parse") {
             "blob_shadow or hud",
             "scene classes: GAFE01/a.txt:9 is skipped: its class is not",
             "scene classes: GAFE01/a.txt:10 is skipped: a flag is not +/- static, lit, casts_shadows, "
-            "receives_shadows or reflective",
+            "receives_shadows, reflective or gives_light",
             "scene classes: GAFE01/a.txt:11 is skipped: a flag is not",
             "scene classes: GAFE01/a.txt:12 is skipped: a flag is not",
             "scene classes: GAFE01/a.txt:13 is skipped: it names no class",
@@ -1266,6 +1285,332 @@ TEST_CASE("nothing is done while classes are not wanted") {
     s = stats();
     CHECK_EQ(s.classes_frames, uint64_t{4});
     CHECK_EQ(s.classes_unshaped, uint64_t{10}); // all four draws
+}
+
+// ---- Lights given ---------------------------------------------------------------------------------------------
+
+// One light the frame gives, as wanted.
+struct WantLight {
+    uint32_t draw;
+    float at[3]; // its place by its transform
+    float reach;
+    float color[3];
+};
+
+void check_lights(const sl_frame* f, const WantLight* want, size_t count, const char* file, int line) {
+    char message[512];
+    if (f->given_lights.size() != count) {
+        std::snprintf(message, sizeof message, "the frame gives %zu lights, wanted %zu", f->given_lights.size(), count);
+        sonar::test::fail(file, line, message);
+        return;
+    }
+    // Placed as a present places them, from the frame's transforms.
+    std::vector<sl_mat34> worlds(f->xform_count);
+    for (uint32_t k = 0; k < f->xform_count; ++k)
+        worlds[k] = f->xforms[k].world;
+    sl_resolved_frame resolved{};
+    resolved.xform_count = f->xform_count;
+    resolved.xforms = worlds.data();
+    sonar::Vector<sonar::render::PlacedLight> placed;
+    REQUIRE(sonar::render::place_lights(resolved, *f, nullptr, nullptr, placed));
+    REQUIRE_EQ(placed.size(), count);
+    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1e-5f; };
+    for (size_t i = 0; i < count; ++i) {
+        const sonar::render::FrameLight& l = f->given_lights[i];
+        const sonar::render::PlacedLight& p = placed[i];
+        const WantLight& w = want[i];
+        bool same = l.draw == w.draw && near(p.reach, w.reach) && near(l.reach, w.reach);
+        for (int k = 0; k < 3; ++k)
+            same = same && near(p.position[k], w.at[k]) && near(p.color[k], w.color[k]) && near(l.color[k], w.color[k]);
+        if (same)
+            continue;
+        std::snprintf(message, sizeof message,
+                      "light %zu: draw %u at (%g, %g, %g) reach %g color (%g, %g, %g); wanted draw %u at (%g, %g, %g) "
+                      "reach %g color (%g, %g, %g)",
+                      i, l.draw, double{p.position[0]}, double{p.position[1]}, double{p.position[2]}, double{p.reach},
+                      double{p.color[0]}, double{p.color[1]}, double{p.color[2]}, w.draw, double{w.at[0]},
+                      double{w.at[1]}, double{w.at[2]}, double{w.reach}, double{w.color[0]}, double{w.color[1]},
+                      double{w.color[2]});
+        sonar::test::fail(file, line, message);
+    }
+}
+
+#define CHECK_LIGHTS(f, want) check_lights((f), (want), sizeof(want) / sizeof((want)[0]), __FILE__, __LINE__)
+
+TEST_CASE("what gives light") {
+    // docs/steps/m6-17i.md, Lights added: the model's additive effects, the kit's flag and the rules' +gives_light,
+    // each light at its box's center by its draw's first transform, its color the rule's or the one its draw shows
+    // (the next case), its reach the rule's or four times its box's largest side by its transform's scale; the
+    // nearest max_given_lights to the camera of the first view of the world kept.
+    Scene scene("classes_lights");
+    scene.rules("GAFE01/lights.txt", "tex_lamp world +gives_light\n"
+                                     "tex_red world +gives_light light=FF0000 reach=3\n"
+                                     "tex_bad world +gives_light light=12345 reach=-1 light=GG0000\n"
+                                     "tex_hud hud +gives_light\n");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+
+    // Made while wanted, so their shapes and means are known.
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+    const sl_material add_custom = custom_material(SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_ONE, no_depth_write);
+    const sl_material alpha = make_material(SL_BLEND_ALPHA, no_depth_write);
+    const sl_texture t_white = make_texture(), t_lamp = make_texels(lamp_texels, 2),
+                     t_glow = make_texels(lamp_texels, 2), t_red = make_texture(), t_bad = make_texels(lamp_texels, 2),
+                     t_hud = make_texture(), t_clear = make_texels(clear_texel, 1);
+    {
+        Recorder r;
+        r.submit();
+    }
+    CHECK(scene.lines.has("scene classes: 4 rules from 1 file in user:classes/GAFE01, 0 bad lines skipped"));
+    const char* const logged[] = {
+        "scene classes: GAFE01/lights.txt:3: light=12345 is skipped: a light is six hex digits, RRGGBB",
+        "scene classes: GAFE01/lights.txt:3: reach=-1 is skipped: a reach is a number above 0",
+        "scene classes: GAFE01/lights.txt:3: light=GG0000 is skipped: a light is six hex digits, RRGGBB",
+    };
+    for (const char* text : logged)
+        CHECK(scene.lines.has(text));
+    const char* const lamp_names[] = {"tex_lamp"};
+    const char* const red_names[] = {"tex_red"};
+    const char* const bad_names[] = {"tex_bad"};
+    const char* const hud_names[] = {"tex_hud"};
+    set_names(t_lamp, lamp_names);
+    set_names(t_red, red_names);
+    set_names(t_bad, bad_names);
+    set_names(t_hud, hud_names);
+
+    enum : uint32_t { d_bad, d_kit, d_add, d_custom, d_lamp, d_red, d_hud, d_clear, d_bare, d_alpha_effect, d_count };
+    const sl_render_stats before = stats();
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const auto textured = [](sl_draw_desc d, const sl_texture_binding* t) {
+            d.textures = t;
+            d.texture_count = 1;
+            return d;
+        };
+        const sl_texture_binding white[1] = {binding(t_white)}, lamp[1] = {binding(t_lamp)},
+                                 glow[1] = {binding(t_glow)}, red[1] = {binding(t_red)}, bad[1] = {binding(t_bad)},
+                                 hud[1] = {binding(t_hud)}, clear[1] = {binding(t_clear)};
+        // A rule's light with no transform, of the bad tokens: its texture's mean, the reach by its box.
+        r.draw_at(d_bad, w, textured(draw_of(cube, opaque), bad));
+        // The kit's flag.
+        const sl_xform kit_xf[1] = {r.place(xid(80), 1.0f)};
+        sl_draw_desc kit = textured(draw_of(cube, opaque, kit_xf, 1), white);
+        kit.flags = SL_DRAW_GIVES_LIGHT;
+        r.draw_at(d_kit, w, kit);
+        // The model's additive effects, by SL_BLEND_ADD and by a custom blend that adds its color, each scaled by its
+        // alpha: the lamp's mean alpha is 170.
+        const sl_xform add_xf[1] = {r.place(xid(81), 2.0f)};
+        sl_draw_desc glowing = textured(draw_of(cube, add, add_xf, 1), glow);
+        glowing.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(d_add, w, glowing);
+        const sl_xform custom_xf[1] = {r.place(xid(82), 3.0f)};
+        sl_draw_desc custom = textured(draw_of(cube, add_custom, custom_xf, 1), white);
+        custom.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(d_custom, w, custom);
+        // A rule's +gives_light, scaled by 2 from 4 along x: its center (5, 1, 1), its reach 8.
+        const Mat34 scaled =
+            Mat34::from_translation(Vec3(4.0f, 0.0f, 0.0f)) * Mat34::from_scale(Vec3(2.0f, 2.0f, 2.0f));
+        const sl_xform lamp_xf[1] = {sl_xform_set(r.f, xid(83), &scaled, 0)};
+        REQUIRE(lamp_xf[0].id != 0);
+        r.draw_at(d_lamp, w, textured(draw_of(cube, opaque, lamp_xf, 1), lamp));
+        // A rule's light and reach.
+        const sl_xform red_xf[1] = {r.place(xid(84), 6.0f)};
+        r.draw_at(d_red, w, textured(draw_of(cube, opaque, red_xf, 1), red));
+        // A HUD's draw gives none, its rule's flag kept.
+        const sl_xform hud_xf[1] = {r.place(xid(85), 7.0f)};
+        r.draw_at(d_hud, w, textured(draw_of(cube, opaque, hud_xf, 1), hud));
+        // No color: a texture of no alpha. A draw of no texture shows its own color.
+        const sl_xform clear_xf[1] = {r.place(xid(86), 8.0f)};
+        sl_draw_desc cleared = textured(draw_of(cube, opaque, clear_xf, 1), clear);
+        cleared.flags = SL_DRAW_GIVES_LIGHT;
+        r.draw_at(d_clear, w, cleared);
+        const sl_xform bare_xf[1] = {r.place(xid(87), 9.0f)};
+        sl_draw_desc bare = draw_of(cube, opaque, bare_xf, 1);
+        bare.flags = SL_DRAW_GIVES_LIGHT;
+        r.draw_at(d_bare, w, bare);
+        // An effect that blends by alpha gives none.
+        sl_draw_desc blended = textured(draw_of(cube, alpha), white);
+        blended.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(d_alpha_effect, w, blended);
+        r.submit();
+
+        REQUIRE(r.f->classes.size() >= d_count);
+        for (uint32_t i = 0; i < d_count; ++i) {
+            const bool gives = i != d_alpha_effect;
+            if (((r.f->classes[i].flags & SL_DRAW_GIVES_LIGHT) != 0) != gives)
+                sonar::test::fail(__FILE__, __LINE__, ("draw " + std::to_string(i) + "'s gives_light").c_str());
+        }
+        CHECK_EQ(uint32_t{r.f->classes[d_hud].cls}, uint32_t{SL_DRAW_CLASS_HUD});
+        // Nearest first: the camera stands at 0.
+        const WantLight want[] = {
+            {d_bad, {0.5f, 0.5f, 0.5f}, 4.0f, {150, 100, 50}},   {d_kit, {1.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {100, 67, 33}},    {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+            {d_lamp, {5.0f, 1.0f, 1.0f}, 8.0f, {150, 100, 50}},  {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {255, 0, 0}},
+            {d_bare, {9.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+        };
+        CHECK_LIGHTS(r.f, want);
+        CHECK_EQ(r.f->given_lights[0].xform, UINT32_MAX);
+        REQUIRE(r.f->given_lights[1].xform < r.f->xform_count);
+        CHECK_EQ(r.f->xforms[r.f->given_lights[1].xform].id, xid(80));
+        for (int k = 0; k < 3; ++k)
+            CHECK_EQ(r.f->given_lights[4].center[k], 0.5f);
+    }
+    sl_render_stats after = stats();
+    CHECK_EQ(after.lights_added - before.lights_added, uint64_t{7});
+    CHECK_EQ(after.lights_dropped - before.lights_dropped, uint64_t{0});
+    CHECK_EQ(after.lights_unshaped - before.lights_unshaped, uint64_t{1});
+
+    // One more than max_given_lights, each farther than the one before: the farthest is dropped.
+    const uint32_t many = sonar::render::max_given_lights + 1;
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_texture_binding white[1] = {binding(t_white)};
+        for (uint32_t i = 0; i < many; ++i) {
+            const sl_xform xf[1] = {r.place(xid(90, i), static_cast<float>(i + 1))};
+            sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+            d.textures = white;
+            d.texture_count = 1;
+            d.flags = SL_DRAW_GIVES_LIGHT;
+            r.draw_at(i, w, d);
+        }
+        r.submit();
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{sonar::render::max_given_lights});
+        for (uint32_t i = 0; i < sonar::render::max_given_lights; ++i)
+            CHECK_EQ(r.f->given_lights[i].draw, i);
+    }
+    const sl_render_stats last = stats();
+    CHECK_EQ(last.lights_added - after.lights_added, uint64_t{sonar::render::max_given_lights});
+    CHECK_EQ(last.lights_dropped - after.lights_dropped, uint64_t{1});
+    CHECK_EQ(last.lights_unshaped - after.lights_unshaped, uint64_t{0});
+}
+
+TEST_CASE("the color a draw shows") {
+    // docs/steps/m6-17i.md, Lights added: a light no rule colors takes the color its draw shows, its combiner run once
+    // at its textures' means, scaled as its blend scales the source. A house's window in Animal Crossing glows while
+    // the house's light is on: its color REG1's, its alpha its texture's times REG0's, which is 0 while it is off.
+    using sonar::render::light_color_set;
+    using sonar::render::Material;
+    using sonar::render::shown_light;
+    using sonar::render::TextureMean;
+    Material window;
+    window.blend = SL_BLEND_ALPHA;
+    window.has_combiner = true;
+    sl_combiner_desc& c = window.combiner;
+    c.stage_count = 1;
+    for (int t = 0; t < 4; ++t)
+        for (int k = 0; k < 4; ++k)
+            c.swap[t][k] = static_cast<uint8_t>(k);
+    sl_combiner_stage& s = c.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C1, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_TEXA, SL_CA_A0, SL_CA_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.channel = SL_COLOR_ZERO;
+    sl_combiner_params p{};
+    p.registers[SL_TEVREG1][0] = 255;
+    p.registers[SL_TEVREG1][1] = 255;
+    p.registers[SL_TEVREG1][2] = 150;
+    sl_draw_desc d{};
+    d.combiner_params = &p;
+    TextureMean mean;
+    mean.alpha = 102;
+    CHECK_EQ(shown_light(window, d, &mean, 1), 0u); // its light off
+    // On: 255 and 150 times 102/255 times 120/255.
+    p.registers[SL_TEVREG0][3] = 120;
+    CHECK_EQ(shown_light(window, d, &mean, 1), light_color_set | 0x30301Cu);
+    // A texture the draw does not bind reads 255; one with no mean gives none.
+    CHECK_EQ(shown_light(window, d, nullptr, 0), light_color_set | 0x787847u);
+    mean.known = false;
+    CHECK_EQ(shown_light(window, d, &mean, 1), 0u);
+
+    // A tree's bulb, opaque: its texture's color times REG1's.
+    Material bulb = window;
+    bulb.blend = SL_BLEND_OPAQUE;
+    bulb.combiner.stages[0].color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_C1, SL_CC_ZERO, SL_TEV_ADD,
+                                     SL_TB_ZERO, SL_CS_SCALE_1, 1,        SL_TEVPREV};
+    bulb.combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD,
+                                     SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    p.registers[SL_TEVREG1][0] = 100;
+    p.registers[SL_TEVREG1][2] = 255;
+    TextureMean lamp;
+    lamp.rgb[0] = 200, lamp.rgb[1] = 100, lamp.rgb[2] = 0;
+    CHECK_EQ(shown_light(bulb, d, &lamp, 1), light_color_set | 0x4E6400u);
+    // A custom equation that subtracts gives none.
+    bulb.blend = SL_BLEND_CUSTOM;
+    bulb.blend_equation = {SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_SUBTRACT, 0, 0, 0};
+    CHECK_EQ(shown_light(bulb, d, &lamp, 1), 0u);
+
+    // Without a combiner, the draw's color times texture 0's means.
+    Material plain;
+    d.color = {0.5f, 1.0f, 0.0f, 1.0f};
+    CHECK_EQ(shown_light(plain, d, &lamp, 1), light_color_set | 0x646400u);
+}
+TEST_CASE("nothing is done while lighting is off") {
+    // docs/steps/m6-17i.md, Off costs nothing: while the sink adds no lights, no texture's mean is taken and no
+    // frame keeps lights; while it does, the frame's hash is as it was.
+    Scene scene("classes_lights_off");
+    const sl_mesh unshaped_cube = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_texture t_off = make_texture();
+    const auto frame = [&](sl_mesh cube, const sl_texture* textures, uint32_t count) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        std::vector<sl_texture_binding> bindings(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            bindings[i] = binding(textures[i]);
+            const sl_xform xf[1] = {r.place(xid(100, i), static_cast<float>(i + 1))};
+            sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+            d.textures = &bindings[i];
+            d.texture_count = 1;
+            d.flags = SL_DRAW_GIVES_LIGHT;
+            r.draw_at(i, w, d);
+        }
+        r.submit();
+        return r.f;
+    };
+
+    // Not wanted: no lights kept, nothing counted.
+    const sl_render_stats before = stats();
+    const sl_frame* f = frame(unshaped_cube, &t_off, 1);
+    const uint64_t hash = sl_render_frame_hash();
+    CHECK(hash != 0);
+    CHECK(f->given_lights.empty());
+    CHECK_EQ(f->given_lights.capacity(), size_t{0});
+
+    // Classes wanted for the page, lights not: still none kept, the frame's hash as it was.
+    classes_want(classes_want_page, true);
+    f = frame(unshaped_cube, &t_off, 1);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    CHECK_EQ(f->given_lights.capacity(), size_t{0});
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_texture t_page = make_texture();
+    sl_render_stats s = stats();
+    CHECK_EQ(s.lights_added, before.lights_added);
+    CHECK_EQ(s.lights_unshaped, before.lights_unshaped);
+
+    // Lights wanted: the textures made before have no mean, so their draws give none; one made now gives one.
+    classes_want(classes_want_lights, true);
+    const sl_texture t_on = make_texture();
+    const sl_texture textures[3] = {t_off, t_page, t_on};
+    f = frame(cube, textures, 3);
+    const uint64_t lit_hash = sl_render_frame_hash();
+    REQUIRE_EQ(f->given_lights.size(), size_t{1});
+    CHECK_EQ(f->given_lights[0].draw, 2u);
+    s = stats();
+    CHECK_EQ(s.lights_added - before.lights_added, uint64_t{1});
+    CHECK_EQ(s.lights_unshaped - before.lights_unshaped, uint64_t{2});
+
+    // No longer wanted: at the next submit the lights are freed, the frame's hash as it was with them.
+    classes_want(classes_want_lights, false);
+    f = frame(cube, textures, 3);
+    CHECK_EQ(sl_render_frame_hash(), lit_hash);
+    CHECK_EQ(f->given_lights.capacity(), size_t{0});
+    classes_want(classes_want_page, false);
+    f = frame(cube, textures, 3);
+    CHECK_EQ(sl_render_frame_hash(), lit_hash);
+    CHECK_EQ(stats().lights_added - before.lights_added, uint64_t{1});
 }
 
 // ---- Hidden classes -------------------------------------------------------------------------------------------

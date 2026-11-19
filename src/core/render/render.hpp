@@ -210,7 +210,8 @@ class Renderer {
     sl_result set_lighting(uint32_t flags) {
         return (flags & ~lighting_flags) != 0 ? SL_ERROR_INVALID_ARGUMENT : sink_->set_lighting(flags);
     }
-    static constexpr uint32_t lighting_flags = SL_LIGHTING_PER_PIXEL | SL_LIGHTING_MADE_NORMALS; // render.h
+    static constexpr uint32_t lighting_flags =
+        SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS; // render.h
     // sl_render_set_texture_packs; a present takes it, or the followed window's sonar.video.texture_packs, unless
     // goldens hold packs off (hold_texture_packs_off, any thread).
     sl_result set_texture_packs(bool on);

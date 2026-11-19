@@ -41,7 +41,9 @@ struct MeshShape {
     uint32_t count;
     float flat;
     uint8_t axis;
-    uint8_t ok; // 0: no position could be read
+    uint8_t ok;      // 0: no position could be read
+    float center[3]; // the box's center, in the mesh's units
+    float largest;   // its largest side
 };
 
 struct Mesh {
@@ -131,6 +133,10 @@ struct Texture {
     uint32_t class_name = 0;
     uint32_t rule = 0;
     uint32_t names_generation = 0;
+    // Made while the scene's classes are wanted, from the texels it was given: its mean color, weighted by alpha, as
+    // light_color_set | 0xRRGGBB, and its mean alpha (lights.hpp, texture_mean); 0 for none.
+    uint32_t mean_color = 0;
+    uint8_t mean_alpha = 0;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {
@@ -283,6 +289,9 @@ class RenderSink {
     // sorted) and before the presenter can see it. Checks the frame and sets frame.problems, frame.draw_ok, and
     // frame.hash when hashing is on.
     virtual void submitted(Frame& frame, const Resources& resources) = 0;
+    // Game thread, at sl_frame_submit after submitted and the scene's classes (Classes::submit, frame.classes), before
+    // the preparation: claims what the classes decide, the pipelines of the draws that receive added lights.
+    virtual void classified(const Frame& frame) { (void)frame; }
     // The preparation worker, once the frame's derived data is ready: works out ahead of present() what it can for
     // the frame, kept by its slot until the slot is reused. The game thread may meanwhile create resources and
     // submit the next frame.

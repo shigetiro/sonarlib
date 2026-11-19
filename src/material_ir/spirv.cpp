@@ -113,6 +113,13 @@ class Writer {
     uint32_t instruction(uint32_t index);
     uint32_t value_op(spv::Op op, const Instruction& in);
     uint32_t extended_op(GLSLstd450 op, const Instruction& in);
+    uint32_t loop_begin(uint32_t index);
+    void loop_end();
+    void patch(uint32_t at, uint32_t id) {
+        if (ok_ && at < function_.size()) {
+            function_[at] = id;
+        }
+    }
     uint32_t arg(const Instruction& in, uint32_t k) const { return results_[in.operands[k]]; }
     Scalar arg_scalar(const Instruction& in, uint32_t k) const { return instructions_[in.operands[k]].type.scalar; }
 
@@ -124,12 +131,18 @@ class Writer {
     Vector<Decoration> decorations_;
     Vector<uint32_t> results_;   // each instruction's result id; 0 for none
     Vector<uint32_t> variables_; // each input's and output's variable; 0 for the rest
+    Vector<uint32_t> next_at_;   // each loop_carry's phi's word for the value from the continue block
     HashMap<Key, uint32_t> ids_;
     std::array<uint32_t, max_textures> textures_{};
     std::array<uint32_t, max_storage_buffers> storage_buffers_{};
     std::array<uint32_t, max_uniform_buffers> uniform_buffers_{};
     uint32_t sampled_image_type_ = 0;
     uint32_t next_id_ = function_type_id + 1;
+    uint32_t label_ = 0; // the block being written
+    // The open loop: its blocks, its index and the index's phi's word for the next index.
+    struct {
+        uint32_t header, body, next, merge, index, index_next_at;
+    } loop_{};
     bool depth_ = false;
     bool ok_ = true;
 };
@@ -483,6 +496,7 @@ uint32_t Writer::instruction(uint32_t index) {
     case Op::sqrt: return extended_op(GLSLstd450Sqrt, in);
     case Op::inverse_sqrt: return extended_op(GLSLstd450InverseSqrt, in);
     case Op::exp2: return extended_op(GLSLstd450Exp2, in);
+    case Op::log2: return extended_op(GLSLstd450Log2, in);
     case Op::sin: return extended_op(GLSLstd450Sin, in);
     case Op::cos: return extended_op(GLSLstd450Cos, in);
     case Op::mix: return extended_op(GLSLstd450FMix, in);
@@ -521,8 +535,13 @@ uint32_t Writer::instruction(uint32_t index) {
         put(function_, spv::Op::OpLabel, {kill});
         put(function_, spv::Op::OpKill, {});
         put(function_, spv::Op::OpLabel, {merge});
+        label_ = merge;
         return 0;
     }
+    case Op::loop_begin: return loop_begin(index);
+    case Op::loop_carry: return results_[index]; // its phi, which loop_begin wrote
+    case Op::loop_next: patch(next_at_[in.operands[0]], arg(in, 1)); return 0;
+    case Op::loop_end: loop_end(); return 0;
     case Op::color_out:
     case Op::depth_out:
     case Op::position_out:
@@ -532,10 +551,53 @@ uint32_t Writer::instruction(uint32_t index) {
     return 0;
 }
 
+// A loop (docs/steps/m6-17i.md, The loop): the header's phis for the index and each carry, whose values from the
+// continue block loop_next and loop_end fill in, then the test, the merge and the body. Its index's result id.
+uint32_t Writer::loop_begin(uint32_t index) {
+    loop_.header = new_id();
+    loop_.body = new_id();
+    loop_.next = new_id();
+    loop_.merge = new_id();
+    loop_.index = new_id();
+    const uint32_t u32 = scalar_type(Scalar::u32);
+    put(function_, spv::Op::OpBranch, {loop_.header});
+    put(function_, spv::Op::OpLabel, {loop_.header});
+    put(function_, spv::Op::OpPhi, {u32, loop_.index, constant(Scalar::u32, 0), label_, 0, loop_.next});
+    loop_.index_next_at = static_cast<uint32_t>(function_.size()) - 2;
+    for (uint32_t k = index + 1; k < instructions_.size() && instructions_[k].op == Op::loop_carry; ++k) {
+        const Instruction& carry = instructions_[k];
+        results_[k] = new_id();
+        put(function_, spv::Op::OpPhi, {type(carry.type), results_[k], arg(carry, 0), label_, 0, loop_.next});
+        next_at_[k] = static_cast<uint32_t>(function_.size()) - 2;
+    }
+    const uint32_t below = new_id();
+    put(function_, spv::Op::OpULessThan,
+        {scalar_type(Scalar::boolean), below, loop_.index, arg(instructions_[index], 0)});
+    put(function_, spv::Op::OpLoopMerge, {loop_.merge, loop_.next, word(spv::LoopControlMask::MaskNone)});
+    put(function_, spv::Op::OpBranchConditional, {below, loop_.body, loop_.merge});
+    put(function_, spv::Op::OpLabel, {loop_.body});
+    label_ = loop_.body;
+    return loop_.index;
+}
+
+// The loop's end: the next index, the continue block back to the header, then the merge.
+void Writer::loop_end() {
+    const uint32_t u32 = scalar_type(Scalar::u32);
+    put(function_, spv::Op::OpBranch, {loop_.next});
+    put(function_, spv::Op::OpLabel, {loop_.next});
+    const uint32_t next = new_id();
+    put(function_, spv::Op::OpIAdd, {u32, next, loop_.index, constant(Scalar::u32, 1)});
+    patch(loop_.index_next_at, next);
+    put(function_, spv::Op::OpBranch, {loop_.header});
+    put(function_, spv::Op::OpLabel, {loop_.merge});
+    label_ = loop_.merge;
+}
+
 // The function: its label, each instruction, the return.
 void Writer::body() {
     put(function_, spv::Op::OpFunction, {void_id, main_id, word(spv::FunctionControlMask::MaskNone), function_type_id});
-    put(function_, spv::Op::OpLabel, {new_id()});
+    label_ = new_id();
+    put(function_, spv::Op::OpLabel, {label_});
     for (uint32_t i = 0; i < instructions_.size(); ++i) {
         results_[i] = instruction(i);
         if (instructions_[i].exact) {
@@ -547,7 +609,8 @@ void Writer::body() {
 }
 
 bool Writer::write(Vector<uint32_t>* words) {
-    if (!results_.resize(instructions_.size(), 0) || !variables_.resize(instructions_.size(), 0)) {
+    if (!results_.resize(instructions_.size(), 0) || !variables_.resize(instructions_.size(), 0) ||
+        !next_at_.resize(instructions_.size(), 0)) {
         return false;
     }
     put(globals_, spv::Op::OpTypeVoid, {void_id});

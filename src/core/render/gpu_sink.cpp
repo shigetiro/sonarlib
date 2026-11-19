@@ -3,8 +3,10 @@
 #include "fs/path.hpp"
 #include "gpu/device.hpp"
 #include "render/buffer_ranges.hpp"
+#include "render/classes.hpp"
 #include "render/dynamic_resolution.hpp"
 #include "render/gpu_clock.hpp"
+#include "render/lights.hpp"
 #include "render/material_lowering.hpp"
 #include "render/normals.hpp"
 #include "render/null_sink.hpp"
@@ -91,6 +93,7 @@ BlendHook blend_hook_set; // under native_hook_lock too
 // set_pass_switches'.
 std::atomic<bool> pass_straight{true};
 std::atomic<bool> pass_first_clear{true};
+std::atomic<bool> light_one_cell{false}; // set_light_grid_one_cell's
 // pass_counts'.
 std::atomic<uint64_t> passes_straight{0};
 std::atomic<uint64_t> load_clears{0};
@@ -105,12 +108,14 @@ bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
 // combiner, and the material's state.
 // A specialized key's bits beside its CombinerShader: its draw samples every read by its gradients, since a texture's
 // bias passes ±2 (own_pipeline()), its material is drawn in floats, not GX's exact steps (ShaderVariant::floats), and
-// its channels are lit at each pixel (ShaderVariant::lighting). A general key has none. A specialized key lit at each
-// pixel by made normals has made_normal for its normal_format.
+// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them. A
+// general key has none. A specialized key lit at each pixel by made normals has made_normal for its normal_format.
 constexpr uint8_t combiner_gradients = 0x80;
 constexpr uint8_t combiner_floats = 0x40;
 constexpr uint8_t combiner_pixel_lit = 0x20;
-constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit;
+constexpr uint8_t combiner_added_lights = 0x10; // with combiner_pixel_lit
+constexpr uint8_t combiner_variant_bits =
+    combiner_gradients | combiner_floats | combiner_pixel_lit | combiner_added_lights;
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -544,6 +549,8 @@ static_assert(sizeof(TableEntry) == 8);
 constexpr uint32_t clip_rows = 4, eye_rows = 6, axes_rows = 4;
 // The records buffer's least and greatest sizes: Vulkan's least maxStorageBufferRange.
 constexpr uint32_t least_records = 512u << 10, most_records = 128u << 20;
+// The added lights' buffer's least bytes, which hold the empty headers of 16380 views.
+constexpr uint32_t light_buffer_least = 64u << 10;
 // A two-pass batch's instances a call, as one push of transforms held before records (rendering.md, Draws): each
 // call's first pass then its second keeps the depth each instance's second pass sees.
 constexpr uint32_t max_instances = 64, max_motion_instances = 31, max_skin_instances = 51,
@@ -1547,6 +1554,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void settle_replacements() override;
     bool can_sample(sl_texture_format format) const override;
     void submitted(Frame& frame, const Resources& resources) override;
+    void classified(const Frame& frame) override;
     void prepare(const Frame& frame) override;
     void fit_target() override;
     bool blends() const override { return gpu_blend_; }
@@ -1757,15 +1765,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_floats = 1u << 17;
     static constexpr uint32_t own_pixel_lighting = 1u << 18;
     static constexpr uint32_t own_made_normals = 1u << 19;
+    static constexpr uint32_t own_added_lights = 1u << 20;
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
-    // normals are made, for a mesh made without a normal that was given them.
-    uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material) const {
+    // normals are made, for a mesh made without a normal that was given them. A draw that receives the added lights
+    // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its material lights
+    // no channel.
+    uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
+                          bool receives = false) const {
         if (!specialized_ || material.specialization == 0)
             return 0;
         uint32_t own = material.specialization | (floats_ ? own_floats : 0u);
-        if ((lighting_ & SL_LIGHTING_PER_PIXEL) && material.lit) {
+        if (receives) {
+            own |= own_pixel_lighting | own_added_lights;
+            if (!material.lit || (reads_made_normals(mesh) && mesh.normals))
+                own |= own_made_normals;
+        } else if ((lighting_ & SL_LIGHTING_PER_PIXEL) && material.lit) {
             own |= own_pixel_lighting;
             if (reads_made_normals(mesh) && mesh.normals)
                 own |= own_made_normals;
@@ -1783,6 +1799,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return (lighting_ & SL_LIGHTING_MADE_NORMALS) && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
                mesh.layout.normal_format == no_vector;
     }
+    // Whether frame's draw i receives the added lights, once its classes are made: lighting_ adds them, its view
+    // bins them (lights_view), and it is of the world, a character or water in a material that lights a channel,
+    // or of the world in one that lights none whose stages read a channel, while normals are made and its mesh was
+    // given them. Particles never do.
+    bool receives_lights(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
+        if (!(lighting_ & SL_LIGHTING_ADDED) || i >= frame.classes.size() || material.specialization == 0 ||
+            mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
+            return false;
+        const uint32_t view = frame.draws[i].view.id - 1;
+        if (view >= frame.view_count || !lights_view(frame.views[view]))
+            return false;
+        const uint32_t cls = frame.classes[i].cls;
+        if (material.lit)
+            return cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER || cls == SL_DRAW_CLASS_WATER;
+        return cls == SL_DRAW_CLASS_WORLD && material.channel_count != 0 && (lighting_ & SL_LIGHTING_MADE_NORMALS) &&
+               mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES && mesh.normals;
+    }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
         key.specialization = static_cast<uint16_t>(own);
@@ -1792,6 +1825,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.combiner |= combiner_floats;
         if (own & own_pixel_lighting)
             key.combiner |= combiner_pixel_lit;
+        if (own & own_added_lights)
+            key.combiner |= combiner_added_lights;
         if (own & own_made_normals) {
             key.normal_format = made_normal;
             key.normal_offset = 0;
@@ -2232,6 +2267,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // and copies both to the records buffer in a copy pass of cmd. False, logged once, when it cannot: the views are
     // not drawn.
     bool upload_records(Records& r, gpu::CommandBuffer* cmd, bool written);
+    // The added lights' buffer at bytes or more, keeping the one it has when it cannot. Main thread.
+    bool grow_lights(uint64_t bytes);
+    // Writes the placed lights' bins for frame's views and records their copy into cmd, before the main pass reads
+    // them: false, with a warning once, when the views do not even fit the empty header. Main thread.
+    bool upload_lights(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
     // Records view v of the frame into a pass begun on its target: its clears, then its calls. `target` is 0 for
     // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
@@ -2842,6 +2882,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t lighting_asked_ = 0;
     bool lighting_held_off_ = false;
     std::atomic<bool> make_normals_{false};
+    // The added lights (m6-17i.md): those the last present placed, or the frame last drawn unpresented, and the
+    // buffer their bins go to, which the receivers' fragment programs read at storage slot 1. Main thread. The
+    // buffer is made as the lights turn on and kept while they are: a present whose lights cannot be written gives
+    // each view the empty header.
+    struct AddedLights {
+        Vector<PlacedLight> placed;
+        LightsWriter writer;
+        gpu::Buffer* data = nullptr;
+        gpu::TransferBuffer* transfer = nullptr;
+        uint32_t capacity = 0; // bytes of both
+        bool logged = false;
+    } added_;
     std::atomic<bool> shader_wait_{false}; // sl_render_set_shader_wait
     std::atomic<bool> stopping_{false};    // the sink is being destroyed: a job still queued makes nothing
     // Makes the specialized pipelines, on workers of its own: a thread that waits on jobs_ runs any job queued
@@ -2951,6 +3003,8 @@ GpuSink::~GpuSink() {
     device_->release(skin_transforms_.data);
     device_->release(skin_transforms_.previous);
     device_->release(skin_transforms_.transfer);
+    device_->release(added_.data);
+    device_->release(added_.transfer);
     for (Records* r : {&records_, &layer_records_}) {
         device_->release(r->data);
         device_->release(r->transfer);
@@ -4178,7 +4232,9 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.combiner = key.combiner & ~combiner_variant_bits;
     v.gradients = (key.combiner & combiner_gradients) != 0;
     v.floats = (key.combiner & combiner_floats) != 0;
-    v.lighting = (key.combiner & combiner_pixel_lit) != 0 ? lighting_pixels : lighting_vertices;
+    v.lighting = (key.combiner & combiner_added_lights) != 0 ? lighting_added
+                 : (key.combiner & combiner_pixel_lit) != 0  ? lighting_pixels
+                                                             : lighting_vertices;
     v.made_normals = key.normal_format == made_normal;
     v.motion = motion_vectors_ && !layer;
     v.depth_color = depth_colors_ && !layer;
@@ -4306,6 +4362,12 @@ void GpuSink::use_floats(bool on) {
 void GpuSink::use_lighting(uint32_t flags) {
     if (!special_ready_)
         return;
+    // The added lights need their buffer, which stays while they are on, and the draws' classes.
+    if ((flags & SL_LIGHTING_ADDED) && !added_.data && !grow_lights(light_buffer_least)) {
+        SL_WARN("render", "the GPU sink adds no lights: could not have their buffer");
+        flags &= ~uint32_t{SL_LIGHTING_ADDED};
+    }
+    classes_want(classes_want_lights, (flags & SL_LIGHTING_ADDED) != 0);
     make_normals_.store((flags & SL_LIGHTING_MADE_NORMALS) != 0, std::memory_order_relaxed);
     if (flags == lighting_)
         return;
@@ -5004,6 +5066,45 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         queue_specialized(special_claimed_);
 }
 
+void GpuSink::classified(const Frame& frame) {
+    std::shared_lock<ChangeLock> lock(change_lock_);
+    if (!(lighting_ & SL_LIGHTING_ADDED) || !specialized_ || frame.classes.size() < frame.draw_count)
+        return;
+    // The specialized pipelines of the draws that receive the added lights, as submitted claims the others'.
+    PipelineKey last;
+    uint32_t last_own = 0;
+    bool have_last = false;
+    for (uint32_t i = 0; i < frame.draw_count; ++i) {
+        if (!frame.draw_ok[i])
+            continue;
+        const sl_draw_desc& d = frame.draws[i].desc;
+        const MeshMirror& mesh = mesh_mirror(frame, d.mesh);
+        if (!mesh.vertices)
+            continue;
+        const MaterialMirror& material = materials_[handle_index(d.material.id)];
+        if (!receives_lights(frame, i, mesh, material))
+            continue;
+        const uint32_t own = own_pipeline(d, mesh, material, true);
+        DrawPass passes[2];
+        const uint32_t pass_count =
+            draw_passes(mesh, material, !material.combiner && draw_texture(d, mesh) != nullptr, passes);
+        for (uint32_t p = 0; p < pass_count; ++p) {
+            if (have_last && passes[p].key == last && last_own == own)
+                continue;
+            last = passes[p].key;
+            last_own = own;
+            have_last = true;
+            claim_specialized(specialized_key(passes[p].key, own));
+        }
+    }
+    if (special_claimed_.empty())
+        return;
+    quiet_frames_ = 0;
+    list_stale_ = true;
+    lock.unlock();
+    queue_specialized(special_claimed_);
+}
+
 // The frame's own meshes, mirrored at the places their data has in the slot's buffer, which grows to hold them.
 // Game thread: the slot's last frame is done with.
 void GpuSink::mirror_frame_meshes(const Frame& frame) {
@@ -5363,8 +5464,8 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         if (material.combiner && !combiner_bindings(d, set, sizes, swizzles, last_sampler, stand_ins))
             continue;
         // The material's specialized pipelines draw once each of its passes' is made; until then, and with
-        // specialized shaders off, the general ones.
-        const uint32_t own = own_pipeline(d, mesh, material);
+        // specialized shaders off, the general ones. The batch receives the added lights as its first draw does.
+        const uint32_t own = own_pipeline(d, mesh, material, receives_lights(frame, order[head], mesh, material));
         bool specialized = own != 0;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
@@ -5842,7 +5943,7 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
             if (kind == kind_trs || kind == kind_relative) {
                 a = kind == kind_trs ? &previous->trs[p] : &previous->local[p];
                 c = kind == kind_trs ? &current.trs[i] : &current.local[i];
-                pair = slerp_pair(blend_rotation(*a, *c), blend_rotation(*c, *a)); // as resolve.cpp's blend()
+                pair = slerp_pair(blend_rotation(*a, *c), blend_rotation(*c, *a)); // as blend_trs()
             }
             in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u),
                       kind == kind_relative ? x.root - 1 : blend_none, pairing.cross[i], pairing.same[i]}};
@@ -6259,6 +6360,9 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     blended_serial_ = frame.serial;
     blended_previous_serial_ = frame.previous_serial;
     blended_alpha_ = frame.alpha;
+    // Its added lights, where it draws their givers.
+    if ((lighting_ & SL_LIGHTING_ADDED) && !place_lights(frame, current, previous, pairing, added_.placed))
+        added_.placed.clear();
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
     if (finished && hold_) {
@@ -6391,6 +6495,8 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     layer_current_ = &current;
     layer_previous_ = nullptr;
     blend_.alpha = blend_.shown_alpha = 1.0f;
+    if ((lighting_ & SL_LIGHTING_ADDED) && !place_lights(frame, current, nullptr, nullptr, added_.placed))
+        added_.placed.clear();
     draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, views, false);
     layer_frame_ = layer_frame;
     layer_current_ = layer_current;
@@ -6651,6 +6757,9 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             transform_count = frame.xform_count;
             recorded = record();
         }
+        // The added lights, which the main pass's receivers read.
+        if (lighting_ & SL_LIGHTING_ADDED)
+            recorded = upload_lights(cmd, frame) && recorded;
         // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
         // into its image, or recorded here.
         main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_at};
@@ -7273,7 +7382,8 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         const auto add_record = [&](uint32_t j, uint32_t lights) {
             const sl_draw_desc& instance = frame.draws[j].desc;
             if (view_row == UINT32_MAX) {
-                const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, 0.0f, 0.0f};
+                // Its z, the view's index, finds its header in the lights buffer (lights.hpp).
+                const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, std::bit_cast<float>(v), 0.0f};
                 view_row = add_rows(pixels, sizeof pixels);
                 if (view_row == UINT32_MAX)
                     return UINT32_MAX;
@@ -7502,6 +7612,59 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
 // Copies the present's records, table and commands to the GPU after the views' write_view(), or logs once that its
 // draws are not drawn when one could not write them (written false) or they could not be copied. With the GPU's blend
 // they are a template, with the operations after it in the transfer buffer, for run_blend() to copy.
+bool GpuSink::grow_lights(uint64_t bytes) {
+    AddedLights& a = added_;
+    if (bytes <= a.capacity)
+        return true;
+    if (bytes > most_records)
+        return false;
+    const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(bytes), light_buffer_least));
+    gpu::Buffer* data = device_->create_buffer({gpu::buffer_graphics_storage, capacity, "added lights"});
+    gpu::TransferBuffer* transfer =
+        data ? device_->create_transfer_buffer({gpu::TransferUsage::upload, capacity, "added lights"}) : nullptr;
+    if (!transfer) {
+        device_->release(data);
+        return false;
+    }
+    device_->release(a.data);
+    device_->release(a.transfer);
+    a.data = data;
+    a.transfer = transfer;
+    a.capacity = capacity;
+    return true;
+}
+
+bool GpuSink::upload_lights(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame) {
+    AddedLights& a = added_;
+    const bool one_cell = light_one_cell.load(std::memory_order_relaxed);
+    bool written = a.writer.write(a.placed.data(), static_cast<uint32_t>(a.placed.size()), frame.views,
+                                  frame.view_count, one_cell);
+    if (written && !grow_lights(uint64_t{a.writer.words().size()} * sizeof(uint32_t)))
+        written = false;
+    const size_t words = written ? a.writer.words().size() : empty_lights_words(frame.view_count);
+    auto* to =
+        words * sizeof(uint32_t) <= a.capacity ? static_cast<uint32_t*>(device_->map(a.transfer, true)) : nullptr;
+    bool ok = to != nullptr;
+    if (to) {
+        if (written)
+            std::memcpy(to, a.writer.words().data(), words * sizeof(uint32_t));
+        else
+            write_empty_lights(to, frame.view_count);
+        device_->unmap(a.transfer);
+        gpu::CopyPass* copy = device_->begin_copy_pass(cmd);
+        ok = copy &&
+             device_->upload(copy, a.transfer, 0, {a.data, 0, static_cast<uint32_t>(words * sizeof(uint32_t))}, true);
+        if (copy)
+            device_->end_copy_pass(copy);
+    }
+    if ((!ok || !written) && !a.logged)
+        SL_WARN("render", "%s",
+                ok ? "the GPU sink could not bin its added lights: they are not drawn"
+                   : "the GPU sink could not copy its added lights: frames are not drawn");
+    a.logged = a.logged || !ok || !written;
+    return ok;
+}
+
 bool GpuSink::upload_records(Records& r, gpu::CommandBuffer* cmd, bool written) {
     const char* problem = written ? nullptr : "their records are past 128 MiB, or out of memory";
     const size_t table = r.rows * sizeof(Row), commands = table + r.entries.size() * sizeof(TableEntry),
@@ -7624,7 +7787,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             const bool skins = r.skins_ready && refs.count != 0;
             gpu::Buffer* const buffers[4] = {r.data, r.skins, refs.data, r.skins_previous};
             device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? (motion ? 4 : 3) : 1);
-            device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, buffers, 1);
+            // The fragment programs' records, then the added lights for those that receive them.
+            gpu::Buffer* const reads[2] = {r.data, added_.data};
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, reads,
+                                          (lighting_ & SL_LIGHTING_ADDED) && added_.data ? 2 : 1);
             storage_binds += 2;
         }
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
@@ -7943,6 +8109,8 @@ PassCounts pass_counts() {
     return {passes_straight.load(std::memory_order_relaxed), load_clears.load(std::memory_order_relaxed),
             target_bgra.load(std::memory_order_relaxed)};
 }
+
+void set_light_grid_one_cell(bool on) { light_one_cell.store(on, std::memory_order_relaxed); }
 
 void set_pass_switches(bool straight, bool first_clear) {
     pass_straight.store(straight, std::memory_order_relaxed);

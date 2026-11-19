@@ -121,6 +121,7 @@ constexpr const char* bloom = "sonar.video.bloom";
 constexpr const char* ambient_occlusion = "sonar.video.ambient_occlusion";
 constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
+constexpr const char* added_lights = "sonar.video.added_lights";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
@@ -461,6 +462,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::made_normals, "Made normals",
                           "Gives shapes the game made without a surface direction one made from their triangles, "
                           "for per-pixel lighting to light them by; applies to shapes made after it is turned on",
+                          false);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::added_lights).id) {
+        const sl_result result =
+            register_bool(video_key::added_lights, "Added lights",
+                          "Glowing things light what is around them: a lamp, a window by night, a fire; applies to "
+                          "textures and shapes made after it is turned on",
                           false);
         if (result != SL_OK)
             return result;
@@ -1308,7 +1318,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::bloom)) ||
              same(setting, sl_settings_find(video_key::ambient_occlusion)) ||
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
-             same(setting, sl_settings_find(video_key::made_normals)))
+             same(setting, sl_settings_find(video_key::made_normals)) ||
+             same(setting, sl_settings_find(video_key::added_lights)))
         apply_video_picture();
     else if (same(setting, sl_settings_find(video_key::preset)))
         choose_preset();
@@ -1476,6 +1487,9 @@ void WindowSystem::apply_video_picture() {
     const sl_setting made_normals = sl_settings_find(video_key::made_normals);
     if (made_normals.id && sl_settings_get_bool(made_normals) != 0)
         lighting_ |= SL_LIGHTING_MADE_NORMALS;
+    const sl_setting added_lights = sl_settings_find(video_key::added_lights);
+    if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
+        lighting_ |= SL_LIGHTING_ADDED;
 }
 
 bool WindowSystem::followed(Followed* out) const {

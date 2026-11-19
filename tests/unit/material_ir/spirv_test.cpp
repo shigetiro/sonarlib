@@ -41,9 +41,10 @@ constexpr uint32_t CompositeConstruct = 80;
 constexpr uint32_t ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88;
 constexpr uint32_t IAdd = 128, FAdd = 129, FSub = 131, FMul = 133, FDiv = 136, VectorTimesScalar = 142,
                    VectorTimesMatrix = 144, Dot = 148;
-constexpr uint32_t Select = 169, FOrdLessThan = 184;
+constexpr uint32_t Select = 169, ULessThan = 176, FOrdLessThan = 184;
 constexpr uint32_t DPdx = 207, DPdy = 208;
-constexpr uint32_t SelectionMerge = 247, Label = 248, BranchConditional = 250, Kill = 252, Return = 253;
+constexpr uint32_t Phi = 245, LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250,
+                   Kill = 252, Return = 253;
 // Decorations, built-ins, storage classes, execution models and modes, image operands.
 constexpr uint32_t Block = 2, BufferBlock = 3, ArrayStride = 6, BuiltIn = 11, Flat = 14, NonWritable = 24,
                    Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35, NoContraction = 42;
@@ -77,7 +78,9 @@ bool no_result(uint32_t op) {
     case spec::Decorate:
     case spec::MemberDecorate:
     case spec::Store:
+    case spec::LoopMerge:
     case spec::SelectionMerge:
+    case spec::Branch:
     case spec::BranchConditional:
     case spec::Kill:
     case spec::Return:
@@ -285,6 +288,7 @@ Number expected(Op op, Scalar operand, Scalar result) {
     case Op::sqrt: return {spec::ExtInst, 31};
     case Op::inverse_sqrt: return {spec::ExtInst, 32};
     case Op::exp2: return {spec::ExtInst, 29};
+    case Op::log2: return {spec::ExtInst, 30};
     case Op::sin: return {spec::ExtInst, 13};
     case Op::cos: return {spec::ExtInst, 14};
     case Op::mix: return {spec::ExtInst, 46};
@@ -434,6 +438,43 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         const Inst* condition = m.def((*branches[0])[1]);
         REQUIRE(condition != nullptr);
         CHECK_EQ(condition->opcode, spec::FOrdLessThan);
+        break;
+    }
+    case Op::loop_begin:
+    case Op::loop_carry:
+    case Op::loop_next:
+    case Op::loop_end: {
+        // The store is of the carry's phi: 0 from the block before, the sum from the continue block, which the loop
+        // merge names; the index's phi counts from 0 by 1, and the header tests it below 5.
+        CHECK_EQ(m.count(spec::LoopMerge), size_t{1});
+        CHECK_EQ(m.count(spec::Phi), size_t{2});
+        const std::vector<const Inst*> merges = m.body(spec::LoopMerge);
+        REQUIRE_EQ(merges.size(), size_t{1});
+        const uint32_t next = (*merges[0])[2];
+        CHECK_EQ(value->opcode, spec::Phi);
+        CHECK_EQ((*value)[6], next);
+        const Inst* initial = m.def((*value)[3]);
+        const Inst* sum = m.def((*value)[5]);
+        REQUIRE(initial != nullptr);
+        REQUIRE(sum != nullptr);
+        CHECK_EQ(initial->opcode, spec::Constant);
+        CHECK_EQ((*initial)[3], 0u);
+        CHECK_EQ(sum->opcode, spec::IAdd);
+        CHECK_EQ((*sum)[3], (*value)[2]);
+        const Inst* index = m.def((*sum)[4]);
+        REQUIRE(index != nullptr);
+        CHECK_EQ(index->opcode, spec::Phi);
+        CHECK_EQ((*index)[6], next);
+        const Inst* step = m.def((*index)[5]);
+        REQUIRE(step != nullptr);
+        CHECK_EQ(step->opcode, spec::IAdd);
+        CHECK_EQ((*step)[3], (*index)[2]);
+        const std::vector<const Inst*> tests = m.body(spec::ULessThan);
+        REQUIRE_EQ(tests.size(), size_t{1});
+        CHECK_EQ((*tests[0])[3], (*index)[2]);
+        const Inst* count = m.def((*tests[0])[4]);
+        REQUIRE(count != nullptr);
+        CHECK_EQ((*count)[3], 5u);
         break;
     }
     case Op::color_out:

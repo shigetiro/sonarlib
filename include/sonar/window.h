@@ -230,15 +230,14 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    sonar.video.render_scale, sonar.video.dynamic_resolution, sonar.video.supersampling, sonar.video.msaa,
    sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.texture_packs, sonar.video.mipmaps,
    sonar.video.anisotropy, sonar.video.lod_bias, sonar.video.bloom, sonar.video.ambient_occlusion,
-   sonar.video.pixel_lighting, sonar.video.made_normals, sonar.video.ui_scale and the post chain's four, sonar.video.antialiasing,
-   sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to follow:
-   the next sl_render_present makes the main target again when the size, widescreen, the render scale, supersampling
-   or the samples ask for another, times the GPU against the window's frame or stops, draws with specialized shaders
-   or without and in GX's steps or floats, turns texture packs on or off, samples textures by the three settings of
-   their detail, draws the effects, lights at each pixel or each vertex, places the game's 2D by the UI scale, and
-   takes the post chain
-   for the windows' presents after it (sl_window_settings_bind). A window with no size, as when
-   minimized, keeps the last it had. */
+   sonar.video.pixel_lighting, sonar.video.made_normals, sonar.video.added_lights, sonar.video.ui_scale and the post
+   chain's four, sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after
+   they apply, for the GPU sink to follow: the next sl_render_present makes the main target again when the size,
+   widescreen, the render scale, supersampling or the samples ask for another, times the GPU against the window's
+   frame or stops, draws with specialized shaders or without and in GX's steps or floats, turns texture packs on or
+   off, samples textures by the three settings of their detail, draws the effects, lights at each pixel or each
+   vertex and adds lights or not, places the game's 2D by the UI scale, and takes the post chain for the windows'
+   presents after it (sl_window_settings_bind). A window with no size, as when minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /* The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
    (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
@@ -329,6 +328,9 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
      sonar.video.made_normals  bool, off: on, each shape the game makes without a surface direction is given one
                               made from its triangles, for per-pixel lighting to light it by; shapes made before it
                               is on have none (render.h, sl_render_set_lighting, SL_LIGHTING_MADE_NORMALS)
+     sonar.video.added_lights  bool, off: on, what glows in the game, a lamp, a window by night or a fire, lights
+                              what is around it; textures and shapes made before it is on give none (render.h,
+                              sl_render_set_lighting, SL_LIGHTING_ADDED)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, dynamic resolution off, UI scale 100, no antialiasing, bilinear, no sharpening, a
@@ -435,9 +437,10 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    The effects follow the same way: each sl_render_present takes sonar.video.bloom and
    sonar.video.ambient_occlusion as the window's frame recorded them, as sl_render_set_bloom and
    sl_render_set_ambient_occlusion would set them. Their tuning stays the port's (sl_render_set_effects_tuning).
-   The lighting follows the same way: each sl_render_present takes sonar.video.pixel_lighting and
-   sonar.video.made_normals as the window's frame recorded them, as sl_render_set_lighting would set them; meshes
-   made from that present on are given normals. The frame that applies a change asked for the other
+   The lighting follows the same way: each sl_render_present takes sonar.video.pixel_lighting,
+   sonar.video.made_normals and sonar.video.added_lights as the window's frame recorded them, as
+   sl_render_set_lighting would set them; meshes made from that present on are given normals, and textures made
+   from then on their mean colors. The frame that applies a change asked for the other
    choice's pipelines, so the general shader draws it, lit at each vertex, and the next waits for or draws by the
    native pipelines of the choice.
    The post chain follows too: each sl_render_present takes it from sonar.video.antialiasing, sonar.video.upscale,

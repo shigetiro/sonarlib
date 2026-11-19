@@ -69,6 +69,10 @@ void set_blend_hook(const BlendHook* hook);
 // view's clear is drawn rather than done as the pass's load op, so the pictures are compared byte for byte. Both on
 // by default. Read by each present. Main thread.
 void set_pass_switches(bool straight, bool first_clear);
+// The tests' switch for the added lights (docs/steps/m6-17i.md, Proof), which no build of a port turns on: on, each
+// view's grid is one cell, so a light reaches every receiver within its reach wherever the bins would put it. Off by
+// default. Read by each present. Main thread.
+void set_light_grid_one_cell(bool on);
 // What the presents' passes did since the library started, for the tests to see that a case ran the way it means
 // to: the main passes drawn straight into a window's image, the first views' clears done as a pass's load op, and
 // whether the main target is in B8G8R8A8, as the last present fitted it. Main thread.

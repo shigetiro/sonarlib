@@ -187,7 +187,7 @@ Shadows, reflections and lights need to know what each draw is. pso-rewritten ta
 3. analysis;
 4. rule files, which are data that a tool proposes and the overlay edits live; as built (17h), files of texture names in `user:classes`, which the overlay's Classes page shows and reloads, the tool and the editing later.
 
-Per-game code is never one of the sources. As built (17h), core finds the classes only while something reads them: the Classes page, a hidden class, a goldens run, and later the effects that read them. Off, they cost a check. [rendering.md](rendering.md#scene-understanding) has the details. M6's steps 17h to 17m build the classes, and the lighting, shadows, reflections and rays that read them ([their overview](steps/m6-17h-to-17m.md)).
+Per-game code is never one of the sources. As built (17h), core finds the classes only while something reads them: the Classes page, a hidden class, a goldens run, added lights (17i), and later the other effects that read them. Off, they cost a check. [rendering.md](rendering.md#scene-understanding) has the details. M6's steps 17h to 17m build the classes, and the lighting, shadows, reflections and rays that read them ([their overview](steps/m6-17h-to-17m.md)).
 
 ### Ray tracing
 
@@ -195,7 +195,7 @@ Shadows, occlusion and reflections can be traced as rays against the scene's own
 
 ### Lighting and materials
 
-- **Per-pixel lighting.** The GameCube lit per vertex. The frame holds the game's lights and which materials they affect, so the same lights can light per pixel.
+- **Per-pixel lighting.** The GameCube lit per vertex. The frame holds the game's lights and which materials they affect, so the same lights can light per pixel. As built (M6 step 17i), each compiled material lights its channels at each pixel from interpolated normals, normals are made for a mesh that has none, and draws the classes find giving light add lights of their own, binned in cells of each view ([rendering.md](rendering.md#classic-materials), Per-pixel lighting, Made normals and Added lights), each by a setting off by default.
 - **Replacement assets.** Textures by content hash. Meshes and materials by asset identity, through the importer.
 - **Physically based layers.** Replacement textures can bring normal and roughness maps, used when per-pixel lighting is on.
 

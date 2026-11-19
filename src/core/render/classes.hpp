@@ -61,11 +61,14 @@ void class_flags_text(uint32_t flags, char (&out)[96]);
 
 constexpr uint32_t classes_want_page = 1;    // the overlay's Classes page is drawn
 constexpr uint32_t classes_want_goldens = 2; // a goldens run is open: its rules load at once, at the submit
+constexpr uint32_t classes_want_lights = 8;  // the GPU sink adds lights (SL_LIGHTING_ADDED)
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);
 // Whether any bit, or a hidden class, wants them: one atomic read.
 bool classes_wanted();
+// Whether one of classes_want's bits is set. Any thread.
+bool classes_wanted(uint32_t bit);
 // The classes hidden, bit 1 << class; unknown is never hidden.
 uint32_t classes_hidden();
 void classes_set_hidden(uint32_t mask);
@@ -118,7 +121,9 @@ struct ClassRule {
     uint32_t line; // from 1
     uint32_t add;
     uint32_t remove;
-    uint32_t name; // its texture's name, an offset in RuleSet::chars
+    uint32_t name;  // its texture's name, an offset in RuleSet::chars
+    uint32_t light; // light=RRGGBB, as light_color_set | 0xRRGGBB; 0: none, the color the draw shows
+    float reach;    // reach=N, in the world's units; 0: none, four times the box's largest side
 };
 
 // The rules of a game's rule files (rendering.md, Rule files).
@@ -199,6 +204,9 @@ class Classes {
     std::atomic<uint64_t> named_{0};
     std::atomic<uint32_t> rules_{0};
     std::atomic<uint32_t> bad_lines_{0};
+    std::atomic<uint64_t> lights_added_{0};
+    std::atomic<uint64_t> lights_dropped_{0};
+    std::atomic<uint64_t> lights_unshaped_{0};
 };
 
 } // namespace sonar::render

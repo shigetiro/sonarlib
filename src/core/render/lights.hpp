@@ -1,0 +1,96 @@
+// The lights core adds where draws give light (rendering.md, Classic materials: Added lights; step 17i): the
+// textures' mean colors, the lights' places at a present, and their bins in each view of the world, which the GPU
+// sink uploads for the fragment programs (material_lowering.cpp, ChannelLighting::add_lights).
+#pragma once
+
+#include "render/frame.hpp"
+#include "render/sink.hpp"
+
+#include <sonar/base/vector.hpp>
+#include <sonar/render.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sonar::render {
+
+// Each view of the world's grid: its viewport in 16 x 9 cells, and its depth in 24 slices spaced by ratio from its
+// projection's near plane to its far.
+constexpr uint32_t light_grid_x = 16, light_grid_y = 9, light_grid_z = 24;
+
+// A texture's mean color, from the level 0 texels sl_texture_create was given, each weighted by its alpha and at most
+// 4096 of them sampled: light_color_set | 0xRRGGBB, black when every alpha is 0, or 0 for none (BC7's, no data). Its
+// mean alpha, 0 to 255, goes to alpha, 0 for none.
+uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha);
+
+// A bound texture's means for shown_light, 0 to 255: its mean color, weighted by alpha, and its mean alpha; known
+// false for a texture that has none (texture_mean).
+struct TextureMean {
+    float rgb[3] = {255.0f, 255.0f, 255.0f};
+    float alpha = 255.0f;
+    bool known = true;
+};
+
+// The light a draw gives that no rule colors (rendering.md, Classic materials: Added lights): the color it shows, as
+// light_color_set | 0xRRGGBB, or 0 when that is black or a texture it reads has no mean. A combiner material's stages
+// run once in floats, as the Presentation tier runs them, each texture input reading its texture's means (means, one
+// for each of the count textures the draw binds), one it does not bind 255, each rasterized color 255 and each
+// register and konst color the draw's. Without a combiner, the draw's color times texture 0's means. The color is then
+// scaled as the blend scales the source: by its alpha for ALPHA and ADD, by a custom equation's source factor where
+// that reads the source alone, and 0 for one that subtracts.
+uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count);
+
+// A light at a present: its place in the world, its reach in the world's units, and its color from 0 to 255.
+struct PlacedLight {
+    float position[3];
+    float reach;
+    float color[3];
+};
+
+// Places the current frame's lights (sl_frame::given_lights) at a present: each at its box's center by its draw's first
+// transform, blended from previous as the presenter blends it (resolve.cpp), or as the resolved frame holds it when
+// pairing is null, the presenter having blended it. out holds one per light. False when out of memory.
+bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Frame* previous, const Pairing* pairing,
+                  Vector<PlacedLight>& out);
+
+// Whether a view bins lights, so its draws may receive them: a perspective view of the main target that is not 2D,
+// its near distance above 0.
+bool lights_view(const sl_view_desc& view);
+
+// The lights buffer, in 32-bit words, which the fragment programs read at storage slot 1:
+// - a word for each view: its header's row, a row being 4 words;
+// - each header, light_header_rows rows:
+//   - 0 to 2, floats: M0, M1 and M3. For a point e = (x, y, z, 1) in eye space, w = max(M3·e, 1e-6); its cell's
+//     column is clamp(M0·e / w, 0, X - 1) and its row clamp(M1·e / w, 0, Y - 1), each truncated;
+//   - 3, floats: the slices' scale and bias: its slice is clamp(log2(w) * scale + bias, 0, Z - 1), truncated;
+//   - 4: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
+// - each light, 2 rows of floats: its eye-space position and reach, then its color from 0 to 255 and 0;
+// - each cell, by (slice * Y + row) * X + column, a word: its first index in the low light_cell_first_bits bits
+//   and their count above them;
+// - the indices, a byte each, four to a word, the first in its lowest bits.
+// A view that bins no lights has the empty header: one cell with none.
+constexpr uint32_t light_header_rows = 5;
+constexpr uint32_t light_cell_first_bits = 23;
+
+// The words of a buffer whose views all have the empty header, and writes them to out, which holds that many.
+size_t empty_lights_words(uint32_t view_count);
+void write_empty_lights(uint32_t* out, uint32_t view_count);
+
+class LightsWriter {
+  public:
+    // Writes the buffer's words for a present's views and lights. one_cell: each view's grid is one cell (the GPU
+    // sink's test hook). False, with no words, when out of memory.
+    bool write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views, uint32_t view_count,
+               bool one_cell);
+    const Vector<uint32_t>& words() const { return words_; }
+
+  private:
+    struct Box {
+        uint16_t lo[3], hi[3]; // cells, inclusive; lo[0] > hi[0]: culled
+    };
+    Vector<uint32_t> words_;
+    Vector<Box> boxes_;
+    Vector<uint32_t> cells_;
+};
+
+} // namespace sonar::render

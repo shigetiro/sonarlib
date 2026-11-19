@@ -108,6 +108,9 @@ enum class Sampling : uint32_t { level0, grad0, level1, level2, level3, grad1, g
 void sampling(Builder& b, Sampling sampling);
 // Discards where x ^ y is odd; the survivors write 0xFFFFFFFF.
 void discard_checker(Builder& b);
+// Two loops one after the other (step 17i): the first, x times, sums its index and makes p = 3p + 1 from 0; the
+// second, y times, counts on from the sum. The count to target 0 and p to target 1.
+void loops(Builder& b);
 // The vertex stage: a point of size 1 at column vi & 7 and row vi >> 3, with flat varyings: 0 7 · vi + 1; 1 the U×2
 // attribute at location 0; 2 storage buffer 0's word vi; 3 component 2 of uniform buffer 0's row vi & 1; 4 the
 // alpha of texture 0 at level vi & 3; 5 -(vi & 1) as I; 6 the F attribute at location 1.

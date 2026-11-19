@@ -149,8 +149,8 @@ class WindowSystem {
         int32_t lod_bias;         // sonar.video.lod_bias, in hundredths of a level, -200 to 200
         sl_bloom bloom;           // sonar.video.bloom, read by its chosen name
         bool occlusion;           // sonar.video.ambient_occlusion
-        // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_MADE_NORMALS from
-        // sonar.video.made_normals
+        // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_ADDED from
+        // sonar.video.added_lights, SL_LIGHTING_MADE_NORMALS from sonar.video.made_normals
         uint32_t lighting;
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.

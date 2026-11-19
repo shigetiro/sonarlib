@@ -1,5 +1,6 @@
 #include "render/classes.hpp"
 
+#include "render/lights.hpp"
 #include "render/place.hpp"
 #include "render/user_files.hpp"
 
@@ -12,6 +13,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace sonar::render {
@@ -33,10 +35,11 @@ constexpr FlagName flag_names[] = {{"static", SL_DRAW_STATIC},
                                    {"casts_shadows", SL_DRAW_CASTS_SHADOWS},
                                    {"receives_shadows", SL_DRAW_RECEIVES_SHADOWS},
                                    {"reflective", SL_DRAW_REFLECTIVE},
-                                   {"order_independent", SL_DRAW_ORDER_INDEPENDENT}};
+                                   {"order_independent", SL_DRAW_ORDER_INDEPENDENT},
+                                   {"gives_light", SL_DRAW_GIVES_LIGHT}};
 // The flags a rule may add or take away: all but order-independence, which is the kit's.
-constexpr uint32_t rule_flags =
-    SL_DRAW_STATIC | SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS | SL_DRAW_REFLECTIVE;
+constexpr uint32_t rule_flags = SL_DRAW_STATIC | SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS |
+                                SL_DRAW_REFLECTIVE | SL_DRAW_GIVES_LIGHT;
 
 // Thresholds (rendering.md, Scene understanding).
 constexpr float flat_ratio = 0.1f;       // smallest side under a tenth of the largest
@@ -96,6 +99,42 @@ std::string_view token(std::string_view& s) {
     return t;
 }
 
+// light=RRGGBB's digits, as light_color_set | 0xRRGGBB.
+bool parse_light(std::string_view digits, uint32_t* out) {
+    if (digits.size() != 6)
+        return false;
+    uint32_t v = 0;
+    for (const char c : digits) {
+        uint32_t d = 0;
+        if (c >= '0' && c <= '9')
+            d = static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            d = static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            d = static_cast<uint32_t>(c - 'A' + 10);
+        else
+            return false;
+        v = v << 4 | d;
+    }
+    *out = light_color_set | v;
+    return true;
+}
+
+// reach=N's number: finite and above 0.
+bool parse_reach(std::string_view text, float* out) {
+    if (text.empty() || text.size() > 31)
+        return false;
+    char buffer[32];
+    std::memcpy(buffer, text.data(), text.size());
+    buffer[text.size()] = '\0';
+    char* end = nullptr;
+    const float v = std::strtof(buffer, &end);
+    if (end != buffer + text.size() || !std::isfinite(v) || !(v > 0.0f))
+        return false;
+    *out = v;
+    return true;
+}
+
 bool flag_from_name(std::string_view name, uint32_t* flag) {
     for (const FlagName& f : flag_names)
         if (name == f.name && (f.flag & rule_flags)) {
@@ -150,7 +189,7 @@ MeshData mesh_data(const sl_mesh_desc& m) {
 
 // The box of a range's positions, sampled over at most shape_samples of its elements.
 MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
-    MeshShape shape{first, count, 0.0f, 0, 0};
+    MeshShape shape{first, count, 0.0f, 0, 0, {0.0f, 0.0f, 0.0f}, 0.0f};
     const uint32_t elements = m.elements();
     if (!m.vertices || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
         return shape;
@@ -216,6 +255,9 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     shape.flat = largest > 0.0f ? size[axis] / largest : 0.0f;
     shape.axis = axis;
     shape.ok = 1;
+    for (int c = 0; c < 3; ++c)
+        shape.center[c] = 0.5f * (lo[c] + hi[c]);
+    shape.largest = largest;
     return shape;
 }
 
@@ -232,6 +274,15 @@ float level_of(const XformRecord* xf, uint8_t axis) {
     const float x = m[0][axis], y = m[1][axis], z = m[2][axis];
     const float length = std::sqrt(x * x + y * y + z * z);
     return length > 0.0f ? std::fabs(y) / length : 0.0f;
+}
+
+// A transform's largest scale: the length of its longest column.
+float largest_scale(const sl_mat34& world) {
+    const auto& m = world.m;
+    float largest = 0.0f;
+    for (int c = 0; c < 3; ++c)
+        largest = std::max(largest, m[0][c] * m[0][c] + m[1][c] * m[1][c] + m[2][c] * m[2][c]);
+    return std::sqrt(largest);
 }
 
 void camera_position(const sl_mat34& view, float (&out)[3]) {
@@ -304,6 +355,8 @@ void classes_want(uint32_t bit, bool on) {
 }
 
 bool classes_wanted() { return g_wanted.load(std::memory_order_relaxed) != 0; }
+
+bool classes_wanted(uint32_t bit) { return (g_wanted.load(std::memory_order_relaxed) & bit) != 0; }
 
 uint32_t classes_hidden() { return g_hidden.load(std::memory_order_relaxed); }
 
@@ -407,11 +460,20 @@ bool RuleSet::parse(std::string_view path, std::string_view text) {
             why = "it names no class";
         else if (!class_from_name(cls_name, &cls))
             why = "its class is not world, character, sky, water, effect, blob_shadow or hud";
-        uint32_t add = 0, remove = 0;
+        uint32_t add = 0, remove = 0, light = 0;
+        float reach = 0.0f;
         for (std::string_view t = token(line); !why && !t.empty(); t = token(line)) {
             uint32_t flag = 0;
-            if ((t[0] != '+' && t[0] != '-') || !flag_from_name(t.substr(1), &flag))
-                why = "a flag is not +/- static, lit, casts_shadows, receives_shadows or reflective";
+            if (t.substr(0, 6) == "light=" || t.substr(0, 6) == "reach=") {
+                // A light's tokens: a bad one is logged and skipped, the line kept.
+                const bool is_light = t[0] == 'l';
+                if (is_light ? parse_light(t.substr(6), &light) : parse_reach(t.substr(6), &reach))
+                    continue;
+                SL_WARN("render", "scene classes: %.*s:%u: %.*s is skipped: %s", static_cast<int>(path.size()),
+                        path.data(), line_number, static_cast<int>(t.size()), t.data(),
+                        is_light ? "a light is six hex digits, RRGGBB" : "a reach is a number above 0");
+            } else if ((t[0] != '+' && t[0] != '-') || !flag_from_name(t.substr(1), &flag))
+                why = "a flag is not +/- static, lit, casts_shadows, receives_shadows, reflective or gives_light";
             else if (t[0] == '+')
                 add |= flag, remove &= ~flag;
             else
@@ -425,7 +487,8 @@ bool RuleSet::parse(std::string_view path, std::string_view text) {
         }
         uint32_t name_at = 0;
         if (!append_text(chars, name, &name_at) ||
-            !rules.push_back(ClassRule{static_cast<uint8_t>(cls), file, line_number, add, remove, name_at}))
+            !rules.push_back(
+                ClassRule{static_cast<uint8_t>(cls), file, line_number, add, remove, name_at, light, reach}))
             return false;
     }
     return true;
@@ -722,6 +785,9 @@ void Classes::shutdown(Resources& r, bool keep_mesh_data) {
     frames_.store(0, std::memory_order_relaxed);
     unshaped_.store(0, std::memory_order_relaxed);
     named_.store(0, std::memory_order_relaxed);
+    lights_added_.store(0, std::memory_order_relaxed);
+    lights_dropped_.store(0, std::memory_order_relaxed);
+    lights_unshaped_.store(0, std::memory_order_relaxed);
 }
 
 void Classes::set_names(Texture& t, const char* const* names, uint32_t count) {
@@ -750,6 +816,9 @@ std::string_view Classes::texture_name(const Texture& t) const {
 }
 
 void Classes::stats(sl_render_stats& out) const {
+    out.lights_added = lights_added_.load(std::memory_order_relaxed);
+    out.lights_dropped = lights_dropped_.load(std::memory_order_relaxed);
+    out.lights_unshaped = lights_unshaped_.load(std::memory_order_relaxed);
     out.classes_frames = frames_.load(std::memory_order_relaxed);
     out.classes_unshaped = unshaped_.load(std::memory_order_relaxed);
     out.classes_textures_named = named_.load(std::memory_order_relaxed);
@@ -763,6 +832,8 @@ void Classes::submit(Frame& f, Resources& r, bool keep_mesh_data) {
             stop(r, keep_mesh_data);
         if (!f.classes.empty())
             f.classes.reset(); // each frame slot's at its next submit
+        if (f.given_lights.capacity())
+            f.given_lights.reset();
         return;
     }
     if (!state_) {
@@ -791,6 +862,12 @@ void Classes::classify(Frame& f, Resources& r) {
     const uint32_t generation = g_generation.load(std::memory_order_relaxed);
     frames_.fetch_add(1, std::memory_order_relaxed);
     s.unshaped = 0;
+    const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
+    if (lights)
+        f.given_lights.clear();
+    else if (f.given_lights.capacity())
+        f.given_lights.reset();
+    uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
     if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) ||
@@ -957,7 +1034,7 @@ void Classes::classify(Frame& f, Resources& r) {
             if (own) {
                 shape = compute_shape(mesh_data(*own), d.range.first, d.range.count);
             } else if (mesh && !mesh->data.empty()) {
-                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0};
+                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f};
                 auto* at = std::lower_bound(mesh->shapes.begin(), mesh->shapes.end(), probe, shape_before);
                 if (at != mesh->shapes.end() && at->first == probe.first && at->count == probe.count) {
                     shape = *at;
@@ -973,10 +1050,10 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const bool flat = shape.ok && shape.flat < flat_ratio;
         const bool level = shape.ok && level_of(xf, shape.axis) > level_cosine;
+        const uint32_t primitive = own ? raw(own->primitive) : mesh ? raw(mesh->primitive) : 0;
 
         // 4. The hardware model and analysis across ticks.
         if (cls == SL_DRAW_CLASS_UNKNOWN) {
-            const uint32_t primitive = own ? raw(own->primitive) : mesh ? raw(mesh->primitive) : 0;
             const uint32_t vertices = own ? own->vertex_count : mesh ? mesh->vertex_count : 0;
             const bool ground = blended && no_depth_write && flat && level;
             const uint8_t color_src = material ? material->blend_equation.color_src : 0;
@@ -1011,7 +1088,7 @@ void Classes::classify(Frame& f, Resources& r) {
         }
 
         // The flags.
-        uint32_t flags = d.flags & SL_DRAW_ORDER_INDEPENDENT;
+        uint32_t flags = d.flags & (SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_GIVES_LIGHT);
         if (material && material->has_combiner)
             for (uint32_t c = 0; c < material->combiner.channel_count && c < 2; ++c)
                 if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
@@ -1025,6 +1102,13 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
+        // An additive effect of a mesh of its own whose material lights no channel glows.
+        if (cls == SL_DRAW_CLASS_EFFECT && material && !(flags & SL_DRAW_LIT) && !own &&
+            primitive != SL_PRIMITIVE_PARTICLES &&
+            (material->blend == SL_BLEND_ADD ||
+             (material->blend == SL_BLEND_CUSTOM && material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
+              material->blend_equation.color_op == SL_BLEND_OP_ADD)))
+            flags |= SL_DRAW_GIVES_LIGHT;
         if (rule_index != UINT32_MAX) {
             const ClassRule& rule = s.rules.rules[rule_index];
             flags = (flags | rule.add) & ~rule.remove;
@@ -1033,8 +1117,75 @@ void Classes::classify(Frame& f, Resources& r) {
         out.reason = static_cast<uint8_t>(reason);
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
         out.flags = flags;
+
+        // Its light, at its box's center, its color the rule's or the one it shows.
+        if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
+            continue;
+        const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
+        uint32_t color = rule ? rule->light : 0;
+        if (color == 0 && material) {
+            TextureMean means[SL_DRAW_MAX_TEXTURES];
+            const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
+            for (uint32_t t = 0; t < bound; ++t) {
+                const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
+                means[t].known = texture && texture->mean_color != 0;
+                if (means[t].known) {
+                    for (int k = 0; k < 3; ++k)
+                        means[t].rgb[k] = static_cast<float>(texture->mean_color >> (16 - 8 * k) & 255u);
+                    means[t].alpha = texture->mean_alpha;
+                }
+            }
+            color = shown_light(*material, d, means, bound);
+        }
+        const float reach =
+            rule && rule->reach > 0.0f ? rule->reach : 4.0f * shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
+        if (!shape.ok || own || primitive == SL_PRIMITIVE_PARTICLES || color == 0 || !(reach > 0.0f) ||
+            !std::isfinite(reach)) {
+            ++unshaped_lights;
+            continue;
+        }
+        const FrameLight light{i,
+                               xf ? d.xforms[0].id - 1 : UINT32_MAX,
+                               {shape.center[0], shape.center[1], shape.center[2]},
+                               reach,
+                               {static_cast<float>(color >> 16 & 255u), static_cast<float>(color >> 8 & 255u),
+                                static_cast<float>(color & 255u)}};
+        if (!f.given_lights.push_back(light))
+            ++unshaped_lights;
     }
     unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);
+
+    // The lights nearest the camera of the first view of the world, by their distance then draw.
+    if (lights) {
+        float camera[3] = {0.0f, 0.0f, 0.0f};
+        for (uint32_t v = 0; v < f.view_count; ++v) {
+            if (!(f.views[v].flags & SL_VIEW_2D) && !orthographic(f.views[v].camera.projection)) {
+                std::memcpy(camera, &s.view_camera[size_t{v} * 3], sizeof camera);
+                break;
+            }
+        }
+        const auto distance2 = [&](const FrameLight& l) {
+            float at[3] = {l.center[0], l.center[1], l.center[2]};
+            if (l.xform != UINT32_MAX) {
+                const auto& m = f.xforms[l.xform].world.m;
+                for (int k = 0; k < 3; ++k)
+                    at[k] = m[k][0] * l.center[0] + m[k][1] * l.center[1] + m[k][2] * l.center[2] + m[k][3];
+            }
+            const float dx = at[0] - camera[0], dy = at[1] - camera[1], dz = at[2] - camera[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            return std::isnan(d2) ? INFINITY : d2;
+        };
+        std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {
+            const float da = distance2(a), db = distance2(b);
+            return da != db ? da < db : a.draw < b.draw;
+        });
+        const size_t count = f.given_lights.size();
+        if (count > max_given_lights)
+            (void)f.given_lights.resize(max_given_lights); // shrinks, which cannot fail
+        lights_added_.fetch_add(f.given_lights.size(), std::memory_order_relaxed);
+        lights_dropped_.fetch_add(count - f.given_lights.size(), std::memory_order_relaxed);
+        lights_unshaped_.fetch_add(unshaped_lights, std::memory_order_relaxed);
+    }
 
     if (frame % sweep_every == 0) {
         sweep(s.motions, s.keys, frame);

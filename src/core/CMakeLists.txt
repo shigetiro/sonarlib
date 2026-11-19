@@ -49,6 +49,7 @@ add_library(sonar_core STATIC
     render/capture.cpp
     render/classes.cpp
     render/dds.cpp
+    render/lights.cpp
     render/material_cache.cpp
     render/normals.cpp
     render/null_sink.cpp

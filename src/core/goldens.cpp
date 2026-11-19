@@ -448,8 +448,8 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     // without generated mipmaps, anisotropy or a LOD bias, but for a display's sonar.video.mipmaps, anisotropy and
     // lod_bias, off unless the run sets them. Bloom and ambient occlusion are held off the same way, but for a
     // display's sonar.video.bloom and ambient_occlusion, and so is the lighting, but for a display's
-    // sonar.video.pixel_lighting and made_normals. The frames' classes are found through the run, each scene's
-    // written beside its picture, its rules loaded at the first submit.
+    // sonar.video.pixel_lighting, made_normals and added_lights. The frames' classes are found through the run, each
+    // scene's written beside its picture, its rules loaded at the first submit.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
     sonar::render_hold_whole_scale(true);
@@ -505,14 +505,15 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     sonar::render_hold_effects_off(false);
     sonar::render_take_display_effects();
     // And its lighting, applied now, as the target follows the display only from the first capture's present, and
-    // meshes made before it would be given no normals.
+    // meshes made before it would be given no normals, nor the first capture's draws their added lights.
     sonar::render_hold_lighting_off(false);
     const auto on = [](const char* key) {
         const sl_setting setting = sl_settings_find(key);
         return setting.id && sl_settings_get_bool(setting) != 0;
     };
     (void)sl_render_set_lighting((on("sonar.video.pixel_lighting") ? SL_LIGHTING_PER_PIXEL : 0u) |
-                                 (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u));
+                                 (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u) |
+                                 (on("sonar.video.added_lights") ? SL_LIGHTING_ADDED : 0u));
     g.display = window;
     return SL_OK;
 }

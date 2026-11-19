@@ -757,6 +757,199 @@ TEST_CASE("early_tests_with_depth: at the depth_out") {
     });
 }
 
+// The loops (step 17i). After smallest: 2 the count 5, 3 the loop_begin.
+void loop_first(Builder& b) {
+    smallest(b);
+    emit(b, Op::loop_begin, U1, {u32(b, 5)});
+}
+
+TEST_CASE("loop_structure: where a loop's parts may be, and a loop left open") {
+    expect(
+        "a loop_begin in a loop", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_begin, U1, {Value{2}});
+        },
+        Code::loop_structure, 4, no_operand);
+    expect(
+        "a loop_begin past max_loops", fragment,
+        [](Builder& b) {
+            smallest(b);
+            const Value count = u32(b, 1);
+            for (uint32_t k = 0; k <= max_loops; ++k) {
+                emit(b, Op::loop_begin, U1, {count});
+                emit(b, Op::loop_end, no_type);
+            }
+        },
+        Code::loop_structure, 3 + 2 * max_loops, no_operand);
+    expect(
+        "a loop_carry outside a loop", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::loop_carry, U1, {Value{0}});
+        },
+        Code::loop_structure, 2, no_operand);
+    expect(
+        "a loop_next outside a loop", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::loop_next, no_type, {Value{0}, Value{0}});
+        },
+        Code::loop_structure, 2, no_operand);
+    expect(
+        "a loop_end outside a loop", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::loop_end, no_type);
+        },
+        Code::loop_structure, 2, no_operand);
+    expect(
+        "a loop_carry after the body began", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::add, U1, {Value{3}, Value{3}});
+            emit(b, Op::loop_carry, U1, {Value{0}});
+        },
+        Code::loop_structure, 5, no_operand);
+    expect(
+        "a loop_next of the index", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_carry, U1, {Value{0}});
+            emit(b, Op::loop_next, no_type, {Value{3}, Value{3}});
+        },
+        Code::loop_structure, 5, 0);
+    expect(
+        "a second loop_next of one carry", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_carry, U1, {Value{0}});
+            emit(b, Op::loop_next, no_type, {Value{4}, Value{3}});
+            emit(b, Op::loop_next, no_type, {Value{4}, Value{3}});
+        },
+        Code::loop_structure, 6, 0);
+    expect(
+        "a loop_next of an ended loop's carry", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_carry, U1, {Value{0}});
+            emit(b, Op::loop_next, no_type, {Value{4}, Value{3}});
+            emit(b, Op::loop_end, no_type);
+            emit(b, Op::loop_begin, U1, {Value{2}});
+            emit(b, Op::loop_next, no_type, {Value{4}, Value{4}});
+        },
+        Code::loop_structure, 8, 0);
+    expect(
+        "a loop_end before a carry's loop_next", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_carry, U1, {Value{0}});
+            emit(b, Op::loop_end, no_type);
+        },
+        Code::loop_structure, 5, no_operand);
+    expect(
+        "a program ending in a loop", fragment, [](Builder& b) { loop_first(b); }, Code::loop_structure, 3, no_operand);
+    accept("max_loops loops, empty, one after another", fragment, [](Builder& b) {
+        smallest(b);
+        const Value count = u32(b, 1);
+        for (uint32_t k = 0; k < max_loops; ++k) {
+            emit(b, Op::loop_begin, U1, {count});
+            emit(b, Op::loop_end, no_type);
+        }
+    });
+}
+
+TEST_CASE("loop_scope: what a loop makes, read after it, and a carry's operand made in its loop") {
+    expect(
+        "a value made in an ended loop", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            const Value sum = emit(b, Op::loop_carry, U1, {Value{0}});
+            const Value next = emit(b, Op::add, U1, {sum, Value{3}});
+            emit(b, Op::loop_next, no_type, {sum, next});
+            emit(b, Op::loop_end, no_type);
+            emit(b, Op::add, U1, {sum, next});
+        },
+        Code::loop_scope, 8, 1);
+    expect(
+        "the index after its loop", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_end, no_type);
+            emit(b, Op::add, U1, {Value{0}, Value{3}});
+        },
+        Code::loop_scope, 5, 1);
+    expect(
+        "a carry's operand made in its loop", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::loop_carry, U1, {Value{3}});
+        },
+        Code::loop_scope, 4, 0);
+    accept("a carry after its loop, and values from before it in it", fragment, [](Builder& b) {
+        loop_first(b);
+        const Value sum = emit(b, Op::loop_carry, U1, {Value{0}});
+        emit(b, Op::loop_next, no_type, {sum, emit(b, Op::add, U1, {sum, Value{2}})});
+        emit(b, Op::loop_end, no_type);
+        emit(b, Op::color_out, no_type, {sum}, {1});
+    });
+}
+
+TEST_CASE("not_in_loop: outputs, discard_if, ddx, ddy, sample and sample_bias") {
+    expect(
+        "color_out", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::color_out, no_type, {Value{3}}, {1});
+        },
+        Code::not_in_loop, 4, no_operand);
+    expect(
+        "varying_out", vertex,
+        [](Builder& b) {
+            position(b);
+            emit(b, Op::loop_begin, U1, {u32(b, 5)});
+            emit(b, Op::varying_out, no_type, {Value{3}}, {0, flat});
+        },
+        Code::not_in_loop, 4, no_operand);
+    expect(
+        "discard_if", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::discard_if, no_type, {emit(b, Op::constant, B1, {}, {1})});
+        },
+        Code::not_in_loop, 5, no_operand);
+    constexpr struct {
+        const char* name;
+        Op op;
+    } in_loop[] = {{"ddx", Op::ddx}, {"ddy", Op::ddy}, {"sample", Op::sample}, {"sample_bias", Op::sample_bias}};
+    for (const auto& [name, op] : in_loop) {
+        expect(
+            name, fragment,
+            [op](Builder& b) {
+                b.declare_texture();
+                const Value uv = emit(b, Op::varying, F2, {}, {0, smooth});
+                const Value bias = f32(b, one_f);
+                smallest(b);
+                emit(b, Op::loop_begin, U1, {Value{2}});
+                switch (op) {
+                case Op::sample: emit(b, op, F4, {uv}, {0}); break;
+                case Op::sample_bias: emit(b, op, F4, {uv, bias}, {0}); break;
+                default: emit(b, op, F2, {uv}); break;
+                }
+            },
+            Code::not_in_loop, 5, no_operand);
+    }
+    accept("sample_level and sample_grad in a loop", fragment, [](Builder& b) {
+        b.declare_texture();
+        const Value uv = emit(b, Op::varying, F2, {}, {0, smooth});
+        smallest(b);
+        emit(b, Op::loop_begin, U1, {Value{1}});
+        emit(b, Op::sample_level, F4, {uv, f32(b, 0)}, {0});
+        emit(b, Op::sample_grad, F4, {uv, uv, uv}, {0});
+        emit(b, Op::loop_end, no_type);
+    });
+}
+
 // ---- The first of two errors ----------------------------------------------------------------------------------------
 
 TEST_CASE("order: memory, count, declarations, instructions, then the program") {
@@ -989,7 +1182,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 288u);
+    CHECK_EQ(program_count(), 295u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();
@@ -1115,6 +1308,8 @@ TEST_CASE("describe names every code, and unknown past the last") {
         "duplicate_output",     "integer_not_flat",
         "missing_position",     "derivative_after_discard",
         "exact_not_arithmetic", "early_tests_with_depth",
+        "loop_structure",       "loop_scope",
+        "not_in_loop",
     };
     for (uint32_t k = 0; k < code_count; ++k) {
         CHECK_EQ(describe(static_cast<Code>(k)), names[k]);

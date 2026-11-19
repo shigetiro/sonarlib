@@ -1,6 +1,6 @@
 // The overlay through its C API (ui.h) and its internal hooks (ui/ui.hpp), headless: ImGui with no GPU, driven
 // by synthetic input events. Widgets are found by label through ImGui's item hooks and clicked at their
-// rectangles.
+// rectangles; a page's text is read through ImGui's log.
 #include "ui/ui.hpp"
 
 #include <sonar/input.h>
@@ -10,7 +10,11 @@
 
 #include "sl_test.hpp"
 
+#include <imgui_internal.h>
+
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <set>
 #include <string>
@@ -71,6 +75,7 @@ class Library {
     void frame(int count = 1, const sl_resolved_frame* resolved = nullptr) {
         for (int i = 0; i < count; ++i) {
             items_.clear();
+            text_.clear();
             sl_ui_frame_desc desc{};
             desc.width = width;
             desc.height = height;
@@ -87,6 +92,26 @@ class Library {
         return nullptr;
     }
     bool shows(const char* label) const { return find(label) != nullptr; }
+    // Every widget the last frame submitted with this label, in order.
+    std::vector<const Item*> all(const char* label) const {
+        std::vector<const Item*> found;
+        for (const Item& item : items_)
+            if (item.label == label)
+                found.push_back(&item);
+        return found;
+    }
+
+    // From the next frame, the text drawn between the tabs labelled from and to: a page's, from its tab to the next
+    // one's. ImGui's log shows every row of a clipped list, so a case reading text keeps its lists short.
+    void read_text(const char* from, const char* to) {
+        text_from_ = from;
+        text_to_ = to;
+    }
+    // The last frame's text read, or empty.
+    const std::string& text() const { return text_; }
+    bool shows_text(const char* text) const { return text_.find(text) != std::string::npos; }
+    // text when the last frame's text read holds it, else "(not shown)": CHECK_EQ(library.text_shown(t), t) names it.
+    const char* text_shown(const char* text) const { return shows_text(text) ? text : "(not shown)"; }
     // Whether a label the last frame submitted contains `text`.
     bool shows_part(const char* text) const {
         for (const Item& item : items_)
@@ -110,7 +135,11 @@ class Library {
     void click(const char* label, float across = 0.5f) {
         const Item* item = find(label);
         REQUIRE(item != nullptr);
-        const float x = item->x0 + (item->x1 - item->x0) * across, y = (item->y0 + item->y1) * 0.5f;
+        click_at(*item, across);
+    }
+    // The same for a widget found before, taken by value: a frame forgets the last one's widgets.
+    void click_at(const Item item, float across = 0.5f) {
+        const float x = item.x0 + (item.x1 - item.x0) * across, y = (item.y0 + item.y1) * 0.5f;
         move(x, y);
         frame();
         event(SL_UI_EVENT_MOUSE_BUTTON, 0, true);
@@ -133,9 +162,21 @@ class Library {
         const char* hashes = std::strstr(label, "##");
         self.items_.push_back(Item{
             hashes ? std::string(label, static_cast<size_t>(hashes - label)) : std::string(label), x0, y0, x1, y1});
+        // The hook runs inside the overlay's frame, its context current.
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        const std::string& seen = self.items_.back().label;
+        if (self.text_from_ && seen == self.text_from_ && !g.LogEnabled) {
+            ImGui::LogToBuffer();
+        } else if (self.text_to_ && seen == self.text_to_ && g.LogEnabled) {
+            self.text_ = g.LogBuffer.c_str();
+            ImGui::LogFinish();
+        }
     }
 
     std::vector<Item> items_;
+    const char* text_from_ = nullptr;
+    const char* text_to_ = nullptr;
+    std::string text_;
 };
 
 sl_setting add_setting(const sl_setting_desc& desc) {
@@ -233,6 +274,75 @@ class StubStats final : public sonar::ui::StatsSource {
     int frame_calls = 0, render_calls = 0, heap_calls = 0, layout_calls = 0;
 };
 
+// A Classes page source of row_count made-up rows, counting its calls and the rows each frame asks for. Draw i: view
+// i % 2, class i % 8; odd, its reason a rule and its flags static and lit, else world and none; a texture named
+// tex1_8x8_<i, 16 hex digits>_1 unless i % 4 is 0; the rule GAFE01/town.txt:<i + 1> when i % 3 is 0. Allocates
+// nothing.
+class StubClasses final : public sonar::ui::ClassesSource {
+  public:
+    void want(bool on) override {
+        wanted = on;
+        ++(on ? wants : unwants);
+    }
+    bool summary(sonar::ui::ClassesSummary& out) override {
+        ++summaries;
+        frame_rows = 0; // the page asks for the summary first
+        frame_end = 0;
+        if (!ready)
+            return false;
+        out = sonar::ui::ClassesSummary{};
+        for (uint32_t cls = 0; cls < sonar::render::class_count; ++cls)
+            out.counts[cls] = 100 + cls;
+        out.row_count = row_count;
+        out.unshaped = 3;
+        out.unnamed = 2;
+        out.rules = 5;
+        out.bad_lines = 1;
+        out.loading = true;
+        out.serial = 42;
+        return true;
+    }
+    uint32_t rows(uint32_t first, uint32_t count, sonar::render::ClassesRow* out) override {
+        frame_rows += count;
+        frame_end = std::max(frame_end, first + count);
+        const uint32_t n = first < row_count ? std::min(count, row_count - first) : 0u;
+        for (uint32_t i = 0; i < n; ++i) {
+            sonar::render::ClassesRow& row = out[i];
+            const uint32_t draw = first + i;
+            row = sonar::render::ClassesRow{};
+            row.draw = draw;
+            row.view = draw % 2;
+            row.cls = static_cast<uint8_t>(draw % sonar::render::class_count);
+            row.reason =
+                static_cast<uint8_t>(draw % 2 ? sonar::render::ClassReason::rule : sonar::render::ClassReason::world);
+            row.flags = draw % 2 ? SL_DRAW_STATIC | SL_DRAW_LIT : 0u;
+            if (draw % 4 != 0)
+                name(draw, row.name);
+            if (draw % 3 == 0)
+                std::snprintf(row.rule, sizeof row.rule, "GAFE01/town.txt:%u", draw + 1);
+        }
+        return n;
+    }
+    uint32_t hidden() override { return mask; }
+    void set_hidden(uint32_t value) override {
+        mask = value;
+        ++sets;
+    }
+    void reload() override { ++reloads; }
+
+    // Draw i's texture name.
+    static void name(uint32_t draw, char (&out)[sonar::render::class_text_max]) {
+        std::snprintf(out, sizeof out, "tex1_8x8_%016x_1", draw);
+    }
+
+    bool ready = true; // summary() has a frame
+    uint32_t row_count = 6;
+    bool wanted = false;
+    int wants = 0, unwants = 0, summaries = 0, sets = 0, reloads = 0;
+    uint32_t mask = 0;
+    uint32_t frame_rows = 0, frame_end = 0; // since the last summary(): the rows asked for, and the furthest one's end
+};
+
 // Records what the overlay hands a renderer.
 class RecordingRenderer final : public sonar::ui::Renderer {
   public:
@@ -301,6 +411,7 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         const sl_ui_page settings = sl_ui_find_page("Settings");
         CHECK(settings.id != 0);
         CHECK(sl_ui_find_page("Statistics").id != 0);
+        CHECK(sl_ui_find_page("Classes").id != 0);
         CHECK(sl_ui_find_page("Saves").id != 0);
         CHECK_EQ(sl_ui_find_page("Nope").id, 0u);
         CHECK_EQ(sl_ui_find_page(nullptr).id, 0u);
@@ -328,12 +439,12 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         no_draw.title = "Custom";
         CHECK_EQ(sl_ui_add_custom_page(&no_draw, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
-        // Page slots: sonarlib's three and the port's.
+        // Page slots: sonarlib's four and the port's.
         sl_ui_page added{0};
-        for (int i = 3; i < SL_UI_MAX_PAGES; ++i)
+        for (int i = 4; i < SL_UI_MAX_PAGES; ++i)
             REQUIRE_EQ(sl_ui_add_page(&page, &added), SL_OK);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_ERROR_BUSY);
-        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 4, added.id);
+        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 5, added.id);
         CHECK_EQ(sl_ui_remove_page(added), SL_OK);
         CHECK_EQ(sl_ui_remove_page(added), SL_ERROR_INVALID_ARGUMENT);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_OK);
@@ -582,6 +693,207 @@ TEST_CASE("the statistics page reads its source") {
     CHECK_EQ(stats.frame_calls, calls);
 }
 
+namespace {
+
+constexpr uint32_t class_count = sonar::render::class_count;
+
+std::string clipboard_seen;
+
+// A custom page that reads the overlay's clipboard.
+void read_clipboard(void*) {
+    const char* text = ImGui::GetClipboardText();
+    clipboard_seen = text ? text : "(null)";
+}
+
+} // namespace
+
+TEST_CASE("the Classes page lists a frame's draws and counts, its Hide box sets the mask, and Reload loads the rules "
+          "again") {
+    StubClasses classes; // outlives the overlay, which stops wanting classes from it
+    classes.ready = false;
+    Library library;
+    REQUIRE(sonar::ui_set_classes_source(&classes));
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.read_text("Classes", "Saves");
+    library.frame(2);
+    // No frame classed yet: no counts, no table.
+    CHECK(library.shows_text("Classing the next frame."));
+    CHECK(!library.shows("Reload"));
+    CHECK_EQ(classes.frame_rows, 0u);
+
+    classes.ready = true;
+    library.frame(2); // a table's columns settle in its second frame
+    CHECK(library.shows_text("Frame 42: 6 draws"));
+    char line[128];
+    for (uint32_t cls = 0; cls < class_count; ++cls) {
+        std::snprintf(line, sizeof line, "| %s | %u |", sonar::render::class_name(cls), 100 + cls);
+        CHECK_EQ(library.text_shown(line), line);
+    }
+    CHECK(library.shows_text("Classed without a shape: 3; textures with no name: 2"));
+    CHECK(library.shows_text("Rules: 5 loaded, 1 bad lines, loading"));
+    // Every draw, each its index, view, class, reason, flags, first texture's name with a Copy button, and rule.
+    CHECK_EQ(classes.frame_end, 6u);
+    for (const char* row :
+         {"| 0 | 0 | unknown | world | - | - | GAFE01/town.txt:1 |",
+          "| 1 | 1 | world | rule | static|lit | [ Copy ] tex1_8x8_0000000000000001_1 | - |",
+          "| 2 | 0 | character | world | - | [ Copy ] tex1_8x8_0000000000000002_1 | - |",
+          "| 3 | 1 | sky | rule | static|lit | [ Copy ] tex1_8x8_0000000000000003_1 | GAFE01/town.txt:4 |",
+          "| 4 | 0 | water | world | - | - | - |",
+          "| 5 | 1 | effect | rule | static|lit | [ Copy ] tex1_8x8_0000000000000005_1 | - |"})
+        CHECK_EQ(library.text_shown(row), row);
+    CHECK_EQ(library.all("Copy").size(), size_t{4});
+    CHECK(library.shows("Reload"));
+
+    // A Hide box for each class but unknown, world to hud, each setting its class's bit and keeping the others.
+    const std::vector<const Item*> boxes = library.all("");
+    REQUIRE_EQ(boxes.size(), size_t{class_count - 1});
+    const Item hud = *boxes[SL_DRAW_CLASS_HUD - 1], water = *boxes[SL_DRAW_CLASS_WATER - 1];
+    library.click_at(hud);
+    CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_HUD);
+    library.click_at(water);
+    CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_HUD | 1u << SL_DRAW_CLASS_WATER);
+    library.frame();
+    CHECK_EQ(library.text_shown("| water | 104 | [x] |"), "| water | 104 | [x] |");
+    CHECK_EQ(library.text_shown("| hud | 107 | [x] |"), "| hud | 107 | [x] |");
+    CHECK_EQ(library.text_shown("| sky | 103 | [ ] |"), "| sky | 103 | [ ] |");
+    library.click_at(hud);
+    CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_WATER);
+    CHECK_EQ(classes.sets, 3);
+    CHECK_EQ(classes.reloads, 0);
+
+    library.click("Reload");
+    CHECK_EQ(classes.reloads, 1);
+    CHECK_EQ(classes.sets, 3);
+}
+
+TEST_CASE("the Classes page wants classes only while it shows") {
+    StubClasses classes, other; // outlive the overlay
+    {
+        Library library;
+        REQUIRE(sonar::ui_set_classes_source(&classes));
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
+        // Hidden, the page does not show.
+        library.frame(2);
+        CHECK(!classes.wanted);
+        CHECK_EQ(classes.summaries, 0);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame(2);
+        CHECK(classes.wanted);
+        library.frame(3);
+        CHECK_EQ(classes.wants, 1);
+        CHECK_EQ(classes.unwants, 0);
+
+        // Another page selected: no longer wanted from its first frame.
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Settings")), SL_OK);
+        library.frame();
+        CHECK(!classes.wanted);
+        CHECK_EQ(classes.unwants, 1);
+        const int summaries = classes.summaries;
+        library.frame(2);
+        CHECK_EQ(classes.summaries, summaries);
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
+        library.frame();
+        CHECK(classes.wanted);
+        CHECK_EQ(classes.wants, 2);
+
+        // The overlay hidden: no longer wanted at once, nor while hidden; shown, wanted again.
+        REQUIRE_EQ(sl_ui_hide(), SL_OK);
+        CHECK(!classes.wanted);
+        CHECK_EQ(classes.unwants, 2);
+        library.frame(2);
+        CHECK(!classes.wanted);
+        CHECK_EQ(classes.wants, 2);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame();
+        CHECK(classes.wanted);
+        CHECK_EQ(classes.wants, 3);
+
+        // Another source: the old one no longer wanted at once, the new one from the next frame.
+        REQUIRE(sonar::ui_set_classes_source(&other));
+        CHECK(!classes.wanted);
+        CHECK_EQ(classes.unwants, 3);
+        CHECK(!other.wanted);
+        library.frame();
+        CHECK(other.wanted);
+        CHECK(!classes.wanted);
+        CHECK_EQ(classes.wants, 3);
+
+        // The live source wants them of the render module while the page shows.
+        CHECK(!sonar::render::classes_wanted());
+        REQUIRE(sonar::ui_set_classes_source(nullptr));
+        CHECK(!other.wanted);
+        CHECK_EQ(other.unwants, 1);
+        library.frame();
+        CHECK(sonar::render::classes_wanted());
+        REQUIRE_EQ(sl_ui_hide(), SL_OK);
+        CHECK(!sonar::render::classes_wanted());
+
+        // Stopping the overlay stops wanting them.
+        REQUIRE(sonar::ui_set_classes_source(&classes));
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame();
+        CHECK(classes.wanted);
+    }
+    CHECK(!classes.wanted);
+    CHECK_EQ(classes.wants, classes.unwants);
+    CHECK_EQ(other.wants, other.unwants);
+    CHECK(!sonar::render::classes_wanted());
+}
+
+TEST_CASE("the Classes page's table asks its source only for the rows near those shown") {
+    StubClasses classes;
+    classes.row_count = 5000;
+    Library library;
+    REQUIRE(sonar::ui_set_classes_source(&classes));
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    // Of 5000 rows, the first, which the clipper measures, and the ten or so shown: no more than a chunk of 64.
+    CHECK(classes.frame_end <= 64u);
+    CHECK(classes.frame_rows <= 64u);
+    const std::vector<const Item*> copies = library.all("Copy");
+    REQUIRE(!copies.empty());
+    CHECK(copies.size() <= 64u);
+
+    // Scrolled down, the rows asked for are those shown there, as few.
+    const Item copy = *copies.front();
+    library.move((copy.x0 + copy.x1) * 0.5f, (copy.y0 + copy.y1) * 0.5f);
+    library.frame();
+    library.event(SL_UI_EVENT_MOUSE_WHEEL, 0, false, 0.0f, -40.0f);
+    library.frame(2);
+    CHECK(classes.frame_end > 100u);
+    CHECK(classes.frame_end < 5000u);
+    CHECK(classes.frame_rows <= 64u);
+    CHECK(library.all("Copy").size() <= 64u);
+}
+
+TEST_CASE("the Classes page's Copy button puts a draw's texture name on the overlay's clipboard") {
+    StubClasses classes;
+    Library library;
+    sl_ui_custom_page_desc desc{};
+    desc.title = "Clipboard";
+    desc.draw = read_clipboard;
+    sl_ui_page clipboard{0};
+    REQUIRE_EQ(sl_ui_add_custom_page(&desc, &clipboard), SL_OK);
+    REQUIRE(sonar::ui_set_classes_source(&classes));
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    const std::vector<const Item*> copies = library.all("Copy");
+    REQUIRE_EQ(copies.size(), size_t{4}); // draws 1, 2, 3 and 5
+    library.click_at(*copies[2]);
+
+    // No platform clipboard without video: the overlay's own holds it for ImGui.
+    clipboard_seen.clear();
+    REQUIRE_EQ(sl_ui_select_page(clipboard), SL_OK);
+    library.frame(2);
+    char name[sonar::render::class_text_max];
+    StubClasses::name(3, name);
+    CHECK_EQ(clipboard_seen, std::string(name));
+    REQUIRE_EQ(sl_ui_remove_page(clipboard), SL_OK);
+}
+
 TEST_CASE("the save manager lists and removes saves in a memory store") {
     Library library;
     sl_save_store_desc store_desc{};
@@ -760,6 +1072,8 @@ TEST_CASE("a custom page draws with ImGui") {
 
 TEST_CASE("a frame allocates nothing once each page has shown") {
     StubStats stats;
+    StubClasses classes;
+    classes.row_count = 5000;
     RecordingRenderer renderer;
     Library library;
     add_bool("sonar.test.flag", "Flag");
@@ -784,7 +1098,7 @@ TEST_CASE("a frame allocates nothing once each page has shown") {
     CHECK_EQ(allocations.load(), uint64_t{0});
 
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    const char* const pages[] = {"Settings", "Statistics", "Saves", "Port"};
+    const char* const pages[] = {"Settings", "Statistics", "Classes", "Saves", "Port"};
     sl_resolved_frame resolved{};
     for (int round = 0; round < 2; ++round) {
         for (const char* title : pages) {
@@ -792,21 +1106,28 @@ TEST_CASE("a frame allocates nothing once each page has shown") {
             library.frame(4, &resolved);
         }
     }
-    // The statistics page with a stub, then the others, with the pointer moving over the window.
+    // The statistics and Classes pages with stubs, then the others.
     REQUIRE(sonar::ui_set_stats_source(&stats));
+    REQUIRE(sonar::ui_set_classes_source(&classes));
     for (const char* title : pages) {
         REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
         library.frame(4, &resolved);
     }
 
-    allocations.store(0);
-    for (const char* title : {"Settings", "Statistics", "Port"}) {
-        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
-        for (int i = 0; i < 20; ++i) {
-            library.move(static_cast<float>(width) - 4.0f, static_cast<float>(height) - 4.0f - static_cast<float>(i));
-            library.frame(1, &resolved);
+    // The pointer walks over each page; the first walk may grow the draw buffers to what hovering adds.
+    const auto walk = [&] {
+        for (const char* title : {"Settings", "Statistics", "Classes", "Port"}) {
+            REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
+            for (int i = 0; i < 20; ++i) {
+                library.move(static_cast<float>(width) - 4.0f,
+                             static_cast<float>(height) - 4.0f - static_cast<float>(i));
+                library.frame(1, &resolved);
+            }
         }
-    }
+    };
+    walk();
+    allocations.store(0);
+    walk();
     CHECK_EQ(allocations.load(), uint64_t{0});
 
     REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);

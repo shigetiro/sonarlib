@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ui/draw.hpp"
+#include "ui/classes.hpp"
 #include "ui/stats.hpp"
 
 namespace sonar {
@@ -24,6 +25,9 @@ ui::Renderer* ui_renderer();
 
 // Replaces the statistics page's source; nullptr restores the live one. False while the overlay is stopped.
 bool ui_set_stats_source(ui::StatsSource* source);
+
+// Replaces the Classes page's source; nullptr restores the live one. False while the overlay is stopped.
+bool ui_set_classes_source(ui::ClassesSource* source);
 
 // The draw data of the last sl_ui_frame, valid until the next; empty while stopped.
 ui::UiDrawData ui_draw_data();

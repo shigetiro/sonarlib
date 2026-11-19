@@ -387,7 +387,7 @@ Settings live in a TOML file, `config:settings.toml`, with four namespaces:
 
 The overlay is the settings UI ([decisions.md](decisions.md) D39). sonarlib provides pages for its own settings, and ports add pages for theirs. Settings that change simulation, such as draw-and-update mode or a port's Changes, are marked in the overlay. They take effect at a tick boundary, and replays record each change with its tick.
 
-The overlay (`sonar/ui.h`) starts with `sl_ui_init` after `sl_init`. It shows a tab per page: sonarlib's Settings (every visible `sonar.*` setting, grouped by the key's second part), Statistics and Saves, then the port's. A port adds a page in one of two ways:
+The overlay (`sonar/ui.h`) starts with `sl_ui_init` after `sl_init`. It shows a tab per page: sonarlib's Settings (every visible `sonar.*` setting, grouped by the key's second part), Statistics, Classes (the scene's classes, [rendering.md](rendering.md#scene-understanding)) and Saves, then the port's. A port adds a page in one of two ways:
 
 - **Declarative.** `sl_ui_add_page` takes a title and a list of items: setting keys, section headers and lines of text. Each setting gets a widget by its type: a checkbox, a slider or number field, a combo box or a text field. A key may be registered after its page is added.
 - **Custom.** `sl_ui_add_custom_page` (`sonar/ui_imgui.hpp`, C++ only) takes a callback that draws the page with ImGui.

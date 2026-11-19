@@ -965,6 +965,24 @@ SL_API void sl_texture_set_pack(sl_texture texture, uint64_t pack);
    it made before (sl_texture_set_pack). One atomic read. Any thread. */
 SL_API uint32_t sl_texture_pack_generation(void);
 
+/* ---- Scene classes ------------------------------------------------------------------------------------------ */
+
+/* Gives a texture its names for the scene's classes (rendering.md, Scene understanding): count names as
+   sl_texture_pack_find takes them, Dolphin's, which formats/gx's texture cache computes. The first is the one the
+   overlay's Classes page and a goldens run's classes show, and the first that a rule file rules gives the texture its
+   rule, which its draws then have from the next frame submitted. Ignored while classes are not wanted
+   (sl_texture_names_generation is 0), for a released texture, and for a NULL names. Game thread. */
+SL_API void sl_texture_set_names(sl_texture texture, const char* const* names, uint32_t count);
+/* 0 while the scene's classes are not wanted, otherwise a number that changes when they start being wanted and when
+   their rule files finish loading. A texture cache reads it at a miss, computing names only when it is not 0, and
+   when it changes names again the textures it made before (sl_texture_set_names). One atomic read. Any thread. */
+SL_API uint32_t sl_texture_names_generation(void);
+/* Hides the draws of the classes in mask, bit 1 << sl_draw_class, from the next frame submitted: every sink passes
+   them by as it does a draw it refused, while the frame's hash keeps them. Bit 0, unknown, and the bits past
+   SL_DRAW_CLASS_HUD are ignored; 0 shows every class. While a class is hidden, classes are wanted. A window's
+   sonar.video.hidden_classes, a hidden and transient setting, sets it by names: "hud,blob_shadow". Any thread. */
+SL_API void sl_render_set_hidden_classes(uint32_t mask);
+
 /* ---- Recording --------------------------------------------------------------------------------------------- */
 
 /* The target a view renders to. SL_TARGET_MAIN: the main target, at the render scale. SL_TARGET_LAYER: the 2D
@@ -1080,7 +1098,9 @@ typedef struct sl_range {
     uint32_t count; /* 0: to the end */
 } sl_range;
 
-/* What a draw is, for the passes that read scenes (rendering.md, Scene understanding). */
+/* What a draw is, for the passes that read scenes (rendering.md, Scene understanding). A kit states one where it
+   knows; core finds every draw's class while something reads them, a rule file's or a 2D view's winning over the
+   kit's, from the frame's state and its moves across ticks. */
 typedef enum sl_draw_class {
     SL_DRAW_CLASS_UNKNOWN = 0,
     SL_DRAW_CLASS_WORLD = 1,
@@ -1613,6 +1633,15 @@ typedef struct sl_render_stats {
     uint64_t bloom_presents;
     uint64_t occlusion_presents;
     uint64_t effects_unplaced;
+    /* The scene's classes (sl_render_set_hidden_classes, the overlay's Classes page, goldens): the frames classed;
+       the draws of views of the world classed without their mesh's shape, one made before classes were wanted,
+       summed over them; the textures given names (sl_texture_set_names); and, of the rule files loaded last, the
+       rules and the bad lines skipped. */
+    uint64_t classes_frames;
+    uint64_t classes_unshaped;
+    uint64_t classes_textures_named;
+    uint32_t classes_rules;
+    uint32_t classes_bad_lines;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */

@@ -563,6 +563,7 @@ void Renderer::shutdown() {
     free_capture(capture_);
     capture_ = nullptr;
     capture_frames_ = false;
+    classes_.shutdown(resources_, false); // its load stopped, before the meshes and textures it marked go
     resources_.meshes.for_each([this](uint32_t id, Mesh&) { sink_->mesh_destroyed(id); });
     resources_.materials.for_each([this](uint32_t id, Material&) { sink_->material_destroyed(id); });
     resources_.textures.for_each([this](uint32_t id, Texture&) { sink_->texture_destroyed(id); });
@@ -586,9 +587,10 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     if (!valid_mesh(desc))
         return {0};
     collect();
-    // For captures, the vertices then the indices, zero where they are NULL, as the GPU sink has them.
+    // For captures and the scene's classes, the vertices then the indices, zero where they are NULL, as the GPU sink
+    // has them.
     Vector<uint8_t> data;
-    if (capture_frames_) {
+    if (capture_frames_ || classes_wanted()) {
         const size_t vertex_bytes = size_t{desc.vertex_count} * desc.vertex_stride;
         const uint32_t index_format = raw(desc.index_format);
         const size_t index_bytes =
@@ -747,6 +749,12 @@ void Renderer::texture_set_pack(sl_texture texture, uint64_t pack) {
         packs_.texture_made(texture.id, *t, serial_);
     else
         sink_->texture_kept(texture.id); // drawn as it is, so its levels may be made
+}
+
+void Renderer::texture_set_names(sl_texture texture, const char* const* names, uint32_t count) {
+    Texture* t = resources_.textures.get(texture.id);
+    if (t && !t->released)
+        classes_.set_names(*t, names, count);
 }
 
 void Renderer::texture_release(sl_texture texture) {
@@ -1512,6 +1520,9 @@ sl_result Renderer::submit(Frame* frame) {
     last_hash_.store(frame->hash, std::memory_order_relaxed);
     const uint32_t slot = static_cast<uint32_t>(frame - frames_);
     packs_.follow_packs();
+    // The scene's classes, while wanted: after the capture and the hash, which keep a hidden class's draws, and before
+    // a worker derives the rest, which then passes them by as every sink does.
+    classes_.submit(*frame, resources_, capture_frames_);
     jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
     // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs
@@ -1732,6 +1743,7 @@ void Renderer::stats(sl_render_stats& out) const {
     if (sink_)
         sink_->stats(out);
     packs_.stats(out);
+    classes_.stats(out);
 }
 
 } // namespace sonar::render

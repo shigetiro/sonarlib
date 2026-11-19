@@ -18,6 +18,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/input.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace sonar::platform {
@@ -132,6 +133,11 @@ void rumble(uint64_t device, float intensity);
 void text_input(uint32_t window, bool on);
 // Shows or hides the mouse pointer, over every window.
 void show_pointer(bool on);
+// Puts UTF-8 text on the system's clipboard. False without video or when the platform refused.
+bool set_clipboard_text(const char* text);
+// Writes the clipboard's UTF-8 text into out, NUL-terminated and cut to cap - 1 bytes; false, leaving out alone,
+// without video or text. Allocates inside SDL: for a paste, not every frame.
+bool clipboard_text(char* out, size_t cap);
 
 // ---- The window surface -------------------------------------------------------------------------------------------
 

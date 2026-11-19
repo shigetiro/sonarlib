@@ -86,7 +86,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 | `fs` | Virtual file system mounts, async reads, packages (the importer's output, mounted read only and checked by hash), user directories, save storage | Archive formats owned by middleware (RARC, `.dat`) |
 | `os` | Threads, the console CPU model, message queues, alarms, fibers, the time base, the virtual retrace clock, the console calendar and system settings, reset, the arenas that hold the game's heaps and ARAM | The game's own heap managers, which run inside the arenas |
 | `mod` | Mod loading, manifests, services, events, function hooks, mod lifecycle | Game services, which ports provide ([platform.md](platform.md)) |
-| `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |
+| `ui` | The optional overlay (`SONAR_WITH_UI`): the Settings, Statistics, Classes and Saves pages, ports' pages, routing input away from the game while it shows, and the draw data its renderer draws (`src/core/ui/draw.hpp`). Debug views and the mod manager come later. | Settings storage (`runtime`), GPU drawing |
 | `formats/*` | Decoding console encodings into native objects or plain data | Game logic, runtime state |
 | `kits/*` | Replacing the hardware-facing backend of a middleware or SDK library with core calls, for every game that uses it | The middleware's own logic, which stays as the decompilation wrote it |
 

@@ -34,6 +34,16 @@ inline uint32_t vertex_format_size(uint32_t format) {
     return 0;
 }
 
+// A mesh range's shape, as the scene's classes read it (classes.hpp): its local box's smallest side over its largest,
+// and which axis that is.
+struct MeshShape {
+    uint32_t first;
+    uint32_t count;
+    float flat;
+    uint8_t axis;
+    uint8_t ok; // 0: no position could be read
+};
+
 struct Mesh {
     uint32_t vertex_count = 0;
     uint32_t vertex_stride = 0;
@@ -45,9 +55,12 @@ struct Mesh {
     char name[debug_name_max] = {};
     // The highest joint its vertices name (SL_VERTEX_JOINTS' x): 0 without joints or with NULL vertices.
     uint32_t highest_joint = 0;
-    // With SL_RENDER_CAPTURE_FRAMES, its vertices, then its indices, as sl_mesh_create read them, zero where they
-    // were NULL; empty otherwise. For captures alone: sinks have the data at mesh_created.
+    // With SL_RENDER_CAPTURE_FRAMES or while the scene's classes are wanted, its vertices, then its indices, as
+    // sl_mesh_create read them, zero where they were NULL; empty otherwise. For captures and classes alone: sinks
+    // have the data at mesh_created.
     Vector<uint8_t> data;
+    // While classes are wanted, the shapes of the ranges drawn, by first then count.
+    Vector<MeshShape> shapes;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
     bool released = false;
     uint64_t last_serial = 0;
@@ -112,6 +125,12 @@ struct Texture {
     // Its texture pack's entry (sl_texture_desc.pack, sl_texture_set_pack), when one replaces it; 0 otherwise. Of
     // packs no longer in use once they change.
     uint64_t pack = 0;
+    // While the scene's classes are wanted (sl_texture_set_names): its first name, as its place in the classes' names
+    // + 1 (Classes::texture_name), the rule its names found, as the rule's index + 1, and the names generation they
+    // were given in; 0 for none and otherwise.
+    uint32_t class_name = 0;
+    uint32_t rule = 0;
+    uint32_t names_generation = 0;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {

@@ -534,6 +534,21 @@ void show_pointer(bool on) {
         SDL_HideCursor();
 }
 
+bool set_clipboard_text(const char* text) { return g_state.video && text && SDL_SetClipboardText(text); }
+
+bool clipboard_text(char* out, size_t cap) {
+    if (!g_state.video || !out || cap == 0 || !SDL_HasClipboardText())
+        return false;
+    char* text = SDL_GetClipboardText();
+    if (!text)
+        return false;
+    const size_t length = std::min(std::strlen(text), cap - 1);
+    std::memcpy(out, text, length);
+    out[length] = '\0';
+    SDL_free(text);
+    return true;
+}
+
 // ---- The window surface ---------------------------------------------------------------------------------------------
 
 uint32_t surface_swap_modes(uint32_t window) {

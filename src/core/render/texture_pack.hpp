@@ -22,11 +22,6 @@
 
 namespace sonar::render {
 
-// The game's ID packs are found by (sl_init_desc.game_id), copied; NULL clears it. False, clearing it, for an ID that
-// is not 1 to 15 ASCII letters and digits, which name a folder. sl_init and sl_shutdown, outside sl_render_init and
-// sl_render_shutdown.
-bool texture_pack_set_game_id(const char* id);
-
 // sl_texture_pack_generation: 0 while no pack is in use. Any thread.
 uint32_t texture_pack_generation();
 

@@ -1,8 +1,9 @@
-// The overlay's pages: the widgets for settings, and sonarlib's three pages. Each draws with ImGui inside the
+// The overlay's pages: the widgets for settings, and sonarlib's four pages. Each draws with ImGui inside the
 // overlay's window and tab, on the main thread, and allocates only when its contents change (a setting
 // registered, saves refreshed), never per frame.
 #pragma once
 
+#include "ui/classes.hpp"
 #include "ui/stats.hpp"
 
 #include <sonar/base/vector.hpp>
@@ -59,6 +60,22 @@ class StatsPage {
     float plot_[SL_WINDOW_FRAME_RECORDS];
     HeapRow heaps_[SL_UI_MAX_HEAPS];
     char text_[128];
+};
+
+// The scene's classes (render/classes.hpp): each class's count of draws with a Hide box, the counts of draws classed
+// without a shape and of textures with no name, the rules loaded with their bad lines and Reload, and the frame's
+// draws in a clipped table, each first texture's name with a button that copies it. The overlay wants classes found
+// while it shows.
+class ClassesPage {
+  public:
+    void draw(ClassesSource& source);
+
+  private:
+    static constexpr uint32_t chunk = 64; // rows copied at a time
+
+    ClassesSummary summary_{};
+    render::ClassesRow rows_[chunk];
+    char flags_[96];
 };
 
 // The save manager: lists the store's saves with their metadata; exports a save to a file, imports a file as a

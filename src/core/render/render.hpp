@@ -29,6 +29,7 @@
 // frame's capture at submit.
 #pragma once
 
+#include "render/classes.hpp"
 #include "render/frame.hpp"
 #include "render/sink.hpp"
 #include "render/texture_pack.hpp"
@@ -213,6 +214,8 @@ class Renderer {
     void settle_texture_packs(); // render_settle_texture_packs
     uint64_t texture_pack_find(const char* const* names, uint32_t count) { return packs_.find(names, count); }
     void texture_set_pack(sl_texture texture, uint64_t pack); // sl_texture_set_pack
+    // sl_texture_set_names (rendering.md, Scene understanding): ignored while the scene's classes are not wanted.
+    void texture_set_names(sl_texture texture, const char* const* names, uint32_t count);
     // sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias (rendering.md, Texture detail); a
     // present takes them, or the followed window's sonar.video.mipmaps, anisotropy and lod_bias, all three off while
     // goldens hold them off (hold_texture_detail_off, any thread). Main thread.
@@ -439,6 +442,7 @@ class Renderer {
     PrepareMemo memo_;
     JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
     TexturePacks packs_;
+    Classes classes_;          // the scene's, while wanted; game thread
     bool packs_asked_ = false; // sl_render_set_texture_packs's; main thread
     std::atomic<bool> packs_held_off_{false};
     TextureDetail detail_asked_;   // sl_render_set_mipmaps, anisotropy and lod_bias's; main thread

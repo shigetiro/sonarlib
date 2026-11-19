@@ -272,17 +272,23 @@ sl_result make_ppm(Goldens& g, const uint8_t* rows, uint32_t stride, uint32_t x,
     return SL_OK;
 }
 
-// Writes g.ppm as out_dir/<scene><suffix>.
-sl_result write_ppm(const Goldens& g, const Scene& scene, std::string_view suffix) {
+// Writes size bytes as out_dir/<scene><suffix>.
+sl_result write_scene_file(const Goldens& g, const Scene& scene, std::string_view suffix, const void* data,
+                           size_t size) {
     String path;
     if (!path_in(path, g, scene.name.view(), suffix))
         return SL_ERROR_OUT_OF_MEMORY;
     fs::HostFile file;
-    if (file.open_write(path.c_str()) != SL_OK || file.write_at(0, g.ppm.data(), g.ppm.size()) != SL_OK) {
+    if (file.open_write(path.c_str()) != SL_OK || file.write_at(0, data, size) != SL_OK) {
         SL_ERROR("goldens", "cannot write %s", path.c_str());
         return SL_ERROR_IO;
     }
     return SL_OK;
+}
+
+// Writes g.ppm as out_dir/<scene><suffix>.
+sl_result write_ppm(const Goldens& g, const Scene& scene, std::string_view suffix) {
+    return write_scene_file(g, scene, suffix, g.ppm.data(), g.ppm.size());
 }
 
 // Presents the display's window at alpha 1 and writes what it showed, the whole of it, as each scene's window
@@ -350,10 +356,19 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
                            shown.height * scale)) != SL_OK)
         return result;
 
+    // The frame's classes (classes.hpp), wanted through the run: classed at its submit, which the game thread made
+    // before it asked for this capture.
+    String classes;
+    if ((result = render::classes_tsv(classes)) == SL_ERROR_OUT_OF_MEMORY)
+        return result;
+    const bool classed = result == SL_OK;
+
     String line;
     for (size_t i = 0; i < count; ++i) {
         const Scene& scene = g.scenes[scenes[i]];
         if ((result = write_ppm(g, scene, ".ppm")) != SL_OK)
+            return result;
+        if (classed && (result = write_scene_file(g, scene, ".classes.tsv", classes.c_str(), classes.size())) != SL_OK)
             return result;
         line.clear();
         if (!line.append(scene.name.view()) ||
@@ -432,7 +447,8 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     // off, but a run with a display takes its window's sonar.video.texture_packs, off unless the run sets it; and
     // without generated mipmaps, anisotropy or a LOD bias, but for a display's sonar.video.mipmaps, anisotropy and
     // lod_bias, off unless the run sets them. Bloom and ambient occlusion are held off the same way, but for a
-    // display's sonar.video.bloom and ambient_occlusion.
+    // display's sonar.video.bloom and ambient_occlusion. The frames' classes are found through the run, each scene's
+    // written beside its picture, its rules loaded at the first submit.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
     sonar::render_hold_whole_scale(true);
@@ -440,6 +456,7 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     sonar::render_hold_texture_packs_off(true);
     sonar::render_hold_texture_detail_off(true);
     sonar::render_hold_effects_off(true);
+    render::classes_want(render::classes_want_goldens, true);
     return SL_OK;
 }
 
@@ -599,6 +616,7 @@ void sl_goldens_close(void) {
     sonar::render_hold_texture_packs_off(false);
     sonar::render_hold_texture_detail_off(false);
     sonar::render_hold_effects_off(false);
+    render::classes_want(render::classes_want_goldens, false);
     if (display.id) {
         sl_window_destroy(display);
         (void)sl_render_set_texture_packs(0); // the display's settings end with it

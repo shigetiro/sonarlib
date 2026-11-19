@@ -185,9 +185,9 @@ Shadows, reflections and lights need to know what each draw is. pso-rewritten ta
 1. the hardware model;
 2. kits;
 3. analysis;
-4. rule files, which are data that a tool proposes and the overlay edits live; as built (17h), files of texture names in `user:classes`, which the overlay shows and reloads.
+4. rule files, which are data that a tool proposes and the overlay edits live; as built (17h), files of texture names in `user:classes`, which the overlay's Classes page shows and reloads, the tool and the editing later.
 
-Per-game code is never one of the sources. [rendering.md](rendering.md) has the details. M6's steps 17h to 17k build the classes, and the lighting, shadows and reflections that read them ([their overview](steps/m6-17h-to-17m.md)).
+Per-game code is never one of the sources. As built (17h), core finds the classes only while something reads them: the Classes page, a hidden class, a goldens run, and later the effects that read them. Off, they cost a check. [rendering.md](rendering.md#scene-understanding) has the details. M6's steps 17h to 17m build the classes, and the lighting, shadows, reflections and rays that read them ([their overview](steps/m6-17h-to-17m.md)).
 
 ### Ray tracing
 
@@ -295,7 +295,7 @@ These must hold from the start, or the capabilities above become rewrites later.
 | Views carry the camera; kits record world transforms | Extra views, motion vectors, per-pixel lighting, camera changes | D30, [rendering.md](rendering.md) |
 | Lights are frame objects with identity | Shadow maps, per-pixel lighting | D30 |
 | The frame records the copy graph | Copies that scale, reflection detection | D30, [rendering.md](rendering.md) |
-| Each draw has a class and flags, even before anything reads them | Scene features without hand tagging | D30 |
+| Each draw has a class and flags, found from what its frame records whenever something reads them | Scene features without hand tagging | D30 |
 | Game thread work is per tick only; display-scaled work is library code | Any rate, low CPU per presented frame, GPU-driven paths | D32 |
 | Kits mark order-independent draws, and middleware results the game never reads | Batching, indirect draws, skinning and particles on the GPU | D32 |
 | Deterministic mode | Replays, online play, headless runs, determinism tests | D29, [platform.md](platform.md) |

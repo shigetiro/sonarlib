@@ -1,0 +1,1366 @@
+// The scene's classes (render/classes.hpp; rendering.md, Scene understanding; step 17h): each source of a draw's
+// class in order, the analysis across ticks, rule files, the cost while not wanted and hidden classes, through the
+// null sink, from a user directory each case makes below the build directory.
+#include "render/classes.hpp"
+#include "render/frame.hpp"
+
+#include <sonar/base/log.h>
+#include <sonar/base/math.hpp>
+#include <sonar/base/string.hpp>
+#include <sonar/fs.h>
+#include <sonar/render.h>
+#include <sonar/settings.h>
+#include <sonar/sonar.h>
+
+#include "fs_test_util.hpp"
+#include "sl_test.hpp"
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using sonar::Mat34;
+using sonar::Mat44;
+using sonar::Vec3;
+using sonar::render::class_flags_text;
+using sonar::render::class_name;
+using sonar::render::class_reason_name;
+using sonar::render::classes_hidden;
+using sonar::render::classes_names_generation;
+using sonar::render::classes_parse_hidden;
+using sonar::render::classes_read;
+using sonar::render::classes_reload;
+using sonar::render::classes_set_hidden;
+using sonar::render::classes_tsv;
+using sonar::render::classes_want;
+using sonar::render::classes_want_goldens;
+using sonar::render::classes_want_page;
+using sonar::render::classes_wanted;
+using sonar::render::ClassesRow;
+using sonar::render::ClassesSnapshot;
+using sonar::render::ClassReason;
+using sonar::render::ClassRule;
+using sonar::render::DrawClass;
+using sonar::render::load_rules;
+using sonar::render::RuleSet;
+using R = ClassReason;
+
+constexpr uint32_t f_static = SL_DRAW_STATIC;
+constexpr uint32_t f_lit = SL_DRAW_LIT;
+constexpr uint32_t f_casts = SL_DRAW_CASTS_SHADOWS;
+constexpr uint32_t f_receives = SL_DRAW_RECEIVES_SHADOWS;
+constexpr uint32_t f_reflective = SL_DRAW_REFLECTIVE;
+constexpr uint32_t f_order = SL_DRAW_ORDER_INDEPENDENT;
+constexpr uint32_t no_depth_write = SL_MATERIAL_NO_DEPTH_WRITE;
+
+// Wants and hidden classes are the module's, across inits: each case starts and ends with none.
+void unwant() {
+    classes_want(classes_want_page | classes_want_goldens, false);
+    classes_set_hidden(0);
+}
+
+// The render module's scene classes lines, as the log gives them.
+struct Lines {
+    std::mutex mutex;
+    std::vector<std::string> lines;
+
+    static void sink(void* user, const sl_log_record* record) {
+        auto& self = *static_cast<Lines*>(user);
+        if (std::strcmp(record->module, "render") != 0 || std::strncmp(record->message, "scene classes", 13) != 0)
+            return;
+        std::lock_guard lock(self.mutex);
+        self.lines.emplace_back(record->message);
+    }
+    void clear() {
+        std::lock_guard lock(mutex);
+        lines.clear();
+    }
+    bool has(std::string_view text) {
+        std::lock_guard lock(mutex);
+        for (const std::string& line : lines)
+            if (line.find(text) != std::string::npos)
+                return true;
+        return false;
+    }
+    size_t count() {
+        std::lock_guard lock(mutex);
+        return lines.size();
+    }
+};
+
+sl_render_stats stats() {
+    sl_render_stats s{};
+    sl_render_get_stats(&s);
+    return s;
+}
+
+// sl_init with a game's ID, the file system with a user directory below the build directory, and the null sink's
+// render module hashing its frames, for one case; sl_shutdown at its end.
+class Scene {
+  public:
+    explicit Scene(const char* name, const char* game_id = "GAFE01") : dir_(name) {
+        unwant();
+        sl_init_desc init{};
+        init.api_version = SL_API_VERSION;
+        init.app_name = "classes-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        init.game_id = game_id;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        const std::string root = dir_.str();
+        sl_fs_desc fs{};
+        fs.user_root = root.c_str();
+        fs.io_threads = 1;
+        REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+        sl_log_console(0);
+        sl_log_set_level("render", SL_LOG_INFO);
+        sink_ = sl_log_add_sink(&Lines::sink, &lines);
+        sl_render_desc desc{};
+        desc.flags = SL_RENDER_HASH_FRAMES;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Scene() {
+        unwant();
+        sl_shutdown();
+        sl_log_remove_sink(sink_);
+        sl_log_set_level("render", SL_LOG_DEFAULT);
+        sl_log_console(1);
+    }
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
+
+    // Writes a file below user:classes.
+    void rules(const std::string& path, const std::string& text) const {
+        sonar::test::write_host_file(dir_ / ("classes/" + path).c_str(), text);
+    }
+
+    Lines lines;
+
+  private:
+    sonar::test::TempDir dir_;
+    int sink_ = SL_LOG_MAX_SINKS;
+};
+
+// ---- Meshes, materials, textures and views --------------------------------------------------------------------
+
+const sl_vertex_attribute position_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+const sl_vertex_attribute jointed_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12}};
+
+// A unit square lying in x and z, level; one standing in x and y; their two triangles.
+const float flat_square_vertices[] = {0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1};
+const float upright_square_vertices[] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
+const uint16_t square_indices[] = {0, 1, 2, 0, 2, 3};
+// A unit cube.
+const float cube_vertices[] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
+const uint16_t cube_indices[] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                 3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+
+sl_mesh_desc mesh_desc(const float* positions, uint32_t vertex_count, const uint16_t* indices, uint32_t index_count) {
+    sl_mesh_desc desc{};
+    desc.vertex_count = vertex_count;
+    desc.vertex_stride = 12;
+    desc.attributes = position_attributes;
+    desc.attribute_count = 1;
+    desc.index_count = index_count;
+    desc.index_format = SL_INDEX_U16;
+    desc.primitive = SL_PRIMITIVE_TRIANGLES;
+    desc.vertices = positions;
+    desc.indices = indices;
+    return desc;
+}
+
+sl_mesh_desc square_desc(const float* positions) { return mesh_desc(positions, 4, square_indices, 6); }
+sl_mesh_desc cube_desc() { return mesh_desc(cube_vertices, 8, cube_indices, 36); }
+
+sl_mesh make_mesh(const sl_mesh_desc& desc) {
+    const sl_mesh mesh = sl_mesh_create(&desc);
+    REQUIRE(mesh.id != 0);
+    return mesh;
+}
+
+// The cube with joints: its top vertices joint 1, the rest joint 0.
+sl_mesh make_jointed_cube() {
+    struct Vertex {
+        float position[3];
+        uint8_t joints[4];
+    };
+    static_assert(sizeof(Vertex) == 16);
+    Vertex vertices[8] = {};
+    for (uint32_t v = 0; v < 8; ++v) {
+        std::memcpy(vertices[v].position, &cube_vertices[v * 3], sizeof vertices[v].position);
+        vertices[v].joints[0] = static_cast<uint8_t>(vertices[v].position[1] > 0.0f ? 1 : 0);
+    }
+    sl_mesh_desc desc = cube_desc();
+    desc.vertex_stride = sizeof(Vertex);
+    desc.attributes = jointed_attributes;
+    desc.attribute_count = 2;
+    desc.vertices = vertices;
+    return make_mesh(desc);
+}
+
+sl_material make_material(sl_blend blend, uint32_t flags = 0, float depth_offset = 0.0f) {
+    sl_material_desc desc{};
+    desc.blend = blend;
+    desc.cull = SL_CULL_NONE;
+    desc.flags = flags;
+    desc.depth_offset = depth_offset;
+    const sl_material material = sl_material_create(&desc);
+    REQUIRE(material.id != 0);
+    return material;
+}
+
+sl_material custom_material(sl_blend_factor color_src, sl_blend_factor color_dst, uint32_t flags) {
+    sl_material_desc desc{};
+    desc.blend = SL_BLEND_CUSTOM;
+    desc.cull = SL_CULL_NONE;
+    desc.flags = flags;
+    desc.blend_equation.color_src = static_cast<uint8_t>(color_src);
+    desc.blend_equation.color_dst = static_cast<uint8_t>(color_dst);
+    desc.blend_equation.color_op = SL_BLEND_OP_ADD;
+    desc.blend_equation.alpha_src = SL_BLEND_FACTOR_ONE;
+    desc.blend_equation.alpha_dst = SL_BLEND_FACTOR_ZERO;
+    desc.blend_equation.alpha_op = SL_BLEND_OP_ADD;
+    const sl_material material = sl_material_create(&desc);
+    REQUIRE(material.id != 0);
+    return material;
+}
+
+// An opaque combiner material of one channel, lit in lighting channel `lit` alone (COLOR0 to ALPHA1).
+sl_material lit_material(uint32_t lit) {
+    sl_combiner_desc c{};
+    c.stage_count = 1;
+    sl_combiner_stage& s = c.stages[0];
+    s.color = {SL_CC_TEXC, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR0A0;
+    s.konst_color = SL_KCSEL_1;
+    s.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            c.swap[t][ch] = ch;
+    c.channel_count = 1;
+    c.lighting[lit] = {1, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_VERTEX, 0, SL_DIFFUSE_CLAMP, SL_ATTENUATION_NONE};
+    sl_material_desc desc{};
+    desc.blend = SL_BLEND_OPAQUE;
+    desc.cull = SL_CULL_NONE;
+    desc.combiner = &c;
+    const sl_material material = sl_material_create(&desc);
+    REQUIRE(material.id != 0);
+    return material;
+}
+
+sl_texture make_texture() {
+    const uint8_t texel[4] = {255, 255, 255, 255};
+    sl_texture_desc desc{};
+    desc.width = 1;
+    desc.height = 1;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.data = texel;
+    const sl_texture texture = sl_texture_create(&desc);
+    REQUIRE(texture.id != 0);
+    return texture;
+}
+
+template <size_t N>
+void set_names(sl_texture texture, const char* const (&names)[N]) {
+    sl_texture_set_names(texture, names, static_cast<uint32_t>(N));
+}
+
+sl_texture_binding binding(sl_texture texture) {
+    sl_texture_binding b{};
+    b.texture = texture;
+    return b;
+}
+
+sl_mat44 perspective() {
+    Mat44 p;
+    p.m[2][2] = -1.0f;
+    p.m[2][3] = -0.2f;
+    p.m[3][2] = -1.0f;
+    p.m[3][3] = 0.0f;
+    return p;
+}
+
+// A perspective view whose camera stands at x.
+sl_view_desc world_view(float x, uint32_t flags = 0, sl_anchor anchor = SL_ANCHOR_CENTER) {
+    sl_view_desc v{};
+    v.camera.view = Mat34::from_translation(Vec3(-x, 0.0f, 0.0f));
+    v.camera.projection = perspective();
+    v.viewport = {0, 0, 640, 480, 0, 1};
+    v.flags = flags;
+    v.clear_depth = 1.0f;
+    v.anchor = anchor;
+    return v;
+}
+
+sl_view_desc ortho_view() {
+    sl_view_desc v = world_view(0.0f);
+    v.camera.projection = Mat44();
+    return v;
+}
+
+uint64_t xid(uint32_t owner, uint32_t n = 0) { return SL_ID(owner, n); }
+
+sl_draw_desc draw_of(sl_mesh mesh, sl_material material, const sl_xform* xforms = nullptr, uint32_t count = 0) {
+    sl_draw_desc d{};
+    d.mesh = mesh;
+    d.material = material;
+    d.xforms = xforms;
+    d.xform_count = count;
+    d.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    return d;
+}
+
+// One frame being recorded; its sl_frame stays readable after the submit, until the next begins.
+struct Recorder {
+    sl_frame* f;
+    uint32_t draws = 0;
+
+    Recorder() : f(sl_frame_begin()) { REQUIRE(f != nullptr); }
+
+    sl_view view(const sl_view_desc& desc) {
+        const sl_view v = sl_frame_view(f, &desc);
+        REQUIRE(v.id != 0);
+        return v;
+    }
+    sl_xform place(uint64_t id, float x, float y = 0.0f, float z = 0.0f, uint32_t flags = 0) {
+        const Mat34 m = Mat34::from_translation(Vec3(x, y, z));
+        const sl_xform xf = sl_xform_set(f, id, &m, flags);
+        REQUIRE(xf.id != 0);
+        return xf;
+    }
+    // Adds the draw, which is to be draw `index` of the frame.
+    void draw_at(uint32_t index, sl_view v, const sl_draw_desc& d) {
+        REQUIRE_EQ(draws, index);
+        REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+        ++draws;
+    }
+    void submit() { REQUIRE_EQ(sl_frame_submit(f), SL_OK); }
+};
+
+void check_class(const sl_frame* f, uint32_t i, uint32_t cls, R reason, uint32_t flags, int tick, const char* file,
+                 int line) {
+    char message[512];
+    if (i >= f->classes.size()) {
+        std::snprintf(message, sizeof message, "tick %d draw %u: not classed", tick, i);
+        sonar::test::fail(file, line, message);
+        return;
+    }
+    const DrawClass& c = f->classes[i];
+    if (c.cls == cls && c.reason == static_cast<uint8_t>(reason) && c.flags == flags)
+        return;
+    char want[96], got[96];
+    class_flags_text(flags, want);
+    class_flags_text(c.flags, got);
+    std::snprintf(message, sizeof message, "tick %d draw %u: %s, %s, %s; wanted %s, %s, %s", tick, i, class_name(c.cls),
+                  class_reason_name(c.reason), got, class_name(cls), class_reason_name(static_cast<uint32_t>(reason)),
+                  want);
+    sonar::test::fail(file, line, message);
+}
+
+#define CHECK_CLASS(f, i, cls, reason, flags) check_class((f), (i), (cls), (reason), (flags), -1, __FILE__, __LINE__)
+#define CHECK_CLASS_AT(tick, f, i, cls, reason, flags)                                                                 \
+    check_class((f), (i), (cls), (reason), (flags), static_cast<int>(tick), __FILE__, __LINE__)
+
+template <size_t N>
+void check_ok(const sl_frame* f, const uint8_t (&want)[N], const char* file, int line) {
+    char message[256];
+    if (f->draw_ok.size() < N) {
+        std::snprintf(message, sizeof message, "the frame has %zu draws checked, wanted %zu", f->draw_ok.size(), N);
+        sonar::test::fail(file, line, message);
+        return;
+    }
+    for (uint32_t i = 0; i < N; ++i)
+        if (f->draw_ok[i] != want[i]) {
+            std::snprintf(message, sizeof message, "draw %u: draw_ok %u, wanted %u", i, f->draw_ok[i], want[i]);
+            sonar::test::fail(file, line, message);
+        }
+}
+
+#define CHECK_OK(f, ...)                                                                                               \
+    do {                                                                                                               \
+        const uint8_t want_ok_[] = {__VA_ARGS__};                                                                      \
+        check_ok((f), want_ok_, __FILE__, __LINE__);                                                                   \
+    } while (0)
+
+// The latest frame classed, copied out of classes_read.
+struct Snapshot {
+    bool valid = false;
+    std::vector<ClassesRow> rows;
+    uint32_t counts[sonar::render::class_count] = {};
+    uint32_t unshaped = 0;
+    uint32_t unnamed = 0;
+    uint32_t rules = 0;
+    uint32_t bad_lines = 0;
+    bool loading = false;
+    uint64_t serial = 0;
+};
+
+Snapshot read_snapshot() {
+    Snapshot out;
+    out.valid = classes_read(
+        [](void* user, const ClassesSnapshot& s) {
+            auto& o = *static_cast<Snapshot*>(user);
+            o.rows.assign(s.rows.data(), s.rows.data() + s.row_count);
+            std::memcpy(o.counts, s.counts, sizeof o.counts);
+            o.unshaped = s.unshaped;
+            o.unnamed = s.unnamed;
+            o.rules = s.rules;
+            o.bad_lines = s.bad_lines;
+            o.loading = s.loading;
+            o.serial = s.serial;
+        },
+        &out);
+    return out;
+}
+
+constexpr std::string_view tsv_header = "# draw\tview\tclass\treason\tflags\tname\n";
+
+// ---- Each source, in order ------------------------------------------------------------------------------------
+
+TEST_CASE("classes come from each source in order") {
+    Scene scene("classes_sources");
+    scene.rules("GAFE01/case.txt", "# case 1's rules\n"
+                                   "tex_water water +reflective -static\n"
+                                   "tex_sky sky\n"
+                                   "tex_effect effect +lit +casts_shadows\n");
+    classes_want(classes_want_goldens, true);
+
+    // Made while wanted, so their shapes are known.
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_mesh jointed = make_jointed_cube();
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material alpha = make_material(SL_BLEND_ALPHA);
+    const sl_material ground = make_material(SL_BLEND_ALPHA, no_depth_write);
+    const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
+    const sl_material mask = make_material(SL_BLEND_ALPHA, no_depth_write | SL_MATERIAL_NO_COLOR_WRITE);
+    const sl_material reads_dst = custom_material(SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_DST_ALPHA, no_depth_write);
+    const sl_material reads_inv = custom_material(SL_BLEND_FACTOR_INV_DST_ALPHA, SL_BLEND_FACTOR_ONE, no_depth_write);
+    const sl_material backdrop = make_material(SL_BLEND_OPAQUE, no_depth_write);
+    const sl_material lit = lit_material(0);
+    const sl_material lit_alpha = lit_material(2);
+    const sl_texture t_water = make_texture(), t_sky = make_texture(), t_plain = make_texture(),
+                     t_second = make_texture(), t_unnamed = make_texture();
+
+    // The first wanted submit loads a goldens run's rules at once; the textures are named after it.
+    {
+        Recorder r;
+        r.submit();
+    }
+    CHECK(scene.lines.has("scene classes: 3 rules from 1 file in user:classes/GAFE01, 0 bad lines skipped"));
+    REQUIRE(sl_texture_names_generation() != 0);
+    const char* const water_names[] = {"tex_water"};
+    const char* const sky_names[] = {"tex_sky"};
+    const char* const plain_names[] = {"tex_plain"};
+    const char* const second_names[] = {nullptr, "", "tex_unruled", "tex_effect"};
+    set_names(t_water, water_names);
+    set_names(t_sky, sky_names);
+    set_names(t_plain, plain_names);
+    set_names(t_second, second_names);
+    const sl_texture_binding water_tex[1] = {binding(t_water)};
+    const sl_texture_binding unnamed_tex[1] = {binding(t_unnamed)};
+    const sl_texture_binding sky_second[2] = {binding(t_plain), binding(t_sky)};
+    const sl_texture_binding second_tex[1] = {binding(t_second)};
+
+    enum : uint32_t {
+        d_water,
+        d_decal,
+        d_mask,
+        d_reads_dst,
+        d_reads_inv,
+        d_moving_quad,
+        d_moving,
+        d_particles,
+        d_frame_mesh,
+        d_skinned,
+        d_rigid,
+        d_two,
+        d_sky,
+        d_world,
+        d_loose,
+        d_lit,
+        d_lit_alpha,
+        d_order,
+        d_plain_ground,
+        d_upright_decal,
+        d_cube_decal,
+        d_scroll_moving,
+        d_kit_world,
+        d_kit_water,
+        d_ruled,
+        d_by_slot,
+        d_second_name,
+        d_hud_2d,
+        d_hud_ortho,
+        d_hud_left,
+        d_hud_right,
+        d_stretch_draw,
+        d_centered_left,
+        d_count
+    };
+    struct Expected {
+        uint32_t draw;
+        uint32_t cls;
+        R reason;
+        uint32_t flags;
+    };
+    const Expected expected[] = {
+        {d_water, SL_DRAW_CLASS_WATER, R::scrolling, f_receives | f_reflective | f_static},
+        {d_decal, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static},
+        {d_mask, SL_DRAW_CLASS_BLOB_SHADOW, R::mask, f_static},
+        {d_reads_dst, SL_DRAW_CLASS_BLOB_SHADOW, R::reads_alpha, f_static},
+        {d_reads_inv, SL_DRAW_CLASS_BLOB_SHADOW, R::reads_alpha, f_static},
+        {d_moving_quad, SL_DRAW_CLASS_BLOB_SHADOW, R::moving_quad, 0},
+        {d_moving, SL_DRAW_CLASS_EFFECT, R::moving, 0},
+        {d_particles, SL_DRAW_CLASS_EFFECT, R::particles, f_static},
+        {d_frame_mesh, SL_DRAW_CLASS_EFFECT, R::frame_mesh, f_static},
+        {d_skinned, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
+        {d_rigid, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
+        {d_two, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
+        {d_sky, SL_DRAW_CLASS_SKY, R::follows_camera, 0},
+        {d_world, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
+        {d_loose, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
+        {d_lit, SL_DRAW_CLASS_WORLD, R::world, f_lit | f_casts | f_receives | f_static},
+        {d_lit_alpha, SL_DRAW_CLASS_WORLD, R::world, f_lit | f_casts | f_receives | f_static},
+        {d_order, SL_DRAW_CLASS_WORLD, R::world, f_order | f_casts | f_receives | f_static},
+        {d_plain_ground, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
+        {d_upright_decal, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
+        {d_cube_decal, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
+        {d_scroll_moving, SL_DRAW_CLASS_EFFECT, R::moving, 0},
+        {d_kit_world, SL_DRAW_CLASS_WORLD, R::kit, f_receives},
+        {d_kit_water, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_reflective | f_static},
+        {d_ruled, SL_DRAW_CLASS_WATER, R::rule, f_receives | f_reflective},
+        {d_by_slot, SL_DRAW_CLASS_SKY, R::rule, f_static},
+        {d_second_name, SL_DRAW_CLASS_EFFECT, R::rule, f_lit | f_casts | f_static},
+        {d_hud_2d, SL_DRAW_CLASS_HUD, R::view_2d, f_static},
+        {d_hud_ortho, SL_DRAW_CLASS_HUD, R::orthographic, f_static},
+        {d_hud_left, SL_DRAW_CLASS_HUD, R::anchored, f_static},
+        {d_hud_right, SL_DRAW_CLASS_HUD, R::anchored, f_static},
+        {d_stretch_draw, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
+        {d_centered_left, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
+    };
+    static_assert(sizeof expected / sizeof expected[0] == d_count);
+
+    // Nine ticks of a camera walking half a unit a tick: what moves, moves a unit.
+    const sl_frame* last = nullptr;
+    uint32_t main_view = 0, view_2d = 0;
+    for (uint32_t tick = 1; tick <= 9; ++tick) {
+        const float camera = 0.5f * static_cast<float>(tick);
+        const float walk = static_cast<float>(tick);
+        Recorder r;
+        const sl_view w = r.view(world_view(camera));
+        const sl_view flat2d = r.view(world_view(0.0f, SL_VIEW_2D));
+        const sl_view ortho = r.view(ortho_view());
+        const sl_view wide = r.view(world_view(0.0f, 0, SL_ANCHOR_STRETCH));
+        const sl_xform scroll[2] = {r.place(xid(30), 0.1f * walk, 0.0f, 0.0f, SL_XF_LERP),
+                                    r.place(xid(31), 0.1f * walk, 0.0f, 0.0f, SL_XF_LERP)};
+        const auto still = [&](uint32_t owner) { return r.place(xid(owner), 0.0f); };
+        const auto moving = [&](uint32_t owner) { return r.place(xid(owner), walk); };
+        sl_xform xf[2] = {};
+        sl_draw_desc d{};
+
+        // The hardware model, in its order.
+        xf[0] = still(1);
+        d = draw_of(flat, alpha, xf, 1);
+        d.texture_xforms = &scroll[0];
+        d.texture_xform_count = 1;
+        r.draw_at(d_water, w, d);
+        xf[0] = still(2);
+        r.draw_at(d_decal, w, draw_of(flat, decal, xf, 1));
+        xf[0] = still(3);
+        r.draw_at(d_mask, w, draw_of(flat, mask, xf, 1));
+        xf[0] = still(4);
+        r.draw_at(d_reads_dst, w, draw_of(flat, reads_dst, xf, 1));
+        xf[0] = still(5);
+        r.draw_at(d_reads_inv, w, draw_of(flat, reads_inv, xf, 1));
+        xf[0] = moving(6);
+        r.draw_at(d_moving_quad, w, draw_of(flat, ground, xf, 1));
+        xf[0] = moving(7);
+        r.draw_at(d_moving, w, draw_of(box, alpha, xf, 1));
+        sl_particle sparks[2] = {};
+        for (uint32_t p = 0; p < 2; ++p) {
+            sparks[p].id = p + 1;
+            sparks[p].position = {static_cast<float>(p), 0.0f, 0.0f};
+            sparks[p].size = {1.0f, 1.0f};
+            sparks[p].color = {1.0f, 1.0f, 1.0f, 1.0f};
+        }
+        const sl_mesh spark_set = sl_frame_particles(r.f, xid(80), sparks, 2);
+        REQUIRE(spark_set.id != 0);
+        xf[0] = still(8);
+        r.draw_at(d_particles, w, draw_of(spark_set, opaque, xf, 1));
+        const sl_mesh_desc own_desc = cube_desc();
+        const sl_mesh own = sl_frame_mesh(r.f, xid(81), &own_desc);
+        REQUIRE(own.id != 0);
+        xf[0] = still(9);
+        r.draw_at(d_frame_mesh, w, draw_of(own, alpha, xf, 1));
+        xf[0] = r.place(xid(10, 0), 0.0f);
+        xf[1] = r.place(xid(10, 1), 0.0f, 1.0f);
+        r.draw_at(d_skinned, w, draw_of(jointed, opaque, xf, 2));
+        xf[0] = r.place(xid(10, 2), 0.0f); // the same owner's rigid part
+        r.draw_at(d_rigid, w, draw_of(box, opaque, xf, 1));
+        xf[0] = r.place(xid(11, 0), 0.0f);
+        xf[1] = r.place(xid(11, 1), 0.0f, 1.0f);
+        r.draw_at(d_two, w, draw_of(box, opaque, xf, 2));
+        xf[0] = r.place(xid(12), camera, 0.0f, -10.0f); // its place from the camera held
+        r.draw_at(d_sky, w, draw_of(box, backdrop, xf, 1));
+        xf[0] = still(14);
+        d = draw_of(box, opaque, xf, 1);
+        d.textures = unnamed_tex;
+        d.texture_count = 1;
+        r.draw_at(d_world, w, d);
+        r.draw_at(d_loose, w, draw_of(box, opaque));
+
+        // The flags.
+        xf[0] = still(16);
+        r.draw_at(d_lit, w, draw_of(box, lit, xf, 1));
+        xf[0] = still(17);
+        r.draw_at(d_lit_alpha, w, draw_of(box, lit_alpha, xf, 1));
+        xf[0] = still(18);
+        d = draw_of(box, opaque, xf, 1);
+        d.flags = SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_REFLECTIVE | SL_DRAW_LIT; // the kit's order alone is kept
+        r.draw_at(d_order, w, d);
+
+        // Near misses of the model.
+        xf[0] = still(19);
+        r.draw_at(d_plain_ground, w, draw_of(flat, ground, xf, 1));
+        xf[0] = still(20);
+        r.draw_at(d_upright_decal, w, draw_of(upright, decal, xf, 1));
+        xf[0] = still(21);
+        r.draw_at(d_cube_decal, w, draw_of(box, decal, xf, 1));
+        xf[0] = moving(22);
+        d = draw_of(flat, alpha, xf, 1);
+        d.texture_xforms = &scroll[1];
+        d.texture_xform_count = 1;
+        r.draw_at(d_scroll_moving, w, d);
+
+        // The kit's class, over the model.
+        xf[0] = moving(23);
+        d = draw_of(box, alpha, xf, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        r.draw_at(d_kit_world, w, d);
+        xf[0] = still(24);
+        d = draw_of(flat, opaque, xf, 1);
+        d.cls = SL_DRAW_CLASS_WATER;
+        r.draw_at(d_kit_water, w, d);
+
+        // A rule, over the kit's; by slot; by a texture's later name.
+        xf[0] = still(25);
+        d = draw_of(box, opaque, xf, 1);
+        d.cls = SL_DRAW_CLASS_CHARACTER;
+        d.textures = water_tex;
+        d.texture_count = 1;
+        r.draw_at(d_ruled, w, d);
+        xf[0] = still(26);
+        d = draw_of(box, opaque, xf, 1);
+        d.textures = sky_second;
+        d.texture_count = 2;
+        r.draw_at(d_by_slot, w, d);
+        xf[0] = still(27);
+        d = draw_of(box, opaque, xf, 1);
+        d.textures = second_tex;
+        d.texture_count = 1;
+        r.draw_at(d_second_name, w, d);
+
+        // HUD, over a rule and the kit.
+        d = draw_of(box, opaque);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.textures = water_tex;
+        d.texture_count = 1;
+        r.draw_at(d_hud_2d, flat2d, d);
+        d.cls = SL_DRAW_CLASS_CHARACTER;
+        r.draw_at(d_hud_ortho, ortho, d);
+        d = draw_of(box, opaque);
+        d.anchor = SL_ANCHOR_LEFT;
+        r.draw_at(d_hud_left, wide, d);
+        d.anchor = static_cast<sl_anchor>(SL_ANCHOR_RIGHT | SL_ANCHOR_TOP);
+        r.draw_at(d_hud_right, wide, d);
+        d.anchor = SL_ANCHOR_STRETCH;
+        r.draw_at(d_stretch_draw, wide, d);
+        d.anchor = SL_ANCHOR_LEFT; // a view of the world not stretched: no HUD
+        r.draw_at(d_centered_left, w, d);
+        r.submit();
+        last = r.f;
+        main_view = w.id;
+        view_2d = flat2d.id;
+    }
+
+    for (uint32_t i = 0; i < d_count; ++i)
+        CHECK_EQ(last->draw_ok[i], uint8_t{1});
+    for (const Expected& e : expected)
+        CHECK_CLASS_AT(9, last, e.draw, e.cls, e.reason, e.flags);
+
+    // The snapshot: each row as classed, with its first texture's first name and its rule's file and line.
+    const Snapshot snap = read_snapshot();
+    REQUIRE(snap.valid);
+    REQUIRE_EQ(snap.rows.size(), size_t{d_count});
+    for (uint32_t i = 0; i < d_count; ++i) {
+        const ClassesRow& row = snap.rows[i];
+        CHECK_EQ(row.draw, i);
+        CHECK_EQ(row.cls, last->classes[i].cls);
+        CHECK_EQ(row.reason, last->classes[i].reason);
+        CHECK_EQ(row.flags, last->classes[i].flags);
+    }
+    CHECK_EQ(snap.rows[d_ruled].name, "tex_water");
+    CHECK_EQ(snap.rows[d_ruled].rule, "GAFE01/case.txt:2");
+    CHECK_EQ(snap.rows[d_by_slot].name, "tex_plain");
+    CHECK_EQ(snap.rows[d_by_slot].rule, "GAFE01/case.txt:3");
+    CHECK_EQ(snap.rows[d_second_name].name, "tex_unruled");
+    CHECK_EQ(snap.rows[d_second_name].rule, "GAFE01/case.txt:4");
+    CHECK_EQ(snap.rows[d_hud_2d].name, "tex_water");
+    CHECK_EQ(snap.rows[d_hud_2d].rule, "");
+    CHECK_EQ(snap.rows[d_hud_2d].view, view_2d);
+    CHECK_EQ(snap.rows[d_world].name, "");
+    CHECK_EQ(snap.rows[d_world].rule, "");
+    CHECK_EQ(snap.rows[d_ruled].view, main_view);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_UNKNOWN], 0u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_WORLD], 11u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_CHARACTER], 3u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_SKY], 2u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_WATER], 3u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_EFFECT], 5u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_BLOB_SHADOW], 5u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_HUD], 4u);
+    CHECK_EQ(snap.unnamed, 1u); // t_unnamed
+    CHECK_EQ(snap.unshaped, 0u);
+    CHECK_EQ(snap.rules, 3u);
+    CHECK_EQ(snap.bad_lines, 0u);
+    CHECK(!snap.loading);
+
+    // The goldens' TSV.
+    sonar::String tsv;
+    REQUIRE_EQ(classes_tsv(tsv), SL_OK);
+    CHECK(tsv.view().substr(0, tsv_header.size()) == tsv_header);
+    char line[256];
+    std::snprintf(line, sizeof line, "\n%u\t%u\twater\trule\treceives_shadows|reflective\ttex_water\n",
+                  static_cast<unsigned>(d_ruled), main_view);
+    CHECK(tsv.view().find(line) != std::string_view::npos);
+    std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|casts_shadows|receives_shadows\t-\n",
+                  static_cast<unsigned>(d_world), main_view);
+    CHECK(tsv.view().find(line) != std::string_view::npos);
+    std::snprintf(line, sizeof line, "\n%u\t%u\tsky\tfollows_camera\t-\t-\n", static_cast<unsigned>(d_sky), main_view);
+    CHECK(tsv.view().find(line) != std::string_view::npos);
+
+    const sl_render_stats s = stats();
+    CHECK_EQ(s.classes_rules, 3u);
+    CHECK_EQ(s.classes_bad_lines, 0u);
+    CHECK_EQ(s.classes_textures_named, uint64_t{4});
+    CHECK_EQ(s.classes_frames, uint64_t{10});
+    CHECK_EQ(s.classes_unshaped, uint64_t{0});
+    CHECK_EQ(s.problems, 0u);
+}
+
+// ---- Across ticks ---------------------------------------------------------------------------------------------
+
+TEST_CASE("classes across ticks") {
+    Scene scene("classes_ticks");
+    classes_want(classes_want_goldens, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_mesh other_box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material alpha = make_material(SL_BLEND_ALPHA);
+    const sl_material other_alpha = make_material(SL_BLEND_ALPHA);
+    const sl_material add = make_material(SL_BLEND_ADD);
+    const sl_material backdrop = make_material(SL_BLEND_OPAQUE, no_depth_write);
+
+    // A transform that moves once: blended, an effect while it moves; neither static after.
+    for (uint32_t tick = 0; tick <= 4; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const float x = tick == 0 ? 0.0f : 1.0f;
+        const sl_xform blended[1] = {r.place(xid(40), x)};
+        const sl_xform solid[1] = {r.place(xid(43), x)};
+        r.draw_at(0, w, draw_of(box, alpha, blended, 1));
+        r.draw_at(1, w, draw_of(box, opaque, solid, 1));
+        r.submit();
+        if (tick == 0) {
+            CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static);
+        } else if (tick == 1) {
+            CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_EFFECT, R::moving, 0);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives);
+        } else {
+            CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives);
+        }
+    }
+
+    // Transforms without an id are matched by mesh, range, material and their place among the frame's draws
+    // alike, whatever the order of the others: two alike swapped have both moved.
+    enum : uint32_t { b_a, b_b, b_c, b_d, b_e };
+    struct Step {
+        uint32_t which;
+        float x;
+    };
+    const Step steps[4][5] = {
+        {{b_a, 0.0f}, {b_b, 5.0f}, {b_c, 10.0f}, {b_d, 15.0f}, {b_e, 20.0f}},
+        {{b_c, 10.0f}, {b_d, 15.0f}, {b_e, 20.0f}, {b_a, 0.0f}, {b_b, 5.0f}},
+        {{b_a, 1.0f}, {b_b, 5.0f}, {b_c, 10.0f}, {b_d, 15.0f}, {b_e, 20.0f}},
+        {{b_b, 5.0f}, {b_a, 1.0f}, {b_c, 10.0f}, {b_d, 15.0f}, {b_e, 20.0f}},
+    };
+    for (uint32_t tick = 0; tick < 4; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        for (uint32_t k = 0; k < 5; ++k) {
+            const Step& step = steps[tick][k];
+            const sl_xform xf[1] = {r.place(0, step.x)};
+            sl_draw_desc d = draw_of(step.which == b_e ? other_box : box, step.which == b_d ? add : alpha, xf, 1);
+            if (step.which == b_c)
+                d.range = {0, 18};
+            r.draw_at(k, w, d);
+        }
+        r.submit();
+        for (uint32_t k = 0; k < 5; ++k) {
+            const bool moved = (tick == 2 && k == 0) || (tick == 3 && k < 2);
+            if (moved)
+                CHECK_CLASS_AT(tick, r.f, k, SL_DRAW_CLASS_EFFECT, R::moving, 0);
+            else
+                CHECK_CLASS_AT(tick, r.f, k, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        }
+    }
+
+    // Texture matrices: moved by more than 1e-5 in an element since the tick before scrolls; by id, or without one
+    // by their draw's key and slot, which a new material changes.
+    const float scroll[5] = {0.0f, 0.25f, 0.25f, 0.25f + 4e-6f, 0.5f};
+    for (uint32_t tick = 0; tick <= 4; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform tw[1] = {r.place(0, scroll[tick], 0.0f, 0.0f, SL_XF_LERP)};
+        const sl_xform tv[1] = {r.place(xid(41), scroll[tick], 0.0f, 0.0f, SL_XF_LERP)};
+        const sl_xform tu[1] = {r.place(0, scroll[tick], 0.0f, 0.0f, SL_XF_LERP)};
+        const sl_xform pw[1] = {r.place(xid(44), 0.0f)};
+        const sl_xform pv[1] = {r.place(xid(45), 0.0f)};
+        const sl_xform pu[1] = {r.place(xid(46), 0.0f)};
+        const sl_material later = tick == 4 ? other_alpha : alpha;
+        sl_draw_desc d = draw_of(flat, alpha, pw, 1);
+        d.texture_xforms = tw;
+        d.texture_xform_count = 1;
+        r.draw_at(0, w, d);
+        d = draw_of(flat, later, pv, 1);
+        d.texture_xforms = tv;
+        d.texture_xform_count = 1;
+        r.draw_at(1, w, d);
+        d = draw_of(flat, later, pu, 1);
+        d.texture_xforms = tu;
+        d.texture_xform_count = 1;
+        r.draw_at(2, w, d);
+        r.submit();
+        for (uint32_t k = 0; k < 3; ++k) {
+            const bool scrolled = tick == 1 || (tick == 4 && k < 2);
+            if (scrolled)
+                CHECK_CLASS_AT(tick, r.f, k, SL_DRAW_CLASS_WATER, R::scrolling, f_receives | f_reflective | f_static);
+            else
+                CHECK_CLASS_AT(tick, r.f, k, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        }
+    }
+
+    // A sky: no depth write, moving with its camera, its place from it held for 8 ticks in which both moved. A tick
+    // the camera stands does not count nor restart the count; a cut restarts it. One that writes depth, or stands
+    // still while the camera walks away, is never sky.
+    for (uint32_t tick = 0; tick < 20; ++tick) {
+        const float camera = static_cast<float>(tick <= 4 ? 2 * tick : tick == 5 ? 8 : 2 * (tick - 1));
+        Recorder r;
+        const sl_view w = r.view(world_view(camera));
+        if (tick == 11)
+            REQUIRE_EQ(sl_camera_cut(r.f, w), SL_OK);
+        const sl_xform sky[1] = {r.place(xid(30), camera, 0.0f, -10.0f)};
+        const sl_xform follower[1] = {r.place(xid(31), camera, 0.0f, -10.0f)};
+        const sl_xform standing[1] = {r.place(xid(32), 0.0f, 0.0f, -10.0f)};
+        r.draw_at(0, w, draw_of(box, backdrop, sky, 1));
+        r.draw_at(1, w, draw_of(box, opaque, follower, 1));
+        r.draw_at(2, w, draw_of(box, backdrop, standing, 1));
+        r.submit();
+        const uint32_t first = tick == 0 ? f_static : 0;
+        if (tick == 9 || tick == 10 || tick == 19)
+            CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_SKY, R::follows_camera, 0);
+        else
+            CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | first);
+        CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | first);
+        CHECK_CLASS_AT(tick, r.f, 2, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+    }
+}
+
+TEST_CASE("a still draw far from a walking camera is never sky") {
+    // The town's grass tufts and paths: still, blended, writing no depth, ~650 units off, drifting under 1 % a tick
+    // from a camera that walks 2 units a tick. A sky that far off, moving with the camera, is one from its 8th tick.
+    Scene scene("classes_far");
+    classes_want(classes_want_goldens, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material ground = make_material(SL_BLEND_ALPHA, no_depth_write);
+    const sl_material backdrop = make_material(SL_BLEND_OPAQUE, no_depth_write);
+    for (uint32_t tick = 0; tick <= 16; ++tick) {
+        const float camera = 2.0f * static_cast<float>(tick);
+        Recorder r;
+        const sl_view w = r.view(world_view(camera));
+        const sl_xform tuft[1] = {r.place(xid(50), 0.0f, 0.0f, -650.0f)};
+        const sl_xform path[1] = {r.place(xid(51), 0.0f, 0.0f, -650.0f)};
+        const sl_xform sky[1] = {r.place(xid(52), camera, 0.0f, -650.0f)};
+        r.draw_at(0, w, draw_of(upright, ground, tuft, 1));
+        r.draw_at(1, w, draw_of(flat, ground, path, 1));
+        r.draw_at(2, w, draw_of(box, backdrop, sky, 1));
+        r.submit();
+        CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        if (tick >= 8)
+            CHECK_CLASS_AT(tick, r.f, 2, SL_DRAW_CLASS_SKY, R::follows_camera, 0);
+        else
+            CHECK_CLASS_AT(tick, r.f, 2, SL_DRAW_CLASS_WORLD, R::world, f_receives | (tick == 0 ? f_static : 0));
+    }
+}
+
+// ---- Shapes ---------------------------------------------------------------------------------------------------
+
+TEST_CASE("a mesh made before classes were wanted is classed without its shape") {
+    Scene scene("classes_unshaped");
+    const sl_mesh early = make_mesh(square_desc(flat_square_vertices)); // its data not kept
+    classes_want(classes_want_goldens, true);
+    const sl_mesh late = make_mesh(square_desc(flat_square_vertices));
+    const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_mesh_desc own_desc = square_desc(flat_square_vertices);
+    for (uint32_t frame = 0; frame < 2; ++frame) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_view hud = r.view(world_view(0.0f, SL_VIEW_2D));
+        r.draw_at(0, w, draw_of(early, decal));
+        r.draw_at(1, w, draw_of(late, decal));
+        sl_draw_desc d = draw_of(early, opaque);
+        d.cls = SL_DRAW_CLASS_WATER;
+        r.draw_at(2, w, d);
+        d.mesh = late;
+        r.draw_at(3, w, d);
+        r.draw_at(4, hud, draw_of(early, opaque));                  // HUD reads no shape
+        const sl_mesh own = sl_frame_mesh(r.f, xid(61), &own_desc); // a frame mesh's is the frame's
+        REQUIRE(own.id != 0);
+        const sl_xform xf[1] = {r.place(xid(60), 0.0f)};
+        r.draw_at(5, w, draw_of(own, decal, xf, 1));
+        r.submit();
+        CHECK_CLASS_AT(frame, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(frame, r.f, 1, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+        CHECK_CLASS_AT(frame, r.f, 2, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_static);
+        CHECK_CLASS_AT(frame, r.f, 3, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_reflective | f_static);
+        CHECK_CLASS_AT(frame, r.f, 4, SL_DRAW_CLASS_HUD, R::view_2d, f_static);
+        CHECK_CLASS_AT(frame, r.f, 5, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+        CHECK_EQ(stats().classes_unshaped, uint64_t{2} * (frame + 1));
+    }
+    const Snapshot snap = read_snapshot();
+    REQUIRE(snap.valid);
+    CHECK_EQ(snap.unshaped, 2u);
+}
+
+// ---- Rule files -----------------------------------------------------------------------------------------------
+
+TEST_CASE("the rule files parse") {
+    Scene scene("classes_rule_files");
+
+    // One file's lines: comments, blanks, spaces and tabs, flags in either order, and each bad line skipped.
+    {
+        RuleSet set;
+        REQUIRE(set.parse("GAFE01/a.txt", "# a comment line\n"
+                                          "\n"
+                                          "   \t\n"
+                                          "tex_a world\n"
+                                          "tex_b\tcharacter\t+lit   -static  # a comment after\n"
+                                          "  tex_c sky +reflective -reflective\r\n"
+                                          "tex_d water -casts_shadows +casts_shadows\n"
+                                          "tex_e lava\n"
+                                          "tex_f unknown\n"
+                                          "tex_g effect +glow\n"
+                                          "tex_h effect lit\n"
+                                          "tex_i effect +order_independent\n"
+                                          "tex_j\n"
+                                          "tex_a hud\n"
+                                          "tex_k blob_shadow +static +lit +casts_shadows +receives_shadows "
+                                          "+reflective"));
+        REQUIRE(set.parse("GAFE01/b.txt", "tex_b effect\n"));
+        REQUIRE(set.finish());
+        REQUIRE_EQ(set.rules.size(), size_t{7});
+        CHECK_EQ(set.names.size(), size_t{5});
+        CHECK_EQ(set.bad_lines, 6u);
+        REQUIRE_EQ(set.files.size(), size_t{2});
+        CHECK(set.file(0) == "GAFE01/a.txt");
+        CHECK(set.file(1) == "GAFE01/b.txt");
+        struct Want {
+            const char* name;
+            uint32_t index;
+            uint32_t cls;
+            uint32_t file;
+            uint32_t line;
+            uint32_t add;
+            uint32_t remove;
+        };
+        const Want wants[] = {
+            {"tex_a", 0, SL_DRAW_CLASS_WORLD, 0, 4, 0, 0},
+            {"tex_b", 1, SL_DRAW_CLASS_CHARACTER, 0, 5, f_lit, f_static},
+            {"tex_c", 2, SL_DRAW_CLASS_SKY, 0, 6, 0, f_reflective},
+            {"tex_d", 3, SL_DRAW_CLASS_WATER, 0, 7, f_casts, 0},
+            {"tex_a", 4, SL_DRAW_CLASS_HUD, 0, 14, 0, 0},
+            {"tex_k", 5, SL_DRAW_CLASS_BLOB_SHADOW, 0, 15, f_static | f_lit | f_casts | f_receives | f_reflective, 0},
+            {"tex_b", 6, SL_DRAW_CLASS_EFFECT, 1, 1, 0, 0},
+        };
+        for (const Want& want : wants) {
+            const ClassRule& rule = set.rules[want.index];
+            CHECK_EQ(set.chars.data() + rule.name, want.name);
+            CHECK_EQ(uint32_t{rule.cls}, want.cls);
+            CHECK_EQ(rule.file, want.file);
+            CHECK_EQ(rule.line, want.line);
+            CHECK_EQ(rule.add, want.add);
+            CHECK_EQ(rule.remove, want.remove);
+        }
+        // A name ruled twice keeps its first rule.
+        CHECK_EQ(set.find("tex_a"), 0u);
+        CHECK_EQ(set.find("tex_b"), 1u);
+        CHECK_EQ(set.find("tex_c"), 2u);
+        CHECK_EQ(set.find("tex_d"), 3u);
+        CHECK_EQ(set.find("tex_k"), 5u);
+        const char* const skipped[] = {"tex_e", "tex_f", "tex_g", "tex_h", "tex_i", "tex_j", "tex_z"};
+        for (const char* name : skipped)
+            CHECK_EQ(set.find(name), UINT32_MAX);
+        const char* const logged[] = {
+            "scene classes: GAFE01/a.txt:8 is skipped: its class is not world, character, sky, water, effect, "
+            "blob_shadow or hud",
+            "scene classes: GAFE01/a.txt:9 is skipped: its class is not",
+            "scene classes: GAFE01/a.txt:10 is skipped: a flag is not +/- static, lit, casts_shadows, "
+            "receives_shadows or reflective",
+            "scene classes: GAFE01/a.txt:11 is skipped: a flag is not",
+            "scene classes: GAFE01/a.txt:12 is skipped: a flag is not",
+            "scene classes: GAFE01/a.txt:13 is skipped: it names no class",
+            "scene classes: GAFE01/a.txt:14 names tex_a, ruled already at GAFE01/a.txt:4, whose rule is kept",
+            "scene classes: GAFE01/b.txt:1 names tex_b, ruled already at GAFE01/a.txt:5, whose rule is kept",
+        };
+        for (const char* text : logged)
+            CHECK(scene.lines.has(text));
+        CHECK_EQ(scene.lines.count(), sizeof logged / sizeof logged[0]);
+    }
+
+    // A game's files: its ID's folder, else its first three characters'; every .txt in any case at any depth, in
+    // the byte order of their paths.
+    scene.rules("GAFE01/Upper.txt", "tex_upper world\ntex_both water\n");
+    scene.rules("GAFE01/Z.TXT", "tex_z world\n");
+    scene.rules("GAFE01/lower.txt", "tex_lower world\ntex_both sky\ntex_bad lava\n");
+    scene.rules("GAFE01/sub/c.txt", "tex_c1 world\n");
+    scene.rules("GAFE01/notes.md", "tex_md world\n");
+    scene.rules("GAF/x.txt", "tex_gaf world\n");
+    {
+        scene.lines.clear();
+        RuleSet set;
+        REQUIRE(load_rules("user:classes", "GAFE01", set, nullptr, 0));
+        REQUIRE_EQ(set.files.size(), size_t{4});
+        CHECK(set.file(0) == "GAFE01/Upper.txt");
+        CHECK(set.file(1) == "GAFE01/Z.TXT");
+        CHECK(set.file(2) == "GAFE01/lower.txt");
+        CHECK(set.file(3) == "GAFE01/sub/c.txt");
+        CHECK_EQ(set.names.size(), size_t{5});
+        CHECK_EQ(set.bad_lines, 1u);
+        const uint32_t both = set.find("tex_both");
+        REQUIRE(both != UINT32_MAX);
+        CHECK_EQ(uint32_t{set.rules[both].cls}, uint32_t{SL_DRAW_CLASS_WATER});
+        CHECK(set.find("tex_c1") != UINT32_MAX);
+        CHECK_EQ(set.find("tex_md"), UINT32_MAX);
+        CHECK_EQ(set.find("tex_gaf"), UINT32_MAX);
+        CHECK(scene.lines.has("scene classes: 5 rules from 4 files in user:classes/GAFE01, 1 bad line skipped"));
+        CHECK(scene.lines.has("scene classes: GAFE01/lower.txt:2 names tex_both, ruled already at GAFE01/Upper.txt:2, "
+                              "whose rule is kept"));
+        CHECK(scene.lines.has("scene classes: GAFE01/lower.txt:3 is skipped"));
+    }
+    {
+        scene.lines.clear();
+        RuleSet set;
+        REQUIRE(load_rules("user:classes", "GAFP01", set, nullptr, 0));
+        REQUIRE_EQ(set.files.size(), size_t{1});
+        CHECK(set.file(0) == "GAF/x.txt");
+        CHECK(set.find("tex_gaf") != UINT32_MAX);
+        CHECK(scene.lines.has("scene classes: 1 rule from 1 file in user:classes/GAF, 0 bad lines skipped"));
+    }
+    {
+        scene.lines.clear();
+        RuleSet set;
+        CHECK(load_rules("user:classes", "GZLE01", set, nullptr, 0));
+        CHECK_EQ(set.rules.size(), size_t{0});
+        CHECK(scene.lines.has("scene classes: no rule files in user:classes/GZLE01 or user:classes/GZL"));
+    }
+    {
+        scene.lines.clear();
+        RuleSet empty_id, no_id;
+        CHECK(load_rules("user:classes", "", empty_id, nullptr, 0));
+        CHECK(load_rules("user:classes", nullptr, no_id, nullptr, 0));
+        CHECK_EQ(empty_id.rules.size() + no_id.rules.size(), size_t{0});
+        CHECK(scene.lines.has("scene classes: the game gave no ID, so no rule file is read"));
+        CHECK_EQ(scene.lines.count(), size_t{2});
+    }
+    {
+        // A load no longer wanted stops.
+        const std::atomic<uint64_t> serial{7};
+        RuleSet set;
+        CHECK(!load_rules("user:classes", "GAFE01", set, &serial, 6));
+    }
+
+    // Through the renderer: a goldens run loads them at its first submit, and again when asked.
+    classes_want(classes_want_goldens, true);
+    {
+        Recorder r;
+        r.submit();
+    }
+    sl_render_stats s = stats();
+    CHECK_EQ(s.classes_rules, 5u);
+    CHECK_EQ(s.classes_bad_lines, 1u);
+    const uint32_t generation = classes_names_generation();
+    CHECK(generation != 0);
+    scene.lines.clear();
+    scene.rules("GAFE01/more.txt", "tex_more world\n");
+    classes_reload();
+    {
+        Recorder r;
+        r.submit();
+    }
+    s = stats();
+    CHECK_EQ(s.classes_rules, 6u);
+    CHECK_EQ(s.classes_bad_lines, 1u);
+    CHECK(classes_names_generation() != generation);
+    CHECK(classes_names_generation() != 0);
+    CHECK(scene.lines.has("scene classes: 6 rules from 5 files in user:classes/GAFE01, 1 bad line skipped"));
+    const Snapshot snap = read_snapshot();
+    REQUIRE(snap.valid);
+    CHECK_EQ(snap.rules, 6u);
+    CHECK_EQ(snap.bad_lines, 1u);
+}
+
+// ---- Not wanted -----------------------------------------------------------------------------------------------
+
+TEST_CASE("nothing is done while classes are not wanted") {
+    Scene scene("classes_unwanted");
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material alpha = make_material(SL_BLEND_ALPHA);
+    const sl_texture texture = make_texture();
+    const char* const names[] = {"tex_named"};
+    const auto base = [&](Recorder& r, sl_view w) {
+        r.draw_at(0, w, draw_of(flat, decal));
+        r.draw_at(1, w, draw_of(cube, opaque));
+    };
+    const auto unclassed = [&]() {
+        CHECK_EQ(classes_names_generation(), 0u);
+        CHECK(!read_snapshot().valid);
+        sonar::String tsv;
+        CHECK_EQ(classes_tsv(tsv), SL_ERROR_NOT_FOUND);
+    };
+
+    // Not wanted: no side table, no generation, names ignored, nothing counted.
+    uint64_t hash = 0;
+    {
+        Recorder r;
+        base(r, r.view(world_view(0.0f)));
+        r.submit();
+        hash = sl_render_frame_hash();
+        CHECK(hash != 0);
+        CHECK(r.f->classes.empty());
+    }
+    unclassed();
+    set_names(texture, names);
+    sl_render_stats s = stats();
+    CHECK_EQ(s.classes_textures_named, uint64_t{0});
+    CHECK_EQ(s.classes_frames, uint64_t{0});
+    CHECK_EQ(s.classes_unshaped, uint64_t{0});
+
+    // The page wants them: classed from the next submit, the frame's hash as it was. The meshes made before have
+    // no shape.
+    classes_want(classes_want_page, true);
+    {
+        Recorder r;
+        base(r, r.view(world_view(0.0f)));
+        r.submit();
+        CHECK_EQ(sl_render_frame_hash(), hash);
+        CHECK(r.f->classes.size() >= r.f->draw_count);
+        CHECK_CLASS(r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS(r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static);
+    }
+    CHECK(classes_names_generation() != 0);
+    {
+        const Snapshot snap = read_snapshot();
+        REQUIRE(snap.valid);
+        CHECK_EQ(snap.rows.size(), size_t{2});
+        CHECK_EQ(snap.unshaped, 2u);
+        sonar::String tsv;
+        REQUIRE_EQ(classes_tsv(tsv), SL_OK);
+        CHECK(tsv.view().substr(0, tsv_header.size()) == tsv_header);
+    }
+    set_names(texture, names);
+    s = stats();
+    CHECK_EQ(s.classes_frames, uint64_t{1});
+    CHECK_EQ(s.classes_unshaped, uint64_t{2});
+    CHECK_EQ(s.classes_textures_named, uint64_t{1});
+
+    // Made while wanted, a mesh keeps its data for its shape; a transform's moves are followed.
+    const sl_mesh late = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh late_cube = make_mesh(cube_desc());
+    const auto more = [&](Recorder& r, sl_view w, float x) {
+        r.draw_at(2, w, draw_of(late, decal));
+        const sl_xform xf[1] = {r.place(xid(70), x)};
+        r.draw_at(3, w, draw_of(late_cube, alpha, xf, 1));
+    };
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        base(r, w);
+        more(r, w, 0.0f);
+        r.submit();
+        CHECK_CLASS(r.f, 2, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+        CHECK_CLASS(r.f, 3, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+    }
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        base(r, w);
+        more(r, w, 3.0f);
+        r.submit();
+        CHECK_CLASS(r.f, 2, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+        CHECK_CLASS(r.f, 3, SL_DRAW_CLASS_EFFECT, R::moving, 0);
+    }
+    s = stats();
+    CHECK_EQ(s.classes_frames, uint64_t{3});
+    CHECK_EQ(s.classes_unshaped, uint64_t{6});
+
+    // No longer wanted: at the next submit everything is freed, and the frame is as it was.
+    classes_want(classes_want_page, false);
+    {
+        Recorder r;
+        base(r, r.view(world_view(0.0f)));
+        r.submit();
+        CHECK_EQ(sl_render_frame_hash(), hash);
+        CHECK(r.f->classes.empty());
+    }
+    unclassed();
+    set_names(texture, names);
+    s = stats();
+    CHECK_EQ(s.classes_frames, uint64_t{3});
+    CHECK_EQ(s.classes_unshaped, uint64_t{6});
+    CHECK_EQ(s.classes_textures_named, uint64_t{1});
+    CHECK_EQ(s.classes_rules, 0u);
+
+    // Wanted again: the meshes' data went, so their shapes are not known, and the moves start again.
+    classes_want(classes_want_page, true);
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        base(r, w);
+        more(r, w, 6.0f);
+        r.submit();
+        CHECK_CLASS(r.f, 2, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS(r.f, 3, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+    }
+    s = stats();
+    CHECK_EQ(s.classes_frames, uint64_t{4});
+    CHECK_EQ(s.classes_unshaped, uint64_t{10}); // all four draws
+}
+
+// ---- Hidden classes -------------------------------------------------------------------------------------------
+
+TEST_CASE("hidden classes") {
+    Scene scene("classes_hidden");
+
+    // The setting's names.
+    CHECK_EQ(classes_parse_hidden(""), 0u);
+    CHECK_EQ(classes_parse_hidden("hud"), 0x80u);
+    CHECK_EQ(classes_parse_hidden(" hud , blob_shadow ,,"), 0xC0u);
+    CHECK_EQ(classes_parse_hidden("world,character,sky,water,effect,blob_shadow,hud"), 0xFEu);
+    CHECK(!scene.lines.has("is not a class to hide"));
+    CHECK_EQ(classes_parse_hidden("hud,lava, sky"), 0x88u);
+    CHECK(scene.lines.has("scene classes: 'lava' is not a class to hide"));
+    CHECK_EQ(classes_parse_hidden("unknown"), 0u);
+    CHECK(scene.lines.has("scene classes: 'unknown' is not a class to hide"));
+
+    // The mask: unknown and the bits past HUD are never hidden; a hidden class wants classes.
+    classes_set_hidden(0xFFFFFFFFu);
+    CHECK_EQ(classes_hidden(), 0xFEu);
+    sl_render_set_hidden_classes(1);
+    CHECK_EQ(classes_hidden(), 0u);
+    CHECK(!classes_wanted());
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
+    CHECK(classes_wanted());
+    sl_render_set_hidden_classes(0);
+    CHECK(!classes_wanted());
+
+    classes_want(classes_want_goldens, true);
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
+    const auto record = [&]() {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_view hud = r.view(world_view(0.0f, SL_VIEW_2D));
+        r.draw_at(0, hud, draw_of(box, opaque));
+        r.draw_at(1, w, draw_of(box, opaque));
+        r.draw_at(2, w, draw_of(box, sl_material{0})); // refused by the sink
+        r.draw_at(3, w, draw_of(flat, decal));
+        r.submit();
+        return r.f;
+    };
+    const auto classed = [&](const sl_frame* f) {
+        CHECK_CLASS(f, 0, SL_DRAW_CLASS_HUD, R::view_2d, f_static);
+        CHECK_CLASS(f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static);
+        CHECK_CLASS(f, 2, SL_DRAW_CLASS_UNKNOWN, R::refused, 0);
+        CHECK_CLASS(f, 3, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+    };
+    const sl_frame* f = record();
+    CHECK_OK(f, 1, 1, 0, 1);
+    classed(f);
+    const uint64_t hash = sl_render_frame_hash();
+
+    // By the setting: the hidden classes' draws are refused from the next submit; the hash keeps them.
+    const sl_setting setting = sl_settings_find("sonar.video.hidden_classes");
+    REQUIRE(setting.id != 0);
+    REQUIRE_EQ(sl_settings_set_string(setting, "hud,blob_shadow"), SL_OK);
+    CHECK_EQ(classes_hidden(), 0xC0u);
+    f = record();
+    CHECK_OK(f, 0, 1, 0, 0);
+    classed(f);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+
+    // By the C API.
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_WORLD);
+    f = record();
+    CHECK_OK(f, 1, 0, 0, 1);
+    classed(f);
+
+    // A bad name in the setting is logged and skipped.
+    scene.lines.clear();
+    REQUIRE_EQ(sl_settings_set_string(setting, "water, lava"), SL_OK);
+    CHECK(scene.lines.has("scene classes: 'lava' is not a class to hide"));
+    CHECK_EQ(classes_hidden(), 1u << SL_DRAW_CLASS_WATER);
+    f = record();
+    CHECK_OK(f, 1, 1, 0, 1);
+
+    // A hidden class alone wants classes.
+    classes_want(classes_want_goldens, false);
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
+    f = record();
+    CHECK_OK(f, 0, 1, 0, 1);
+    classed(f);
+
+    // Shown again, by the setting: nothing wants classes.
+    REQUIRE_EQ(sl_settings_set_string(setting, ""), SL_OK);
+    CHECK_EQ(classes_hidden(), 0u);
+    CHECK(!classes_wanted());
+    f = record();
+    CHECK_OK(f, 1, 1, 0, 1);
+    CHECK(f->classes.empty());
+    CHECK_EQ(classes_names_generation(), 0u);
+}
+
+} // namespace

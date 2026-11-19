@@ -24,6 +24,8 @@ uint32_t device_snapshot(uint64_t, uint64_t, sl_input_event*, uint32_t) { return
 void rumble(uint64_t, float) {}
 void text_input(uint32_t, bool) {}
 void show_pointer(bool) {}
+bool set_clipboard_text(const char*) { return false; }
+bool clipboard_text(char*, size_t) { return false; }
 
 uint32_t surface_swap_modes(uint32_t) { return 0; }
 bool surface_set_swap(uint32_t, uint32_t) { return false; }

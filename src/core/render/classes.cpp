@@ -1,0 +1,1094 @@
+#include "render/classes.hpp"
+
+#include "render/place.hpp"
+#include "render/user_files.hpp"
+
+#include <sonar/base/hash.hpp>
+#include <sonar/base/log.h>
+#include <sonar/base/memory.hpp>
+#include <sonar/fs.h>
+
+#include <algorithm>
+#include <cinttypes>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace sonar::render {
+namespace {
+
+constexpr const char* class_names[class_count] = {"unknown", "world",  "character",   "sky",
+                                                  "water",   "effect", "blob_shadow", "hud"};
+constexpr const char* reason_names[static_cast<uint32_t>(ClassReason::count)] = {
+    "none",   "refused",   "view_2d",    "orthographic", "anchored",       "rule",
+    "kit",    "scrolling", "decal",      "mask",         "reads_alpha",    "moving_quad",
+    "moving", "particles", "frame_mesh", "skinned",      "follows_camera", "world"};
+
+struct FlagName {
+    const char* name;
+    uint32_t flag;
+};
+constexpr FlagName flag_names[] = {{"static", SL_DRAW_STATIC},
+                                   {"lit", SL_DRAW_LIT},
+                                   {"casts_shadows", SL_DRAW_CASTS_SHADOWS},
+                                   {"receives_shadows", SL_DRAW_RECEIVES_SHADOWS},
+                                   {"reflective", SL_DRAW_REFLECTIVE},
+                                   {"order_independent", SL_DRAW_ORDER_INDEPENDENT}};
+// The flags a rule may add or take away: all but order-independence, which is the kit's.
+constexpr uint32_t rule_flags =
+    SL_DRAW_STATIC | SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS | SL_DRAW_REFLECTIVE;
+
+// Thresholds (rendering.md, Scene understanding).
+constexpr float flat_ratio = 0.1f;       // smallest side under a tenth of the largest
+constexpr float level_cosine = 0.9063f;  // the flat side's normal within 25 degrees of +Y
+constexpr float moved_distance = 1e-3f;  // a translation that changed by more moved
+constexpr float matrix_change = 1e-5f;   // a texture matrix element that changed by more moved
+constexpr float sky_tolerance = 0.01f;   // a sky's place from the camera holds within 1 %
+constexpr uint16_t sky_ticks = 8;        // for this many ticks in which the camera moved
+constexpr uint32_t shape_samples = 4096; // elements a range's box is sampled over
+constexpr uint64_t sweep_every = 256;    // classed frames between sweeps of the across-ticks state
+constexpr uint64_t sweep_age = 64;       // entries not seen for this many are dropped
+
+// ---- Wanted, hidden, the generation and the snapshot ----------------------------------------------------------
+
+constexpr uint32_t want_hidden = 4; // g_wanted's bit for a class hidden, beside classes_want_page and _goldens
+
+std::atomic<uint32_t> g_wanted{0};
+std::atomic<uint32_t> g_hidden{0};
+std::atomic<uint32_t> g_reload{0};
+std::atomic<uint32_t> g_generation{0};
+std::atomic<uint32_t> g_generation_counter{0};
+
+std::mutex g_snapshot_mutex;
+ClassesSnapshot g_snapshot;
+bool g_snapshot_valid = false;
+
+uint32_t next_generation() {
+    uint32_t g = g_generation_counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (g == 0)
+        g = g_generation_counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    return g;
+}
+
+void copy_text(char (&out)[class_text_max], std::string_view text) {
+    const size_t n = std::min(text.size(), sizeof out - 1);
+    if (n) // an empty view's data may be null
+        std::memcpy(out, text.data(), n);
+    out[n] = '\0';
+}
+
+std::string_view trim(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r'))
+        s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r'))
+        s.remove_suffix(1);
+    return s;
+}
+
+// The next token of s, separated by spaces or tabs, taken off its front.
+std::string_view token(std::string_view& s) {
+    s = trim(s);
+    size_t n = 0;
+    while (n < s.size() && s[n] != ' ' && s[n] != '\t')
+        ++n;
+    const std::string_view t = s.substr(0, n);
+    s.remove_prefix(n);
+    return t;
+}
+
+bool flag_from_name(std::string_view name, uint32_t* flag) {
+    for (const FlagName& f : flag_names)
+        if (name == f.name && (f.flag & rule_flags)) {
+            *flag = f.flag;
+            return true;
+        }
+    return false;
+}
+
+// ---- Meshes ---------------------------------------------------------------------------------------------------
+
+// A mesh's vertices and indices as a shape reads them, a pooled mesh's kept data or a frame mesh's.
+struct MeshData {
+    const sl_vertex_attribute* attributes = nullptr;
+    uint32_t attribute_count = 0;
+    uint32_t stride = 0;
+    uint32_t vertex_count = 0;
+    uint32_t index_count = 0;
+    uint32_t index_format = SL_INDEX_NONE;
+    const uint8_t* vertices = nullptr;
+    const uint8_t* indices = nullptr;
+
+    uint32_t elements() const { return index_format == SL_INDEX_NONE ? vertex_count : index_count; }
+};
+
+MeshData mesh_data(const Mesh& m) {
+    MeshData d;
+    d.attributes = m.attributes;
+    d.attribute_count = m.attribute_count;
+    d.stride = m.vertex_stride;
+    d.vertex_count = m.vertex_count;
+    d.index_count = m.index_count;
+    d.index_format = raw(m.index_format);
+    d.vertices = m.data.data();
+    if (d.index_format != SL_INDEX_NONE)
+        d.indices = m.data.data() + size_t{m.vertex_count} * m.vertex_stride;
+    return d;
+}
+
+MeshData mesh_data(const sl_mesh_desc& m) {
+    MeshData d;
+    d.attributes = m.attributes;
+    d.attribute_count = m.attribute_count;
+    d.stride = m.vertex_stride;
+    d.vertex_count = m.vertex_count;
+    d.index_count = m.index_count;
+    d.index_format = raw(m.index_format);
+    d.vertices = static_cast<const uint8_t*>(m.vertices);
+    d.indices = static_cast<const uint8_t*>(m.indices);
+    return d;
+}
+
+// The box of a range's positions, sampled over at most shape_samples of its elements.
+MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
+    MeshShape shape{first, count, 0.0f, 0, 0};
+    const uint32_t elements = m.elements();
+    if (!m.vertices || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
+        return shape;
+    uint32_t n = count ? count : elements - first;
+    if (n > elements - first)
+        n = elements - first;
+    const sl_vertex_attribute* position = nullptr;
+    for (uint32_t a = 0; a < m.attribute_count && !position; ++a)
+        if (raw(m.attributes[a].semantic) == SL_VERTEX_POSITION)
+            position = &m.attributes[a];
+    if (!position)
+        return shape;
+    const uint32_t format = raw(position->format);
+    if (format != SL_VERTEX_FLOAT2 && format != SL_VERTEX_FLOAT3 && format != SL_VERTEX_FLOAT4 &&
+        format != SL_VERTEX_SNORM16X2 && format != SL_VERTEX_SNORM16X4)
+        return shape;
+    const uint32_t samples = n > shape_samples ? shape_samples : n;
+    const uint32_t step = n > shape_samples ? n / shape_samples : 1;
+    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    bool any = false;
+    for (uint32_t k = 0; k < samples; ++k) {
+        const uint32_t e = first + k * step;
+        uint32_t v = e;
+        if (m.index_format == SL_INDEX_U32) {
+            std::memcpy(&v, m.indices + size_t{e} * 4, 4);
+        } else if (m.index_format == SL_INDEX_U16) {
+            uint16_t s;
+            std::memcpy(&s, m.indices + size_t{e} * 2, 2);
+            v = s;
+        }
+        if (v >= m.vertex_count)
+            continue;
+        const uint8_t* p = m.vertices + size_t{v} * m.stride + position->offset;
+        float q[3] = {0.0f, 0.0f, 0.0f};
+        if (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4) {
+            std::memcpy(q, p, 12);
+        } else if (format == SL_VERTEX_FLOAT2) {
+            std::memcpy(q, p, 8);
+        } else {
+            int16_t s[4] = {};
+            std::memcpy(s, p, format == SL_VERTEX_SNORM16X4 ? 8 : 4);
+            for (int c = 0; c < 3; ++c)
+                q[c] = s[c] / 32767.0f;
+        }
+        if (!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2]))
+            continue;
+        any = true;
+        for (int c = 0; c < 3; ++c) {
+            lo[c] = std::min(lo[c], q[c]);
+            hi[c] = std::max(hi[c], q[c]);
+        }
+    }
+    if (!any)
+        return shape;
+    float size[3];
+    uint8_t axis = 0;
+    for (uint8_t c = 0; c < 3; ++c) {
+        size[c] = hi[c] - lo[c];
+        if (size[c] < size[axis])
+            axis = c;
+    }
+    const float largest = std::max(size[0], std::max(size[1], size[2]));
+    shape.flat = largest > 0.0f ? size[axis] / largest : 0.0f;
+    shape.axis = axis;
+    shape.ok = 1;
+    return shape;
+}
+
+bool shape_before(const MeshShape& a, const MeshShape& b) {
+    return a.first != b.first ? a.first < b.first : a.count < b.count;
+}
+
+// How near the flat side's normal is to +Y: the world's y of the axis over its length; without a transform the
+// vertices are the world's.
+float level_of(const XformRecord* xf, uint8_t axis) {
+    if (!xf)
+        return axis == 1 ? 1.0f : 0.0f;
+    const auto& m = xf->world.m;
+    const float x = m[0][axis], y = m[1][axis], z = m[2][axis];
+    const float length = std::sqrt(x * x + y * y + z * z);
+    return length > 0.0f ? std::fabs(y) / length : 0.0f;
+}
+
+void camera_position(const sl_mat34& view, float (&out)[3]) {
+    const auto& m = view.m;
+    for (int c = 0; c < 3; ++c)
+        out[c] = -(m[0][c] * m[0][3] + m[1][c] * m[1][3] + m[2][c] * m[2][3]);
+}
+
+bool differs(const float* a, const float* b, uint32_t n, float by) {
+    for (uint32_t i = 0; i < n; ++i)
+        if (std::fabs(a[i] - b[i]) > by)
+            return true;
+    return false;
+}
+
+// Whether b is within tolerance of a, relative to a's length.
+bool holds(const float (&a)[3], const float (&b)[3]) {
+    const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    const float length2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    return dx * dx + dy * dy + dz * dz <= sky_tolerance * sky_tolerance * length2;
+}
+
+// A pooled mesh a frame of serial may draw, for its shapes; as Resources::mesh.
+Mesh* live_mesh(Resources& r, uint32_t id, uint64_t serial) {
+    Mesh* m = r.meshes.get(id);
+    return m && (!m->released || serial <= m->last_serial) ? m : nullptr;
+}
+
+} // namespace
+
+// ---- Names ----------------------------------------------------------------------------------------------------
+
+const char* class_name(uint32_t cls) { return cls < class_count ? class_names[cls] : "?"; }
+
+const char* class_reason_name(uint32_t reason) {
+    return reason < static_cast<uint32_t>(ClassReason::count) ? reason_names[reason] : "?";
+}
+
+bool class_from_name(std::string_view name, uint32_t* cls) {
+    for (uint32_t c = SL_DRAW_CLASS_WORLD; c < class_count; ++c)
+        if (name == class_names[c]) {
+            *cls = c;
+            return true;
+        }
+    return false;
+}
+
+void class_flags_text(uint32_t flags, char (&out)[96]) {
+    size_t at = 0;
+    out[0] = '\0';
+    for (const FlagName& f : flag_names) {
+        if (!(flags & f.flag))
+            continue;
+        const int n = std::snprintf(out + at, sizeof out - at, "%s%s", at ? "|" : "", f.name);
+        if (n < 0 || static_cast<size_t>(n) >= sizeof out - at)
+            break;
+        at += static_cast<size_t>(n);
+    }
+    if (at == 0)
+        std::snprintf(out, sizeof out, "-");
+}
+
+// ---- Wanted, hidden and the snapshot --------------------------------------------------------------------------
+
+void classes_want(uint32_t bit, bool on) {
+    if (on)
+        g_wanted.fetch_or(bit, std::memory_order_relaxed);
+    else
+        g_wanted.fetch_and(~bit, std::memory_order_relaxed);
+}
+
+bool classes_wanted() { return g_wanted.load(std::memory_order_relaxed) != 0; }
+
+uint32_t classes_hidden() { return g_hidden.load(std::memory_order_relaxed); }
+
+void classes_set_hidden(uint32_t mask) {
+    mask &= ~((1u << SL_DRAW_CLASS_UNKNOWN) | ~((1u << class_count) - 1));
+    g_hidden.store(mask, std::memory_order_relaxed);
+    classes_want(want_hidden, mask != 0); // so that classes_wanted reads one atomic
+}
+
+uint32_t classes_parse_hidden(std::string_view names) {
+    uint32_t mask = 0;
+    while (!names.empty()) {
+        const size_t comma = names.find(',');
+        const std::string_view name = trim(names.substr(0, comma));
+        names = comma == std::string_view::npos ? std::string_view() : names.substr(comma + 1);
+        if (name.empty())
+            continue;
+        uint32_t cls = 0;
+        if (class_from_name(name, &cls))
+            mask |= 1u << cls;
+        else
+            SL_WARN("render",
+                    "scene classes: '%.*s' is not a class to hide (world, character, sky, water, effect, "
+                    "blob_shadow, hud)",
+                    static_cast<int>(name.size()), name.data());
+    }
+    return mask;
+}
+
+void classes_reload() { g_reload.store(1, std::memory_order_relaxed); }
+
+uint32_t classes_names_generation() { return g_generation.load(std::memory_order_acquire); }
+
+bool classes_read(void (*fn)(void* user, const ClassesSnapshot& snapshot), void* user) {
+    std::lock_guard lock(g_snapshot_mutex);
+    if (!g_snapshot_valid)
+        return false;
+    fn(user, g_snapshot);
+    return true;
+}
+
+sl_result classes_tsv(String& out) {
+    std::lock_guard lock(g_snapshot_mutex);
+    out.clear();
+    if (!g_snapshot_valid)
+        return SL_ERROR_NOT_FOUND;
+    const ClassesSnapshot& s = g_snapshot;
+    if (!out.reserve(64 + size_t{s.row_count} * 80) || !out.append("# draw\tview\tclass\treason\tflags\tname\n"))
+        return SL_ERROR_OUT_OF_MEMORY;
+    for (uint32_t i = 0; i < s.row_count; ++i) {
+        const ClassesRow& row = s.rows[i];
+        char flags[96];
+        class_flags_text(row.flags, flags);
+        char line[160 + class_text_max];
+        const int n =
+            std::snprintf(line, sizeof line, "%u\t%u\t%s\t%s\t%s\t%s\n", row.draw, row.view, class_name(row.cls),
+                          class_reason_name(row.reason), flags, row.name[0] ? row.name : "-");
+        if (n < 0 || !out.append(std::string_view(line, std::min(static_cast<size_t>(n), sizeof line - 1))))
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
+    return SL_OK;
+}
+
+// ---- Rule files -----------------------------------------------------------------------------------------------
+
+namespace {
+
+bool append_text(Vector<char>& chars, std::string_view text, uint32_t* at) {
+    const size_t start = chars.size();
+    if (start + text.size() + 1 > UINT32_MAX || !chars.resize(start + text.size() + 1))
+        return false;
+    if (!text.empty()) // an empty view's data may be null
+        std::memcpy(chars.data() + start, text.data(), text.size());
+    chars[start + text.size()] = '\0';
+    *at = static_cast<uint32_t>(start);
+    return true;
+}
+
+} // namespace
+
+bool RuleSet::parse(std::string_view path, std::string_view text) {
+    uint32_t file_at = 0;
+    if (!append_text(chars, path, &file_at) || !files.push_back(file_at))
+        return false;
+    const auto file = static_cast<uint32_t>(files.size() - 1);
+    uint32_t line_number = 0;
+    while (!text.empty()) {
+        const size_t end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
+        ++line_number;
+        if (const size_t hash = line.find('#'); hash != std::string_view::npos)
+            line = line.substr(0, hash);
+        line = trim(line);
+        if (line.empty())
+            continue;
+        const std::string_view name = token(line), cls_name = token(line);
+        uint32_t cls = 0;
+        const char* why = nullptr;
+        if (cls_name.empty())
+            why = "it names no class";
+        else if (!class_from_name(cls_name, &cls))
+            why = "its class is not world, character, sky, water, effect, blob_shadow or hud";
+        uint32_t add = 0, remove = 0;
+        for (std::string_view t = token(line); !why && !t.empty(); t = token(line)) {
+            uint32_t flag = 0;
+            if ((t[0] != '+' && t[0] != '-') || !flag_from_name(t.substr(1), &flag))
+                why = "a flag is not +/- static, lit, casts_shadows, receives_shadows or reflective";
+            else if (t[0] == '+')
+                add |= flag, remove &= ~flag;
+            else
+                remove |= flag, add &= ~flag;
+        }
+        if (why) {
+            ++bad_lines;
+            SL_WARN("render", "scene classes: %.*s:%u is skipped: %s", static_cast<int>(path.size()), path.data(),
+                    line_number, why);
+            continue;
+        }
+        uint32_t name_at = 0;
+        if (!append_text(chars, name, &name_at) ||
+            !rules.push_back(ClassRule{static_cast<uint8_t>(cls), file, line_number, add, remove, name_at}))
+            return false;
+    }
+    return true;
+}
+
+bool RuleSet::finish() {
+    names.clear();
+    if (!names.reserve(rules.size()))
+        return false;
+    for (uint32_t i = 0; i < rules.size(); ++i) {
+        const ClassRule& rule = rules[i];
+        const std::string_view name = chars.data() + rule.name;
+        const auto result = names.try_emplace(name, i);
+        if (!result.value)
+            return false;
+        if (!result.inserted) {
+            const ClassRule& first = rules[*result.value];
+            SL_WARN("render", "scene classes: %s:%u names %.*s, ruled already at %s:%u, whose rule is kept",
+                    chars.data() + files[rule.file], rule.line, static_cast<int>(name.size()), name.data(),
+                    chars.data() + files[first.file], first.line);
+        }
+    }
+    return true;
+}
+
+uint32_t RuleSet::find(std::string_view name) const {
+    const uint32_t* i = names.find(name);
+    return i ? *i : UINT32_MAX;
+}
+
+bool load_rules(const char* root, const char* game_id, RuleSet& out, const std::atomic<uint64_t>* serial,
+                uint64_t wanted) {
+    if (!game_id || game_id[0] == '\0') {
+        SL_INFO("render", "scene classes: the game gave no ID, so no rule file is read");
+        return out.finish();
+    }
+    const std::string_view game(game_id), game3 = game.substr(0, 3);
+    char folder[SL_FS_MAX_PATH];
+    const auto exists = [&](std::string_view name) {
+        std::snprintf(folder, sizeof folder, "%s/%.*s", root, static_cast<int>(name.size()), name.data());
+        sl_file_info info{};
+        return sl_fs_stat(folder, &info) == SL_OK;
+    };
+    std::string_view used = game;
+    if (!exists(game)) {
+        used = game3;
+        if (!exists(game3)) {
+            SL_INFO("render", "scene classes: no rule files in %s/%s or %s/%.*s", root, game_id, root,
+                    static_cast<int>(game3.size()), game3.data());
+            return out.finish();
+        }
+    }
+    static constexpr std::string_view suffixes[] = {".txt"};
+    UserWalk walk;
+    walk.suffixes = suffixes;
+    walk.suffix_count = 1;
+    walk.serial = serial;
+    walk.wanted = wanted;
+    if (!walk.walk(folder)) {
+        if (!walk.stopped())
+            SL_WARN("render", "scene classes: memory ran out while listing %s", folder);
+        return false;
+    }
+    walk.sort();
+    Vector<uint8_t> text;
+    for (uint32_t i = 0; i < walk.files.size(); ++i) {
+        if (walk.stopped())
+            return false;
+        const std::string_view file = walk.file(i);
+        char path[SL_FS_MAX_PATH];
+        const int size =
+            std::snprintf(path, sizeof path, "%s/%.*s", folder, static_cast<int>(file.size()), file.data());
+        if (size < 0 || static_cast<size_t>(size) >= sizeof path)
+            continue;                                     // the walk keeps no path this long
+        const char* shown = path + std::strlen(root) + 1; // the ID's folder and the file, as logged
+        const char* why = nullptr;
+        if (!read_user_file(path, text, &why)) {
+            SL_WARN("render", "scene classes: %s is not read: %s", path, why);
+            continue;
+        }
+        if (!out.parse(shown, std::string_view(reinterpret_cast<const char*>(text.data()), text.size()))) {
+            SL_WARN("render", "scene classes: memory ran out while reading %s", path);
+            return false;
+        }
+    }
+    if (!out.finish())
+        return false;
+    SL_INFO("render", "scene classes: %u rule%s from %u file%s in %s/%.*s, %u bad line%s skipped",
+            static_cast<unsigned>(out.names.size()), out.names.size() == 1 ? "" : "s",
+            static_cast<unsigned>(out.files.size()), out.files.size() == 1 ? "" : "s", root,
+            static_cast<int>(used.size()), used.data(), out.bad_lines, out.bad_lines == 1 ? "" : "s");
+    return true;
+}
+
+// ---- The classifier -------------------------------------------------------------------------------------------
+
+namespace {
+
+// A transform's moves: by its id, or for one with no id by its draw's mesh, range, material and place.
+struct Motion {
+    float t[3];
+    float rel[3]; // from its view's camera
+    uint64_t seen;
+    uint16_t still; // ticks the camera moved while rel held
+    uint8_t moved;  // since the previous classed frame
+    uint8_t ever;   // since it was first seen
+};
+
+struct TextureMotion {
+    float m[12];
+    uint64_t seen;
+    uint8_t moved;
+};
+
+struct ViewMotion {
+    float camera[3];
+    uint64_t seen;
+};
+
+template <class V>
+void sweep(HashMap<uint64_t, V>& map, Vector<uint64_t>& keys, uint64_t frame) {
+    keys.clear();
+    for (const auto entry : map)
+        if (entry.value.seen + sweep_age < frame && !keys.push_back(entry.key))
+            break;
+    for (const uint64_t key : keys)
+        map.erase(key);
+}
+
+} // namespace
+
+struct Classes::State {
+    RuleSet rules;
+    uint64_t frame = 0; // frames classed since classes were wanted, from 1
+    HashMap<uint64_t, Motion> motions;
+    HashMap<uint64_t, TextureMotion> texture_motions;
+    HashMap<uint64_t, ViewMotion> view_motions;
+    HashMap<uint64_t, uint32_t> places; // the frame's draws counted by their mesh, range, material and transform
+    Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
+    Vector<uint64_t> keys;              // a sweep's
+    Vector<uint32_t> unnamed;           // the frame's first textures without a name
+    Vector<uint8_t> view_moved;         // per view
+    Vector<uint8_t> view_cut;           // per view
+    Vector<float> view_camera;          // per view, 3 floats
+    uint32_t unshaped = 0;              // the frame's
+    // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
+    Vector<char> name_chars;
+    HashMap<uint64_t, uint32_t> name_index;
+
+    // The name's place in name_chars + 1, added if new; 0 when out of memory.
+    uint32_t intern(std::string_view name) {
+        const uint64_t hash = Hash<std::string_view>{}(name);
+        if (const uint32_t* at = name_index.find(hash); at && std::string_view(name_chars.data() + *at) == name)
+            return *at + 1;
+        uint32_t at = 0;
+        if (!append_text(name_chars, name, &at))
+            return 0;
+        (void)name_index.try_emplace(hash, at); // a name of the same hash stays the one found
+        return at + 1;
+    }
+};
+
+Classes::~Classes() {
+    if (jobs_started_)
+        jobs_.stop();
+    mem_delete(state_);
+    mem_delete(loaded_);
+}
+
+void Classes::set_root(const char* root) {
+    std::lock_guard lock(mutex_);
+    std::snprintf(root_, sizeof root_, "%s", root ? root : "user:classes");
+}
+
+void Classes::begin_load(bool now) {
+    {
+        std::lock_guard lock(mutex_);
+        load_serial_.fetch_add(1, std::memory_order_relaxed);
+        mem_delete(loaded_);
+        loaded_ = nullptr;
+        loading_ = true;
+        user_files_game_id(game_id_);
+    }
+    if (now) {
+        load_job(this);
+        take_loaded();
+        return;
+    }
+    if (!jobs_started_)
+        jobs_started_ = jobs_.start(1, 4);
+    jobs_.submit(group_, &load_job, this);
+}
+
+void Classes::load_job(void* self) {
+    auto& c = *static_cast<Classes*>(self);
+    char root[sizeof c.root_], id[sizeof c.game_id_];
+    uint64_t serial = 0;
+    {
+        std::lock_guard lock(c.mutex_);
+        serial = c.load_serial_.load(std::memory_order_relaxed);
+        std::memcpy(root, c.root_, sizeof root);
+        std::memcpy(id, c.game_id_, sizeof id);
+    }
+    RuleSet* set = mem_new<RuleSet>();
+    const bool ok = set && load_rules(root, id, *set, &c.load_serial_, serial);
+    {
+        std::lock_guard lock(c.mutex_);
+        if (c.load_serial_.load(std::memory_order_relaxed) == serial) {
+            c.loading_ = false;
+            if (ok) {
+                mem_delete(c.loaded_);
+                c.loaded_ = set;
+                set = nullptr;
+            }
+        }
+    }
+    mem_delete(set);
+}
+
+void Classes::take_loaded() {
+    RuleSet* set = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        set = loaded_;
+        loaded_ = nullptr;
+    }
+    if (!set)
+        return;
+    state_->rules = std::move(*set);
+    mem_delete(set);
+    rules_.store(static_cast<uint32_t>(state_->rules.names.size()), std::memory_order_relaxed);
+    bad_lines_.store(state_->rules.bad_lines, std::memory_order_relaxed);
+    // Each texture is named again at its next find, and matched against these rules.
+    g_generation.store(next_generation(), std::memory_order_release);
+}
+
+void Classes::start(Frame& f) {
+    state_ = mem_new<State>();
+    if (!state_) {
+        SL_WARN("render", "scene classes: memory ran out, so draws are not classed");
+        return;
+    }
+    {
+        std::lock_guard lock(g_snapshot_mutex);
+        g_snapshot.rows.reset();
+        if (!g_snapshot.rows.resize(f.draws.size()))
+            g_snapshot.rows.reset();
+        g_snapshot_valid = false;
+    }
+    g_reload.store(0, std::memory_order_relaxed);
+    g_generation.store(next_generation(), std::memory_order_release);
+    begin_load((g_wanted.load(std::memory_order_relaxed) & classes_want_goldens) != 0);
+}
+
+void Classes::stop(Resources& r, bool keep_mesh_data) {
+    {
+        std::lock_guard lock(mutex_);
+        load_serial_.fetch_add(1, std::memory_order_relaxed);
+        loading_ = false;
+    }
+    if (jobs_started_) {
+        jobs_.stop(); // a load stops at its next file
+        jobs_started_ = false;
+    }
+    {
+        std::lock_guard lock(mutex_);
+        mem_delete(loaded_);
+        loaded_ = nullptr;
+    }
+    mem_delete(state_);
+    state_ = nullptr;
+    g_generation.store(0, std::memory_order_release);
+    rules_.store(0, std::memory_order_relaxed);
+    bad_lines_.store(0, std::memory_order_relaxed);
+    r.meshes.for_each([&](uint32_t, Mesh& m) {
+        m.shapes.reset();
+        if (!keep_mesh_data)
+            m.data.reset();
+    });
+    r.textures.for_each([](uint32_t, Texture& t) {
+        t.class_name = 0;
+        t.rule = 0;
+        t.names_generation = 0;
+    });
+    std::lock_guard lock(g_snapshot_mutex);
+    g_snapshot.rows.reset();
+    g_snapshot.row_count = 0;
+    g_snapshot_valid = false;
+}
+
+void Classes::shutdown(Resources& r, bool keep_mesh_data) {
+    if (state_)
+        stop(r, keep_mesh_data);
+    frames_.store(0, std::memory_order_relaxed);
+    unshaped_.store(0, std::memory_order_relaxed);
+    named_.store(0, std::memory_order_relaxed);
+}
+
+void Classes::set_names(Texture& t, const char* const* names, uint32_t count) {
+    const uint32_t generation = g_generation.load(std::memory_order_relaxed);
+    if (!state_ || generation == 0 || !names)
+        return;
+    t.class_name = 0;
+    t.rule = 0;
+    t.names_generation = generation;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!names[i] || !names[i][0])
+            continue;
+        if (t.class_name == 0)
+            t.class_name = state_->intern(names[i]);
+        if (t.rule == 0)
+            if (const uint32_t rule = state_->rules.find(names[i]); rule != UINT32_MAX)
+                t.rule = rule + 1;
+    }
+    named_.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::string_view Classes::texture_name(const Texture& t) const {
+    if (!state_ || t.class_name == 0 || t.class_name > state_->name_chars.size())
+        return {};
+    return state_->name_chars.data() + (t.class_name - 1);
+}
+
+void Classes::stats(sl_render_stats& out) const {
+    out.classes_frames = frames_.load(std::memory_order_relaxed);
+    out.classes_unshaped = unshaped_.load(std::memory_order_relaxed);
+    out.classes_textures_named = named_.load(std::memory_order_relaxed);
+    out.classes_rules = rules_.load(std::memory_order_relaxed);
+    out.classes_bad_lines = bad_lines_.load(std::memory_order_relaxed);
+}
+
+void Classes::submit(Frame& f, Resources& r, bool keep_mesh_data) {
+    if (!classes_wanted()) {
+        if (state_)
+            stop(r, keep_mesh_data);
+        if (!f.classes.empty())
+            f.classes.reset(); // each frame slot's at its next submit
+        return;
+    }
+    if (!state_) {
+        start(f);
+        if (!state_)
+            return;
+    }
+    if (g_reload.exchange(0, std::memory_order_relaxed))
+        begin_load((g_wanted.load(std::memory_order_relaxed) & classes_want_goldens) != 0);
+    take_loaded();
+    if (f.classes.size() < f.draws.size() && !f.classes.resize(f.draws.size())) {
+        f.classes.reset();
+        return;
+    }
+    classify(f, r);
+    publish(f, r);
+    if (const uint32_t hidden = classes_hidden(); hidden != 0)
+        for (uint32_t i = 0; i < f.draw_count; ++i)
+            if (f.draw_ok[i] && (hidden >> f.classes[i].cls & 1u))
+                f.draw_ok[i] = 0;
+}
+
+void Classes::classify(Frame& f, Resources& r) {
+    State& s = *state_;
+    const uint64_t frame = ++s.frame;
+    const uint32_t generation = g_generation.load(std::memory_order_relaxed);
+    frames_.fetch_add(1, std::memory_order_relaxed);
+    s.unshaped = 0;
+
+    // Each view's camera, and whether it moved since the last frame.
+    if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) ||
+        !s.view_camera.resize(size_t{f.view_count} * 3))
+        return;
+    for (uint32_t v = 0; v < f.view_count; ++v) {
+        const sl_view_desc& view = f.views[v];
+        float camera[3];
+        camera_position(view.camera.view, camera);
+        std::memcpy(&s.view_camera[size_t{v} * 3], camera, sizeof camera);
+        s.view_cut[v] = f.cut[v];
+        s.view_moved[v] = 0;
+        const uint64_t key = view.id ? hash_combine(1, view.id) : hash_combine(2, v);
+        const auto entry = s.view_motions.try_emplace(key, ViewMotion{});
+        if (!entry.value)
+            continue;
+        ViewMotion& m = *entry.value;
+        s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
+        std::memcpy(m.camera, camera, sizeof camera);
+        m.seen = frame;
+    }
+
+    const auto first_xform = [&](const sl_draw_desc& d) -> const XformRecord* {
+        if (d.xform_count == 0 || !d.xforms || d.xforms[0].id < 1 || d.xforms[0].id > f.xform_count)
+            return nullptr;
+        return &f.xforms[d.xforms[0].id - 1];
+    };
+    const auto frame_mesh = [&](const sl_draw_desc& d) -> const sl_mesh_desc* {
+        return is_frame_mesh(d.mesh.id) && d.mesh.id <= f.mesh_count ? &f.mesh_descs[d.mesh.id - 1] : nullptr;
+    };
+
+    // The owners whose draws have joints or more than one transform: their every draw is a character's.
+    s.owners.clear();
+    for (uint32_t i = 0; i < f.draw_count; ++i) {
+        if (!f.draw_ok[i])
+            continue;
+        const sl_draw_desc& d = f.draws[i].desc;
+        const XformRecord* xf = first_xform(d);
+        const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
+        if (owner == 0)
+            continue;
+        const Mesh* mesh = is_frame_mesh(d.mesh.id) ? nullptr : r.mesh(d.mesh.id, f.serial);
+        if ((d.xform_count > 1 || (mesh && mesh->highest_joint > 0)) && !s.owners.push_back(owner))
+            break;
+    }
+    std::sort(s.owners.begin(), s.owners.end());
+    (void)s.owners.resize(static_cast<size_t>(std::unique(s.owners.begin(), s.owners.end()) - s.owners.begin()));
+
+    s.places.clear();
+    for (uint32_t i = 0; i < f.draw_count; ++i) {
+        DrawClass& out = f.classes[i];
+        out = DrawClass{};
+        if (!f.draw_ok[i]) {
+            out.reason = static_cast<uint8_t>(ClassReason::refused);
+            continue;
+        }
+        const sl_resolved_draw& rd = f.draws[i];
+        const sl_draw_desc& d = rd.desc;
+        const uint32_t v = rd.view.id - 1;
+        if (rd.view.id < 1 || rd.view.id > f.view_count) {
+            out.reason = static_cast<uint8_t>(ClassReason::refused);
+            continue;
+        }
+        const sl_view_desc& view = f.views[v];
+        const Material* material = r.material(d.material.id, f.serial);
+        const bool blended = material && material->blend != SL_BLEND_OPAQUE;
+        const bool no_depth_write = material && (material->flags & SL_MATERIAL_NO_DEPTH_WRITE);
+        const XformRecord* xf = first_xform(d);
+        const sl_mesh_desc* own = frame_mesh(d);
+        Mesh* mesh = own ? nullptr : live_mesh(r, d.mesh.id, f.serial);
+
+        // The draw's key, its place among the frame's draws of the same transform, mesh, range and material.
+        uint64_t key = hash_combine(xf ? xf->id : 0, own ? 0 : d.mesh.id);
+        key = hash_combine(key, uint64_t{d.range.first} << 32 | d.range.count);
+        key = hash_combine(key, d.material.id);
+        if (const auto place = s.places.try_emplace(key, 0u); place.value)
+            key = hash_combine(key, (*place.value)++);
+
+        // The transform's moves.
+        bool moved = false, ever = false, still = false;
+        bool tracked = false;
+        if (xf) {
+            const uint64_t motion_key = xf->id ? hash_combine(3, xf->id) : hash_combine(4, key);
+            const auto entry = s.motions.try_emplace(motion_key, Motion{});
+            if (entry.value) {
+                tracked = true;
+                Motion& m = *entry.value;
+                const float t[3] = {xf->world.m[0][3], xf->world.m[1][3], xf->world.m[2][3]};
+                const float* camera = &s.view_camera[size_t{v} * 3];
+                const float rel[3] = {t[0] - camera[0], t[1] - camera[1], t[2] - camera[2]};
+                if (m.seen != frame) {
+                    const bool previous = !entry.inserted && m.seen + 1 == frame;
+                    m.moved = previous && differs(t, m.t, 3, moved_distance);
+                    m.ever = !entry.inserted && (m.ever || m.moved);
+                    // A sky follows the camera: its place from the camera holds from where the count began, not
+                    // from the last tick, through ticks in which the camera and it both moved. A still draw holds
+                    // from tick to tick under a slow camera, and never moves.
+                    if (!previous || s.view_cut[v] || !holds(m.rel, rel)) {
+                        m.still = 0;
+                        std::memcpy(m.rel, rel, sizeof m.rel);
+                    } else if (s.view_moved[v] && m.moved && m.still < UINT16_MAX) {
+                        ++m.still;
+                    }
+                    std::memcpy(m.t, t, sizeof m.t);
+                    m.seen = frame;
+                }
+                moved = m.moved;
+                ever = m.ever;
+                still = m.still >= sky_ticks;
+            }
+        }
+
+        // Its texture matrices' moves.
+        bool scrolled = false;
+        for (uint32_t k = 0; k < d.texture_xform_count && d.texture_xforms; ++k) {
+            const uint32_t id = d.texture_xforms[k].id;
+            if (id < 1 || id > f.xform_count)
+                continue;
+            const XformRecord& rec = f.xforms[id - 1];
+            const uint64_t texture_key = rec.id ? hash_combine(5, rec.id) : hash_combine(hash_combine(6, key), k);
+            const auto entry = s.texture_motions.try_emplace(texture_key, TextureMotion{});
+            if (!entry.value)
+                continue;
+            TextureMotion& m = *entry.value;
+            if (m.seen != frame) {
+                const float* now = &rec.world.m[0][0];
+                m.moved = !entry.inserted && m.seen + 1 == frame && differs(now, m.m, 12, matrix_change);
+                std::memcpy(m.m, now, sizeof m.m);
+                m.seen = frame;
+            }
+            scrolled = scrolled || m.moved;
+        }
+
+        uint32_t cls = SL_DRAW_CLASS_UNKNOWN;
+        ClassReason reason = ClassReason::none;
+        uint32_t rule_index = UINT32_MAX;
+        const uint32_t column = anchor_column(raw(d.anchor));
+        // 1. HUD by the hardware model, which nothing overrides.
+        if (view.flags & SL_VIEW_2D) {
+            cls = SL_DRAW_CLASS_HUD, reason = ClassReason::view_2d;
+        } else if (orthographic(view.camera.projection)) {
+            cls = SL_DRAW_CLASS_HUD, reason = ClassReason::orthographic;
+        } else if (anchor_column(raw(view.anchor)) == SL_ANCHOR_STRETCH &&
+                   (column == SL_ANCHOR_LEFT || column == SL_ANCHOR_RIGHT)) {
+            cls = SL_DRAW_CLASS_HUD, reason = ClassReason::anchored;
+        }
+        // 2. A rule for one of its textures, by slot.
+        for (uint32_t t = 0; cls == SL_DRAW_CLASS_UNKNOWN && t < d.texture_count && d.textures; ++t) {
+            const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
+            if (texture && texture->rule && texture->names_generation == generation &&
+                texture->rule <= s.rules.rules.size()) {
+                rule_index = texture->rule - 1;
+                cls = s.rules.rules[rule_index].cls, reason = ClassReason::rule;
+            }
+        }
+        // 3. The kit's.
+        const uint32_t kit = raw(d.cls);
+        if (cls == SL_DRAW_CLASS_UNKNOWN && kit >= SL_DRAW_CLASS_WORLD && kit <= SL_DRAW_CLASS_HUD)
+            cls = kit, reason = ClassReason::kit;
+
+        // The range's shape, for the model and the flags.
+        MeshShape shape{};
+        if (cls != SL_DRAW_CLASS_HUD) {
+            if (own) {
+                shape = compute_shape(mesh_data(*own), d.range.first, d.range.count);
+            } else if (mesh && !mesh->data.empty()) {
+                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0};
+                auto* at = std::lower_bound(mesh->shapes.begin(), mesh->shapes.end(), probe, shape_before);
+                if (at != mesh->shapes.end() && at->first == probe.first && at->count == probe.count) {
+                    shape = *at;
+                } else {
+                    shape = compute_shape(mesh_data(*mesh), d.range.first, d.range.count);
+                    const size_t index = static_cast<size_t>(at - mesh->shapes.begin());
+                    if (mesh->shapes.push_back(shape))
+                        std::rotate(mesh->shapes.begin() + index, mesh->shapes.end() - 1, mesh->shapes.end());
+                }
+            } else {
+                ++s.unshaped;
+            }
+        }
+        const bool flat = shape.ok && shape.flat < flat_ratio;
+        const bool level = shape.ok && level_of(xf, shape.axis) > level_cosine;
+
+        // 4. The hardware model and analysis across ticks.
+        if (cls == SL_DRAW_CLASS_UNKNOWN) {
+            const uint32_t primitive = own ? raw(own->primitive) : mesh ? raw(mesh->primitive) : 0;
+            const uint32_t vertices = own ? own->vertex_count : mesh ? mesh->vertex_count : 0;
+            const bool ground = blended && no_depth_write && flat && level;
+            const uint8_t color_src = material ? material->blend_equation.color_src : 0;
+            const uint8_t color_dst = material ? material->blend_equation.color_dst : 0;
+            const bool reads_alpha =
+                material && material->blend == SL_BLEND_CUSTOM &&
+                (color_src == SL_BLEND_FACTOR_DST_ALPHA || color_src == SL_BLEND_FACTOR_INV_DST_ALPHA ||
+                 color_dst == SL_BLEND_FACTOR_DST_ALPHA || color_dst == SL_BLEND_FACTOR_INV_DST_ALPHA);
+            const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
+            if (blended && scrolled && !moved)
+                cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
+            else if (ground && material->depth_offset != 0.0f)
+                cls = SL_DRAW_CLASS_BLOB_SHADOW, reason = ClassReason::decal;
+            else if (ground && (material->flags & SL_MATERIAL_NO_COLOR_WRITE))
+                cls = SL_DRAW_CLASS_BLOB_SHADOW, reason = ClassReason::mask;
+            else if (ground && reads_alpha)
+                cls = SL_DRAW_CLASS_BLOB_SHADOW, reason = ClassReason::reads_alpha;
+            else if (ground && moved && vertices == 4)
+                cls = SL_DRAW_CLASS_BLOB_SHADOW, reason = ClassReason::moving_quad;
+            else if (blended && moved)
+                cls = SL_DRAW_CLASS_EFFECT, reason = ClassReason::moving;
+            else if (primitive == SL_PRIMITIVE_PARTICLES)
+                cls = SL_DRAW_CLASS_EFFECT, reason = ClassReason::particles;
+            else if (blended && own)
+                cls = SL_DRAW_CLASS_EFFECT, reason = ClassReason::frame_mesh;
+            else if (owner && std::binary_search(s.owners.begin(), s.owners.end(), owner))
+                cls = SL_DRAW_CLASS_CHARACTER, reason = ClassReason::skinned;
+            else if (still && no_depth_write)
+                cls = SL_DRAW_CLASS_SKY, reason = ClassReason::follows_camera;
+            else
+                cls = SL_DRAW_CLASS_WORLD, reason = ClassReason::world;
+        }
+
+        // The flags.
+        uint32_t flags = d.flags & SL_DRAW_ORDER_INDEPENDENT;
+        if (material && material->has_combiner)
+            for (uint32_t c = 0; c < material->combiner.channel_count && c < 2; ++c)
+                if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
+                    flags |= SL_DRAW_LIT;
+        const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
+        if (solid && !blended && !no_depth_write)
+            flags |= SL_DRAW_CASTS_SHADOWS;
+        if (solid || cls == SL_DRAW_CLASS_WATER)
+            flags |= SL_DRAW_RECEIVES_SHADOWS;
+        if (cls == SL_DRAW_CLASS_WATER && flat && level)
+            flags |= SL_DRAW_REFLECTIVE;
+        if (tracked ? !ever : !xf && !own)
+            flags |= SL_DRAW_STATIC;
+        if (rule_index != UINT32_MAX) {
+            const ClassRule& rule = s.rules.rules[rule_index];
+            flags = (flags | rule.add) & ~rule.remove;
+        }
+        out.cls = static_cast<uint8_t>(cls);
+        out.reason = static_cast<uint8_t>(reason);
+        out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
+        out.flags = flags;
+    }
+    unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);
+
+    if (frame % sweep_every == 0) {
+        sweep(s.motions, s.keys, frame);
+        sweep(s.texture_motions, s.keys, frame);
+        sweep(s.view_motions, s.keys, frame);
+    }
+}
+
+void Classes::publish(const Frame& f, const Resources& r) {
+    State& s = *state_;
+    std::unique_lock lock(g_snapshot_mutex, std::defer_lock);
+    if (g_wanted.load(std::memory_order_relaxed) & classes_want_goldens)
+        lock.lock();
+    else if (!lock.try_lock())
+        return; // the page is reading the last one
+    ClassesSnapshot& out = g_snapshot;
+    const uint32_t rows = std::min<uint32_t>(f.draw_count, static_cast<uint32_t>(out.rows.size()));
+    std::memset(out.counts, 0, sizeof out.counts);
+    s.unnamed.clear();
+    for (uint32_t i = 0; i < f.draw_count; ++i) {
+        const DrawClass& c = f.classes[i];
+        ++out.counts[c.cls < class_count ? c.cls : 0];
+        const sl_draw_desc& d = f.draws[i].desc;
+        const Texture* texture =
+            d.texture_count && d.textures ? r.texture(d.textures[0].texture.id, f.serial) : nullptr;
+        if (texture && texture->class_name == 0 && !s.unnamed.push_back(d.textures[0].texture.id))
+            s.unnamed.clear();
+        if (i >= rows)
+            continue;
+        ClassesRow& row = out.rows[i];
+        row.draw = i;
+        row.view = f.draws[i].view.id;
+        row.cls = c.cls;
+        row.reason = c.reason;
+        row.flags = c.flags;
+        copy_text(row.name, texture ? texture_name(*texture) : std::string_view());
+        row.rule[0] = '\0';
+        if (c.rule && c.rule <= s.rules.rules.size()) {
+            const ClassRule& rule = s.rules.rules[c.rule - 1];
+            std::snprintf(row.rule, sizeof row.rule, "%s:%u", s.rules.file(rule.file).data(), rule.line);
+        }
+    }
+    std::sort(s.unnamed.begin(), s.unnamed.end());
+    out.unnamed = static_cast<uint32_t>(std::unique(s.unnamed.begin(), s.unnamed.end()) - s.unnamed.begin());
+    out.row_count = rows;
+    out.unshaped = s.unshaped;
+    out.rules = rules_.load(std::memory_order_relaxed);
+    out.bad_lines = bad_lines_.load(std::memory_order_relaxed);
+    {
+        std::lock_guard load_lock(mutex_);
+        out.loading = loading_;
+    }
+    out.serial = f.serial;
+    g_snapshot_valid = true;
+}
+
+} // namespace sonar::render

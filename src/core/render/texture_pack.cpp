@@ -2,6 +2,7 @@
 
 #include "render/dds.hpp"
 #include "render/texture_levels.hpp"
+#include "render/user_files.hpp"
 
 #include "platform/platform.hpp"
 
@@ -21,25 +22,9 @@ namespace {
 
 std::atomic<uint32_t> g_generation{0};
 std::atomic<uint32_t> g_generations{0}; // the last generation given
-std::mutex g_id_mutex;
-char g_game_id[16] = {};
 
 constexpr char root[] = "user:textures";
-constexpr uint32_t max_depth = 32;
 constexpr uint32_t max_loaders = 2;
-constexpr uint64_t max_file_bytes = uint64_t{1} << 30;
-
-char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
-
-// Whether text ends in suffix, a lowercase one, in any case.
-bool ends_with_folded(std::string_view text, std::string_view suffix) {
-    if (text.size() < suffix.size())
-        return false;
-    for (size_t i = 0; i < suffix.size(); ++i)
-        if (lower(text[text.size() - suffix.size() + i]) != suffix[i])
-            return false;
-    return true;
-}
 
 // The GX format a pack name ends in (`_<format>`), 0 to 14; 255 for another ending.
 uint8_t name_gx_format(std::string_view name) {
@@ -62,99 +47,6 @@ uint32_t next_generation() {
     return generation;
 }
 
-// A directory's names, as sl_fs_list gives them, in byte order, kept until the walk has called fs again.
-struct Listing {
-    Vector<char> chars;
-    Vector<uint32_t> names; // offsets of NUL-terminated names in chars
-    Vector<uint8_t> directories;
-    bool failed = false;
-
-    static int visit(void* user, const char* name, int is_directory) {
-        auto& self = *static_cast<Listing*>(user);
-        const size_t length = std::strlen(name);
-        const size_t at = self.chars.size();
-        if (!self.chars.resize(at + length + 1) || !self.names.push_back(static_cast<uint32_t>(at)) ||
-            !self.directories.push_back(is_directory ? 1 : 0)) {
-            self.failed = true;
-            return 1; // stop
-        }
-        std::memcpy(self.chars.data() + at, name, length + 1);
-        return 0;
-    }
-};
-
-// What a walk of user:textures finds: every file whose name ends in .dds, .png or .txt, in any case, its path from
-// the root NUL-terminated in chars.
-struct Walk {
-    Vector<char> chars;
-    Vector<uint32_t> files;
-    const std::atomic<uint64_t>* serial;
-    uint64_t wanted;
-
-    bool stopped() const { return serial->load(std::memory_order_relaxed) != wanted; }
-
-    // path holds the directory, size bytes of it; root_size of them are the root's. False when stopped or memory
-    // ran out.
-    bool directory(char* path, size_t size, size_t root_size, uint32_t depth) {
-        Listing listing;
-        if (sl_fs_list(path, &Listing::visit, &listing) != SL_OK)
-            return true; // nothing there to read
-        if (listing.failed)
-            return false;
-        for (size_t i = 0; i < listing.names.size(); ++i) {
-            if (stopped())
-                return false;
-            const char* name = listing.chars.data() + listing.names[i];
-            const size_t length = std::strlen(name);
-            if (size + 1 + length >= SL_FS_MAX_PATH)
-                continue;
-            path[size] = '/';
-            std::memcpy(path + size + 1, name, length + 1);
-            bool ok = true;
-            if (listing.directories[i]) {
-                if (depth < max_depth)
-                    ok = directory(path, size + 1 + length, root_size, depth + 1);
-            } else if (const std::string_view n(name, length);
-                       ends_with_folded(n, ".dds") || ends_with_folded(n, ".png") || ends_with_folded(n, ".txt")) {
-                const size_t rel = root_size + 1, rel_size = size + 1 + length - rel;
-                const size_t at = chars.size();
-                ok = chars.resize(at + rel_size + 1) && files.push_back(static_cast<uint32_t>(at));
-                if (ok)
-                    std::memcpy(chars.data() + at, path + rel, rel_size + 1);
-            }
-            path[size] = '\0';
-            if (!ok)
-                return false;
-        }
-        return true;
-    }
-
-    std::string_view file(uint32_t i) const { return chars.data() + files[i]; }
-};
-
-bool read_file(const char* path, Vector<uint8_t>& out, const char** why) {
-    sl_file file{};
-    if (sl_fs_open(path, 0, &file) != SL_OK) {
-        *why = "it cannot be opened";
-        return false;
-    }
-    uint64_t size = 0;
-    size_t read = 0;
-    bool ok = sl_fs_size(file, &size) == SL_OK;
-    if (ok && size > max_file_bytes) {
-        *why = "it is larger than 1 GiB";
-        ok = false;
-    } else if (ok && !out.resize(static_cast<size_t>(size))) {
-        *why = "memory ran out";
-        ok = false;
-    } else if (ok && (sl_fs_read(file, 0, out.data(), out.size(), &read) != SL_OK || read != out.size())) {
-        *why = "it cannot be read";
-        ok = false;
-    }
-    (void)sl_fs_close(file);
-    return ok;
-}
-
 const char* format_name(sl_texture_format format) {
     switch (format) {
     case SL_TEXTURE_RGBA8: return "RGBA8";
@@ -167,23 +59,6 @@ const char* format_name(sl_texture_format format) {
 }
 
 } // namespace
-
-bool texture_pack_set_game_id(const char* id) {
-    std::lock_guard lock(g_id_mutex);
-    std::memset(g_game_id, 0, sizeof g_game_id);
-    if (!id)
-        return true;
-    size_t size = 0;
-    for (; size < sizeof g_game_id && id[size]; ++size) {
-        const char c = id[size];
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))
-            return false;
-    }
-    if (size == 0 || size == sizeof g_game_id)
-        return false;
-    std::memcpy(g_game_id, id, size);
-    return true;
-}
 
 uint32_t texture_pack_generation() { return g_generation.load(std::memory_order_acquire); }
 
@@ -222,10 +97,8 @@ void TexturePacks::set(bool on) {
         index_ = nullptr;
         g_generation.store(0, std::memory_order_release);
         files_.store(0, std::memory_order_relaxed);
-        if (on) {
-            std::lock_guard id_lock(g_id_mutex);
-            std::memcpy(game_id_, g_game_id, sizeof game_id_);
-        }
+        if (on)
+            user_files_game_id(game_id_);
     }
     mem_delete(old);
     if (!on)
@@ -263,12 +136,13 @@ void TexturePacks::build_index() {
     const std::string_view game(id), game3 = game.substr(0, 3);
 
     // Every pack file and marker under the root.
-    Walk walk;
+    static constexpr std::string_view suffixes[] = {".dds", ".png", ".txt"};
+    UserWalk walk;
+    walk.suffixes = suffixes;
+    walk.suffix_count = 3;
     walk.serial = &index_serial_;
     walk.wanted = serial;
-    char path[SL_FS_MAX_PATH];
-    std::memcpy(path, root, sizeof root);
-    if (!walk.directory(path, sizeof root - 1, sizeof root - 1, 0)) {
+    if (!walk.walk(root)) {
         if (!walk.stopped())
             SL_WARN("render", "texture packs: memory ran out while indexing %s", root);
         return;
@@ -312,9 +186,7 @@ void TexturePacks::build_index() {
 
     // Each folder's pack files, in the byte order of their paths: tex1_ names, without the extension and without
     // their last _arb, which marks them.
-    std::sort(walk.files.begin(), walk.files.end(), [&](uint32_t a, uint32_t b) {
-        return std::string_view(walk.chars.data() + a) < std::string_view(walk.chars.data() + b);
-    });
+    walk.sort();
     Index* index = mem_new<Index>();
     if (!index)
         return;
@@ -534,7 +406,7 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
 
     // Its own levels: a DDS file's, as its header counts them, or a PNG file's one.
     const auto read_level = [&](const char* at, bool mip, DdsLevels* into) {
-        if (!read_file(at, bytes, &why))
+        if (!read_user_file(at, bytes, &why))
             return false;
         if (dds)
             return read_dds(bytes.data(), bytes.size(), mip, into, &why);

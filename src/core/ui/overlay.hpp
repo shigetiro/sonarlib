@@ -11,6 +11,9 @@
 // Memory. ImGui allocates through sl_mem. Its buffers and the overlay's own reach their size within the first
 // frames each page shows, after which a frame allocates nothing; the save manager allocates when it refreshes.
 //
+// Classes. The Classes page wants the scene's classes found (render/classes.hpp) only while it shows: from the
+// first frame it draws until the first it does not, the overlay is hidden or the overlay stops.
+//
 // The methods are the C API's functions without the sl_ui_ prefix, with its arguments, results and threads.
 #pragma once
 
@@ -54,10 +57,12 @@ class Overlay {
     void set_renderer(Renderer* renderer);
     Renderer* renderer() const { return renderer_; }
     void set_stats_source(StatsSource* source) { stats_ = source ? source : &live_stats(); }
+    // Replaces the Classes page's source, the old one no longer wanting classes; nullptr restores the live one.
+    void set_classes_source(ClassesSource* source);
     const UiDrawData& draw_data() const { return draw_; }
 
   private:
-    enum class Kind : uint8_t { settings, stats, saves, items, custom };
+    enum class Kind : uint8_t { settings, stats, classes, saves, items, custom };
 
     struct Item {
         sl_ui_item_type type = SL_UI_ITEM_TEXT;
@@ -85,6 +90,9 @@ class Overlay {
     void send_texture(ImTextureData& texture, bool whole);
     void destroy_textures();
     bool flatten();
+    void want_classes(bool on);
+    static const char* get_clipboard(ImGuiContext* context);
+    static void set_clipboard(ImGuiContext* context, const char* text);
 
     ImGuiContext* context_ = nullptr;
     uint32_t toggle_key_ = 0; // 0: none
@@ -104,8 +112,13 @@ class Overlay {
     SettingWidgets widgets_;
     SettingsPage settings_page_;
     StatsPage stats_page_;
+    ClassesPage classes_page_;
     SavesPage saves_page_;
     StatsSource* stats_ = &live_stats();
+    ClassesSource* classes_ = &live_classes();
+    bool classes_wanted_ = false; // classes_ was told the page wants classes
+    bool classes_shown_ = false;  // the Classes page showed in this frame's build
+    char clipboard_[1024] = {};   // the text copied or pasted last, cut to fit
     sl_window window_{0};
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
     bool has_snaps_ = false;

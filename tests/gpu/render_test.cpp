@@ -18,6 +18,7 @@
 // clears on the drawn region's pixels, copies and motion vectors read from it, and dynamic resolution's clock
 // lowering it for a target the presents miss and raising it back. Needs a GPU, and for dynamic resolution one
 // whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's do.
+// A frame with HUD hidden is the frame drawn without its HUD draws, and hashes as the frame shown.
 #include <sonar/base/endian.h>
 #include <sonar/base/hash.h>
 #include <sonar/base/log.h>
@@ -1345,6 +1346,58 @@ sl_view_desc anchored(sl_anchor anchor, sl_viewport viewport, sl_vec4 clear) {
 }
 
 } // namespace
+
+TEST_CASE("gpu render: a frame with HUD hidden is the same frame drawn without its HUD draws, and hashes as shown") {
+    Library lib;
+    // At z -1 under a perspective projection whose w is -z, clip coordinates are the positions; the world view's
+    // projection must be one, as an orthographic projection's draws are HUD.
+    const sl_mesh world = quad(-0.75f, -0.75f, 0.25f, 0.25f, -1.0f);
+    const sl_mesh hud = quad(-0.25f, -0.25f, 0.75f, 0.75f, 0.5f);
+    const sl_material opaque = material();
+    const sl_mesh cover = fullscreen();
+    const sl_material blended = material(SL_BLEND_ALPHA);
+    // A view of the world, then the game's 2D over it: its draws are HUD (SL_VIEW_2D).
+    const auto present_scene = [&](bool with_hud) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc world_desc = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0, 0, 0.5f, 1});
+        world_desc.camera.projection.m[2][2] = 0.0f;
+        world_desc.camera.projection.m[2][3] = 0.5f;
+        world_desc.camera.projection.m[3][2] = -1.0f;
+        world_desc.camera.projection.m[3][3] = 0.0f;
+        const sl_view_desc hud_desc = view(SL_VIEW_2D | SL_VIEW_CLEAR_DEPTH);
+        const sl_view w = sl_frame_view(frame, &world_desc);
+        const sl_view h = sl_frame_view(frame, &hud_desc);
+        draw(frame, w, {world, opaque, {1, 0, 0, 1}});
+        if (with_hud) {
+            draw(frame, h, {hud, opaque, {0, 1, 0, 1}});
+            draw(frame, h, {cover, blended, {1, 1, 1, 0.5f}});
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        return sl_render_frame_hash();
+    };
+
+    const uint64_t shown_hash = present_scene(true);
+    const Target shown;
+    const uint64_t without_hash = present_scene(false);
+    const Target without;
+    CHECK(shown.bytes() != without.bytes());
+    CHECK(shown_hash != without_hash);
+
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
+    CHECK_EQ(present_scene(true), shown_hash);
+    const Target hidden;
+    CHECK(hidden.bytes() == without.bytes());
+    CHECK_PIXEL(hidden, 16, 48, 255, 0, 0, 255); // the world's quad, alone
+    CHECK_PIXEL(hidden, 56, 8, 0, 0, 128, 255);  // the world view's clear
+
+    // Shown again from the next frame.
+    sl_render_set_hidden_classes(0);
+    CHECK_EQ(present_scene(true), shown_hash);
+    const Target again;
+    CHECK(again.bytes() == shown.bytes());
+}
 
 TEST_CASE("gpu render: on a wider display each view takes its anchor's place, at its size") {
     Library lib;

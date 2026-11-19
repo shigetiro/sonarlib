@@ -47,6 +47,7 @@ add_library(sonar_core STATIC
     os/time.cpp
     render/buffer_ranges.cpp
     render/capture.cpp
+    render/classes.cpp
     render/dds.cpp
     render/material_cache.cpp
     render/null_sink.cpp
@@ -57,6 +58,7 @@ add_library(sonar_core STATIC
     render/texture_convert.cpp
     render/texture_levels.cpp
     render/texture_pack.cpp
+    render/user_files.cpp
     runtime/init.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp
@@ -96,6 +98,7 @@ sl_target_defaults(sonar_core)
 # ui: the overlay (include/sonar/ui.h), over Dear ImGui (cmake/SonarImgui.cmake).
 if(SONAR_WITH_UI)
     target_sources(sonar_core PRIVATE
+        ui/classes_page.cpp
         ui/overlay.cpp
         ui/saves_page.cpp
         ui/settings_page.cpp

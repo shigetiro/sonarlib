@@ -112,6 +112,14 @@ bool ui_set_stats_source(ui::StatsSource* source) {
     return true;
 }
 
+bool ui_set_classes_source(ui::ClassesSource* source) {
+    Use u;
+    if (!u)
+        return false;
+    u->set_classes_source(source);
+    return true;
+}
+
 ui::UiDrawData ui_draw_data() {
     Use u;
     return u ? u->draw_data() : ui::UiDrawData{};

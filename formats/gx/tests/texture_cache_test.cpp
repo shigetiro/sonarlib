@@ -1,8 +1,9 @@
 // GX textures as native textures: the samplers GX's sampling maps to, one native texture per content of a texture's
 // levels and palette, the levels a texture takes, the hashed call's texture the plain call's, and textures released
 // after 30 frames unfound, found again by either call after others are released; and Dolphin's texture pack names, and
-// textures given a pack's entries, at their make or when found again. Native textures are made through the null
-// sink's render module.
+// textures given a pack's entries, at their make or when found again; and textures given their names while the scene's
+// classes are wanted, at their make or when found again. Native textures are made through the null sink's render
+// module.
 #include "pack_name.hpp"
 
 #include <sonar/base/hash.h>
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -115,6 +117,50 @@ void submit() {
     REQUIRE(f);
     REQUIRE_EQ(sl_frame_submit(f), SL_OK);
 }
+
+// Turns the texture packs on and waits for their index.
+void packs_on() {
+    REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(sl_texture_pack_generation() != 0);
+}
+
+// Shows every class at a case's end, however it ends: the hidden classes, and with them the classes wanted, are the
+// process's.
+class ShowAll {
+  public:
+    ShowAll() = default;
+    ~ShowAll() { sl_render_set_hidden_classes(0); }
+    ShowAll(const ShowAll&) = delete;
+    ShowAll& operator=(const ShowAll&) = delete;
+};
+
+// Hides the HUD, so the scene's classes are wanted, and submits frames until the rule files' rules are loaded: the
+// names generation then, not 0.
+uint32_t classes_on(uint32_t rules) {
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (stats().classes_rules != rules && std::chrono::steady_clock::now() < deadline) {
+        submit();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_EQ(stats().classes_rules, rules);
+    const uint32_t generation = sl_texture_names_generation();
+    REQUIRE(generation != 0);
+    return generation;
+}
+
+// Shows every class: from the next frame submitted, classes are not wanted.
+void classes_off() {
+    sl_render_set_hidden_classes(0);
+    submit();
+    REQUIRE_EQ(sl_texture_names_generation(), 0u);
+}
+
+// The textures given names (sl_texture_set_names) since sl_init.
+uint64_t named() { return stats().classes_textures_named; }
 
 } // namespace
 
@@ -595,13 +641,6 @@ TEST_CASE("gx texture cache: while a pack is in use, a texture is made with its 
         }
         return stats().pack_textures_replaced;
     };
-    const auto packs_on = [] {
-        REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        REQUIRE(sl_texture_pack_generation() != 0);
-    };
 
     // Packs off: the cache asks for nothing.
     const sl_texture before = sl_gx_texture_cache_get(cache, &t, 1);
@@ -649,6 +688,176 @@ TEST_CASE("gx texture cache: while a pack is in use, a texture is made with its 
     CHECK_EQ(stats().pack_textures_made, 5u);
     CHECK_EQ(stats().pack_textures_found, 4u);
     CHECK_EQ(replaced(4), 4u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gx_texture_cache_destroy(cache);
+}
+
+TEST_CASE("gx texture cache: a texture is named at its make only while the names generation is not 0, and every "
+          "texture again at its next find after the generation changes, keeping its handle") {
+    const sonar::test::TempDir dir("gx_texture_names");
+    const std::string root = dir.str();
+    const std::vector<uint8_t> a = pattern(32), b = pattern(33), c = pattern(34), d = pattern(35);
+    const sl_gx_texture t = i8(a.data(), 5, 3), u = i8(b.data() + 1, 5, 3), w = i8(c.data() + 2, 5, 3),
+                        x = i8(d.data() + 3, 5, 3);
+    // Two rules: t's first name and w's.
+    sonar::test::write_host_file(dir / "classes/GAFE01/town.txt", std::string(names_of(t).names[0]) + " hud\n" +
+                                                                      names_of(w).names[0] + " world +static\n");
+    // A CI8 texture whose indices pass its palette: it has no names.
+    const std::vector<uint8_t> indices(32, 0x18), entries = palette(0x10);
+    sl_gx_texture ci{};
+    ci.format = SL_GX_TF_CI8;
+    ci.width = 8;
+    ci.height = 4;
+    ci.data = indices.data();
+    ci.size = indices.size();
+    ci.tlut = entries.data();
+    ci.tlut_format = SL_GX_TL_RGB5A3;
+    ci.tlut_count = 0x10;
+    sonar::gx::PackNames none{};
+    REQUIRE(!sonar::gx::pack_names(ci, false, &none));
+
+    Library library("GAFE01", root.c_str());
+    const ShowAll show_all;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    const auto get = [&](const sl_gx_texture& each) { return sl_gx_texture_cache_get(cache, &each, 1); };
+
+    // Classes not wanted, then wanted but not started by a frame: the generation is 0, and nothing is named.
+    const sl_texture first = get(t);
+    REQUIRE(first.id != 0);
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
+    CHECK_EQ(sl_texture_names_generation(), 0u);
+    const sl_texture second = get(u);
+    REQUIRE(second.id != 0);
+    CHECK_EQ(named(), 0u);
+
+    // Started, the rules loaded: a texture made before is found as it is until the cache's frame; one made now is
+    // named at its make, unless it has no names.
+    const uint32_t generation = classes_on(2);
+    CHECK_EQ(get(t).id, first.id);
+    CHECK_EQ(named(), 0u);
+    const sl_texture third = get(w);
+    REQUIRE(third.id != 0);
+    CHECK_EQ(named(), 1u);
+    const sl_texture unnamed = get(ci);
+    REQUIRE(unnamed.id != 0);
+    CHECK_EQ(named(), 1u);
+
+    // After the cache's frame each texture made before is named at its next find, once, keeping its handle; the one
+    // named in this generation is not named again.
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(get(t).id, first.id);
+    CHECK_EQ(named(), 2u);
+    CHECK_EQ(get(u).id, second.id);
+    CHECK_EQ(named(), 3u);
+    CHECK_EQ(get(w).id, third.id);
+    CHECK_EQ(get(ci).id, unnamed.id);
+    CHECK_EQ(get(t).id, first.id);
+    CHECK_EQ(named(), 3u);
+    // Later frames name nothing.
+    for (int i = 0; i < 2; ++i) {
+        submit();
+        sl_gx_texture_cache_frame(cache);
+        for (const sl_gx_texture* each : std::initializer_list<const sl_gx_texture*>{&t, &u, &w, &ci})
+            CHECK(get(*each).id != 0);
+    }
+    CHECK_EQ(named(), 3u);
+    CHECK_EQ(sl_texture_names_generation(), generation);
+
+    // Not wanted: a texture made now is not named, nor any found again after the cache's frame.
+    classes_off();
+    const sl_texture fourth = get(x);
+    REQUIRE(fourth.id != 0);
+    sl_gx_texture_cache_frame(cache);
+    for (const sl_gx_texture* each : std::initializer_list<const sl_gx_texture*>{&t, &u, &w, &x, &ci})
+        CHECK(get(*each).id != 0);
+    CHECK_EQ(named(), 3u);
+
+    // Wanted again, under a new generation: every texture with names is named again at its next find, with its
+    // handle.
+    const uint32_t again = classes_on(2);
+    CHECK(again != generation);
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(get(t).id, first.id);
+    CHECK_EQ(get(u).id, second.id);
+    CHECK_EQ(get(w).id, third.id);
+    CHECK_EQ(get(x).id, fourth.id);
+    CHECK_EQ(get(ci).id, unnamed.id);
+    CHECK_EQ(named(), 7u);
+    CHECK_EQ(kept(), 5u);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gx_texture_cache_destroy(cache);
+}
+
+TEST_CASE("gx texture cache: a texture found again is looked up in the packs only when their generation changed, and "
+          "named only when the names generation did") {
+    const sonar::test::TempDir dir("gx_texture_packs_names");
+    const std::string root = dir.str();
+    const std::vector<uint8_t> a = pattern(32), c = pattern(34);
+    const sl_gx_texture t = i8(a.data(), 5, 3), w = i8(c.data() + 2, 5, 3);
+    const std::string name = names_of(t).names[0];
+    sonar::test::write_host_file(dir / ("textures/GAFE01/" + name + ".dds").c_str(), sonar::test::rgba_dds(20, 12));
+    sonar::test::write_host_file(dir / "classes/GAFE01/town.txt", name + " hud\n");
+    Library library("GAFE01", root.c_str());
+    const ShowAll show_all;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    const auto get = [&](const sl_gx_texture& each) { return sl_gx_texture_cache_get(cache, &each, 1); };
+    const auto looked_up = [] { return stats().pack_textures_made; };
+
+    // Packs in use, classes not wanted: looked up at its make, and not named.
+    packs_on();
+    sl_gx_texture_cache_frame(cache);
+    const sl_texture made = get(t);
+    REQUIRE(made.id != 0);
+    CHECK_EQ(looked_up(), 1u);
+    CHECK_EQ(stats().pack_textures_found, 1u);
+    CHECK_EQ(named(), 0u);
+
+    // The names generation alone changes: found again after the cache's frame, it is named, and not looked up.
+    classes_on(1);
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(get(t).id, made.id);
+    CHECK_EQ(named(), 1u);
+    CHECK_EQ(looked_up(), 1u);
+
+    // The packs alone change, off and on again before the cache's frame: found again, it is looked up, and not named.
+    REQUIRE_EQ(sl_render_set_texture_packs(0), SL_OK);
+    packs_on();
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(get(t).id, made.id);
+    CHECK_EQ(looked_up(), 2u);
+    CHECK_EQ(stats().pack_textures_found, 2u);
+    CHECK_EQ(named(), 1u);
+
+    // Both change before the cache's frame: a texture made then is looked up and named at its make, and found again
+    // after the frame neither again; the one made before is, once each.
+    REQUIRE_EQ(sl_render_set_texture_packs(0), SL_OK);
+    packs_on();
+    classes_off();
+    classes_on(1);
+    CHECK_EQ(get(t).id, made.id); // as it is until the cache's frame
+    CHECK_EQ(looked_up(), 2u);
+    CHECK_EQ(named(), 1u);
+    const sl_texture other = get(w);
+    REQUIRE(other.id != 0);
+    CHECK_EQ(looked_up(), 3u);
+    CHECK_EQ(named(), 2u);
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(get(w).id, other.id);
+    CHECK_EQ(looked_up(), 3u);
+    CHECK_EQ(named(), 2u);
+    CHECK_EQ(get(t).id, made.id);
+    CHECK_EQ(looked_up(), 4u);
+    CHECK_EQ(stats().pack_textures_found, 3u);
+    CHECK_EQ(named(), 3u);
+    // Later frames: neither again.
+    submit();
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(get(t).id, made.id);
+    CHECK_EQ(get(w).id, other.id);
+    CHECK_EQ(looked_up(), 4u);
+    CHECK_EQ(named(), 3u);
     CHECK_EQ(stats().problems, 0u);
     sl_gx_texture_cache_destroy(cache);
 }

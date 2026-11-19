@@ -1,6 +1,7 @@
 // The overlay: ImGui's context, input, frames, textures and draw data (ui/overlay.hpp).
 #include "ui/overlay.hpp"
 
+#include "platform/platform.hpp"
 #include "render/render.hpp"
 
 #include <sonar/base/memory.hpp>
@@ -170,6 +171,7 @@ void set_generation(ImTextureData& texture, uint32_t value) {
 } // namespace
 
 Overlay::~Overlay() {
+    want_classes(false);
     if (context_) {
         ImGuiContext* previous = ImGui::GetCurrentContext();
         ImGui::SetCurrentContext(context_);
@@ -207,6 +209,11 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         if (!io.Fonts->AddFontDefault())
             return SL_ERROR_OUT_OF_MEMORY;
         ImGui::StyleColorsDark();
+        // Copies go to the system's clipboard where there is one, and stay in the overlay's own for its pastes.
+        ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+        platform_io.Platform_ClipboardUserData = this;
+        platform_io.Platform_GetClipboardTextFn = get_clipboard;
+        platform_io.Platform_SetClipboardTextFn = set_clipboard;
         // ImGui's input queues, sized for a burst of events between frames, so routing them does not allocate.
         context_->InputEventsQueue.reserve(input_queue_capacity);
         context_->InputEventsTrail.reserve(input_queue_capacity);
@@ -216,6 +223,8 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     sl_result result = add(Kind::settings, "Settings", &page);
     if (result == SL_OK)
         result = add(Kind::stats, "Statistics", &page);
+    if (result == SL_OK)
+        result = add(Kind::classes, "Classes", &page);
     if (result == SL_OK)
         result = add(Kind::saves, "Saves", &page);
     return result;
@@ -228,8 +237,10 @@ void Overlay::set_visible(bool visible) {
         return;
     visible_ = visible;
     want_mouse_ = false;
-    if (!visible)
+    if (!visible) {
+        want_classes(false);
         return;
+    }
     // ImGui saw nothing while hidden: forget what it held, then tell it what is held now.
     Current current(context_);
     ImGuiIO& io = ImGui::GetIO();
@@ -384,8 +395,10 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     if (visible_) {
         Current current(context_);
         building_ = true;
+        classes_shown_ = false;
         build(desc);
         building_ = false;
+        want_classes(visible_ && classes_shown_); // its page did not show: classes are found no more for it
         update_textures();
         if (!flatten()) {
             draw_ = UiDrawData{};
@@ -450,6 +463,11 @@ void Overlay::draw_page(Page& page) {
     switch (page.kind) {
     case Kind::settings: settings_page_.draw(widgets_); break;
     case Kind::stats: stats_page_.draw(*stats_, window_, has_snaps_ ? snap_counts_ : nullptr); break;
+    case Kind::classes:
+        classes_shown_ = true;
+        want_classes(true);
+        classes_page_.draw(*classes_);
+        break;
     case Kind::saves: saves_page_.draw(opened); break;
     case Kind::items: {
         const uint32_t count = sl_settings_count();
@@ -482,6 +500,32 @@ void Overlay::draw_page(Page& page) {
         ImGui::PopID();
         break;
     }
+}
+
+// ---- Classes and the clipboard ----
+
+void Overlay::want_classes(bool on) {
+    if (on != classes_wanted_) {
+        classes_wanted_ = on;
+        classes_->want(on);
+    }
+}
+
+void Overlay::set_classes_source(ClassesSource* source) {
+    want_classes(false); // the next frame the page shows wants them from the new source
+    classes_ = source ? source : &live_classes();
+}
+
+const char* Overlay::get_clipboard(ImGuiContext* context) {
+    Overlay& self = *static_cast<Overlay*>(context->PlatformIO.Platform_ClipboardUserData);
+    (void)platform::clipboard_text(self.clipboard_, sizeof self.clipboard_); // else the overlay's own
+    return self.clipboard_;
+}
+
+void Overlay::set_clipboard(ImGuiContext* context, const char* text) {
+    Overlay& self = *static_cast<Overlay*>(context->PlatformIO.Platform_ClipboardUserData);
+    std::snprintf(self.clipboard_, sizeof self.clipboard_, "%s", text ? text : "");
+    (void)platform::set_clipboard_text(self.clipboard_);
 }
 
 // ---- Pages ----

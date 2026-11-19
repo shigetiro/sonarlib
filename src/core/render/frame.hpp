@@ -92,6 +92,15 @@ struct InstanceKey {
     uint32_t repeated; // 1: the id is given to more than one instance of the frame, so it matches nothing
 };
 
+// A draw's class as the scene's classes found it (classes.hpp), while they are wanted.
+struct DrawClass {
+    uint8_t cls;    // sl_draw_class
+    uint8_t reason; // ClassReason
+    uint16_t pad;
+    uint32_t flags; // SL_DRAW_*: STATIC to REFLECTIVE found, ORDER_INDEPENDENT the draw's
+    uint32_t rule;  // the rule's index + 1 in the rules loaded; 0: none
+};
+
 } // namespace sonar::render
 
 struct sl_frame {
@@ -183,6 +192,9 @@ struct sl_frame {
     sonar::Vector<uint32_t> view_first;
     sonar::Vector<sonar::render::IdIndex> draw_keys; // while ordering: each draw's sort key
     sonar::Vector<uint8_t> draw_ok; // per draw, from the sink: its mesh, material, textures and range passed the checks
+    // Per draw while the scene's classes are wanted, after the sink's checks: their class, flags and reason (the
+    // draws of a hidden class then refused in draw_ok); empty, its memory freed, while they are not.
+    sonar::Vector<sonar::render::DrawClass> classes;
     sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;

@@ -9,11 +9,14 @@
 #include "runtime/window.hpp"
 
 #include <sonar/base/alloc.h>
+#include <sonar/base/log.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/render_capture.h>
+#include <sonar/settings.h>
 
 #include <atomic>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 namespace sonar {
@@ -72,6 +75,54 @@ class Use {
     Renderer* renderer_ = nullptr;
     bool counted_ = false;
 };
+
+// sonar.video.hidden_classes (render.h, sl_render_set_hidden_classes), looked up by key at each use: sl_shutdown
+// forgets settings.
+constexpr const char* hidden_classes_key = "sonar.video.hidden_classes";
+
+void apply_hidden_classes(sl_setting setting) {
+    char names[256];
+    size_t length = 0;
+    if (sl_settings_get_string(setting, names, sizeof names, &length) != SL_OK) {
+        SL_WARN("render", "%s is longer than %zu characters, so it is ignored", hidden_classes_key, sizeof names - 1);
+        return;
+    }
+    render::classes_set_hidden(render::classes_parse_hidden(std::string_view(names, length)));
+}
+
+void hidden_classes_watch(void*, sl_setting setting) {
+    if (setting.id == sl_settings_find(hidden_classes_key).id)
+        apply_hidden_classes(setting);
+}
+
+// Registers the setting once and installs its watch; applies it now only when it names classes, so a mask
+// sl_render_set_hidden_classes set before stays. A failure is logged and leaves the renderer as it is. Main thread.
+void bind_hidden_classes() {
+    if (!sl_settings_find(hidden_classes_key).id) {
+        sl_setting_desc desc{};
+        desc.key = hidden_classes_key;
+        desc.type = SL_SETTING_STRING;
+        desc.apply = SL_SETTING_APPLY_NOW;
+        desc.flags = SL_SETTING_HIDDEN | SL_SETTING_TRANSIENT;
+        desc.label = "Hidden classes";
+        desc.help = "Classes of draws not drawn, by name: hud,blob_shadow";
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK) {
+            SL_WARN("render", "%s cannot be registered (%d)", hidden_classes_key, static_cast<int>(result));
+            return;
+        }
+    }
+    // Taken out and put back, the watch is installed once across inits.
+    (void)sl_settings_remove_watch(hidden_classes_watch, nullptr);
+    if (sl_settings_add_watch(hidden_classes_watch, nullptr) != SL_OK)
+        SL_WARN("render", "%s's watch cannot be installed, so changes to it are not applied", hidden_classes_key);
+    const sl_setting setting = sl_settings_find(hidden_classes_key);
+    char first = '\0';
+    size_t length = 0;
+    (void)sl_settings_get_string(setting, &first, 1, &length);
+    if (length != 0)
+        apply_hidden_classes(setting);
+}
 
 } // namespace
 
@@ -168,6 +219,7 @@ sl_result sl_render_init(const sl_render_desc* desc) {
     }
     window_frames_start();
     s.instance.store(renderer);
+    bind_hidden_classes();
     return SL_OK;
 }
 
@@ -508,6 +560,17 @@ void sl_texture_set_pack(sl_texture texture, uint64_t pack) {
 }
 
 uint32_t sl_texture_pack_generation(void) { return render::texture_pack_generation(); }
+
+void sl_texture_set_names(sl_texture texture, const char* const* names, uint32_t count) {
+    if (!names || render::classes_names_generation() == 0)
+        return;
+    if (Use r; r)
+        r->texture_set_names(texture, names, count);
+}
+
+uint32_t sl_texture_names_generation(void) { return render::classes_names_generation(); }
+
+void sl_render_set_hidden_classes(uint32_t mask) { render::classes_set_hidden(mask); }
 
 sl_result sl_render_set_shader_wait(int on) {
     Use r;

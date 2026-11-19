@@ -878,11 +878,11 @@ M6's steps 17h to 17m build them, for any game, after the town's identity: the c
 
 ## Ray tracing
 
-Shadows, occlusion and reflections can be traced as rays against the scene's own geometry, where the raster passes draw them from maps and the screen ([decisions.md](decisions.md) D51, proposed; [the overview](steps/m6-17h-to-17m.md#ray-tracing)). SDL_GPU 3.4 has no acceleration structures or ray queries, and gives out no handle a program could build them with, so the GPU's ray-tracing hardware is out of reach through it today.
+Shadows, occlusion and reflections can be traced as rays against the scene's own geometry, where the raster passes draw them from maps and the screen ([decisions.md](decisions.md) D51, proposed; [the overview](steps/m6-17h-to-17m.md#ray-tracing)). SDL_GPU 3.4 has no acceleration structures or ray queries, and gives out no handle a program could build them with, so sonarlib adds them to SDL_GPU itself.
 
 - **One trace interface** in core. Effects ask it for rays, each an origin, a direction, an extent and a mask of classes, and read back hits or visibility. How the rays are traversed is the backend's.
-- **On compute first.** sonarlib's own BVH, traversed in compute shaders within SDL_GPU, on every backend that has compute. `gl` has none, so there ray tracing is off and the raster effects stand in.
-- **The hardware later.** Vulkan's ray queries, DXR 1.1's and Metal's intersection queries are all inline queries against two-level structures. When SDL_GPU exposes them, the trace interface gains a backend for them and no effect changes. Never a backend of sonarlib's own ([decisions.md](decisions.md) D3).
+- **By the hardware.** Vulkan's ray queries, DXR 1.1's and Metal's intersection queries are all inline queries against two-level structures. sonarlib's own extension of SDL_GPU exposes them: acceleration structures, a command that builds or refits one, and a binding for one in compute and fragment shaders, designed against all three at once. Vulkan's comes first, Direct3D 12's and Metal's with their hosts. Never a backend of sonarlib's own ([decisions.md](decisions.md) D3).
+- **Where it lives.** Patches on SDL's pinned official release, applied when sonarlib builds SDL from source, never proposed upstream. With an installed SDL, on `gl` and on a GPU without ray queries, ray tracing is absent and the raster effects stand in.
 - **What keeps it open.** Every step from 17h on follows these rules:
   - the BVH is in two levels, as the hardware's: a bottom level for each retained mesh made once, a top level over each tick's instances;
   - skinned positions are written by a compute pass from the joints in storage buffers, and frame meshes are built each tick;

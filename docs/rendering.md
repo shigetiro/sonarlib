@@ -906,7 +906,7 @@ sonarlib provides the passes that read them:
 
 All of them are Liberty tier and off by default. With replacement shadows on, the game's blob shadows can be hidden by class. [capabilities.md](capabilities.md) covers extra views of a recorded frame, which shadow maps and planar reflections use, and their limits.
 
-M6's steps 17h to 17m build them, for any game, after the town's identity: the classes from the hardware model, the kits, analysis and rule files by texture name (17h); the game's lights per pixel and lights added from what gives light (17i); the key light's shadows (17j); screen-space and planar reflections (17k); and ray tracing (17l and 17m). Probe reflections and volumetric fog come later ([their overview](steps/m6-17h-to-17m.md)).
+M6's steps 17h to 17m build them, for any game, after the town's identity: the classes from the hardware model, the kits, analysis and rule files by texture name (17h); the game's lights per pixel, lights added from what gives light, and normals made where the game lights by none (17i, [its spec](steps/m6-17i.md)); the key light's shadows (17j); screen-space and planar reflections (17k); and ray tracing (17l and 17m). Probe reflections and volumetric fog come later ([their overview](steps/m6-17h-to-17m.md)).
 
 ## Ray tracing
 

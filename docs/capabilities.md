@@ -185,7 +185,7 @@ Shadows, reflections and lights need to know what each draw is. pso-rewritten ta
 1. the hardware model;
 2. kits;
 3. analysis;
-4. rule files, which are data that a tool proposes and the overlay edits live.
+4. rule files, which are data that a tool proposes and the overlay edits live; as built (17h), files of texture names in `user:classes`, which the overlay shows and reloads.
 
 Per-game code is never one of the sources. [rendering.md](rendering.md) has the details. M6's steps 17h to 17k build the classes, and the lighting, shadows and reflections that read them ([their overview](steps/m6-17h-to-17m.md)).
 

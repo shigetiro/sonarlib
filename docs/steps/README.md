@@ -112,6 +112,7 @@ The steps' rows, which say what each step proves and which are built, are in the
 | 17e | [The occlusion by its horizons, and a faint bloom](m6-17e.md) |
 | 17f | [The 2D at the window's own edges](m6-17f.md) |
 | 17g | [The town's identity and marks](m6-17g.md) |
+| 17h | [The scene's classes](m6-17h.md) |
 | 17h to 17m | [Lights, shadows, reflections and ray tracing](m6-17h-to-17m.md), the overview |
 
 ## M7: JSystem and Twilight Princess

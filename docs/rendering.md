@@ -861,6 +861,13 @@ Shadows, reflections, dynamic lights and fog volumes need to know what is in the
 3. **Analysis.** At import, static geometry, normals and texture statistics. At runtime, across ticks: objects that never move, meshes that follow the camera (sky), multiply-blended quads under characters (blob shadows).
 4. **Rule files.** Data that assigns or corrects classes by asset, material or texture. An analysis tool proposes rules, and the overlay shows each draw's class and edits rules live. Rules ship like texture packs.
 
+As built (17h), core finds classes only while something reads them: an effect, a hidden class, the overlay's Classes page or a goldens run. Off, a frame costs a check. The classes are a side table of the frame, never written into its draws, so a frame's hash is the same either way. The first source that gives a draw a class wins: HUD by its view or anchor, which nothing overrides; then a rule; then the kit's class; then the hardware model and the analysis across ticks; and world for the rest.
+
+- **Rule files** are text in `user:classes`, in the folder of the game's ID or of its first three characters, every `.txt` file at any depth, read in the byte order of their paths. A line is a texture's name, as a Dolphin pack names it (Texture replacement), a class and any `+flag` or `-flag`: `tex1_64x64_m_9c3e7a0b5fd12e44_14 water +reflective`. `#` starts a comment, a bad line is logged and skipped, and a name already ruled keeps its first rule. A kit names its textures by `sl_texture_set_names` while `sl_texture_names_generation` is nonzero; `formats/gx`'s cache does so for any GameCube kit.
+- **The overlay's Classes page** counts each class's draws with a box that hides them, lists the frame's draws with their class, reason, flags, first texture's name, which a button copies, and rule, and reloads the rules. Editing a rule on the page, and the tool that proposes them, are later.
+- **Hiding by class:** `sl_render_set_hidden_classes`, or the hidden, transient `sonar.video.hidden_classes`, a list of class names. The GPU sink passes by a hidden class's draws.
+- **Goldens** write each scene's classes, one line a draw, in `<scene>.classes.tsv`.
+
 Each draw ends with a class, such as world, character, sky, water, effect, blob shadow or HUD, and flags: static, lit, casts shadows, receives shadows, reflective.
 
 sonarlib provides the passes that read them:

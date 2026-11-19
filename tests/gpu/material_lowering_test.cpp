@@ -11,6 +11,7 @@
 // Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
 #include "render/gpu_sink.hpp"
 #include "render/material_lowering.hpp"
+#include "render/normals.hpp"
 
 #include <gpu/device.hpp>
 #include <sonar/render.h>
@@ -302,9 +303,11 @@ std::vector<Cell> cells(uint32_t n, uint64_t seed, const std::function<void(Cell
 
 struct Options {
     uint32_t scale = 1;
-    uint32_t samples = 0; // the main target's, as sl_render_desc takes them
-    bool motion = false;  // SL_RENDER_MOTION_VECTORS: the motion variant, its vectors compared too
-    bool floats = false;  // sl_render_set_exact_materials off: the native shaders draw in floats
+    uint32_t samples = 0;       // the main target's, as sl_render_desc takes them
+    bool motion = false;        // SL_RENDER_MOTION_VECTORS: the motion variant, its vectors compared too
+    bool floats = false;        // sl_render_set_exact_materials off: the native shaders draw in floats
+    uint32_t lighting = 0;      // sl_render_set_lighting's flags
+    bool lighting_late = false; // the lighting set only after each page's meshes are made, 0 while they are
 };
 
 // What the hook saw: each combiner material's record in the order the materials were made, which is the cells'
@@ -544,6 +547,7 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
         REQUIRE_EQ(sl_render_set_exact_materials(options.floats ? 0 : 1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(options.lighting_late ? 0u : options.lighting), SL_OK);
         REQUIRE_EQ(sl_render_get_target_size(&out.target_width, &out.target_height), SL_OK);
 
         // The cells' materials first, in their order, so the hook's records are the cells'.
@@ -599,6 +603,8 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
             const uint32_t first = page * page_cells;
             const uint32_t count = std::min<uint32_t>(page_cells, static_cast<uint32_t>(list.size()) - first);
             // The page's retained meshes.
+            if (options.lighting_late)
+                REQUIRE_EQ(sl_render_set_lighting(0), SL_OK);
             std::vector<sl_mesh> meshes(count);
             for (uint32_t i = 0; i < count; ++i) {
                 const Cell& c = list[first + i];
@@ -610,6 +616,8 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
                 meshes[i] = sl_mesh_create(&d);
                 REQUIRE(meshes[i].id != 0);
             }
+            if (options.lighting_late)
+                REQUIRE_EQ(sl_render_set_lighting(options.lighting), SL_OK);
             for (uint32_t frame_index = 0; frame_index < 2; ++frame_index) {
                 const float t = static_cast<float>(frame_index);
                 sl_frame* frame = sl_frame_begin();
@@ -1122,10 +1130,11 @@ TEST_CASE("material lowering: each texgen type and emboss") {
     compare("texgens", list);
 }
 
-TEST_CASE("material lowering: lighting, with lights present and absent") {
-    // One channel and two; each channel's sources, lit or not, each diffuse function and attenuation; with the draw's
-    // lights all present, three of them, some zero handles, and none.
-    std::vector<Cell> list = cells(2 * 2 * 2 * 2 * 3 * 3, 0x16C08, [](Cell& c, uint32_t i, Rng& rng) {
+// One channel and two; each channel's sources, lit or not, each diffuse function and attenuation, its lights enabled
+// in random mixes; with the draw's lights all present, three of them, some zero handles, and none. As points, where
+// each fragment's varyings are its vertex's, with `points`.
+std::vector<Cell> lighting_cells(bool points) {
+    return cells(2 * 2 * 2 * 2 * 3 * 3, 0x16C08, [points](Cell& c, uint32_t i, Rng& rng) {
         sl_combiner_desc& k = c.combiner;
         k.channel_count = static_cast<uint8_t>(1 + i % 2);
         for (sl_combiner_lighting& l : k.lighting) {
@@ -1145,8 +1154,168 @@ TEST_CASE("material lowering: lighting, with lights present and absent") {
         s.channel = static_cast<uint8_t>(rng.one_in(2) ? SL_COLOR0A0 : SL_COLOR1A1);
         s.color.a = SL_CC_RASC;
         s.alpha.a = SL_CA_RASA;
+        if (points)
+            c.kind = Kind::points;
     });
-    compare("lighting", list);
+}
+
+// The case's cells drawn natively lit at each vertex and at each pixel (sl_render_set_lighting), in GX's steps or in
+// floats: every channel within `bound` levels, 0 for the same bytes, the records that light a channel lowered lit at
+// each pixel and the rest not. Prints how far apart they are; channels past the bound name the first one's page,
+// frame, pixel and cell.
+void compare_lighting(const char* name, const std::vector<Cell>& list, bool floats, uint32_t bound) {
+    Options vertices;
+    vertices.floats = floats;
+    Options pixels = vertices;
+    pixels.lighting = SL_LIGHTING_PER_PIXEL;
+    const Drawn a = draw_cells(list, vertices, true);
+    const Drawn b = draw_cells(list, pixels, true);
+    REQUIRE_EQ(b.made.size(), list.size());
+    CHECK(b.stats.draws_specialized > 0);
+    CHECK_EQ(b.stats.draws_unspecialized, uint64_t{0});
+    uint32_t lit = 0;
+    for (const Drawn* d : {&a, &b})
+        for (const std::string& line : d->lowered) {
+            render::Specialization record;
+            render::ShaderVariant variant{};
+            REQUIRE(render::parse_native(line.c_str(), &record, &variant));
+            const bool pixel = variant.lighting == render::lighting_pixels;
+            CHECK(!pixel || (d == &b && render::lights_channels(record) && !variant.particles));
+            CHECK(pixel || d == &a || !render::lights_channels(record) || variant.particles);
+            lit += pixel;
+        }
+    REQUIRE_EQ(a.pixels.size(), b.pixels.size());
+    uint64_t differ = 0, over = 0;
+    uint32_t largest = 0;
+    size_t first = a.pixels.size();
+    for (size_t i = 0; i < a.pixels.size(); ++i) {
+        const auto d = static_cast<uint32_t>(std::abs(int{a.pixels[i]} - int{b.pixels[i]}));
+        differ += d != 0;
+        largest = std::max(largest, d);
+        if (d > bound) {
+            ++over;
+            first = std::min(first, i);
+        }
+    }
+    std::printf("  %s: %zu cells, %u records lit at each pixel, %llu channels differ, by at most %u\n", name,
+                list.size(), lit, static_cast<unsigned long long>(differ), largest);
+    CHECK(lit > 0);
+    if (over != 0) {
+        const uint32_t w = a.target_width, h = a.target_height;
+        const size_t pixel = first / 4, frame = pixel / (size_t{w} * h), at = pixel % (size_t{w} * h);
+        const auto x = static_cast<uint32_t>(at % w), y = static_cast<uint32_t>(at / w);
+        const size_t cell = frame / 2 * page_cells + (y / cell_size) * columns + x / cell_size;
+        const uint8_t* p = &a.pixels[pixel * 4];
+        const uint8_t* q = &b.pixels[pixel * 4];
+        char values[96];
+        std::snprintf(values, sizeof values, ": per vertex %u %u %u %u, per pixel %u %u %u %u", p[0], p[1], p[2], p[3],
+                      q[0], q[1], q[2], q[3]);
+        std::string detail = std::string(name) + ": " + std::to_string(over) + " channels past " +
+                             std::to_string(bound) + " levels, the first in page " + std::to_string(frame / 2) +
+                             ", frame " + std::to_string(frame % 2) + ", at (" + std::to_string(x) + ", " +
+                             std::to_string(y) + "), cell " + std::to_string(cell) + values;
+        if (cell < b.made.size()) {
+            char text[render::native_text_size];
+            render::format_native(b.made[cell], render::ShaderVariant{}, text);
+            const std::string record(text, 8 * render::record_words);
+            for (const std::string& line : b.lowered)
+                if (line.compare(0, record.size(), record) == 0)
+                    detail += "\n    lowered: " + line;
+        }
+        fail(detail);
+    }
+}
+
+TEST_CASE("material lowering: lighting, with lights present and absent") { compare("lighting", lighting_cells(false)); }
+
+// docs/steps/m6-17i.md, Proof: per pixel equals per vertex at the vertices.
+TEST_CASE("material lowering: lit at each pixel, as at each vertex where they meet") {
+    const std::vector<Cell> list = lighting_cells(true);
+    compare_lighting("lit at each pixel, GX's steps", list, false, 0);
+    compare_lighting("lit at each pixel, floats", list, true, 1);
+}
+
+// The lighting cells as retained quads with a normal stream, each vertex's normal the one make_normals makes of its
+// quad, and no generator reading the normal (an emboss reads it too).
+std::vector<Cell> made_normal_cells() {
+    std::vector<Cell> list = lighting_cells(false);
+    static const uint16_t quad[] = {0, 1, 2, 0, 2, 3};
+    for (size_t i = 0; i < list.size(); ++i) {
+        Cell& c = list[i];
+        if (c.kind != Kind::skinned)
+            c.kind = Kind::mesh;
+        c.attributes |= has_normal;
+        for (uint32_t n = 0; n < c.combiner.texgen_count; ++n) {
+            sl_combiner_texgen& t = c.combiner.texgens[n];
+            if (t.type == SL_TEXGEN_EMBOSS)
+                t = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_TEXCOORD0, 0, 0, 0, 0};
+            else if (t.type == SL_TEXGEN_MATRIX && t.source == SL_TEXGEN_FROM_NORMAL)
+                t.source = SL_TEXGEN_FROM_POSITION;
+        }
+        const std::vector<Vertex> vertices = cell_vertices(c, static_cast<uint32_t>(i % page_cells), 0);
+        render::Mesh m;
+        m.vertex_count = 4;
+        m.vertex_stride = sizeof(Vertex);
+        m.index_count = 6;
+        m.index_format = SL_INDEX_U16;
+        m.attribute_count = 1;
+        m.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, static_cast<uint32_t>(offsetof(Vertex, position))};
+        sonar::Vector<float> normals;
+        REQUIRE(render::make_normals(m, vertices.data(), quad, normals));
+        for (uint32_t k = 0; k < 4; ++k)
+            for (uint32_t a = 0; a < 3; ++a)
+                c.corners[k].normal[a] = normals[k * 3 + a];
+    }
+    return list;
+}
+
+// Channels of two drawings that differ.
+uint64_t channels_differ(const Drawn& a, const Drawn& b) {
+    REQUIRE_EQ(a.pixels.size(), b.pixels.size());
+    uint64_t differ = 0;
+    for (size_t i = 0; i < a.pixels.size(); ++i)
+        differ += a.pixels[i] != b.pixels[i];
+    return differ;
+}
+
+// docs/steps/m6-17i.md, Normals made: a draw lit at each pixel whose mesh has no normal stream reads its made normals
+// as it would the same normals in a stream, and a mesh made while the setting was off has none: its draws light as
+// without them, and are counted.
+TEST_CASE("material lowering: made normals light as the same normals in a stream") {
+    const std::vector<Cell> with = made_normal_cells();
+    std::vector<Cell> without = with;
+    for (Cell& c : without)
+        c.attributes &= ~has_normal;
+    Options stream;
+    stream.lighting = SL_LIGHTING_PER_PIXEL;
+    Options made = stream;
+    made.lighting |= SL_LIGHTING_MADE_NORMALS;
+    Options late = made;
+    late.lighting_late = true;
+    const Drawn a = draw_cells(with, stream, true);
+    const Drawn b = draw_cells(without, made, true);
+    const Drawn none = draw_cells(without, stream, true);
+    const Drawn c = draw_cells(without, late, true);
+    REQUIRE_EQ(b.made.size(), with.size());
+    uint64_t lit = 0;
+    for (const render::Specialization& record : b.made)
+        lit += render::lights_channels(record);
+    const uint64_t changed = channels_differ(a, none);
+    std::printf("  %zu cells, %llu lit; their made normals change %llu channels from none\n", with.size(),
+                static_cast<unsigned long long>(lit), static_cast<unsigned long long>(changed));
+    CHECK(lit > 0);
+    CHECK(changed > 0);
+    CHECK_EQ(channels_differ(a, b), uint64_t{0});
+    CHECK_EQ(channels_differ(c, none), uint64_t{0});
+    // Each cell's mesh and the probe's given normals while the setting is on, and none missing; none while it was
+    // off, each lit draw of the two frames counted.
+    CHECK_EQ(a.stats.normals_made, uint64_t{0});
+    CHECK_EQ(b.stats.normals_made, uint64_t{with.size() + 1});
+    CHECK_EQ(b.stats.normals_missing, uint64_t{0});
+    CHECK_EQ(none.stats.normals_missing, uint64_t{0});
+    CHECK_EQ(c.stats.normals_made, uint64_t{0});
+    CHECK_EQ(c.stats.normals_missing, 2 * lit);
+    CHECK_EQ(b.stats.draws_unspecialized, uint64_t{0});
 }
 
 // ---- Variants -------------------------------------------------------------------------------------------------------

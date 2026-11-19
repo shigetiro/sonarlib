@@ -1642,6 +1642,10 @@ typedef struct sl_render_stats {
     uint64_t classes_textures_named;
     uint32_t classes_rules;
     uint32_t classes_bad_lines;
+    /* The lighting (sl_render_set_lighting): the meshes the GPU sink gave made normals; and the draws, summed over the
+       frames submitted, that would light by made normals but whose mesh was made without them. 0 on the null sink. */
+    uint64_t normals_made;
+    uint64_t normals_missing;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1843,6 +1847,30 @@ typedef struct sl_effects_tuning {
    that is not finite or is outside its range; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
    stopped. Main thread. */
 SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
+/* sl_render_set_lighting's flags (rendering.md, Classic materials: Per-pixel lighting, Made normals). */
+#define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */
+#define SL_LIGHTING_MADE_NORMALS 0x4u /* normals made for meshes made without them */
+/* How the specialized shaders light each classic material, by SL_LIGHTING_* flags; 0, the original's, at
+   sl_render_init. With SL_LIGHTING_PER_PIXEL a material that lights a channel sums the game's lights at each pixel,
+   where the original sums them at each vertex and blends the colors between: the same lights, coefficients, enable
+   bits and channel controls, by the interpolated normal normalized again. In GX's exact steps
+   (sl_render_set_exact_materials) each pixel's sum is truncated to 0 to 255 and scales the material in 256ths, as a
+   vertex's does, so a pixel at a vertex is that vertex's color; in floats the same from 0 to 1. A texture coordinate
+   made from a light's direction stays a vertex's, as do particles and the general shader's draws. The Liberty tier:
+   spots and highlights fall inside a shape, not only at its corners, for a little more GPU. It decides only what the
+   specialized shaders draw, as sl_render_set_exact_materials does: a change draws by the general shader until the
+   other choice's pipelines are made. Frames, their hashes and sl_render_stats.pipelines and draws do not change.
+   With SL_LIGHTING_MADE_NORMALS each mesh of triangles sl_mesh_create makes is given normals made from its
+   triangles, on the thread that makes it: each vertex's is its triangles' normals weighted by their angles there,
+   with those of the vertices at its exact position within 60 degrees of it added, so a crease stays and a seam of
+   texture coordinates is smoothed; a skinned mesh's in its bind pose, turned by its joints as normals are. A draw
+   lit at each pixel whose mesh has no SL_VERTEX_NORMAL lights by them, where the original lights by none. A mesh
+   made while it was off has none, and its draws light as before (sl_render_stats.normals_missing).
+   Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a flag
+   not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.pixel_lighting sets it
+   (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_lighting(uint32_t flags);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

@@ -164,6 +164,11 @@ void render_hold_exact_materials(bool hold) {
         r->hold_exact_materials(hold);
 }
 
+void render_hold_lighting_off(bool hold) {
+    if (Use r; r)
+        r->hold_lighting_off(hold);
+}
+
 void render_hold_texture_packs_off(bool hold) {
     if (Use r; r)
         r->hold_texture_packs_off(hold);
@@ -512,6 +517,11 @@ sl_result sl_render_set_specialized_shaders(int on) {
 sl_result sl_render_set_exact_materials(int on) {
     Use r;
     return r ? r->set_exact_materials(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_lighting(uint32_t flags) {
+    Use r;
+    return r ? r->set_lighting(flags) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_set_texture_packs(int on) {

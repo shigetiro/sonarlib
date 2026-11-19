@@ -79,7 +79,16 @@ struct ShaderVariant {
     // With a cover on the main target, what the draw marks in it (rendering.md, Main target): a fragment output
     // after the color, motion and depth color of (1 - z, the share), which a cover_none variant does not have.
     uint8_t cover;
+    // Where a material's channels are lit (docs/steps/m6-17i.md): 0 at its vertices; lighting_pixels at each pixel,
+    // by the game's lights. A mesh's, whose material lights a channel; a particle's stays 0.
+    uint8_t lighting;
+    // Location 12 read from the mesh's made normals rather than its own (m6-17i.md, Normals made).
+    bool made_normals;
 };
+enum Lighting : uint8_t { lighting_vertices, lighting_pixels };
+
+// Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
+[[nodiscard]] bool lights_channels(const Specialization& special);
 
 // Whether a record draws in floats when its variant asks: no indirect lookup, compare operation or depth texture, and
 // no stage's coordinate that wraps or adds the previous stage's.
@@ -92,7 +101,7 @@ struct LoweredShaders {
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned, blended, points, gradients and floats, then cover where it is not
-// cover_none.
+// cover_none, or where lighting or made_normals is not 0, and then those two.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

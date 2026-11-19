@@ -207,6 +207,10 @@ class Renderer {
     }
     sl_result set_specialized_shaders(bool on) { return sink_->set_specialized_shaders(on); }
     sl_result set_exact_materials(bool on) { return sink_->set_exact_materials(on); }
+    sl_result set_lighting(uint32_t flags) {
+        return (flags & ~lighting_flags) != 0 ? SL_ERROR_INVALID_ARGUMENT : sink_->set_lighting(flags);
+    }
+    static constexpr uint32_t lighting_flags = SL_LIGHTING_PER_PIXEL | SL_LIGHTING_MADE_NORMALS; // render.h
     // sl_render_set_texture_packs; a present takes it, or the followed window's sonar.video.texture_packs, unless
     // goldens hold packs off (hold_texture_packs_off, any thread).
     sl_result set_texture_packs(bool on);
@@ -238,6 +242,7 @@ class Renderer {
     sl_result set_dynamic_resolution(uint64_t target_ns) { return sink_->set_dynamic_resolution(target_ns); }
     void hold_whole_scale(bool hold) { sink_->hold_whole_scale(hold); }
     void hold_exact_materials(bool hold) { sink_->hold_exact_materials(hold); }
+    void hold_lighting_off(bool hold) { sink_->hold_lighting_off(hold); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }
     sl_result set_ui_scale(uint32_t percent) { return sink_->set_ui_scale(percent); }
     sl_result set_post(const sl_post_desc* post) {
@@ -493,6 +498,10 @@ void render_hold_whole_scale(bool hold);
 // sonar.video.exact_materials or sl_render_set_exact_materials asks: goldens are of the Exact tier. Nothing while
 // stopped. Main thread.
 void render_hold_exact_materials(bool hold);
+// The goldens library's: holds the GPU sink's lighting off while `hold` (sl_render_set_lighting's flags 0), whatever
+// sonar.video.pixel_lighting or sl_render_set_lighting asks, but for a run with a display, which releases it. Nothing
+// while stopped. Main thread.
+void render_hold_lighting_off(bool hold);
 // Goldens hold texture packs off while they run, whatever sl_render_set_texture_packs or a window asks.
 void render_hold_texture_packs_off(bool hold);
 // Goldens hold generated mipmaps, anisotropy and the LOD bias off while they run, whatever the three calls or a

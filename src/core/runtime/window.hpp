@@ -149,6 +149,9 @@ class WindowSystem {
         int32_t lod_bias;         // sonar.video.lod_bias, in hundredths of a level, -200 to 200
         sl_bloom bloom;           // sonar.video.bloom, read by its chosen name
         bool occlusion;           // sonar.video.ambient_occlusion
+        // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_MADE_NORMALS from
+        // sonar.video.made_normals
+        uint32_t lighting;
         // While sonar.video.dynamic_resolution is on, its target: the window's frame period under its pacing,
         // Pacer::frame_ns. 0 while it is off.
         uint64_t dynamic_resolution_ns;
@@ -362,6 +365,7 @@ class WindowSystem {
     int32_t lod_bias_ = 0;             // sonar.video.lod_bias
     sl_bloom bloom_ = SL_BLOOM_OFF;    // sonar.video.bloom
     bool occlusion_ = false;           // sonar.video.ambient_occlusion
+    uint32_t lighting_ = 0;            // the lighting settings, as Followed has them
     bool preset_writing_ = false;      // choose_preset or follow_preset is setting settings
     uint32_t preset_overrode_ = 0;     // bits of the preset's settings it overrode for the session
     bool following_ = false;           // the bound window had a frame_begin

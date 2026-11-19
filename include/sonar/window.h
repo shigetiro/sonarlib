@@ -230,12 +230,13 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rat
    sonar.video.render_scale, sonar.video.dynamic_resolution, sonar.video.supersampling, sonar.video.msaa,
    sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.texture_packs, sonar.video.mipmaps,
    sonar.video.anisotropy, sonar.video.lod_bias, sonar.video.bloom, sonar.video.ambient_occlusion,
-   sonar.video.ui_scale and the post chain's four, sonar.video.antialiasing,
+   sonar.video.pixel_lighting, sonar.video.made_normals, sonar.video.ui_scale and the post chain's four, sonar.video.antialiasing,
    sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to follow:
    the next sl_render_present makes the main target again when the size, widescreen, the render scale, supersampling
    or the samples ask for another, times the GPU against the window's frame or stops, draws with specialized shaders
    or without and in GX's steps or floats, turns texture packs on or off, samples textures by the three settings of
-   their detail, draws the effects, places the game's 2D by the UI scale, and takes the post chain
+   their detail, draws the effects, lights at each pixel or each vertex, places the game's 2D by the UI scale, and
+   takes the post chain
    for the windows' presents after it (sl_window_settings_bind). A window with no size, as when
    minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
@@ -322,11 +323,18 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               them, by that strength (render.h, sl_render_set_bloom)
      sonar.video.ambient_occlusion  bool, off: on, the scene's corners and creases and the ground under things
                               are darkened (render.h, sl_render_set_ambient_occlusion)
+     sonar.video.pixel_lighting  bool, off: on, the native shaders light each pixel by the game's own lights,
+                              where the original lights each vertex and blends between them (render.h,
+                              sl_render_set_lighting, SL_LIGHTING_PER_PIXEL)
+     sonar.video.made_normals  bool, off: on, each shape the game makes without a surface direction is given one
+                              made from its triangles, for per-pixel lighting to light it by; shapes made before it
+                              is on have none (render.h, sl_render_set_lighting, SL_LIGHTING_MADE_NORMALS)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, dynamic resolution off, UI scale 100, no antialiasing, bilinear, no sharpening, a
    sharpness of 87, supersampling 1, multisampling off, specialized shaders on, exact materials off, texture packs off,
-   generated mipmaps off, anisotropy off, a LOD bias of 0, bloom off and ambient occlusion off; values the settings file
+   generated mipmaps off, anisotropy off, a LOD bias of 0, bloom off, ambient occlusion off, per-pixel lighting
+   off and made normals off; values the settings file
    or the command line hold are adopted. One a port registered first is kept as it registered it: a UI scale outside 50
    to 100 is drawn at the nearest of them, and a LOD bias outside -200 to 200 at the nearest of them. Antialiasing, the
    upscale, sharpening, multisampling, anisotropy and bloom are read by their chosen names too, so a port may list fewer
@@ -334,8 +342,9 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    bilinear for the upscale. A sharpness outside 1 to 100 and a supersampling outside 1 to 4 are held to the nearest. A
    sharpness of 87 is 0.87, the nearest percent to the chain's own default, which a 0 in sl_post_desc asks for and no
    setting does. Interpolation, widescreen, the render scale, dynamic resolution, the UI scale, the post chain's four,
-   supersampling, multisampling, specialized shaders, exact materials, texture packs, the textures' detail and the
-   effects change what is shown or how it is drawn, never what is simulated: a recording holds none of them, and a
+   supersampling, multisampling, specialized shaders, exact materials, texture packs, the textures' detail, the
+   effects and per-pixel lighting change what is shown or how it is drawn, never what is simulated: a recording
+   holds none of them, and a
    replay may set them. A window that is not bound interpolates.
 
    The preset. Last, it registers sonar.video.preset, a choice: original, performance, enhanced, ultra, custom,
@@ -426,6 +435,11 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    The effects follow the same way: each sl_render_present takes sonar.video.bloom and
    sonar.video.ambient_occlusion as the window's frame recorded them, as sl_render_set_bloom and
    sl_render_set_ambient_occlusion would set them. Their tuning stays the port's (sl_render_set_effects_tuning).
+   The lighting follows the same way: each sl_render_present takes sonar.video.pixel_lighting and
+   sonar.video.made_normals as the window's frame recorded them, as sl_render_set_lighting would set them; meshes
+   made from that present on are given normals. The frame that applies a change asked for the other
+   choice's pipelines, so the general shader draws it, lit at each vertex, and the next waits for or draws by the
+   native pipelines of the choice.
    The post chain follows too: each sl_render_present takes it from sonar.video.antialiasing, sonar.video.upscale,
    sonar.video.sharpen and sonar.video.sharpness as the window's frame recorded them, as sl_render_set_post would,
    for the windows' presents after it. The chain is the sink's, not a window's: every window that shows the main
@@ -448,8 +462,8 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    virtual window's image takes the format a swapchain takes on the device. None of this changes a pixel shown.
    Meanwhile sl_render_set_aspect, sl_render_set_scale, sl_render_set_samples, sl_render_set_specialized_shaders,
    sl_render_set_exact_materials, sl_render_set_texture_packs, sl_render_set_mipmaps, sl_render_set_anisotropy,
-   sl_render_set_lod_bias, sl_render_set_bloom, sl_render_set_ambient_occlusion, sl_render_set_dynamic_resolution,
-   sl_render_set_ui_scale and sl_render_set_post return SL_ERROR_BUSY, and
+   sl_render_set_lod_bias, sl_render_set_bloom, sl_render_set_ambient_occlusion, sl_render_set_lighting,
+   sl_render_set_dynamic_resolution, sl_render_set_ui_scale and sl_render_set_post return SL_ERROR_BUSY, and
    sl_render_set_draw_scale does while sonar.video.dynamic_resolution is on. Afterwards the sink keeps what it
    followed last, the count and the switches with the rest, and the calls work again: sl_render_set_post replaces the
    chain whole, supersampling's averaging with it. Other windows show the target letterboxed, and the null sink

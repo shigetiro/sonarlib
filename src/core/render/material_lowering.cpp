@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -826,6 +827,179 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
     return result;
 }
 
+using F3 = std::array<Value, 3>;
+using F4 = std::array<Value, 4>;
+
+// Whether a variant lights a record's channels at each pixel: a mesh's, whose material lights one.
+bool lit_per_pixel(const Specialization& special, const ShaderVariant& variant) {
+    return variant.lighting != lighting_vertices && !variant.particles && lights_channels(special);
+}
+
+// GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
+// pixel, the fragment's at each pixel (docs/steps/m6-17i.md): the same lights from the same rows of the records, the
+// same operations in the same order, so that at a vertex both give the same bits.
+class ChannelLighting {
+  public:
+    ChannelLighting(Graph& g, const Specialization& special) : g_(g), special_(special) {}
+
+    // Reads the light block at the word light4 of the records: the channels' words and the register colors.
+    void load(Value light4) {
+        light4_ = light4;
+        for (uint32_t k = 0; k < 4; ++k) {
+            channel_words_[k] = g_.load(0, g_.add(light4_, g_.cu(k)));
+            light_colors_[k] = g_.load(0, g_.add(light4_, g_.cu(4 + k)));
+        }
+    }
+    // The light block's row r after its two rows of words: lights' rows, 5 a light (at, dir, color, cos, dist).
+    F4 light(uint32_t r) {
+        F4 v;
+        for (uint32_t c = 0; c < 4; ++c) {
+            v[c] = g_.cast(g_.load(0, g_.add(light4_, g_.cu(4 * (2 + r) + c))), f32);
+        }
+        return v;
+    }
+    // v at unit length where it has a length; whether it had.
+    Value normalize_nonzero(F3& v);
+    // How much of light i's color reaches the point through a channel with control c.
+    Value light_scale(uint32_t i, uint32_t c);
+    // Lighting channel j's color and alpha, 0 to 255, for a vertex color vtx, 0 to 255: GX's steps.
+    F4 channel_color(uint32_t j, const F4& vtx);
+    // The same in floats from 0 to 1, for a vertex color vtx from 0 to 1: the sum of lights over 255, clamped, times
+    // the material (docs/steps/m6-17i.md; m6-16p.md).
+    F4 channel_color_floats(uint32_t j, const F4& vtx);
+
+    // The point lit, in eye space, and its unit normal there.
+    F3 eye_position{}, eye_normal{};
+
+  private:
+    Value dot3(const F3& a, const F3& b) {
+        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
+    }
+    Value safe_divide(Value n, Value d) {
+        return g_.sel(g_.eq(d, g_.cf(0.0f)), g_.sel(g_.gt(n, g_.cf(0.0f)), g_.cf(1.0f), g_.cf(0.0f)), g_.div(n, d));
+    }
+    F4 unpack(Value c) {
+        return F4{g_.to(g_.band(c, g_.cu(255)), f32), g_.to(g_.band(g_.shr(c, g_.cu(8)), g_.cu(255)), f32),
+                  g_.to(g_.band(g_.shr(c, g_.cu(16)), g_.cu(255)), f32), g_.to(g_.shr(c, g_.cu(24)), f32)};
+    }
+    // Part p (0 color, 1 alpha) of channel j's sum of lights, 0 to 255 a light, from the register or vertex color.
+    F4 sum(uint32_t j, uint32_t part, const F4& vtx);
+
+    Graph& g_;
+    const Specialization& special_;
+    Value light4_{};
+    std::array<Value, 4> channel_words_{}, light_colors_{};
+};
+
+Value ChannelLighting::normalize_nonzero(F3& v) {
+    const Value length_squared = dot3(v, v);
+    const Value none = g_.le(length_squared, g_.cf(0.0f));
+    const Value scale = g_.rsqrt(length_squared);
+    for (Value& c : v) {
+        c = g_.sel(none, c, g_.mul(c, scale));
+    }
+    return g_.lnot(none);
+}
+
+Value ChannelLighting::light_scale(uint32_t i, uint32_t c) {
+    const F4 dir4 = light(i * 5 + 1), cos4 = light(i * 5 + 3), dist4 = light(i * 5 + 4), at = light(i * 5);
+    const F3 dir{dir4[0], dir4[1], dir4[2]}, cos_att{cos4[0], cos4[1], cos4[2]};
+    F3 dist_att{dist4[0], dist4[1], dist4[2]};
+    F3 ldir{g_.sub(at[0], eye_position[0]), g_.sub(at[1], eye_position[1]), g_.sub(at[2], eye_position[2])};
+    const uint32_t diffuse = (c >> 3) & 3, attenuation = (c >> 5) & 3;
+    const Value zero = g_.cf(0.0f);
+    Value attn = g_.cf(1.0f);
+    const auto polynomial = [this](const F3& k, Value x, Value x2) {
+        return g_.add(g_.add(k[0], g_.mul(k[1], x)), x2);
+    };
+    if (attenuation == 1) { // spot
+        const Value dist2 = dot3(ldir, ldir), dist = g_.sqrt(dist2);
+        const Value positive = g_.gt(dist, zero);
+        for (Value& v : ldir) {
+            v = g_.sel(positive, g_.div(v, dist), v);
+        }
+        const Value angle = g_.max(zero, dot3(dir, ldir));
+        attn = safe_divide(g_.max(zero, polynomial(cos_att, angle, g_.mul(g_.mul(cos_att[2], angle), angle))),
+                           polynomial(dist_att, dist, g_.mul(dist_att[2], dist2)));
+    } else if (attenuation == 0) { // specular: dir is the half-angle
+        normalize_nonzero(ldir);
+        const Value facing = dot3(ldir, eye_normal);
+        const Value angle = g_.sel(g_.ge(facing, zero), g_.max(zero, dot3(dir, eye_normal)), zero);
+        if (diffuse != 0) {
+            normalize_nonzero(dist_att);
+        }
+        attn = safe_divide(g_.max(zero, polynomial(cos_att, angle, g_.mul(g_.mul(cos_att[2], angle), angle))),
+                           polynomial(dist_att, angle, g_.mul(g_.mul(dist_att[2], angle), angle)));
+    } else {
+        const Value ok = normalize_nonzero(ldir);
+        for (uint32_t k = 0; k < 3; ++k) {
+            ldir[k] = g_.sel(ok, ldir[k], eye_normal[k]);
+        }
+    }
+    if (diffuse == 0) {
+        return attn;
+    }
+    const Value d = dot3(ldir, eye_normal);
+    return g_.mul(attn, diffuse == 1 ? d : g_.max(zero, d));
+}
+
+F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
+    const uint32_t c = special_.channels[j + part * 2];
+    const Value w = channel_words_[j + part * 2];
+    const Value white = g_.cf(255.0f);
+    F4 l{white, white, white, white};
+    if ((c & 1) != 0) {
+        l = (c & 4) != 0 ? vtx : unpack(light_colors_[j]);
+        for (uint32_t i = 0; i < 8; ++i) {
+            if (((c >> (8 + i)) & 1) == 0) {
+                continue;
+            }
+            const Value on = g_.ne(g_.band(w, g_.cu(1u << (8 + i))), g_.cu(0));
+            const F4 color = light(i * 5 + 2);
+            const Value scale = light_scale(i, c);
+            for (uint32_t k = 0; k < 4; ++k) {
+                l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], scale)), l[k]);
+            }
+        }
+    }
+    return l;
+}
+
+F4 ChannelLighting::channel_color(uint32_t j, const F4& vtx) {
+    F4 result{};
+    for (uint32_t part = 0; part < 2; ++part) {
+        const uint32_t c = special_.channels[j + part * 2];
+        const F4 material = (c & 2) != 0 ? vtx : unpack(light_colors_[2 + j]);
+        const F4 l = sum(j, part, vtx);
+        // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
+        for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
+            const Value li = g_.to(g_.clamp(l[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
+            const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), g_.add(li, g_.shr(li, g_.cu(7)))), g_.cu(8));
+            result[k] = g_.to(lit, f32);
+        }
+    }
+    return result;
+}
+
+F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
+    const Value to_levels = g_.cf(255.0f), to_unit = g_.cf(1.0f / 255.0f);
+    F4 vtx255{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        vtx255[k] = g_.mul(vtx[k], to_levels);
+    }
+    F4 result{};
+    for (uint32_t part = 0; part < 2; ++part) {
+        const uint32_t c = special_.channels[j + part * 2];
+        const F4 reg = unpack(light_colors_[2 + j]);
+        const F4 l = sum(j, part, vtx255);
+        for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
+            const Value material = (c & 2) != 0 ? vtx[k] : g_.mul(reg[k], to_unit);
+            result[k] = g_.mul(material, g_.clamp(g_.mul(l[k], to_unit), g_.cf(0.0f), g_.cf(1.0f)));
+        }
+    }
+    return result;
+}
+
 // The fragment program of a combiner draw: mesh_combiner.frag.hlsl for one material, its stages unrolled with what
 // the material fixes as constants and what a draw gives read from its fragment block.
 class FragmentLowering {
@@ -895,6 +1069,10 @@ class FragmentLowering {
     Value float_regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale);
     Value float_compares(uint32_t comp, Value alpha255, Value ref);
     Value float_fog(Value color);
+    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row (m6-17i.md).
+    void read_row();
+    // Lighting channel j at the pixel, from the vertex color the location holds: 0 to 255, or 0 to 1 in floats.
+    Value pixel_channel(uint32_t j, uint32_t location);
     // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
     void finish(Value color, Value z);
     Value position() { return g_.frag_coord(); }
@@ -907,7 +1085,37 @@ class FragmentLowering {
     std::array<Value, 4> reg_{};
     Value tex_{}, ras_{}, konst_rgb_{}, konst_a_{};
     bool floats_ = false;
+    std::optional<ChannelLighting> lighting_;
 };
+
+void FragmentLowering::read_row() {
+    if (!lit_per_pixel(special_, variant_)) {
+        base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
+        return;
+    }
+    const Value rows = g_.varying(row_location, of(u32, 2), Interpolation::flat);
+    base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
+    lighting_.emplace(g_, special_);
+    lighting_->load(g_.mul(g_.extract(rows, 1), g_.cu(4)));
+    const Value p = g_.varying(13, of(f32, 3), Interpolation::smooth);
+    const Value n = g_.varying(14, of(f32, 3), Interpolation::smooth);
+    for (uint32_t k = 0; k < 3; ++k) {
+        lighting_->eye_position[k] = g_.extract(p, k);
+        lighting_->eye_normal[k] = g_.extract(n, k);
+    }
+    lighting_->normalize_nonzero(lighting_->eye_normal);
+}
+
+Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
+    const Value c = g_.clamp(g_.varying(location, of(f32, 4), Interpolation::smooth), g_.cf(0.0f), g_.cf(1.0f));
+    F4 vtx{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        vtx[k] = floats_ ? g_.extract(c, k) : g_.round_even(g_.mul(g_.extract(c, k), g_.cf(255.0f)));
+    }
+    const F4 lit = floats_ ? lighting_->channel_color_floats(j, vtx) : lighting_->channel_color(j, vtx);
+    const Value v = g_.construct(lit);
+    return floats_ ? v : g_.to(v, i32);
+}
 
 Value FragmentLowering::coord_dims(uint32_t n, uint32_t map) {
     const Value size = unpacked(word(96 + n)), dims = texture_dims(map);
@@ -1116,8 +1324,7 @@ Value FragmentLowering::fog_density(Value ze, Value fog_c) {
 }
 
 void FragmentLowering::run() {
-    const Value row = g_.varying(row_location, of(u32), Interpolation::flat);
-    base_ = g_.mul(row, g_.cu(4));
+    read_row();
     const Type i3 = of(i32, 3), i4 = of(i32, 4);
 
     // The indirect lookups: each its texture's alpha, blue and green.
@@ -1150,6 +1357,9 @@ void FragmentLowering::run() {
     const auto rasterized = [this, i4](uint32_t bit, uint32_t location) {
         if ((inputs_ & bit) == 0) {
             return g_.zero(i4);
+        }
+        if (lighting_) {
+            return pixel_channel(bit - 1, location);
         }
         const Value c = g_.varying(location, of(f32, 4), Interpolation::smooth);
         return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
@@ -1457,8 +1667,7 @@ Value FragmentLowering::float_fog(Value color) {
 
 void FragmentLowering::run_floats() {
     floats_ = true;
-    const Value row = g_.varying(row_location, of(u32), Interpolation::flat);
-    base_ = g_.mul(row, g_.cu(4));
+    read_row();
     const Type f4 = of(f32, 4);
     const auto saturate = [this](Value v) { return g_.clamp(v, g_.cf(0.0f), g_.cf(1.0f)); };
 
@@ -1466,6 +1675,9 @@ void FragmentLowering::run_floats() {
     const auto rasterized = [this, f4, saturate](uint32_t bit, uint32_t location) {
         if ((inputs_ & bit) == 0) {
             return g_.zero(f4);
+        }
+        if (lighting_) {
+            return pixel_channel(bit - 1, location);
         }
         return saturate(g_.varying(location, f4, Interpolation::smooth));
     };
@@ -1581,9 +1793,6 @@ void FragmentLowering::run_floats() {
     finish(g_.construct(out), g_.extract(position(), 2));
 }
 
-using F3 = std::array<Value, 3>;
-using F4 = std::array<Value, 4>;
-
 // What the vertex programs share: the records' rows, exact dots, and the varyings the fragment reads.
 class VertexLowering {
   public:
@@ -1661,120 +1870,22 @@ class VertexLowering {
 class MeshVertex : public VertexLowering {
   public:
     MeshVertex(Graph& g, const Varyings& wanted, const Specialization& special, const ShaderVariant& variant)
-        : VertexLowering(g, wanted), special_(special), variant_(variant) {}
+        : VertexLowering(g, wanted), special_(special), variant_(variant), lighting_(g, special) {}
 
     void run();
 
   private:
-    Value normalize_nonzero(F3& v);
-    Value safe_divide(Value n, Value d) {
-        return g_.sel(g_.eq(d, g_.cf(0.0f)), g_.sel(g_.gt(n, g_.cf(0.0f)), g_.cf(1.0f), g_.cf(0.0f)), g_.div(n, d));
-    }
-    F4 light(uint32_t r) { return row(light4_, 2 + r); }
-    Value light_scale(uint32_t i, uint32_t c);
-    F4 channel_color(uint32_t j, const F4& vtx);
     F3 generate(uint32_t n, const std::array<F3, 8>& earlier);
 
     const Specialization& special_;
     const ShaderVariant& variant_;
-    Value gen4_{}, light4_{};
-    std::array<Value, 4> channel_words_{}, light_colors_{};
+    ChannelLighting lighting_;
+    Value gen4_{};
     F3 position_{}, normal_{}, binormal_{}, tangent_{};
-    F3 eye_position_{}, eye_normal_{}, eye_tangent_{}, eye_binormal_{};
+    F3 eye_tangent_{}, eye_binormal_{};
     std::array<F4, 2> colors_{};
     std::array<std::array<Value, 2>, 8> uvs_{};
 };
-
-// v at unit length where it has a length; whether it had.
-Value MeshVertex::normalize_nonzero(F3& v) {
-    const Value length_squared = dot3(v, v);
-    const Value none = g_.le(length_squared, g_.cf(0.0f));
-    const Value scale = g_.rsqrt(length_squared);
-    for (Value& c : v) {
-        c = g_.sel(none, c, g_.mul(c, scale));
-    }
-    return g_.lnot(none);
-}
-
-// How much of light i's color reaches the vertex through a channel with control c.
-Value MeshVertex::light_scale(uint32_t i, uint32_t c) {
-    const F4 dir4 = light(i * 5 + 1), cos4 = light(i * 5 + 3), dist4 = light(i * 5 + 4), at = light(i * 5);
-    const F3 dir{dir4[0], dir4[1], dir4[2]}, cos_att{cos4[0], cos4[1], cos4[2]};
-    F3 dist_att{dist4[0], dist4[1], dist4[2]};
-    F3 ldir{g_.sub(at[0], eye_position_[0]), g_.sub(at[1], eye_position_[1]), g_.sub(at[2], eye_position_[2])};
-    const uint32_t diffuse = (c >> 3) & 3, attenuation = (c >> 5) & 3;
-    const Value zero = g_.cf(0.0f);
-    Value attn = g_.cf(1.0f);
-    const auto polynomial = [this](const F3& k, Value x, Value x2) {
-        return g_.add(g_.add(k[0], g_.mul(k[1], x)), x2);
-    };
-    if (attenuation == 1) { // spot
-        const Value dist2 = dot3(ldir, ldir), dist = g_.sqrt(dist2);
-        const Value positive = g_.gt(dist, zero);
-        for (Value& v : ldir) {
-            v = g_.sel(positive, g_.div(v, dist), v);
-        }
-        const Value angle = g_.max(zero, dot3(dir, ldir));
-        attn = safe_divide(g_.max(zero, polynomial(cos_att, angle, g_.mul(g_.mul(cos_att[2], angle), angle))),
-                           polynomial(dist_att, dist, g_.mul(dist_att[2], dist2)));
-    } else if (attenuation == 0) { // specular: dir is the half-angle
-        normalize_nonzero(ldir);
-        const Value facing = dot3(ldir, eye_normal_);
-        const Value angle = g_.sel(g_.ge(facing, zero), g_.max(zero, dot3(dir, eye_normal_)), zero);
-        if (diffuse != 0) {
-            normalize_nonzero(dist_att);
-        }
-        attn = safe_divide(g_.max(zero, polynomial(cos_att, angle, g_.mul(g_.mul(cos_att[2], angle), angle))),
-                           polynomial(dist_att, angle, g_.mul(g_.mul(dist_att[2], angle), angle)));
-    } else {
-        const Value ok = normalize_nonzero(ldir);
-        for (uint32_t k = 0; k < 3; ++k) {
-            ldir[k] = g_.sel(ok, ldir[k], eye_normal_[k]);
-        }
-    }
-    if (diffuse == 0) {
-        return attn;
-    }
-    const Value d = dot3(ldir, eye_normal_);
-    return g_.mul(attn, diffuse == 1 ? d : g_.max(zero, d));
-}
-
-// Lighting channel j's color and alpha, 0 to 255, for a vertex color vtx, 0 to 255.
-F4 MeshVertex::channel_color(uint32_t j, const F4& vtx) {
-    const auto unpack = [this](Value c) {
-        return F4{g_.to(g_.band(c, g_.cu(255)), f32), g_.to(g_.band(g_.shr(c, g_.cu(8)), g_.cu(255)), f32),
-                  g_.to(g_.band(g_.shr(c, g_.cu(16)), g_.cu(255)), f32), g_.to(g_.shr(c, g_.cu(24)), f32)};
-    };
-    F4 result{};
-    for (uint32_t part = 0; part < 2; ++part) {
-        const uint32_t c = special_.channels[j + part * 2];
-        const Value w = channel_words_[j + part * 2];
-        const F4 material = (c & 2) != 0 ? vtx : unpack(light_colors_[2 + j]);
-        const Value white = g_.cf(255.0f);
-        F4 l{white, white, white, white};
-        if ((c & 1) != 0) {
-            l = (c & 4) != 0 ? vtx : unpack(light_colors_[j]);
-            for (uint32_t i = 0; i < 8; ++i) {
-                if (((c >> (8 + i)) & 1) == 0) {
-                    continue;
-                }
-                const Value on = g_.ne(g_.band(w, g_.cu(1u << (8 + i))), g_.cu(0));
-                const F4 color = light(i * 5 + 2);
-                const Value scale = light_scale(i, c);
-                for (uint32_t k = 0; k < 4; ++k) {
-                    l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], scale)), l[k]);
-                }
-            }
-        }
-        // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
-        for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
-            const Value li = g_.to(g_.clamp(l[k], g_.cf(0.0f), white), u32);
-            const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), g_.add(li, g_.shr(li, g_.cu(7)))), g_.cu(8));
-            result[k] = g_.to(lit, f32);
-        }
-    }
-    return result;
-}
 
 // Generator n's s, t and q.
 F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
@@ -1783,9 +1894,10 @@ F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     if (type == 1) {
         // The unit direction to the light, along the unnormalized tangent and binormal.
-        const F4 at = light(((gen >> 9) & 7) * 5);
-        F3 ldir{g_.sub(at[0], eye_position_[0]), g_.sub(at[1], eye_position_[1]), g_.sub(at[2], eye_position_[2])};
-        const Value ok = normalize_nonzero(ldir);
+        const F4 at = lighting_.light(((gen >> 9) & 7) * 5);
+        const F3& eye = lighting_.eye_position;
+        F3 ldir{g_.sub(at[0], eye[0]), g_.sub(at[1], eye[1]), g_.sub(at[2], eye[2])};
+        const Value ok = lighting_.normalize_nonzero(ldir);
         const Value none = g_.lor(g_.eq(at[3], zero), g_.lnot(ok));
         for (Value& v : ldir) {
             v = g_.sel(none, zero, v);
@@ -1868,7 +1980,6 @@ void MeshVertex::run() {
     g_.position_out(g_.construct(clip));
 
     gen4_ = g_.mul(head[0], g_.cu(4));
-    light4_ = g_.mul(head[1], g_.cu(4));
     const uint32_t vertex_inputs = variant_.vertex_inputs;
     const uint32_t texgen_count = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
     const uint32_t channel_count = std::min(special_.channel_count, 2u);
@@ -1877,11 +1988,10 @@ void MeshVertex::run() {
         has_lights = has_lights || (special_.texgens[n] & 3) == 1;
     }
     if (has_lights) {
-        for (uint32_t k = 0; k < 4; ++k) {
-            channel_words_[k] = g_.load(0, g_.add(light4_, g_.cu(k)));
-            light_colors_[k] = g_.load(0, g_.add(light4_, g_.cu(4 + k)));
-        }
+        lighting_.load(g_.mul(head[1], g_.cu(4)));
     }
+    // Lit at each pixel: the vertex passes its colors before lighting, and the point and normal to light.
+    const bool per_pixel = lit_per_pixel(special_, variant_);
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
     const F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
@@ -1900,9 +2010,10 @@ void MeshVertex::run() {
     const bool has0 = (vertex_inputs & 0x100) != 0, has1 = (vertex_inputs & 0x200) != 0;
     colors_[0] = saturated(input_color, has0);
     colors_[1] = saturated(input_color1, has1);
-    // The normal, binormal and tangent; with joints, to world space by the joint's normal matrix.
-    const auto vector = [&](uint32_t bit, uint32_t location) {
-        if ((vertex_inputs & bit) == 0) {
+    // The normal, binormal and tangent; with joints, to world space by the joint's normal matrix. Made normals
+    // (ShaderVariant::made_normals) are at the normal's location, for the lighting alone: the generators read none.
+    const auto vector = [&](bool has, uint32_t location) {
+        if (!has) {
             return F3{zero, zero, zero};
         }
         const Value v = g_.attribute(location, of(f32, 3));
@@ -1916,21 +2027,27 @@ void MeshVertex::run() {
         }
         return world;
     };
-    normal_ = vector(0x400, 12);
-    binormal_ = vector(0x800, 13);
-    tangent_ = vector(0x1000, 14);
-    eye_position_ = eye_normal_ = eye_tangent_ = eye_binormal_ = F3{zero, zero, zero};
+    normal_ = vector((vertex_inputs & 0x400) != 0 && !variant_.made_normals, 12);
+    const F3 lit_normal = variant_.made_normals ? vector(true, 12) : normal_;
+    binormal_ = vector((vertex_inputs & 0x800) != 0, 13);
+    tangent_ = vector((vertex_inputs & 0x1000) != 0, 14);
+    F3& eye_position = lighting_.eye_position;
+    F3& eye_normal = lighting_.eye_normal;
+    eye_position = eye_normal = eye_tangent_ = eye_binormal_ = F3{zero, zero, zero};
+    F3 eye_normal_unnormalized{zero, zero, zero};
     if (has_lights) {
         const uint32_t e = variant_.motion ? 9 : 5;
         for (uint32_t k = 0; k < 3; ++k) {
-            eye_position_[k] = dot4(row(rec4, e + k), point(position_));
+            eye_position[k] = dot4(row(rec4, e + k), point(position_));
             const F4 r = row(rec4, e + 3 + k);
-            eye_normal_[k] = dot3(r, normal_);
+            eye_normal[k] = dot3(r, lit_normal);
             eye_tangent_[k] = dot3(r, tangent_);
             eye_binormal_[k] = dot3(r, binormal_);
         }
-        normalize_nonzero(eye_normal_);
+        eye_normal_unnormalized = eye_normal;
+        lighting_.normalize_nonzero(eye_normal);
     }
+    const F4 unlit0 = colors_[0], unlit1 = colors_[1];
     F4 color = input_color, color1 = input_color1;
     if (channel_count != 0) {
         // The vertex colors 0 to 255: color 0's, or color 1's when the mesh has it alone, and color 1's when it has
@@ -1953,10 +2070,16 @@ void MeshVertex::run() {
             }
             return result;
         };
-        colors_[0] = scaled(channel_color(0, vtx0));
-        colors_[1] = channel_count > 1 ? scaled(channel_color(1, vtx1)) : F4{zero, zero, zero, zero};
+        colors_[0] = scaled(lighting_.channel_color(0, vtx0));
+        colors_[1] = channel_count > 1 ? scaled(lighting_.channel_color(1, vtx1)) : F4{zero, zero, zero, zero};
         color = colors_[0];
         color1 = colors_[1];
+        if (per_pixel) {
+            // The colors the fragment's channels light, 0 to 1, as vtx0 and vtx1 are before their rounding.
+            const F4 ones{one, one, one, one};
+            color = has0 ? unlit0 : has1 ? unlit1 : ones;
+            color1 = has0 && has1 ? unlit1 : ones;
+        }
     }
     std::array<F3, 8> stq{};
     if (texgen_count == 0) {
@@ -2006,8 +2129,17 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
-    fragment_row_ = g_.extract(table, 1);
-    out(row_location, std::span<const Value>(&fragment_row_, 1));
+    if (per_pixel) {
+        out(13, eye_position);
+        out(14, eye_normal_unnormalized);
+        // The row of fragment blocks, and the light block's for the fragment's channels.
+        const std::array<Value, 2> rows{g_.extract(table, 1), head[1]};
+        fragment_row_ = g_.construct(rows);
+        out(row_location, rows);
+    } else {
+        fragment_row_ = g_.extract(table, 1);
+        out(row_location, std::span<const Value>(&fragment_row_, 1));
+    }
     if (variant_.points) {
         g_.point_size_out(one);
     }
@@ -2383,6 +2515,16 @@ bool write_hoisted(const Graph& fs, const Hoisted& plan, Value row, Graph& vs) {
 
 } // namespace
 
+bool lights_channels(const Specialization& special) {
+    const uint32_t count = std::min(special.channel_count, 2u);
+    for (uint32_t j = 0; j < count; ++j) {
+        if ((special.channels[j] & 1) != 0 || (special.channels[j + 2] & 1) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool floats_fit(const Specialization& special) {
     const uint32_t* const k = special.constants;
     if (k[special_indirect_count] != 0 || (k[special_depth_texture] & 3) != 0) {
@@ -2497,7 +2639,10 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
         unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended}, unsigned{variant.points},
         unsigned{variant.gradients}, unsigned{variant.floats}));
-    if (variant.cover != cover_none) {
+    if (variant.lighting != lighting_vertices || variant.made_normals) {
+        std::snprintf(out + at, native_text_size - at, " %x %x %x", unsigned{variant.cover}, unsigned{variant.lighting},
+                      unsigned{variant.made_normals});
+    } else if (variant.cover != cover_none) {
         std::snprintf(out + at, native_text_size - at, " %x", unsigned{variant.cover});
     }
 }
@@ -2536,16 +2681,22 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
-    // The cover, when there is one, as a twelfth field.
-    uint32_t cover = cover_none;
-    if (*text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0.
+    uint32_t extra[3] = {cover_none, lighting_vertices, 0};
+    uint32_t extras = 0;
+    while (extras < 3 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
-        if (end == text + 1 || value == cover_none || value > cover_full) {
+        if (end == text + 1 || value > 0xFFul) {
             return false;
         }
-        cover = static_cast<uint32_t>(value);
+        extra[extras++] = static_cast<uint32_t>(value);
         text = end;
+    }
+    const uint32_t cover = extra[0];
+    if (extras == 2 || cover > cover_full || extra[1] > lighting_pixels || extra[2] > 1 ||
+        (extras == 1 && cover == cover_none) || (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0)) {
+        return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
@@ -2571,6 +2722,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->gradients = fields[9] != 0;
     variant->floats = fields[10] != 0;
     variant->cover = static_cast<uint8_t>(cover);
+    variant->lighting = static_cast<uint8_t>(extra[1]);
+    variant->made_normals = extra[2] != 0;
     return true;
 }
 

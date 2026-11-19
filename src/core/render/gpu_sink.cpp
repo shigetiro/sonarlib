@@ -6,6 +6,7 @@
 #include "render/dynamic_resolution.hpp"
 #include "render/gpu_clock.hpp"
 #include "render/material_lowering.hpp"
+#include "render/normals.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/place.hpp"
@@ -62,7 +63,10 @@ constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
 constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
 constexpr uint8_t no_vector = 0xff;       // PipelineKey::normal_format and the others for a mesh without one
-constexpr uint16_t no_joints = 0xffff;    // PipelineKey::joints_offset for a mesh without joints
+// PipelineKey::normal_format of a specialized key lit at each pixel by the mesh's made normals (normals.hpp), three
+// floats a vertex in vertex buffer 1, at offset 0.
+constexpr uint8_t made_normal = 0xfe;
+constexpr uint16_t no_joints = 0xffff; // PipelineKey::joints_offset for a mesh without joints
 // Texture levels start this many bytes apart in an upload, enough for every format's texel and every backend.
 constexpr uint32_t level_alignment = 16;
 // Pipelines are made on these many workers besides the calling thread: drivers compile in parallel, and more would
@@ -100,11 +104,13 @@ bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
 // What a mesh pipeline bakes: the mesh's primitive and vertex layout, whether the draw samples a texture or runs a
 // combiner, and the material's state.
 // A specialized key's bits beside its CombinerShader: its draw samples every read by its gradients, since a texture's
-// bias passes ±2 (own_pipeline()), and its material is drawn in floats, not GX's exact steps (ShaderVariant::floats).
-// A general key has neither.
+// bias passes ±2 (own_pipeline()), its material is drawn in floats, not GX's exact steps (ShaderVariant::floats), and
+// its channels are lit at each pixel (ShaderVariant::lighting). A general key has none. A specialized key lit at each
+// pixel by made normals has made_normal for its normal_format.
 constexpr uint8_t combiner_gradients = 0x80;
 constexpr uint8_t combiner_floats = 0x40;
-constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats;
+constexpr uint8_t combiner_pixel_lit = 0x20;
+constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit;
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -135,7 +141,8 @@ struct PipelineKey {
     // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1; a
     // particle set's, whose shader blends each particle with its previous record from instance buffer 1.
     uint8_t vertex_blend = 0;
-    // The normal, binormal and tangent, for a combiner draw with coordinate generators alone.
+    // The normal, binormal and tangent, for a combiner draw with coordinate generators alone; the normal made_normal
+    // for one lit by made normals.
     uint8_t normal_format = no_vector;
     uint8_t binormal_format = no_vector;
     uint8_t tangent_format = no_vector;
@@ -302,7 +309,11 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     const auto vector_fits = [&](uint8_t format, uint16_t offset) {
         return color_fits(format, offset) && (key.combiner || format == no_vector);
     };
-    extras = extras && vector_fits(key.normal_format, key.normal_offset) &&
+    // Made normals light at each pixel, a retained triangle mesh's.
+    const bool made = key.normal_format == made_normal && key.normal_offset == 0 &&
+                      (key.combiner & combiner_pixel_lit) && key.primitive == SL_PRIMITIVE_TRIANGLES &&
+                      key.vertex_blend == 0;
+    extras = extras && (made || vector_fits(key.normal_format, key.normal_offset)) &&
              vector_fits(key.binormal_format, key.binormal_offset) &&
              vector_fits(key.tangent_format, key.tangent_offset);
     // Only a triangle mesh, never a frame mesh, has joints.
@@ -405,6 +416,9 @@ struct MeshMirror {
     gpu::IndexSize index_size = gpu::IndexSize::u16;
     uint32_t elements = 0; // Mesh::element_count()
     PipelineKey layout;    // the mesh's fields of its pipelines' key, the texture coordinates' among them
+    // A retained mesh's made normals (sl_render_set_lighting's SL_LIGHTING_MADE_NORMALS): its vertex buffer's
+    // companion, three floats a vertex from 0, so the base vertex finds them too; null when it has none.
+    gpu::Buffer* normals = nullptr;
     // Game thread: a retained mesh's shared buffers and its ranges' sizes in bytes, given back when it is destroyed.
     SharedBuffer* vertex_block = nullptr;
     SharedBuffer* index_block = nullptr;
@@ -415,6 +429,9 @@ struct MeshMirror {
 // while a mesh is in it: the presenter binds it while the game thread creates meshes. Game thread.
 struct SharedBuffer {
     gpu::Buffer* buffer = nullptr;
+    // A vertex buffer's made normals, three floats for each vertex it has room for, made with the first mesh given
+    // them and kept as long as the buffer; null until then.
+    gpu::Buffer* normals = nullptr;
     BufferRanges ranges;
     uint32_t meshes = 0;
 
@@ -483,6 +500,7 @@ struct MaterialMirror {
     uint32_t channel_count = 0;                            // sl_combiner_desc::channel_count
     uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS] = {}; // LightUniforms::channels
     bool lights = false; // its draws push LightUniforms: it lights, or has an emboss generator
+    bool lit = false;    // a channel's color or alpha sums lights (lights_channels())
     // A combiner's Specialization, as PipelineKey::specialization has it; 0: none, its draws keep the general shader.
     uint16_t specialization = 0;
 };
@@ -763,6 +781,7 @@ struct PreparedBatch {
     bool ranged = false;        // its fog range center is still in logical columns, mapped as the view is drawn
     bool specialized = false;   // its pipelines are its material's specialized ones
     bool unspecialized = false; // a combiner material's, drawn by the general shader with specialized shaders on
+    bool made_normals = false;  // its specialized pipelines read the mesh's made normals from vertex buffer 1
 };
 
 // Views' batches, each view's in order, with the uniforms and bindings they use. Consecutive batches that push or
@@ -827,6 +846,8 @@ void pack_combiner(const sl_combiner_desc& c, MaterialMirror& m) {
                         uint32_t{l.diffuse} << 3 | uint32_t{l.attenuation} << 5 | uint32_t{l.lights} << 8;
     }
     m.lights = m.lights || c.channel_count;
+    for (uint32_t j = 0; j < std::min(uint32_t{c.channel_count}, 2u); ++j)
+        m.lit = m.lit || c.lighting[j].lit || c.lighting[j + 2].lit;
     m.stage_count = c.stage_count;
     for (uint32_t i = 0; i < c.stage_count; ++i) {
         m.stages[i][0] = pack_unit(c.stages[i].color);
@@ -1575,6 +1596,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (!following())
             use_floats(!exact_asked_ && !hold);
     }
+    sl_result set_lighting(uint32_t flags) override {
+        if (following())
+            return SL_ERROR_BUSY;
+        lighting_asked_ = flags;
+        use_lighting(lighting_held_off_ ? 0u : flags);
+        return SL_OK;
+    }
+    void hold_lighting_off(bool hold) override {
+        lighting_held_off_ = hold;
+        if (!following())
+            use_lighting(hold ? 0u : lighting_asked_);
+    }
     // Each window's present: the main target into its letterbox, through the post chain; below the render scale,
     // its drawn region into the same letterbox (rendering.md, Dynamic resolution). In the held command buffer, the
     // present's main pass first, straight into the bound window's image where it may be. Main thread.
@@ -1647,6 +1680,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.bloom_presents = bloom_presents_.load(std::memory_order_relaxed);
         out.occlusion_presents = occlusion_presents_.load(std::memory_order_relaxed);
         out.effects_unplaced = effects_unplaced_.load(std::memory_order_relaxed);
+        out.normals_made = normals_made_.load(std::memory_order_relaxed);
+        out.normals_missing = normals_missing_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -1720,12 +1755,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr float implicit_bias_limit = 2.0f;
     static constexpr uint32_t own_gradients = 1u << 16;
     static constexpr uint32_t own_floats = 1u << 17;
+    static constexpr uint32_t own_pixel_lighting = 1u << 18;
+    static constexpr uint32_t own_made_normals = 1u << 19;
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
-    // texture's bias passes the guard, and own_floats while materials are drawn in floats.
-    uint32_t own_pipeline(const sl_draw_desc& d, const MaterialMirror& material) const {
+    // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
+    // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
+    // normals are made, for a mesh made without a normal that was given them.
+    uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material) const {
         if (!specialized_ || material.specialization == 0)
             return 0;
-        const uint32_t own = material.specialization | (floats_ ? own_floats : 0u);
+        uint32_t own = material.specialization | (floats_ ? own_floats : 0u);
+        if ((lighting_ & SL_LIGHTING_PER_PIXEL) && material.lit) {
+            own |= own_pixel_lighting;
+            if (reads_made_normals(mesh) && mesh.normals)
+                own |= own_made_normals;
+        }
         for (uint32_t t = 0; t < d.texture_count; ++t)
             if (std::fabs(texture_bias(d.textures[t].sampler.lod_bias)) > implicit_bias_limit)
                 return own | own_gradients;
@@ -1733,6 +1777,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // A texture's bias as its draws apply it: the game's, with the texture detail's added (set_texture_detail).
     float texture_bias(float game) const { return detail_bias(game, detail_.lod_bias); }
+    // Whether a draw of the mesh lit at each pixel takes made normals while they are made: a triangle mesh without
+    // a normal of its own.
+    bool reads_made_normals(const MeshMirror& mesh) const {
+        return (lighting_ & SL_LIGHTING_MADE_NORMALS) && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
+               mesh.layout.normal_format == no_vector;
+    }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
         key.specialization = static_cast<uint16_t>(own);
@@ -1740,6 +1790,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.combiner |= combiner_gradients;
         if (own & own_floats)
             key.combiner |= combiner_floats;
+        if (own & own_pixel_lighting)
+            key.combiner |= combiner_pixel_lit;
+        if (own & own_made_normals) {
+            key.normal_format = made_normal;
+            key.normal_offset = 0;
+        }
         return key;
     }
 
@@ -1824,6 +1880,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Main thread: whether specialized pipelines draw their materials in floats, from the next present, as
     // use_specialized() changes its choice.
     void use_floats(bool on);
+    // As use_floats, for lighting_; and whether meshes made from now are given normals (make_normals_).
+    void use_lighting(uint32_t flags);
     // A key's pipeline, null when it cannot be made. A specialized key's with `native`'s modules, which it must give.
     // Any thread.
     gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key, const LoweredShaders* native = nullptr) const;
@@ -2003,9 +2061,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const auto* vertices = static_cast<const uint8_t*>(r.previous_frame_meshes[i].vertices);
         return {s.data, static_cast<uint32_t>(vertices - layer_previous_->mesh_data.data())};
     }
-    // Stages a retained mesh's vertices and indices for the copies to its ranges, zeros after them. Game thread.
+    // Stages a retained mesh's vertices and indices for the copies to its ranges, zeros after them, and its made
+    // normals, when it has them, for the copy to its vertices' place in their companion. Game thread.
     bool stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
-                    uint32_t index_bytes);
+                    uint32_t index_bytes, const Vector<float>& normals);
     // A range of size bytes at a multiple of align in one of the pool's shared buffers, adding one when none has
     // room. Null when no buffer can be made. Game thread.
     SharedBuffer* place(bool index, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset);
@@ -2398,6 +2457,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint64_t> bloom_presents_{0};     // sl_render_stats::bloom_presents
     std::atomic<uint64_t> occlusion_presents_{0}; // ::occlusion_presents
     std::atomic<uint64_t> effects_unplaced_{0};   // ::effects_unplaced
+    std::atomic<uint64_t> normals_made_{0};       // ::normals_made
+    std::atomic<uint64_t> normals_missing_{0};    // ::normals_missing
     // While record_main_pass begins its first pass: 1 + the view whose clear is the pass's load op, and its values.
     uint32_t load_view_ = 0;
     sl_vec4 load_color_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -2774,6 +2835,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool floats_ = false;
     bool exact_asked_ = true;
     bool exact_held_ = false;
+    // The lighting draws take, sl_render_set_lighting's flags, kept the same way, from sl_render_set_lighting and
+    // the goldens library's hold of lighting off (m6-17i.md). Whether a mesh made now is given normals, which the
+    // game thread reads at its make: lighting_'s SL_LIGHTING_MADE_NORMALS where specialized shaders can draw them.
+    uint32_t lighting_ = 0;
+    uint32_t lighting_asked_ = 0;
+    bool lighting_held_off_ = false;
+    std::atomic<bool> make_normals_{false};
     std::atomic<bool> shader_wait_{false}; // sl_render_set_shader_wait
     std::atomic<bool> stopping_{false};    // the sink is being destroyed: a job still queued makes nothing
     // Makes the specialized pipelines, on workers of its own: a thread that waits on jobs_ runs any job queued
@@ -2862,6 +2930,7 @@ GpuSink::~GpuSink() {
     for (SharedPool& p : pools_) {
         for (SharedBuffer* b : p.buffers) {
             device_->release(b->buffer);
+            device_->release(b->normals);
             mem_delete(b);
         }
     }
@@ -3172,13 +3241,29 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         made.indices = made.index_block->buffer;
         made.first_index = index_offset / index_size;
     }
+    // While normals are made, a triangle mesh's, in its vertex buffer's companion, made with the first of them: as
+    // many as the buffer has room for vertices of its stride, so each is at its vertex's place.
+    Vector<float> normals;
+    if (made.vertex_block && make_normals_.load(std::memory_order_relaxed) &&
+        mesh.primitive == SL_PRIMITIVE_TRIANGLES && make_normals(mesh, vertices, indices, normals)) {
+        SharedBuffer& block = *made.vertex_block;
+        const uint64_t size = uint64_t{block.ranges.capacity()} / stride * (3 * sizeof(float));
+        if (!block.normals && size <= UINT32_MAX)
+            block.normals = device_->create_buffer({gpu::buffer_vertex, static_cast<uint32_t>(size), "made normals"});
+        made.normals = block.normals;
+        if (!made.normals)
+            normals.reset();
+    }
     if (!made.vertex_block || (index_bytes && !made.index_block) ||
-        !stage_mesh(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes))) {
+        !stage_mesh(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes),
+                    normals)) {
         SL_WARN("render", "mesh \"%s\" could not be copied to the GPU: it is not drawn", mesh.name);
         give_back(made.vertex_block, vertex_offset, made.vertex_bytes);
         give_back(made.index_block, index_offset, made.index_bytes);
         return;
     }
+    if (made.normals)
+        normals_made_.fetch_add(1, std::memory_order_relaxed);
     m = made;
 }
 
@@ -3249,6 +3334,7 @@ void GpuSink::give_back(SharedBuffer* block, uint32_t offset, uint32_t size) {
                 continue;
             if (p.buffers.size() > 1) {
                 device_->release(block->buffer); // freed once the GPU is done with it
+                device_->release(block->normals);
                 mem_delete(block);
                 p.buffers.erase(i);
             }
@@ -3285,6 +3371,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.channel_count = 0;
     std::memset(m.channels, 0, sizeof m.channels);
     m.lights = false;
+    m.lit = false;
     m.specialization = 0;
     if (!material.has_combiner)
         return;
@@ -3476,23 +3563,29 @@ bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& text
 }
 
 bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
-                         uint32_t index_bytes) {
+                         uint32_t index_bytes, const Vector<float>& normals) {
     // Into the ranges as they are, without cycling: a new buffer would leave the other meshes behind.
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
-    if (!grow_staged(uint64_t{m.vertex_bytes} + m.index_bytes))
+    const auto normal_bytes = static_cast<uint32_t>(m.normals ? normals.size() * sizeof(float) : 0);
+    if (!grow_staged(uint64_t{m.vertex_bytes} + m.index_bytes + normal_bytes))
         return false;
     uint8_t* bytes = staged_.bytes.data() + start;
     if (vertex_data)
         std::memcpy(bytes, vertex_data, vertex_bytes);
     if (index_data && m.indices)
         std::memcpy(bytes + m.vertex_bytes, index_data, index_bytes);
+    if (normal_bytes)
+        std::memcpy(bytes + m.vertex_bytes + m.index_bytes, normals.data(), normal_bytes);
     const auto from = static_cast<uint32_t>(start);
     const uint32_t index_size = m.index_size == gpu::IndexSize::u32 ? 4 : 2;
     if (!staged_.copies.push_back(
             {m.id, from, nullptr, m.vertices, 0, 0, 0, m.base_vertex * m.layout.stride, m.vertex_bytes}) ||
         (m.indices && !staged_.copies.push_back({m.id, from + m.vertex_bytes, nullptr, m.indices, 0, 0, 0,
-                                                 m.first_index * index_size, m.index_bytes}))) {
+                                                 m.first_index * index_size, m.index_bytes})) ||
+        (normal_bytes &&
+         !staged_.copies.push_back({m.id, from + m.vertex_bytes + m.index_bytes, nullptr, m.normals, 0, 0, 0,
+                                    m.base_vertex * 3u * uint32_t{sizeof(float)}, normal_bytes}))) {
         (void)staged_.copies.resize(copies);
         (void)staged_.bytes.resize(start);
         return false;
@@ -4078,12 +4171,15 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
             v.vertex_inputs = static_cast<uint16_t>(v.vertex_inputs | 1u << n);
     v.vertex_inputs = static_cast<uint16_t>(
         v.vertex_inputs | (key.color_format != no_color ? 1u << 8 : 0u) |
-        (key.color1_format != no_color ? 1u << 9 : 0u) | (key.normal_format != no_vector ? 1u << 10 : 0u) |
+        (key.color1_format != no_color ? 1u << 9 : 0u) |
+        (key.normal_format != no_vector && key.normal_format != made_normal ? 1u << 10 : 0u) |
         (key.binormal_format != no_vector ? 1u << 11 : 0u) | (key.tangent_format != no_vector ? 1u << 12 : 0u));
     v.inputs = combiner_inputs(key, special.texgen_count, special.projected, special.channel_count);
     v.combiner = key.combiner & ~combiner_variant_bits;
     v.gradients = (key.combiner & combiner_gradients) != 0;
     v.floats = (key.combiner & combiner_floats) != 0;
+    v.lighting = (key.combiner & combiner_pixel_lit) != 0 ? lighting_pixels : lighting_vertices;
+    v.made_normals = key.normal_format == made_normal;
     v.motion = motion_vectors_ && !layer;
     v.depth_color = depth_colors_ && !layer;
     v.cover = covers_ && !layer ? cover_kind(key) : cover_none;
@@ -4201,6 +4297,21 @@ void GpuSink::use_floats(bool on) {
     {
         const std::lock_guard<ChangeLock> lock(change_lock_);
         floats_ = on;
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    }
+    ++pair_generation_;
+}
+
+void GpuSink::use_lighting(uint32_t flags) {
+    if (!special_ready_)
+        return;
+    make_normals_.store((flags & SL_LIGHTING_MADE_NORMALS) != 0, std::memory_order_relaxed);
+    if (flags == lighting_)
+        return;
+    {
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        lighting_ = flags;
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
     }
@@ -4457,8 +4568,15 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         add(3, key.color1_format, key.color1_offset, key.color1_format == no_color);
         for (uint32_t i = 0; i < extra_uvs; ++i)
             add(4 + i, key.uv_formats[i], key.uv_offsets[i], key.uv_formats[i] == no_uv);
-        // The normal, binormal and tangent at 12 to 14, for the generators.
-        add(12, key.normal_format, key.normal_offset, key.normal_format == no_vector);
+        // The normal, binormal and tangent at 12 to 14, for the generators; or the made normals at 12, from vertex
+        // buffer 1, for the lighting alone.
+        if (key.normal_format == made_normal) {
+            d.vertex_layout.buffers[1].stride = 3 * sizeof(float);
+            d.vertex_layout.buffer_count = 2;
+            d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {12, 1, gpu::VertexFormat::float3, 0};
+        } else {
+            add(12, key.normal_format, key.normal_offset, key.normal_format == no_vector);
+        }
         add(13, key.binormal_format, key.binormal_offset, key.binormal_format == no_vector);
         add(14, key.tangent_format, key.tangent_offset, key.tangent_format == no_vector);
     } else {
@@ -4783,6 +4901,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     PipelineKey last;
     uint32_t last_own = 0;
     bool have_last = false, last_layer = false;
+    uint64_t missing = 0; // draws that would light by made normals, of a mesh made without them
     // Each texture's sampler, and with the texture detail on the one it makes, for what stands in for the texture
     // now or its made levels once they are in place: a draw prepared after their present finds it. Draws in a row
     // mostly share theirs.
@@ -4835,7 +4954,10 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             }
         // The 2D layer's draws need one for each format of window it is drawn into.
         const bool layer = frame.views[frame.draws[i].view.id - 1].target == SL_TARGET_LAYER;
-        const uint32_t own = own_pipeline(d, material);
+        const uint32_t own = own_pipeline(d, mesh, material);
+        // A retained mesh made before normals were.
+        if ((own & own_pixel_lighting) && !(own & own_made_normals) && mesh.vertex_block && reads_made_normals(mesh))
+            ++missing;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, textured, passes);
         for (uint32_t p = 0; p < pass_count; ++p) {
@@ -4855,6 +4977,8 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             }
         }
     }
+    if (missing)
+        normals_missing_.fetch_add(missing, std::memory_order_relaxed);
     // A specialized pipeline is listed from its claim, as it is made in the background: one that fails is left out
     // of the writes after.
     const bool specialized = !special_claimed_.empty();
@@ -5240,7 +5364,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             continue;
         // The material's specialized pipelines draw once each of its passes' is made; until then, and with
         // specialized shaders off, the general ones.
-        const uint32_t own = own_pipeline(d, material);
+        const uint32_t own = own_pipeline(d, mesh, material);
         bool specialized = own != 0;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
@@ -5313,6 +5437,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->ranged = ranged;
         batch->specialized = specialized;
         batch->unspecialized = specialized_ && material.combiner && !specialized;
+        batch->made_normals = specialized && (own & own_made_normals) != 0;
     }
     return true;
 }
@@ -6221,6 +6346,7 @@ void GpuSink::fit_target() {
         // And whether draws take specialized shaders, from this present.
         use_specialized(window.specialized_shaders);
         use_floats(!window.exact_materials && !exact_held_);
+        use_lighting(lighting_held_off_ ? 0u : window.lighting);
     }
     pending_scale_ = pending_display_ = pending_samples_ = 0;
     // The 2D's place for this present and the windows' layers after it, on the display the target has now.
@@ -7517,11 +7643,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 bound_vertex_count = 0;
             }
         } else {
-            // The mesh's vertices, a frame mesh's previous ones, then the table.
+            // The mesh's vertices, a frame mesh's previous ones or a retained mesh's made normals, then the table.
             gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
             uint32_t vertex_count = 2;
             if (mesh.layout.vertex_blend) {
                 bindings[1] = previous_vertices(mesh);
+                vertex_count = 3;
+            } else if (entry.made_normals) {
+                bindings[1] = {mesh.normals, 0};
                 vertex_count = 3;
             }
             bool differs = vertex_count != bound_vertex_count;

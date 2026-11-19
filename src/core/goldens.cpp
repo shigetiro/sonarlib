@@ -447,7 +447,8 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     // off, but a run with a display takes its window's sonar.video.texture_packs, off unless the run sets it; and
     // without generated mipmaps, anisotropy or a LOD bias, but for a display's sonar.video.mipmaps, anisotropy and
     // lod_bias, off unless the run sets them. Bloom and ambient occlusion are held off the same way, but for a
-    // display's sonar.video.bloom and ambient_occlusion. The frames' classes are found through the run, each scene's
+    // display's sonar.video.bloom and ambient_occlusion, and so is the lighting, but for a display's
+    // sonar.video.pixel_lighting and made_normals. The frames' classes are found through the run, each scene's
     // written beside its picture, its rules loaded at the first submit.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
@@ -456,6 +457,7 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     sonar::render_hold_texture_packs_off(true);
     sonar::render_hold_texture_detail_off(true);
     sonar::render_hold_effects_off(true);
+    sonar::render_hold_lighting_off(true);
     render::classes_want(render::classes_want_goldens, true);
     return SL_OK;
 }
@@ -502,6 +504,15 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     // And its sonar.video.bloom and ambient_occlusion, for a picture to look at.
     sonar::render_hold_effects_off(false);
     sonar::render_take_display_effects();
+    // And its lighting, applied now, as the target follows the display only from the first capture's present, and
+    // meshes made before it would be given no normals.
+    sonar::render_hold_lighting_off(false);
+    const auto on = [](const char* key) {
+        const sl_setting setting = sl_settings_find(key);
+        return setting.id && sl_settings_get_bool(setting) != 0;
+    };
+    (void)sl_render_set_lighting((on("sonar.video.pixel_lighting") ? SL_LIGHTING_PER_PIXEL : 0u) |
+                                 (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u));
     g.display = window;
     return SL_OK;
 }
@@ -616,6 +627,7 @@ void sl_goldens_close(void) {
     sonar::render_hold_texture_packs_off(false);
     sonar::render_hold_texture_detail_off(false);
     sonar::render_hold_effects_off(false);
+    sonar::render_hold_lighting_off(false);
     render::classes_want(render::classes_want_goldens, false);
     if (display.id) {
         sl_window_destroy(display);
@@ -625,6 +637,7 @@ void sl_goldens_close(void) {
         (void)sl_render_set_lod_bias(0.0f);
         (void)sl_render_set_bloom(SL_BLOOM_OFF);
         (void)sl_render_set_ambient_occlusion(0);
+        (void)sl_render_set_lighting(0);
     }
 }
 

@@ -157,6 +157,10 @@ int sl_test_render_c(void) {
          sl_render_set_bloom(SL_BLOOM_SUBTLE) == SL_ERROR_UNSUPPORTED &&
          sl_render_set_ambient_occlusion(1) == SL_ERROR_UNSUPPORTED &&
          sl_render_set_effects_tuning(&tuning) == SL_ERROR_INVALID_ARGUMENT && stats.effects_unplaced == 0;
+    ok = ok && sl_render_set_lighting(0x80000000u) == SL_ERROR_INVALID_ARGUMENT &&
+         sl_render_set_lighting(SL_LIGHTING_PER_PIXEL) == SL_ERROR_UNSUPPORTED &&
+         sl_render_set_lighting(SL_LIGHTING_MADE_NORMALS) == SL_ERROR_UNSUPPORTED && stats.normals_made == 0 &&
+         stats.normals_missing == 0;
 
     sl_mesh_release(mesh);
     sl_material_release(material);

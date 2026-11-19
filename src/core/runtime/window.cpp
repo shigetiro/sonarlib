@@ -119,6 +119,8 @@ constexpr const char* anisotropy = "sonar.video.anisotropy";
 constexpr const char* lod_bias = "sonar.video.lod_bias";
 constexpr const char* bloom = "sonar.video.bloom";
 constexpr const char* ambient_occlusion = "sonar.video.ambient_occlusion";
+constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
+constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
@@ -441,6 +443,24 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::ambient_occlusion, "Ambient occlusion",
                           "Darkens the scene's corners and creases and the ground under things, where less light "
                           "would reach",
+                          false);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::pixel_lighting).id) {
+        const sl_result result =
+            register_bool(video_key::pixel_lighting, "Per-pixel lighting",
+                          "Lights each pixel by the game's own lights, where the original lights each corner of a "
+                          "shape and blends between them; smoother highlights and spots, for a little more GPU",
+                          false);
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::made_normals).id) {
+        const sl_result result =
+            register_bool(video_key::made_normals, "Made normals",
+                          "Gives shapes the game made without a surface direction one made from their triangles, "
+                          "for per-pixel lighting to light them by; applies to shapes made after it is turned on",
                           false);
         if (result != SL_OK)
             return result;
@@ -1286,7 +1306,9 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::anisotropy)) ||
              same(setting, sl_settings_find(video_key::lod_bias)) ||
              same(setting, sl_settings_find(video_key::bloom)) ||
-             same(setting, sl_settings_find(video_key::ambient_occlusion)))
+             same(setting, sl_settings_find(video_key::ambient_occlusion)) ||
+             same(setting, sl_settings_find(video_key::pixel_lighting)) ||
+             same(setting, sl_settings_find(video_key::made_normals)))
         apply_video_picture();
     else if (same(setting, sl_settings_find(video_key::preset)))
         choose_preset();
@@ -1449,6 +1471,11 @@ void WindowSystem::apply_video_picture() {
     bloom_ = bloom_levels[read_choice(sl_settings_find(video_key::bloom), bloom_names, bloom_count)];
     const sl_setting occlusion = sl_settings_find(video_key::ambient_occlusion);
     occlusion_ = occlusion.id && sl_settings_get_bool(occlusion) != 0;
+    const sl_setting pixel_lighting = sl_settings_find(video_key::pixel_lighting);
+    lighting_ = pixel_lighting.id && sl_settings_get_bool(pixel_lighting) != 0 ? SL_LIGHTING_PER_PIXEL : 0u;
+    const sl_setting made_normals = sl_settings_find(video_key::made_normals);
+    if (made_normals.id && sl_settings_get_bool(made_normals) != 0)
+        lighting_ |= SL_LIGHTING_MADE_NORMALS;
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1517,6 +1544,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.lod_bias = lod_bias_;
         followed_.bloom = bloom_;
         followed_.occlusion = occlusion_;
+        followed_.lighting = lighting_;
         // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
         // a tick's, as each frame then waits for one.
         followed_.dynamic_resolution_ns =

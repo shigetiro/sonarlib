@@ -50,6 +50,7 @@ add_library(sonar_core STATIC
     render/classes.cpp
     render/dds.cpp
     render/material_cache.cpp
+    render/normals.cpp
     render/null_sink.cpp
     render/pipeline_list.cpp
     render/render_api.cpp

@@ -394,6 +394,11 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_lighting's flags, valid ones (render.h), applied at once.
+    virtual sl_result set_lighting(uint32_t flags) {
+        (void)flags;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Any thread: sl_render_set_shader_wait.
     virtual sl_result set_shader_wait(bool on) {
         (void)on;
@@ -415,6 +420,8 @@ class RenderSink {
     // Main thread: the goldens library's hold of GX's exact steps, applied at once, or at the next present while
     // the target follows a window.
     virtual void hold_exact_materials(bool hold) { (void)hold; }
+    // Main thread: the goldens library's hold of lighting off, as hold_exact_materials.
+    virtual void hold_lighting_off(bool hold) { (void)hold; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
 };

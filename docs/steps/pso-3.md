@@ -170,6 +170,42 @@ changes:
   `./osp test` passes `osp_check`, `osp_status`, `osp_headers`, `osp_libm_check` and `osp_math`.
 - `./osp status` counts 2,305 units compiled and 144 left out, and three shadowed headers.
 - Reported, not gated: how many of `osp_game`'s units compile, against step 2's 198.
+- **As built** (2026-11-20, the reference host):
+  - pso-decomp, built clean at c727bffe2 and at the change, ce8c46474 on `osp` in Project OSP's `decomp/`, in a
+    worktree of that `decomp/`: its 2,449 objects and the DOL the same bytes (the DOL's SHA-256 `1f80fb82…`).
+  - sonarlib's `dev` preset: 99 of 99 tests pass at 845a071, `base_legacy_libm`, `base_legacy_compiler` and
+    `tools_port` among them; `ci-clang` builds 845a071 with no warnings and passes them; `clang-format` is clean.
+  - Project OSP at fd49424, built against sonarlib's 845a071 through `SONARLIB_DIR`: `./osp update` moved the pin to
+    ce8c46474 and its gate passed, and `./osp test` passes `osp_check`, `osp_status`, `osp_headers`, `osp_libm_check`
+    and `osp_math`. `osp_headers`: the 2,305 units preprocess, none reaching a stand-in, and open 2,801 of the
+    decompilation's headers and 8 of the port's. `osp_libm_check`: 28 objects, none calling the host's math library.
+    Built with Clang, `osp_libm` and `osp_math` pass too.
+  - `./osp status`: 2,449 units, all matched; 144 left out, so 2,305 compiled; none replaced; three headers shadowed,
+    all for portability.
+  - `osp_game`: 197 of its 2,277 units compile, one fewer than step 2's 198, with 67,789 errors. 22 units have 28
+    errors on the math library's names, the declarations that disagree (What it leaves out), more than the spec named:
+    - 14 of MusyX's, through `musyx_runtime_a.h`'s `powf` of three arguments;
+    - seven of the game's, which declare `acos`, `asin`, `atan`, `pow` or `log` with no parameters or on `f32`:
+      `text_803D8F74.cpp`, `TCameraCtrl_803D676C.cpp`, `TBoss5GryphonLightningWing_80324CEC.cpp`,
+      `TDuelEffectString.cpp`, `TObjPlayer_80036824.cpp`, `TObjPlayer_80083594.cpp` and `TChCrLoadAfsTextureReq.cpp`;
+    - `TObjPlayer_803DF7A8.cpp`, which defines a `static inline` `fabs` of its own, now the name of an external
+      function. It has no other error: it is the unit lost.
+
+    Step 6 fixes all 22.
+  - Choices the spec left open:
+    - `base_legacy_libm` has two more sources, `legacy_libm_msl_a.c` and `legacy_libm_msl_b.c`, which define `fabs`
+      inline with `SONAR_LEGACY_LIBM_UNIT`, so the test proves the two definitions link as one function;
+    - in the math library's units, `sonar/legacy_libm.h` silences Clang's `-Wstatic-in-inline`: MSL's `fabs` calls
+      the static `__fabs`, and its definition is an external one, not an inline one;
+    - `!` works in `[units] replace` too, as in `leave_out`;
+    - `osp_math` checks no `scalbn`: neither MSL nor the DOL defines one, and none of the game's files calls it;
+    - `osp_math` compares `pow(0.9, 100)` with `powl` of the double 0.9, not of `0.9L`: at the hundredth power the two
+      differ by about 20 units in the last place;
+    - Clang warns twice of a dangling `else`, in fdlibm's `e_log.c` and `s_ldexp.c`, sources the port does not edit;
+    - the `osp` script configures again after a configure that failed, and stops when configuring for `sl_port`
+      fails (7ef5fe3).
+  - A fresh clone is not proven: ce8c46474 is only in the checkout's `decomp/` until pso-decomp takes it, and
+    845a071 only in the developer's sonarlib until it is pushed. The fusion this step leaves out is still to do.
 
 ## What it leaves out
 

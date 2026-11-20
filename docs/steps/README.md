@@ -127,6 +127,14 @@ The steps' rows are in [M7's steps](../roadmap.md#m7s-steps).
 | 1b | [Twilight Princess's repository](m7-1b.md) |
 | 1c | [Phantasy Star Online's repository](m7-1c.md) |
 
+## Phantasy Star Online: Project OSP
+
+The steps' rows are in [roadmap.md](../roadmap.md#its-steps). A step's spec is `pso-<step>.md`.
+
+| Step | Spec |
+|---|---|
+| 1 | [Project OSP's repository](pso-1.md) |
+
 ## Numbers before 2026-11-11
 
 Until 2026-11-11 a step kept the number it was first given, so steps put before others had numbers out of order. M6's steps after 9b were renumbered then in the order they were built, and the documents, the code's comments and the port's notes and tests use the new numbers. Commit messages and other records from before use the old ones:

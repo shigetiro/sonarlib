@@ -4,16 +4,16 @@ A sonarlib port is a source port. The decompilation's game code compiles nativel
 
 ## Where a port lives
 
-A port is a repository of its own ([decisions.md](decisions.md) D15, D48, D49). The decompilation and sonarlib are submodules in it, each pinned to one commit, and the decompilation's files are never edited:
+A port is a repository of its own ([decisions.md](decisions.md) D15, D48, D49). The decompilation is a submodule in it, pinned to one commit, and its files are never edited. The port's build fetches sonarlib at a commit it pins (CMake's FetchContent), from 1.0 a release, or takes a checkout given as `SONARLIB_DIR`:
 
 ```
 <port>/
   decomp/              the decompilation: a submodule, as upstream has it
-  sonarlib/            a submodule
+  <script>             the port's short commands: build, test, and sl_port.py's below
   port.toml            the manifest: the decompilation's config, configure and include roots, the units replaced or
                        left out, and the gate
   port.lock            the pin and each edit's base, written by sl_port.py
-  CMakeLists.txt       native build: sonar_port_read, the units, the seam files, sonarlib
+  CMakeLists.txt       native build: sonarlib fetched at its pin, sonar_port_read, the units, the seam files
   seam/                units the port replaces whole
   override/            functions the port overrides, one a file
   include/             headers the port shadows, each at its include path
@@ -23,7 +23,7 @@ A port is a repository of its own ([decisions.md](decisions.md) D15, D48, D49). 
   seam-policy.toml     the seam audit policy: which files may name which console APIs
 ```
 
-The matching build is the submodule's own and is never touched. Animal Crossing's port is still a branch of its decompilation with a `port/` directory holding the files above, until M7's step 1e moves it ([steps/m7-port-layout.md](steps/m7-port-layout.md)).
+The matching build is the submodule's own and is never touched. Twilight Princess's port, `tp-sonarlib`, still has sonarlib as a submodule, as the layout began, until its next step moves it to the fetch. Animal Crossing's port is still a branch of its decompilation with a `port/` directory holding the files above, until M7's step 1e moves it ([steps/m7-port-layout.md](steps/m7-port-layout.md)).
 
 Every edit to the game's code is one of three sizes ([steps/m7-1a.md](steps/m7-1a.md)):
 
@@ -43,7 +43,7 @@ Each override and shadowed header declares one of five kinds, which `sl_port.py 
 | Enhancement | A culling hook that returns a wider drawing result for widescreen ([decisions.md](decisions.md) D40) | An override, with a `sonar.*` setting that turns it off |
 | Change | A new item, a rebalanced rule, a hook for new content ([decisions.md](decisions.md) D34) | An override, a shadowed header or the port's own code. On or off by default, as the port chooses. |
 
-`sl_port.py` (`python3 sonarlib/tools/port/sl_port.py <command>`) keeps the edits and the pin:
+`sl_port.py` (`python3 <sonarlib>/tools/port/sl_port.py --port <port> <command>`, which a port's script runs for it) keeps the edits and the pin:
 
 - `new <module> <address> <kind>` starts an override from the original's definition, and `shadow <include path> <kind>` starts a shadowed header;
 - `show <module> <address>` prints a function's symbol, unit and definition, and `status` the units' readiness and the edits by kind;

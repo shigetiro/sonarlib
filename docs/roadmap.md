@@ -19,7 +19,7 @@ The work is in M6, the first port, built one step at a time ([M6's steps](#steps
 - **Asked after 17f:** the developer asked for dynamic lighting, shadows and reflections soon, after the town's identity, and for ray tracing after them, planned for so that nothing built before it is undone. D25 had put shadows and reflections last, in M8. SDL_GPU 3.4 has no acceleration structures or ray queries and gives out no handle to build them with, so the rays are traced in compute shaders through one trace interface, which takes the hardware's ray queries once SDL_GPU has them (D51, proposed). 17h to 17m build them ([their overview](steps/m6-17h-to-17m.md)).
 - **Chosen after 17g:** the developer chose the hardware's ray queries, added to SDL_GPU by sonarlib itself, for Vulkan, Direct3D 12 and Metal alike, and never proposed upstream, as SDL_GPU does not intend ray tracing. They take the compute tracer's place in 17l (D51, proposed; [the overview](steps/m6-17h-to-17m.md#ray-tracing)).
 - **Next:** 17j to 17m: dynamic shadows, dynamic reflections, and ray tracing by the hardware through sonarlib's own SDL_GPU extension, its shadows and occlusion and then its reflections ([their overview](steps/m6-17h-to-17m.md)). Then 17n, the town against Dolphin, and 17o, the `gl` backend, sonarlib's own for OpenGL 3.3 and GLES 3.0, which M2 lists and nothing has built yet ([rendering.md](rendering.md), GPU layer). Each is specified before it starts ([How a step is built](#how-a-step-is-built), [17g's and 17n's survey](steps/m6-presentation.md)).
-- **Beside M6:** M7's steps 1a to 1c, the port layout, built at the developer's direction on 2026-11-17: a port as a repository of its own, its decompilation a pinned submodule it never edits, and `tp-sonarlib` and `pso-sonarlib` on it, neither compiling a unit yet ([M7's steps](#m7s-steps)). Animal Crossing's port stays as it is until 1e. Phantasy Star Online's port waits for 1.0, a stable API and ABI, after M7's exit ([1.0](#10-a-stable-api-and-abi)).
+- **Beside M6:** M7's steps 1a to 1c, the port layout, built at the developer's direction on 2026-11-17: a port as a repository of its own, its decompilation a pinned submodule it never edits, and `tp-sonarlib` and `pso-sonarlib` on it, neither compiling a unit yet ([M7's steps](#m7s-steps)). Animal Crossing's port stays as it is until 1e. Phantasy Star Online's port no longer waits for 1.0: on 2026-11-20 the developer started its work beside M6 and M7, as Project OSP, beginning with its repository, step 1 ([Phantasy Star Online](#phantasy-star-online-project-osp)).
 - **Waiting for their hosts:** 16w to 16y, the rest of the native renderer ([their overview](steps/m6-native-renderer.md)). 16w waits for a Mac and 16x for a Windows host, and 16y for both ([Order](#steps)). 17l's ray queries on Metal and Direct3D 12 wait with them.
 
 M6's other work and its exit are under [M6](#m6-first-port-animal-crossing).
@@ -327,7 +327,7 @@ Weighted skinning, which J3D's and HSD's envelopes need, is M7's. The other work
 
 Twilight Princess is the second test platform. It completes `kits/jsys`, the kit most likely to be reused, because JSystem underlies many other GameCube and Wii games. It is also the one target with a mature aurora-based port, Dusklight, so the two approaches can be measured on the same game.
 
-M7 starts with the port layout ([decisions.md](decisions.md) D15, D48, D49; [the overview](steps/m7-port-layout.md)). A port is a repository of its own, with the decompilation and sonarlib as pinned submodules and every edit in the port's own files. Twilight Princess's port is `tp-sonarlib`.
+M7 starts with the port layout ([decisions.md](decisions.md) D15, D48, D49; [the overview](steps/m7-port-layout.md)). A port is a repository of its own, with the decompilation as a pinned submodule, sonarlib fetched by its build at a pinned commit (D15, as amended on 2026-11-20), and every edit in the port's own files. Twilight Princess's port is `tp-sonarlib`.
 
 Work:
 
@@ -360,11 +360,34 @@ M7 is built in the order of this table, each step as [How a step is built](#how-
 - Seam audit counts are published.
 - A comparison with Dusklight is published: lines of port code, decompilation files edited, CPU time per tick and per presented frame at 144 Hz and 360 Hz, GPU draw calls per frame, and snaps per hour of replay.
 
+## Phantasy Star Online: Project OSP
+
+Phantasy Star Online Episode I & II Plus (GameCube, USA, `GPOE8P`) is the third port, in the repository `project-osp`, named Project OSP by its developer. It was started as `pso-sonarlib` in M7's step 1c. Its decompilation, pso-decomp, was matched in full by 2026-11-20: 27,572 functions in 2,449 units. That day the developer started the port's work beside M6 and M7, instead of after 1.0. It uses sonarlib's API as it is, through the headers and targets sonarlib exports and `SonarPort.cmake` only, and follows that API to 1.0's ([1.0](#10-a-stable-api-and-abi)). pso-rewritten is the reference for its presentation and menus.
+
+What its steps add to sonarlib is generic, for any GameCube game: the SDK's glue and the middleware's kits. What they add to the port stays in the port's own files ([porting-model.md](porting-model.md), Where a port lives). A fix to the decompilation that keeps its match goes upstream into pso-decomp, which the port then takes with `update`.
+
+### Its steps
+
+They are built in the order of this table, each as [How a step is built](#how-a-step-is-built) says. A step without a spec is specified before it starts.
+
+| Step | Work | Proof |
+|---|---|---|
+| [1](steps/pso-1.md) | Project OSP's repository: its license, README, contributor guide and architecture; the `osp` script; sonarlib fetched by the build (D15, as amended); the decompilation moved to pso-decomp's master | From a fresh clone, `./osp test` passes; `status` counts 2,449 units, all matched, 2 missing; `update --dry-run` moves nothing; `SONARLIB_DIR` builds against a checkout |
+| 2 | The host's headers: every unit's includes resolve on a 64-bit host. The decompilation's type headers shadowed onto `sonar/legacy_types.h`. The libc stand-ins moved upstream into `include/libc`, which keeps the match, and the host's C and C++ libraries used in their place. CodeWarrior's intrinsics through a generic sonarlib header, which Animal Crossing's port also takes. TRK, MSL and the runtime left out | Specified later |
+| 3 | M7's step 1d, brought forward: the Dolphin SDK's glue in sonarlib, for any GameCube port | Specified later |
+| 4 | Every unit compiles and links on a 64-bit host: the portability edits, and the middleware not yet on a kit stubbed at its seam | Specified later |
+| 5 | The importer: the disc into a native package, its data byte-swapped and its offsets resolved when it is imported | Specified later |
+| 6 | Boot to the title: the game loop's hookup and the disc read from the package | Specified later |
+| 7 | `kits/ninja`: Ninja's and Ginja's models compiled into core models through the retained path, and the GX calls in the game's files moved to seams | Specified later |
+| 8 | Sound: `kits/musyx` and a kit for CRI's ADX | Specified later |
+| 9 | Input, saves and the network: the pad and the keyboard, the memory card through `kits/card`, and the network at the level of its sockets | Specified later |
+| 10 | Against the original: goldens and replays compared with Dolphin, then interpolation, enhancements and measures | Specified later |
+
 ## 1.0: a stable API and ABI
 
 On 2026-11-17 the developer directed that sonarlib become a library versioned semantically, with a stable API and ABI ([decisions.md](decisions.md) D50). Until then, the API can change in any release, as it does now with almost every step.
 
-1.0 comes after M7's exit. By then a second game, Twilight Princess, has used the API beside Animal Crossing, so what is frozen has been tried by two ports, and their two middlewares. 1.0 also comes before M8, whose native mods load against a library they were not built with. Phantasy Star Online's port waits for 1.0, at the developer's direction on the same day.
+1.0 comes after M7's exit. By then a second game, Twilight Princess, has used the API beside Animal Crossing, so what is frozen has been tried by two ports, and their two middlewares. 1.0 also comes before M8, whose native mods load against a library they were not built with. Phantasy Star Online's port was to wait for 1.0, at the developer's direction on the same day; on 2026-11-20 the developer started it beside M6 and M7 instead, on the API as it is, which it follows to 1.0's ([Phantasy Star Online](#phantasy-star-online-project-osp)).
 
 Work:
 
@@ -436,4 +459,4 @@ Wii games draw through the same GPU pipeline as the GameCube, so `formats/gx`, c
 
 Other decompilations serve as test content without becoming ports. Their FIFO logs join the oracle corpus, and their middleware tests kit design. Melee (HSD) is the first candidate, because it is fully matched and has a different middleware from both ports. A kit or port for it is built only when it tests something the first two do not.
 
-Phantasy Star Online Episode I & II Plus becomes a port once its decompilation is matched. Its repository, `pso-sonarlib`, is started early on the port layout, in M7's step 1c, at the developer's direction. Its port's work waits for sonarlib's 1.0, so it is built on a stable API ([1.0](#10-a-stable-api-and-abi)). The port will need Ninja and Ginja's models compiled into core models through the retained path, MusyX through `kits/musyx`, and the GX calls its game files make converted to kits and seam files. pso-rewritten is the reference for its presentation and menus.
+Phantasy Star Online Episode I & II Plus has been a port of its own since 2026-11-20 ([Phantasy Star Online: Project OSP](#phantasy-star-online-project-osp)).

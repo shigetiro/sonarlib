@@ -218,6 +218,35 @@ quoted include of a shadowed header.
 - `./osp status` counts the units compiled, replaced and left out, and the two shadowed headers.
 - Reported, not gated: how many of `osp_game`'s units compile already, from
   `cmake --build --preset default --target osp_game -- -k 0`, as the measure that step 6 starts from.
+- **As built** (2026-11-20, the reference host):
+  - pso-decomp, built clean at its master, 49b48c32e, and at the change, c727bffe2 on `osp` in Project OSP's
+    `decomp/`, in a worktree of that `decomp/`: its 2,449 compiled objects, its 2,449 split objects and the DOL the
+    same bytes (the DOL's SHA-256 `1f80fb82…`).
+  - sonarlib's `dev` preset: 98 of 98 tests pass at 6d67112, `base_legacy_compiler` and `tools_port` among them;
+    `ci-clang` is clean at 7a4a525, the last commit to change C or C++.
+  - Project OSP at 6e77a8e, its pin at c727bffe2: `./osp test` passes `osp_check`, `osp_status` and `osp_headers`.
+    The game's 2,277 units preprocess, none reaching a stand-in, and open 2,800 of the decompilation's headers and 7
+    of the port's. In a clone of the port, a further commit on `osp` made `check` fail, and `./osp update` moved the
+    pin to it, left `decomp/` on `osp`, and `check` passed.
+  - `./osp status`: 2,449 units, all matched; 2,277 compiled, none replaced, 172 left out; two headers shadowed,
+    both for portability.
+  - `osp_game`: 198 of the 2,277 units compile. The others give 67,762 errors: about 43,666 from size asserts, about
+    21,000 casts between pointers and 32-bit integers, 1,044 calls with no matching overload, 374 conflicting C
+    declarations and 311 functions that must return a value. Step 4 takes most of them.
+  - A fresh clone is not proven: c727bffe2 is only in the checkout's `decomp/` until pso-decomp takes it.
+  - Choices the spec left open:
+    - `check` reads each stand-in from git at the pin, and a stand-in the port shadows still counts as one;
+    - `headers` reports each unit that reaches a stand-in once for each stand-in, with the chain of includes, and
+      every failure in one message, then a summary of the counts; it does not run `check` first;
+    - a unit's command is the one in the port's overlay when it has one, else the decompilation's; the check drops
+      `-c`, `-MD`, `-MMD` and the separate forms of `-o`, `-MF`, `-MT` and `-MQ`, adds `-E -H`, and filters the
+      compiler's `-H` output;
+    - the units run in a pool as wide as the host's CPUs, and the tests compile with `cc`;
+    - sonarlib's own headers count as neither the port's nor the decompilation's, unless the port is inside
+      sonarlib's tree;
+    - the `osp` script records the sonarlib it configured with and configures again when that changes;
+    - the change upstream waits on `osp` in the port's `decomp/`, followed with `remote = "."`, and `update` plans
+      from the pin when a commit on that branch has moved `decomp/` off it (1b1afab, 6d67112).
 
 ## What it leaves out
 

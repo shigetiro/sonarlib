@@ -136,6 +136,9 @@ Its files:
 - **Include roots:** `libs/dolphin/include/dolphin` is dropped. Its empty `string.h` hides the host's from any unit
   that has the folder as a root, and the game's code reaches the folder only for `types.h`, which `include` has
   first. The roots are `build/GPOE8P/include`, `include`, `src` and `libs/dolphin/include`.
+- **Configure:** `ninja pre-compile` after the decompilation's own configure. It writes the files under
+  `build/GPOE8P/include/orig_asm` from the disassembly, which 12 of the game's units include as the bodies of their
+  functions in assembly, so those units preprocess. Step 6 gives those functions C.
 - **Stand-ins:** `include/clib`; `ctype.h`, `stdarg.h`, `stddef.h`, `stdio.h` and `string.h` in
   `libs/dolphin/include/libc`; and `libs/PowerPC_EABI_Support/include`, MSL's headers.
 - **Left out** until the step that compiles them:

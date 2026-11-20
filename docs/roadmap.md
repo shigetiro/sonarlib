@@ -370,18 +370,24 @@ What its steps add to sonarlib is generic, for any GameCube game: the SDK's glue
 
 They are built in the order of this table, each as [How a step is built](#how-a-step-is-built) says. A step without a spec is specified before it starts.
 
+The order after step 1 comes from a census of the decompilation on a 64-bit host, taken on 2026-11-20. Compiled for x86-64 with the console's types at fixed width, 2,228 of its 2,451 units had errors, at 14,230 sites. About 5,900 of the game's functions cast between pointers and 32-bit integers, 21,271 accesses read a structure at a raw offset, and 2,792 names that the code spells in their mangled form have no definition in its source. The plan fixes most of it in the decompilation itself, upstream, where each change keeps the match (step 4), and leaves the port's own edits for the rest.
+
 | Step | Work | Proof |
 |---|---|---|
 | [1](steps/pso-1.md) (done) | Project OSP's repository: its license, README, contributor guide and architecture; the `osp` script; sonarlib fetched by the build (D15, as amended); the decompilation moved to pso-decomp's master | From a fresh clone, `./osp test` passes; `status` counts 2,449 units, all matched, 2 missing; `update --dry-run` moves nothing; `SONARLIB_DIR` builds against a checkout |
-| 2 | The host's headers: every unit's includes resolve on a 64-bit host. The decompilation's type headers shadowed onto `sonar/legacy_types.h`. The libc stand-ins moved upstream into `include/libc`, which keeps the match, and the host's C and C++ libraries used in their place. CodeWarrior's intrinsics through a generic sonarlib header, which Animal Crossing's port also takes. TRK, MSL and the runtime left out | Specified later |
-| 3 | M7's step 1d, brought forward: the Dolphin SDK's glue in sonarlib, for any GameCube port | Specified later |
-| 4 | Every unit compiles and links on a 64-bit host: the portability edits, and the middleware not yet on a kit stubbed at its seam | Specified later |
-| 5 | The importer: the disc into a native package, its data byte-swapped and its offsets resolved when it is imported | Specified later |
-| 6 | Boot to the title: the game loop's hookup and the disc read from the package | Specified later |
-| 7 | `kits/ninja`: Ninja's and Ginja's models compiled into core models through the retained path, and the GX calls in the game's files moved to seams | Specified later |
-| 8 | Sound: `kits/musyx` and a kit for CRI's ADX | Specified later |
-| 9 | Input, saves and the network: the pad and the keyboard, the memory card through `kits/card`, and the network at the level of its sockets | Specified later |
-| 10 | Against the original: goldens and replays compared with Dolphin, then interpolation, enhancements and measures | Specified later |
+| 2 | The host's headers: every unit the port compiles finds its includes on a 64-bit host. The decompilation's type headers shadowed onto `sonar/legacy_types.h`; CodeWarrior's extensions and intrinsics in a generic sonarlib header, forced into each unit by a sonarlib target with the exact-sim flags, which Animal Crossing's port also takes; the host's C and C++ libraries in place of the decompilation's stand-ins, which move upstream into `include/clib` and keep the match | Specified later |
+| 3 | The console's math: MSL's math units and the SDK's math header kept for the console's results, under names that keep them apart from the host's math library, given by a generic sonarlib header that Animal Crossing's port also takes | Specified later |
+| 4 | The decompilation made ready upstream, in pso-decomp, each change keeping the match: types for the integers that hold addresses, the size asserts guarded for CodeWarrior, the FIFO and the bus clock through the SDK's names, and typed tables, `new`, member calls and members where m2c's raw offsets and mangled names remain | Specified later |
+| 5 | M7's step 1d, brought forward: the Dolphin SDK's glue in sonarlib, for any GameCube port | Specified later |
+| 6 | Every unit compiles and links on a 64-bit host: C for the functions only in assembly, CodeWarrior's runtime helpers in sonarlib, the portability edits, and the middleware not yet on a kit stubbed at its seam | Specified later |
+| 7 | The importer: the disc into a native package, its data byte-swapped and its offsets made pointers as it is imported, through overrides of the game's seven relocators and a converter for each kind of file | Specified later |
+| 8 | Boot to the title: the game loop's hookup, and the disc read from the package through a kit for CRI's file system | Specified later |
+| 9 | `kits/ninja`: Ninja's and Ginja's models compiled into core models through the retained path, and the GX calls in the game's files moved to seams | Specified later |
+| 10 | Sound: `kits/musyx`, and a kit for CRI's ADX streams | Specified later |
+| 11 | Input and saves: the pad and the keyboard, and the memory card through `kits/card` | Specified later |
+| 12 | The network, on the host's sockets | Specified later |
+| 13 | Movies: Sofdec's, and `movie.rel`, a module with no source, as a seam | Specified later |
+| 14 | Against the original: goldens and replays compared with Dolphin, then interpolation, enhancements and measures | Specified later |
 
 ## 1.0: a stable API and ABI
 

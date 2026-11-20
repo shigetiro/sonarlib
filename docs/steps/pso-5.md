@@ -156,10 +156,10 @@ No new tests: what the step changes is proven by the match and the measure below
     - **A virtual member's parameters and returns**, such as `TObjChara::get_pos(s32)` and `TWindowDD::update(s32)`,
       which every override would have to follow.
     - **A unit outside the console's build**, which no build proves: 46 sites in `ui`.
-    - **A declaration and a definition in two directories that must change together**, left for the next session:
+    - **A declaration and a definition in two directories that must change together**, which the third session took:
       `play_persistent_sound`, `load_gvm_texture_file`, `check_value_equals`, `TObjFish::set_global_param` and
       `get_fish_count`, and the parameters that `TObjPlayer.h`, unk's `TLobby_80132ED0.h`, `TUnk_804F01A8.h` and
-      `TUnk_804D1818.h`, system's `BmlResource.h` and enemy's `TWindowSubTradeMain.h` still declare `s32`.
+      `TUnk_804D1818.h`, system's `BmlResource.h` and enemy's `TWindowSubTradeMain.h` declared `s32`.
     - Two widenings to revisit: `record_local_damage_if_enabled`'s damage and `load_projection_tex_matrix`'s
       rotation are `saddr` because integers reach them through `void *` prototypes; typing those prototypes is the
       clean fix.
@@ -167,6 +167,38 @@ No new tests: what the step changes is proven by the match and the measure below
     code calls directly by its mangled name becomes `obj->T::f()`, which keeps the call direct; `s32` to `saddr` and
     `u32` to `uaddr` never change an object; `int` to `saddr` can, even on an `extern` global
     (`multiplay_texture_f512_handle` in `TAdGameStartGC.cpp`).
+  - The third session's 52 commits on `osp`, 78c420282 to cc0f4010e, each built on a RAM disk after the one before
+    it and the last built clean: every object and the DOL the same bytes. Five workers took the calls by mangled name
+    and the pairs the second session left, `ui/window`; the rest of `ui`; `boss` and `enemy`; `player`, `object` and
+    the directories they share; and `unk`, `quest`, `network`, `npc`, `audio` and `system`. A worker could declare a
+    member a class lacked in its header, non-virtual and with the types its mangled name gives, and edit the one
+    signature line of a definition it retyped in another worker's directory. Then the file-scope prototypes of 191 C
+    functions were widened to their definitions' `saddr` and `uaddr`, and the protocol's packet given its union's size,
+    which a host's C++ takes for a flexible array.
+  - Project OSP at 9c15111: the pin at cc0f4010e, its gate and `./osp test` passing. Its 1040971 names the game's
+    `main`, which returns nothing and which C++ on a host takes for the program's, `osp_game_main` in the game's units:
+    a port's change, not pso-decomp's, as Animal Crossing's port names its own.
+  - Against the same census, at cc0f4010e:
+    - the casts a host rejects, 2,946 to 2,054: of an integer to a pointer 2,047 to 1,374, of a pointer to a 32-bit
+      integer in C++ 899 to 680. By directory, `object` 931, `enemy` 245, `player` 225, `ui` 128, `effect` 104,
+      `technique` 81, `unk` 70, and under 50 in each of the rest;
+    - the calls by mangled name, 4,939 to 4,092: of members and functions 4,282 to 3,447, of `new` and `delete` 29 to
+      17; the 564 constructors' and the 64 of `TObject.h`'s helpers stay (step 7);
+    - the mangled names used without a definition, 3,220 names in 17,319 uses to 3,074 in 16,148. The count is a
+      little high: a definition written on one line, such as `get_mode__11TCameraCtrlFPv`'s, is not found;
+    - `osp_game`'s units that compile, 1,360 to 1,651 of 2,277, about 165 of them by Project OSP's name for `main`.
+  - What keeps a site as it is, found in the third session:
+    - **An address taken of a local** and passed as `(saddr)&local` to a parameter widened from `s32`: CodeWarrior
+      then keeps the address in a register across the call, and the object changes. Such a call keeps its cast.
+    - **An `int` parameter whose callers are in other directories** (459 sites in `player` and `object`), and an
+      integer returned by a call (142): each goes with a declaration in another directory, one function at a time.
+    - **A field a structure's raw offsets also read** (114 in `player` and `object`): widened only after every unit
+      of the console's build is compiled with it, as `TObjMotion.h`'s `texlist`, which `DarkGunner.cpp` reads at its
+      offset, showed.
+  - What the third session found about the console's compiler: a function with no `return` can still have to keep
+    its `s32`, as `TLobby__sub_8034C1D0`, whose object changes as `void`; dropping a `(void *)` between casts, or
+    comparing a function pointer to 0 without its cast (`cmplwi` becomes `cmpwi`), can change one; `count * 4` becomes
+    `count * sizeof(uaddr)` in an allocation's size without a change, and a host then allocates its pointers' width.
 
 ## What it leaves out
 

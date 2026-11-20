@@ -2,7 +2,7 @@
 
 After this step, every unit the port compiles finds its headers on a 64-bit host, and finds the host's where the
 decompilation has stand-ins for the console's. The step proves it by preprocessing, not by compiling: making every
-unit compile is step 6, and the console's math is step 3.
+unit compile is step 7, and the console's math is step 3.
 
 It has four parts:
 
@@ -149,7 +149,7 @@ Its files:
 - **Stand-ins:** `include/clib`; `ctype.h`, `stdarg.h`, `stddef.h`, `stdio.h` and `string.h` in
   `libs/dolphin/include/libc`; and `libs/PowerPC_EABI_Support/include`, MSL's headers.
 - **Left out** until the step that compiles them:
-  - the SDK, 89 units in 18 modules (`psov3/ai/*` to `psov3/vi/*`), until step 5;
+  - the SDK, 89 units in 18 modules (`psov3/ai/*` to `psov3/vi/*`), until step 6;
   - `psov3/PowerPC_EABI_Support/*`, MSL and the runtime. MSL's math units come back in step 3;
   - `psov3/TRK_MINNOW_DOLPHIN/*`, the debugger's stub, which the port never needs. Its two units with no source are
     among them.
@@ -217,7 +217,7 @@ quoted include of a shadowed header.
   change.
 - `./osp status` counts the units compiled, replaced and left out, and the two shadowed headers.
 - Reported, not gated: how many of `osp_game`'s units compile already, from
-  `cmake --build --preset default --target osp_game -- -k 0`, as the measure that step 6 starts from.
+  `cmake --build --preset default --target osp_game -- -k 0`, as the measure that step 7 starts from.
 - **As built** (2026-11-20, the reference host):
   - pso-decomp, built clean at its master, 49b48c32e, and at the change, c727bffe2 on `osp` in Project OSP's
     `decomp/`, in a worktree of that `decomp/`: its 2,449 compiled objects, its 2,449 split objects and the DOL the
@@ -251,8 +251,8 @@ quoted include of a shadowed header.
 ## What it leaves out
 
 - The console's math: MSL's math units, and the SDK's `math.h` beside the host's (step 3).
-- The changes upstream that make the game's code 64-bit (step 4), and the SDK (step 5).
-- Compiling and linking every unit (step 6), with what it brings:
+- The changes upstream that make the game's code 64-bit (steps 4, 5 and 8), and the SDK (step 6).
+- Compiling and linking every unit (step 7), with what it brings:
   - the `.ctors` tables that 22 units declare with `__declspec(section ".ctors")`, which the host does not run;
   - weak definitions at link;
   - CodeWarrior's `asm` functions;

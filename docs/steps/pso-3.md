@@ -191,7 +191,7 @@ changes:
     - `TObjPlayer_803DF7A8.cpp`, which defines a `static inline` `fabs` of its own, now the name of an external
       function. It has no other error: it is the unit lost.
 
-    Step 6 fixes all 22.
+    Step 4 fixes all 22.
   - Choices the spec left open:
     - `base_legacy_libm` has two more sources, `legacy_libm_msl_a.c` and `legacy_libm_msl_b.c`, which define `fabs`
       inline with `SONAR_LEGACY_LIBM_UNIT`, so the test proves the two definitions link as one function;
@@ -213,11 +213,11 @@ changes:
   them in `e_acos`, 30 in `e_asin` and 24 each in `k_rem_pio2` and `e_pow`. The port builds them without contraction,
   as the rules say, so a result can differ from the console's in its last bit until each site says `SL_FMADD`. That
   needs `SL_FMADD` itself and zkit's contraction audit, neither built yet, and covers the few game units built with
-  `-fp_contract on` too. It is a step of its own, inserted before step 14 compares replays.
+  `-fp_contract on` too. It is a step of its own, step 16, before step 17 compares replays.
 - **Declarations that disagree.** Two of the game's units declare `acos` and `atan` on `f32` (`text_803D8F74.cpp`
   and `TCameraCtrl_803D676C.cpp`), and MusyX's `musyx_runtime_a.h` declares a `powf` of three arguments. With the
-  prototypes they fail to compile, as they should; step 6 fixes them.
-- MSL's other units, the runtime and the C library, which the host's replace (step 6).
+  prototypes they fail to compile, as they should; step 4 fixes them.
+- MSL's other units, the runtime and the C library, which the host's replace (step 7).
 - `long double`: CodeWarrior's is a double, the host's is not. No unit of MSL's math uses it.
 - Animal Crossing's port on the header (M7's step 1e), whose `adapter/names.h` does the same today under `ac_` names.
 

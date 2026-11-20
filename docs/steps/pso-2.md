@@ -80,11 +80,13 @@ static inline int sl_cw_lhbrx(const void *base, int offset);
 
 ### `sonar::legacy`
 
-An `INTERFACE` target, `sonar_legacy` in `src/base/CMakeLists.txt`, with the alias `sonar::legacy`. It is installed
+An `INTERFACE` target, `sonar_legacy` in `src/base/CMakeLists.txt`, with the alias `sonar::legacy`. On MSVC it is
+empty until MSVC is supported. It is installed
 and exported with the others, as `legacy`. A target that holds a port's game units links it, and gets:
 
 - `sonar::base`, for the helpers in `legacy_fp.h`;
-- C11 and C++20, with the compiler's extensions;
+- C11 and C++20, as compile features. The compiler's extensions are the linking target's to set, since an interface
+  target cannot: CMake's default, on, gives them;
 - `sonar/legacy_compiler.h`, included before each C and C++ source with `-include`;
 - the exact-sim flags ([porting-model.md](../porting-model.md), Types and compiler rules), as Animal Crossing's port
   sets them today:

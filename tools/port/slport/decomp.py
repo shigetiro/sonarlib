@@ -318,6 +318,12 @@ def head(root):
     return git(root, "rev-parse", "HEAD").stdout.strip()
 
 
+def branch(root):
+    """The branch checked out in the decompilation, or None when its HEAD is detached."""
+    result = git(root, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
 def head_file(root):
     """The file whose time changes when HEAD moves."""
     path = git(root, "rev-parse", "--git-path", "HEAD").stdout.strip()

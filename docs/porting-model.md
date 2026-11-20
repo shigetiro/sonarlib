@@ -49,7 +49,7 @@ Each override and shadowed header declares one of five kinds, which `sl_port.py 
 - `show <module> <address>` prints a function's symbol, unit and definition, and `status` the units' readiness and the edits by kind;
 - `check` proves the decompilation is at the pin, unmodified, and that each edit's base is the lock's. Every configure runs it;
 - `headers --out <dir> <compile_commands.json>` preprocesses each unit the port compiles with the build's command for it. It proves each unit finds its headers and reaches none of the decompilation's stand-ins for the host's headers, such as its own `stdio.h`. `[decomp] stand_ins` in `port.toml` names them, and `check` proves each exists at the pin. It names every unit that fails, with the includes that reached a stand-in;
-- `update` moves the pin, by default to upstream's branch. It finds each override and shadowed header at the new commit and merges upstream's change to it three ways. It keeps the new pin only when the port's gate passes; a conflict or a failed gate changes nothing.
+- `update` moves the pin, by default to upstream's branch. It finds each override and shadowed header at the new commit and merges upstream's change to it three ways. It keeps the new pin only when the port's gate passes; a conflict or a failed gate changes nothing. A port can follow a branch of the decompilation itself instead, with `remote = "."` in `port.toml`: its own fixes that keep the match, until upstream takes them. A commit on that branch moves the decompilation off the pin, and `update` then plans from the pin and moves it to the commit, leaving the branch checked out.
 
 ## The three seams
 

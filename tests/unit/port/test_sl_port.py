@@ -812,6 +812,38 @@ class Update(unittest.TestCase):
         self.update(ws)
         self.passed(ws, c)
 
+    def on_own_branch(self, ws, edit):
+        """The manifest following the branch work of decomp/ itself, checked out there with a commit B making edit;
+        returns B."""
+        ws.edit("port.toml", 'remote = "origin"\nbranch = "main"', 'remote = "."\nbranch = "work"')
+        git(ws.decomp, "switch", "-q", "-c", "work")
+        ws.edit(*edit, root=ws.decomp)
+        git(ws.decomp, "commit", "-q", "-am", "B")
+        return ws.head()
+
+    def branch(self, ws):
+        return git(ws.decomp, "symbolic-ref", "--quiet", "--short", "HEAD")
+
+    def test_commit_on_own_branch(self):
+        ws = workspace(self)
+        b = self.on_own_branch(ws, ("src/main/calc.c", "int calc_value(void)", "int calc_value()"))
+        ws.fails(self, "the decompilation is at", "check")
+        before = snapshot(ws.port)
+        ws.ok(self, "update", "--dry-run")
+        self.assertEqual((snapshot(ws.port), ws.head(), self.branch(ws)), (before, b, "work"))
+        out = self.update(ws).stdout
+        self.assertIn("planning from the pin\n", out)
+        self.assertIn("  merged    override/calc_value.c: its original changed\n", out)
+        self.passed(ws, b)
+        self.assertEqual(self.branch(ws), "work")
+
+    def test_conflict_on_own_branch(self):
+        ws = workspace(self)
+        b = self.on_own_branch(ws, ("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10) + BONUS_VALUE + 0;"))
+        before = snapshot(ws.port)
+        ws.fails(self, "1 merge conflicts, nothing changed: calc_value.c", "update")
+        self.assertEqual((snapshot(ws.port), ws.head(), self.branch(ws)), (before, b, "work"))
+
     def test_disc_linked_into_the_new_tree(self):
         with tempfile.TemporaryDirectory(prefix="sl_port-disc-", dir=TMP_ROOT) as folder:
             root, tree, elsewhere = (os.path.join(folder, name) for name in ("decomp", "tree", "elsewhere"))

@@ -210,7 +210,50 @@ def plan(port, old, new, tree, resolved):
     return result
 
 
+def own_branch(manifest, root, pinned):
+    """The branch port.toml follows in the decompilation itself (remote "."), when it is checked out there, a commit
+    on it has moved the decompilation off the pin and no file is modified; otherwise None."""
+    if manifest.remote != "." or not manifest.branch or dc.branch(root) != manifest.branch:
+        return None
+    if dc.head(root) == pinned or dc.modified(root):
+        return None
+    return manifest.branch
+
+
+def checkout(port, *target):
+    """Checks out target in the decompilation and configures it there."""
+    manifest, root = port.manifest, port.decomp.root
+    dc.git(root, "checkout", "--quiet", *target)
+    run_configure(manifest, root, force=True)
+    port._lock = None
+    port.decomp = dc.Decomp(root, manifest.config)
+
+
 def update(port, ref=None, dry_run=False, resolved=None):
+    """Moves the pin. On the branch port.toml follows in the decompilation itself, moved off the pin by a commit, it
+    plans from the pin, then returns to the branch: at the new pin when the pin moves to the branch's commit, where
+    it was when nothing changed."""
+    root = port.decomp.root
+    old = port.lock["decomp"]["commit"]
+    branch = own_branch(port.manifest, root, old)
+    if branch is None:
+        return move(port, ref, dry_run, resolved)
+    tip = dc.head(root)
+    print(f"sl_port: {branch} is at {tip[:12]}, the pin at {old[:12]}: planning from the pin")
+    checkout(port, "--detach", old)
+    try:
+        move(port, ref, dry_run, resolved)
+    finally:
+        try:
+            if dc.head(root) == old:
+                checkout(port, branch)
+            elif dc.head(root) == tip:
+                dc.git(root, "checkout", "--quiet", branch)
+        except Error as error:
+            sys.stderr.write(f"sl_port: checking {branch} out again failed: {error}\n")
+
+
+def move(port, ref, dry_run, resolved):
     manifest, decomp = port.manifest, port.decomp
     check(port)
     old = port.lock["decomp"]["commit"]

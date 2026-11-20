@@ -100,16 +100,27 @@ class Update:
         self.report = []
 
 
+def read_resolved(folder):
+    """The files of the folder --resolved names, by name. They are read before the update's state folder, which the
+    conflicts' message names and so this folder often is, is emptied."""
+    if not folder:
+        return {}
+    if not os.path.isdir(folder):
+        raise Error(f"{folder}, the resolved merges' folder, is not a folder")
+    taken = {}
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                taken[name] = handle.read()
+    return taken
+
+
 def _resolved(resolved, file):
-    if not resolved:
-        return None
-    path = os.path.join(resolved, os.path.basename(file))
-    if not os.path.isfile(path):
-        return None
-    with open(path, "rb") as handle:
-        data = handle.read()
-    if has_markers(data):
-        raise Error(f"{path} still holds a conflict's marker")
+    name = os.path.basename(file)
+    data = resolved.get(name)
+    if data is not None and has_markers(data):
+        raise Error(f"the resolved {name} still holds a conflict's marker")
     return data
 
 
@@ -258,6 +269,7 @@ def move(port, ref, dry_run, resolved):
     old = port.lock["decomp"]["commit"]
     new = resolve_commit(decomp.root, manifest, ref)
     state = os.path.join(manifest.root, ".sl_port", "update")
+    resolved = read_resolved(resolved)
     if os.path.isdir(state):
         shutil.rmtree(state)
     if new == old:

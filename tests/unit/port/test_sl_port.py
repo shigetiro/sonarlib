@@ -816,6 +816,19 @@ class Update(unittest.TestCase):
         self.passed(ws, b)
         self.assertEqual(read(ws.path("override/calc_value.c")).decode(), text)
 
+    def test_resolved_in_place(self):
+        # Resolved where the conflicts' message says, in the update's state folder, which the update empties.
+        ws = workspace(self)
+        b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10) + BONUS_VALUE + 0;")])
+        ws.fails(self, "1 merge conflicts, nothing changed: calc_value.c; resolve them in .sl_port/update", "update")
+        text = TAG_CALC_VALUE + "int calc_value(void)\n{\n    return helper(20) + BONUS_VALUE + 0;\n}\n"
+        write(ws.path(".sl_port/update/calc_value.c"), text)
+        out = self.update(ws, "--resolved", ws.path(".sl_port/update")).stdout
+        self.assertIn("  resolved  override/calc_value.c\n", out)
+        self.passed(ws, b)
+        self.assertEqual(read(ws.path("override/calc_value.c")).decode(), text)
+        ws.fails(self, "is not a folder", "update", "--resolved", ws.path("nowhere"))
+
     def test_gate_fails(self):
         ws = workspace(self)
         a = ws.head()

@@ -65,8 +65,18 @@ includes `sonar/legacy_fp.h` and defines:
 console that memory is big-endian and the instruction reads it little-endian. On the host it reads the value and
 swaps it. Code that uses `__lhbrx` to read data in the console's order needs a Portability edit instead.
 
-The header does not define `__MWERKS__`, so code that tests it takes its other branch. `sl_cw_abs`, `sl_cw_cntlzw`
-and `sl_cw_lhbrx` are `static inline`, in C11 and C++20.
+The header does not define `__MWERKS__`, so code that tests it takes its other branch. Its helpers are `static inline`,
+valid C11 and C++20, and return what CodeWarrior's intrinsics return:
+
+```c
+/* |x| in two's complement: INT_MIN gives INT_MIN. */
+static inline int sl_cw_abs(int x);
+/* The number of leading zero bits of x, 0 to 32. */
+static inline int sl_cw_cntlzw(unsigned int x);
+/* The 16 bits at (const char *)base + offset, any alignment, their bytes reversed from the host's order,
+   zero-extended. */
+static inline int sl_cw_lhbrx(const void *base, int offset);
+```
 
 ### `sonar::legacy`
 
@@ -89,13 +99,29 @@ Animal Crossing's port moves from its own `adapter/intrinsics.h` and flags to th
 
 - **`[decomp] stand_ins`** in `port.toml`: the decompilation's files and folders that stand in for the host's
   headers, which no unit the port compiles may include. `check` fails when one of them does not exist at the pin.
-- **`headers <compile_commands.json>`**, a new command. For each unit the port compiles, it runs the unit's command
-  from the file, preprocessing only and listing the headers it opens (`-E -H`), in parallel. It fails when:
+- **`headers --out <dir> <compile_commands.json>`**, a new command. `--out` is the folder `configure` wrote, as
+  `SonarPort.cmake` passes it. For each unit the port compiles, it takes the command whose file is the unit's
+  source, or its overlay in `<dir>/tree` where it has one. It runs the command in its directory with the output,
+  dependency-file and compile options replaced by `-E -H -o /dev/null`, so it only preprocesses and lists the headers
+  it opens, one unit for each of the host's processors at a time. It fails when:
   - a unit does not preprocess. It prints the compiler's error;
   - a unit has no command in the file;
   - a unit opens a header under a stand-in. It names the unit, the stand-in and the chain of includes that reached it.
 
   When all pass, it prints the units and the headers they opened, in the decompilation and in the port.
+
+Its files:
+
+- `tools/port/slport/manifest.py`: `stand_ins` in the schema and in `Manifest`;
+- `tools/port/slport/port.py`: `check` proves each stand-in exists;
+- `tools/port/slport/headers.py`, new: the command's work;
+- `tools/port/sl_port.py`: the command.
+
+### sonarlib's other files
+
+- `src/base/CMakeLists.txt`: `sonar_legacy`.
+- `cmake/SonarInstall.cmake`: `sonar_legacy` installed and exported.
+- `tests/CMakeLists.txt`, and the tests below.
 
 ## Project OSP
 
@@ -142,11 +168,11 @@ quoted include of a shadowed header.
 - **`osp_game`:** an `OBJECT` library, left out of the default build, holding `${OSP_PORT_UNITS}` through
   `sonar_decomp_add_units(osp_game PREFIX OSP ROOT ... UNITS ...)`. Its include directories are
   `${OSP_PORT_INCLUDE_DIRS}`, and it links `sonar::legacy`.
-- **`osp_headers`:** a test that runs `sl_port.py headers` on the build's `compile_commands.json`.
-- **The preset** sets `CMAKE_EXPORT_COMPILE_COMMANDS`.
+- **`osp_headers`:** a test that runs `sl_port.py headers --out <build>/sl_port <build>/compile_commands.json`.
 - **The pin** moves to the sonarlib commit that has the pieces above.
 
-`./osp` gains no command: `./osp test` runs `osp_headers` with the other tests.
+`CMakePresets.json`'s preset sets `CMAKE_EXPORT_COMPILE_COMMANDS`. `port.lock` gains the two headers' bases, written by
+`./osp shadow`. `./osp` gains no command: `./osp test` runs `osp_headers` with the other tests.
 
 ## Tests
 
@@ -197,3 +223,4 @@ quoted include of a shadowed header.
 - [roadmap.md](../roadmap.md): step 2's row.
 - Project OSP's `docs/architecture.md`: the rule on sonarlib's headers allows the shadowed types and the forced
   header; 64-bit and the host names the pieces.
+- Project OSP's `README.md`: what the build checks.

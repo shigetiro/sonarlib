@@ -15,6 +15,8 @@ from .overlay import unit_sets
 _OPENED = re.compile(r"^(\.+) (.+)$")
 # GCC's list of the headers with no include guard, after -H's lines.
 _GUARDS = "Multiple include guards may be useful for:"
+# sonarlib's root, whose headers are neither the decompilation's nor the port's, wherever the port's build fetched it.
+_SONARLIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # The output, dependency-file and compile options, those with a value and those without.
 _WITH_VALUE = ("-o", "-MF", "-MT", "-MQ")
 _ALONE = ("-c", "-MD", "-MMD")
@@ -77,7 +79,8 @@ def _preprocess(job):
 
 def check_headers(manifest, decomp, out, commands_path):
     """Preprocesses each unit the port compiles, one for each of the host's processors at a time; (the units, the
-    distinct headers they opened in the decompilation, those in the port and its overlays under out). Raises Error
+    distinct headers they opened in the decompilation, those in the port and its overlays under out, sonarlib's and
+    the host's in neither). Raises Error
     with every failure: a unit with no command, one that does not preprocess, and each header under a stand-in that
     a unit reaches from outside the stand-ins."""
     commands = read_commands(commands_path)
@@ -128,6 +131,9 @@ def check_headers(manifest, decomp, out, commands_path):
             return "port"
         if _under(path, decomp.root):
             return "decomp"
+        # sonarlib's own, unless the port is inside sonarlib's tree, as its tests' ports are.
+        if _under(path, _SONARLIB) and not _under(manifest.root, _SONARLIB):
+            return None
         return "port" if _under(path, manifest.root) else None
 
     places = [place(header) for header in headers]

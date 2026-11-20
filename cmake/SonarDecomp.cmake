@@ -47,7 +47,8 @@ endfunction()
 
 # sonar_decomp_add_units(<target> PREFIX <prefix> ROOT <decomp root> UNITS <name>... [DROP_DEFINES <macro>...])
 #
-# Adds the units' sources to a target, read by sonar_decomp_read_units, each with its char signedness and its macros.
+# Adds the units' sources to a target, read by sonar_decomp_read_units, each with its char signedness and its macros,
+# and without CMake's scan for C++20 modules, which decompiled code has none of.
 # A unit with <prefix>_UNIT_<name>_OVERLAY, which sonar_port_read sets, compiles that file in place of its source.
 # DROP_DEFINES leaves out macros that select the matching build, such as MUST_MATCH. Host contraction stays off
 # whatever the original did (porting-model.md, Floating-point determinism), so FP_CONTRACT is not applied. Units
@@ -109,7 +110,8 @@ function(sonar_decomp_add_units target)
         set_source_files_properties("${source}" TARGET_DIRECTORY ${target} PROPERTIES
             LANGUAGE ${${key}_LANGUAGE}
             COMPILE_DEFINITIONS "${defines}"
-            COMPILE_OPTIONS "${options}")
+            COMPILE_OPTIONS "${options}"
+            CXX_SCAN_FOR_MODULES OFF)
         list(APPEND sources "${source}")
     endforeach()
     target_sources(${target} PRIVATE ${sources})

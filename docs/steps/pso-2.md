@@ -122,6 +122,10 @@ Its files:
 ### sonarlib's other files
 
 - `src/base/CMakeLists.txt`: `sonar_legacy`.
+- `cmake/SonarDecomp.cmake`: `sonar_decomp_add_units` turns CMake's scan for C++20 modules off for each unit it
+  adds, as decompiled code has none. With C++20 and Ninja, CMake scans each C++ source before compiling it and gives
+  its command `-fmodules-ts` and `-fdeps-format`, which make a preprocessing pass fail and cost every unit a second
+  pass.
 - `cmake/SonarInstall.cmake`: `sonar_legacy` installed and exported.
 - `tests/CMakeLists.txt`, and the tests below.
 

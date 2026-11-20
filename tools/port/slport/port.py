@@ -88,6 +88,9 @@ def check(port):
     changed = dc.modified(decomp.root)
     if changed:
         raise Error(f"the decompilation's files are modified, and it is never edited: {', '.join(changed[:5])}")
+    for stand_in in manifest.stand_ins:
+        if dc.blob_at(decomp.root, pinned, stand_in) is None:
+            raise Error(f"decomp.stand_ins's {stand_in!r} is not in the decompilation at {pinned[:12]}")
 
     entries = {entry["file"]: entry for entry in lock["overrides"]}
     files = port_files(manifest, "override")

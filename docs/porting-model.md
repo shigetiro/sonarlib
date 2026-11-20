@@ -10,8 +10,8 @@ A port is a repository of its own ([decisions.md](decisions.md) D15, D48, D49). 
 <port>/
   decomp/              the decompilation: a submodule, as upstream has it
   <script>             the port's short commands: build, test, and sl_port.py's below
-  port.toml            the manifest: the decompilation's config, configure and include roots, the units replaced or
-                       left out, and the gate
+  port.toml            the manifest: the decompilation's config, configure, include roots and stand-ins for the
+                       host's headers, the units replaced or left out, and the gate
   port.lock            the pin and each edit's base, written by sl_port.py
   CMakeLists.txt       native build: sonarlib fetched at its pin, sonar_port_read, the units, the seam files
   seam/                units the port replaces whole
@@ -48,6 +48,7 @@ Each override and shadowed header declares one of five kinds, which `sl_port.py 
 - `new <module> <address> <kind>` starts an override from the original's definition, and `shadow <include path> <kind>` starts a shadowed header;
 - `show <module> <address>` prints a function's symbol, unit and definition, and `status` the units' readiness and the edits by kind;
 - `check` proves the decompilation is at the pin, unmodified, and that each edit's base is the lock's. Every configure runs it;
+- `headers --out <dir> <compile_commands.json>` preprocesses each unit the port compiles with the build's command for it. It proves each unit finds its headers and reaches none of the decompilation's stand-ins for the host's headers, such as its own `stdio.h`. `[decomp] stand_ins` in `port.toml` names them, and `check` proves each exists at the pin. It names every unit that fails, with the includes that reached a stand-in;
 - `update` moves the pin, by default to upstream's branch. It finds each override and shadowed header at the new commit and merges upstream's change to it three ways. It keeps the new pin only when the port's gate passes; a conflict or a failed gate changes nothing.
 
 ## The three seams

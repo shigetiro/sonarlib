@@ -12,9 +12,11 @@
                              start a shadowed header: its tag and the original's text
   show <module> <address>    the symbol, unit, source and definition of a function
   status                     the readiness counts and the units with no source
+  headers --out <dir> <compile_commands.json>
+                             preprocess each unit the port compiles: none may reach a stand-in for the host's headers
 
 Every command takes --port <dir>, the port's root, by default the current directory. Each exits 1 with a message on
-stderr at its first failure.
+stderr at its first failure, headers with every unit's.
 """
 
 import argparse
@@ -28,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from slport import cwnames, overlay  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error, parse_address  # noqa: E402
+from slport.headers import check_headers  # noqa: E402
 from slport.locate import locate  # noqa: E402
 from slport.manifest import KINDS, Tag, read_override, write_if_changed, write_lock  # noqa: E402
 from slport.port import (Port, check, entry_of, header_entry, original_header, run_configure,  # noqa: E402
@@ -36,7 +39,7 @@ from slport.update import update  # noqa: E402
 
 EXTENSIONS = {"C": ".c", "CXX": ".cpp"}
 # The commands that read the decompilation's objdiff.json or compile_commands.json, which its configure writes.
-READS_UNITS = ("check", "lock", "update", "new", "show", "status")
+READS_UNITS = ("check", "lock", "update", "new", "show", "status", "headers")
 
 
 def command_configure(port, args):
@@ -163,6 +166,13 @@ def command_status(port, args):
             print(f"  {name}")
 
 
+def command_headers(port, args):
+    units, in_decomp, in_port = check_headers(port.manifest, port.decomp, os.path.abspath(args.out),
+                                              os.path.abspath(args.commands))
+    print(f"{'units':<12}{units}")
+    print(f"{'headers':<12}{in_decomp} in the decompilation, {in_port} in the port")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -189,7 +199,10 @@ def main(argv):
     sub.add_argument("module")
     sub.add_argument("address")
     commands.add_parser("status")
-    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status"):
+    sub = commands.add_parser("headers")
+    sub.add_argument("--out", required=True)
+    sub.add_argument("commands", metavar="compile_commands.json")
+    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:

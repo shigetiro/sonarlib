@@ -15,7 +15,7 @@ LOCK_FORMAT = 1
 _SCHEMA = {
     "port": {"name": str, "prefix": str},
     "decomp": {"path": str, "config": str, "remote": str, "branch": str, "configure": "commands",
-               "include": [str], "resolve_flags": [str]},
+               "include": [str], "resolve_flags": [str], "stand_ins": [str]},
     "units": {"replace": [str], "leave_out": [str]},
     "gate": {"command": [str]},
 }
@@ -34,6 +34,7 @@ class Manifest:
     configure: list = field(default_factory=list)  # each command a list of arguments
     include: list = field(default_factory=list)
     resolve_flags: list = field(default_factory=list)
+    stand_ins: list = field(default_factory=list)  # the decompilation's stand-ins for the host's headers
     replace: list = field(default_factory=list)
     leave_out: list = field(default_factory=list)
     gate: list = field(default_factory=list)
@@ -114,6 +115,7 @@ def load_manifest(root):
         configure=values["decomp.configure"],
         include=values.get("decomp.include", []),
         resolve_flags=values.get("decomp.resolve_flags", []),
+        stand_ins=values.get("decomp.stand_ins", []),
         replace=values.get("units.replace", []),
         leave_out=values.get("units.leave_out", []),
         gate=values.get("gate.command", []),

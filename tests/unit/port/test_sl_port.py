@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -580,6 +581,81 @@ class Commands(unittest.TestCase):
         ws.fails(self, "'lock --repin' takes the decompilation's HEAD", "lock")
         ws.ok(self, "lock", "--repin")
         self.assertEqual(ws.lock()["decomp"]["commit"], ws.head())
+
+
+R_OBJ = "int obj_value()\n{\n    return 7;\n}\n"
+# port.toml's edit that names the stand-in include/libc.
+STAND_IN = ('include = ["include", "src"]\n', 'include = ["include", "src"]\nstand_ins = ["include/libc"]\n')
+
+
+class Headers(unittest.TestCase):
+    SOURCES = ("src/main/calc.c", "src/main/actor.cpp", "src/r_obj/r_obj.cpp")
+
+    def port(self, files=None):
+        """A workspace pinned to origin's next commit, which adds the stand-in include/libc and files; its overlays in
+        out/, outside the port's root; and a compile_commands.json for the units it compiles, with the host's cc, as a
+        build writes it: (the workspace, out, the file's path, its entries)."""
+        ws = workspace(self)
+        ws.commit("B", files={"include/libc/stdio.h": "/* The console's stdio.h. */\n", **(files or {})})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.edit("port.toml", *STAND_IN)
+        ws.ok(self, "lock", "--repin")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        include_dirs = cmake_variables(read(os.path.join(out, "sl_port.cmake")).decode())["FX_PORT_INCLUDE_DIRS"]
+        build = os.path.join(ws.root, "build")
+        os.makedirs(build)
+        entries = []
+        for source in self.SOURCES:
+            overlay = os.path.join(out, "tree", source)
+            file = overlay if os.path.exists(overlay) else os.path.join(ws.decomp, source)
+            obj = f"CMakeFiles/fixture.dir/{source}.o"
+            args = ["cc", "-x", "c++" if source.endswith(".cpp") else "c", "-DFIXTURE=1",
+                    *("-I" + folder for folder in include_dirs.split(";")),
+                    "-MD", "-MT", obj, "-MF", obj + ".d", "-o", obj, "-c", file]
+            if source.endswith(".cpp"):
+                entries.append({"directory": build, "command": shlex.join(args), "file": file})
+            else:
+                entries.append({"directory": build, "arguments": args, "file": file})
+        commands = os.path.join(build, "compile_commands.json")
+        write(commands, json.dumps(entries, indent=2))
+        return ws, out, commands, entries
+
+    def test_passes(self):
+        ws, out, commands, _ = self.port()
+        # calc_local.h and actor_local.h; bonus.h's shadow, the overlays of shape.h and value.h, and three overrides.
+        self.assertEqual(ws.ok(self, "headers", "--out", out, commands).stdout,
+                         "units       3\nheaders     2 in the decompilation, 6 in the port\n")
+
+    def test_missing_header(self):
+        ws, out, commands, _ = self.port({"src/r_obj/r_obj.cpp": '#include "game/missing.h"\n\n' + R_OBJ})
+        result = ws.fails(self, "sl_port: 1 of 3 units failed:\nr_obj/r_obj/r_obj does not preprocess:\n", "headers",
+                          "--out", out, commands)
+        self.assertRegex(result.stderr, r"\n  .*r_obj\.cpp:1:10: fatal error: .*game/missing\.h")
+
+    def test_stand_in_through_two_headers(self):
+        ws, out, commands, _ = self.port({
+            "include/game/outer.h": '#include "inner.h"\n',
+            "include/game/inner.h": "#include <libc/stdio.h>\n",
+            "src/r_obj/r_obj.cpp": '#include "game/outer.h"\n\n' + R_OBJ})
+        result = ws.fails(self, "sl_port: 1 of 3 units failed:\n", "headers", "--out", out, commands)
+        self.assertTrue(result.stderr.endswith(
+            "\nr_obj/r_obj/r_obj reaches the stand-in include/libc:\n  src/r_obj/r_obj.cpp\n  include/game/outer.h\n"
+            "  include/game/inner.h\n  include/libc/stdio.h\n"), result.stderr)
+
+    def test_unit_with_no_command(self):
+        ws, out, commands, entries = self.port()
+        write(commands, json.dumps(entries[:1]))
+        result = ws.fails(self, "sl_port: 2 of 3 units failed:\n", "headers", "--out", out, commands)
+        self.assertIn(f"\nfixture/main/actor has no command for src/main/actor.cpp in {commands}\n", result.stderr)
+        self.assertIn(f"\nr_obj/r_obj/r_obj has no command for src/r_obj/r_obj.cpp in {commands}\n", result.stderr)
+
+    def test_stand_in_that_does_not_exist(self):
+        ws = workspace(self)
+        ws.edit("port.toml", *STAND_IN)
+        write(os.path.join(ws.decomp, "include/libc/stdio.h"), "")  # untracked: not at the pin
+        ws.fails(self, f"decomp.stand_ins's 'include/libc' is not in the decompilation at {ws.head()[:12]}", "check")
 
 
 TAG_CALC_VALUE = "// sonar-override: fixture .text:0x80003100 change\n"

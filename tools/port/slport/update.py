@@ -10,7 +10,7 @@ import tempfile
 
 from . import decomp as dc
 from .decomp import Error
-from .locate import locate, take
+from .locate import idle, locate, take
 from .manifest import empty_lock, lock_text, parse_override, read_override, read_shadow, write_if_changed
 from .port import check, entry_of, include_path, run_configure, sha256
 
@@ -200,9 +200,8 @@ def plan(port, old, new, tree, resolved):
         for name in sorted(old_units - new_units):
             if take(patterns, name):
                 result.report.append(f"no longer taken by units.{key}: {name}, which is gone")
-        for pattern in patterns:
-            if not any(take([pattern], name) for name in new_units):
-                raise Error(f"units.{key}'s pattern {pattern!r} takes no unit at {new[:12]}: fix port.toml first")
+        for pattern in idle(patterns, sorted(new_units)):
+            raise Error(f"units.{key}'s pattern {pattern!r} takes no unit at {new[:12]}: fix port.toml first")
     for entry in result.lock["overrides"]:
         for key, patterns in (("replace", manifest.replace), ("leave_out", manifest.leave_out)):
             if take(patterns, entry["unit"]):

@@ -8,7 +8,7 @@ import sys
 
 from . import decomp as dc
 from .decomp import Error
-from .locate import locate, take
+from .locate import idle, locate, take
 from .manifest import empty_lock, load_manifest, port_files, read_lock, read_override, read_shadow, write_lock
 
 
@@ -88,9 +88,14 @@ def check(port):
     changed = dc.modified(decomp.root)
     if changed:
         raise Error(f"the decompilation's files are modified, and it is never edited: {', '.join(changed[:5])}")
-    for stand_in in manifest.stand_ins:
+    for index, entry in enumerate(manifest.stand_ins):
+        stand_in = entry.removeprefix("!")
         if dc.blob_at(decomp.root, pinned, stand_in) is None:
-            raise Error(f"decomp.stand_ins's {stand_in!r} is not in the decompilation at {pinned[:12]}")
+            raise Error(f"decomp.stand_ins's {entry!r} is not in the decompilation at {pinned[:12]}")
+        if entry.startswith("!") and not any(
+                stand_in == earlier or stand_in.startswith(earlier.rstrip("/") + "/")
+                for earlier in manifest.stand_ins[:index] if not earlier.startswith("!")):
+            raise Error(f"decomp.stand_ins's {entry!r} is under no stand-in before it")
 
     entries = {entry["file"]: entry for entry in lock["overrides"]}
     files = port_files(manifest, "override")
@@ -135,9 +140,8 @@ def check(port):
 
     names = [unit.name for unit in decomp.units]
     for key, patterns in (("replace", manifest.replace), ("leave_out", manifest.leave_out)):
-        for pattern in patterns:
-            if not any(take([pattern], name) for name in names):
-                raise Error(f"units.{key}'s pattern {pattern!r} takes no unit")
+        for pattern in idle(patterns, names):
+            raise Error(f"units.{key}'s pattern {pattern!r} takes no unit")
     for entry in lock["overrides"]:
         if take(manifest.replace, entry["unit"]):
             raise Error(f"{entry['file']} is in {entry['unit']}, which units.replace takes")

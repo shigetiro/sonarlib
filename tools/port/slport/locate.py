@@ -345,5 +345,25 @@ def locate(decomp, module, section, address, extra=(), name=None, override_text=
 
 
 def take(patterns, name):
-    """Whether any fnmatch pattern takes the unit's name."""
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+    """Whether the fnmatch patterns take the unit's name. As in a .gitignore, the last pattern that matches it decides,
+    and one that starts with "!" takes back what an earlier one took."""
+    taken = False
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        if fnmatch.fnmatchcase(name, pattern[1:] if negated else pattern):
+            taken = not negated
+    return taken
+
+
+def idle(patterns, names):
+    """The patterns that take none of the units' names: a pattern takes a unit it matches, and one that starts with
+    "!" a unit it matches that an earlier pattern takes."""
+    found = []
+    for index, pattern in enumerate(patterns):
+        if pattern.startswith("!"):
+            used = any(fnmatch.fnmatchcase(name, pattern[1:]) and take(patterns[:index], name) for name in names)
+        else:
+            used = any(fnmatch.fnmatchcase(name, pattern) for name in names)
+        if not used:
+            found.append(pattern)
+    return found

@@ -489,6 +489,10 @@ class Check(unittest.TestCase):
                 "port.toml", 'prefix = "FX"', 'prefix = "F X"'),
             "port.toml: decomp.config is required": lambda ws: ws.edit(
                 "port.toml", 'config = "config/GFXE01/config.yml"\n', ""),
+            "units.leave_out's pattern '!fixture/main/calc' takes no unit": lambda ws: ws.edit(
+                "port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["*/REL/executor", "!fixture/main/calc"]'),
+            "units.leave_out's pattern '!r_two/REL/executor' takes no unit": lambda ws: ws.edit(
+                "port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["!r_two/REL/executor", "*/REL/executor"]'),
         }
         self.assertTrue(entry)
         for text, change in cases.items():
@@ -566,6 +570,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(ws.ok(self, "status").stdout,
                          "units       7\nmatched     7\nwith source 6\nreplaced    1\nleft out    2\nmissing     1\n"
                          "overrides   3 (change 3)\nheaders     1 (change 1)\nmissing units:\n  fixture/main/legacy\n")
+
+    def test_left_out_but_one(self):
+        ws = workspace(self)
+        ws.edit("port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["*/REL/executor", "!r_two/*"]')
+        ws.ok(self, "check")
+        self.assertIn("left out    1\n", ws.ok(self, "status").stdout)
 
     def test_lock(self):
         ws = workspace(self, locked=False)
@@ -651,11 +661,25 @@ class Headers(unittest.TestCase):
         self.assertIn(f"\nfixture/main/actor has no command for src/main/actor.cpp in {commands}\n", result.stderr)
         self.assertIn(f"\nr_obj/r_obj/r_obj has no command for src/r_obj/r_obj.cpp in {commands}\n", result.stderr)
 
+    def test_header_taken_back_from_a_stand_in(self):
+        ws, out, commands, _ = self.port({
+            "include/libc/math.h": "/* The console's math.h, which the units may reach. */\n",
+            "src/r_obj/r_obj.cpp": "#include <libc/math.h>\n\n" + R_OBJ})
+        ws.fails(self, "r_obj/r_obj/r_obj reaches the stand-in include/libc:\n", "headers", "--out", out, commands)
+        ws.edit("port.toml", 'stand_ins = ["include/libc"]', 'stand_ins = ["include/libc", "!include/libc/math.h"]')
+        ws.ok(self, "check")
+        ws.ok(self, "headers", "--out", out, commands)
+        ws.edit("port.toml", '"include/libc", "!include/libc/math.h"', '"!include/libc/math.h", "include/libc"')
+        ws.fails(self, "decomp.stand_ins's '!include/libc/math.h' is under no stand-in before it", "check")
+
     def test_stand_in_that_does_not_exist(self):
         ws = workspace(self)
         ws.edit("port.toml", *STAND_IN)
         write(os.path.join(ws.decomp, "include/libc/stdio.h"), "")  # untracked: not at the pin
         ws.fails(self, f"decomp.stand_ins's 'include/libc' is not in the decompilation at {ws.head()[:12]}", "check")
+        ws.edit("port.toml", 'stand_ins = ["include/libc"]', 'stand_ins = ["include", "!include/libc/stdio.h"]')
+        ws.fails(self, f"decomp.stand_ins's '!include/libc/stdio.h' is not in the decompilation at {ws.head()[:12]}",
+                 "check")
 
 
 TAG_CALC_VALUE = "// sonar-override: fixture .text:0x80003100 change\n"

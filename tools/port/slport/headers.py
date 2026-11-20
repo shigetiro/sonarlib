@@ -85,8 +85,13 @@ def check_headers(manifest, decomp, out, commands_path):
     a unit reaches from outside the stand-ins."""
     commands = read_commands(commands_path)
     tree = os.path.join(out, "tree")
-    stand_ins = [(stand_in, folder) for stand_in in manifest.stand_ins
-                 for folder in (decomp.path(stand_in), os.path.normpath(os.path.join(tree, stand_in)))]
+    # Each entry with its place in the decompilation and in the overlay; one that starts with "!" is a file or folder
+    # under an earlier stand-in that units may reach. The last entry that holds a header decides.
+    stand_ins = []
+    for entry in manifest.stand_ins:
+        stand_in = entry.removeprefix("!")
+        folders = (decomp.path(stand_in), os.path.normpath(os.path.join(tree, stand_in)))
+        stand_ins.append((None if entry.startswith("!") else stand_in, folders))
     sources = {unit.name: unit.source for unit in decomp.units}
     units = unit_sets(manifest, decomp).units
 
@@ -94,7 +99,11 @@ def check_headers(manifest, decomp, out, commands_path):
         return decomp.relative(path) if _under(path, decomp.root) else path
 
     def stand_in_of(path):
-        return next((stand_in for stand_in, folder in stand_ins if _under(path, folder)), None)
+        found = None
+        for stand_in, folders in stand_ins:
+            if any(_under(path, folder) for folder in folders):
+                found = stand_in
+        return found
 
     failures = {name: [] for name in units}
     jobs = []

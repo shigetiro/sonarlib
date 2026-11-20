@@ -136,6 +136,64 @@ unit preprocesses without reaching a stand-in, now with the headers the step inc
 - sonarlib's `dev` preset passes; only its documents change.
 - Reported, not gated: how many of `osp_game`'s 2,277 units compile, against step 3's 197, and the errors left by
   kind.
+- **As built** (2026-11-20, the reference host):
+  - Three commits on `osp`, not four. The FIFO and the clocks are not built (below).
+    - e361ffaa8, the layout asserts: 2,690 asserts in 1,297 files spelled `LAYOUT_ASSERT`, and the eight macros of
+      their own, from `ZAKO_OFFSET` to `TRADE_MESSAGE_OFFSET`, expanding to it.
+    - e8198b2c9, the members declared twice and what C++ rejects, in 30 files.
+    - cd1d5080b, the C library's headers, in 194 files.
+  - pso-decomp, built clean at each of the three commits in a worktree of Project OSP's `decomp/`, and cd1d5080b
+    again with step 5's commits on a RAM disk: every one of the 2,449 objects and the DOL the same bytes as at
+    ce8c46474.
+  - Project OSP at 7dd9913, built against sonarlib's c7d7635 through `SONARLIB_DIR`: `./osp update` moved the pin to
+    step 5's last commit, e78c89943, its one conflict in `include/types.h` resolved, and its gate passed. `./osp test`
+    passes `osp_check`, `osp_status`, `osp_headers`, `osp_libm_check` and `osp_math`. `./osp status` counts as step
+    3's: 2,449 units, 144 left out, three shadowed headers.
+  - sonarlib's `dev` preset: 99 of 99 tests pass at c7d7635, which fixes `sl_port.py update --resolved` on the
+    folder its conflicts' message names, `.sl_port/update`: the update emptied it before reading the resolved files.
+    `tools_port` tests it.
+  - `osp_game` at cd1d5080b: 725 of its 2,277 units compile, against step 3's 197, with 22,529 errors (67,789 at step
+    3): 12,323 casts of an integer to a pointer, 8,444 casts of a pointer to a 32-bit integer in C++ and 247 in C,
+    311 on the game's `void main(void)` through the header that declares it (step 6), 290 declarations whose linkage
+    conflicts, and 141 functions that end without returning a value.
+  - Where it differs from the spec:
+    - **An aligned parameter.** The attribute stays, spelled `ATTRIBUTE_ALIGN_PARAM(32)`, which pso-decomp's
+      `types.h` defines as the attribute and the port's defines empty: without it, CodeWarrior gives `buffer` another
+      home in the frame and the objects change.
+    - **A union as a base.** `packet` becomes a union itself, with `flex_packet`'s members: a struct holding an
+      anonymous union changes the numbering of the units' local labels (`@NNN`), and the objects change.
+    - **Overrides.** `vfunc_83` is left in `TBoss5Gryphon.h` and `TObjEneDf2Bringer.h`. CodeWarrior gives a virtual
+      whose return type differs from its base's a slot of its own, 0x1A4 in both tables, so it overrides nothing, and
+      either return type changes the tables. It needs a name of its own, step 7's.
+    - **The C library's functions.** Of the 387 declarations the census found, 338 go. Left are the other 49 and
+      three it missed:
+      - `TAdSinglePlyChrSelectGC_801FBF54.cpp`'s 42: the header's `memset`, on `size_t`, changes
+        `save_online_character`'s registers and labels;
+      - `atoi` in `ModemRuntime.cpp`, `NetworkInfoCodec.cpp` and `TTcpSocket.cpp`, `strtoul` in `Mfci.cpp`,
+        `vsprintf` in `TLobby_803D0DEC.cpp`, `text_803D31A4.cpp` and `text_803D853C.cpp`, and `sscanf` in
+        `TAdEnterSerialAccessGC.cpp` and `TAdEnterBaseGC.cpp`: `include/clib`'s headers lack them;
+      - `QuestOpcodeHandlers.cpp`'s `strlen` of two arguments, which the object passes.
+
+      `include/clib/string.h` and the SDK's `libc/string.h` share the guard `_STRING_H_`, so a unit that reaches
+      `dolphin/types.h` includes `<string.h>` first.
+    - **MSL's math.** Not built: three of step 3's 22 units, `TBoss5GryphonLightningWing_80324CEC.cpp`,
+      `TDuelEffectString.cpp` and `TChCrLoadAfsTextureReq.cpp`, compile after their own declarations take MSL's
+      types; 19 units keep 22 errors. The SDK's `libc/math.h` declares none of `acos`, `asin`, `atan`, `atan2`,
+      `pow` and `log`, gives `floor` C++ linkage, and including it changes objects: its inline `sqrtf` and `sqrt`
+      add local statics and renumber the units' labels. `musyx_runtime_a.h`'s `powf` of three arguments is the one
+      the objects call (14 units), and `TObjPlayer_803DF7A8.cpp`'s own `fabs` keeps `triangle_area`'s registers.
+      They go to step 7, where every unit compiles.
+    - **The SDK's functions.** Not built: `<dolphin/card.h>` changes `NetworkInfoLoader.cpp`'s object as `math.h`
+      does and lacks `CARDGetUniqueCode`, `CARDGetDiskID` and `CARDSetDiskID`, and
+      `TAdPlayerLoadGC_801E0C30.cpp` calls `CARDDelete` with a register its callers leave, which the SDK's
+      two-argument prototype would change. They go to step 7 too.
+    - **The FIFO and the clocks.** Not built: `<dolphin/gx/GXVert.h>` and `<dolphin/os.h>` reach `dolphin/types.h`
+      and the SDK's `libc` headers, which change every object that includes them as above, though the DOL stays the
+      same. Defining `PSO_SDK_COMPACT_MATH` around the include keeps some of them, but it is a bracket of the
+      header's own, not a clean change. They go to step 6, with the SDK's glue that gives `GXWGFifo` and the clocks
+      a host's meaning.
+  - The step was built by five workers, each in a worktree of `decomp/` and on its own directories, as step 5 is
+    ([pso-5.md](pso-5.md#how-it-is-built)). Their C library commits are one commit on `osp`.
 
 ## What it leaves out
 

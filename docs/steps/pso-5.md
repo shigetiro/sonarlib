@@ -112,6 +112,35 @@ No new tests: what the step changes is proven by the match and the measure below
 - Reported, not gated: the casts from pointers to 32-bit integers that a host's C++ compiler rejects, the mangled names
   without a definition in the source, and how many of `osp_game`'s units compile, each against the census. The step
   is done when the first two are zero apart from the sites listed in As built.
+- **As built, in part** (2026-11-20, the reference host; the step goes on):
+  - The first session's 19 commits on `osp`, 1307c5e47 (the address types) to e78c89943, each built clean on a RAM
+    disk after the one before it: every one of the 2,449 objects and the DOL the same bytes as at step 4's
+    cd1d5080b. Five workers built them, each on its own directories: a first pass over the calls by mangled name in
+    every directory, and the casts in `enemy`, `ui`, `player`, `object`, `camera`, `map` and `render`.
+  - Project OSP at 7dd9913: the pin at e78c89943, the shadowed `types.h` with the address types, its gate and `./osp
+    test` passing (step 4's As built).
+  - Against step 4's cd1d5080b, compiled for x86-64 with only the port's headers:
+    - the casts a host rejects, 21,014 to 13,771: 12,323 to 8,553 of an integer to a pointer, 8,444 to 4,971 of a
+      pointer to a 32-bit integer in C++, and C's 247 unchanged. By directory, `ui` 6,260 to 1,226, `enemy` 2,193 to
+      722, `object` 2,318 to 1,988, `player` 1,819 to 1,509; `boss`, `unk`, `network`, `quest`, `npc`, `technique`,
+      `weapon`, `effect`, `item`, `system`, `audio` and MusyX's not started;
+    - the mangled names used without a definition, 3,275 names in 19,166 uses to 3,235 in 17,754;
+    - `osp_game`'s units that compile, 725 to 847 of 2,277.
+  - What keeps a site as it is, found so far:
+    - **A rename (step 7).** A constructor or destructor written as a function under a placeholder name, such as
+      `TNeedleShoot__ct`, that calls `__ct__`, `__dt__` or writes `__vt__`: about 148 in `enemy`, 600 in `boss`,
+      `effect`, `technique` and `item`, and 353 in `ui`. Factories' `create` tables, and `test_flag_4c`'s 131 uses.
+      A real constructor would change the symbol.
+    - **A header another directory owns.** A worker left a call whose header was another's: `TObjPlayer.h`'s return
+      types, `TLobby.h`, `TCameraCtrl.h`, `TObjCityMainWarp.h`'s `forward_trade_action_default` (216 uses),
+      `TObjChara.h`, `BmlResource.h` and `NinjaUtil.h`. The next session takes them one header at a time.
+    - **A type the object records.** A parameter of `int` that carries an address keeps it: `saddr` is `long`, which
+      mangles as `l`, not `i`. A header's `u8`, `s16` or `u16` parameter, where the file's own prototype took `int`,
+      adds an `extsh` or `clrlwi` at the call, so those calls keep their prototypes.
+    - **A structure read at a raw offset** (step 8).
+  - What the first session found about the console's compiler, for the sessions after it: a virtual member that the
+    code calls directly by its mangled name becomes `obj->T::f()`, which keeps the call direct; `s32` to `saddr` and
+    `u32` to `uaddr` never change an object.
 
 ## What it leaves out
 

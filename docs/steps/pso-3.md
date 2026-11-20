@@ -191,7 +191,7 @@ changes:
     - `TObjPlayer_803DF7A8.cpp`, which defines a `static inline` `fabs` of its own, now the name of an external
       function. It has no other error: it is the unit lost.
 
-    Step 4 fixes all 22.
+    Step 4 was to fix all 22. It fixed three; its As built lists the rest.
   - Choices the spec left open:
     - `base_legacy_libm` has two more sources, `legacy_libm_msl_a.c` and `legacy_libm_msl_b.c`, which define `fabs`
       inline with `SONAR_LEGACY_LIBM_UNIT`, so the test proves the two definitions link as one function;

@@ -21,8 +21,9 @@ pso-decomp's `include/` held five stand-ins for the C library: `stdarg.h`, `stdd
 
 The change moves them into `include/clib` and adds `-i include/clib` after `-i include` in `configure.py`. The game's
 code includes them by the same names as before. Built from a clean tree, all 2,449 objects and the DOL are the same
-bytes as before the change. Project OSP takes the change with `./osp update`, and this step is built after it is
-merged.
+bytes as before the change. Until pso-decomp takes it, the change is a commit on the branch `osp` in Project OSP's
+`decomp/`, which `port.toml` follows (`remote = "."`, `branch = "osp"`), and `./osp update` moves the pin to it. Once
+pso-decomp has it, `port.toml` follows `origin` and `master` again.
 
 The SDK's stand-ins stay where they are, in `libs/dolphin/include/libc`, which the port does not use as a root. Its
 `math.h` is the console's math, not a stand-in, and stays for step 3.
@@ -111,13 +112,19 @@ Animal Crossing's port moves from its own `adapter/intrinsics.h` and flags to th
   - a unit opens a header under a stand-in. It names the unit, the stand-in and the chain of includes that reached it.
 
   When all pass, it prints the units and the headers they opened, in the decompilation and in the port.
+- **`update` on a branch of the decompilation itself.** A port can follow a branch of `decomp/` itself, with
+  `remote = "."` in `port.toml`. A commit on that branch, checked out, moves the decompilation off the pin, and `check`,
+  which `update` runs first, then fails. So when that branch is checked out, has moved off the pin and no file is
+  modified, `update` checks out the pin and configures it, plans from it as before, and returns to the branch whether
+  the pin moves or not. When it moves, the decompilation ends on the branch at the new pin.
 
 Its files:
 
 - `tools/port/slport/manifest.py`: `stand_ins` in the schema and in `Manifest`;
 - `tools/port/slport/port.py`: `check` proves each stand-in exists;
 - `tools/port/slport/headers.py`, new: the command's work;
-- `tools/port/sl_port.py`: the command.
+- `tools/port/sl_port.py`: the command;
+- `tools/port/slport/update.py` and `tools/port/slport/decomp.py`: `update` on a branch of the decompilation itself.
 
 ### sonarlib's other files
 
@@ -198,13 +205,16 @@ quoted include of a shadowed header.
 - **`tools_port`**, class `Headers` in `tests/unit/port/test_sl_port.py`: a port whose units all pass; a missing
   header; a stand-in reached through a chain of two headers, with the chain in the message; a unit with no command; a
   stand-in that does not exist, which `check` rejects.
+- **`tools_port`**, class `Update`: with the manifest following a branch of `decomp/` itself, a commit on it moves the
+  pin and leaves `decomp/` on the branch; a conflict changes nothing and leaves `decomp/` on the branch at its commit.
 
 ## Proof
 
 - pso-decomp, built clean before and after the upstream change: every object and the DOL the same bytes.
 - `base_legacy_compiler` and `tools_port` pass on sonarlib's `dev` preset.
-- From a fresh clone of Project OSP, after `./osp update` takes the upstream change, `./osp test` passes `osp_check`,
-  `osp_status` and `osp_headers`.
+- In Project OSP's checkout, with the change committed on `osp` in `decomp/`, `./osp update` moves the pin to it, and
+  `./osp test` passes `osp_check`, `osp_status` and `osp_headers`. A fresh clone does the same once pso-decomp has the
+  change.
 - `./osp status` counts the units compiled, replaced and left out, and the two shadowed headers.
 - Reported, not gated: how many of `osp_game`'s units compile already, from
   `cmake --build --preset default --target osp_game -- -k 0`, as the measure that step 6 starts from.
@@ -218,6 +228,7 @@ quoted include of a shadowed header.
   - weak definitions at link;
   - CodeWarrior's `asm` functions;
   - the warnings that compiling finds the target should turn off.
+- A fresh clone of Project OSP until pso-decomp takes the change: its commit is only in the checkout's `decomp/`.
 - MSVC, and Windows hosts.
 - CodeWarrior's other intrinsics, until a game uses them.
 - Animal Crossing's port on `sonar::legacy` (M7's step 1e).
@@ -227,7 +238,7 @@ quoted include of a shadowed header.
 - [porting-model.md](../porting-model.md):
   - Types and compiler rules: `sonar/legacy_compiler.h` and `sonar::legacy`;
   - Floating-point determinism: the intrinsics header is sonarlib's;
-  - Where a port lives: `stand_ins` and `headers`.
+  - Where a port lives: `stand_ins`, `headers`, and `update` on a branch of the decompilation itself.
 - [architecture.md](../architecture.md): `sonar::legacy` among the targets a port links.
 - [roadmap.md](../roadmap.md): step 2's row.
 - Project OSP's `docs/architecture.md`: the rule on sonarlib's headers allows the shadowed types and the forced

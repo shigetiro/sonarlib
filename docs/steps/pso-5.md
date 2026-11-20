@@ -126,6 +126,20 @@ No new tests: what the step changes is proven by the match and the measure below
       `weapon`, `effect`, `item`, `system`, `audio` and MusyX's not started;
     - the mangled names used without a definition, 3,275 names in 19,166 uses to 3,235 in 17,754;
     - `osp_game`'s units that compile, 725 to 847 of 2,277.
+  - The second session's 71 commits on `osp`, 400fc2a8b to 78c420282, each built on a RAM disk after the one before
+    it and the last built clean: every object and the DOL the same bytes. Five workers took every directory of the
+    game's code, the shared headers each directory owns first; then the declarations and definitions across
+    directories were made to agree, prototype by prototype, so that a host's compiler sees the same types the console's
+    does.
+  - Project OSP at 654b252: the pin at 78c420282, its gate and `./osp test` passing.
+  - Against the same census, at 78c420282:
+    - the casts a host rejects, 13,771 to 2,946: of an integer to a pointer 8,553 to 2,047, of a pointer to a 32-bit
+      integer in C++ 4,971 to 899, and C's 247 to 0. By directory, `object` 1,147, `enemy` 341, `player` 323, `ui`
+      238, `unk` 187, `effect` 159, `technique` 139, `boss` 99 (from 2,722), and under 70 in each of the rest;
+    - the mangled names used without a definition, 3,235 names in 17,754 uses to 3,220 in 17,319. Of those uses, 7,004
+      are the files' own prototypes, which go with their calls; 4,935 are calls; 5,380 take an address, most of them
+      in `__vt__` arrays and `create` tables written by hand (step 7);
+    - `osp_game`'s units that compile, 847 to 1,360 of 2,277.
   - What keeps a site as it is, found so far:
     - **A rename (step 7).** A constructor or destructor written as a function under a placeholder name, such as
       `TNeedleShoot__ct`, that calls `__ct__`, `__dt__` or writes `__vt__`: about 148 in `enemy`, 600 in `boss`,
@@ -137,10 +151,22 @@ No new tests: what the step changes is proven by the match and the measure below
     - **A type the object records.** A parameter of `int` that carries an address keeps it: `saddr` is `long`, which
       mangles as `l`, not `i`. A header's `u8`, `s16` or `u16` parameter, where the file's own prototype took `int`,
       adds an `extsh` or `clrlwi` at the call, so those calls keep their prototypes.
-    - **A structure read at a raw offset** (step 8).
-  - What the first session found about the console's compiler, for the sessions after it: a virtual member that the
+    - **A structure read at a raw offset** (step 8). A field retyped wider that code also reads through `*(s32 *)&f`
+      would be read by half on a host: such a field widens with its reads, or stays.
+    - **A virtual member's parameters and returns**, such as `TObjChara::get_pos(s32)` and `TWindowDD::update(s32)`,
+      which every override would have to follow.
+    - **A unit outside the console's build**, which no build proves: 46 sites in `ui`.
+    - **A declaration and a definition in two directories that must change together**, left for the next session:
+      `play_persistent_sound`, `load_gvm_texture_file`, `check_value_equals`, `TObjFish::set_global_param` and
+      `get_fish_count`, and the parameters that `TObjPlayer.h`, unk's `TLobby_80132ED0.h`, `TUnk_804F01A8.h` and
+      `TUnk_804D1818.h`, system's `BmlResource.h` and enemy's `TWindowSubTradeMain.h` still declare `s32`.
+    - Two widenings to revisit: `record_local_damage_if_enabled`'s damage and `load_projection_tex_matrix`'s
+      rotation are `saddr` because integers reach them through `void *` prototypes; typing those prototypes is the
+      clean fix.
+  - What the sessions found about the console's compiler, for the sessions after them: a virtual member that the
     code calls directly by its mangled name becomes `obj->T::f()`, which keeps the call direct; `s32` to `saddr` and
-    `u32` to `uaddr` never change an object.
+    `u32` to `uaddr` never change an object; `int` to `saddr` can, even on an `extern` global
+    (`multiplay_texture_f512_handle` in `TAdGameStartGC.cpp`).
 
 ## What it leaves out
 

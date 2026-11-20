@@ -1,0 +1,46 @@
+"""No game object calls the host's math library: a port computes the game's math with the decompilation's own MSL,
+under sonar/legacy_libm.h's names (porting-model.md, Floating-point determinism; docs/steps/pso-3.md)."""
+
+import subprocess
+
+from .decomp import Error
+
+# C17's <math.h> functions (7.12), each in its double, float and long double forms.
+_C17 = """
+acos asin atan atan2 cos sin tan acosh asinh atanh cosh sinh tanh exp exp2 expm1 frexp ilogb ldexp log log10 log1p
+log2 logb modf scalbn scalbln cbrt fabs hypot pow sqrt erf erfc lgamma tgamma ceil floor nearbyint rint lrint llrint
+round lround llround trunc fmod remainder remquo copysign nan nextafter nexttoward fdim fmax fmin fma
+""".split()
+# The helpers glibc's classification macros call when the compiler gives no builtin.
+_GLIBC = "__fpclassify __isnan __isinf __finite __signbit __issignaling __iseqsig".split()
+# SL_FMADD's, the one fused operation the exact-sim rules allow.
+_ALLOWED = {"fma", "fmaf"}
+
+HOST_LIBM = {name + suffix for name in _C17 + _GLIBC for suffix in ("", "f", "l")} - _ALLOWED
+
+
+def undefined_symbols(nm, path):
+    """The symbols the object at path uses and does not define, by nm."""
+    try:
+        result = subprocess.run([nm, "-u", "--format=just-symbols", path], capture_output=True, text=True)
+    except OSError as error:
+        raise Error(f"cannot run {nm}: {error}") from None
+    if result.returncode != 0:
+        raise Error(f"{nm} failed on {path}:\n{result.stderr.strip()}")
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def check_libm(objects, nm="nm"):
+    """Raises Error naming each object and each function of the host's math library it calls; else the number of
+    objects checked."""
+    if not objects:
+        raise Error("libm: no objects to check")
+    failures = []
+    for path in objects:
+        calls = sorted(symbol for symbol in undefined_symbols(nm, path) if symbol.split("@")[0] in HOST_LIBM)
+        if calls:
+            failures.append(f"{path} calls the host's math library: {', '.join(calls)}")
+    if failures:
+        raise Error(f"{len(failures)} of {len(objects)} objects call the host's math library, where the game's own "
+                    f"MSL must compute (sonar/legacy_libm.h):\n" + "\n".join("  " + line for line in failures))
+    return len(objects)

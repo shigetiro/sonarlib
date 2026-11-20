@@ -682,6 +682,42 @@ class Headers(unittest.TestCase):
                  "check")
 
 
+class Libm(unittest.TestCase):
+    """sl_port.py libm on objects the host's cc compiles; it reads no port."""
+
+    def objects(self, sources):
+        folder = tempfile.mkdtemp(prefix="sl_port-libm-", dir=TMP_ROOT)
+        self.addCleanup(shutil.rmtree, folder, True)
+        paths = []
+        for name, text in sources.items():
+            source = os.path.join(folder, name + ".c")
+            write(source, text)
+            paths.append(os.path.join(folder, name + ".o"))
+            subprocess.run(["cc", "-O0", "-fno-builtin", "-c", "-o", paths[-1], source], check=True)
+        return paths
+
+    def libm(self, *args):
+        return subprocess.run([sys.executable, TOOL, "libm", *args], capture_output=True, text=True,
+                              cwd=TMP_ROOT)
+
+    def test_passes_and_fails(self):
+        good, bad = self.objects({
+            "good": "double sl_legacy_sin(double);\ndouble fma(double, double, double);\n"
+                    "double f(double x) { return fma(sl_legacy_sin(x), x, x); }\n",
+            "bad": "double sin(double);\nfloat sqrtf(float);\nint __fpclassifyf(float);\n"
+                   "double f(double x) { return sin(x) + sqrtf((float)x) + __fpclassifyf((float)x); }\n"})
+        result = self.libm(good)
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, "sl_port: libm passed, 1 object calling none of the host's math library\n"), result.stderr)
+        result = self.libm(good, bad)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("1 of 2 objects call the host's math library", result.stderr)
+        self.assertIn(f"  {bad} calls the host's math library: __fpclassifyf, sin, sqrtf\n", result.stderr)
+        result = self.libm("--nm", "no-such-nm", good)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("cannot run no-such-nm", result.stderr)
+
+
 TAG_CALC_VALUE = "// sonar-override: fixture .text:0x80003100 change\n"
 
 

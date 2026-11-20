@@ -14,6 +14,8 @@
   status                     the readiness counts and the units with no source
   headers --out <dir> <compile_commands.json>
                              preprocess each unit the port compiles: none may reach a stand-in for the host's headers
+  libm [--nm <nm>] <object>...
+                             no object calls the host's math library, but fma and fmaf; it reads no port
 
 Every command takes --port <dir>, the port's root, by default the current directory. Each exits 1 with a message on
 stderr at its first failure, headers with every unit's.
@@ -31,6 +33,7 @@ from slport import cwnames, overlay  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error, parse_address  # noqa: E402
 from slport.headers import check_headers  # noqa: E402
+from slport.libm import check_libm  # noqa: E402
 from slport.locate import locate  # noqa: E402
 from slport.manifest import KINDS, Tag, read_override, write_if_changed, write_lock  # noqa: E402
 from slport.port import (Port, check, entry_of, header_entry, original_header, run_configure,  # noqa: E402
@@ -173,6 +176,11 @@ def command_headers(port, args):
     print(f"{'headers':<12}{in_decomp} in the decompilation, {in_port} in the port")
 
 
+def command_libm(args):
+    count = check_libm(args.objects, args.nm)
+    print(f"sl_port: libm passed, {count} object{'' if count == 1 else 's'} calling none of the host's math library")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -202,10 +210,16 @@ def main(argv):
     sub = commands.add_parser("headers")
     sub.add_argument("--out", required=True)
     sub.add_argument("commands", metavar="compile_commands.json")
-    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers"):
+    sub = commands.add_parser("libm")
+    sub.add_argument("--nm", default="nm")
+    sub.add_argument("objects", nargs="+", metavar="object")
+    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers", "libm"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:
+        if args.command == "libm":
+            command_libm(args)
+            return 0
         port = Port(args.port)
         if args.command in READS_UNITS:
             run_configure(port.manifest, port.decomp.root)

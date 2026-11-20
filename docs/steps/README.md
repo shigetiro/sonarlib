@@ -134,6 +134,7 @@ The steps' rows are in [roadmap.md](../roadmap.md#its-steps). A step's spec is `
 | Step | Spec |
 |---|---|
 | 1 | [Project OSP's repository](pso-1.md) |
+| 2 | [The host's headers](pso-2.md) |
 
 ## Numbers before 2026-11-11
 

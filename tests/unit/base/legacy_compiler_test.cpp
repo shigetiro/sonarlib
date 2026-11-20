@@ -1,0 +1,85 @@
+// sonar/legacy_compiler.h, forced into this file and legacy_compiler_c.c by sonar::legacy, as into a port's game
+// units: CodeWarrior's extensions and intrinsics with the console's results.
+#include "sl_test.hpp"
+
+#include <bit>
+#include <climits>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+
+extern "C" int sl_test_legacy_compiler_c(void);
+extern "C" int sl_test_cw_weak_call(void);
+
+// Strong, so it replaces the C file's weak definition.
+extern "C" int sl_test_cw_weak(void) { return 2; }
+
+namespace {
+
+__declspec(section ".data") int cw_data = 7;
+__declspec(section ".sdata2") const float cw_sdata2 = 1.5f;
+
+uint64_t bits_of(double x) { return std::bit_cast<uint64_t>(x); }
+
+} // namespace
+
+TEST_CASE("__cntlzw counts a 32-bit value's leading zeros, 32 for zero") {
+    CHECK_EQ(__cntlzw(0u), 32);
+    CHECK_EQ(__cntlzw(1u), 31);
+    CHECK_EQ(__cntlzw(0x80000000u), 0);
+    CHECK_EQ(__cntlzw(0x00010000u), 15);
+}
+
+TEST_CASE("__lhbrx reverses a value's bytes, at an offset and unaligned") {
+    const uint16_t value = 0x1234;
+    CHECK_EQ(__lhbrx(&value, 0), 0x3412);
+    unsigned char bytes[5] = {};
+    std::memcpy(bytes + 3, &value, sizeof value);
+    CHECK_EQ(__lhbrx(bytes, 3), 0x3412);
+    CHECK_EQ(__lhbrx(bytes + 1, 2), 0x3412);
+}
+
+TEST_CASE("__fabs clears the sign only, and a NaN keeps its payload") {
+    CHECK_EQ(bits_of(__fabs(-0.0)), bits_of(0.0));
+    CHECK_EQ(bits_of(__fabs(std::bit_cast<double>(0xfff8000000000123ull))), 0x7ff8000000000123ull);
+    CHECK_EQ(bits_of(__fabs(-2.0)), bits_of(2.0));
+    CHECK_EQ(std::bit_cast<uint32_t>(__fabsf(-0.0f)), 0u);
+}
+
+TEST_CASE("__frsqrte and __fres give legacy_fp.h's estimates, __fres as a float") {
+    const double inputs[] = {1.0, 2.0, 0.3, 1e-30, -4.0, 0.0};
+    for (const double x : inputs) {
+        CHECK_EQ(bits_of(__frsqrte(x)), bits_of(sl_fp_frsqrte(x)));
+        CHECK_EQ(std::bit_cast<uint32_t>(__fres(x)), std::bit_cast<uint32_t>(static_cast<float>(sl_fp_fres(x))));
+    }
+    static_assert(std::is_same_v<decltype(__fres(2.0)), float>);
+    static_assert(std::is_same_v<decltype(__frsqrte(2.0)), double>);
+}
+
+TEST_CASE("__abs is two's complement, so INT_MIN stays INT_MIN") {
+    CHECK_EQ(__abs(-5), 5);
+    CHECK_EQ(__abs(0), 0);
+    CHECK_EQ(__abs(INT_MIN), INT_MIN);
+}
+
+TEST_CASE("__memcpy, __dcbt, __alloca and __sync do what they say") {
+    char copy[4];
+    __memcpy(copy, "abc", 4);
+    CHECK(std::strcmp(copy, "abc") == 0);
+    int touched = 0;
+    __dcbt(copy, touched++);
+    CHECK_EQ(touched, 1);
+    auto* stack = static_cast<char*>(__alloca(16));
+    std::memset(stack, 0x5a, 16);
+    CHECK_EQ(stack[15], 0x5a);
+    __sync();
+}
+
+TEST_CASE("__declspec(section) data keeps its value") {
+    CHECK_EQ(cw_data, 7);
+    CHECK_EQ(cw_sdata2, 1.5f);
+}
+
+TEST_CASE("a __declspec(weak) definition gives way to a strong one") { CHECK_EQ(sl_test_cw_weak_call(), 2); }
+
+TEST_CASE("the intrinsics compile as C, with the same results") { CHECK_EQ(sl_test_legacy_compiler_c(), 0); }

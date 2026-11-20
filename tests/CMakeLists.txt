@@ -18,6 +18,11 @@ sl_add_test(base_sha1 TIER unit SOURCES unit/base/sha1_test.cpp unit/base/sha1_c
 sl_add_test(base_legacy_types TIER unit SOURCES unit/base/legacy_types_test.cpp unit/base/legacy_types_c.c
             LIBRARIES sonar::base)
 sl_add_test(base_legacy_fp TIER unit SOURCES unit/base/legacy_fp_test.cpp unit/base/legacy_fp_c.c LIBRARIES sonar::base)
+# sonar::legacy forces sonar/legacy_compiler.h into these two sources, as into a port's game units. GCC and Clang only.
+if(NOT MSVC)
+    sl_add_test(base_legacy_compiler TIER unit SOURCES unit/base/legacy_compiler_test.cpp unit/base/legacy_compiler_c.c
+                LIBRARIES sonar::legacy)
+endif()
 sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp unit/base/string_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)

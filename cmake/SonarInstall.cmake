@@ -1,7 +1,7 @@
 # Installs sonarlib as the CMake package sonarlib (architecture.md, Dependencies): find_package(sonarlib) provides
-# sonar::base, sonar::core, sonar::fmt_card, sonar::fmt_disc, sonar::fmt_gx, sonar::kit_card, sonar::kit_dolphin_os,
-# sonar::kit_emu64, sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_pad, sonar::kit_vi, sonar::gx_frontend and, with the
-# overlay, sonar::imgui.
+# sonar::base, sonar::legacy, sonar::core, sonar::fmt_card, sonar::fmt_disc, sonar::fmt_gx, sonar::kit_card,
+# sonar::kit_dolphin_os, sonar::kit_emu64, sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_pad, sonar::kit_vi,
+# sonar::gx_frontend and, with the overlay, sonar::imgui.
 # The libraries are static, so the private ones they link (the platform and GPU backends, the built-in shaders,
 # basis_universal's transcoder) install too, without headers, and the package finds SDL3 the way this build did. SDL
 # built from source installs beside sonarlib (cmake/SonarSdl3.cmake). sonar_add_shaders and the host tools are not
@@ -10,10 +10,11 @@
 include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 
-set(_sl_install_targets sonar_base sonar_platform sonar_gpu sonar_core sonar_fmt_card sonar_fmt_disc sonar_fmt_gx
-    sonar_kit_card sonar_kit_dolphin_os sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_pad sonar_kit_vi
-    sonar_gx_frontend sonar_basisu)
+set(_sl_install_targets sonar_base sonar_legacy sonar_platform sonar_gpu sonar_core sonar_fmt_card sonar_fmt_disc
+    sonar_fmt_gx sonar_kit_card sonar_kit_dolphin_os sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_pad
+    sonar_kit_vi sonar_gx_frontend sonar_basisu)
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
+set_target_properties(sonar_legacy PROPERTIES EXPORT_NAME legacy)
 set_target_properties(sonar_platform PROPERTIES EXPORT_NAME platform)
 set_target_properties(sonar_gpu PROPERTIES EXPORT_NAME gpu)
 set_target_properties(sonar_core PROPERTIES EXPORT_NAME core)

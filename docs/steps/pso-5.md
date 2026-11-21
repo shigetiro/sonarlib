@@ -112,7 +112,7 @@ No new tests: what the step changes is proven by the match and the measure below
 - Reported, not gated: the casts from pointers to 32-bit integers that a host's C++ compiler rejects, the mangled names
   without a definition in the source, and how many of `osp_game`'s units compile, each against the census. The step
   is done when the first two are zero apart from the sites listed in As built.
-- **As built, in part** (2026-11-20, the reference host; the step goes on):
+- **As built** (2026-11-20, the reference host):
   - The first session's 19 commits on `osp`, 1307c5e47 (the address types) to e78c89943, each built clean on a RAM
     disk after the one before it: every one of the 2,449 objects and the DOL the same bytes as at step 4's
     cd1d5080b. Five workers built them, each on its own directories: a first pass over the calls by mangled name in
@@ -252,6 +252,54 @@ No new tests: what the step changes is proven by the match and the measure below
       to one name convert together;
     - including a large header such as `TLobby.h`, `TItemData.h` or `TObjPlayer.h` can renumber a unit's labels
       through its anonymous unions; such a call keeps its file's prototype.
+  - The fifth and last session's 59 commits on `osp`, d51cbeb64 to 1e62a2507, each built on a RAM disk after the one
+    before it and the last built clean: every object and the DOL the same bytes. Eight workers took `ui/window`; the
+    rest of `ui` and `npc`; `object`; `player`; `enemy`; `boss`, `quest`, `camera`, `map` and `render`; `unk`,
+    `network`, `audio`, `system` and MusyX; and `effect`, `technique`, `item` and `weapon`. Each checked its sites one
+    unit at a time against the build with zkit's `try`, then listed every site it left with its reason and the step
+    that takes it. Among what they made clean: the calls with no object where the original's `r3` already holds one,
+    the network cursors with `read_803FA664`, `read_80400F1C` and `ppp_buffer_read`, `TBoss2DeRolLe.cpp`'s members
+    (its `extern "C"` block closed before them), and the texture lists `load_gvm_texture_file` fills, now `uaddr`
+    tables sized `n * sizeof(saddr)`.
+  - Project OSP at 0adf63f: the pin at 1e62a2507, its gate and `./osp test` passing.
+  - Against the same census, at 1e62a2507:
+    - the casts a host rejects, 1,449 to 913: of an integer to a pointer 947 to 580, of a pointer to a 32-bit integer
+      in C++ 502 to 333;
+    - the calls by mangled name, 3,436 to 3,193: of members and functions 2,801 to 2,558; the 564 constructors', the
+      54 of `TObject.h`'s helpers and the 17 of `new` and `delete` stay;
+    - the mangled names used without a definition, 2,904 names in 15,024 uses to 2,839 in 14,603;
+    - `osp_game`'s units that compile, 1,716 to 1,796 of 2,277; none that compiled before fails.
+  - **The sites left**, which the step leaves to the steps named, by the workers' lists (about 4,100 rows; a row can
+    be counted under two kinds):
+    - **Step 7, renames and declarations**, about 2,900:
+      - calls passing another number of arguments than the member takes, about 860: the decompiler's registers
+        carried through a placeholder's prototype, and free functions named as one-argument members. The callee's
+        name and signature are cleaned first, and the calls follow;
+      - constructors, destructors, `new`, `delete` and `TObject.h`'s helpers called by name, about 690;
+      - calls of a name the source defines under its mangled name, about 340, which go with that definition;
+      - members or classes no header declares, and headers whose inclusion conflicts, about 150; a `void` member whose
+        caller uses the result, or an `int` return, about 140; parameter types that disagree, about 100;
+      - casts: factories' `create` tables that hold functions as integers, about 220; and integers declared `int`
+        (which `saddr` would mangle otherwise), returned as `int`, or passed as ids where a pointer is declared, about
+        280.
+    - **No object to call through, or an integer as the object**, about 360: step 7 where the name is wrong, step 8
+      where the object comes from an integer field.
+    - **Step 8, layout**: about 320 casts where an integer field, a global or a raw offset holds an address, and the
+      75 calls through such a field.
+    - **Step 6, the SDK**: about 30 calls and 40 casts at the SDK's parameter types.
+    - **Calls that change the object** under any spelling, about 490: a member's `bool`, `u8` or `s16` return or
+      parameter the caller re-extends, a header that renumbers the unit's labels, a static member called with an
+      object. Step 7's overrides take the ones the port needs.
+  - What the fifth session found about the console's compiler:
+    - a member called through an object whose header narrows its return adds a `clrlwi` or `extsh` the original
+      lacks, so a call by mangled name that returns `s32` can only become the member's call when the member is
+      declared `s32` too;
+    - a member that ignores `r3` and is called through no object is a static member in all but its declaration, and
+      the declaration changes only with every caller;
+    - the extra registers a placeholder prototype passes are often set by the caller for another reason, so passing
+      the member's real count can drop an instruction: such a call stays until its name is cleaned.
+  - Step 5 is done: what a host rejects and the mangled names left are the sites above, each with the step that takes
+    it.
 
 ## What it leaves out
 

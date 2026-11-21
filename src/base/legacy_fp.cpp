@@ -1,4 +1,4 @@
-// The console's reciprocal estimates and single-precision arithmetic. Adapted from Dolphin
+// The console's reciprocal estimates and its single-precision and fused arithmetic. Adapted from Dolphin
 // (https://github.com/dolphin-emu/dolphin, commit 833d8c05, GPL-2.0-or-later): the hardware's estimate tables and
 // ApproximateReciprocalSquareRoot and ApproximateReciprocal from Source/Core/Common/FloatUtils.cpp (copyright 2018
 // Dolphin Emulator Project), and Force25Bit, the NI_ operations and the single conversions from
@@ -94,6 +94,17 @@ double div(double a, double b) {
     return std::isnan(r) ? nan_result(a, b) : r;
 }
 
+// A fused form's NaN: the first NaN operand quieted, in the order a, b, c, or the default NaN.
+double fused_nan(double a, double b, double c) {
+    if (std::isnan(a))
+        return make_quiet(a);
+    if (std::isnan(b))
+        return make_quiet(b);
+    if (std::isnan(c))
+        return make_quiet(c);
+    return default_nan;
+}
+
 // a * c + b (or - b) rounded so that rounding it to single gives the exactly rounded single. A double fma rounds
 // once; when that lands on a tie for the single rounding, the error of the fma (from an error-free transformation)
 // says which way the exact result lies, and the last bit moves toward it.
@@ -113,20 +124,17 @@ double fused_single(double a, double c, double b, bool subtract) {
         if (error != 0.0)
             r = std::bit_cast<double>((error > 0.0) == (r > 0.0) ? r_bits + 1 : r_bits - 1);
     }
-    if (std::isnan(r)) {
-        // NaN operands in the order a, b, c.
-        if (std::isnan(a))
-            return make_quiet(a);
-        if (std::isnan(b))
-            return make_quiet(b);
-        if (std::isnan(c))
-            return make_quiet(c);
-        return default_nan;
-    }
-    return r;
+    return std::isnan(r) ? fused_nan(a, b, c) : r;
+}
+
+// a * c + b (or - b) rounded once to double.
+double fused_double(double a, double c, double b, bool subtract) {
+    const double r = std::fma(a, c, subtract ? -b : b);
+    return std::isnan(r) ? fused_nan(a, b, c) : r;
 }
 
 float negate_unless_nan(float x) { return std::isnan(x) ? x : -x; }
+double negate_unless_nan(double x) { return std::isnan(x) ? x : -x; }
 
 } // namespace
 
@@ -205,3 +213,11 @@ extern "C" float sl_fp_nmadds(double a, double c, double b) {
 extern "C" float sl_fp_nmsubs(double a, double c, double b) {
     return negate_unless_nan(static_cast<float>(fused_single(a, c, b, true)));
 }
+
+extern "C" double sl_fp_madd(double a, double c, double b) { return fused_double(a, c, b, false); }
+
+extern "C" double sl_fp_msub(double a, double c, double b) { return fused_double(a, c, b, true); }
+
+extern "C" double sl_fp_nmadd(double a, double c, double b) { return negate_unless_nan(fused_double(a, c, b, false)); }
+
+extern "C" double sl_fp_nmsub(double a, double c, double b) { return negate_unless_nan(fused_double(a, c, b, true)); }

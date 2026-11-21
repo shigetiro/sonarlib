@@ -1,5 +1,7 @@
 // sonar/legacy_compiler.h, forced into this file and legacy_compiler_c.c by sonar::legacy, as into a port's game
 // units: CodeWarrior's extensions and intrinsics with the console's results.
+#include <sonar/legacy_types.h>
+
 #include "sl_test.hpp"
 
 #include <bit>
@@ -20,6 +22,21 @@ __declspec(section ".data") int cw_data = 7;
 __declspec(section ".sdata2") const float cw_sdata2 = 1.5f;
 
 uint64_t bits_of(double x) { return std::bit_cast<uint64_t>(x); }
+
+// Members named like the types they hold, as the decompilation writes the SDK's PPCWGPipe: ill-formed with no
+// diagnostic required, which GCC rejects without sonar::legacy's -Wno-changes-meaning.
+union cw_wgpipe {
+    u8 u8;
+    u16 u16;
+    u32 u32;
+    u64 u64;
+    s8 s8;
+    s16 s16;
+    s32 s32;
+    s64 s64;
+    f32 f32;
+    f64 f64;
+};
 
 } // namespace
 
@@ -78,6 +95,17 @@ TEST_CASE("__memcpy, __dcbt, __alloca and __sync do what they say") {
 TEST_CASE("__declspec(section) data keeps its value") {
     CHECK_EQ(cw_data, 7);
     CHECK_EQ(cw_sdata2, 1.5f);
+}
+
+TEST_CASE("a union's members may be named like the types they hold") {
+    static_assert(sizeof(cw_wgpipe) == 8);
+    cw_wgpipe pipe{};
+    pipe.f32 = 1.5f;
+    CHECK_EQ(pipe.f32, 1.5f);
+    pipe.s16 = -2;
+    CHECK_EQ(pipe.s16, -2);
+    pipe.u32 = 0x12345678u;
+    CHECK_EQ(pipe.u32, 0x12345678u);
 }
 
 TEST_CASE("a __declspec(weak) definition gives way to a strong one") { CHECK_EQ(sl_test_cw_weak_call(), 2); }

@@ -45,5 +45,9 @@ if(NOT MSVC)
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"
         "$<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>"
         "$<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>"
-        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-devirtualize-speculatively>")
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-devirtualize-speculatively>"
+        # A union whose members are named like the types they hold, as the decompilation writes the SDK's PPCWGPipe
+        # (u8 u8; f32 f32;), is ill-formed with no diagnostic required. CodeWarrior and Clang take it; GCC rejects
+        # it, and since GCC 13 this flag turns that off.
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-changes-meaning>")
 endif()

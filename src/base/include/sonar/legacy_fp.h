@@ -1,7 +1,7 @@
 /* The console's floating-point operations that host instructions do not reproduce, for game code built as a port
    (porting-model.md, Floating-point determinism). A port's intrinsics header maps the original compiler's
-   intrinsics to these, so the matching build keeps the intrinsics and the port gets the console's bits. Valid C11
-   and C++20. */
+   intrinsics to these, so the matching build keeps the intrinsics and the port gets the console's bits, and a port's
+   C fallbacks of assembly call them (Inline assembly and paired singles). Valid C11 and C++20. */
 #ifndef SONAR_LEGACY_FP_H
 #define SONAR_LEGACY_FP_H
 
@@ -47,6 +47,15 @@ SL_API float sl_fp_madds(double a, double c, double b);  /* a * c + b */
 SL_API float sl_fp_msubs(double a, double c, double b);  /* a * c - b */
 SL_API float sl_fp_nmadds(double a, double c, double b); /* -(a * c + b) */
 SL_API float sl_fp_nmsubs(double a, double c, double b); /* -(a * c - b) */
+
+/* The double fused forms of the fmadd, fmsub, fnmadd and fnmsub instructions, in the assembly's order: a * c + b
+   rounded once to double, as fma computes it, with c not rounded first. A NaN result is chosen as the single forms
+   choose it: the first NaN operand quieted, in the order a, b, c, or else the default NaN, and the negated forms
+   leave a NaN's sign. Round to nearest. Any thread. */
+SL_API double sl_fp_madd(double a, double c, double b);  /* a * c + b */
+SL_API double sl_fp_msub(double a, double c, double b);  /* a * c - b */
+SL_API double sl_fp_nmadd(double a, double c, double b); /* -(a * c + b) */
+SL_API double sl_fp_nmsub(double a, double c, double b); /* -(a * c - b) */
 
 /* A single in memory as lfs and psq_l load it into a register: exactly, signaling NaNs kept. Any thread. */
 static inline double sl_fp_load_single(uint32_t bits) {
@@ -96,6 +105,64 @@ static inline uint32_t sl_fp_store_single(double x) {
     }
     /* Below the denormals the hardware's result is undefined; this is what it was measured to store. */
     return (uint32_t)(((bits >> 32) & 0xc0000000u) | ((bits >> 29) & 0x3fffffffu));
+}
+
+static inline double sl_fp_fcti_(double x, int nearest) {
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    uint32_t value;
+    if (x != x || x < -2147483648.0) {
+        value = 0x80000000u;
+    } else if (x > 2147483647.0) {
+        value = 0x7fffffffu;
+    } else {
+        /* In range, so the conversion truncates exactly, and x less its integer part is exact. */
+        int64_t i = (int64_t)x;
+        if (nearest) {
+            const double rest = x - (double)i;
+            if (rest > 0.5 || (rest == 0.5 && (i & 1) != 0))
+                i += 1;
+            else if (rest < -0.5 || (rest == -0.5 && (i & 1) != 0))
+                i -= 1;
+        }
+        value = (uint32_t)i;
+    }
+    uint64_t image = 0xfff8000000000000ull | value;
+    if (value == 0 && (bits >> 63) != 0)
+        image |= 0x0000000100000000ull;
+    double d;
+    memcpy(&d, &image, sizeof d);
+    return d;
+}
+
+/* fctiw and fctiwz: x converted to a 32-bit integer, rounded to nearest even (the console's default FPSCR[RN]) or
+   toward zero, and saturated as the hardware does: a NaN or a value below INT32_MIN gives 0x80000000, a value above
+   INT32_MAX 0x7FFFFFFF. The result is the register the instruction writes, the integer in its low word and
+   0xFFF80000 in its high word, as a double, so a fallback keeps it in the register it names. Where the integer is 0
+   and x's sign is set, as for -0.0, the high word is 0xFFF80001, as Dolphin's hardware tests found. The host's
+   rounding mode is not used. Any thread. */
+static inline double sl_fp_fctiw(double x) { return sl_fp_fcti_(x, 1); }
+
+static inline double sl_fp_fctiwz(double x) { return sl_fp_fcti_(x, 0); }
+
+/* stfiwx: the low word of a register's image stored at p, as a uint32_t in the host's byte order. After fctiw or
+   fctiwz, the integer. Any thread. */
+static inline void sl_fp_stfiwx(void* p, double image) {
+    uint64_t bits;
+    memcpy(&bits, &image, sizeof bits);
+    const uint32_t low = (uint32_t)bits;
+    memcpy(p, &low, sizeof low);
+}
+
+/* lfd of a doubleword that a fallback holds as two words, the high one first as the console's memory has it: the
+   double whose bits are hi:lo. MusyX converts an integer to a double so, storing 0x43300000 and the integer with its
+   sign bit flipped to the stack, loading them as one and subtracting 2^52 + 2^31, the same words with 0x80000000.
+   Any thread. */
+static inline double sl_fp_from_words(uint32_t hi, uint32_t lo) {
+    const uint64_t bits = (uint64_t)hi << 32 | lo;
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    return d;
 }
 
 SL_EXTERN_C_END

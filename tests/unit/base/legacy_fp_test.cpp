@@ -4,8 +4,11 @@
 #include "sl_test.hpp"
 
 #include <bit>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <limits>
 
@@ -38,6 +41,31 @@ struct Singles {
         return std::bit_cast<float>((state & 0x807fffffu) | exponent << 23);
     }
 };
+
+// Doubles over a wide range of exponents, for the double fused forms.
+struct Doubles {
+    uint64_t state = 0x9e3779b97f4a7c15u;
+    double next() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        const uint64_t exponent = 1023 - 200 + (state >> 52) % 400;
+        return std::bit_cast<double>((state & 0x800fffffffffffffu) | exponent << 52);
+    }
+};
+
+uint64_t fctiw_bits(double x) { return bits_of(sl_fp_fctiw(x)); }
+uint64_t fctiwz_bits(double x) { return bits_of(sl_fp_fctiwz(x)); }
+
+// The register fctiw and fctiwz write for an integer: 0xFFF80000 in the high word.
+constexpr uint64_t image(uint32_t value) { return 0xfff8000000000000u | value; }
+constexpr uint64_t negative_zero_image = 0xfff8000100000000u;
+
+// A GQR whose load and store halves both have this type and scale.
+constexpr uint32_t gqr_of(uint32_t type, int scale) {
+    const uint32_t half = (static_cast<uint32_t>(scale) & 0x3f) << 8 | type;
+    return half << 16 | half;
+}
 
 } // namespace
 
@@ -275,6 +303,334 @@ TEST_CASE("integer quantization scales, clamps and truncates as psq_l and psq_st
     CHECK_EQ(sl_ps_quantize(1.5, 1, 0, 255), 3);
     CHECK_EQ(sl_ps_quantize(1e300, 0, -32768, 32767), 32767);
     CHECK_EQ(sl_ps_quantize(std::nan(""), 0, -32768, 32767), 0);
+}
+
+TEST_CASE("the double fused forms round once, as fma does") {
+    // (1 + 2^-52)^2 = 1 + 2^-51 + 2^-104: rounded first, the product cancels to 0.
+    const double a = 1.0 + 0x1p-52, b = 1.0 + 0x1p-51;
+    const double product = a * a;
+    CHECK_EQ(product - b, 0.0);
+    CHECK_EQ(sl_fp_madd(a, a, -b), 0x1p-104);
+    CHECK_EQ(sl_fp_msub(a, a, b), 0x1p-104);
+    CHECK_EQ(sl_fp_nmadd(a, a, -b), -0x1p-104);
+    CHECK_EQ(sl_fp_nmsub(a, a, b), -0x1p-104);
+    CHECK_EQ(sl_fp_madd(a, a, -b), std::fma(a, a, -b));
+    // c is not rounded to 25 bits, as a single form rounds it.
+    CHECK_EQ(sl_fp_madd(1.0, 1.0 + 0x1p-30, 0.0), 1.0 + 0x1p-30);
+    CHECK_EQ(sl_fp_madds(1.0, 1.0 + 0x1p-30, 0.0), 1.0f);
+
+    Doubles r;
+    int compared = 0;
+    for (int i = 0; i < 200000; ++i) {
+        const double x = r.next(), y = r.next(), z = r.next();
+        const double fused = std::fma(x, y, z), fused_sub = std::fma(x, y, -z);
+        if (std::isnan(fused) || std::isnan(fused_sub))
+            continue;
+        ++compared;
+        REQUIRE_EQ(bits_of(sl_fp_madd(x, y, z)), bits_of(fused));
+        REQUIRE_EQ(bits_of(sl_fp_msub(x, y, z)), bits_of(fused_sub));
+        REQUIRE_EQ(bits_of(sl_fp_nmadd(x, y, z)), bits_of(-fused));
+        REQUIRE_EQ(bits_of(sl_fp_nmsub(x, y, z)), bits_of(-fused_sub));
+    }
+    CHECK(compared > 190000);
+}
+
+TEST_CASE("a double fused NaN is the first NaN operand in the order a, b, c, as in the single forms") {
+    const double nan_a = std::bit_cast<double>(uint64_t{0x7ff4000000000000}); // signaling
+    const double nan_b = std::bit_cast<double>(uint64_t{0xfff8000000000000});
+    const double nan_c = std::bit_cast<double>(uint64_t{0x7ff8100000000000});
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK_EQ(bits_of(sl_fp_madd(nan_a, nan_c, nan_b)), 0x7ffc000000000000u);
+    CHECK_EQ(bits_of(sl_fp_madd(1.0, nan_c, nan_b)), 0xfff8000000000000u); // b before c
+    CHECK_EQ(bits_of(sl_fp_madd(1.0, nan_c, 1.0)), 0x7ff8100000000000u);
+    CHECK_EQ(bits_of(sl_fp_msub(1.0, 1.0, nan_b)), 0xfff8000000000000u); // b as it is, not negated
+    CHECK_EQ(bits_of(sl_fp_madd(inf, 0.0, 1.0)), 0x7ff8000000000000u);
+    CHECK_EQ(bits_of(sl_fp_msub(inf, 1.0, inf)), 0x7ff8000000000000u);
+    // The negated forms negate numbers and infinities, not NaNs.
+    CHECK_EQ(sl_fp_nmadd(1.0, 2.0, 3.0), -5.0);
+    CHECK_EQ(sl_fp_nmsub(1.0, 2.0, 3.0), 1.0);
+    CHECK_EQ(sl_fp_nmadd(inf, 1.0, 1.0), -inf);
+    CHECK_EQ(bits_of(sl_fp_nmadd(inf, 0.0, 1.0)), 0x7ff8000000000000u);
+    CHECK_EQ(bits_of(sl_fp_nmsub(nan_b, 1.0, 1.0)), 0xfff8000000000000u);
+    CHECK_EQ(bits_of(sl_fp_nmsub(1.0, 1.0, nan_a)), 0x7ffc000000000000u);
+}
+
+TEST_CASE("fctiw rounds to nearest even and fctiwz truncates, saturating as the hardware does") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    struct Case {
+        double x;
+        uint64_t fctiw;
+        uint64_t fctiwz;
+    };
+    const Case cases[] = {
+        {2147483647.5, image(0x7fffffff), image(0x7fffffff)},
+        {-2147483647.5, image(0x80000000), image(0x80000001)},
+        {2147483648.0, image(0x7fffffff), image(0x7fffffff)},
+        {-2147483648.0, image(0x80000000), image(0x80000000)},
+        {2147483648.5, image(0x7fffffff), image(0x7fffffff)},
+        {-2147483648.5, image(0x80000000), image(0x80000000)},
+        {2147483647.0, image(0x7fffffff), image(0x7fffffff)},
+        {2147483646.5, image(0x7ffffffe), image(0x7ffffffe)},
+        {nan, image(0x80000000), image(0x80000000)},
+        {-nan, image(0x80000000), image(0x80000000)},
+        {inf, image(0x7fffffff), image(0x7fffffff)},
+        {-inf, image(0x80000000), image(0x80000000)},
+        {0.0, image(0), image(0)},
+        {-0.0, negative_zero_image, negative_zero_image},
+        {-0.3, negative_zero_image, negative_zero_image},
+        {-0.5, negative_zero_image, negative_zero_image},
+        {0.3, image(0), image(0)},
+        {0.5, image(0), image(0)},
+        {0.7, image(1), image(0)},
+        {1.5, image(2), image(1)},
+        {2.5, image(2), image(2)},
+        {-2.5, image(0xfffffffe), image(0xfffffffe)},
+        {-1.5, image(0xfffffffe), image(0xffffffff)},
+        {-0.7, image(0xffffffff), negative_zero_image},
+        {3.5, image(4), image(3)},
+        {1e300, image(0x7fffffff), image(0x7fffffff)},
+        {0x1p-1074, image(0), image(0)},
+    };
+    for (const Case& c : cases) {
+        const int before = ::sonar::test::case_failures();
+        CHECK_EQ(fctiw_bits(c.x), c.fctiw);
+        CHECK_EQ(fctiwz_bits(c.x), c.fctiwz);
+        if (::sonar::test::case_failures() != before)
+            std::printf("    at %.17g\n", c.x);
+    }
+
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    // Whatever the host's rounding mode.
+    const int saved = std::fegetround();
+    for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+        std::fesetround(mode);
+        for (const Case& c : cases) {
+            volatile double x = c.x;
+            REQUIRE_EQ(fctiw_bits(x), c.fctiw);
+            REQUIRE_EQ(fctiwz_bits(x), c.fctiwz);
+        }
+    }
+    std::fesetround(saved);
+#endif
+}
+
+TEST_CASE("stfiwx stores the low word of the register's image") {
+    uint32_t memory[3] = {0x11111111u, 0x22222222u, 0x33333333u};
+    sl_fp_stfiwx(&memory[1], sl_fp_fctiw(-2.5));
+    CHECK_EQ(memory[0], 0x11111111u);
+    CHECK_EQ(memory[1], 0xfffffffeu);
+    CHECK_EQ(memory[2], 0x33333333u);
+    int32_t value;
+    std::memcpy(&value, &memory[1], sizeof value);
+    CHECK_EQ(value, -2);
+    sl_fp_stfiwx(&memory[1], sl_fp_fctiwz(-0.0));
+    CHECK_EQ(memory[1], 0u);
+    sl_fp_stfiwx(&memory[1], std::bit_cast<double>(uint64_t{0x123456789abcdef0}));
+    CHECK_EQ(memory[1], 0x9abcdef0u);
+    // Unaligned.
+    unsigned char bytes[7] = {};
+    sl_fp_stfiwx(bytes + 1, sl_fp_fctiwz(1234567.9));
+    uint32_t stored;
+    std::memcpy(&stored, bytes + 1, sizeof stored);
+    CHECK_EQ(stored, 1234567u);
+}
+
+TEST_CASE("sl_fp_from_words is lfd of a high and a low word, as MusyX converts integers to doubles") {
+    CHECK_EQ(bits_of(sl_fp_from_words(0x12345678u, 0x9abcdef0u)), 0x123456789abcdef0u);
+    CHECK_EQ(sl_fp_from_words(0x43300000u, 0x80000000u), 4503601774854144.0); // 2^52 + 2^31
+    CHECK_EQ(sl_fp_from_words(0x43300000u, 0x80000000u), 0x1p52 + 0x1p31);
+    const double bias = sl_fp_from_words(0x43300000u, 0x80000000u);
+    for (const int32_t x : {0, 1, -1, 7, -12345, 1000000, INT32_MAX, INT32_MIN}) {
+        CHECK_EQ(sl_fp_from_words(0x43300000u, static_cast<uint32_t>(x) ^ 0x80000000u) - bias, static_cast<double>(x));
+    }
+}
+
+TEST_CASE("psq_l and psq_st decode a GQR's types and scales as the hardware does") {
+    CHECK_EQ(gqr_of(4, 8), 0x08040804u);
+    CHECK_EQ(gqr_of(7, 8), 0x08070807u);
+    CHECK_EQ(gqr_of(5, -8), 0x38053805u);
+
+    // Each integer type, its range and a pair of values in memory.
+    struct Type {
+        uint32_t type;
+        int32_t lo;
+        int32_t hi;
+        size_t size;
+    };
+    const Type types[] = {{4, 0, 255, 1}, {5, 0, 65535, 2}, {6, -128, 127, 1}, {7, -32768, 32767, 2}};
+    for (const Type& t : types) {
+        for (const int scale : {0, 8, -8}) {
+            const int before = ::sonar::test::case_failures();
+            const uint32_t gqr = gqr_of(t.type, scale);
+            const int32_t first = t.lo < 0 ? t.lo : t.hi, second = t.lo < 0 ? 5 : 3;
+            unsigned char memory[8];
+            std::memset(memory, 0xaa, sizeof memory);
+            const auto put = [&](unsigned char* p, int32_t v) {
+                if (t.type == 4) {
+                    const uint8_t x = static_cast<uint8_t>(v);
+                    std::memcpy(p, &x, 1);
+                } else if (t.type == 5) {
+                    const uint16_t x = static_cast<uint16_t>(v);
+                    std::memcpy(p, &x, 2);
+                } else if (t.type == 6) {
+                    const int8_t x = static_cast<int8_t>(v);
+                    std::memcpy(p, &x, 1);
+                } else {
+                    const int16_t x = static_cast<int16_t>(v);
+                    std::memcpy(p, &x, 2);
+                }
+            };
+            const auto get = [&](const unsigned char* p) -> int32_t {
+                if (t.type == 4)
+                    return p[0];
+                if (t.type == 5) {
+                    uint16_t x;
+                    std::memcpy(&x, p, 2);
+                    return x;
+                }
+                if (t.type == 6) {
+                    int8_t x;
+                    std::memcpy(&x, p, 1);
+                    return x;
+                }
+                int16_t x;
+                std::memcpy(&x, p, 2);
+                return x;
+            };
+
+            // A load multiplies by 2^-scale.
+            put(memory, first);
+            put(memory + t.size, second);
+            sl_ps v = sl_ps_psq_l(memory, 0, gqr);
+            CHECK_EQ(v.ps0, std::ldexp(static_cast<double>(first), -scale));
+            CHECK_EQ(v.ps1, std::ldexp(static_cast<double>(second), -scale));
+            v = sl_ps_psq_l(memory, 1, gqr);
+            CHECK_EQ(v.ps0, std::ldexp(static_cast<double>(first), -scale));
+            CHECK_EQ(v.ps1, 1.0);
+
+            // A store multiplies by 2^scale, truncates toward zero and clamps to the type's range.
+            std::memset(memory, 0xaa, sizeof memory);
+            sl_ps_psq_st(memory, sl_ps_make(std::ldexp(5.75, -scale), std::ldexp(-3.5, -scale)), 0, gqr);
+            CHECK_EQ(get(memory), 5);
+            CHECK_EQ(get(memory + t.size), t.lo < 0 ? -3 : 0);
+            CHECK_EQ(memory[2 * t.size], 0xaa);
+            sl_ps_psq_st(memory, sl_ps_make(std::ldexp(t.hi + 1.0, -scale), std::ldexp(t.lo - 1.0, -scale)), 0, gqr);
+            CHECK_EQ(get(memory), t.hi);
+            CHECK_EQ(get(memory + t.size), t.lo);
+            sl_ps_psq_st(memory, sl_ps_make(std::ldexp(t.hi + 0.5, -scale), 0.0), 0, gqr);
+            CHECK_EQ(get(memory), t.hi);
+            sl_ps_psq_st(memory, sl_ps_make(std::ldexp(t.lo - 1e6, -scale), std::ldexp(t.hi + 1e6, -scale)), 0, gqr);
+            CHECK_EQ(get(memory), t.lo);
+            CHECK_EQ(get(memory + t.size), t.hi);
+
+            // w = 1 stores ps0 alone.
+            std::memset(memory, 0xaa, sizeof memory);
+            sl_ps_psq_st(memory, sl_ps_make(std::ldexp(2.0, -scale), std::ldexp(9.0, -scale)), 1, gqr);
+            CHECK_EQ(get(memory), 2);
+            CHECK_EQ(memory[t.size], 0xaa);
+            if (::sonar::test::case_failures() != before)
+                std::printf("    with type %u, scale %d\n", t.type, scale);
+        }
+    }
+
+    // Two real GQRs: u8 and s16, each scaled by 8 both ways.
+    const unsigned char u8s[2] = {128, 255};
+    sl_ps v = sl_ps_psq_l(u8s, 0, 0x08040804u);
+    CHECK_EQ(v.ps0, 0.5);
+    CHECK_EQ(v.ps1, 255.0 / 256);
+    unsigned char u8_out[2];
+    sl_ps_psq_st(u8_out, sl_ps_make(0.5, 1.0), 0, 0x08040804u);
+    CHECK_EQ(u8_out[0], 128);
+    CHECK_EQ(u8_out[1], 255); // 256, clamped
+    const int16_t s16s[2] = {256, -512};
+    v = sl_ps_psq_l(s16s, 0, 0x08070807u);
+    CHECK_EQ(v.ps0, 1.0);
+    CHECK_EQ(v.ps1, -2.0);
+    int16_t s16_out[2];
+    sl_ps_psq_st(s16_out, sl_ps_make(200.0, -200.0), 0, 0x08070807u);
+    CHECK_EQ(s16_out[0], 32767);
+    CHECK_EQ(s16_out[1], -32768);
+    sl_ps_psq_st(s16_out, sl_ps_make(-1.5, std::nan("")), 0, 0x08070807u);
+    CHECK_EQ(s16_out[0], -384);
+    CHECK_EQ(s16_out[1], 0);
+
+    // A load reads the load half and a store the store half: here u8 unscaled in, s16 scaled by 8 out.
+    const uint32_t mixed = 0x00040807u;
+    v = sl_ps_psq_l(u8s, 0, mixed);
+    CHECK_EQ(v.ps0, 128.0);
+    CHECK_EQ(v.ps1, 255.0);
+    sl_ps_psq_st(s16_out, sl_ps_make(1.0, 0.25), 0, mixed);
+    CHECK_EQ(s16_out[0], 256);
+    CHECK_EQ(s16_out[1], 64);
+
+    // A float ignores the scale, and types 1 to 3 are floats too.
+    for (const uint32_t type : {0u, 1u, 2u, 3u}) {
+        for (const int scale : {0, 8, -8}) {
+            const int before = ::sonar::test::case_failures();
+            const uint32_t gqr = gqr_of(type, scale);
+            const float floats[2] = {1.5f, -2.25f};
+            v = sl_ps_psq_l(floats, 0, gqr);
+            CHECK_EQ(v.ps0, 1.5);
+            CHECK_EQ(v.ps1, -2.25);
+            v = sl_ps_psq_l(floats, 1, gqr);
+            CHECK_EQ(v.ps0, 1.5);
+            CHECK_EQ(v.ps1, 1.0);
+            float out[3] = {0.0f, 0.0f, 7.0f};
+            sl_ps_psq_st(out, sl_ps_make(3.0, 0x1p-140), 0, gqr);
+            CHECK_EQ(out[0], 3.0f);
+            CHECK_EQ(bits_of(out[1]), 0u); // flushed, as sl_ps_store flushes it
+            CHECK_EQ(out[2], 7.0f);
+            sl_ps_psq_st(out, sl_ps_make(-4.0, 9.0), 1, gqr);
+            CHECK_EQ(out[0], -4.0f);
+            CHECK_EQ(bits_of(out[1]), 0u);
+            if (::sonar::test::case_failures() != before)
+                std::printf("    with type %u, scale %d\n", type, scale);
+        }
+    }
+}
+
+TEST_CASE("SL_EA is the address d(r)") {
+    float memory[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    char* r3 = reinterpret_cast<char*>(memory);
+    CHECK_EQ(SL_EA(r3, 8), &memory[2]);
+    CHECK_EQ(*SL_EA(memory + 3, -4), 3.0f);
+    const sl_ps v = sl_ps_load(SL_EA(r3, 4));
+    CHECK_EQ(v.ps0, 2.0);
+    CHECK_EQ(v.ps1, 3.0);
+}
+
+TEST_CASE("rotlw and rlwinm number the mask's bits as the assembly does, the mask wrapping where mb > me") {
+    CHECK_EQ(sl_int_rotlw(0x12345678u, 8), 0x34567812u);
+    CHECK_EQ(sl_int_rotlw(0x80000001u, 1), 0x00000003u);
+    CHECK_EQ(sl_int_rotlw(0x12345678u, 0), 0x12345678u);
+    CHECK_EQ(sl_int_rotlw(0x12345678u, 32), 0x12345678u);
+    CHECK_EQ(sl_int_rotlw(0x12345678u, 31), 0x091a2b3cu);
+
+    const uint32_t x = 0x12345678u;
+    CHECK_EQ(sl_int_rlwinm(x, 0, 0, 31), x);
+    CHECK_EQ(sl_int_rlwinm(x, 0, 0, 0), 0u);
+    CHECK_EQ(sl_int_rlwinm(0x80000001u, 0, 0, 0), 0x80000000u);
+    CHECK_EQ(sl_int_rlwinm(0x80000001u, 0, 31, 31), 1u);
+    CHECK_EQ(sl_int_rlwinm(x, 0, 24, 31), 0x78u);      // clrlwi x, 24
+    CHECK_EQ(sl_int_rlwinm(x, 0, 0, 27), 0x12345670u); // clrrwi x, 4
+    CHECK_EQ(sl_int_rlwinm(x, 4, 0, 27), x << 4);      // slwi x, 4
+    CHECK_EQ(sl_int_rlwinm(x, 28, 4, 31), x >> 4);     // srwi x, 4
+    CHECK_EQ(sl_int_rlwinm(x, 16, 16, 31), x >> 16);   // srwi x, 16
+    CHECK_EQ(sl_int_rlwinm(x, 8, 24, 31), 0x12u);      // extrwi x, 8, 0
+    // Wrapping masks: bits 28 to 31 and 0 to 3, and every bit.
+    CHECK_EQ(sl_int_rlwinm(x, 0, 28, 3), 0x10000008u);
+    CHECK_EQ(sl_int_rlwinm(x, 8, 28, 3), 0x30000002u);
+    CHECK_EQ(sl_int_rlwinm(x, 0, 1, 0), x);
+    CHECK_EQ(sl_int_rlwinm(0xffffffffu, 0, 31, 0), 0x80000001u);
+    CHECK_EQ(sl_int_rlwinm(0xffffffffu, 0, 16, 15), 0xffffffffu);
+    CHECK_EQ(sl_int_rlwinm(0xffffffffu, 0, 20, 11), 0xfff00fffu);
+    // clrlslwi x, b, n: the low 32 - b bits shifted left by n, as rlwinm x, n, b - n, 31 - n.
+    for (const uint32_t v : {0u, 1u, 0x12345678u, 0xffffffffu, 0x80000000u, 0xdeadbeefu}) {
+        CHECK_EQ(sl_int_rlwinm(v, 2, 24 - 2, 31 - 2), (v & 0xffu) << 2);
+        CHECK_EQ(sl_int_rlwinm(v, 3, 16 - 3, 31 - 3), (v & 0xffffu) << 3);
+        CHECK_EQ(sl_int_rlwinm(v, 4, 28 - 4, 31 - 4), (v & 0xfu) << 4);
+    }
 }
 
 TEST_CASE("integer divides give the console's results where C leaves them undefined") {

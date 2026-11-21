@@ -2,8 +2,8 @@
    (porting-model.md, Inline assembly and paired singles). Each function is one instruction with its operands in the
    assembly's order (frD = op(frA, frC, frB)), so a fallback reads line for line against the assembly it replaces;
    the arithmetic is legacy_fp.h's. A port writes its fallbacks in its own tree: sonarlib holds no copy of the
-   console's libraries. Also the integer divides, whose results the console defines where C does not. Valid C11 and
-   C++20. Any thread. */
+   console's libraries. Also the integer divides, whose results the console defines where C does not, and the
+   rotates. Valid C11 and C++20. Any thread. */
 #ifndef SONAR_LEGACY_MATH_H
 #define SONAR_LEGACY_MATH_H
 
@@ -91,6 +91,88 @@ static inline int32_t sl_ps_quantize(double x, int scale, int32_t lo, int32_t hi
         return hi;
     return (int32_t)f;
 }
+
+/* A GQR's 6-bit scale field as the signed value it holds. */
+static inline int sl_ps_gqr_scale_(uint32_t field) { return (int)((field & 0x3f) ^ 0x20) - 0x20; }
+
+static inline double sl_ps_load_int_(const unsigned char* p, uint32_t type, int scale) {
+    switch (type) {
+    case 4: return sl_ps_dequantize(p[0], scale);
+    case 5: {
+        uint16_t v;
+        memcpy(&v, p, sizeof v);
+        return sl_ps_dequantize(v, scale);
+    }
+    case 6: {
+        int8_t v;
+        memcpy(&v, p, sizeof v);
+        return sl_ps_dequantize(v, scale);
+    }
+    default: {
+        int16_t v;
+        memcpy(&v, p, sizeof v);
+        return sl_ps_dequantize(v, scale);
+    }
+    }
+}
+
+static inline void sl_ps_store_int_(unsigned char* p, double x, uint32_t type, int scale) {
+    switch (type) {
+    case 4: p[0] = (uint8_t)sl_ps_quantize(x, scale, 0, UINT8_MAX); break;
+    case 5: {
+        const uint16_t v = (uint16_t)sl_ps_quantize(x, scale, 0, UINT16_MAX);
+        memcpy(p, &v, sizeof v);
+        break;
+    }
+    case 6: {
+        const int8_t v = (int8_t)sl_ps_quantize(x, scale, INT8_MIN, INT8_MAX);
+        memcpy(p, &v, sizeof v);
+        break;
+    }
+    default: {
+        const int16_t v = (int16_t)sl_ps_quantize(x, scale, INT16_MIN, INT16_MAX);
+        memcpy(p, &v, sizeof v);
+        break;
+    }
+    }
+}
+
+/* psq_l and psq_st with a GQR's value, decoded as the hardware decodes it. A load reads the load half's type (bits
+   16 to 18, counted from the least significant) and scale (bits 24 to 29), a store the store half's (bits 0 to 2
+   and 8 to 13). Type 4 is u8, 5 u16, 6 s8 and 7 s16, through sl_ps_dequantize and sl_ps_quantize with the type's
+   range, so a load multiplies by 2^-scale and a store by 2^scale. Any other type is a float, as sl_ps_load and
+   sl_ps_store move it, the scale unused; 1 to 3 are undefined on the hardware, and floats here as in Dolphin. w = 1
+   moves one value, and a load sets ps1 to 1.0. Integers are read and written in the host's byte order, as the importer
+   leaves the game's data. A fallback keeps a GQR it sets in a local named for it, such as gqr1, and uses sl_ps_load and
+   its relatives for qr0. */
+static inline sl_ps sl_ps_psq_l(const void* p, int w, uint32_t gqr) {
+    const uint32_t type = (gqr >> 16) & 7;
+    if (type < 4)
+        return w ? sl_ps_load1((const float*)p) : sl_ps_load((const float*)p);
+    const int scale = sl_ps_gqr_scale_(gqr >> 24);
+    const unsigned char* bytes = (const unsigned char*)p;
+    const double ps0 = sl_ps_load_int_(bytes, type, scale);
+    return sl_ps_make(ps0, w ? 1.0 : sl_ps_load_int_(bytes + ((type & 1) ? 2 : 1), type, scale));
+}
+
+static inline void sl_ps_psq_st(void* p, sl_ps v, int w, uint32_t gqr) {
+    const uint32_t type = gqr & 7;
+    if (type < 4) {
+        if (w)
+            sl_ps_store1((float*)p, v);
+        else
+            sl_ps_store((float*)p, v);
+        return;
+    }
+    const int scale = sl_ps_gqr_scale_(gqr >> 8);
+    unsigned char* bytes = (unsigned char*)p;
+    sl_ps_store_int_(bytes, v.ps0, type, scale);
+    if (!w)
+        sl_ps_store_int_(bytes + ((type & 1) ? 2 : 1), v.ps1, type, scale);
+}
+
+/* The address d(r) of a load or a store, as a float*. Animal Crossing's vec.c defines it for itself as PS_EA. */
+#define SL_EA(r, d) ((float*)((char*)(r) + (d)))
 
 /* The moves, which keep each lane's bits. */
 static inline sl_ps sl_ps_merge00(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps0); }
@@ -199,6 +281,23 @@ static inline uint32_t sl_int_remwu(uint32_t a, uint32_t b) { return a - sl_int_
 
 static inline int32_t sl_int_remw(int32_t a, int32_t b) {
     return (int32_t)((uint32_t)a - (uint32_t)sl_int_divw(a, b) * (uint32_t)b);
+}
+
+/* rotlw: x rotated left by n bits, n taken modulo 32. */
+static inline uint32_t sl_int_rotlw(uint32_t x, int n) {
+    const unsigned int s = (unsigned int)n & 31;
+    return (x << s) | (x >> ((32 - s) & 31));
+}
+
+/* rlwinm: x rotated left by sh and masked to bits mb to me, numbered as the assembly numbers them, bit 0 the most
+   significant. Where mb > me the mask wraps around, from mb to bit 31 and from bit 0 to me. The simplified forms are
+   rlwinm with these operands: slwi x, n is (n, 0, 31 - n), srwi x, n is (32 - n, n, 31), clrlwi x, n is (0, n, 31),
+   clrrwi x, n is (0, 0, 31 - n), and clrlslwi x, b, n is (n, b - n, 31 - n). */
+static inline uint32_t sl_int_rlwinm(uint32_t x, int sh, int mb, int me) {
+    const uint32_t from_mb = 0xffffffffu >> ((unsigned int)mb & 31);
+    const uint32_t to_me = 0xffffffffu << (31 - ((unsigned int)me & 31));
+    const uint32_t mask = (mb & 31) <= (me & 31) ? from_mb & to_me : from_mb | to_me;
+    return sl_int_rotlw(x, sh) & mask;
 }
 
 SL_EXTERN_C_END

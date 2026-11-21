@@ -146,7 +146,8 @@ _SYMBOL = re.compile(r"^\s*(\S+)\s*=\s*(\S+?):0x([0-9A-Fa-f]+);\s*(?://\s*(.*))?
 
 
 def read_symbols(path):
-    """{(section, address): (name, {attribute: value})} for each line of a symbols.txt."""
+    """{(section, address): (name, {attribute: value})} for each line of a symbols.txt; a label at another symbol's
+    address, as __RAS_OSDisableInterrupts_begin at OSDisableInterrupts', leaves that symbol."""
     symbols = {}
     try:
         lines = read_text(path).splitlines()
@@ -160,7 +161,10 @@ def read_symbols(path):
         for word in (match.group(4) or "").split():
             name, colon, value = word.partition(":")
             attributes[name] = value if colon else True
-        symbols[(match.group(2), int(match.group(3), 16))] = (match.group(1), attributes)
+        key = (match.group(2), int(match.group(3), 16))
+        if attributes.get("type") == "label" and key in symbols:
+            continue
+        symbols[key] = (match.group(1), attributes)
     return symbols
 
 

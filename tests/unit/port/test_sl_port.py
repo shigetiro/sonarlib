@@ -718,13 +718,14 @@ class Libm(unittest.TestCase):
         self.assertIn("cannot run no-such-nm", result.stderr)
 
 
-# The fixture's SDK for sl_port.py sdk: two units, os and gx, their functions in the symbols, a header's macro on one,
-# and a game unit that calls three, one through the macro and none in its comments or strings.
+# The fixture's SDK for sl_port.py sdk: two units, os and gx, their functions in the symbols, a label at one's address
+# as the SDK's interrupt functions have, a header's macro on one, and a game unit that calls three, one through the macro and none in its comments or strings.
 SDK_SPLITS = ("main/legacy.c:\n\t.text       start:0x80003600 end:0x80003700\n",
               "main/legacy.c:\n\t.text       start:0x80003600 end:0x80003700\n\n"
               "sdk/os.c:\n\t.text       start:0x80003700 end:0x80003800\n\n"
               "sdk/gx.c:\n\t.text       start:0x80003800 end:0x80003900\n")
 SDK_SYMBOLS = ("OSReport = .text:0x80003700; // type:function size:0x40 scope:global\n"
+               "__RAS_OSReport_begin = .text:0x80003700; // type:label scope:global\n"
                "OSAllocFromHeap = .text:0x80003740; // type:function size:0x40 scope:global\n"
                "OSUnused = .text:0x80003780; // type:function size:0x40 scope:global\n"
                "OSLocal = .text:0x800037C0; // type:function size:0x40 scope:local\n"

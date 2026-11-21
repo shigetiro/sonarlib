@@ -22,7 +22,8 @@ Phantasy Star Online does not.
 
 The census of 2026-11-20, at `osp` 1e62a2507: from the game's units and MusyX's, by the decompilation's split and
 symbol files, 262 of the SDK's 535 functions with a global name are called. Step 6 defines 182 of them; GX's 80 are
-left to steps 10 and 11 ([What it leaves out](#what-it-leaves-out)).
+left to steps 10 and 11 ([What it leaves out](#what-it-leaves-out)). `sl_port.py sdk` counts the same 182 at the
+pin the step ends on, 59ec9b76c, and finds every one defined.
 
 | Library | Functions | Uses | Called from |
 |---|---|---|---|
@@ -132,7 +133,21 @@ Done 2026-11-20, five commits on `osp`, bffae113c..e63a74323: `fcc86592d` (the s
 `62447960b` (C linkage), `e856b62a5` (`uaddr`), `e63a74323` (declarations). Each object compares the same but for
 names, and upstream's `tools/check_pr.py` passes on the series against bffae113c: the DOL's SHA-1 holds, no
 regressions, 26 renamed functions, and all 2,448 units link exact. OSP's pin moved there in 3be4925, its shadow of
-`dolphin/types.h` keeping the port's side.
+`dolphin/types.h` keeping the port's side. pso-decomp took the series as #343, squash-merged as 1fd561eae, its tree
+the same as e63a74323's.
+
+Building the glue against the headers found three more, each a commit on `osp` after `osp` merged master
+(69d1eafa3), each changing no object's bytes:
+
+- `d0bfc41d5`: `card.h`'s sub-headers declare the CARD functions with `s32` and `u32`, as `card.h` does, not `long`
+  and `unsigned long`, which are the same types under CodeWarrior but wider on a 64-bit host, where the two
+  declarations conflict;
+- `e00c5c185`: `vi.h` declares `struct _GXRenderModeObj` before `VIConfigure`, since `gx/GXStruct.h` includes `vi.h`
+  before it defines the structure, so in C the parameter named a structure of its own;
+- `59ec9b76c`: `os/OSSerial.h` declares SI's functions with `si.h`'s types, as `card.h`'s sub-headers now do.
+
+A fresh tree at 59ec9b76c builds every object and the DOL the same bytes as before them. They wait on `osp` for a
+second pull request.
 
 ## sonarlib
 
@@ -152,35 +167,64 @@ context objects. Each keeps the SDK's field order, with pointers and callbacks a
 How each library works:
 
 - **OS.** The objects on `kits/dolphin_os` (D41): threads, message queues, mutexes, alarms and interrupts.
-  `OSInit` creates main memory through the kit, binds the calling thread as the main game thread at the SDK's main
-  priority, and the arena is the kit's. The time base is the kit's: the console's bus clock over four, 40,500,000
-  ticks a second. Heaps follow the SDK's allocator, in C on the arena: first fit, 32-byte alignment,
-  coalescing on free, so a game that fills a heap fills it where the console's did. The caches, `LCEnable` and
-  `PPCSync` do nothing. Contexts hold nothing the host needs: the glue keeps the last one set per thread for
-  `OSGetCurrentContext`. The sound and progressive modes are the kit's, on its settings. `OSResetSystem`
-  runs the reset functions in their priority order, then the kit's reset; the reset button reads released. `OSLink` links no module: it logs the module's name once and returns
-  `FALSE` (step 15 takes the game's one module). `OSReport` writes to `log`; `OSPanic` logs and stops the program.
-- **DVD.** On the disc's package, as the porting model's platform glue says: mounted once, listed into a table sorted
-  by path, a file's entry number its index. Reads complete at once; an asynchronous read calls its callback before
-  it returns, and the command block is idle. The drive is ready, the disk checked, `DVDCancel` completes, and the
-  disc's ID is the package's.
+  `OSInit` creates main memory through the kit at the desc's size, or takes the main memory the port created, binds
+  the calling thread as the main game thread at the SDK's main priority, and the arena is the kit's. The time base
+  is the kit's: the console's bus clock over four, 40,500,000 ticks a second. Heaps follow the SDK's allocator, in C
+  on the arena: first fit, 32-byte alignment, coalescing on free, so a game that fills a heap fills it where the
+  console's did. The caches, `LCEnable` and
+  `PPCSync` do nothing. The scheduler's lock only counts, and `__OSReschedule` does nothing: core `os` already
+  hands over to a more urgent thread where it can, so a game's disable, change a priority, enable sequence does not
+  hold the scheduler. Contexts hold no registers: the glue keeps the last one set per thread, in a table of 32, for
+  `OSGetCurrentContext`, and a thread's own is its `OSThread`'s first field. Interrupt context counts as the thread
+  it interrupted. The sound and progressive modes are the kit's, on its settings. `OSResetSystem` repeats the SDK's
+  pass that is not final until every reset function is ready, a millisecond's sleep between rounds, runs the final
+  pass with interrupts disabled, then the kit's reset; the reset button reads released. `OSLink` links no module:
+  it logs the module's id once and returns `FALSE` (step 15 takes the game's one module). `OSReport` writes whole
+  lines to `log`, `SL_INFO` on the channel `os`; `OSPanic` logs and stops the program.
+- **DVD.** On the disc's package, as the porting model's platform glue says: the desc's mount, listed once into a
+  table sorted by path, a file's entry number its index. A mount holding an extracted disc, `sys/boot.bin` and
+  `files/`, has `files/` as its root and `boot.bin`'s first 32 bytes as the disc's ID; any other mount is the root,
+  its ID zeros and a warning. A read copies the bytes when it is issued. A synchronous read returns at once; an
+  asynchronous one is queued as the drive queued them, and the disc's interrupt completes one block a run, in
+  interrupt context, then calls its callback: in deterministic mode at the next dispatch, and without core `os`
+  before `DVDReadAsyncPrio` returns. The status functions are a dispatch point in deterministic mode, so a game
+  that polls them finishes. The drive is ready, the disk checked, and `DVDCancel` calls the block's callback with the
+  SDK's canceled result. Every DVD function runs `DVDInit` first if no one has. The glue keeps up to eight files
+  open, so the port unmounts the disc only after the SDK's shutdown.
 - **CARD** on `kits/card`'s cards, slot by slot: the SDK's results are the kit's, which keep the SDK's numbers.
-  The serial number is the kit's card serial; the disk ID a card is set to and the unique code are the glue's, per
-  slot.
-- **VI** on `kits/vi`, **PAD** on `kits/pad` (D44). `VIConfigure` gives the kit the render mode's sizes; the next field
-  alternates on an interlaced mode.
+  `CARDInit` starts the kit for the disc's game and maker codes, in the console's font encoding, on the save store
+  at `user:saves`, or on a store in memory, with a warning, when that cannot be opened; a kit the port started is
+  used as it is, and left running. An asynchronous call's callback runs in interrupt context. The serial number is
+  the kit's card serial (`sl_memcard_get_serial`), its four big-endian words XORed as the SDK's were. The disk ID
+  `CARDSetDiskID` sets is kept per slot, and its codes become the slot's owner in the kit
+  (`sl_memcard_set_owner`), so the slot's calls find, create and change that game's files, as the SDK's disk ID
+  did. The unique code is the FNV-1a hash of the card's name, the part of the kit's serial that stands for the
+  flash ID.
+- **VI** on `kits/vi`, **PAD** on `kits/pad` (D44). `VIInit` starts the video kit with the desc's TV format when the
+  port has not. `VIConfigure` gives the kit the render mode's frame buffer; the next field alternates on an
+  interlaced mode. `PADInit` starts the pad kit, the first time, reading the view the desc's `pad_tick_view` names,
+  so a port sets the pad kit up through the desc and does not call `sl_pad_init` itself, which `PADInit`'s would
+  replace.
 - **SI.** A channel where `kits/pad` reads a controller probes as the SDK's standard controller, and every other
-  channel as none. Transfers and commands complete at once with no reply; polling handlers are kept and never called.
+  channel as none. No device answers a transfer or a command: a transfer completes at once with the SDK's
+  no-response error, its callback in interrupt context after `SITransfer` returns. The polling mask keeps the SDK's
+  arithmetic; polling handlers are kept, up to the SDK's four, and never called.
 - **EXI.** No device on any channel: `EXILock` and `EXISelect` fail, `EXIGetType` finds none, and the transfers
   never begin. A game reads that as a console without a modem or a broadband adapter.
 - **AR and ARQ.** ARAM as host memory, 16 MB, allocated from the bottom as `ARAlloc` did; addresses in it stay the
   console's offsets. An ARQ request copies at once, and its callback runs in interrupt context after
-  `ARQPostRequest` returns.
+  `ARQPostRequest` returns, the high queue's before the low's; as in the SDK, the request's priority field is not
+  stored. `ARQRemoveRequest` takes back a request whose callback has not run.
 - **AI.** On `audio`'s frame: each block `AIInitDMA` gives is one audio frame, taken in interrupt context, and its
-  callback sets the next. Two voices play the block's interleaved samples to the main bus.
-- **DSP.** The mailboxes. What answers them is a microcode a kit registers (`sl_dolphin_sdk_set_dsp`); with none,
-  the DSP takes no task and sends no mail.
-- **GBA.** No GBA on any channel.
+  callback sets the next. Two voices play the block's interleaved samples to the main bus. `AIStartDMA` starts
+  `audio` when the port has not; audio the port started has a frame callback of its own, so the blocks never
+  advance, which the glue logs once.
+- **DSP.** The mailboxes and the task list. What answers them is a microcode a kit registers
+  (`sl_dolphin_sdk_set_dsp`): a task mail goes to the SDK's task handler in interrupt context, which answers as the
+  SDK's does, and other mail waits for `DSPCheckMailFromDSP` and `DSPReadMailFromDSP`. With none, the DSP takes no
+  task and sends no mail.
+- **GBA.** No GBA on any channel. `GBAJoyBootAsync` checks its arguments as the SDK's does, and also refuses a NULL
+  program and one shorter than 0xB0 bytes, with the same result, 4.
 - **Matrices.** In C, each function computing in the order the console's code does, so a paired-single
   multiply-add stays one rounding through `fmaf`.
 
@@ -192,8 +236,9 @@ The kit's set-up, in sonarlib's C API (D50):
 typedef struct sl_dolphin_sdk_desc {
     uint32_t main_memory_size;  /* 0: the console's 24 MB */
     uint32_t aram_size;         /* 0: the console's 16 MB */
-    const char* disc;           /* the disc's package, mounted by the port */
-    uint32_t tv_format;         /* the SDK's VI_NTSC, VI_PAL or VI_MPAL */
+    const char* disc;           /* the disc package's mount, such as "game:"; NULL: "game:" */
+    uint32_t tv_format;         /* the SDK's VI_NTSC to VI_EURGB60 */
+    int32_t pad_tick_view;      /* PADInit's pad kit: nonzero reads the tick's view, 0 the retrace's */
 } sl_dolphin_sdk_desc;
 
 SL_API sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc);
@@ -201,9 +246,13 @@ SL_API void sl_dolphin_sdk_shutdown(void);
 SL_API sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode);
 ```
 
-A NULL desc takes every default, as the other kits' set-ups do. `sl_dolphin_sdk_init` starts the kits the glue rests
-on that the port has not started; `OSInit` and the SDK's other init functions then find them running.
-`sl_dolphin_sdk_dsp` is a table of callbacks a kit fills: a mail sent to the DSP, and a poll for mail from it.
+A NULL desc takes every default, as the other kits' set-ups do. `sl_dolphin_sdk_init` keeps the desc, once, before
+the game's `OSInit`; it refuses a main memory under 24 MB or past 64 MB and an ARAM past 16 MB. The SDK's own init
+functions start the kits they rest on, as the console's started the hardware: `OSInit` main memory, `VIInit` the
+video kit, `PADInit` the pad kit and `CARDInit` the card kit, each using a kit the port started instead.
+`sl_dolphin_sdk_shutdown` stops what they started and forgets every SDK object the glue holds.
+`sl_dolphin_sdk_dsp` is a table of callbacks a kit fills: a task added, a mail sent to the DSP, and a poll for mail
+from it.
 
 ### `sonar/dolphin_sdk/layout_check.h`
 
@@ -224,11 +273,23 @@ It exits non-zero if any is missing. GX's functions are left out while a manifes
 and `architecture.md` lists the kit and makes rule 4's exception for it: the glue rests on the SDK's own kits, and no
 kit rests on it.
 
+`kits/card` gains two calls the CARD library needs: `sl_memcard_set_owner`, the game and maker codes a slot's file
+calls act for, and `sl_memcard_get_serial`, a mounted card's serial. `sl_port.py`'s reader of the decompilation's
+symbols keeps a function whose address a label shares: Phantasy Star Online's `symbols.txt` puts
+`__RAS_OSDisableInterrupts_begin` at `OSDisableInterrupts`' address, and the label had replaced the function, so the
+census counted 181.
+
 ## Project OSP
 
 - `port.toml`'s `[sdk]` table: the SDK's units (the patterns `leave_out` names for the SDK), and GX in `later`.
 - `CMakeLists.txt` links `sonar::kit_dolphin_sdk` into `osp_game`.
-- The tests below.
+- A shadow of `dolphin/hw_regs.h`, of the portability kind: the decompilation places the hardware's register arrays
+  at their addresses with CodeWarrior's `: address`, which a host does not parse. The shadow declares them
+  `extern` and defines them nowhere, so a unit that reads the hardware's registers fails to link; none that the
+  glue replaces is compiled.
+- `include/libc/math.h` declares C's `float sqrt(float)` under a pragma that quiets its clash with the builtin, so
+  the layout test builds without warnings.
+- The pin at 59ec9b76c, moved by `./osp update` with its gate passing, and the tests below.
 
 ## Tests
 
@@ -253,9 +314,11 @@ Project OSP:
 
 - `osp_sdk_layout`: one unit of the decompilation's SDK headers and `layout_check.h`, built.
 - `osp_sdk_calls`: a unit that calls each of the 182 functions, declared by the decompilation's headers, linked
-  against the glue, that runs a short sequence on a fixture package and a temporary card store: `OSInit`, a heap, a
-  thread and a queue, a file read, a card mounted and a file written, a retrace, a pad read, an ARQ copy and a matrix
-  product.
+  against the glue, that runs a short sequence on a fixture package and a card store in memory: `OSInit`, a heap, a
+  thread and a queue, a file read, a card mounted and a sector written and read back, a retrace, a pad read, an ARQ
+  copy and a matrix product. Eleven of the functions no header a host compiles declares: the game declares them
+  itself, or the SDK's umbrella `os.h` does, which a host cannot compile. The test declares those with the SDK's
+  signatures, and step 7 cleans the game's.
 - `osp_sdk_census`: `sl_port.py sdk` on the port finds nothing missing.
 
 ## Proof
@@ -267,6 +330,11 @@ Project OSP:
 - sonarlib's `dev` preset passes with the kit's tests, and `check-tests` with them registered.
 - Reported: how many of `osp_game`'s units compile, against step 5's 1,796.
 
+Done 2026-11-20. pso-decomp, built clean at 59ec9b76c: every object and the DOL the same bytes as at e63a74323. The
+pin moved there with its gate passing, and `./osp test` passes all 8, `osp_sdk_layout`, `osp_sdk_calls` and
+`osp_sdk_census` among them (OSP 9566686). The kit's six tests and `dev`'s gate pass. 1,847 of `osp_game`'s 2,276
+units compile, against step 5's 1,796.
+
 ## What it leaves out
 
 - **GX** (80 functions, 652 uses): the SDK's GX units compiled for the host on the glue's sink are step 10's, to boot
@@ -277,7 +345,16 @@ Project OSP:
 - **Animal Crossing's port** moving onto the kit and the SDK functions only it calls (M7's step 1d).
 - **The fused multiply-adds' audit** (step 16): the matrices use `fmaf` where the console's code fuses, without
   zkit's audit.
-- **Linking the whole game** (step 7): the glue resolves the SDK's names, not the game's own.
+- **Linking the whole game** (step 7): the glue resolves the SDK's names, not the game's own. The game's own
+  prototypes of the eleven functions `osp_sdk_calls` declares, and the SDK's umbrella `os.h`, whose CodeWarrior
+  placements a host does not parse, are step 7's too.
+- **MusyX on the glue** (step 12): MusyX's own `OSCachedToPhysical` subtracts the console's base, which a host's
+  address must not lose; `salInitDsp` waits for a microcode's answer, which only step 12's kit gives; that kit
+  reaches ARAM through an accessor the glue does not have yet; and in deterministic mode core `os` delivers no
+  interrupt left pending when interrupts are enabled again, so MusyX's ARAM uploads, posted with interrupts off and
+  then waited for, would hang there.
+- **Audio the port starts itself**: the desc has no audio settings, and AI's blocks advance only on audio the glue
+  started.
 
 ## Documents
 

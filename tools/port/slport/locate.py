@@ -210,17 +210,68 @@ def _made_by_macro(ci, cursor, data_of):
     return not at.startswith(spelling.split("<", 1)[0])
 
 
+_SPACE = b" \t\r\n\f\v"
+_WORD = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
+
+
+def _directive(data, at):
+    """Whether the offset is on a preprocessor directive's line, or a line continuing one."""
+    start = data.rfind(b"\n", 0, at) + 1
+    previous = data[max(0, start - 3):max(0, start - 1)]
+    return data[start:at].lstrip(_SPACE).startswith(b"#") or previous.endswith(b"\\") or previous == b"\\\r"
+
+
+def _word_before(data, at):
+    """The word that ends where only whitespace and comments lie between it and the offset, as (begin, word), or
+    None where something else lies there."""
+    while True:
+        while at > 0 and data[at - 1] in _SPACE:
+            at -= 1
+        start = data.rfind(b"\n", 0, at) + 1
+        line = data[start:at]
+        comment = line.find(b"//")
+        if comment >= 0:
+            if b'"' in line[:comment] or b"'" in line[:comment] or b"/*" in line[:comment]:
+                return None
+            at = start + comment
+            continue
+        if data[at - 2:at] == b"*/":
+            opening = data.rfind(b"/*", 0, at - 2)
+            if opening < 0:
+                return None
+            at = opening
+            continue
+        begin = at
+        while begin > 0 and data[begin - 1] in _WORD:
+            begin -= 1
+        return (begin, data[begin:at]) if begin < at else None
+
+
+def _asm_begin(data, begin):
+    """Where a CodeWarrior asm function begins: libclang's extent starts after the 'asm', and after any 'static' or
+    'inline' before it. Only those words, whitespace and comments lie between; no other declaration is taken."""
+    found = begin
+    wanted = (b"asm",)
+    while True:
+        before = _word_before(data, found)
+        if before is None or before[1] not in wanted or _directive(data, before[0]):
+            return found
+        found = before[0]
+        wanted = (b"static", b"inline")
+
+
 def definitions(decomp, source, extra):
-    """Every function definition with a body in the source and the decompilation's headers it includes."""
+    """Every function definition with a body in the source and the decompilation's headers it includes. CodeWarrior's
+    asm functions parse as functions: clang's C++ and GNU C read 'asm' as a statement, so it is defined away."""
     ci = cindex()
     path = decomp.path(source)
     entry = decomp.commands.get(path)
     if entry is not None:
         directory, args = entry
-        arguments = clang_arguments(directory, args, path, extra)
+        arguments = clang_arguments(directory, args, path, ["-Dasm="] + list(extra))
     else:
         language = "c++" if os.path.splitext(source)[1].lower() in (".cpp", ".cp", ".cc", ".cxx") else "c"
-        arguments = ["-x", language] + list(extra)
+        arguments = ["-x", language, "-Dasm="] + list(extra)
         sys.stderr.write(f"sl_port: no compile command for {source}; parsing it as {language}\n")
     index = ci.Index.create()
     try:
@@ -262,10 +313,14 @@ def definitions(decomp, source, extra):
             params = sum(1 for c in child.get_children() if c.kind == ci.CursorKind.PARM_DECL)
             const = child.kind == ci.CursorKind.CXX_METHOD and child.is_const_method()
             base = child.spelling.split("<", 1)[0] if not child.spelling.startswith("operator") else child.spelling
-            found.append(Definition(file, child.extent.start.offset, child.extent.end.offset,
-                                    _qualifiers(ci, child, named), base, params, const,
-                                    _made_by_macro(ci, child, data_of), child.extent.start.line,
-                                    _signature(ci, child)))
+            macro = _made_by_macro(ci, child, data_of)
+            begin, line = child.extent.start.offset, child.extent.start.line
+            if not macro:
+                data = data_of(file)
+                taken = _asm_begin(data, begin)
+                begin, line = taken, line - data.count(b"\n", taken, begin)
+            found.append(Definition(file, begin, child.extent.end.offset, _qualifiers(ci, child, named), base,
+                                    params, const, macro, line, _signature(ci, child)))
 
     walk(unit.cursor)
     return found

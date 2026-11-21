@@ -593,6 +593,69 @@ class Commands(unittest.TestCase):
         self.assertEqual(ws.lock()["decomp"]["commit"], ws.head())
 
 
+# CodeWarrior asm functions added to calc.c, in the forms the locator takes whole, and one with C under #else.
+ASM_SYMBOLS = ("asm_plain = .text:0x80003140; // type:function size:0x20 scope:global\n"
+               "asm_static = .text:0x80003160; // type:function size:0x20 scope:local\n"
+               "asm_inline = .text:0x80003180; // type:function size:0x20 scope:global\n"
+               "asm_guarded = .text:0x800031A0; // type:function size:0x20 scope:global\n")
+ASM_PLAIN = "asm\nint asm_plain(int x)\n{\n    nofralloc\n    addi r3, r3, 1\n    blr\n}"
+ASM_STATIC = "static /* local */ asm int asm_static(int x)\n{\n    nofralloc\n    addi r3, r3, 2\n    blr\n}"
+ASM_INLINE = "inline asm int asm_inline(int x)\n{\n    nofralloc\n    addi r3, r3, 3\n    blr\n}"
+ASM_GUARDED = ("#ifdef __MWERKS__\nasm int asm_guarded(int x)\n{\n    nofralloc\n    addi r3, r3, 4\n    blr\n}\n"
+               "#else\nint asm_guarded(int x)\n{\n    return x + 4;\n}\n#endif\n")
+ASM_CALC = ("int calc_table[4] = {1, 2, 3, 4};\n", "int calc_table[4] = {1, 2, 3, 4};\n\n"
+            + "\n\n".join((ASM_PLAIN, ASM_STATIC, ASM_INLINE, ASM_GUARDED)))
+
+
+class Asm(unittest.TestCase):
+    """CodeWarrior asm functions: the locator's extent takes 'asm' and the 'static' or 'inline' before it, so an
+    override leaves none of it in the unit; one under #ifdef __MWERKS__ is overridden in its #else's C."""
+
+    def test_located_whole_and_overridden(self):
+        ws = workspace(self)
+        symbols = read(os.path.join(FIXTURE, "decomp/config/GFXE01/symbols.txt")).decode() + ASM_SYMBOLS
+        ws.commit("asm", edits=[("src/main/calc.c", *ASM_CALC)], files={"config/GFXE01/symbols.txt": symbols})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.ok(self, "lock", "--repin")
+        decomp = dc.Decomp(ws.decomp, "config/GFXE01/config.yml")
+        source = read(os.path.join(ws.decomp, "src/main/calc.c"))
+        guarded_c = ASM_GUARDED.split("#else\n")[1].split("\n#endif")[0]
+        functions = (("asm_plain", 0x80003140, ASM_PLAIN, "int asm_plain(int x)\n{\n    return x + 1;\n}\n"),
+                     ("asm_static", 0x80003160, ASM_STATIC, "static int asm_static(int x)\n{\n    return x + 2;\n}\n"),
+                     ("asm_inline", 0x80003180, ASM_INLINE, "inline int asm_inline(int x)\n{\n    return x + 3;\n}\n"),
+                     ("asm_guarded", 0x800031A0, guarded_c, "int asm_guarded(int x)\n{\n    return x * 4;\n}\n"))
+        for name, address, text, override in functions:
+            located = locate(decomp, "fixture", ".text", address)
+            self.assertEqual(located.text.decode(), text)
+            self.assertEqual(source[located.begin:located.end], located.text)
+            self.assertEqual(located.line, source[:located.begin].count(b"\n") + 1)
+            ws.ok(self, "new", "fixture", hex(address), "portability")
+            tag = f"// sonar-override: fixture .text:0x{address:08X} portability\n"
+            self.assertEqual(read(ws.path(f"override/{name}.c")).decode(), tag + text + "\n")
+            write(ws.path(f"override/{name}.c"), tag + override)
+        ws.ok(self, "check")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        overlay = read(os.path.join(out, "tree", "src", "main", "calc.c")).decode()
+        for name, _, text, _ in functions:
+            self.assertIn(f'\n#include "{ws.port}/override/{name}.c"\n#line ', overlay)
+            self.assertNotIn(text, overlay)
+        self.assertNotIn("asm int asm_plain", overlay)
+        self.assertNotIn("asm\n", overlay.split("#ifdef __MWERKS__")[0])
+        self.assertIn("#ifdef __MWERKS__\nasm int asm_guarded(int x)\n", overlay)
+
+        compiler = os.environ.get("SL_TEST_C_COMPILER") or "cc"
+        includes = cmake_variables(read(os.path.join(out, "sl_port.cmake")).decode())["FX_PORT_INCLUDE_DIRS"]
+        command = [compiler, "-fsyntax-only", "-DFIXTURE=1"] + ["-I" + d for d in includes.split(";")]
+        result = subprocess.run(command + [os.path.join(out, "tree", "src", "main", "calc.c")], capture_output=True,
+                                text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run(command + [os.path.join(ws.decomp, "src", "main", "calc.c")], capture_output=True,
+                                text=True)
+        self.assertNotEqual(result.returncode, 0, "the original's asm compiles on the host")
+
+
 R_OBJ = "int obj_value()\n{\n    return 7;\n}\n"
 # port.toml's edit that names the stand-in include/libc.
 STAND_IN = ('include = ["include", "src"]\n', 'include = ["include", "src"]\nstand_ins = ["include/libc"]\n')
@@ -999,8 +1062,12 @@ class Update(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")
 class Build(unittest.TestCase):
-    def test_fixture_port_builds_and_runs(self):
-        ws = workspace(self)
+    def run_ok(self, *args):
+        result = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, f"{' '.join(args)}:\n{result.stdout}\n{result.stderr}")
+        return result.stdout
+
+    def configure(self, ws):
         build = os.path.join(ws.root, "build")
         command = [os.environ["SL_TEST_CMAKE"], "-S", ws.port, "-B", build, f"-DSONARLIB_DIR={SONARLIB}",
                    "-DCMAKE_BUILD_TYPE=Debug"]
@@ -1009,13 +1076,13 @@ class Build(unittest.TestCase):
                               ("SL_TEST_MAKE_PROGRAM", "-DCMAKE_MAKE_PROGRAM=")):
             if os.environ.get(variable):
                 command += [key, os.environ[variable]] if key == "-G" else [key + os.environ[variable]]
+        self.run_ok(*command)
+        return build
 
-        def run(*args):
-            result = subprocess.run(args, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, f"{' '.join(args)}:\n{result.stdout}\n{result.stderr}")
-            return result.stdout
-
-        run(*command)
+    def test_fixture_port_builds_and_runs(self):
+        ws = workspace(self)
+        build = self.configure(ws)
+        run = self.run_ok
         run(os.environ["SL_TEST_CMAKE"], "--build", build, "--config", "Debug")
         names = ("fixture_port", "fixture_port.exe")
         programs = [os.path.join(build, *d, n) for d in ((), ("Debug",)) for n in names
@@ -1027,6 +1094,34 @@ class Build(unittest.TestCase):
         ws.edit("override/calc_value.c", "helper(20)", "helper(30)")
         run(os.environ["SL_TEST_CMAKE"], "--build", build, "--config", "Debug")
         self.assertEqual(run(program), "calc_value 232\nactor_total 1212\nobj_value 7\n")
+
+    def test_census(self):
+        # calc.c fails with two errors, from its override, so calc_value, which the seam calls, is missing too;
+        # census_missing is used by actor.cpp, through value.h's override, and by the seam, and nothing defines it.
+        ws = workspace(self)
+        build = self.configure(ws)
+        if os.environ.get("SL_TEST_GENERATOR", "Ninja") not in ("Ninja", "Unix Makefiles") or \
+                not sys.platform.startswith("linux"):
+            ws.fails(self, "census reads", "census", "--target", "fixture_port", build)
+            return
+        ws.edit("override/calc_value.c", "helper(20) + BONUS_VALUE", "helper(20) + no_such_a + no_such_b")
+        ws.edit("include/game/bonus.h", "#define BONUS_STEP 1\n",
+                '#define BONUS_STEP 1\n\n#ifdef __cplusplus\nextern "C"\n#endif\nint census_missing(void);\n')
+        ws.edit("override/game_Value_value.cpp", "+ 1000;", "+ 1000 + census_missing();")
+        ws.edit("seam/boot.cpp", "int main()\n{\n",
+                'extern "C" int census_missing(void);\n\nint main()\n{\n    census_missing();\n')
+        out = os.path.join(ws.root, "census.json")
+        result = ws.ok(self, "census", "--target", "fixture_port", "--json", out, build)
+        self.assertEqual(result.stdout, "compiling 3\nfailing 1\nmissing 2\nfailed sl_port/tree/src/main/calc.c 2\n"
+                                        "missing census_missing 2\nmissing calc_value 1\n")
+        with open(out, encoding="utf-8") as file:
+            self.assertEqual(json.load(file), {
+                "target": "fixture_port",
+                "compiling": ["decomp/src/main/actor.cpp", "decomp/src/r_obj/r_obj.cpp", "seam/boot.cpp"],
+                "failing": [["sl_port/tree/src/main/calc.c", 2]],
+                "missing": [["census_missing", 2], ["calc_value", 1]]})
+        ws.fails(self, "the build of fixture_game failed", "census", build)
+        ws.fails(self, "no CMakeCache.txt", "census", "--target", "fixture_port", ws.root)
 
 
 if __name__ == "__main__":

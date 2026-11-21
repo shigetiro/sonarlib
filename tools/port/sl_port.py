@@ -18,12 +18,18 @@
                              no object calls the host's math library, but fma and fmaf; it reads no port
   sdk [--nm <nm>] <library>...
                              each SDK function the game calls that no library or object defines, but [sdk] later's
+  census [--target <target>] [--nm <nm>] [--json <file>] <build dir>
+                             build the game's library going on past failures: the units that compile and fail, and
+                             each name its objects use that nothing defines; <port name>_game by default. Linux's ELF
+                             objects by GCC or Clang only
 
 Every command takes --port <dir>, the port's root, by default the current directory. Each exits 1 with a message on
-stderr at its first failure, headers with every unit's, and sdk after it prints each missing function.
+stderr at its first failure, headers with every unit's, and sdk after it prints each missing function; census
+exits 0 whatever fails to compile or link.
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -32,6 +38,7 @@ sys.dont_write_bytecode = True  # nothing written into sonarlib's tree, a port's
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from slport import cwnames, overlay  # noqa: E402
+from slport.census import census  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error, parse_address  # noqa: E402
 from slport.headers import check_headers  # noqa: E402
@@ -193,6 +200,22 @@ def command_sdk(port, args):
         raise Error(f"{len(missing)} of the {len(missing) + present} SDK functions the game calls are not defined")
 
 
+def command_census(args):
+    target = args.target or Port(args.port).manifest.name + "_game"
+    found = census(args.build, target, args.nm)
+    print(f"compiling {len(found['compiling'])}")
+    print(f"failing {len(found['failing'])}")
+    print(f"missing {len(found['missing'])}")
+    for unit, errors in found["failing"]:
+        print(f"failed {unit} {errors}")
+    for name, uses in found["missing"]:
+        print(f"missing {name} {uses}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as file:
+            json.dump(found, file, indent=1)
+            file.write("\n")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -228,12 +251,20 @@ def main(argv):
     sub = commands.add_parser("sdk")
     sub.add_argument("--nm", default="nm")
     sub.add_argument("libraries", nargs="+", metavar="library")
-    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers", "libm", "sdk"):
+    sub = commands.add_parser("census", description="Builds the game's library from the build directory, going on "
+                              "past failures, and prints the units that compile and fail and the names nothing "
+                              "defines. Linux's ELF objects by GCC or Clang only.")
+    sub.add_argument("--target", help="the game's library (default: <port.toml's port.name>_game)")
+    sub.add_argument("--nm", help="nm (default: the build's CMAKE_NM)")
+    sub.add_argument("--json", metavar="file", help="write the census as JSON")
+    sub.add_argument("build", metavar="build_dir")
+    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers", "libm", "sdk",
+                 "census"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:
-        if args.command == "libm":
-            command_libm(args)
+        if args.command in ("libm", "census"):
+            globals()["command_" + args.command](args)
             return 0
         port = Port(args.port)
         if args.command in READS_UNITS:

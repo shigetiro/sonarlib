@@ -254,7 +254,7 @@ typedef struct sl_frame_record {
     uint64_t start_ns;    /* when the frame began, after the limiter's wait: its presentation time */
     uint64_t present_ns;  /* when the present returned */
     uint64_t cpu_ns;      /* from start_ns to the present call: the frame's CPU time */
-    uint64_t gpu_ns;      /* the GPU's time for the frame; 0 until the render module measures it */
+    uint64_t gpu_ns;      /* the GPU's latest timed frame as this one presented; 0 while it is not timed */
     uint64_t interval_ns; /* present_ns minus the previous frame's; 0 for the first */
     uint64_t wait_ns;     /* how long the limiter waited before the frame began */
     float alpha;          /* as given to sl_window_present */

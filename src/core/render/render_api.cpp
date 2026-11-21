@@ -154,6 +154,16 @@ bool render_presented(render::Presented& out) {
     return r && r->presented(out);
 }
 
+namespace {
+std::atomic<bool> g_gpu_time_wanted{false};
+std::atomic<uint64_t> g_gpu_frame_ns{0};
+} // namespace
+
+void render_want_gpu_time(bool want) { g_gpu_time_wanted.store(want, std::memory_order_relaxed); }
+bool render_gpu_time_wanted() { return g_gpu_time_wanted.load(std::memory_order_relaxed); }
+uint64_t render_gpu_frame_ns() { return g_gpu_frame_ns.load(std::memory_order_relaxed); }
+void render_set_gpu_frame_ns(uint64_t ns) { g_gpu_frame_ns.store(ns, std::memory_order_relaxed); }
+
 void render_hold_whole_scale(bool hold) {
     if (Use r; r)
         r->hold_whole_scale(hold);

@@ -11,6 +11,7 @@
 #include "render/normals.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_list.hpp"
+#include "render/render.hpp"
 #include "render/place.hpp"
 #include "render/effect_chain.hpp"
 #include "render/post_chain.hpp"
@@ -2518,6 +2519,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint64_t resolution_ns_ = 0;       // the target the present is timed against; 0: not timed
     // The goldens library's: a followed window's target at the whole scale, and the ceiling, whatever is asked.
     std::atomic<bool> hold_whole_scale_{false};
+    bool clock_failed_ = false;      // the GPU clock failed to start for the HUD (render_want_gpu_time)
     bool resolution_logged_ = false; // dynamic resolution could not time the GPU, and said so: its clock is not
                                      // started again
     ResolutionController controller_;
@@ -2971,6 +2973,7 @@ GpuSink::~GpuSink() {
     // The clock's thread waits for at most a frame of GPU work; then its fences are released.
     mem_delete(clock_);
     clock_ = nullptr;
+    render_set_gpu_frame_ns(0);
     save_pipelines();
 #if SONAR_WITH_UI
     // The overlay forgets the renderer, destroying its textures there, before the renderer goes.
@@ -6549,6 +6552,13 @@ void GpuSink::fit_draw_scale(bool followed, const WindowSystem::Followed& window
             SL_WARN("render", "the GPU sink cannot start its GPU clock: dynamic resolution holds the render scale");
         resolution_logged_ = resolution_logged_ || !timed;
     }
+    // The HUD's GPU time (render_want_gpu_time): the clock runs, with no target, on a device that allows it. A clock
+    // that failed to start is not tried again for it.
+    bool clocked = timed;
+    if (!clocked && clock_ && render_gpu_time_wanted() && device_->caps().query_beside_submit) {
+        clocked = clock_->running() || (!clock_failed_ && clock_->start());
+        clock_failed_ = clock_failed_ || !clocked;
+    }
     // The reports since the last present, each with the scale, ceiling and target it was drawn under.
     if (clock_ && clock_->running()) {
         GpuClock::Report reports[GpuClock::capacity];
@@ -6557,16 +6567,20 @@ void GpuSink::fit_draw_scale(bool followed, const WindowSystem::Followed& window
             const GpuClock::Report& r = reports[i];
             if (!r.gap) {
                 presents_timed_.fetch_add(1, std::memory_order_relaxed);
-                if (r.ns > r.target)
+                if (r.target && r.ns > r.target)
                     presents_over_.fetch_add(1, std::memory_order_relaxed);
                 gpu_present_ns_.store(r.ns, std::memory_order_relaxed);
+                render_set_gpu_frame_ns(r.ns);
             }
-            if (controller_.report(r.ns, r.target, r.scale, r.ceiling, r.gap))
+            // A present timed for the HUD alone had no target, and steers nothing.
+            if (r.target && controller_.report(r.ns, r.target, r.scale, r.ceiling, r.gap))
                 draw_scale_changes_.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    if (!timed && clock_ && clock_->running())
+    if (!clocked && clock_ && clock_->running()) {
         clock_->stop();
+        render_set_gpu_frame_ns(0);
+    }
     if (timed && (!resolution_ns_ || controller_.ceiling() != ceiling))
         controller_.start(ceiling);
     resolution_ns_ = timed ? target : 0;

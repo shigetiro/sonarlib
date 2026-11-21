@@ -398,6 +398,22 @@ bool write_setting(Markup& m, sl_setting setting, const char* row, bool first, S
     return true;
 }
 
+bool setting_notice(char* out, size_t capacity, sl_setting setting) {
+    sl_setting_info info;
+    if (!capacity || !visible_info(setting, info))
+        return false;
+    const char* label = info.label[0] ? info.label : info.key;
+    const char* tick = info.apply == SL_SETTING_APPLY_TICK ? ", at the next tick" : "";
+    if (info.type == SL_SETTING_BOOL) {
+        std::snprintf(out, capacity, "%s %s%s", label, info.target_int ? "on" : "off", tick);
+    } else {
+        char value[128];
+        value_text(value, sizeof value, setting, info);
+        std::snprintf(out, capacity, "%s: %s%s", label, value, tick);
+    }
+    return true;
+}
+
 void setting_toggle(sl_setting setting) {
     sl_setting_info info;
     if (visible_info(setting, info) && info.type == SL_SETTING_BOOL)

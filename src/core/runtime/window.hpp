@@ -53,11 +53,16 @@ struct EventRoute {
     int (*handle)(const sl_ui_event& event); // nonzero when the overlay took the event
     uint32_t (*wants)();                     // SL_UI_WANTS_* bits: the devices whose input the overlay takes
     int (*visible)();                        // nonzero while the overlay is shown
+    // Before a gamepad's event: that pad's family (platform::PadFamily's value) and the letters on its south, east
+    // and north buttons, for the hints (docs/steps/ui-5.md). May be null.
+    void (*gamepad)(uint8_t family, const char* face);
 };
 
 // Installs the route every pump uses, or clears it with null. It outlives a stopped window system and a restarted
 // one. Main thread.
 void set_event_route(const EventRoute* route);
+// The route installed, or null: what tests call as the window would.
+const EventRoute* installed_event_route();
 
 // When a pump drains the platform's events (M6 step 16j). A game-thread port pumps at each present, many times a
 // tick at a high frame rate, and a drain costs system calls; an event drained any time before the next partition
@@ -293,6 +298,8 @@ class WindowSystem {
         sl_input_device_kind kind = SL_INPUT_DEVICE_GAMEPAD;
         uint32_t caps = 0;
         uint64_t persistent_id = 0;
+        uint8_t pad_family = 0;      // a gamepad's platform::PadFamily
+        char pad_face[3] = {};       // and its face buttons' letters
         sl_input_device input = {0}; // 0 while input is not running
         Held held = {};              // as its events said; kept for keyboards and gamepads
         Held told = {};              // as input was told

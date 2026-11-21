@@ -2340,6 +2340,78 @@ TEST_CASE("gpu window: the overlay's effects blur and darken the image, and off 
     frames(6);
     CHECK(Pixels(window, width, height) == on);
 }
+
+TEST_CASE("gpu window: the HUD draws over the image in its corner, and the sink times presents while it shows") {
+    Library lib;
+    Library::start_render();
+    constexpr uint32_t width = 640, height = 480;
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    const sl_setting hud = sl_settings_find("sonar.ui.hud");
+    REQUIRE(hud.id != 0);
+    sl_ui_frame_desc ui{};
+    ui.width = width;
+    ui.height = height;
+    ui.window = window;
+    ui.delta_seconds = 0.1f;
+    const auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            render_red();
+            REQUIRE_EQ(sl_ui_frame(&ui), SL_OK);
+            present(window);
+        }
+    };
+    const auto stats = [] {
+        sl_render_stats st{};
+        sl_render_get_stats(&st);
+        return st;
+    };
+    const auto same = [](Rgba a, Rgba b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+    frames(2);
+    const Pixels image(window, width, height);
+    CHECK(!sonar::render_gpu_time_wanted());
+    CHECK_EQ(stats().presents_timed, uint64_t{0});
+
+    REQUIRE_EQ(sl_settings_set_bool(hud, 1), SL_OK);
+    frames(8); // applied at the first present, shown from the next frame
+    CHECK(sonar::render_gpu_time_wanted());
+    sonar::ui::ElementView box{};
+    REQUIRE(sonar::ui_find_element("hud", box));
+    REQUIRE(box.width > 0);
+    REQUIRE(box.height > 0);
+    CHECK(box.x > width / 2.0f); // the top right corner
+    CHECK(box.y < height / 4.0f);
+    const Pixels shown(window, width, height);
+    // Inside its box the image is covered; outside it and its shadow, every pixel is the image's.
+    const uint32_t x0 = static_cast<uint32_t>(box.x), y0 = static_cast<uint32_t>(box.y);
+    const uint32_t x1 = static_cast<uint32_t>(box.x + box.width), y1 = static_cast<uint32_t>(box.y + box.height);
+    CHECK(!same(shown.at((x0 + x1) / 2, (y0 + y1) / 2), image.at((x0 + x1) / 2, (y0 + y1) / 2)));
+    constexpr uint32_t margin = 24; // its shadow
+    uint64_t differ = 0;
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+            const bool by_it = x + margin >= x0 && x <= x1 + margin && y + margin >= y0 && y <= y1 + margin;
+            if (!by_it && !same(shown.at(x, y), image.at(x, y)))
+                ++differ;
+        }
+    CHECK_EQ(differ, uint64_t{0});
+    // The sink's clock runs for it.
+    const sl_render_stats on = stats();
+    CHECK(on.presents_timed > 0u);
+    CHECK(on.gpu_present_ns > 0u);
+    CHECK(sonar::render_gpu_frame_ns() > 0u);
+
+    // Off: the image again, and the clock stops; the present after the one that stops it takes its last report.
+    REQUIRE_EQ(sl_settings_set_bool(hud, 0), SL_OK);
+    frames(2);
+    CHECK(!sonar::render_gpu_time_wanted());
+    CHECK(Pixels(window, width, height) == image);
+    frames(1);
+    const uint64_t timed = stats().presents_timed;
+    frames(3);
+    CHECK_EQ(stats().presents_timed, timed);
+    CHECK_EQ(sonar::render_gpu_frame_ns(), uint64_t{0});
+}
 #endif
 
 namespace {

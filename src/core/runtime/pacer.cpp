@@ -73,7 +73,7 @@ uint64_t Pacer::wait_for_present(uint64_t now) {
     return begin;
 }
 
-void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown) {
+void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown, uint64_t gpu_ns) {
     if (!begun_) {
         begin_ns_ = submit_ns;
         wait_ns_ = 0;
@@ -85,8 +85,7 @@ void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool
     r.start_ns = begin_ns_;
     r.present_ns = present_ns;
     r.cpu_ns = submit_ns > begin_ns_ ? submit_ns - begin_ns_ : 0;
-    // GPU time comes with the render module's timestamp queries (M2).
-    r.gpu_ns = 0;
+    r.gpu_ns = gpu_ns;
     r.interval_ns = frames_ && present_ns > last_present_ns_ ? present_ns - last_present_ns_ : 0;
     r.wait_ns = wait_ns_;
     r.alpha = alpha;

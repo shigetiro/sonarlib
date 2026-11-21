@@ -70,6 +70,55 @@ uint64_t persistent_id(SDL_Gamepad* pad, SDL_JoystickID id) {
     return hash ? hash : 1;
 }
 
+char letter(int label) {
+    switch (label) {
+    case SDL_GAMEPAD_BUTTON_LABEL_A: return 'A';
+    case SDL_GAMEPAD_BUTTON_LABEL_B: return 'B';
+    case SDL_GAMEPAD_BUTTON_LABEL_X: return 'X';
+    case SDL_GAMEPAD_BUTTON_LABEL_Y: return 'Y';
+    default: return '\0';
+    }
+}
+
+} // namespace
+
+PadGlyphs pad_glyphs(int sdl_type, int south, int east, int north) {
+    PadGlyphs glyphs;
+    switch (sdl_type) {
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: glyphs.family = PadFamily::playstation; break;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+    case SDL_GAMEPAD_TYPE_GAMECUBE: glyphs.family = PadFamily::nintendo; break;
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE: glyphs.family = PadFamily::xbox; break;
+    default:
+        // A pad SDL has no type for: its labels say which, when they are a family's.
+        if (south == SDL_GAMEPAD_BUTTON_LABEL_CROSS)
+            glyphs.family = PadFamily::playstation;
+        else if (south == SDL_GAMEPAD_BUTTON_LABEL_A && east == SDL_GAMEPAD_BUTTON_LABEL_B &&
+                 north == SDL_GAMEPAD_BUTTON_LABEL_Y)
+            glyphs.family = PadFamily::xbox;
+        break;
+    }
+    if (glyphs.family == PadFamily::xbox || glyphs.family == PadFamily::nintendo) {
+        glyphs.face[0] = letter(south);
+        glyphs.face[1] = letter(east);
+        glyphs.face[2] = letter(north);
+        // A pad of the family whose labels SDL does not know: the family's own.
+        if (!glyphs.face[0] || !glyphs.face[1] || !glyphs.face[2]) {
+            const char* own = glyphs.family == PadFamily::xbox ? "ABY" : "BAX";
+            std::memcpy(glyphs.face, own, 3);
+        }
+    }
+    return glyphs;
+}
+
+namespace {
+
 void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
     emitted = false;
     if (find_pad(id))
@@ -98,6 +147,9 @@ void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
     out.caps =
         SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? SL_INPUT_DEVICE_CAN_RUMBLE : 0u;
     out.persistent_id = persistent_id(pad, id);
+    out.pad = pad_glyphs(SDL_GetGamepadType(pad), SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_SOUTH),
+                         SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST),
+                         SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_NORTH));
     emitted = true;
     SL_INFO(log_module, "gamepad %u: %s", static_cast<unsigned>(id), SDL_GetGamepadName(pad));
 }

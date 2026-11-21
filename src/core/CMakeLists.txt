@@ -121,6 +121,7 @@ if(SONAR_WITH_UI)
         "${_sl_ui_out}"
         ui/classes_page.cpp
         ui/graph.cpp
+        ui/hud.cpp
         ui/layout.cpp
         ui/markup.cpp
         ui/markup_page.cpp

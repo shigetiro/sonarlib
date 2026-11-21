@@ -64,7 +64,13 @@ int route_visible() {
     return u && u->visible() ? 1 : 0;
 }
 
-constexpr EventRoute event_route{route_event, route_wants, route_visible};
+void route_gamepad(uint8_t family, const char* face) {
+    Use u;
+    if (u)
+        u->set_pad(family, face);
+}
+
+constexpr EventRoute event_route{route_event, route_wants, route_visible, route_gamepad};
 
 } // namespace
 

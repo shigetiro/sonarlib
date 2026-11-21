@@ -495,6 +495,15 @@ void render_shutdown();
 // window's target at the whole scale, not at the window's box, and the draw scale at its ceiling, whatever dynamic
 // resolution or a fixed draw scale asks. Nothing while stopped. Any thread.
 void render_hold_whole_scale(bool hold);
+// The overlay's HUD (docs/steps/ui-5.md): while wanted, the GPU sink times its presents with its GPU clock, as it does
+// while dynamic resolution has a target, and render_gpu_frame_ns gives the latest timed present's GPU time. Kept
+// across the renderer's restarts. Any thread.
+void render_want_gpu_time(bool want);
+bool render_gpu_time_wanted();
+// The latest timed present's GPU time while the sink's GPU clock runs, for whatever reason; 0 while it does not. The
+// GPU sink sets it. Any thread.
+uint64_t render_gpu_frame_ns();
+void render_set_gpu_frame_ns(uint64_t ns);
 // The goldens library's: holds the GPU sink's native shaders at GX's exact steps while `hold`, whatever
 // sonar.video.exact_materials or sl_render_set_exact_materials asks: goldens are of the Exact tier. Nothing while
 // stopped. Main thread.

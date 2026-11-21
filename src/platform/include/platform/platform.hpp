@@ -104,6 +104,19 @@ enum class EventKind : uint8_t {
     window_focus // window, focused: it gained or lost the keyboard focus
 };
 
+// A gamepad's buttons as the overlay's hints name them (docs/steps/ui-5.md): its family, and the letters on its
+// south, east and north buttons, '\0' for a shape or none.
+enum class PadFamily : uint8_t { generic, xbox, playstation, nintendo };
+struct PadGlyphs {
+    PadFamily family = PadFamily::generic;
+    char face[3] = {};
+};
+
+// The glyphs of a pad of SDL's gamepad type with SDL's labels on its south, east and north buttons, as their SDL
+// values: PlayStation's by type or by its shapes, Nintendo's by type, Xbox's by type or by the letters A, B and Y
+// where SDL puts them, and the rest generic. The SDL backend's.
+PadGlyphs pad_glyphs(int sdl_type, int south, int east, int north);
+
 struct Event {
     EventKind kind;
     uint32_t window;
@@ -111,6 +124,7 @@ struct Event {
     sl_input_device_kind device_kind;
     uint32_t caps;
     uint64_t persistent_id;
+    PadGlyphs pad;        // device_added, for a gamepad
     sl_input_event input; // time_ns on the host clock
     float x, y;           // pointer, wheel
     char text[64];        // text: at most 63 bytes, cut at the last whole character, and terminated

@@ -11,8 +11,13 @@
 // modifiers' state and the pointer's position are followed, and RmlUi is not called.
 //
 // Frames. A frame while shown writes the pages, updates RmlUi's context and renders it into the draw data
-// (ui/rml_render.hpp); a frame while hidden hands the renderer empty geometry and leaves RmlUi alone, allocating
-// nothing.
+// (ui/rml_render.hpp). A frame while hidden draws the HUD (sonar.ui.hud) and a toast still showing, the document's
+// body having the class closed; between changes of their text it hands the renderer the frame before's draw data
+// again and leaves RmlUi alone. With neither, it hands the renderer empty geometry and leaves RmlUi alone,
+// allocating nothing (docs/steps/ui-5.md).
+//
+// Toasts. The overlay's own actions say what they did in a toast (sonar.ui.toasts): a setting changed by its
+// controls, Undo, a page reset and a save's action.
 //
 // Classes. The Classes page wants the scene's classes found (render/classes.hpp) only while it shows: from the
 // first frame it draws until the first it does not, the overlay is hidden or the overlay stops.
@@ -21,6 +26,7 @@
 #pragma once
 
 #include "ui/draw.hpp"
+#include "ui/hud.hpp"
 #include "ui/markup_page.hpp"
 #include "ui/pages.hpp"
 #include "ui/rml_render.hpp"
@@ -60,6 +66,9 @@ class Overlay {
     bool visible() const { return visible_; }
     int handle_event(const sl_ui_event& event);
     uint32_t wants_input() const;
+    // The family (platform::PadFamily's value: 0 generic, 1 Xbox, 2 PlayStation, 3 Nintendo) and the face buttons'
+    // letters (south, east, north) of the pad whose event comes next, for the hints.
+    void set_pad(uint8_t family, const char* face);
     sl_result frame(const sl_ui_frame_desc& desc);
 
     sl_result add_page(const sl_ui_page_desc& desc, sl_ui_page* out);
@@ -126,7 +135,7 @@ class Overlay {
         Rml::Element* element = nullptr;
         String last;
         bool set = false;
-        void apply(std::string_view markup);
+        bool apply(std::string_view markup); // true when it changed
     };
 
     sl_result add(Kind kind, const char* title, Page** out);
@@ -182,6 +191,22 @@ class Overlay {
 
     void want_classes(bool on);
 
+    // Frames: the context fitted to the frame's size, then updated and rendered into draw_.
+    bool fit(const sl_ui_frame_desc& desc); // true when the size or density changed
+    bool set_plain();                       // the class plain as sonar.ui.effects says; true when it changed
+    void render_frame(float width, float height, sl_result& result);
+    void draw_closed(const sl_ui_frame_desc& desc, bool hud, double delta, sl_result& result);
+
+    // Toasts.
+    void toast(const char* text, bool warn = false);
+    void end_toast();
+    // Runs a change of one setting by the overlay's controls, then toasts it if its target changed.
+    template <typename Fn>
+    void changing(sl_setting setting, Fn&& change);
+    void toast_change(sl_setting setting, const char* before);
+    void end_drag(); // the slider let go: its change's toast
+    void undo();
+
     uint32_t toggle_key_ = 0; // 0: none
     bool visible_ = false;
     bool building_ = false;  // inside frame(): pages cannot change
@@ -193,6 +218,8 @@ class Overlay {
     float sheet_box_[4] = {}; // the sheet's border box as of the last frame, viewport units
     float scale_ = 1;         // pixels per viewport unit, as of the last frame
     Device device_ = Device::keyboard;
+    uint8_t pad_family_ = 0;
+    char pad_face_[3] = {};
     uint8_t stick_held_ = 0; // the left stick's directions held: 1 left, 2 right, 4 up, 8 down
 
     Page* pages_[SL_UI_MAX_PAGES] = {};
@@ -245,6 +272,8 @@ class Overlay {
     StatsPage stats_page_;
     ClassesPage classes_page_;
     SavesPage saves_page_;
+    bool saves_shown_ = false; // the Saves page showed in the frame built
+    bool flush_ = false;       // textures released while hidden, destroyed at the next frame
     StatsSource* stats_ = &live_stats();
     ClassesSource* classes_ = &live_classes();
     bool classes_wanted_ = false; // classes_ was told the page wants classes
@@ -262,6 +291,8 @@ class Overlay {
     Rml::Context* context_ = nullptr;
     Rml::ElementDocument* document_ = nullptr;
     sl_setting effects_{}; // sonar.ui.effects
+    sl_setting hud_{};     // sonar.ui.hud
+    sl_setting toasts_{};  // sonar.ui.toasts
     Rml::Element* body_element_ = nullptr;
     Rml::Element* rail_element_ = nullptr;
     Rml::Element* popup_element_ = nullptr;
@@ -283,6 +314,23 @@ class Overlay {
     String scratch_;
 
     UiDrawData draw_;
+    bool kept_ = false; // draw_ is the last frame's, which may be drawn again
+
+    // The HUD and the toast.
+    Hud hud_panel_;
+    Rml::Element* hud_element_ = nullptr;
+    Rml::Element* toast_row_element_ = nullptr;
+    Rml::Element* toast_element_ = nullptr;
+    Text hud_text_, toast_text_;
+    double clock_ = 0;           // the frames' delta_seconds, summed
+    double pending_ = 0;         // seconds RmlUi's clock is behind, while closed frames keep their draw data
+    double hud_next_ = 0;        // clock_ when the HUD's text is written next
+    double toast_until_ = 0;     // clock_ when the toast showing ends; 0: none shows
+    bool toast_b_ = false;       // its animation's name, flipped for each toast so that it starts anew
+    bool hud_shown_ = false;     // #hud is not hidden
+    bool closed_ = false;        // the body has the class closed
+    bool gpu_wanted_ = false;    // render_want_gpu_time(true) for the HUD
+    char drag_before_[192] = {}; // the dragged slider's notice when the drag began
 };
 
 } // namespace sonar::ui

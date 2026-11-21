@@ -24,6 +24,8 @@ body {
     --good: #6fd49a;
     --bad: #f2707a;
     --well: #00000040;
+    --sheet-solid: #17151f;   /* the toast's, opaque */
+    --hud: #0a0a108c;         /* rgba(10, 10, 16, 0.55), over the blur */
     --radius: 18dp;
     --radius-box: 13dp;  /* boxes within the sheet: about 0.7 of it */
     --radius-nav: 10dp;  /* the rail's entries: about 0.55 */
@@ -307,6 +309,8 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
     border: 1dp var(--line); border-bottom-width: 2dp; border-radius: 5dp; padding: 0 6dp; margin-right: 5dp;
 }
 
+.kbd .icon { font-size: 11dp; }
+
 /* A hint is a block in #hints' flex row: RmlUi lays out no bare text there. */
 .hint { white-space: nowrap; }
 
@@ -335,6 +339,23 @@ sl-graph { display: block; height: 150dp; color: var(--accent); }
 .box {
     background-color: var(--raise); border: 1dp var(--line); border-radius: var(--radius-box); overflow: hidden;
 }
+/* The Saves page's cards (docs/steps/ui-5.md). */
+.cards { display: flex; flex-direction: row; flex-wrap: wrap; gap: 12dp; }
+.card {
+    display: block; width: 190dp; padding: 8dp 8dp 10dp; cursor: pointer;
+    border: 1dp var(--line); border-radius: var(--radius-box); background-color: var(--raise);
+}
+.card:hover, .card.focus { background-color: var(--raise-2); }
+.card.sel { border-color: var(--accent); background-color: var(--accent-soft); }
+.card .pic {
+    display: flex; align-items: center; justify-content: center; height: 130dp; overflow: hidden;
+    border-radius: var(--radius-mark); background-color: var(--well);
+}
+.card .pic img { display: block; width: 100%; }
+.card .pic.none .icon { font-size: 30dp; color: var(--fg-3); }
+.card .nm { font-weight: 700; font-size: 13dp; margin-top: 8dp; white-space: nowrap; overflow: hidden; }
+.card .meta { font-family: "JetBrains Mono"; font-size: 11dp; color: var(--fg-3); margin-top: 2dp; white-space: nowrap; }
+
 table.t { width: 100%; font-size: 13dp; }
 table.t td, table.t th { padding: 7dp 14dp; border-top: 1dp var(--line); text-align: left; white-space: nowrap; }
 table.t th { color: var(--fg-3); font-weight: 500; border-top-width: 0; }
@@ -362,11 +383,73 @@ table.t tr.focus td { background-color: var(--raise-2); }
 .field-row { display: flex; flex-direction: row; align-items: center; gap: 12dp; padding: 8dp 16dp; }
 .field-row .k { width: 90dp; flex: 0 0 90dp; color: var(--fg-2); }
 
+/* ---- The HUD and the toast (docs/steps/ui-5.md) ----
+   Over the game, with the sheet open or closed: closed, body has the class closed, which hides the sheet and the
+   scrim. The HUD shows only while the sheet is closed. */
+
+body.closed { decorator: none; }
+.closed #sheet, .closed #popup { display: none; }
+
+#hud {
+    position: absolute;
+    top: 14dp;
+    right: 14dp;
+    padding: 8dp 11dp;
+    background-color: var(--hud);
+    border: 1dp var(--line);
+    border-radius: 10dp;
+    backdrop-filter: blur(10dp);
+    font-family: "JetBrains Mono";
+    font-size: 12dp;
+    line-height: 1.5;
+    color: var(--fg-2);
+    text-align: right;
+    white-space: nowrap;
+}
+#hud .line { display: block; }
+#hud b { color: var(--fg); font-weight: bold; }
+
+/* A flex row: RmlUi's inline-block leaves an inline span out of its width. */
+#toast-row { position: absolute; bottom: 28dp; left: 0; right: 0; display: flex; justify-content: center; }
+#toast-row.hidden { display: none; }
+#toast {
+    display: flex;
+    align-items: center;
+    max-width: 70%;
+    padding: 10dp 16dp;
+    background-color: var(--sheet-solid);
+    border: 1dp var(--line);
+    border-radius: 12dp;
+    box-shadow: #00000073 0 12dp 30dp;
+    font-size: 14dp;
+    color: var(--fg);
+    white-space: nowrap;
+}
+#toast-dot { display: block; flex: 0 0 auto; width: 8dp; height: 8dp; border-radius: 4dp; margin-right: 10dp; background-color: var(--good); }
+#toast-text { display: block; flex: 0 1 auto; }
+#toast.warn #toast-dot { background-color: var(--warn); }
+#toast.a { animation: 2.1s linear toast-a; }
+#toast.b { animation: 2.1s linear toast-b; }
+@keyframes toast-a {
+    0% { opacity: 0; transform: translateY(20dp); }
+    12% { opacity: 1; transform: translateY(0dp); }
+    88% { opacity: 1; transform: translateY(0dp); }
+    100% { opacity: 0; transform: translateY(0dp); }
+}
+@keyframes toast-b {
+    0% { opacity: 0; transform: translateY(20dp); }
+    12% { opacity: 1; transform: translateY(0dp); }
+    88% { opacity: 1; transform: translateY(0dp); }
+    100% { opacity: 0; transform: translateY(0dp); }
+}
+
 /* ---- Effects off (sonar.ui.effects) ----
    The sheet as ui-3 drew it: no backdrop, shadow, scrim, gradient, rounded clipping or motion. A port's --sheet,
    set on body itself, stays. */
 
 body.plain { --sheet: #11101cdb; decorator: none; }
+.plain #hud { backdrop-filter: none; background-color: #0a0a10e0; }
+.plain #toast { box-shadow: none; animation: none; }
 .plain #sheet { overflow: visible; backdrop-filter: none; box-shadow: none; animation: none; }
 .plain #page { animation: none; }
 .plain .rows, .plain .tile { overflow: visible; }

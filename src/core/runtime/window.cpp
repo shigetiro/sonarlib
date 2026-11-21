@@ -1,6 +1,7 @@
 #include "runtime/window.hpp"
 
 #include "input/input.hpp"
+#include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -706,6 +707,7 @@ bool window_display(WindowDisplay* out) {
 }
 
 void set_event_route(const EventRoute* route) { g_route = route; }
+const EventRoute* installed_event_route() { return g_route; }
 
 void window_frames_start() {
     FrameSignal& f = frame_signal();
@@ -1119,7 +1121,10 @@ void WindowSystem::route_input(Device& d, const sl_input_event& event, uint64_t 
         }
     }
     sl_ui_event ui;
-    const bool taken = to_ui(event, ui) && route(ui);
+    const bool to_route = to_ui(event, ui);
+    if (to_route && d.kind == SL_INPUT_DEVICE_GAMEPAD && g_route && g_route->gamepad)
+        g_route->gamepad(d.pad_family, d.pad_face);
+    const bool taken = to_route && route(ui);
     // A release always reaches input, whatever the route did with it.
     const bool release = event.type != SL_INPUT_EVENT_GAMEPAD_AXIS && !pressed;
     if (d.input.id && (!taken || release)) {
@@ -1239,7 +1244,9 @@ sl_result WindowSystem::pump() {
                 }
                 if (d->backend_id == e.device && d->input.id)
                     sl_input_device_remove(d->input, map.rt_now);
-                *d = Device{e.device, e.device_kind, e.caps, e.persistent_id, {0}};
+                *d = Device{e.device, e.device_kind, e.caps, e.persistent_id};
+                d->pad_family = static_cast<uint8_t>(e.pad.family);
+                std::memcpy(d->pad_face, e.pad.face, sizeof d->pad_face);
                 attach(*d, map.rt_now);
                 break;
             }
@@ -1673,7 +1680,7 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
     w->swapchain.set_follows(window.id == bound_.id && following_);
     PresentTarget& target = w->target();
     const bool ok = target.present();
-    w->pacer.presented(submit, w->pacer.clock().now(), alpha, ok && target.shown());
+    w->pacer.presented(submit, w->pacer.clock().now(), alpha, ok && target.shown(), render_gpu_frame_ns());
     return ok ? SL_OK : SL_ERROR_IO;
 }
 

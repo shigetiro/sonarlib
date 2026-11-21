@@ -40,6 +40,10 @@ constexpr uint32_t ctrl_bits = 0x11, shift_bits = 0x22, alt_bits = 0x44, super_b
 // The left stick presses a direction past this much travel and releases it below the other.
 constexpr float stick_press = 0.5f, stick_release = 0.25f;
 constexpr const char* effects_key = "sonar.ui.effects";
+constexpr const char* hud_key = "sonar.ui.hud";
+constexpr const char* toasts_key = "sonar.ui.toasts";
+// A toast's time from its start to its end: its animation's (overlay.rcss).
+constexpr double toast_seconds = 2.1;
 
 // A USB HID usage as RmlUi's key, for a text field; KI_UNKNOWN for one it does not use.
 KI rml_key(uint32_t usage) {
@@ -194,11 +198,12 @@ void close_section(Markup& m) {
 
 // ---- The sheet's elements ----
 
-void Overlay::Text::apply(std::string_view markup) {
+bool Overlay::Text::apply(std::string_view markup) {
     if (!element || (set && last.view() == markup))
-        return;
+        return false;
     set = last.assign(markup);
     element->SetInnerRML(Rml::String(markup));
+    return true;
 }
 
 bool Overlay::shown(sl_setting setting) const { return setting_shown(setting, rules_); }
@@ -210,6 +215,8 @@ bool Overlay::locked_stop(int stop) const {
 
 Overlay::~Overlay() {
     want_classes(false);
+    if (gpu_wanted_)
+        render_want_gpu_time(false);
     if (rml_)
         Rml::Shutdown(); // destroys the context and its document, releasing their textures through render_
     for (uint32_t i = 0; i < page_count_; ++i)
@@ -222,6 +229,12 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     toggle_key_ = (desc.flags & SL_UI_NO_TOGGLE_KEY) ? 0 : desc.toggle_key ? desc.toggle_key : SL_UI_DEFAULT_TOGGLE_KEY;
     if (!render_.init())
         return SL_ERROR_OUT_OF_MEMORY;
+    render_.set_image_source(
+        [](void* user, const char* source, const uint8_t*& rgba, uint32_t& width, uint32_t& height) {
+            return static_cast<Overlay*>(user)->saves_page_.picture(source, rgba, width, height);
+        },
+        this);
+    saves_page_.set_release([](const char* source) { (void)Rml::ReleaseTexture(source); });
     // The overlay's own setting (docs/steps/ui-4.md), registered once: settings outlive the overlay.
     effects_ = sl_settings_find(effects_key);
     if (!effects_.id) {
@@ -236,6 +249,36 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         // ui-4's measure: about 350 us a frame at 2560 x 1369 while the sheet shows, over a game frame of about 130.
         setting.gpu_cost = SL_SETTING_COST_HEAVY;
         const sl_result registered = sl_settings_register(&setting, &effects_);
+        if (registered != SL_OK)
+            return registered;
+    }
+    hud_ = sl_settings_find(hud_key);
+    if (!hud_.id) {
+        sl_setting_desc setting{};
+        setting.key = hud_key;
+        setting.type = SL_SETTING_BOOL;
+        setting.apply = SL_SETTING_APPLY_FRAME;
+        setting.label = "Performance HUD";
+        setting.help = "Shows the frame rate, the frame's and the GPU's time and the picture's size in a corner "
+                       "while the overlay is closed.";
+        setting.default_int = 0;
+        // Measured in ui-5 at 2560x1369: glass ~0.1 ms of GPU a frame, flat ~15 us; ~0.3M instructions a frame.
+        setting.gpu_cost = SL_SETTING_COST_MODERATE;
+        const sl_result registered = sl_settings_register(&setting, &hud_);
+        if (registered != SL_OK)
+            return registered;
+    }
+    toasts_ = sl_settings_find(toasts_key);
+    if (!toasts_.id) {
+        sl_setting_desc setting{};
+        setting.key = toasts_key;
+        setting.type = SL_SETTING_BOOL;
+        setting.apply = SL_SETTING_APPLY_FRAME;
+        setting.label = "Notices";
+        setting.help = "Says briefly what a change did, at the bottom of the screen, for a second or two.";
+        setting.default_int = 1;
+        setting.gpu_cost = SL_SETTING_COST_FREE; // only while one shows
+        const sl_result registered = sl_settings_register(&setting, &toasts_);
         if (registered != SL_OK)
             return registered;
     }
@@ -284,8 +327,14 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     details_.element = details_element_;
     status_.element = by_id("status");
     hints_.element = by_id("hints");
-    if (!body_element_ || !rail_element_ || !popup_element_ || !sheet_element_ || !page_element_ || !details_element_ ||
-        !undo_element_ || !reset_element_ || !title_.element || !lede_.element || !status_.element || !hints_.element)
+    hud_element_ = by_id("hud");
+    toast_row_element_ = by_id("toast-row");
+    toast_element_ = by_id("toast");
+    hud_text_.element = hud_element_;
+    toast_text_.element = by_id("toast-text");
+    if (!hud_element_ || !toast_row_element_ || !toast_element_ || !toast_text_.element || !body_element_ ||
+        !rail_element_ || !popup_element_ || !sheet_element_ || !page_element_ || !details_element_ || !undo_element_ ||
+        !reset_element_ || !title_.element || !lede_.element || !status_.element || !hints_.element)
         return SL_ERROR_OUT_OF_MEMORY;
 
     // The brand, the version and the footer's buttons, which do not change.
@@ -341,11 +390,13 @@ void Overlay::set_visible(bool visible) {
         if (editing())
             end_edit(false);
         close_popup();
-        drag_row_[0] = '\0';
+        end_drag();
         visible_ = false;
         compact_ = false; // the toggle key next opens the whole sheet
         want_mouse_ = false;
         want_classes(false);
+        saves_page_.drop_pictures();
+        flush_ = true; // the pictures' textures go at the next frame, which may draw nothing
         return;
     }
     visible_ = true;
@@ -362,6 +413,16 @@ void Overlay::set_visible(bool visible) {
 }
 
 // ---- Input ----
+
+void Overlay::set_pad(uint8_t family, const char* face) {
+    pad_family_ = family <= 3 ? family : 0;
+    bool ended = !face; // the face is 3 letters, or fewer ended by a NUL
+    for (int i = 0; i < 3; ++i) {
+        const char c = ended ? '\0' : face[i];
+        ended = ended || c == '\0';
+        pad_face_[i] = (c >= 'A' && c <= 'Z') ? c : '\0';
+    }
+}
 
 uint32_t Overlay::wants_input() const {
     if (!visible_)
@@ -428,7 +489,7 @@ int Overlay::handle_event(const sl_ui_event& event) {
             flush_mouse();
             context_->ProcessMouseButtonUp(static_cast<int>(event.code), modifiers());
             if (event.code == 0)
-                drag_row_[0] = '\0';
+                end_drag();
         }
         update_want_mouse();
         return down && wanted ? 1 : 0;
@@ -588,7 +649,7 @@ void Overlay::nav(Nav to) {
             select_request_ = shown_[next]->id;
         break;
     }
-    case Nav::undo: snapshot_.undo(rules_); break;
+    case Nav::undo: undo(); break;
     }
 }
 
@@ -609,9 +670,10 @@ void Overlay::change_focused(int direction) {
     const Stop& stop = body_.stops()[focus_index_];
     if (locked_stop(focus_index_))
         return;
-    if (stop.kind == StopKind::setting)
-        setting_step(sl_setting{stop.setting}, direction);
-    else if (stop.kind == StopKind::toggle)
+    if (stop.kind == StopKind::setting) {
+        const sl_setting setting{stop.setting};
+        changing(setting, [&] { setting_step(setting, direction); });
+    } else if (stop.kind == StopKind::toggle)
         act(stop.act, stop.value);
 }
 
@@ -628,13 +690,13 @@ void Overlay::accept_focused() {
         if (sl_settings_get_info(setting, &info) != SL_OK)
             return;
         if (info.type == SL_SETTING_BOOL)
-            setting_toggle(setting);
+            changing(setting, [&] { setting_toggle(setting); });
         else if (setting_is_select(setting))
             open_popup(stop.id);
         else if (setting_is_field(setting))
             focus_field(stop);
         else if (info.type == SL_SETTING_CHOICE)
-            setting_step(setting, 1);
+            changing(setting, [&] { setting_step(setting, 1); });
         return;
     }
     case StopKind::field: focus_field(stop); return;
@@ -656,13 +718,13 @@ void Overlay::act(const char* what, const char* value) {
                    : 0;
     };
     if (std::strcmp(what, "undo") == 0) {
-        snapshot_.undo(rules_);
+        undo();
     } else if (std::strcmp(what, "reset") == 0) {
         if (Page* page = find(current_id_))
             reset_page(*page);
     } else if (std::strcmp(what, "toggle") == 0) {
         if (const uint32_t id = setting_of(value))
-            setting_toggle(sl_setting{id});
+            changing(sl_setting{id}, [&] { setting_toggle(sl_setting{id}); });
     } else if (std::strcmp(what, "choice") == 0) {
         char row[sizeof Stop::id];
         const char* colon = std::strrchr(value, ':');
@@ -671,13 +733,18 @@ void Overlay::act(const char* what, const char* value) {
         std::memcpy(row, value, static_cast<size_t>(colon - value));
         row[colon - value] = '\0';
         if (const uint32_t id = setting_of(row))
-            (void)sl_settings_set_choice(sl_setting{id}, static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10)));
+            changing(sl_setting{id}, [&] {
+                (void)sl_settings_set_choice(sl_setting{id},
+                                             static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10)));
+            });
     } else if (std::strcmp(what, "open") == 0) {
         open_popup(value);
     } else if (std::strcmp(what, "slide") == 0) {
         if (const uint32_t id = setting_of(value)) {
             std::snprintf(drag_row_, sizeof drag_row_, "%s", value);
             drag_setting_ = id;
+            if (!setting_notice(drag_before_, sizeof drag_before_, sl_setting{id}))
+                drag_before_[0] = '\0';
             drag_to();
         }
     } else if (std::strcmp(what, "port") == 0) {
@@ -708,6 +775,10 @@ bool Overlay::page_act(const char* what, const char* value) {
         return false;
     if (page->kind == Kind::classes)
         return classes_page_.act(what, value, *classes_, system_);
+    if (page->kind == Kind::stats && std::strcmp(what, "hud") == 0) {
+        changing(hud_, [&] { (void)sl_settings_set_bool(hud_, sl_settings_get_bool(hud_) ? 0 : 1); });
+        return true;
+    }
     if (page->kind == Kind::saves) {
         const bool was = saves_page_.confirming();
         const bool done = saves_page_.act(what, value);
@@ -715,6 +786,10 @@ bool Overlay::page_act(const char* what, const char* value) {
             std::snprintf(focus_id_, sizeof focus_id_, "sv-yes"); // the confirmation takes the focus
             scroll_focus_ = true;
         }
+        char notice[SavesPage::notice_size];
+        bool warn = false;
+        if (saves_page_.take_notice(notice, warn))
+            toast(notice, warn);
         return done;
     }
     return false;
@@ -844,7 +919,9 @@ void Overlay::end_edit(bool commit) {
         const char* name = attribute(input, "data-field", field);
         if (name && std::strncmp(name, "set:", 4) == 0) {
             const sl_setting setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))};
-            kept = rules_.locked(setting) || !setting_commit(setting, text.c_str());
+            kept = rules_.locked(setting);
+            if (!kept)
+                changing(setting, [&] { kept = !setting_commit(setting, text.c_str()); });
         } else if (name && std::strncmp(name, "port:", 5) == 0) {
             Page* page = find(edit_page_);
             if (page && page->kind == Kind::markup && page->field) {
@@ -953,7 +1030,8 @@ void Overlay::close_popup() {
 }
 
 void Overlay::pick(uint32_t choice) {
-    (void)sl_settings_set_choice(sl_setting{popup_setting_}, choice);
+    const sl_setting setting{popup_setting_};
+    changing(setting, [&] { (void)sl_settings_set_choice(setting, choice); });
     close_popup();
 }
 
@@ -972,54 +1050,49 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     }
     ++frame_;
     sl_result result = SL_OK;
-    draw_ = UiDrawData{};
+    const double delta = desc.delta_seconds > 0 ? desc.delta_seconds : 1.0 / 60.0;
+    clock_ += delta;
+    // The HUD shows while the sheet is closed, and wants the GPU's time while it shows.
+    const bool hud = !visible_ && context_ && sl_settings_get_bool(hud_);
+    if (hud != gpu_wanted_) {
+        gpu_wanted_ = hud;
+        render_want_gpu_time(hud);
+    }
+    if (toast_until_ > 0 && clock_ >= toast_until_)
+        end_toast();
+    if (flush_) {
+        flush_ = false;
+        render_.flush_releases();
+    }
     if (visible_ && context_) {
-        scale_ = desc.framebuffer_scale > 0 ? desc.framebuffer_scale : 1.0f;
-        const float width = static_cast<float>(desc.width), height = static_cast<float>(desc.height);
-        const auto width_px = static_cast<uint32_t>(width * scale_ + 0.5f);
-        const auto height_px = static_cast<uint32_t>(height * scale_ + 0.5f);
-        if (width_px != width_px_ || height_px != height_px_) {
-            width_px_ = width_px;
-            height_px_ = height_px;
-            context_->SetDimensions(Rml::Vector2i(static_cast<int>(width_px), static_cast<int>(height_px)));
-            close_popup(); // its place was the select's in the old size
-        }
-        const float dp = dp_ratio(height, scale_);
-        if (dp != dp_) {
-            dp_ = dp;
-            context_->SetDensityIndependentPixelRatio(dp);
-        }
-        system_.advance(desc.delta_seconds > 0 ? desc.delta_seconds : 1.0 / 60.0);
+        kept_ = false;
+        pending_ = 0;
+        (void)fit(desc);
+        system_.advance(delta);
         flush_mouse();
 
         building_ = true;
         classes_shown_ = false;
+        saves_shown_ = false;
         if (!build())
             result = SL_ERROR_OUT_OF_MEMORY;
         building_ = false;
+        if (!saves_shown_)
+            saves_page_.drop_pictures();          // its page did not show: its pictures' textures go
         want_classes(visible_ && classes_shown_); // its page did not show: classes are found no more for it
 
+        if (closed_) {
+            closed_ = false;
+            document_->SetClass("closed", false);
+        }
+        if (hud_shown_) {
+            hud_shown_ = false;
+            hud_element_->SetClass("hidden", true);
+        }
         // Off, the sheet is drawn flat: its stream holds draws alone.
-        const bool plain = !sl_settings_get_bool(effects_);
-        if (plain != document_->IsClassSet("plain")) {
-            document_->SetClass("plain", plain);
-            restarted_ = restarted_ || !plain; // the effects back: the sheet opens anew
-        }
-        context_->Update();
-        // Plain has no animation; with the effects on, the restarted one's first keyframe is drawn, not its end. RmlUi
-        // starts it at the update that finds it and moves it only when the clock has, so the clock moves a microsecond.
-        if (restarted_ && !plain) {
-            system_.advance(1e-6);
-            context_->Update();
-        }
-        restarted_ = false;
-        ++updates_;
-        render_.begin_frame(width, height, scale_);
-        context_->Render();
-        if (!render_.end_frame(draw_)) {
-            draw_ = UiDrawData{};
-            result = SL_ERROR_OUT_OF_MEMORY;
-        }
+        if (set_plain() && sl_settings_get_bool(effects_))
+            restarted_ = true; // the effects back: the sheet opens anew
+        render_frame(static_cast<float>(desc.width), static_cast<float>(desc.height), result);
         const Rml::Vector2f at = sheet_element_->GetAbsoluteOffset(Rml::BoxArea::Border);
         const Rml::Vector2f size = sheet_element_->GetBox().GetSize(Rml::BoxArea::Border);
         sheet_box_[0] = at.x / scale_;
@@ -1027,10 +1100,101 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
         sheet_box_[2] = size.x / scale_;
         sheet_box_[3] = size.y / scale_;
         update_want_mouse();
+    } else if (context_ && (hud || toast_until_ > 0)) {
+        draw_closed(desc, hud, delta, result);
+    } else {
+        draw_ = UiDrawData{};
+        kept_ = false;
     }
     if (Renderer* renderer = render_.renderer())
         renderer->draw(draw_);
     return result;
+}
+
+bool Overlay::fit(const sl_ui_frame_desc& desc) {
+    bool changed = false;
+    scale_ = desc.framebuffer_scale > 0 ? desc.framebuffer_scale : 1.0f;
+    const float width = static_cast<float>(desc.width), height = static_cast<float>(desc.height);
+    const auto width_px = static_cast<uint32_t>(width * scale_ + 0.5f);
+    const auto height_px = static_cast<uint32_t>(height * scale_ + 0.5f);
+    if (width_px != width_px_ || height_px != height_px_) {
+        width_px_ = width_px;
+        height_px_ = height_px;
+        context_->SetDimensions(Rml::Vector2i(static_cast<int>(width_px), static_cast<int>(height_px)));
+        close_popup(); // its place was the select's in the old size
+        changed = true;
+    }
+    const float dp = dp_ratio(height, scale_);
+    if (dp != dp_) {
+        dp_ = dp;
+        context_->SetDensityIndependentPixelRatio(dp);
+        changed = true;
+    }
+    return changed;
+}
+
+bool Overlay::set_plain() {
+    const bool plain = !sl_settings_get_bool(effects_);
+    if (plain == document_->IsClassSet("plain"))
+        return false;
+    document_->SetClass("plain", plain);
+    return true;
+}
+
+void Overlay::render_frame(float width, float height, sl_result& result) {
+    const bool plain = document_->IsClassSet("plain");
+    context_->Update();
+    // Plain has no animation; with the effects on, the restarted one's first keyframe is drawn, not its end. RmlUi
+    // starts it at the update that finds it and moves it only when the clock has, so the clock moves a microsecond.
+    if (restarted_ && !plain) {
+        system_.advance(1e-6);
+        context_->Update();
+    }
+    restarted_ = false;
+    ++updates_;
+    render_.begin_frame(width, height, scale_);
+    context_->Render();
+    kept_ = render_.end_frame(draw_);
+    if (!kept_) {
+        draw_ = UiDrawData{};
+        result = SL_ERROR_OUT_OF_MEMORY;
+    }
+}
+
+// The sheet closed, with the HUD or a toast: RmlUi is updated and rendered only when what they show changed, or
+// while a toast moves. Between, the frame before's draw data is drawn again, its bakes already drawn.
+void Overlay::draw_closed(const sl_ui_frame_desc& desc, bool hud, double delta, sl_result& result) {
+    bool changed = fit(desc) || !kept_;
+    if (!closed_) {
+        closed_ = true;
+        document_->SetClass("closed", true);
+        changed = true;
+    }
+    if (hud != hud_shown_) {
+        hud_shown_ = hud;
+        hud_element_->SetClass("hidden", !hud);
+        hud_next_ = 0;
+        changed = true;
+    }
+    if (hud && clock_ >= hud_next_) {
+        char text[512];
+        hud_panel_.write(*stats_, window_, text, sizeof text);
+        changed = hud_text_.apply(text) || changed;
+        hud_next_ = clock_ + Hud::interval_seconds;
+    }
+    changed = set_plain() || changed;
+    const bool plain = document_->IsClassSet("plain");
+    changed = changed || restarted_ || (toast_until_ > 0 && !plain);
+    pending_ += delta;
+    if (!changed) {
+        draw_.bakes = nullptr; // drawn already: their textures live on
+        draw_.bake_count = 0;
+        draw_.same = true;
+        return;
+    }
+    system_.advance(pending_);
+    pending_ = 0;
+    render_frame(static_cast<float>(desc.width), static_cast<float>(desc.height), result);
 }
 
 bool Overlay::build() {
@@ -1212,7 +1376,7 @@ Overlay::Page* Overlay::current_page() {
         if (editing())
             end_edit(true);
         close_popup();
-        drag_row_[0] = '\0';
+        end_drag();
         focus_id_[0] = '\0';
         focus_index_ = 0;
         page_element_->SetScrollTop(0);
@@ -1269,10 +1433,13 @@ bool Overlay::write_body(Page& page, bool opened) {
     }
     case Kind::items: write_items(page); break;
     case Kind::markup: write_markup(page); break;
-    case Kind::saves: saves_page_.write(body_, opened); break;
+    case Kind::saves:
+        saves_shown_ = true;
+        saves_page_.write(body_, opened);
+        break;
     case Kind::stats:
         stats_page_.write(body_, *stats_, window_, has_snaps_ ? snap_counts_ : nullptr, system_.GetElapsedTime(),
-                          opened);
+                          opened, sl_settings_get_bool(hud_) != 0);
         break;
     case Kind::classes:
         classes_shown_ = true;
@@ -1486,16 +1653,49 @@ bool Overlay::write_sheet(Page& page) {
         std::snprintf(close, sizeof close, "Esc");
     // Pages only when there is another to go to.
     const bool pages = shown_count_ > 1;
-    char hints[512];
-    if (device_ == Device::gamepad)
-        std::snprintf(
-            hints, sizeof hints,
-            "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
-            "<span class=\"hint\"><span class=\"kbd\">Bottom</span> Choose</span>"
-            "<span class=\"hint\"><span class=\"kbd\">Right</span> Back</span>"
-            "<span class=\"hint\"><span class=\"kbd\">Top</span> Undo</span>%s",
-            pages ? "<span class=\"hint\"><span class=\"kbd\">L</span><span class=\"kbd\">R</span> Pages</span>" : "");
-    else
+    char hints[768];
+    if (device_ == Device::gamepad) {
+        // The pad's own glyphs (docs/steps/ui-5.md): Xbox's and Nintendo's letters as their labels have them,
+        // PlayStation's shapes from the icon font, and words for any other pad.
+        char face[3][48];
+        const char* left = "L";
+        const char* right = "R";
+        switch (pad_family_) {
+        case 1: // Xbox
+        case 3: // Nintendo
+            for (int i = 0; i < 3; ++i)
+                std::snprintf(face[i], sizeof face[i], "%c", pad_face_[i] ? pad_face_[i] : '?');
+            if (pad_family_ == 1) {
+                left = "LB";
+                right = "RB";
+            }
+            break;
+        case 2: // PlayStation: cross, circle, triangle
+            std::snprintf(face[0], sizeof face[0], "<span class=\"icon\">&#xe1b2;</span>");
+            std::snprintf(face[1], sizeof face[1], "<span class=\"icon\">&#xe076;</span>");
+            std::snprintf(face[2], sizeof face[2], "<span class=\"icon\">&#xe192;</span>");
+            left = "L1";
+            right = "R1";
+            break;
+        default:
+            std::snprintf(face[0], sizeof face[0], "Bottom");
+            std::snprintf(face[1], sizeof face[1], "Right");
+            std::snprintf(face[2], sizeof face[2], "Top");
+            break;
+        }
+        char page_hint[160] = "";
+        if (pages)
+            std::snprintf(
+                page_hint, sizeof page_hint,
+                "<span class=\"hint\"><span class=\"kbd\">%s</span><span class=\"kbd\">%s</span> Pages</span>", left,
+                right);
+        std::snprintf(hints, sizeof hints,
+                      "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Choose</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Back</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Undo</span>%s",
+                      face[0], face[1], face[2], page_hint);
+    } else
         std::snprintf(
             hints, sizeof hints,
             "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
@@ -1508,10 +1708,66 @@ bool Overlay::write_sheet(Page& page) {
 }
 
 void Overlay::reset_page(Page& page) {
+    bool any = false;
     for_each_setting(page, [&](sl_setting setting) {
-        if (!rules_.locked(setting))
+        if (!rules_.locked(setting)) {
             (void)sl_settings_reset(setting);
+            any = true;
+        }
     });
+    if (any)
+        toast("Page reset to defaults");
+}
+
+// ---- Toasts ----
+
+void Overlay::undo() {
+    if (snapshot_.changed_count(rules_) == 0)
+        return;
+    snapshot_.undo(rules_);
+    toast("Changes undone");
+}
+
+template <typename Fn>
+void Overlay::changing(sl_setting setting, Fn&& change) {
+    char before[sizeof drag_before_];
+    if (!setting_notice(before, sizeof before, setting))
+        before[0] = '\0';
+    change();
+    toast_change(setting, before);
+}
+
+void Overlay::toast_change(sl_setting setting, const char* before) {
+    char after[sizeof drag_before_];
+    if (setting_notice(after, sizeof after, setting) && std::strcmp(before, after) != 0)
+        toast(after);
+}
+
+void Overlay::end_drag() {
+    if (!drag_row_[0])
+        return;
+    drag_row_[0] = '\0';
+    toast_change(sl_setting{drag_setting_}, drag_before_);
+}
+
+// A newer toast replaces the one showing; its animation's other name starts it anew (overlay.rcss).
+void Overlay::toast(const char* text, bool warn) {
+    if (!context_ || !text || !text[0] || !sl_settings_get_bool(toasts_))
+        return;
+    scratch_.clear();
+    if (!append_escaped(scratch_, text))
+        return;
+    (void)toast_text_.apply(scratch_.view());
+    toast_b_ = !toast_b_;
+    toast_element_->SetClassNames(warn ? (toast_b_ ? "b warn" : "a warn") : (toast_b_ ? "b" : "a"));
+    toast_row_element_->SetClass("hidden", false);
+    toast_until_ = clock_ + toast_seconds;
+    restarted_ = true;
+}
+
+void Overlay::end_toast() {
+    toast_until_ = 0;
+    toast_row_element_->SetClass("hidden", true);
 }
 
 // ---- Classes ----

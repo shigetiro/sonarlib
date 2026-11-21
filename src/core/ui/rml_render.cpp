@@ -178,8 +178,11 @@ bool RmlRender::end_frame(UiDrawData& out) {
     for (Texture* texture : textures_) {
         if (texture->released || !texture->bake || !texture->bake->pending)
             continue;
-        if (!bakes_.push_back(UiBake{texture->id, texture->width, texture->height,
-                                     {texture->bake->origin[0], texture->bake->origin[1]}, texture->bake->scale,
+        if (!bakes_.push_back(UiBake{texture->id,
+                                     texture->width,
+                                     texture->height,
+                                     {texture->bake->origin[0], texture->bake->origin[1]},
+                                     texture->bake->scale,
                                      texture->bake->arrays.stream()})) {
             failed_ = true;
             break;
@@ -327,6 +330,19 @@ void RmlRender::SetScissorRegion(Rml::Rectanglei region) {
 
 Rml::TextureHandle RmlRender::LoadTexture(Rml::Vector2i& dimensions, const Rml::String& source) {
     dimensions = Rml::Vector2i(0, 0);
+    if (source.rfind("sl-", 0) == 0) {
+        const uint8_t* rgba = nullptr;
+        uint32_t width = 0, height = 0;
+        if (!image_source_ || !image_source_(image_user_, source.c_str(), rgba, width, height) || !rgba ||
+            width > 4096 || height > 4096)
+            return 0; // a picture gone, as a list read again lets go of the last one's
+        const Rml::Vector2i size(static_cast<int>(width), static_cast<int>(height));
+        const Rml::TextureHandle texture =
+            GenerateTexture(Rml::Span<const Rml::byte>(rgba, size_t{width} * height * 4), size);
+        if (texture)
+            dimensions = size;
+        return texture;
+    }
     SL_LOG(SL_LOG_WARN, "ui", "RmlUi asked for the image \"%s\"; the overlay loads none", source.c_str());
     return 0;
 }
@@ -388,15 +404,9 @@ void RmlRender::RenderToClipMask(Rml::ClipMaskOperation operation, Rml::Compiled
             return;
     }
     switch (operation) {
-    case Rml::ClipMaskOperation::Set:
-        command->mask_op = UiMaskOp::set;
-        break;
-    case Rml::ClipMaskOperation::SetInverse:
-        command->mask_op = UiMaskOp::set_inverse;
-        break;
-    case Rml::ClipMaskOperation::Intersect:
-        command->mask_op = UiMaskOp::intersect;
-        break;
+    case Rml::ClipMaskOperation::Set: command->mask_op = UiMaskOp::set; break;
+    case Rml::ClipMaskOperation::SetInverse: command->mask_op = UiMaskOp::set_inverse; break;
+    case Rml::ClipMaskOperation::Intersect: command->mask_op = UiMaskOp::intersect; break;
     }
 }
 
@@ -424,12 +434,10 @@ void RmlRender::SetTransform(const Rml::Matrix4f* transform) {
 }
 
 Rml::LayerHandle RmlRender::PushLayer() {
-    if (!layers_.push_back(LayerMark{static_cast<uint32_t>(frame_.vertices.size()),
-                                     static_cast<uint32_t>(frame_.indices.size()),
-                                     static_cast<uint32_t>(frame_.commands.size()),
-                                     static_cast<uint32_t>(frame_.transforms.size()),
-                                     static_cast<uint32_t>(frame_.filters.size()),
-                                     static_cast<uint32_t>(frame_.gradients.size()), false})) {
+    if (!layers_.push_back(LayerMark{
+            static_cast<uint32_t>(frame_.vertices.size()), static_cast<uint32_t>(frame_.indices.size()),
+            static_cast<uint32_t>(frame_.commands.size()), static_cast<uint32_t>(frame_.transforms.size()),
+            static_cast<uint32_t>(frame_.filters.size()), static_cast<uint32_t>(frame_.gradients.size()), false})) {
         failed_ = true;
         return 0;
     }
@@ -621,10 +629,10 @@ Rml::CompiledFilterHandle RmlRender::CompileFilter(const Rml::String& name, cons
         // https://www.w3.org/TR/filter-effects-1/#attr-valuedef-type-huerotate, as RmlUi's GL3 renderer has it
         f.kind = UiFilterKind::color_matrix;
         const float s = std::sin(value), c = std::cos(value);
-        rows(f, {{0.213f + 0.787f * c - 0.213f * s, 0.715f - 0.715f * c - 0.715f * s, 0.072f - 0.072f * c + 0.928f * s},
-                 {0.213f - 0.213f * c + 0.143f * s, 0.715f + 0.285f * c + 0.140f * s, 0.072f - 0.072f * c - 0.283f * s},
-                 {0.213f - 0.213f * c - 0.787f * s, 0.715f - 0.715f * c + 0.715f * s,
-                  0.072f + 0.928f * c + 0.072f * s}});
+        rows(f,
+             {{0.213f + 0.787f * c - 0.213f * s, 0.715f - 0.715f * c - 0.715f * s, 0.072f - 0.072f * c + 0.928f * s},
+              {0.213f - 0.213f * c + 0.143f * s, 0.715f + 0.285f * c + 0.140f * s, 0.072f - 0.072f * c - 0.283f * s},
+              {0.213f - 0.213f * c - 0.787f * s, 0.715f - 0.715f * c + 0.715f * s, 0.072f + 0.928f * c + 0.072f * s}});
     } else if (name == "saturate") {
         f.kind = UiFilterKind::color_matrix;
         rows(f, {{0.213f + 0.787f * value, 0.715f - 0.715f * value, 0.072f - 0.072f * value},

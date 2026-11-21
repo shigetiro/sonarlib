@@ -158,6 +158,7 @@ class UiRenderer final : public ui::Renderer, public SwapchainOverlay {
     // the masks before it wrote.
     Vector<MaskBounds> mask_bounds_;
     uint32_t vertex_base_ = 0, index_base_ = 0;
+    bool sent_ = false;       // the last draw's commands and geometry are held and on the GPU
     bool effects_ = false;    // an operation other than draw
     bool masks_ = false;      // a clip_mask operation
     bool reads_base_ = false; // a composite from layer 0

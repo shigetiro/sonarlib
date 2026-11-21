@@ -1,9 +1,10 @@
 // The Saves page: the save manager.
 //
 // The list is read when the page opens, after each action and on Refresh, never per frame: loading a save to read
-// its metadata allocates. Exports and imports move a save's container bytes (sl_save_export, sl_save_import)
-// to and from a virtual path the player types, through the file system, so they work wherever the port mounted
-// a writable directory ("user:" by default).
+// its metadata allocates. Each save is a card with its picture (docs/steps/ui-5.md), copied from the save's metadata
+// when the list is read and made into a texture as the card first draws; the textures go when the page closes. Exports
+// and imports move a save's container bytes (sl_save_export, sl_save_import) to and from a virtual path the player
+// types, through the file system, so they work wherever the port mounted a writable directory ("user:" by default).
 #include "ui/pages.hpp"
 
 #include <sonar/base/alloc.h>
@@ -76,6 +77,10 @@ void SavesPage::refresh() {
     char selected[SL_SAVE_MAX_NAME + 1] = {};
     if (selected_ >= 0)
         copy_text(selected, rows_[selected_].name);
+    drop_pictures();
+    for (uint32_t i = 0; i < row_count_; ++i)
+        pictures_[i].reset();
+    ++list_;
     row_count_ = 0;
     truncated_ = false;
     selected_ = -1;
@@ -97,13 +102,44 @@ void SavesPage::refresh() {
             row.play_time_ms = metadata.play_time_ms;
             row.saved_at_unix_ms = metadata.saved_at_unix_ms;
             row.mod_count = metadata.mod_count;
-            row.image_width = metadata.image_rgba8 ? metadata.image_width : 0;
-            row.image_height = metadata.image_rgba8 ? metadata.image_height : 0;
+            const size_t bytes = size_t{metadata.image_width} * metadata.image_height * 4;
+            if (metadata.image_rgba8 && bytes && pictures_[i].resize(bytes)) {
+                std::memcpy(pictures_[i].data(), metadata.image_rgba8, bytes);
+                row.image_width = metadata.image_width;
+                row.image_height = metadata.image_height;
+            }
         }
         sl_save_release(save);
         if (selected[0] && std::strcmp(selected, row.name) == 0)
             selected_ = static_cast<int>(i);
     }
+}
+
+bool SavesPage::picture(const char* source, const uint8_t*& rgba, uint32_t& width, uint32_t& height) const {
+    unsigned list = 0, row = 0;
+    char end = 0;
+    if (std::sscanf(source, "sl-save:%u/%u%c", &list, &row, &end) != 2 || list != list_ || row >= row_count_)
+        return false;
+    if (!rows_[row].image_width || pictures_[row].size() == 0)
+        return false;
+    rgba = pictures_[row].data();
+    width = rows_[row].image_width;
+    height = rows_[row].image_height;
+    return true;
+}
+
+void SavesPage::drop_pictures() {
+    if (!pictures_shown_)
+        return;
+    pictures_shown_ = false;
+    if (!release_)
+        return;
+    char source[48];
+    for (uint32_t i = 0; i < row_count_; ++i)
+        if (rows_[i].image_width) {
+            std::snprintf(source, sizeof source, "sl-save:%u/%u", list_, i);
+            release_(source);
+        }
 }
 
 void SavesPage::select(int row) {
@@ -177,6 +213,12 @@ void SavesPage::perform() {
         std::snprintf(status_, sizeof status_, "%s \"%s\".", done, action_name_);
     else
         std::snprintf(status_, sizeof status_, "\"%s\" failed: %s.", action_name_, sl_result_string(result));
+    // The toast: "Exported MemoryCard251", or what failed.
+    if (result == SL_OK)
+        std::snprintf(notice_, sizeof notice_, "%s %s", done, action_name_);
+    else
+        std::snprintf(notice_, sizeof notice_, "%s failed: %s", action_name_, sl_result_string(result));
+    notice_warn_ = result != SL_OK;
     pending_ = Action::none;
     refresh();
 }
@@ -204,6 +246,15 @@ void SavesPage::ask(Action action) {
         }
     }
     pending_ = action;
+}
+
+bool SavesPage::take_notice(char (&out)[notice_size], bool& warn) {
+    if (!notice_[0])
+        return false;
+    std::memcpy(out, notice_, sizeof out);
+    warn = notice_warn_;
+    notice_[0] = '\0';
+    return true;
 }
 
 bool SavesPage::cancel() {
@@ -336,33 +387,36 @@ void SavesPage::write(Markup& m, bool opened) {
         m.leaf("div", "sv-empty", "lines");
         m.raw("<div class=\"line\">No saves.</div>");
     } else {
-        m.open("div", "sv-box", "box");
-        m.open("table", "sv-table", "t");
-        m.leaf("tr", "sv-head", nullptr);
-        m.raw("<th>Save</th><th>Saved</th><th class=\"n\">Play time</th><th>Build</th><th class=\"n\">Mods</th>");
+        // The cards: the picture in its 4:3 frame (or the page's icon), the name, then "port · play time · date".
+        m.open("div", "sv-cards", "cards");
         for (uint32_t i = 0; i < row_count_; ++i) {
             const Row& row = rows_[i];
             std::snprintf(id, sizeof id, "sv-r%u", i);
             std::snprintf(value, sizeof value, "%u", i);
-            m.stop("tr", id, selected_ == static_cast<int>(i) ? "pick sel" : "pick",
+            m.stop("div", id, selected_ == static_cast<int>(i) ? "card sel" : "card",
                    action_stop(StopKind::button, "pick", value));
-            m.raw("<td>");
+            if (row.image_width) {
+                m.format("<div class=\"pic\"><img id=\"sv-p%u\" src=\"sl-save:%u/%u\"/></div>", i, list_, i);
+                pictures_shown_ = true;
+            } else {
+                m.raw("<div class=\"pic none\"><span class=\"icon\">&#xE14D;</span></div>");
+            }
+            m.format("<div class=\"nm\" id=\"sv-n%u\">", i);
             m.text(row.name);
-            m.raw("</td>");
+            m.raw("</div>");
             if (row.load != SL_OK) {
-                m.format("<td class=\"dim\">unreadable: %s</td><td></td><td></td><td></td>",
-                         sl_result_string(row.load));
+                m.format("<div class=\"meta dim\">unreadable: %s</div>", sl_result_string(row.load));
                 continue;
             }
             format_time(when, sizeof when, row.saved_at_unix_ms);
             format_duration(played, sizeof played, row.play_time_ms);
-            m.format("<td class=\"m\">%s</td><td class=\"n\">%s</td><td class=\"m\">", when, played);
-            m.text(row.port_id);
-            m.raw(row.port_id[0] && row.build[0] ? " " : "");
-            m.text(row.build);
-            m.format("</td><td class=\"n\">%u</td>", row.mod_count);
+            m.raw("<div class=\"meta\">");
+            if (row.port_id[0]) {
+                m.text(row.port_id);
+                m.raw(" &#xB7; ");
+            }
+            m.format("%s &#xB7; %s</div>", played, when);
         }
-        m.close();
         m.close();
     }
     if (truncated_) {
@@ -382,8 +436,15 @@ void SavesPage::write(Markup& m, bool opened) {
         m.leaf("h2", nullptr, nullptr);
         m.raw("Selected save: ");
         m.text(row.name);
-        if (row.image_width && row.image_height)
-            m.format(" <span class=\"dim\">(%ux%u image)</span>", row.image_width, row.image_height);
+        if (row.load == SL_OK) {
+            m.leaf("div", "sv-about", "lines");
+            m.raw("<div class=\"line\"><span class=\"k\">Build</span> ");
+            m.text(row.build[0] ? row.build : "-");
+            m.format("</div><div class=\"line\"><span class=\"k\">Mods</span> %u</div>", row.mod_count);
+            if (row.image_width)
+                m.format("<div class=\"line\"><span class=\"k\">Picture</span> %ux%u</div>", row.image_width,
+                         row.image_height);
+        }
         field_row(m, "sv-export", "File", "export", export_path_);
         m.open("div", "sv-selected-btns", "btns");
         m.stop("div", "sv-export-btn", "btn", action_stop(StopKind::button, "export", nullptr));

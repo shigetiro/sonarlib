@@ -1,6 +1,7 @@
 // The store API: a store's cards read and changed outside a running game, as an insert shows them, with every check
 // before the first write, and refused while a slot of the kit holds the card. Each case runs on a file store below
 // the build directory.
+#include <sonar/base/endian.h>
 #include <sonar/card/store.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
@@ -796,4 +797,67 @@ TEST_CASE("a store failure part way leaves every save whole") {
 TEST_CASE("store.h is valid C, and needs only a store") {
     Store s("store_c");
     CHECK_EQ(sl_test_card_store_c(s.store), 0);
+}
+
+// A file's banner is its save's picture (docs/steps/ui-5.md): C8 with its palette, or RGB5A3, decoded to RGBA8.
+TEST_CASE("a file's banner, C8 or RGB5A3, becomes its save's picture; a file with none gives none") {
+    Store s("store_banner");
+    sl_card_format_desc format{};
+    format.size_mbits = 4;
+    REQUIRE_EQ(sl_memcard_store_create(s.store, "card", &format, 0), SL_MEMCARD_READY);
+
+    // C8: the first row of 8x4 tiles (rows 0 to 3, 384 bytes) index 5, green; the rest index 6, blue.
+    sl_card_dir_entry c8 = make_entry("c8", 1);
+    c8.icon_address = 0;
+    c8.banner_format = SL_CARD_GRAPHIC_C8;
+    std::vector<uint8_t> c8_blocks = make_blocks(1, 0);
+    std::memset(c8_blocks.data(), 6, 96 * 32);
+    std::memset(c8_blocks.data(), 5, 384);
+    std::memset(c8_blocks.data() + 96 * 32, 0, 512);
+    sl_store_be16(c8_blocks.data() + 96 * 32 + 2 * 5, 0x83e0); // RGB555 green
+    sl_store_be16(c8_blocks.data() + 96 * 32 + 2 * 6, 0x801f); // blue
+    // RGB5A3: every pixel opaque red.
+    sl_card_dir_entry rgb = make_entry("rgb", 1);
+    rgb.icon_address = 0;
+    rgb.banner_format = SL_CARD_GRAPHIC_RGB5A3;
+    std::vector<uint8_t> rgb_blocks = make_blocks(1, 0);
+    for (size_t i = 0; i < 96 * 32; ++i)
+        sl_store_be16(rgb_blocks.data() + 2 * i, 0xfc00);
+    const std::vector<uint8_t> gcis[3] = {make_gci(c8, c8_blocks), make_gci(rgb, rgb_blocks),
+                                          make_gci("none", 1, 0x40)};
+    for (const std::vector<uint8_t>& gci : gcis)
+        REQUIRE_EQ(sl_memcard_store_add_gci(s.store, "card", gci.data(), gci.size(), 0, nullptr), SL_MEMCARD_READY);
+
+    // Each save's picture, or none.
+    auto picture = [&](const char* name, std::vector<uint8_t>& out) {
+        sl_save save{0};
+        REQUIRE_EQ(sl_save_load(s.store, name, &save, nullptr), SL_OK);
+        sl_save_metadata metadata{};
+        REQUIRE_EQ(sl_save_get_metadata(save, &metadata), SL_OK);
+        out.clear();
+        if (metadata.image_rgba8) {
+            CHECK_EQ(metadata.image_width, 96u);
+            CHECK_EQ(metadata.image_height, 32u);
+            const auto* p = static_cast<const uint8_t*>(metadata.image_rgba8);
+            out.assign(p, p + size_t{metadata.image_width} * metadata.image_height * 4);
+        }
+        sl_save_release(save);
+    };
+    auto pixel = [](const std::vector<uint8_t>& image, uint32_t x, uint32_t y) {
+        const uint8_t* p = image.data() + (size_t{y} * 96 + x) * 4;
+        return uint32_t{p[0]} << 24 | uint32_t{p[1]} << 16 | uint32_t{p[2]} << 8 | p[3];
+    };
+    std::vector<uint8_t> image;
+    picture("card-f000", image);
+    REQUIRE_EQ(image.size(), size_t{96 * 32 * 4});
+    CHECK_EQ(pixel(image, 0, 0), 0x00ff00ffu);
+    CHECK_EQ(pixel(image, 95, 3), 0x00ff00ffu);
+    CHECK_EQ(pixel(image, 0, 4), 0x0000ffffu);
+    CHECK_EQ(pixel(image, 95, 31), 0x0000ffffu);
+    picture("card-f001", image);
+    REQUIRE_EQ(image.size(), size_t{96 * 32 * 4});
+    CHECK_EQ(pixel(image, 0, 0), 0xff0000ffu);
+    CHECK_EQ(pixel(image, 50, 20), 0xff0000ffu);
+    picture("card-f002", image);
+    CHECK(image.empty());
 }

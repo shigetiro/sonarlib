@@ -327,6 +327,10 @@ bool drawable(const ui::UiBake& b) {
 } // namespace
 
 void UiRenderer::draw(const ui::UiDrawData& data) {
+    // The same data again: the last draw's commands stand, and its geometry is on the GPU already.
+    if (data.same && sent_ && data.command_count && !data.bake_count)
+        return;
+    sent_ = false;
     commands_.clear();
     transforms_.clear();
     filters_.clear();
@@ -488,6 +492,7 @@ void UiRenderer::draw(const ui::UiDrawData& data) {
     display_pos_[1] = data.display_pos[1];
     display_size_[0] = data.display_size[0];
     display_size_[1] = data.display_size[1];
+    sent_ = true;
 }
 
 gpu::GraphicsPipeline* UiRenderer::pipeline(gpu::Format format, Program program, Blend blend, Stencil stencil) {

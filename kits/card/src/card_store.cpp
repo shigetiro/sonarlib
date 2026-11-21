@@ -3,6 +3,7 @@
 
 #include <sonar/base/endian.h>
 #include <sonar/card/memcard.h>
+#include <sonar/gx/texture.h>
 
 #include <cstdio>
 #include <utility>
@@ -40,6 +41,39 @@ int collect_file_save(void* user, const char* name) {
     if (!list->slots.push_back(n))
         list->failed = true;
     return list->failed;
+}
+
+constexpr uint32_t banner_width = 96, banner_height = 32;
+
+// A file's banner as RGBA8 (docs/steps/ui-5.md): 96x32, C8 with its RGB5A3 palette or RGB5A3, where
+// sl_card_graphics_layout puts it in the file's data. False for a file with none, or one too short to hold it.
+bool decode_banner(const sl_card_dir_entry& entry, const void* gci, size_t size,
+                   uint8_t (&out)[banner_width * banner_height * 4]) {
+    if (size < SL_CARD_GCI_HEADER_SIZE)
+        return false;
+    const uint8_t* data = static_cast<const uint8_t*>(gci) + SL_CARD_GCI_HEADER_SIZE;
+    const size_t data_size = size - SL_CARD_GCI_HEADER_SIZE;
+    sl_card_graphics graphics;
+    sl_card_graphics_layout(&entry, &graphics);
+    if (graphics.banner == SL_CARD_ADDRESS_NONE)
+        return false;
+    const bool c8 = graphics.banner_palette != SL_CARD_ADDRESS_NONE;
+    sl_gx_texture texture{};
+    texture.format = c8 ? SL_GX_TF_CI8 : SL_GX_TF_RGB5A3;
+    texture.width = banner_width;
+    texture.height = banner_height;
+    texture.size = sl_gx_texture_size(texture.format, banner_width, banner_height);
+    if (graphics.banner > data_size || data_size - graphics.banner < texture.size)
+        return false;
+    texture.data = data + graphics.banner;
+    if (c8) {
+        if (graphics.banner_palette > data_size || data_size - graphics.banner_palette < 2 * 256)
+            return false;
+        texture.tlut = data + graphics.banner_palette;
+        texture.tlut_format = SL_GX_TL_RGB5A3;
+        texture.tlut_count = 256;
+    }
+    return sl_gx_texture_decode(&texture, SL_GX_TARGET_RGBA8, out, sizeof out) == sizeof out;
 }
 
 } // namespace
@@ -126,6 +160,13 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
     file_save_name(card, file_no, name);
     sl_save_metadata metadata{};
     metadata.saved_at_unix_ms = (int64_t{946684800} + entry.time) * 1000; // the card counts from 2000
+    // The banner, the save's picture: the overlay's Saves page shows it on the file's card.
+    uint8_t banner[banner_width * banner_height * 4];
+    if (decode_banner(entry, gci, size, banner)) {
+        metadata.image_rgba8 = banner;
+        metadata.image_width = banner_width;
+        metadata.image_height = banner_height;
+    }
     const sl_save_section section{gci_section, section_version, gci, size};
     sl_save_write_desc desc{};
     desc.name = name;

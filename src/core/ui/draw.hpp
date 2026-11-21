@@ -63,13 +63,13 @@ struct UiCommand {
     uint32_t vertex_offset;
     uint32_t vertex_count; // the vertices the command's indices reach, from vertex_offset
     UiOp op = UiOp::draw;
-    UiMaskOp mask_op = UiMaskOp::set; // clip_mask
-    UiBlend blend = UiBlend::blend;   // composite
-    bool masked = false;              // draw, composite: drawn only where the clip mask is
-    uint32_t transform = 0;           // draw, clip_mask: 1 + its index in the transforms; 0 none
-    uint32_t gradient = 0;            // draw: 1 + its index in the gradients; 0 the texture
-    uint32_t source = 0, destination = 0;           // composite: layers, 0 the base
-    uint32_t first_filter = 0, filter_count = 0;    // composite: in the filters, in order
+    UiMaskOp mask_op = UiMaskOp::set;            // clip_mask
+    UiBlend blend = UiBlend::blend;              // composite
+    bool masked = false;                         // draw, composite: drawn only where the clip mask is
+    uint32_t transform = 0;                      // draw, clip_mask: 1 + its index in the transforms; 0 none
+    uint32_t gradient = 0;                       // draw: 1 + its index in the gradients; 0 the texture
+    uint32_t source = 0, destination = 0;        // composite: layers, 0 the base
+    uint32_t first_filter = 0, filter_count = 0; // composite: in the filters, in order
 };
 
 // A 4x4 matrix, column-major, of viewport units to viewport units.
@@ -146,6 +146,7 @@ struct UiDrawData : UiStream {
     const UiBake* bakes = nullptr; // drawn before the stream, which may draw their textures
     uint32_t bake_count = 0;
     bool reads_base = false; // a composite's source is the base layer
+    bool same = false;       // the last draw's data again, unchanged, with no bakes: its geometry need not be sent
     float display_pos[2] = {0, 0};
     float display_size[2] = {0, 0};
     float framebuffer_scale[2] = {1, 1};

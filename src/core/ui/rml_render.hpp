@@ -60,6 +60,15 @@ class RmlRender final : public Rml::RenderInterface {
     void set_renderer(Renderer* renderer);
     Renderer* renderer() const { return renderer_; }
 
+    // The pictures the overlay makes itself (a save's, docs/steps/ui-5.md): an <img> whose source starts "sl-" gets
+    // its RGBA8 pixels from here, or no texture when it returns false. Others are refused, as before.
+    using ImageSource = bool (*)(void* user, const char* source, const uint8_t*& rgba, uint32_t& width,
+                                 uint32_t& height);
+    void set_image_source(ImageSource source, void* user) {
+        image_source_ = source;
+        image_user_ = user;
+    }
+
     // ---- Rml::RenderInterface ----
     Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
                                                 Rml::Span<const int> indices) override;
@@ -84,8 +93,8 @@ class RmlRender final : public Rml::RenderInterface {
     Rml::CompiledFilterHandle CompileFilter(const Rml::String& name, const Rml::Dictionary& parameters) override;
     void ReleaseFilter(Rml::CompiledFilterHandle filter) override;
     Rml::CompiledShaderHandle CompileShader(const Rml::String& name, const Rml::Dictionary& parameters) override;
-    void RenderShader(Rml::CompiledShaderHandle shader, Rml::CompiledGeometryHandle geometry,
-                      Rml::Vector2f translation, Rml::TextureHandle texture) override;
+    void RenderShader(Rml::CompiledShaderHandle shader, Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation,
+                      Rml::TextureHandle texture) override;
     void ReleaseShader(Rml::CompiledShaderHandle shader) override;
 
     // What tests read: the meshes not drawn for their size, and the live textures.
@@ -150,6 +159,8 @@ class RmlRender final : public Rml::RenderInterface {
     void fit_bake(Texture& texture, const Mesh& mesh) const;
 
     Renderer* renderer_ = nullptr;
+    ImageSource image_source_ = nullptr;
+    void* image_user_ = nullptr;
     Vector<Texture*> textures_; // live and released
     Texture* white_ = nullptr;
     uint64_t next_id_ = 1;

@@ -86,8 +86,9 @@ class Pacer {
     uint64_t wait_for_present() { return wait_for_present(clock_.now()); }
     // Records the frame that last began: it was submitted to the target at submit_ns, the present returned at
     // present_ns, it showed the state at alpha, and shown: whether the target showed it (PresentTarget::shown). A
-    // frame presented without wait_for_present() begins at submit_ns, having waited for nothing.
-    void presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown = true);
+    // frame presented without wait_for_present() begins at submit_ns, having waited for nothing. gpu_ns is the GPU's
+    // latest timed frame (render_gpu_frame_ns), 0 for none.
+    void presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown = true, uint64_t gpu_ns = 0);
 
     // The records of the latest frames, up to cap and SL_WINDOW_FRAME_RECORDS, oldest first. Returns how many it
     // wrote.

@@ -3,6 +3,7 @@
 // ui_find_element, which gives their boxes in viewport units and their text, and clicked at their boxes.
 #include "fs/file_system.hpp"
 #include "runtime/settings.hpp"
+#include "runtime/window.hpp"
 #include "ui/layout.hpp"
 #include "ui/rml_render.hpp"
 #include "ui/ui.hpp"
@@ -27,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -112,6 +114,7 @@ class Library {
             sl_ui_frame_desc desc{};
             desc.width = frame_width;
             desc.height = frame_height;
+            desc.window = frame_window;
             desc.framebuffer_scale = frame_scale;
             desc.delta_seconds = delta_seconds;
             desc.resolved = resolved;
@@ -213,6 +216,7 @@ class Library {
     }
 
     uint32_t frame_width = width, frame_height = height;
+    sl_window frame_window{0}; // the window whose records the statistics page and the HUD read
     float frame_scale = 1;
 };
 
@@ -288,6 +292,7 @@ std::string nav(sl_ui_page page) { return "nav-" + std::to_string(page.id); }
 // A statistics source with fixed data, counting its calls.
 class StubStats final : public sonar::ui::StatsSource {
   public:
+    uint64_t gpu_ns = 0; // each record's
     uint32_t frame_records(sl_window, sl_frame_record* out, uint32_t capacity) override {
         ++frame_calls;
         const uint32_t count = capacity < 3 ? capacity : 3;
@@ -298,6 +303,7 @@ class StubStats final : public sonar::ui::StatsSource {
             out[i].interval_ns = i ? 16'666'667 : 0;
             out[i].wait_ns = 1'000'000;
             out[i].alpha = 0.5f;
+            out[i].gpu_ns = gpu_ns;
         }
         return count;
     }
@@ -418,8 +424,17 @@ class RecordingRenderer final : public sonar::ui::Renderer {
     void texture_update(const sonar::ui::UiTexture& texture) override {
         ++updates;
         last_update = texture;
-        if (texture.id && texture.rgba8 && texture.width && texture.height && texture.update_w && texture.update_h)
+        if (texture.id && texture.rgba8 && texture.width && texture.height && texture.update_w && texture.update_h) {
             live.insert(texture.id);
+            sizes[texture.id] = {texture.width, texture.height};
+        }
+    }
+    // A live texture of this size.
+    bool has_size(uint32_t w, uint32_t h) const {
+        for (uint64_t id : live)
+            if (auto it = sizes.find(id); it != sizes.end() && it->second == std::make_pair(w, h))
+                return true;
+        return false;
     }
     void texture_destroy(uint64_t id) override {
         ++destroys;
@@ -454,7 +469,8 @@ class RecordingRenderer final : public sonar::ui::Renderer {
         return true;
     }
 
-    std::set<uint64_t> live, baked; // textures with pixels, and those drawn from a bake
+    std::set<uint64_t> live, baked;                          // textures with pixels, and those drawn from a bake
+    std::map<uint64_t, std::pair<uint32_t, uint32_t>> sizes; // each texture's last size
     int updates = 0, destroys = 0, draws = 0;
     sonar::ui::UiTexture last_update{};
     uint32_t last_commands = 0, last_bakes = 0;
@@ -1095,8 +1111,8 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
-    REQUIRE_EQ(Library::text("sv-r0").rfind("slot_a", 0), 0u);
-    REQUIRE_EQ(Library::text("sv-r1").rfind("slot_b", 0), 0u);
+    REQUIRE_EQ(Library::text("sv-n0").rfind("slot_a", 0), 0u);
+    REQUIRE_EQ(Library::text("sv-n1").rfind("slot_b", 0), 0u);
     CHECK(Library::text("sv-r0").find("1:02:03") != std::string::npos);
     CHECK(!Library::has("sv-remove-btn"));
 
@@ -1128,6 +1144,8 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     library.key(key_return); // the focus is on the confirmation's Export
     CHECK(!Library::has("sv-confirm"));
     CHECK(Library::text("sv-status").find("Exported") != std::string::npos);
+    CHECK_EQ(Library::text("toast-text"), "Exported slot_b"); // and its toast
+    CHECK(!Library::has_class("toast", "warn"));
     sl_file_info info{};
     REQUIRE_EQ(sl_fs_stat("test:out.sav", &info), SL_OK);
     CHECK(info.size > 0);
@@ -1144,7 +1162,7 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     CHECK(!Library::has("sv-warn"));
     library.click("sv-yes");
     CHECK(Library::text("sv-status").find("Imported") != std::string::npos);
-    CHECK_EQ(Library::text("sv-r2").rfind("slot_c", 0), 0u);
+    CHECK_EQ(Library::text("sv-n2").rfind("slot_c", 0), 0u);
     sl_save save{0};
     REQUIRE_EQ(sl_save_load(store, "slot_c", &save, nullptr), SL_OK);
     sl_save_release(save);
@@ -1155,7 +1173,7 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     REQUIRE(Library::has("sv-confirm"));
     library.click("sv-yes");
     CHECK(Library::text("sv-status").find("Removed") != std::string::npos);
-    CHECK_EQ(Library::text("sv-r0").rfind("slot_b", 0), 0u);
+    CHECK_EQ(Library::text("sv-n0").rfind("slot_b", 0), 0u);
     CHECK_EQ(sl_save_load(store, "slot_a", &save, nullptr), SL_ERROR_NOT_FOUND);
     REQUIRE_EQ(sl_save_load(store, "slot_b", &save, nullptr), SL_OK);
     sl_save_release(save);
@@ -1170,13 +1188,66 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     library.frame();
     CHECK(!Library::has("sv-r2"));
     library.click("sv-refresh");
-    CHECK_EQ(Library::text("sv-r2").rfind("slot_d", 0), 0u);
+    CHECK_EQ(Library::text("sv-n2").rfind("slot_d", 0), 0u);
 
     REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
     sl_save_store_close(store);
     library.frame();
     CHECK(!Library::has("sv-r0"));
     CHECK(Library::has("sv-none"));
+}
+
+TEST_CASE("the Saves page shows its saves as cards with their pictures, released as it closes") {
+    RecordingRenderer renderer; // outlives the overlay, which destroys its textures in it
+    Library library;
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    sl_save_store_desc store_desc{};
+    store_desc.flags = SL_SAVE_STORE_MEMORY;
+    sl_save_store store{0};
+    REQUIRE_EQ(sl_save_store_open(&store_desc, &store), SL_OK);
+    const char game[] = "progress";
+    uint8_t picture[7 * 5 * 4];
+    for (size_t i = 0; i < sizeof picture; ++i)
+        picture[i] = static_cast<uint8_t>(i * 13);
+    for (const char* name : {"pictured", "plain"}) {
+        sl_save_section section{"game", 1, game, sizeof game};
+        sl_save_write_desc write{};
+        write.name = name;
+        write.metadata.port_id = "test";
+        if (std::strcmp(name, "pictured") == 0) {
+            write.metadata.image_rgba8 = picture;
+            write.metadata.image_width = 7;
+            write.metadata.image_height = 5;
+        }
+        write.sections = &section;
+        write.section_count = 1;
+        REQUIRE_EQ(sl_save_write(store, &write), SL_OK);
+    }
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    // The card with the picture has its <img>, a texture of the picture's size; the other the plain frame.
+    REQUIRE_EQ(Library::text("sv-n0"), "pictured");
+    CHECK(Library::has("sv-p0"));
+    CHECK(!Library::has("sv-p1"));
+    CHECK(Library::text("sv-r1").find("test") != std::string::npos);
+    CHECK(renderer.has_size(7, 5));
+    CHECK(renderer.textures_known);
+    CHECK(renderer.last_update.width != 7 || std::memcmp(renderer.last_update.rgba8, picture, sizeof picture) == 0);
+    // Another page: the picture's texture goes. Back: it comes again, from the list read anew.
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Statistics")), SL_OK);
+    library.frame(2);
+    CHECK(!renderer.has_size(7, 5));
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    library.frame(2);
+    CHECK(renderer.has_size(7, 5));
+    // Closing the overlay lets it go too.
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(2);
+    CHECK(!renderer.has_size(7, 5));
+    REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
+    sl_save_store_close(store);
 }
 
 TEST_CASE("the overlay hands its renderer draw data while shown and nothing while hidden") {
@@ -2015,6 +2086,8 @@ TEST_CASE("a hidden rule removes a setting's row everywhere, until the rule goes
     CHECK_EQ(rule("port.flag", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.video.pacing", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.effects", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("sonar.ui.hud", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("sonar.ui.toasts", SL_UI_SETTING_HIDDEN), SL_OK);
     library.frame();
     CHECK(!Library::has(nav(display).c_str())); // its settings hidden
     CHECK(!Library::has(nav(other).c_str()));
@@ -2954,6 +3027,257 @@ TEST_CASE("the render interface records RmlUi's transforms, clip masks, layers, 
     render.ReleaseShader(gradient);
     render.ReleaseGeometry(mesh);
     render.set_renderer(nullptr);
+}
+
+// ---- The HUD, toasts and the pad's glyphs (docs/steps/ui-5.md) ----
+
+namespace {
+
+void set_now(const char* key, bool on) {
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find(key), on ? 1 : 0), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME);
+}
+
+} // namespace
+
+TEST_CASE("the HUD and toasts are settings on the Display page, with their labels and costs") {
+    Library library;
+    const sl_setting hud = sl_settings_find("sonar.ui.hud"), toasts = sl_settings_find("sonar.ui.toasts");
+    REQUIRE(hud.id != 0);
+    REQUIRE(toasts.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(hud, &info), SL_OK);
+    CHECK_EQ(std::string(info.label), "Performance HUD");
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(sl_settings_get_bool(hud), 0);
+    CHECK_EQ(sl_settings_get_cost(hud, 0), SL_SETTING_COST_MODERATE);
+    REQUIRE_EQ(sl_settings_get_info(toasts, &info), SL_OK);
+    CHECK_EQ(std::string(info.label), "Notices");
+    CHECK_EQ(sl_settings_get_bool(toasts), 1);
+    CHECK_EQ(sl_settings_get_cost(toasts, 0), SL_SETTING_COST_FREE);
+    CHECK(sonar::ui::layout_has_key("sonar.ui.hud"));
+    CHECK(sonar::ui::layout_has_key("sonar.ui.toasts"));
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Display")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    CHECK(Library::text(Library::row(hud).c_str()).find("Performance HUD") != std::string::npos);
+    CHECK(Library::text(Library::row(toasts).c_str()).find("Notices") != std::string::npos);
+}
+
+TEST_CASE("the HUD shows the records' averages while the sheet is closed, drawn again between its changes") {
+    StubStats stats;
+    RecordingRenderer renderer;
+    Library library;
+    library.frame_window = sl_window{1};
+    REQUIRE(sonar::ui_set_stats_source(&stats));
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    set_now("sonar.ui.hud", true);
+    library.frame(1, nullptr, 0.1f);
+    // Hidden, it draws the HUD and nothing of the sheet: 60 fps from the records' 16.67 ms, the layout's line.
+    CHECK(renderer.last_commands > 0);
+    CHECK(Library::find("hud").width > 0);
+    CHECK_EQ(property("sheet", "display"), "none");
+    const std::string text = Library::text("hud");
+    CHECK(text.find("60 fps · 16.67 ms") != std::string::npos);
+    CHECK(text.find("GPU –") != std::string::npos); // the records' gpu_ns is 0
+    CHECK(text.find("1280×960 · 1.50× · No AA") != std::string::npos);
+    CHECK(sonar::ui_draw_data().reads_base); // its glass
+
+    // Between changes, the same stream again, and RmlUi not called.
+    const uint64_t updates = sonar::ui_update_count();
+    const sonar::ui::UiDrawData kept = sonar::ui_draw_data();
+    const int records = stats.frame_calls;
+    library.frame(3, nullptr, 0.1f);
+    CHECK_EQ(sonar::ui_update_count(), updates);
+    CHECK_EQ(stats.frame_calls, records);
+    CHECK_EQ(sonar::ui_draw_data().vertices, kept.vertices);
+    CHECK_EQ(sonar::ui_draw_data().command_count, kept.command_count);
+    CHECK_EQ(sonar::ui_draw_data().bake_count, 0u); // drawn already
+    CHECK(!kept.same);
+    CHECK(sonar::ui_draw_data().same); // its geometry not sent again
+    CHECK(renderer.textures_known);
+    // Its half second past, the text is read again; unchanged, RmlUi is still not called.
+    library.frame(2, nullptr, 0.1f);
+    CHECK(stats.frame_calls > records);
+    CHECK_EQ(sonar::ui_update_count(), updates);
+    // The GPU's time and its share of the frame, under 0.1 ms in microseconds.
+    stats.gpu_ns = 40'000;
+    library.frame(6, nullptr, 0.1f);
+    CHECK(Library::text("hud").find("GPU 40 µs · 0.2%") != std::string::npos);
+    stats.gpu_ns = 810'000;
+    library.frame(6, nullptr, 0.1f);
+    CHECK(Library::text("hud").find("GPU 0.81 ms · 4.9%") != std::string::npos);
+
+    // The effects off: no blur.
+    set_now("sonar.ui.effects", false);
+    library.frame(1, nullptr, 0.1f);
+    CHECK(!sonar::ui_draw_data().reads_base);
+    CHECK(draws_alone(sonar::ui_draw_data()));
+    set_now("sonar.ui.effects", true);
+
+    // Opening the sheet hides it; closing shows it again.
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2, nullptr, 0.1f);
+    CHECK(Library::has_class("hud", "hidden"));
+    CHECK_EQ(property("sheet", "display"), "flex");
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(1, nullptr, 0.1f);
+    CHECK(!Library::has_class("hud", "hidden"));
+    CHECK(Library::find("hud").width > 0);
+
+    // Off: the hidden overlay draws nothing.
+    set_now("sonar.ui.hud", false);
+    library.frame(1, nullptr, 0.1f);
+    CHECK_EQ(renderer.last_commands, 0u);
+    library.frame_window = sl_window{0};
+}
+
+TEST_CASE("the overlay's actions give toasts, which end after their time, shown or hidden") {
+    RecordingRenderer renderer;
+    Library library;
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");
+    const sl_setting speed = add_int("sonar.test.speed", "Speed", 5, 0, 10, SL_SETTING_APPLY_TICK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(Library::has_class("toast-row", "hidden"));
+
+    // A setting applied: its label and value, good.
+    library.click("sw-" + Library::row(bloom));
+    CHECK(!Library::has_class("toast-row", "hidden"));
+    CHECK_EQ(Library::text("toast-text"), "Bloom on");
+    library.frame();
+    CHECK(Library::find("toast").width >
+          Library::find("toast-text").width + Library::find("toast-dot").width); // its box holds its text
+    CHECK(!Library::has_class("toast", "warn"));
+    const bool a = Library::has_class("toast", "a");
+    // One that waits for the tick says so, and replaces the one showing, its animation started anew.
+    library.click(nav(sl_ui_find_page("Other")));
+    library.click("tr-" + Library::row(speed), 1.0f);
+    CHECK_EQ(Library::text("toast-text"), "Speed: 10, at the next tick");
+    CHECK_EQ(Library::has_class("toast", "a"), !a);
+    // Undo, and a page reset.
+    library.click("undo");
+    CHECK_EQ(Library::text("toast-text"), "Changes undone");
+    library.click(nav(sl_ui_find_page("Picture")));
+    library.click("sw-" + Library::row(bloom));
+    library.click("reset");
+    CHECK_EQ(Library::text("toast-text"), "Page reset to defaults");
+
+    // Closed, a toast showing still draws, until its time is over; then nothing does.
+    library.frame(1, nullptr, 0.1f);
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(1, nullptr, 0.1f);
+    CHECK(renderer.last_commands > 0);
+    CHECK(!Library::has_class("toast-row", "hidden"));
+    const uint64_t updates = sonar::ui_update_count();
+    library.frame(1, nullptr, 0.1f);
+    CHECK(sonar::ui_update_count() > updates); // it moves
+    library.frame(3, nullptr, 1.0f);
+    CHECK(Library::has_class("toast-row", "hidden"));
+    CHECK_EQ(renderer.last_commands, 0u);
+
+    // Off, there are none.
+    set_now("sonar.ui.toasts", false);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.click("sw-" + Library::row(bloom));
+    CHECK(Library::has_class("toast-row", "hidden"));
+    set_now("sonar.ui.toasts", true);
+}
+
+TEST_CASE("the HUD's switch on the Statistics page turns it on and off, with a toast") {
+    Library library;
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Statistics")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    CHECK_EQ(Library::text("st-hud-btn"), "Show the HUD");
+    library.click("st-hud-btn");
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME);
+    library.frame();
+    CHECK_EQ(sl_settings_get_bool(sl_settings_find("sonar.ui.hud")), 1);
+    CHECK_EQ(Library::text("toast-text"), "Performance HUD on");
+    CHECK_EQ(Library::text("st-hud-btn"), "Hide the HUD");
+    set_now("sonar.ui.hud", false);
+}
+
+TEST_CASE("the hints show each pad family's own glyphs") {
+    Library library;
+    const sonar::EventRoute* route = sonar::installed_event_route();
+    REQUIRE(route != nullptr);
+    REQUIRE(route->gamepad != nullptr);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    auto hints = [&](uint8_t family, const char* face) {
+        route->gamepad(family, face);
+        library.pad(SL_INPUT_GAMEPAD_DPAD_DOWN);
+        library.frame();
+        return Library::text("hints");
+    };
+    std::string h = hints(0, "");
+    CHECK(h.find("Bottom Choose") != std::string::npos);
+    CHECK(h.find("Right Back") != std::string::npos);
+    CHECK(h.find("Top Undo") != std::string::npos);
+    h = hints(1, "ABY");
+    CHECK(h.find("A Choose") != std::string::npos);
+    CHECK(h.find("B Back") != std::string::npos);
+    CHECK(h.find("Y Undo") != std::string::npos);
+    CHECK(h.find("LB") != std::string::npos);
+    CHECK(h.find("RB") != std::string::npos);
+    h = hints(2, "");
+    CHECK(h.find("\xee\x86\xb2 Choose") != std::string::npos); // the icon font's cross, circle and triangle
+    CHECK(h.find("\xee\x81\xb6 Back") != std::string::npos);
+    CHECK(h.find("\xee\x86\x92 Undo") != std::string::npos);
+    CHECK(h.find("L1") != std::string::npos);
+    h = hints(3, "BAX");
+    CHECK(h.find("B Choose") != std::string::npos);
+    CHECK(h.find("A Back") != std::string::npos);
+    CHECK(h.find("X Undo") != std::string::npos);
+    CHECK(h.find("LB") == std::string::npos);
+    // The keyboard's own again after a key.
+    library.key(key_down);
+    library.frame();
+    CHECK(Library::text("hints").find("Change") != std::string::npos);
+}
+
+TEST_CASE("a hidden frame does nothing after one that showed the HUD and a toast") {
+    StubStats stats;
+    RecordingRenderer renderer;
+    Library library;
+    library.frame_window = sl_window{1};
+    REQUIRE(sonar::ui_set_stats_source(&stats));
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");
+    set_now("sonar.ui.hud", true);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    library.click("sw-" + Library::row(bloom));
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(2, nullptr, 0.1f);
+    CHECK(renderer.last_commands > 0);
+    CHECK(!Library::has_class("toast-row", "hidden"));
+    set_now("sonar.ui.hud", false);
+    library.frame(3, nullptr, 1.0f);
+    CHECK_EQ(renderer.last_commands, 0u);
+    const uint64_t updates = sonar::ui_update_count();
+
+    allocations.store(0);
+    news.store(0);
+    counting_new.store(true);
+    for (int i = 0; i < 1000; ++i) {
+        sl_ui_frame_desc desc{};
+        desc.width = width;
+        desc.height = height;
+        desc.window = sl_window{1};
+        if (sl_ui_frame(&desc) != SL_OK)
+            break;
+    }
+    counting_new.store(false);
+    CHECK_EQ(allocations.load(), uint64_t{0});
+    CHECK_EQ(news.load(), uint64_t{0});
+    CHECK_EQ(sonar::ui_update_count(), updates);
+    CHECK_EQ(renderer.last_commands, 0u);
+    library.frame_window = sl_window{0};
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

@@ -137,6 +137,7 @@ void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* sn
             }
         }
         const sl_frame_record& last = records_[frames_ - 1];
+        gpu_ = ms(last.gpu_ns);
         interval_ = intervals ? ms(interval) / intervals : 0.0;
         rate_ = interval_ > 0.0 ? 1000.0 / interval_ : 0.0;
         worst_interval_ = ms(worst);
@@ -157,8 +158,17 @@ void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* sn
 }
 
 void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const uint32_t* snap_counts, double now,
-                      bool opened) {
+                      bool opened, bool hud) {
     char value[64];
+
+    // The HUD's switch (sonar.ui.hud), the page's first stop.
+    section(m, "st-hud", "Performance HUD");
+    m.leaf("div", "st-hud-lines", "lines");
+    m.raw("<div class=\"line\">The frame rate, the frame's and the GPU's time and the picture's size, in a corner "
+          "while the overlay is closed.</div>");
+    m.stop("div", "st-hud-btn", hud ? "btn small" : "btn small primary", action_stop(StopKind::button, "hud", nullptr));
+    m.text(hud ? "Hide the HUD" : "Show the HUD");
+    m.close();
 
     // The graph's points, every frame.
     const uint32_t count = source.frame_records(window, records_, SL_WINDOW_FRAME_RECORDS);
@@ -189,6 +199,11 @@ void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const ui
         tile(m, value, "ms", "Worst interval");
         std::snprintf(value, sizeof value, "%.2f", cpu_);
         tile(m, value, "ms", "CPU time");
+        // The GPU's time, while the sink times its presents (the HUD or dynamic resolution wants it).
+        if (gpu_ > 0.0) {
+            std::snprintf(value, sizeof value, "%.2f", gpu_);
+            tile(m, value, "ms", "GPU time");
+        }
         std::snprintf(value, sizeof value, "%.2f", wait_);
         tile(m, value, "ms", "Limiter wait");
         std::snprintf(value, sizeof value, "%.3f", alpha_);

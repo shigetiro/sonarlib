@@ -23,12 +23,13 @@ from fontTools.ttLib import TTFont
 
 ZIP_SHA256 = "456d114d4cf5702349ae4471818e5b2705eeb304ef67591c93076328c48c123c"
 
-# The icons the overlay draws: its pages', its footer's and its controls'.
+# The icons the overlay draws: its pages', its footer's and its controls', and a PlayStation pad's face buttons.
 ICONS = [
     "activity",
     "chevron-down",
     "chevron-left",
     "chevron-right",
+    "circle",
     "copy",
     "download",
     "gamepad-2",
@@ -41,9 +42,11 @@ ICONS = [
     "shapes",
     "sliders-horizontal",
     "trash-2",
+    "triangle",
     "undo-2",
     "upload",
     "volume-2",
+    "x",
 ]
 
 KEPT = pathlib.Path(__file__).resolve().parents[2] / "third_party" / "fonts" / "lucide" / "lucide-sonar.ttf"

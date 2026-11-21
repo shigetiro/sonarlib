@@ -102,7 +102,7 @@ The kits built so far:
 - **`jsys`** records JSystem's J2D (its port, quads and lines) and `JUTResFont`'s glyphs, in runs on their pages, as core's views and frame meshes in materials of its own, the pages native textures through `formats/gx`'s texture cache, a format module it declares. It records `JFWDisplay`'s clear of the frame as a view at the EFB format's precision.
 - **`jaudio`** renders the DSP microcode JAudio drove on the host, and lays out JAudio1's banks and wave sets and jaudio_NES's audio ROM as the host's structures ([audio.md](audio.md), Kits).
 - **`dolphin_sdk`** defines the Dolphin SDK's functions under their own names for any GameCube port, on `dolphin_os`, `vi`, `pad` and `card` and on core: a port links it in place of glue of its own (D53; built by Project OSP's step 6).
-- **`card`** is the console card library's virtual memory card, each file a GCI in the save store. Its views give the game its files in the host's layout, and its store API reads and changes the cards outside a running game, for `sl-card`.
+- **`card`** is the console card library's virtual memory card, each file a GCI in the save store. Its views give the game its files in the host's layout, and its store API reads and changes the cards outside a running game, for `sl-card`. Each file's banner, C8 or RGB5A3, is decoded through `formats/gx` into its save's picture, which the overlay's Saves page shows.
 
 ## Public API conventions
 

@@ -854,3 +854,54 @@ TEST_CASE("gpu: the overlay's renderer holds the effects' textures only while fr
     f.renderer->draw(ui::UiDrawData{});
     CHECK_EQ(f.renderer->effect_texture_count(), 0u);
 }
+
+TEST_CASE("gpu: the overlay's renderer draws a kept stream again to the same pixels") {
+    // ui-5's HUD between its changes: the overlay hands the renderer the stream it drew last, its bakes done, and the
+    // window's image under it changes or not. The HUD's shape: the base blurred within its box, a panel over it, and a
+    // baked span's texture drawn in it.
+    Fixture f;
+    static Rgba first[target_h][target_w], again[target_h][target_w];
+    static uint32_t pixels[target_h][target_w];
+    for (uint32_t y = 0; y < target_h; ++y)
+        for (uint32_t x = 0; x < target_w; ++x)
+            pixels[y][x] = x < 32 ? white : 0xff000000;
+    gpu::Texture* window_image = picture(*f.device, pixels);
+
+    Stream span;
+    span.op(ui::UiOp::push_layer);
+    span.quad(20, 4, 28, 12, red, white_texture);
+    ui::UiBake bake{};
+    bake.texture = 600;
+    bake.width = bake.height = 16;
+    bake.origin[0] = origin_x + 20;
+    bake.origin[1] = origin_y + 4;
+    bake.scale = 2;
+    bake.stream = span.stream();
+
+    Stream s;
+    const float region[4] = {4, 2, 28, 14};
+    s.op(ui::UiOp::push_layer);
+    s.composite(0, 1, ui::UiBlend::replace, {blur(2)}, region);
+    s.op(ui::UiOp::pop_layer);
+    s.composite(1, 0, ui::UiBlend::blend, {}, region);
+    s.quad(4, 2, 28, 14, half_blue, white_texture);
+    s.quad(20, 4, 28, 12, white, 600);
+    ui::UiDrawData data = s.data();
+    data.bakes = &bake;
+    data.bake_count = 1;
+    f.renderer->draw(data);
+    CHECK(present(*f.device, *f.renderer, f.target, window_image, first));
+    // Kept: the same stream, its bake done, sent once more and then marked the same, which sends nothing.
+    data.bake_count = 0;
+    for (int i = 0; i < 3; ++i) {
+        data.same = i > 0;
+        f.renderer->draw(data);
+        CHECK(present(*f.device, *f.renderer, f.target, window_image, again));
+        CHECK_EQ(std::memcmp(first, again, sizeof first), 0);
+    }
+    check_pixel(again, 50, 16, {255, 0, 0, 255});     // the span's texture
+    check_pixel(again, 31, 30, {255, 255, 255, 255}); // outside, the image
+    CHECK_EQ(f.renderer->texture_count(), 2u);
+    f.renderer->texture_destroy(600);
+    f.device->release(window_image);
+}

@@ -603,7 +603,7 @@ TEST_CASE("window: a pump drains near a partition's deadline") {
     CHECK_EQ(queued_keys(), 1);
     // The overlay shown: every pump drains.
     {
-        const sonar::EventRoute route{[](const sl_ui_event&) { return 0; }, [] { return 0u; }, shown};
+        const sonar::EventRoute route{[](const sl_ui_event&) { return 0; }, [] { return 0u; }, shown, nullptr};
         sonar::set_event_route(&route);
         CHECK_EQ(sl_window_pump(), SL_OK);
         CHECK_EQ(queued_keys(), 0);
@@ -677,6 +677,10 @@ struct FakeRoute {
     uint32_t count = 0;
     bool take = false;
     uint32_t wants = 0;
+    // The pad family the window told it of with each gamepad event (ui-5's glyphs), and how often.
+    uint32_t pads = 0;
+    uint8_t pad_family = 0xff;
+    char pad_face[4] = {};
 };
 
 FakeRoute g_fake;
@@ -693,7 +697,13 @@ int fake_handle(const sl_ui_event& event) {
 
 uint32_t fake_wants() { return g_fake.wants; }
 
-constexpr sonar::EventRoute fake_route{fake_handle, fake_wants, nullptr};
+void fake_gamepad(uint8_t family, const char* face) {
+    ++g_fake.pads;
+    g_fake.pad_family = family;
+    std::memcpy(g_fake.pad_face, face, 3);
+}
+
+constexpr sonar::EventRoute fake_route{fake_handle, fake_wants, nullptr, fake_gamepad};
 
 // Installs the fake route, empty, taking nothing and wanting nothing, for a scope. The route outlives the window
 // system, so the scope takes it out again.
@@ -878,10 +888,20 @@ TEST_CASE("window: the route gets every event, translated") {
     CHECK_EQ(state.released, bound);
     CHECK_EQ(state.buttons, 0u);
 
+    CHECK_EQ(g_fake.pads, 0u); // none of those was a pad's
     REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
     CHECK_EQ(sl_window_pump(), SL_OK);
     REQUIRE_EQ(g_fake.count, 13u);
     check_routed(12, SL_UI_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, 1);
+    // With its event, the pad's family, as the platform layer read it from SDL when the pad opened.
+    CHECK_EQ(g_fake.pads, 1u);
+    const SDL_GamepadType type = SDL_GetGamepadTypeForID(pad.id);
+    const sonar::platform::PadGlyphs glyphs =
+        sonar::platform::pad_glyphs(type, SDL_GetGamepadButtonLabelForType(type, SDL_GAMEPAD_BUTTON_SOUTH),
+                                    SDL_GetGamepadButtonLabelForType(type, SDL_GAMEPAD_BUTTON_EAST),
+                                    SDL_GetGamepadButtonLabelForType(type, SDL_GAMEPAD_BUTTON_NORTH));
+    CHECK_EQ(g_fake.pad_family, static_cast<uint8_t>(glyphs.family));
+    CHECK_EQ(std::memcmp(g_fake.pad_face, glyphs.face, 3), 0);
     CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_A});
     // At a virtual pad's first axis change, SDL reports each of its axes, some more than once: the route gets
     // them all, the stick among them.
@@ -904,6 +924,35 @@ TEST_CASE("window: the route gets every event, translated") {
     detach_pad(pad);
     sl_window_destroy(window);
     sl_shutdown();
+}
+
+TEST_CASE("window: each SDL pad type maps to its family of glyphs, and an unknown one to its labels") {
+    using sonar::platform::pad_glyphs;
+    using sonar::platform::PadFamily;
+    const int a = SDL_GAMEPAD_BUTTON_LABEL_A, b = SDL_GAMEPAD_BUTTON_LABEL_B, x = SDL_GAMEPAD_BUTTON_LABEL_X,
+              y = SDL_GAMEPAD_BUTTON_LABEL_Y, cross = SDL_GAMEPAD_BUTTON_LABEL_CROSS,
+              circle = SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, triangle = SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE,
+              none = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+    const auto check = [](sonar::platform::PadGlyphs g, PadFamily family, const char* face) {
+        CHECK_EQ(static_cast<int>(g.family), static_cast<int>(family));
+        CHECK_EQ(std::memcmp(g.face, face, 3), 0);
+    };
+    for (int type : {SDL_GAMEPAD_TYPE_XBOX360, SDL_GAMEPAD_TYPE_XBOXONE})
+        check(pad_glyphs(type, a, b, y), PadFamily::xbox, "ABY");
+    for (int type : {SDL_GAMEPAD_TYPE_PS3, SDL_GAMEPAD_TYPE_PS4, SDL_GAMEPAD_TYPE_PS5})
+        check(pad_glyphs(type, cross, circle, triangle), PadFamily::playstation, "\0\0\0");
+    for (int type : {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT,
+                     SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR,
+                     SDL_GAMEPAD_TYPE_GAMECUBE})
+        check(pad_glyphs(type, b, a, x), PadFamily::nintendo, "BAX");
+    // A family's pad whose labels SDL doesn't know: the family's own letters.
+    check(pad_glyphs(SDL_GAMEPAD_TYPE_XBOXONE, none, none, none), PadFamily::xbox, "ABY");
+    check(pad_glyphs(SDL_GAMEPAD_TYPE_GAMECUBE, none, none, none), PadFamily::nintendo, "BAX");
+    // No type: the labels say which family, or none does.
+    check(pad_glyphs(SDL_GAMEPAD_TYPE_STANDARD, cross, circle, triangle), PadFamily::playstation, "\0\0\0");
+    check(pad_glyphs(SDL_GAMEPAD_TYPE_UNKNOWN, a, b, y), PadFamily::xbox, "ABY");
+    check(pad_glyphs(SDL_GAMEPAD_TYPE_STANDARD, b, a, x), PadFamily::generic, "\0\0\0");
+    check(pad_glyphs(SDL_GAMEPAD_TYPE_UNKNOWN, none, none, none), PadFamily::generic, "\0\0\0");
 }
 
 TEST_CASE("window: what the route takes goes no further, except releases") {

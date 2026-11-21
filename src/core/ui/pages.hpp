@@ -206,6 +206,9 @@ bool write_setting(Markup& markup, sl_setting setting, const char* row, bool fir
 
 // What the controls do. `fraction` is a slider's place, 0 to 1. A field's text is parsed by the setting's type and
 // clamped; false when it is not a value of it, the field then shown as before.
+// A setting's toast after its controls changed it: "Shadows on" for a switch, "Label: value" for the rest, with
+// ", at the next tick" for one that waits for it. False when the setting is not one the overlay shows.
+bool setting_notice(char* out, size_t capacity, sl_setting setting);
 void setting_toggle(sl_setting setting);
 void setting_step(sl_setting setting, int direction);
 void setting_slide(sl_setting setting, float fraction);
@@ -245,8 +248,9 @@ class StatsPage {
   public:
     static constexpr double sample_seconds = 0.25;
 
+    // hud: sonar.ui.hud is on, which its button turns off.
     void write(Markup& markup, StatsSource& source, sl_window window, const uint32_t* snap_counts, double now,
-               bool opened);
+               bool opened, bool hud);
     // After the tree is applied: the graph's points into its element.
     void after(Rml::Element* body);
 
@@ -263,7 +267,7 @@ class StatsPage {
     double next_sample_ = 0;
     bool window_ = false;
     uint32_t frames_ = 0; // records in the sample
-    double rate_ = 0, interval_ = 0, worst_interval_ = 0, cpu_ = 0, wait_ = 0, alpha_ = 0, last_interval_ = 0;
+    double rate_ = 0, interval_ = 0, worst_interval_ = 0, cpu_ = 0, gpu_ = 0, wait_ = 0, alpha_ = 0, last_interval_ = 0;
     uint64_t last_index_ = 0;
     sl_render_stats render_{};
     bool layout_valid_ = false;
@@ -310,6 +314,16 @@ class SavesPage {
     // Escape: closes the confirmation; false when there is none.
     bool cancel();
     bool confirming() const { return pending_ != Action::none; }
+    // What the last action did, for its toast, once: false when nothing is new. warn: it failed.
+    static constexpr size_t notice_size = SL_SAVE_MAX_NAME + 96;
+    bool take_notice(char (&out)[notice_size], bool& warn);
+    // The saves' pictures (docs/steps/ui-5.md): each card's <img> has the source "sl-save:<list>/<row>", made into a
+    // texture by the renderer from picture(). release is how a picture's texture is let go (Rml::ReleaseTexture):
+    // drop_pictures() lets go of those of the list shown, as the page closes and before the list is read again.
+    using Release = void (*)(const char* source);
+    void set_release(Release release) { release_ = release; }
+    bool picture(const char* source, const uint8_t*& rgba, uint32_t& width, uint32_t& height) const;
+    void drop_pictures();
 
   private:
     enum class Action : uint8_t { none, export_save, import_save, remove_save };
@@ -335,6 +349,10 @@ class SavesPage {
 
     sl_save_store store_{0};
     Row rows_[SL_UI_MAX_SAVES];
+    Vector<uint8_t> pictures_[SL_UI_MAX_SAVES]; // each row's image_rgba8, copied when the list is read
+    uint32_t list_ = 0;                         // the list's number, in its pictures' sources
+    bool pictures_shown_ = false;               // a picture of this list may have a texture
+    Release release_ = nullptr;
     uint32_t row_count_ = 0;
     bool truncated_ = false;
     int selected_ = -1;
@@ -345,6 +363,8 @@ class SavesPage {
     char import_name_[SL_SAVE_MAX_NAME + 1] = {};
     char import_path_[SL_FS_MAX_PATH] = {};
     char status_[SL_FS_MAX_PATH + 128] = {};
+    char notice_[notice_size] = {};
+    bool notice_warn_ = false;
 };
 
 } // namespace sonar::ui

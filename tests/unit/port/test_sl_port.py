@@ -718,6 +718,67 @@ class Libm(unittest.TestCase):
         self.assertIn("cannot run no-such-nm", result.stderr)
 
 
+# The fixture's SDK for sl_port.py sdk: two units, os and gx, their functions in the symbols, a header's macro on one,
+# and a game unit that calls three, one through the macro and none in its comments or strings.
+SDK_SPLITS = ("main/legacy.c:\n\t.text       start:0x80003600 end:0x80003700\n",
+              "main/legacy.c:\n\t.text       start:0x80003600 end:0x80003700\n\n"
+              "sdk/os.c:\n\t.text       start:0x80003700 end:0x80003800\n\n"
+              "sdk/gx.c:\n\t.text       start:0x80003800 end:0x80003900\n")
+SDK_SYMBOLS = ("OSReport = .text:0x80003700; // type:function size:0x40 scope:global\n"
+               "OSAllocFromHeap = .text:0x80003740; // type:function size:0x40 scope:global\n"
+               "OSUnused = .text:0x80003780; // type:function size:0x40 scope:global\n"
+               "OSLocal = .text:0x800037C0; // type:function size:0x40 scope:local\n"
+               "GXBegin = .text:0x80003800; // type:function size:0x40 scope:global\n")
+SDK_HEADER = "#define OSAlloc(size) \\\n    OSAllocFromHeap(__OSCurrHeap, (size))\n"
+SDK_CALLS = ('int calc_table[4] = {1, 2, 3, 4};\n',
+             'int calc_table[4] = {1, 2, 3, 4};\n\n'
+             '/* OSUnused, in a comment and strings only; OSLocal, local to the SDK. */\n'
+             'void calc_log(void)\n{\n    OSReport("OSUnused");\n    OSReport(\'x\');\n    OSLocal();\n'
+             '    GXBegin();\n    OSAlloc(32); // OSUnused\n}\n')
+SDK_TABLE = '\n[sdk]\nunits = ["fixture/sdk/*"]\nlater = ["*/gx"]\n'
+
+
+class Sdk(unittest.TestCase):
+    """sl_port.py sdk on the fixture port given an SDK, against glue objects the host's cc compiles."""
+
+    def glue(self, sources):
+        folder = tempfile.mkdtemp(prefix="sl_port-sdk-", dir=TMP_ROOT)
+        self.addCleanup(shutil.rmtree, folder, True)
+        paths = []
+        for name, text in sources.items():
+            source = os.path.join(folder, name + ".c")
+            write(source, text)
+            paths.append(os.path.join(folder, name + ".o"))
+            subprocess.run(["cc", "-c", "-o", paths[-1], source], check=True)
+        return paths
+
+    def test_missing_and_ok(self):
+        ws = workspace(self)
+        ws.commit("B", edits=[("config/GFXE01/splits.txt", *SDK_SPLITS), ("src/main/calc.c", *SDK_CALLS)],
+                  files={"config/GFXE01/symbols.txt": read(os.path.join(FIXTURE, "decomp/config/GFXE01/symbols.txt"))
+                         .decode() + SDK_SYMBOLS, "include/game/sdk.h": SDK_HEADER})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.edit("port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["*/REL/executor", "fixture/sdk/*"]')
+        ws.ok(self, "lock", "--repin")
+        none, report, alloc = self.glue({
+            "none": "int glue_none(void) { return 0; }\n",
+            "report": "void OSReport(const char* text) { (void)text; }\n",
+            "alloc": "void* OSAllocFromHeap(int heap, unsigned size) { (void)heap; (void)size; return (void*)0; }\n"})
+        ws.fails(self, "port.toml has no [sdk] units", "sdk", report)
+        write(ws.path("port.toml"), read(ws.path("port.toml")).decode() + SDK_TABLE)
+        result = ws.fails(self, "2 of the 2 SDK functions the game calls are not defined", "sdk", none)
+        self.assertEqual(result.stdout, "missing OSReport 2\nmissing OSAllocFromHeap 1\nok 0\n")
+        result = ws.fails(self, "1 of the 2 SDK functions the game calls are not defined", "sdk", report)
+        self.assertEqual(result.stdout, "missing OSAllocFromHeap 1\nok 1\n")
+        result = ws.ok(self, "sdk", report, alloc)
+        self.assertEqual(result.stdout, "ok 2\n")
+        ws.edit("port.toml", 'later = ["*/gx"]', 'later = []')
+        result = ws.fails(self, "1 of the 3 SDK functions", "sdk", "--nm", "nm", report, alloc)
+        self.assertEqual(result.stdout, "missing GXBegin 1\nok 2\n")
+        ws.fails(self, "cannot run no-such-nm", "sdk", "--nm", "no-such-nm", report)
+
+
 TAG_CALC_VALUE = "// sonar-override: fixture .text:0x80003100 change\n"
 
 

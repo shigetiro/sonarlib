@@ -18,6 +18,7 @@ _SCHEMA = {
                "include": [str], "resolve_flags": [str], "stand_ins": [str]},
     "units": {"replace": [str], "leave_out": [str]},
     "gate": {"command": [str]},
+    "sdk": {"units": [str], "later": [str]},
 }
 _REQUIRED = {"port": ("name", "prefix"), "decomp": ("path", "config", "configure")}
 
@@ -38,6 +39,8 @@ class Manifest:
     replace: list = field(default_factory=list)
     leave_out: list = field(default_factory=list)
     gate: list = field(default_factory=list)
+    sdk_units: list = field(default_factory=list)  # the SDK's units, by pattern, for sl_port.py sdk
+    sdk_later: list = field(default_factory=list)  # the SDK's units whose functions a later step defines
 
     @property
     def decomp(self):
@@ -119,6 +122,8 @@ def load_manifest(root):
         replace=values.get("units.replace", []),
         leave_out=values.get("units.leave_out", []),
         gate=values.get("gate.command", []),
+        sdk_units=values.get("sdk.units", []),
+        sdk_later=values.get("sdk.later", []),
     )
 
 

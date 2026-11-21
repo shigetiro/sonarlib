@@ -16,9 +16,11 @@
                              preprocess each unit the port compiles: none may reach a stand-in for the host's headers
   libm [--nm <nm>] <object>...
                              no object calls the host's math library, but fma and fmaf; it reads no port
+  sdk [--nm <nm>] <library>...
+                             each SDK function the game calls that no library or object defines, but [sdk] later's
 
 Every command takes --port <dir>, the port's root, by default the current directory. Each exits 1 with a message on
-stderr at its first failure, headers with every unit's.
+stderr at its first failure, headers with every unit's, and sdk after it prints each missing function.
 """
 
 import argparse
@@ -38,11 +40,12 @@ from slport.locate import locate  # noqa: E402
 from slport.manifest import KINDS, Tag, read_override, write_if_changed, write_lock  # noqa: E402
 from slport.port import (Port, check, entry_of, header_entry, original_header, run_configure,  # noqa: E402
                          write_lock_at_head)
+from slport.sdk import check_sdk  # noqa: E402
 from slport.update import update  # noqa: E402
 
 EXTENSIONS = {"C": ".c", "CXX": ".cpp"}
 # The commands that read the decompilation's objdiff.json or compile_commands.json, which its configure writes.
-READS_UNITS = ("check", "lock", "update", "new", "show", "status", "headers")
+READS_UNITS = ("check", "lock", "update", "new", "show", "status", "headers", "sdk")
 
 
 def command_configure(port, args):
@@ -181,6 +184,15 @@ def command_libm(args):
     print(f"sl_port: libm passed, {count} object{'' if count == 1 else 's'} calling none of the host's math library")
 
 
+def command_sdk(port, args):
+    missing, present = check_sdk(port.manifest, port.decomp, args.libraries, args.nm)
+    for name, uses in missing:
+        print(f"missing {name} {uses}")
+    print(f"ok {present}")
+    if missing:
+        raise Error(f"{len(missing)} of the {len(missing) + present} SDK functions the game calls are not defined")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -213,7 +225,10 @@ def main(argv):
     sub = commands.add_parser("libm")
     sub.add_argument("--nm", default="nm")
     sub.add_argument("objects", nargs="+", metavar="object")
-    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers", "libm"):
+    sub = commands.add_parser("sdk")
+    sub.add_argument("--nm", default="nm")
+    sub.add_argument("libraries", nargs="+", metavar="library")
+    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers", "libm", "sdk"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:

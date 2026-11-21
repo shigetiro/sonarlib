@@ -4,8 +4,9 @@
    - Two slots, 0 and 1. A card is inserted into a slot, mounted before use, and unmounted; ejecting a mounted
      card calls the detach callback given at mount.
    - Files are found by name among the game's own files: the game and maker codes given at init and the name,
-     compared byte for byte. A file of another game is reached only by directory slot, and only for reading and
-     its status, and only when it is public (SL_CARD_PERM_PUBLIC).
+     compared byte for byte; sl_memcard_set_owner gives a mounted card another game's codes, as CARDSetDiskID did.
+     A file of another game is reached only by directory slot, and only for reading and its status, and only when
+     it is public (SL_CARD_PERM_PUBLIC).
    - Results are the card library's codes, values included, so glue passes them through.
    - Every call does its work before it returns. A call without a callback returns its result. A call given one
      returns SL_MEMCARD_READY once it has started, or the error that kept it from starting without calling the
@@ -192,6 +193,14 @@ SL_API int32_t sl_memcard_unmount(uint32_t slot);
 SL_API int32_t sl_memcard_check(uint32_t slot, sl_memcard_callback callback, void* user);
 /* Formats the mounted card with the console's encoding and a new serial, removing every file. */
 SL_API int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user);
+/* The game and maker codes whose files the slot's calls find by name, create, change and delete, as the card
+   library's CARDSetDiskID set them: the init desc's, until this call, through ejects and mounts. NULL game_code or
+   maker_code takes the desc's back. Views cover only the desc's game's files, and other games' public files stay
+   readable by directory slot. SL_MEMCARD_BUSY while the slot's callback is pending. */
+SL_API int32_t sl_memcard_set_owner(uint32_t slot, const uint8_t game_code[4], const uint8_t maker_code[2]);
+/* The mounted card's serial, as its header keeps it (sl_memcard_store_new_serial), copied to `serial` when it is not
+   NULL. SL_MEMCARD_NO_CARD without a mounted card. */
+SL_API int32_t sl_memcard_get_serial(uint32_t slot, uint8_t serial[32]);
 
 /* Free bytes (free blocks times SL_CARD_BLOCK_SIZE) and free directory slots. Either may be NULL. */
 SL_API int32_t sl_memcard_free_space(uint32_t slot, uint32_t* bytes, uint32_t* files);

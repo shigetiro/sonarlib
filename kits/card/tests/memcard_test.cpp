@@ -3,6 +3,7 @@
 // card written.
 #include <sonar/base/endian.h>
 #include <sonar/card/memcard.h>
+#include <sonar/card/store.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -577,6 +578,60 @@ TEST_CASE("another game's file is reached by slot, and only read, and only when 
     CHECK_EQ(files, 125u);
     CHECK_EQ(sl_memcard_create(0, "party", SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
     CHECK_EQ(file.file_no, 0u);
+}
+
+TEST_CASE("a slot set to another game's codes finds, changes and creates that game's files") {
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    const std::vector<uint8_t> secret = foreign_gci("secret", 0, 1);
+    boot.put_section("card-a-f007", "card.gci", secret.data(), secret.size());
+    const uint8_t* other_game = reinterpret_cast<const uint8_t*>("GMPE");
+    const uint8_t* other_maker = reinterpret_cast<const uint8_t*>("8P");
+    REQUIRE_EQ(sl_memcard_set_owner(0, other_game, other_maker), SL_MEMCARD_READY); // before any card
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_open(0, "secret", &file), SL_MEMCARD_READY);
+    CHECK_EQ(file.file_no, 7u);
+    std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE, 9);
+    CHECK_EQ(sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_create(0, "theirs", SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    sl_card_dir_entry entry{};
+    REQUIRE_EQ(sl_memcard_get_entry(0, file.file_no, &entry), SL_MEMCARD_READY);
+    CHECK_EQ(std::memcmp(entry.game_code, "GMPE", 4), 0);
+    CHECK_EQ(std::memcmp(entry.maker_code, "8P", 2), 0);
+
+    // NULL takes the game's codes back: the other game's secret file is out of reach again.
+    REQUIRE_EQ(sl_memcard_set_owner(0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_open(0, "secret", nullptr), SL_MEMCARD_NO_FILE);
+    CHECK_EQ(sl_memcard_open_slot(0, 7, nullptr), SL_MEMCARD_NO_PERMISSION);
+
+    // The codes stay through a mount, as the disk ID did.
+    REQUIRE_EQ(sl_memcard_set_owner(0, other_game, other_maker), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_unmount(0), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_open(0, "secret", nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_open(1, "secret", nullptr), SL_MEMCARD_NO_CARD);
+    CHECK_EQ(sl_memcard_set_owner(2, other_game, other_maker), SL_MEMCARD_FATAL_ERROR);
+}
+
+TEST_CASE("a mounted card's serial is its header's, and a format gives it a new one") {
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    uint8_t serial[32] = {};
+    CHECK_EQ(sl_memcard_get_serial(0, serial), SL_MEMCARD_NO_CARD);
+    REQUIRE(boot.mount());
+    REQUIRE_EQ(sl_memcard_get_serial(0, serial), SL_MEMCARD_READY);
+    uint8_t expected[32] = {};
+    sl_memcard_store_new_serial("card-a", 0, expected);
+    CHECK_EQ(std::memcmp(serial, expected, sizeof serial), 0);
+    CHECK_EQ(sl_memcard_get_serial(0, nullptr), SL_MEMCARD_READY);
+
+    boot.set_seconds(5);
+    REQUIRE_EQ(sl_memcard_format(0, nullptr, nullptr), SL_MEMCARD_READY);
+    uint8_t formatted[32] = {};
+    REQUIRE_EQ(sl_memcard_get_serial(0, formatted), SL_MEMCARD_READY);
+    CHECK(std::memcmp(serial, formatted, sizeof serial) != 0);
+    CHECK_EQ(sl_memcard_get_serial(2, serial), SL_MEMCARD_FATAL_ERROR);
 }
 
 TEST_CASE("files are renamed, deleted and given graphics, entries and permissions") {

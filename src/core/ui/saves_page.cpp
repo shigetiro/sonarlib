@@ -8,10 +8,9 @@
 
 #include <sonar/base/alloc.h>
 
-#include <imgui.h>
-
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace sonar::ui {
@@ -49,8 +48,6 @@ void format_duration(char* out, size_t capacity, uint64_t ms) {
     std::snprintf(out, capacity, "%" PRIu64 ":%02" PRIu64 ":%02" PRIu64, seconds / 3600, seconds / 60 % 60,
                   seconds % 60);
 }
-
-constexpr const char confirm_title[] = "Save manager###sonar.saves.confirm";
 
 } // namespace
 
@@ -184,130 +181,235 @@ void SavesPage::perform() {
     refresh();
 }
 
-// The confirmation every action waits for.
-void SavesPage::confirm() {
-    if (open_confirm_) {
-        ImGui::OpenPopup(confirm_title);
-        open_confirm_ = false;
+void SavesPage::ask(Action action) {
+    if (action == Action::import_save) {
+        if (!import_name_[0] || !import_path_[0]) {
+            std::snprintf(status_, sizeof status_, "Name the save and the file to import it from.");
+            return;
+        }
+        copy_text(action_name_, import_name_);
+        copy_text(action_path_, import_path_);
+    } else {
+        if (selected_ < 0)
+            return;
+        copy_text(action_name_, rows_[selected_].name);
+        if (action == Action::export_save) {
+            if (!export_path_[0]) {
+                std::snprintf(status_, sizeof status_, "Name the file to export the save to.");
+                return;
+            }
+            copy_text(action_path_, export_path_);
+        } else {
+            action_path_[0] = '\0';
+        }
     }
-    if (!ImGui::BeginPopupModal(confirm_title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        return;
-    sl_file_info info{};
-    switch (pending_) {
-    case Action::none: break;
-    case Action::export_save:
-        ImGui::Text("Export save \"%s\" to \"%s\"?", action_name_, action_path_);
-        if (sl_fs_stat(action_path_, &info) == SL_OK)
-            ImGui::TextUnformatted("The file exists and will be replaced.");
-        break;
-    case Action::import_save: {
-        ImGui::Text("Import \"%s\" as save \"%s\"?", action_path_, action_name_);
-        for (uint32_t i = 0; i < row_count_; ++i)
-            if (std::strcmp(rows_[i].name, action_name_) == 0)
-                ImGui::TextUnformatted("A save with this name exists and will be replaced.");
-        break;
-    }
-    case Action::remove_save:
-        ImGui::Text("Remove save \"%s\" and its backups? This cannot be undone.", action_name_);
-        break;
-    }
-    if (ImGui::Button("Confirm")) {
-        perform();
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel") || pending_ == Action::none) {
-        pending_ = Action::none;
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndPopup();
+    pending_ = action;
 }
 
-void SavesPage::draw(bool opened) {
+bool SavesPage::cancel() {
+    if (pending_ == Action::none)
+        return false;
+    pending_ = Action::none;
+    return true;
+}
+
+void SavesPage::field(const char* name, const char* text) {
+    if (std::strcmp(name, "export") == 0)
+        copy_text(export_path_, text);
+    else if (std::strcmp(name, "import-name") == 0)
+        copy_text(import_name_, text);
+    else if (std::strcmp(name, "import-path") == 0)
+        copy_text(import_path_, text);
+}
+
+bool SavesPage::act(const char* act, const char* value) {
+    if (std::strcmp(act, "refresh") == 0) {
+        refresh();
+        return true;
+    }
+    if (std::strcmp(act, "pick") == 0) {
+        const long row = std::strtol(value, nullptr, 10);
+        if (row >= 0 && static_cast<uint32_t>(row) < row_count_)
+            select(static_cast<int>(row));
+        return true;
+    }
+    if (std::strcmp(act, "export") == 0) {
+        ask(Action::export_save);
+        return true;
+    }
+    if (std::strcmp(act, "remove") == 0) {
+        ask(Action::remove_save);
+        return true;
+    }
+    if (std::strcmp(act, "import") == 0) {
+        ask(Action::import_save);
+        return true;
+    }
+    if (std::strcmp(act, "yes") == 0) {
+        perform();
+        return true;
+    }
+    if (std::strcmp(act, "no") == 0) {
+        pending_ = Action::none;
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+// A labelled text field as a stop: Return takes the focus into it.
+void field_row(Markup& m, const char* id, const char* label, const char* field, const char* text) {
+    char input[48];
+    std::snprintf(input, sizeof input, "%s-in", id);
+    m.stop("div", id, "field-row", action_stop(StopKind::field, "", input));
+    m.raw("<span class=\"k\">");
+    m.text(label);
+    m.format("</span><input type=\"text\" class=\"field\" id=\"%s\" data-field=\"%s\" value=\"", input, field);
+    m.text(text);
+    m.raw("\"/>");
+}
+
+} // namespace
+
+void SavesPage::write(Markup& m, bool opened) {
     if (!store_.id) {
-        ImGui::TextDisabled("No save store.");
+        m.leaf("div", "sv-none", "lines");
+        m.raw("<div class=\"line\">No save store.</div>");
         return;
     }
     if (opened)
         refresh();
-    if (ImGui::Button("Refresh"))
-        refresh();
 
-    char when[128], played[96]; // wide enough for any 64-bit time, as the compiler checks
-    const ImGuiTableFlags flags =
-        ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit;
+    // The confirmation, above everything while an action waits for it.
+    if (pending_ != Action::none) {
+        m.open("div", "sv-confirm", "confirm");
+        m.leaf("p", "sv-ask", nullptr);
+        bool replaces = false;
+        sl_file_info info{};
+        switch (pending_) {
+        case Action::none: break;
+        case Action::export_save:
+            m.raw("Export save &quot;");
+            m.text(action_name_);
+            m.raw("&quot; to &quot;");
+            m.text(action_path_);
+            m.raw("&quot;?");
+            replaces = sl_fs_stat(action_path_, &info) == SL_OK;
+            break;
+        case Action::import_save:
+            m.raw("Import &quot;");
+            m.text(action_path_);
+            m.raw("&quot; as save &quot;");
+            m.text(action_name_);
+            m.raw("&quot;?");
+            for (uint32_t i = 0; i < row_count_; ++i)
+                replaces = replaces || std::strcmp(rows_[i].name, action_name_) == 0;
+            break;
+        case Action::remove_save:
+            m.raw("Remove save &quot;");
+            m.text(action_name_);
+            m.raw("&quot; and its backups? This cannot be undone.");
+            break;
+        }
+        if (replaces) {
+            m.leaf("p", "sv-warn", "warn");
+            m.raw(pending_ == Action::export_save ? "The file exists and will be replaced."
+                                                  : "A save with this name exists and will be replaced.");
+        }
+        m.open("div", "sv-confirm-btns", "btns");
+        m.stop("div", "sv-yes", pending_ == Action::remove_save ? "btn danger" : "btn primary",
+               action_stop(StopKind::button, "yes", nullptr));
+        m.raw(pending_ == Action::export_save ? "Export" : pending_ == Action::import_save ? "Import" : "Remove");
+        m.stop("div", "sv-no", "btn", action_stop(StopKind::button, "no", nullptr));
+        m.raw("Cancel");
+        m.close();
+        m.close();
+    }
+
+    // The saves.
+    m.open("div", "sv-list", "section");
+    m.leaf("h2", nullptr, nullptr);
+    m.raw("Saves");
+    char when[128], played[96], id[24], value[16]; // wide enough for any 64-bit time, as the compiler checks
     if (row_count_ == 0) {
-        ImGui::TextDisabled("No saves.");
-    } else if (ImGui::BeginTable("saves", 5, flags)) {
-        ImGui::TableSetupColumn("Save");
-        ImGui::TableSetupColumn("Saved");
-        ImGui::TableSetupColumn("Play time");
-        ImGui::TableSetupColumn("Build");
-        ImGui::TableSetupColumn("Mods");
-        ImGui::TableHeadersRow();
+        m.leaf("div", "sv-empty", "lines");
+        m.raw("<div class=\"line\">No saves.</div>");
+    } else {
+        m.open("div", "sv-box", "box");
+        m.open("table", "sv-table", "t");
+        m.leaf("tr", "sv-head", nullptr);
+        m.raw("<th>Save</th><th>Saved</th><th class=\"n\">Play time</th><th>Build</th><th class=\"n\">Mods</th>");
         for (uint32_t i = 0; i < row_count_; ++i) {
             const Row& row = rows_[i];
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            if (ImGui::Selectable(row.name, selected_ == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns))
-                select(static_cast<int>(i));
-            ImGui::TableNextColumn();
+            std::snprintf(id, sizeof id, "sv-r%u", i);
+            std::snprintf(value, sizeof value, "%u", i);
+            m.stop("tr", id, selected_ == static_cast<int>(i) ? "pick sel" : "pick",
+                   action_stop(StopKind::button, "pick", value));
+            m.raw("<td>");
+            m.text(row.name);
+            m.raw("</td>");
             if (row.load != SL_OK) {
-                ImGui::TextDisabled("unreadable: %s", sl_result_string(row.load));
+                m.format("<td class=\"dim\">unreadable: %s</td><td></td><td></td><td></td>",
+                         sl_result_string(row.load));
                 continue;
             }
             format_time(when, sizeof when, row.saved_at_unix_ms);
-            ImGui::TextUnformatted(when);
-            ImGui::TableNextColumn();
             format_duration(played, sizeof played, row.play_time_ms);
-            ImGui::TextUnformatted(played);
-            ImGui::TableNextColumn();
-            ImGui::Text("%s%s%s", row.port_id, row.port_id[0] && row.build[0] ? " " : "", row.build);
-            ImGui::TableNextColumn();
-            ImGui::Text("%u", row.mod_count);
+            m.format("<td class=\"m\">%s</td><td class=\"n\">%s</td><td class=\"m\">", when, played);
+            m.text(row.port_id);
+            m.raw(row.port_id[0] && row.build[0] ? " " : "");
+            m.text(row.build);
+            m.format("</td><td class=\"n\">%u</td>", row.mod_count);
         }
-        ImGui::EndTable();
+        m.close();
+        m.close();
     }
-    if (truncated_)
-        ImGui::TextDisabled("Only the first %d saves are listed.", SL_UI_MAX_SAVES);
+    if (truncated_) {
+        m.leaf("div", "sv-truncated", "lines");
+        m.format("<div class=\"line\">Only the first %d saves are listed.</div>", SL_UI_MAX_SAVES);
+    }
+    m.open("div", "sv-list-btns", "btns");
+    m.stop("div", "sv-refresh", "btn small", action_stop(StopKind::button, "refresh", nullptr));
+    m.raw("Refresh");
+    m.close();
+    m.close();
 
+    // The save selected.
     if (selected_ >= 0) {
         const Row& row = rows_[selected_];
-        ImGui::SeparatorText("Selected save");
-        ImGui::Text("\"%s\"", row.name);
-        if (row.image_width && row.image_height) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%ux%u image)", row.image_width, row.image_height);
-        }
-        ImGui::InputText("File###sonar.saves.export_path", export_path_, sizeof export_path_);
-        if (ImGui::Button("Export")) {
-            pending_ = Action::export_save;
-            copy_text(action_name_, row.name);
-            copy_text(action_path_, export_path_);
-            open_confirm_ = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Remove")) {
-            pending_ = Action::remove_save;
-            copy_text(action_name_, row.name);
-            action_path_[0] = '\0';
-            open_confirm_ = true;
-        }
+        m.open("div", "sv-selected", "section");
+        m.leaf("h2", nullptr, nullptr);
+        m.raw("Selected save: ");
+        m.text(row.name);
+        if (row.image_width && row.image_height)
+            m.format(" <span class=\"dim\">(%ux%u image)</span>", row.image_width, row.image_height);
+        field_row(m, "sv-export", "File", "export", export_path_);
+        m.open("div", "sv-selected-btns", "btns");
+        m.stop("div", "sv-export-btn", "btn", action_stop(StopKind::button, "export", nullptr));
+        m.raw("Export");
+        m.stop("div", "sv-remove-btn", "btn danger", action_stop(StopKind::button, "remove", nullptr));
+        m.raw("Remove");
+        m.close();
+        m.close();
     }
 
-    ImGui::SeparatorText("Import");
-    ImGui::InputText("Save name###sonar.saves.import_name", import_name_, sizeof import_name_);
-    ImGui::InputText("From file###sonar.saves.import_path", import_path_, sizeof import_path_);
-    if (ImGui::Button("Import") && import_name_[0] && import_path_[0]) {
-        pending_ = Action::import_save;
-        copy_text(action_name_, import_name_);
-        copy_text(action_path_, import_path_);
-        open_confirm_ = true;
-    }
+    // Import.
+    m.open("div", "sv-import", "section");
+    m.leaf("h2", nullptr, nullptr);
+    m.raw("Import");
+    field_row(m, "sv-import-name", "Save name", "import-name", import_name_);
+    field_row(m, "sv-import-path", "From file", "import-path", import_path_);
+    m.open("div", "sv-import-btns", "btns");
+    m.stop("div", "sv-import-btn", "btn", action_stop(StopKind::button, "import", nullptr));
+    m.raw("Import");
+    m.close();
+    m.close();
 
-    confirm();
-    if (status_[0])
-        ImGui::TextWrapped("%s", status_);
+    if (status_[0]) {
+        m.leaf("div", "sv-status", "statusline");
+        m.text(status_);
+    }
 }
 
 } // namespace sonar::ui

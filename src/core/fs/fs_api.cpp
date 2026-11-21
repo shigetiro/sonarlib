@@ -5,6 +5,7 @@
 
 #include <sonar/fs.h>
 
+#include <atomic>
 #include <shared_mutex>
 
 using namespace sonar;
@@ -26,6 +27,8 @@ struct SaveRegistry {
         saves.for_each([](uint32_t, LoadedSave*& save) { mem_delete(save); });
     }
 };
+
+std::atomic<uint64_t> opens{0}; // sl_fs_open's calls
 
 SaveRegistry& registry() {
     static SaveRegistry instance;
@@ -49,6 +52,9 @@ sl_result with_save(sl_save handle, Fn&& fn) {
 }
 
 } // namespace
+
+uint64_t fs::open_count() { return opens.load(std::memory_order_relaxed); }
+
 } // namespace sonar
 
 extern "C" {
@@ -85,6 +91,7 @@ sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out) { return global_
 sl_result sl_fs_unmount(sl_mount mount) { return global_file_system().unmount(mount); }
 
 sl_result sl_fs_open(const char* path, uint32_t flags, sl_file* out) {
+    opens.fetch_add(1, std::memory_order_relaxed);
     return global_file_system().open(path, flags, out);
 }
 sl_result sl_fs_close(sl_file file) { return global_file_system().close(file); }

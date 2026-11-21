@@ -1,0 +1,33 @@
+<!-- The overlay's sheet (docs/steps/ui-1.md, The design): the rail, the page, the details and the footer. Built into
+     the library (src/core/ui/embedded.hpp); the overlay puts overlay.rcss in the head and fills the elements by
+     their ids each frame it shows. -->
+<rml>
+<head>
+<title>sonarlib</title>
+</head>
+<body>
+<div id="sheet">
+  <div id="rail">
+    <div id="brand"><div class="mark" id="brand-mark"></div><div><div class="name" id="brand-name"></div><div class="sub">Overlay</div></div></div>
+    <div id="rail-pages"></div>
+    <div id="version"></div>
+  </div>
+  <div id="main">
+    <div id="cols">
+      <div id="page">
+        <div id="page-head"><div id="page-title"></div><div id="page-lede"></div></div>
+        <div id="page-body"></div>
+      </div>
+      <div id="details"></div>
+    </div>
+    <div id="foot">
+      <div id="undo" class="btn" data-act="undo"></div>
+      <div id="reset" class="btn" data-act="reset"></div>
+      <div id="status"></div>
+      <div id="hints"></div>
+    </div>
+  </div>
+</div>
+<div id="popup" class="hidden"></div>
+</body>
+</rml>

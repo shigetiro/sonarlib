@@ -6,6 +6,8 @@
 #include <sonar/fs.h>
 
 #include <atomic>
+#include <cinttypes>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -176,6 +178,33 @@ bool settings_default_int(sl_setting setting, int64_t* out) {
         !settings.fallback(setting.id, value))
         return false;
     *out = value.i;
+    return true;
+}
+
+bool settings_default_text(sl_setting setting, char* out, size_t capacity) {
+    if (capacity)
+        out[0] = '\0';
+    if (!sl_is_initialized() || !capacity)
+        return false;
+    std::lock_guard lock(state().mutex);
+    const Settings& settings = state().settings;
+    Settings::Value value;
+    if (!settings.fallback(setting.id, value))
+        return false;
+    switch (settings.type(setting.id)) {
+    case SL_SETTING_BOOL: std::snprintf(out, capacity, "%s", value.i ? "On" : "Off"); break;
+    case SL_SETTING_INT: std::snprintf(out, capacity, "%" PRId64, value.i); break;
+    case SL_SETTING_FLOAT: std::snprintf(out, capacity, "%g", value.f); break;
+    case SL_SETTING_CHOICE: {
+        const char* name = settings.choice_name(setting.id, static_cast<uint32_t>(value.i));
+        std::snprintf(out, capacity, "%s", name ? name : "");
+        break;
+    }
+    case SL_SETTING_STRING:
+        std::snprintf(out, capacity, "\"%.*s\"", static_cast<int>(value.s.size()), value.s.data());
+        break;
+    default: return false;
+    }
     return true;
 }
 

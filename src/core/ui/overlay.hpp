@@ -1,15 +1,18 @@
-// The overlay (include/sonar/ui.h): one ImGui context, its pages, input and output.
+// The overlay (include/sonar/ui.h, docs/steps/ui-1.md): one RmlUi context holding the sheet, its pages, input and
+// output.
 //
-// Input. Events are queued in ImGui while the overlay shows and ignored while it is hidden, apart from the toggle
-// key, the modifiers' state and the pointer's position. Showing the overlay drops whatever ImGui still holds from
-// the last time it showed, so a key released while hidden is never stuck down.
+// The sheet. One document, built into the library (ui/rml), holds the rail, the page, the details and the footer.
+// Each frame it shows, the rail and the page's body are written as markup (ui/pages.hpp) and handed to RmlUi where
+// they changed; the sheet's other elements are set only when their text changes.
 //
-// Frames. A frame while shown runs ImGui's frame: the window with a tab per page, then ImGui's render, then the
-// textures' requests and the flattened geometry for the renderer (ui/draw.hpp). A frame while hidden hands the
-// renderer empty geometry and leaves ImGui alone.
+// Input. While shown, keys, buttons and the gamepad move the overlay's own focus between the page's stops, and
+// change or act on the one focused; a text field with RmlUi's focus takes the keys and text itself. The mouse goes
+// to RmlUi, its moves gathered until the next click, wheel or frame. While hidden only the toggle key, the
+// modifiers' state and the pointer's position are followed, and RmlUi is not called.
 //
-// Memory. ImGui allocates through sl_mem. Its buffers and the overlay's own reach their size within the first
-// frames each page shows, after which a frame allocates nothing; the save manager allocates when it refreshes.
+// Frames. A frame while shown writes the pages, updates RmlUi's context and renders it into the draw data
+// (ui/rml_render.hpp); a frame while hidden hands the renderer empty geometry and leaves RmlUi alone, allocating
+// nothing.
 //
 // Classes. The Classes page wants the scene's classes found (render/classes.hpp) only while it shows: from the
 // first frame it draws until the first it does not, the overlay is hidden or the overlay stops.
@@ -19,18 +22,29 @@
 
 #include "ui/draw.hpp"
 #include "ui/pages.hpp"
+#include "ui/rml_render.hpp"
+#include "ui/rml_system.hpp"
 #include "ui/stats.hpp"
 
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/ui_imgui.hpp>
 
 #include <cstdint>
 
-struct ImGuiContext;
-struct ImTextureData;
+namespace Rml {
+class Context;
+class Element;
+class ElementDocument;
+} // namespace Rml
 
 namespace sonar::ui {
+
+// What a test reads of an element of the sheet: its border box in viewport units and its text.
+struct ElementView {
+    float x = 0, y = 0, width = 0, height = 0;
+    char text[256] = {};
+    char cls[128] = {}; // its classes
+};
 
 class Overlay {
   public:
@@ -48,21 +62,31 @@ class Overlay {
     sl_result frame(const sl_ui_frame_desc& desc);
 
     sl_result add_page(const sl_ui_page_desc& desc, sl_ui_page* out);
-    sl_result add_custom_page(const sl_ui_custom_page_desc& desc, sl_ui_page* out);
     sl_result remove_page(sl_ui_page page);
     sl_ui_page find_page(const char* title) const;
     sl_result select_page(sl_ui_page page);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
 
-    void set_renderer(Renderer* renderer);
-    Renderer* renderer() const { return renderer_; }
+    void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
+    Renderer* renderer() const { return render_.renderer(); }
     void set_stats_source(StatsSource* source) { stats_ = source ? source : &live_stats(); }
     // Replaces the Classes page's source, the old one no longer wanting classes; nullptr restores the live one.
     void set_classes_source(ClassesSource* source);
     const UiDrawData& draw_data() const { return draw_; }
 
+    // ---- What tests read ----
+    bool find_element(const char* id, ElementView& out);
+    uint64_t updates() const { return updates_; } // RmlUi's context updated and rendered
+    const char* clipboard() const { return system_.clipboard(); }
+    const RmlRender& render() const { return render_; }
+    uint32_t file_opens() const { return files_.opens(); }
+
   private:
-    enum class Kind : uint8_t { settings, stats, classes, saves, items, custom };
+    // The rail's groups' order: the Game group (layout, other), the port's (items, saves), Developer (stats,
+    // classes).
+    enum class Kind : uint8_t { layout, other, items, saves, stats, classes };
+    enum class Nav : uint8_t { up, down, left, right, accept, back, prev_page, next_page, undo };
+    enum class Device : uint8_t { keyboard, gamepad };
 
     struct Item {
         sl_ui_item_type type = SL_UI_ITEM_TEXT;
@@ -74,43 +98,113 @@ class Overlay {
     struct Page {
         uint32_t id = 0;
         Kind kind = Kind::items;
+        uint32_t layout = 0; // Kind::layout: its index in layout_pages()
         char title[SL_UI_MAX_TITLE] = {};
         Vector<Item> items;
-        void (*draw)(void* user) = nullptr;
-        void* user = nullptr;
         uint64_t drawn_frame = UINT64_MAX; // the frame this page last showed
+    };
+
+    // An element of the sheet whose markup is set when it changes.
+    struct Text {
+        Rml::Element* element = nullptr;
+        String last;
+        bool set = false;
+        void apply(std::string_view markup);
     };
 
     sl_result add(Kind kind, const char* title, Page** out);
     Page* find(uint32_t id) const;
-    void build(const sl_ui_frame_desc& desc);
-    void draw_page(Page& page);
-    void feed_modifiers();
-    void update_textures();
-    void send_texture(ImTextureData& texture, bool whole);
-    void destroy_textures();
-    bool flatten();
-    void want_classes(bool on);
-    static const char* get_clipboard(ImGuiContext* context);
-    static void set_clipboard(ImGuiContext* context, const char* text);
 
-    ImGuiContext* context_ = nullptr;
+    // The pages.
+    void refresh_settings();
+    bool page_shown(Page& page);
+    template <typename Fn>
+    void for_each_setting(Page& page, Fn&& fn);
+    uint32_t page_changes(Page& page);
+    void order_pages();
+    Page* current_page();
+    bool build(); // false when out of memory
+    bool write_rail();
+    bool write_body(Page& page, bool opened);
+    void write_items(Page& page);
+    bool write_sheet(Page& page);
+    void reset_page(Page& page);
+
+    // Input.
+    int key(uint32_t usage, bool down);
+    void nav(Nav nav);
+    void move_focus(int delta);
+    void change_focused(int direction);
+    void accept_focused();
+    void act(const char* act, const char* value);
+    bool page_act(const char* act, const char* value);
+    void click();
+    void flush_mouse();
+    void update_want_mouse();
+    void drag_to();
+    int modifiers() const;
+    void gamepad_axis(uint32_t axis, float value);
+
+    // Text fields.
+    bool editing() const { return editing_[0] != '\0'; }
+    Rml::Element* edited();
+    void begin_edit(Rml::Element* input);
+    void end_edit(bool commit);
+    void focus_field(const Stop& stop);
+
+    // The select's list.
+    void open_popup(const char* row);
+    void close_popup();
+    void write_popup();
+    void pick(uint32_t choice);
+
+    void want_classes(bool on);
+
     uint32_t toggle_key_ = 0; // 0: none
     bool visible_ = false;
     bool building_ = false;  // inside frame(): pages cannot change
     uint32_t modifiers_ = 0; // held modifier keys, a bit per HID usage 224-231
     float mouse_x_ = 0, mouse_y_ = 0;
     bool mouse_known_ = false;
-    bool want_mouse_ = false; // as of the last frame
+    bool mouse_moved_ = false; // a move RmlUi was not given yet
+    bool want_mouse_ = false;
+    float sheet_box_[4] = {}; // the sheet's border box as of the last frame, viewport units
+    float scale_ = 1;         // pixels per viewport unit, as of the last frame
+    Device device_ = Device::keyboard;
+    uint8_t stick_held_ = 0; // the left stick's directions held: 1 left, 2 right, 4 up, 8 down
 
     Page* pages_[SL_UI_MAX_PAGES] = {};
     uint32_t page_count_ = 0;
     uint32_t next_page_id_ = 1;
     uint32_t select_request_ = 0;
+    uint32_t current_id_ = 0;
+    Page* shown_[SL_UI_MAX_PAGES] = {}; // the rail's pages, in its order
+    uint32_t shown_count_ = 0;
     uint64_t frame_ = 0;
+    uint64_t updates_ = 0;
 
-    SettingWidgets widgets_;
-    SettingsPage settings_page_;
+    // The settings the layout and Other show, looked up again when a setting registers.
+    uint32_t settings_seen_ = UINT32_MAX;
+    Vector<sl_setting> layout_settings_; // each layout page's keys in order, as found (0: not registered)
+    Vector<OtherSetting> other_;
+
+    // The focus: the stop by id, and its index in the frame before.
+    char focus_id_[sizeof Stop::id] = {};
+    int focus_index_ = 0;
+    bool scroll_focus_ = false; // the focus moved by keys: shown in the page
+
+    // A text field edited, by its element's id, and its text when the edit began.
+    char editing_[64] = {};
+    Rml::String edit_start_;
+    // The slider dragged: its row and setting.
+    char drag_row_[sizeof Stop::id] = {};
+    uint32_t drag_setting_ = 0;
+    // The select's list: its row, setting and the choice with the focus.
+    char popup_row_[sizeof Stop::id] = {};
+    uint32_t popup_setting_ = 0;
+    uint32_t popup_focus_ = 0;
+    bool popup_dirty_ = false;
+
     StatsPage stats_page_;
     ClassesPage classes_page_;
     SavesPage saves_page_;
@@ -118,16 +212,37 @@ class Overlay {
     ClassesSource* classes_ = &live_classes();
     bool classes_wanted_ = false; // classes_ was told the page wants classes
     bool classes_shown_ = false;  // the Classes page showed in this frame's build
-    char clipboard_[1024] = {};   // the text copied or pasted last, cut to fit
     sl_window window_{0};
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
     bool has_snaps_ = false;
+    Snapshot snapshot_;
 
-    Renderer* renderer_ = nullptr;
-    uint64_t next_texture_id_ = 1;
-    Vector<UiVertex> vertices_;
-    Vector<uint16_t> indices_;
-    Vector<UiCommand> commands_;
+    // RmlUi: its interfaces outlive its state, which ~Overlay shuts down first.
+    RmlSystem system_;
+    RmlFiles files_;
+    RmlRender render_;
+    bool rml_ = false; // Rml::Initialise succeeded
+    Rml::Context* context_ = nullptr;
+    Rml::ElementDocument* document_ = nullptr;
+    Rml::Element* body_element_ = nullptr;
+    Rml::Element* rail_element_ = nullptr;
+    Rml::Element* popup_element_ = nullptr;
+    Rml::Element* sheet_element_ = nullptr;
+    Rml::Element* page_element_ = nullptr;
+    Rml::Element* undo_element_ = nullptr;
+    Rml::Element* reset_element_ = nullptr;
+    Rml::Element* details_element_ = nullptr;
+    bool details_shown_ = true;
+    uint32_t width_px_ = 0, height_px_ = 0;
+    float dp_ = 0;
+
+    Markup body_;
+    Markup rail_;
+    uint32_t body_page_ = 0; // the page body_ last held
+    Text title_, lede_, details_, status_, hints_;
+    String undo_class_, reset_class_; // the footer's buttons' classes as last set
+    String scratch_;
+
     UiDrawData draw_;
 };
 

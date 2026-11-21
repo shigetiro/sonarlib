@@ -21,10 +21,6 @@
 
 #include <stdio.h>
 
-#if PACKAGE_TEST_UI
-int package_test_ui_page(void);
-#endif
-
 static int read_nothing(void* user, uint64_t offset, void* buffer, size_t size) {
     (void)user;
     (void)offset;
@@ -88,9 +84,6 @@ int main(void) {
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;
-#if PACKAGE_TEST_UI
-    failed = failed || package_test_ui_page() != 0;
-#endif
     sl_gxf_destroy(gxf);
     sl_shutdown();
     if (failed)

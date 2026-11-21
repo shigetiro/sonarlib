@@ -1,18 +1,19 @@
-// The overlay's output (include/sonar/ui.h): what a GPU renderer draws, independent of ImGui's headers and of the
+// The overlay's output (include/sonar/ui.h): what a GPU renderer draws, independent of RmlUi's headers and of the
 // render module's sink. A renderer implements ui::Renderer and is attached with ui_set_renderer (ui/ui.hpp).
 //
 // Geometry. Each frame the overlay hands over one vertex array, one 16-bit index array and a list of commands.
 // A command draws index_count indices from first_index, each added to vertex_offset, as triangles with the
 // texture `texture`, scissored to `clip` (x0, y0, x1, y1 in viewport units, relative to display_pos; multiply by
 // framebuffer_scale for pixels). Vertex positions are viewport units, y down, with display_pos at the top left
-// corner; uv is normalized, color is RGBA8 (red in the low byte), not premultiplied: blend with source alpha.
+// corner; uv is normalized; color is RGBA8 (red in the low byte) premultiplied by alpha, as the textures are: blend
+// with one and one minus source alpha.
 //
 // Textures. The overlay owns its textures' pixels; the renderer keeps GPU copies, by id. texture_update creates a
 // texture the first time it sees an id and otherwise rewrites the rectangle given; texture_destroy forgets one.
-// The font atlas is one such texture, rasterized on demand from ImGui's embedded default font as new glyphs are
-// needed, so it changes (a texture_update with a higher generation) and may be replaced by a larger one (a new id,
-// then the old id destroyed). Nothing is read from files. Both calls may come while the GPU still reads the texture
-// for a submitted frame: a GPU renderer defers the release, and orders the upload after those reads.
+// RmlUi's glyphs are such textures, rasterized from the faces built into the library as new glyphs are needed, so
+// one changes (a texture_update with a higher generation) or a new one is made, and RmlUi's releases destroy them.
+// Nothing is read from files. Both calls may come while the GPU still reads the texture for a submitted frame: a GPU
+// renderer defers the release, and orders the upload after those reads.
 #pragma once
 
 #include <cstddef>

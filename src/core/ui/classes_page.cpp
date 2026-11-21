@@ -1,10 +1,12 @@
 // The Classes page and its live source.
 #include "ui/pages.hpp"
 
-#include <imgui.h>
+#include "ui/rml_system.hpp"
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace sonar::ui {
@@ -60,102 +62,136 @@ ClassesSource& live_classes() {
     return source;
 }
 
-void ClassesPage::draw(ClassesSource& source) {
+void ClassesPage::write(Markup& m, ClassesSource& source) {
     ClassesSummary& s = summary_;
+    got_ = 0;
     if (!source.summary(s)) {
-        ImGui::TextDisabled("Classing the next frame.");
+        m.leaf("div", "cl-wait", "lines");
+        m.raw("<div class=\"line\">Classing the next frame.</div>");
         return;
     }
+    if (first_ >= s.row_count)
+        first_ = s.row_count ? (s.row_count - 1) / chunk * chunk : 0;
 
-    ImGui::Text("Frame %" PRIu64 ": %u draws", s.serial, s.row_count);
+    // Each class's draws, and its switch.
+    m.open("div", "cl-classes", "section");
+    m.leaf("h2", nullptr, nullptr);
+    m.format("Frame %" PRIu64 ": %u draws", s.serial, s.row_count);
+    m.open("div", "cl-classes-box", "box");
+    m.open("table", "cl-counts", "t");
+    m.leaf("tr", "cl-counts-head", nullptr);
+    m.raw("<th>Class</th><th class=\"n\">Draws</th><th>Hide</th>");
     const uint32_t hidden = source.hidden();
-    if (ImGui::BeginTable("counts", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("Class");
-        ImGui::TableSetupColumn("Draws");
-        ImGui::TableSetupColumn("Hide");
-        ImGui::TableHeadersRow();
-        for (uint32_t cls = 0; cls < render::class_count; ++cls) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(render::class_name(cls));
-            ImGui::TableNextColumn();
-            ImGui::Text("%u", s.counts[cls]);
-            ImGui::TableNextColumn();
-            if (cls == SL_DRAW_CLASS_UNKNOWN)
-                continue; // never hidden
-            ImGui::PushID(static_cast<int>(cls));
-            bool hide = (hidden >> cls) & 1u;
-            if (ImGui::Checkbox("##hide", &hide))
-                source.set_hidden(hide ? hidden | (1u << cls) : hidden & ~(1u << cls));
-            ImGui::PopID();
+    char id[24], value[16];
+    for (uint32_t cls = 0; cls < render::class_count; ++cls) {
+        std::snprintf(id, sizeof id, "cl-c%u", cls);
+        const bool hides = cls != SL_DRAW_CLASS_UNKNOWN; // never hidden
+        if (hides) {
+            std::snprintf(value, sizeof value, "%u", cls);
+            m.stop("tr", id, nullptr, action_stop(StopKind::toggle, "hide", value));
+        } else {
+            m.leaf("tr", id, nullptr);
         }
-        ImGui::EndTable();
+        m.raw("<td>");
+        m.text(render::class_name(cls));
+        m.format("</td><td class=\"n\">%u</td><td class=\"n\">", s.counts[cls]);
+        if (hides)
+            m.format("<div class=\"switch%s\" id=\"cl-sw%u\"><div class=\"knob\"></div></div>",
+                     (hidden >> cls) & 1u ? " on" : "", cls);
+        m.raw("</td>");
     }
-    ImGui::Text("Classed without a shape: %u; textures with no name: %u", s.unshaped, s.unnamed);
-    ImGui::Text("Rules: %u loaded, %u bad lines%s", s.rules, s.bad_lines, s.loading ? ", loading" : "");
-    ImGui::SameLine();
-    if (ImGui::Button("Reload"))
-        source.reload();
+    m.close();
+    m.close();
+    m.leaf("div", "cl-counts-lines", "lines");
+    m.format("<div class=\"line\">Classed without a shape: %u; textures with no name: %u</div>", s.unshaped, s.unnamed);
+    m.format("<div class=\"line\">Rules: %u loaded, %u bad lines%s</div>", s.rules, s.bad_lines,
+             s.loading ? ", loading" : "");
+    m.stop("div", "cl-reload", "btn small", action_stop(StopKind::button, "reload", nullptr));
+    m.raw("Reload");
+    m.close();
 
-    ImGui::SeparatorText("Draws");
-    constexpr ImGuiTableFlags flags =
-        ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_SizingFixedFit;
-    const float line = ImGui::GetTextLineHeightWithSpacing();
-    const float height = std::max(ImGui::GetContentRegionAvail().y, line * 8.0f);
-    if (!ImGui::BeginTable("draws", 7, flags, ImVec2(0.0f, height)))
-        return;
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Draw");
-    ImGui::TableSetupColumn("View");
-    ImGui::TableSetupColumn("Class");
-    ImGui::TableSetupColumn("Reason");
-    ImGui::TableSetupColumn("Flags");
-    ImGui::TableSetupColumn("Texture");
-    ImGui::TableSetupColumn("Rule");
-    ImGui::TableHeadersRow();
-    // Only the rows shown are copied, a chunk at a time: a frame of thousands of draws costs the rows on screen.
-    ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(s.row_count));
-    while (clipper.Step()) {
-        for (uint32_t first = static_cast<uint32_t>(clipper.DisplayStart);
-             first < static_cast<uint32_t>(clipper.DisplayEnd); first += chunk) {
-            const uint32_t want = std::min(chunk, static_cast<uint32_t>(clipper.DisplayEnd) - first);
-            const uint32_t got = source.rows(first, want, rows_);
-            for (uint32_t i = 0; i < want; ++i) {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                if (i >= got) { // a newer frame has fewer draws
-                    ImGui::TextDisabled("-");
-                    continue;
-                }
-                const render::ClassesRow& row = rows_[i];
-                ImGui::Text("%u", row.draw);
-                ImGui::TableNextColumn();
-                ImGui::Text("%u", row.view);
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(render::class_name(row.cls));
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(render::class_reason_name(row.reason));
-                ImGui::TableNextColumn();
-                render::class_flags_text(row.flags, flags_);
-                ImGui::TextUnformatted(flags_);
-                ImGui::TableNextColumn();
-                if (row.name[0]) {
-                    ImGui::PushID(static_cast<int>(first + i));
-                    if (ImGui::SmallButton("Copy"))
-                        ImGui::SetClipboardText(row.name);
-                    ImGui::PopID();
-                    ImGui::SameLine();
-                    ImGui::TextUnformatted(row.name);
-                } else {
-                    ImGui::TextDisabled("-");
-                }
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(row.rule[0] ? row.rule : "-");
-            }
+    // The frame's draws, a chunk at a time: only the rows shown are copied.
+    m.open("div", "cl-draws", "section");
+    m.leaf("h2", nullptr, nullptr);
+    m.raw("Draws");
+    m.open("div", "cl-draws-box", "box");
+    m.open("table", "cl-rows", "t");
+    m.leaf("tr", "cl-rows-head", nullptr);
+    m.raw("<th class=\"n\">Draw</th><th class=\"n\">View</th><th>Class</th><th>Reason</th><th>Flags</th>"
+          "<th>Texture</th><th>Rule</th>");
+    const uint32_t want = s.row_count > first_ ? std::min(chunk, s.row_count - first_) : 0;
+    got_ = want ? source.rows(first_, want, rows_) : 0;
+    for (uint32_t i = 0; i < got_; ++i) {
+        const render::ClassesRow& row = rows_[i];
+        std::snprintf(id, sizeof id, "cl-d%u", i);
+        if (row.name[0]) {
+            std::snprintf(value, sizeof value, "%u", first_ + i);
+            m.stop("tr", id, nullptr, action_stop(StopKind::button, "copy", value));
+        } else {
+            m.leaf("tr", id, nullptr);
         }
+        render::class_flags_text(row.flags, flags_);
+        m.format("<td class=\"n\">%u</td><td class=\"n\">%u</td><td>%s</td><td>%s</td><td class=\"dim\">", row.draw,
+                 row.view, render::class_name(row.cls), render::class_reason_name(row.reason));
+        m.text(flags_);
+        m.raw("</td>");
+        if (row.name[0]) {
+            m.raw("<td class=\"m\">");
+            m.text(row.name);
+            m.format(" <span class=\"btn small\" id=\"cl-copy%u\" data-act=\"copy\" data-v=\"%u\">Copy</span></td>", i,
+                     first_ + i);
+        } else {
+            m.raw("<td class=\"dim\">-</td>");
+        }
+        m.raw("<td>");
+        m.text(row.rule[0] ? row.rule : "-");
+        m.raw("</td>");
     }
-    ImGui::EndTable();
+    m.close();
+    m.close();
+    m.open("div", "cl-pager", "pager");
+    m.stop("div", "cl-prev", first_ > 0 ? "btn small" : "btn small off",
+           action_stop(StopKind::button, "prev", nullptr));
+    m.raw("Previous");
+    m.stop("div", "cl-next", first_ + chunk < s.row_count ? "btn small" : "btn small off",
+           action_stop(StopKind::button, "next", nullptr));
+    m.raw("Next");
+    m.leaf("span", "cl-range", "range");
+    if (got_)
+        m.format("rows %u&#x2013;%u of %u", first_ + 1, first_ + got_, s.row_count);
+    else
+        m.raw("No draws");
+    m.close();
+    m.close();
+}
+
+bool ClassesPage::act(const char* act, const char* value, ClassesSource& source, RmlSystem& system) {
+    if (std::strcmp(act, "hide") == 0) {
+        const uint32_t cls = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+        if (cls < render::class_count && cls != SL_DRAW_CLASS_UNKNOWN)
+            source.set_hidden(source.hidden() ^ (1u << cls));
+        return true;
+    }
+    if (std::strcmp(act, "reload") == 0) {
+        source.reload();
+        return true;
+    }
+    if (std::strcmp(act, "copy") == 0) {
+        const uint32_t index = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+        if (index >= first_ && index - first_ < got_ && rows_[index - first_].name[0])
+            system.copy(rows_[index - first_].name);
+        return true;
+    }
+    if (std::strcmp(act, "prev") == 0) {
+        first_ = first_ >= chunk ? first_ - chunk : 0;
+        return true;
+    }
+    if (std::strcmp(act, "next") == 0) {
+        if (first_ + chunk < summary_.row_count)
+            first_ += chunk;
+        return true;
+    }
+    return false;
 }
 
 } // namespace sonar::ui

@@ -219,7 +219,10 @@ sl_add_test(core_dynamic_resolution TIER unit SOURCES unit/core/dynamic_resoluti
 sl_add_test(core_letterbox TIER unit SOURCES unit/core/letterbox_test.cpp LIBRARIES sonar_core_internal)
 if(SONAR_WITH_UI)
     sl_add_test(core_ui TIER unit SOURCES unit/core/ui_test.cpp unit/core/ui_c.c
-                LIBRARIES sonar_core_internal sonar::imgui)
+                LIBRARIES sonar_core_internal sonar_rmlui)
+    if(TARGET core_ui)
+        target_compile_definitions(core_ui PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_ui")
+    endif()
 endif()
 if(SONAR_WITH_SDL3)
     # SDL's dummy video driver and a virtual gamepad: no display server or pads needed. Real pads are hidden from

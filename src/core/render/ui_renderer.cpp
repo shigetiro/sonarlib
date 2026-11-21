@@ -252,11 +252,11 @@ gpu::GraphicsPipeline* UiRenderer::pipeline(gpu::Format format) {
     d.vertex_layout.attributes[2] = {2, 0, gpu::VertexFormat::ubyte4_norm, offsetof(ui::UiVertex, color)};
     d.vertex_layout.attribute_count = 3;
     d.rasterizer.cull = gpu::CullMode::none;
-    // Not premultiplied: color by source alpha; alpha keeps coverage, as the main target does.
+    // Premultiplied colors and textures, as RmlUi makes them; alpha keeps coverage, as the main target does.
     gpu::ColorTarget& t = d.color_targets[0];
     t.format = format;
     t.blend = true;
-    t.src_color = F::src_alpha;
+    t.src_color = F::one;
     t.dst_color = F::one_minus_src_alpha;
     t.src_alpha = F::one;
     t.dst_alpha = F::one_minus_src_alpha;

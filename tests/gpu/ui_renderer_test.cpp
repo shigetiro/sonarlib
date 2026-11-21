@@ -1,7 +1,7 @@
 // The overlay's GPU renderer drawing into an offscreen target, as it draws over a swapchain image: the viewport
-// scaled to the target, vertex colors, alpha blending, clip rectangles, whole and partial texture updates, textures
-// resized under their id, unknown and destroyed textures, and every object released. Needs a GPU the sdlgpu backend
-// can use; without one every case fails rather than skips (validation.md, gpu tier).
+// scaled to the target, vertex colors, premultiplied alpha blending as RmlUi's colors are, clip rectangles, whole and
+// partial texture updates, textures resized under their id, unknown and destroyed textures, and every object released.
+// Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips (validation.md, gpu tier).
 #include <gpu/device.hpp>
 
 #include "render/ui_renderer.hpp"
@@ -27,11 +27,12 @@ gpu::Device* open() {
     return device;
 }
 
-// The target is twice the overlay's viewport, which sits at (10, 20) in ImGui's coordinates.
+// The target is twice the overlay's viewport, which sits at (10, 20) in the draw data's coordinates.
 constexpr uint32_t target_w = 64, target_h = 32;
 constexpr float origin_x = 10, origin_y = 20, view_w = 32, view_h = 16;
 
-constexpr uint32_t white = 0xffffffff, red = 0xff0000ff, half_green = 0x8000ff00;
+// Colors as the draw data holds them, ABGR in memory order RGBA, premultiplied: half green is green 128 at alpha 128.
+constexpr uint32_t white = 0xffffffff, red = 0xff0000ff, half_green = 0x80008000, half_blue = 0x80800000;
 
 struct Rgba {
     uint8_t r, g, b, a;
@@ -138,14 +139,17 @@ TEST_CASE("gpu: the overlay's renderer draws its geometry over a target") {
 
         Frame frame;
         frame.quad(0, 0, 16, 8, red, 1);                                  // the top left quarter, opaque
+        frame.quad(8, 0, 12, 4, half_blue, 1);                            // half blue over the red, pixels 16-24
         frame.quad(0, 0, view_w, view_h, half_green, 1, {16, 8, 32, 16}); // everything, clipped to the bottom right
         frame.quad(24, 0, 25, 1, white, 2);                               // texture 2 at pixels (48, 0)-(50, 2)
         frame.quad(0, 0, view_w, view_h, white, 99);                      // no such texture: skipped
         frame.quad(0, 0, view_w, view_h, white, 1, {4, 4, 4, 12});        // empty clip: skipped
         renderer.draw(frame.data());
-        CHECK_EQ(renderer.command_count(), 5u);
+        CHECK_EQ(renderer.command_count(), 6u);
         draw_and_read(*device, renderer, target, image);
         check_pixel(image, 5, 5, {255, 0, 0, 255});
+        check_pixel(image, 20, 4, {127, 0, 128, 255}); // blue 128 + red 255 x (1 - 128/255)
+        check_pixel(image, 24, 4, {255, 0, 0, 255});
         check_pixel(image, 31, 15, {255, 0, 0, 255});
         check_pixel(image, 32, 15, {0, 0, 0, 255});   // outside the red quad, above the clip
         check_pixel(image, 31, 16, {0, 0, 0, 255});   // left of the clip
@@ -228,7 +232,7 @@ TEST_CASE("gpu: the overlay's renderer grows its buffers for larger frames") {
             vertices[q * 4 + 2] = {x1, origin_y + 1, 1, 1, color};
             vertices[q * 4 + 3] = {x0, origin_y + 1, 0, 1, color};
         }
-        // Commands of 8192 vertices each, as ImGui splits past 16-bit indices.
+        // Commands of 8192 vertices each, their indices 16-bit from each command's vertex offset.
         static ui::UiCommand commands[quads * 4 / 8192];
         constexpr uint32_t corners[6] = {0, 1, 2, 0, 2, 3};
         for (uint32_t c = 0; c < quads * 4 / 8192; ++c) {

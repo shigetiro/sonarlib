@@ -97,16 +97,40 @@ if(WIN32)
 endif()
 sl_target_defaults(sonar_core)
 
-# ui: the overlay (include/sonar/ui.h), over Dear ImGui (cmake/SonarImgui.cmake).
+# ui: the overlay (include/sonar/ui.h), over RmlUi (cmake/SonarRmlUi.cmake), its fonts, markup and stylesheet built
+# into the library (ui/embedded.hpp).
 if(SONAR_WITH_UI)
+    set(_sl_ui_embedded
+        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Regular.ttf"
+        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Medium.ttf"
+        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-SemiBold.ttf"
+        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Bold.ttf"
+        "${PROJECT_SOURCE_DIR}/third_party/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
+        "${PROJECT_SOURCE_DIR}/third_party/fonts/lucide/lucide-sonar.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rcss")
+    string(REPLACE ";" "|" _sl_ui_inputs "${_sl_ui_embedded}")
+    set(_sl_ui_out "${CMAKE_CURRENT_BINARY_DIR}/ui_embedded.cpp")
+    add_custom_command(OUTPUT "${_sl_ui_out}"
+        COMMAND "${CMAKE_COMMAND}" "-DOUT=${_sl_ui_out}" -DNAMESPACE=sonar::ui "-DINPUTS=${_sl_ui_inputs}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/scripts/embed.cmake"
+        DEPENDS ${_sl_ui_embedded} "${PROJECT_SOURCE_DIR}/cmake/scripts/embed.cmake"
+        COMMENT "Embedding the overlay's fonts, markup and stylesheet"
+        VERBATIM)
     target_sources(sonar_core PRIVATE
+        "${_sl_ui_out}"
         ui/classes_page.cpp
+        ui/graph.cpp
+        ui/layout.cpp
+        ui/markup.cpp
         ui/overlay.cpp
+        ui/rml_render.cpp
+        ui/rml_system.cpp
         ui/saves_page.cpp
         ui/settings_page.cpp
         ui/stats_page.cpp
         ui/ui_api.cpp)
-    target_link_libraries(sonar_core PRIVATE sonar::imgui)
+    target_link_libraries(sonar_core PRIVATE sonar_rmlui)
     target_compile_definitions(sonar_core PUBLIC SONAR_WITH_UI=1)
     # The GPU sink draws the overlay over each window's swapchain image.
     if(SONAR_BUILD_SHADERS)

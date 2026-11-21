@@ -1,90 +1,274 @@
-// The overlay's pages: the widgets for settings, and sonarlib's four pages. Each draws with ImGui inside the
-// overlay's window and tab, on the main thread, and allocates only when its contents change (a setting
-// registered, saves refreshed), never per frame.
+// The overlay's pages as markup (docs/steps/ui-1.md): what each page writes into the sheet's page each frame it
+// shows, and what its controls do.
+//
+// Markup. A page writes its body each frame as a tree of elements of two kinds: containers, which hold elements,
+// and leaves, which hold markup of their own. The overlay keeps the tree it last gave RmlUi. When this frame's has
+// the same elements, by kind, tag and id, only the leaves whose markup changed are replaced, and the classes that
+// changed are set, so a row a player types into, or drags, is the same element from frame to frame; otherwise the
+// whole body is replaced. Text is escaped as it is written.
+//
+// Focus. The rows and buttons keys move between are the page's stops, in the order it writes them; the overlay
+// adds its footer's buttons after them. The stop with the focus carries the class "focus".
+//
+// Actions. An element a click acts on carries data-act, and data-v for what it acts on: a switch "toggle", a
+// segment "choice", a select "open", a slider's track "slide", the rail's pages "page". A click acts on the nearest
+// such element from the one under the pointer up, and gives the stop it is in the focus; a button's or toggle's stop
+// does its own action when nothing inside it carries one. A text field carries data-field, and its text goes to the
+// setting or the page when the field loses the focus or Return is pressed.
+//
+// Memory. The tree's text and the stops are the overlay's buffers, through sl_mem, and keep their size from frame
+// to frame; RmlUi allocates as it replaces elements. A page allocates otherwise only when its contents change (a
+// setting registered, the saves refreshed).
+//
+// Main thread, like the overlay.
 #pragma once
 
 #include "ui/classes.hpp"
 #include "ui/stats.hpp"
 
+#include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/fs.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
 
 #include <cstdint>
+#include <string_view>
+
+namespace Rml {
+class Element;
+}
 
 namespace sonar::ui {
 
-// A widget per setting by its type. Settings marked SL_SETTING_HIDDEN draw nothing. A setting that changes the
-// simulation (SL_SETTING_APPLY_TICK) carries " [sim]" in its label, so it is marked wherever it shows; a pending
-// change shows its target with "(pending)" beside it. Changes go through sl_settings_set_*.
-class SettingWidgets {
-  public:
-    void draw(sl_setting setting);
+class RmlSystem;
 
-  private:
-    void draw_string(sl_setting setting, const char* label);
+// ---- Markup ----
 
-    char label_[SL_SETTINGS_MAX_KEY + 160];
-    char text_[512];            // a string setting's value, shown
-    char edit_[512];            // the string being edited
-    uint32_t edit_setting_ = 0; // whose string edit_ holds, or 0
+// What keys do to a stop: a setting's row is changed by ← and → and Return by its setting's type; a field takes the
+// focus into its text field on Return; a button and a toggle do their action on Return, and a toggle on ← and → too.
+enum class StopKind : uint8_t { setting, field, button, toggle };
+
+struct Stop {
+    char id[48];
+    StopKind kind;
+    uint32_t setting; // a setting's row: its handle's id
+    char act[24];     // a button's or toggle's action
+    char value[64];   // and what it acts on; a field: its text field's id
 };
 
-// Every visible sonar.* setting, grouped by the key's second segment in order of first registration.
-class SettingsPage {
+// The stop of a setting's row, and of a page's button, toggle or field.
+Stop setting_stop(uint32_t setting);
+Stop action_stop(StopKind kind, const char* act, const char* value);
+
+class Markup {
   public:
-    void draw(SettingWidgets& widgets);
+    // Starts this frame's tree.
+    void begin();
+
+    // A container, until its close; and a leaf, whose markup is what is written until the next element. Ids are
+    // unique within the frame's tree; a null id is one of the tree's own, by position.
+    void open(const char* tag, const char* id, const char* cls);
+    void close();
+    void leaf(const char* tag, const char* id, const char* cls);
+    // A leaf that is a stop, with the leaf's id, required.
+    void stop(const char* tag, const char* id, const char* cls, const Stop& stop);
+    // A stop with no element of the tree (the footer's buttons), its id the element's in the sheet.
+    void extra_stop(const Stop& stop);
+
+    // Into the current leaf: markup as it is, text escaped, and formatted markup, cut at 1024 bytes.
+    void raw(std::string_view markup);
+    void text(std::string_view text);
+    [[gnu::format(printf, 2, 3)]] void format(const char* format, ...);
+    // The id of the leaf being written; "" between leaves.
+    const char* leaf_id() const;
+
+    // The stops written this frame, in order.
+    const Stop* stops() const { return stops_.data(); }
+    uint32_t stop_count() const { return static_cast<uint32_t>(stops_.size()); }
+    int find_stop(const char* id) const;
+    // Gives stop `index` the class "focus" in this frame's tree, and no other; -1 gives it none.
+    void move_focus(int index);
+
+    // Hands the tree to RmlUi under `body`, replacing what changed. False when out of memory.
+    bool apply(Rml::Element* body);
+    // Forgets the tree given, so the next apply replaces the whole body.
+    void forget();
+
+    bool failed() const { return failed_; }
 
   private:
-    struct Group {
-        char name[SL_SETTINGS_MAX_KEY];
-        uint32_t first; // into ids_
-        uint32_t count;
+    enum class Kind : uint8_t { open, leaf, close };
+
+    struct Node {
+        Kind kind = Kind::leaf;
+        bool focus = false;
+        char tag[12] = {};
+        char id[56] = {};
+        String cls;
+        String inner;
+        Rml::Element* element = nullptr;
     };
 
-    bool rebuild(uint32_t count);
+    Node* push(Kind kind, const char* tag, const char* id, const char* cls);
+    bool same_shape() const;
+    bool write_class(String& out, const Node& node);
+    bool rebuild(Rml::Element* body);
 
-    Vector<sl_setting> ids_;
-    Vector<Group> groups_;
-    uint32_t seen_count_ = UINT32_MAX; // sl_settings_count() when ids_ was built
+    Vector<Node> next_;    // this frame's, its first next_count_ in use
+    Vector<Node> applied_; // the tree given to RmlUi, its first applied_count_
+    uint32_t next_count_ = 0, applied_count_ = 0;
+    bool has_applied_ = false;
+    uint32_t current_ = UINT32_MAX; // the leaf being written
+    uint32_t open_[16] = {};        // the containers open, by node
+    uint32_t depth_ = 0;
+    Vector<Stop> stops_;
+    Vector<uint32_t> stop_nodes_; // each stop's node; UINT32_MAX for an extra stop
+    String scratch_;              // a class, or the whole body's markup on a rebuild
+    bool failed_ = false;
 };
 
-// Presented frames, renderer counters, snaps and heaps.
-class StatsPage {
+// Escapes text for markup into `out`. False when out of memory.
+bool append_escaped(String& out, std::string_view text);
+
+// ---- Settings ----
+
+// The settings' values when the overlay opened, for Undo and the rows' marks.
+class Snapshot {
   public:
-    void draw(StatsSource& source, sl_window window, const uint32_t* snap_counts);
+    // Keeps each visible setting's target now.
+    void take();
+    // The setting's target differs from the one kept; a setting registered since is kept now, unchanged.
+    bool changed(sl_setting setting);
+    uint32_t changed_count();
+    void clear() { entries_.clear(); }
+    // Sets each setting changed back to the target kept, through the settings API.
+    void undo();
 
   private:
+    struct Entry {
+        uint32_t id;
+        sl_setting_type type;
+        int64_t i;
+        double f;
+        String s;
+    };
+
+    Entry* find(uint32_t id);
+    bool keep(sl_setting setting, const sl_setting_info& info);
+    bool differs(Entry& entry);
+
+    Vector<Entry> entries_;
+    char text_[512];
+};
+
+// A setting's row in a page, with the id `row`: its label, marks and control, as a stop. Its controls' actions
+// name the row: "toggle", "open" and "slide" the row's id, "choice" the id, ':' and the choice. The controls' ids are
+// the row's after "sw-" (a switch), "sel-" (a select), "tr-" (a slider's track) or "in-" (a field), and a segment's
+// "seg-", the row's, '-' and the choice. Nothing for a hidden or unregistered setting; false then.
+bool write_setting(Markup& markup, sl_setting setting, const char* row, bool first, Snapshot& snapshot);
+
+// What the controls do. `fraction` is a slider's place, 0 to 1. A field's text is parsed by the setting's type and
+// clamped; false when it is not a value of it, the field then shown as before.
+void setting_toggle(sl_setting setting);
+void setting_step(sl_setting setting, int direction);
+void setting_slide(sl_setting setting, float fraction);
+bool setting_commit(sl_setting setting, const char* text);
+// The setting's choices, by name in the sheet's way: the first letter in capitals and '_' as a space.
+uint32_t setting_choice_count(sl_setting setting);
+void choice_label(char* out, size_t capacity, const char* name);
+// True when the setting's control is a select, whose list opens over the page.
+bool setting_is_select(sl_setting setting);
+// True when it is a text or number field.
+bool setting_is_field(sl_setting setting);
+
+// The details of a setting: its label, key, help, when a change applies and its default, as markup.
+bool write_details(String& out, sl_setting setting);
+
+// Every visible sonar.* setting not on sonarlib's settings pages, as the page Other lists them: a section per the
+// key's second part, in order of registration.
+struct OtherSetting {
+    sl_setting setting;
+    char section[SL_SETTINGS_MAX_KEY]; // the section's title; empty: the section goes on
+};
+bool list_other(Vector<OtherSetting>& out);
+
+// ---- sonarlib's other pages ----
+
+// Presented frames, renderer counters, snaps and heaps.
+//
+// The graph follows every frame. The numbers are a sample, taken when the page opens, when its source changes and
+// every `sample_seconds` of the overlay's clock: a number that changes each frame cannot be read, and between samples
+// the page's text is the same, so RmlUi reparses none of it.
+class StatsPage {
+  public:
+    static constexpr double sample_seconds = 0.25;
+
+    void write(Markup& markup, StatsSource& source, sl_window window, const uint32_t* snap_counts, double now,
+               bool opened);
+    // After the tree is applied: the graph's points into its element.
+    void after(Rml::Element* body);
+
+  private:
+    void sample(StatsSource& source, sl_window window, const uint32_t* snap_counts);
+
     sl_frame_record records_[SL_WINDOW_FRAME_RECORDS];
     float plot_[SL_WINDOW_FRAME_RECORDS];
+    uint32_t plot_count_ = 0;
+    float worst_ = 0; // the worst interval in the graph, ms
+
+    // The sample the numbers show.
+    const StatsSource* sampled_source_ = nullptr;
+    double next_sample_ = 0;
+    bool window_ = false;
+    uint32_t frames_ = 0; // records in the sample
+    double rate_ = 0, interval_ = 0, worst_interval_ = 0, cpu_ = 0, wait_ = 0, alpha_ = 0, last_interval_ = 0;
+    uint64_t last_index_ = 0;
+    sl_render_stats render_{};
+    bool layout_valid_ = false;
+    sl_target_layout layout_{};
+    bool snaps_valid_ = false;
+    uint32_t snaps_[SL_SNAP_CAUSE_COUNT] = {};
+    uint32_t heap_count_ = 0;
+    bool more_heaps_ = false;
     HeapRow heaps_[SL_UI_MAX_HEAPS];
     char text_[128];
 };
 
-// The scene's classes (render/classes.hpp): each class's count of draws with a Hide box, the counts of draws classed
-// without a shape and of textures with no name, the rules loaded with their bad lines and Reload, and the frame's
-// draws in a clipped table, each first texture's name with a button that copies it. The overlay wants classes found
-// while it shows.
+// The scene's classes (render/classes.hpp): each class's count of draws with a switch that hides it, the counts of
+// draws classed without a shape and of textures with no name, the rules loaded with their bad lines and Reload, and
+// the frame's draws in a table of 64 rows at a time, each first texture's name with Copy. The overlay wants classes
+// found while it shows.
 class ClassesPage {
   public:
-    void draw(ClassesSource& source);
+    static constexpr uint32_t chunk = 64; // rows shown at a time
+
+    void write(Markup& markup, ClassesSource& source);
+    // An action of the page's; false when it is not one.
+    bool act(const char* act, const char* value, ClassesSource& source, RmlSystem& system);
 
   private:
-    static constexpr uint32_t chunk = 64; // rows copied at a time
-
     ClassesSummary summary_{};
     render::ClassesRow rows_[chunk];
+    uint32_t first_ = 0; // the first row shown
+    uint32_t got_ = 0;   // the rows read this frame
     char flags_[96];
 };
 
 // The save manager: lists the store's saves with their metadata; exports a save to a file, imports a file as a
-// save and removes a save, each after a confirmation. Files are virtual paths through the file system (fs.h).
+// save and removes a save, each after a confirmation in the page. Files are virtual paths through the file system
+// (fs.h).
 class SavesPage {
   public:
     void set_store(sl_save_store store);
     // opened: the page did not show the frame before, so its list is refreshed.
-    void draw(bool opened);
+    void write(Markup& markup, bool opened);
+    bool act(const char* act, const char* value);
+    // A text field's text: "export", "import-name" or "import-path".
+    void field(const char* name, const char* text);
+    // Escape: closes the confirmation; false when there is none.
+    bool cancel();
+    bool confirming() const { return pending_ != Action::none; }
 
   private:
     enum class Action : uint8_t { none, export_save, import_save, remove_save };
@@ -103,7 +287,7 @@ class SavesPage {
     static int list_one(void* user, const char* name);
     void refresh();
     void select(int row);
-    void confirm();
+    void ask(Action action);
     void perform();
     sl_result export_save(const char* name, const char* path);
     sl_result import_save(const char* name, const char* path);
@@ -114,7 +298,6 @@ class SavesPage {
     bool truncated_ = false;
     int selected_ = -1;
     Action pending_ = Action::none;
-    bool open_confirm_ = false;
     char action_name_[SL_SAVE_MAX_NAME + 1] = {};
     char action_path_[SL_FS_MAX_PATH] = {};
     char export_path_[SL_FS_MAX_PATH] = {};

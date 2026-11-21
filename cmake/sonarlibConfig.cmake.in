@@ -8,5 +8,14 @@ if(NOT "@SONAR_PACKAGE_SDL3@" STREQUAL "")
     find_dependency(SDL3 3.4 CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
 endif()
 
+# The FreeType the overlay's RmlUi linked: the system's, or the copy sonarlib built and installed in this prefix.
+if(@SONAR_PACKAGE_FREETYPE@)
+    if(@SONAR_FREETYPE_FETCHED@)
+        find_dependency(freetype CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
+    else()
+        find_dependency(Freetype)
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/sonarlibTargets.cmake")
 check_required_components(sonarlib)

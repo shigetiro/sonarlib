@@ -1,184 +1,147 @@
-// The overlay: ImGui's context, input, frames, textures and draw data (ui/overlay.hpp).
+// The overlay: RmlUi's context and sheet, its pages, input, Undo and frames (ui/overlay.hpp).
 #include "ui/overlay.hpp"
 
-#include "platform/platform.hpp"
 #include "render/render.hpp"
+#include "runtime/runtime.hpp"
+#include "ui/embedded.hpp"
+#include "ui/graph.hpp"
+#include "ui/layout.hpp"
 
 #include <sonar/base/memory.hpp>
 #include <sonar/input.h>
+#include <sonar/sonar.h>
 
-#include <imgui_internal.h>
-#include <sonar_imgui_hooks.h>
+#include <RmlUi/Core/Context.h>
+#include <RmlUi/Core/Core.h>
+#include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Elements/ElementFormControl.h>
+#include <RmlUi/Core/Input.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace sonar::ui {
 namespace {
 
-// ImGui frees without a size, which sl_mem needs: each block carries its size in a header that keeps the
-// allocation's alignment.
-constexpr size_t alloc_header = 16;
+using KI = Rml::Input::KeyIdentifier;
 
-void* imgui_alloc(size_t size, void*) {
-    if (size > SIZE_MAX - alloc_header)
-        return nullptr;
-    auto* block = static_cast<unsigned char*>(sl_mem_alloc(size + alloc_header, alloc_header));
-    if (!block)
-        return nullptr;
-    std::memcpy(block, &size, sizeof size);
-    return block + alloc_header;
-}
+// USB HID usages the overlay acts on.
+constexpr uint32_t hid_e = 8, hid_q = 20, hid_return = 40, hid_escape = 41, hid_tab = 43, hid_space = 44,
+                   hid_right = 79, hid_left = 80, hid_down = 81, hid_up = 82, hid_keypad_enter = 88;
 
-void imgui_free(void* ptr, void*) {
-    if (!ptr)
-        return;
-    unsigned char* block = static_cast<unsigned char*>(ptr) - alloc_header;
-    size_t size;
-    std::memcpy(&size, block, sizeof size);
-    sl_mem_free(block, size + alloc_header, alloc_header);
-}
-
-// Makes the overlay's context current for a scope, and restores the one before.
-class Current {
-  public:
-    explicit Current(ImGuiContext* context) : previous_(ImGui::GetCurrentContext()) {
-        ImGui::SetCurrentContext(context);
-    }
-    ~Current() { ImGui::SetCurrentContext(previous_); }
-    Current(const Current&) = delete;
-    Current& operator=(const Current&) = delete;
-
-  private:
-    ImGuiContext* previous_;
-};
-
-// A USB HID usage as ImGui's key, or ImGuiKey_None.
-ImGuiKey hid_key(uint32_t usage) {
-    if (usage >= 4 && usage <= 29)
-        return static_cast<ImGuiKey>(ImGuiKey_A + static_cast<int>(usage - 4));
-    if (usage >= 30 && usage <= 38)
-        return static_cast<ImGuiKey>(ImGuiKey_1 + static_cast<int>(usage - 30));
-    if (usage >= 58 && usage <= 69)
-        return static_cast<ImGuiKey>(ImGuiKey_F1 + static_cast<int>(usage - 58));
-    if (usage >= 89 && usage <= 97)
-        return static_cast<ImGuiKey>(ImGuiKey_Keypad1 + static_cast<int>(usage - 89));
-    if (usage >= 104 && usage <= 115)
-        return static_cast<ImGuiKey>(ImGuiKey_F13 + static_cast<int>(usage - 104));
-    switch (usage) {
-    case 39: return ImGuiKey_0;
-    case 40: return ImGuiKey_Enter;
-    case 41: return ImGuiKey_Escape;
-    case 42: return ImGuiKey_Backspace;
-    case 43: return ImGuiKey_Tab;
-    case 44: return ImGuiKey_Space;
-    case 45: return ImGuiKey_Minus;
-    case 46: return ImGuiKey_Equal;
-    case 47: return ImGuiKey_LeftBracket;
-    case 48: return ImGuiKey_RightBracket;
-    case 49:
-    case 50: return ImGuiKey_Backslash;
-    case 51: return ImGuiKey_Semicolon;
-    case 52: return ImGuiKey_Apostrophe;
-    case 53: return ImGuiKey_GraveAccent;
-    case 54: return ImGuiKey_Comma;
-    case 55: return ImGuiKey_Period;
-    case 56: return ImGuiKey_Slash;
-    case 57: return ImGuiKey_CapsLock;
-    case 70: return ImGuiKey_PrintScreen;
-    case 71: return ImGuiKey_ScrollLock;
-    case 72: return ImGuiKey_Pause;
-    case 73: return ImGuiKey_Insert;
-    case 74: return ImGuiKey_Home;
-    case 75: return ImGuiKey_PageUp;
-    case 76: return ImGuiKey_Delete;
-    case 77: return ImGuiKey_End;
-    case 78: return ImGuiKey_PageDown;
-    case 79: return ImGuiKey_RightArrow;
-    case 80: return ImGuiKey_LeftArrow;
-    case 81: return ImGuiKey_DownArrow;
-    case 82: return ImGuiKey_UpArrow;
-    case 83: return ImGuiKey_NumLock;
-    case 84: return ImGuiKey_KeypadDivide;
-    case 85: return ImGuiKey_KeypadMultiply;
-    case 86: return ImGuiKey_KeypadSubtract;
-    case 87: return ImGuiKey_KeypadAdd;
-    case 88: return ImGuiKey_KeypadEnter;
-    case 98: return ImGuiKey_Keypad0;
-    case 99: return ImGuiKey_KeypadDecimal;
-    case 100: return ImGuiKey_Oem102;
-    case 101: return ImGuiKey_Menu;
-    case 103: return ImGuiKey_KeypadEqual;
-    case 224: return ImGuiKey_LeftCtrl;
-    case 225: return ImGuiKey_LeftShift;
-    case 226: return ImGuiKey_LeftAlt;
-    case 227: return ImGuiKey_LeftSuper;
-    case 228: return ImGuiKey_RightCtrl;
-    case 229: return ImGuiKey_RightShift;
-    case 230: return ImGuiKey_RightAlt;
-    case 231: return ImGuiKey_RightSuper;
-    default: return ImGuiKey_None;
-    }
-}
-
-ImGuiKey gamepad_key(uint32_t button) {
-    switch (button) {
-    case SL_INPUT_GAMEPAD_SOUTH: return ImGuiKey_GamepadFaceDown;
-    case SL_INPUT_GAMEPAD_EAST: return ImGuiKey_GamepadFaceRight;
-    case SL_INPUT_GAMEPAD_WEST: return ImGuiKey_GamepadFaceLeft;
-    case SL_INPUT_GAMEPAD_NORTH: return ImGuiKey_GamepadFaceUp;
-    case SL_INPUT_GAMEPAD_BACK: return ImGuiKey_GamepadBack;
-    case SL_INPUT_GAMEPAD_START: return ImGuiKey_GamepadStart;
-    case SL_INPUT_GAMEPAD_LEFT_STICK: return ImGuiKey_GamepadL3;
-    case SL_INPUT_GAMEPAD_RIGHT_STICK: return ImGuiKey_GamepadR3;
-    case SL_INPUT_GAMEPAD_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
-    case SL_INPUT_GAMEPAD_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
-    case SL_INPUT_GAMEPAD_DPAD_UP: return ImGuiKey_GamepadDpadUp;
-    case SL_INPUT_GAMEPAD_DPAD_DOWN: return ImGuiKey_GamepadDpadDown;
-    case SL_INPUT_GAMEPAD_DPAD_LEFT: return ImGuiKey_GamepadDpadLeft;
-    case SL_INPUT_GAMEPAD_DPAD_RIGHT: return ImGuiKey_GamepadDpadRight;
-    default: return ImGuiKey_None;
-    }
-}
-
-// Sticks ignore this much travel from the center; ImGui leaves dead zones to the backend.
-constexpr float stick_dead_zone = 0.25f;
-constexpr float trigger_dead_zone = 0.1f;
-constexpr int input_queue_capacity = 256; // events between two frames before ImGui's queue grows
-
-float clamp(float value, float low, float high) { return value < low ? low : value > high ? high : value; }
-
-// One stick axis as ImGui's two analog directions.
-void feed_axis(ImGuiIO& io, ImGuiKey negative, ImGuiKey positive, float value) {
-    value = clamp(value, -1.0f, 1.0f);
-    const float magnitude = value < 0 ? -value : value;
-    const float past = magnitude > stick_dead_zone ? (magnitude - stick_dead_zone) / (1.0f - stick_dead_zone) : 0.0f;
-    io.AddKeyAnalogEvent(negative, value < -stick_dead_zone, value < 0 ? past : 0.0f);
-    io.AddKeyAnalogEvent(positive, value > stick_dead_zone, value > 0 ? past : 0.0f);
-}
-
-// Modifier bits (a bit per HID usage 224-231) for each of ImGui's modifiers: left and right.
+// Modifier bits (a bit per HID usage 224-231) for each modifier: left and right.
 constexpr uint32_t ctrl_bits = 0x11, shift_bits = 0x22, alt_bits = 0x44, super_bits = 0x88;
 
-uint32_t generation(const ImTextureData& texture) {
-    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(texture.BackendUserData));
+// The left stick presses a direction past this much travel and releases it below the other.
+constexpr float stick_press = 0.5f, stick_release = 0.25f;
+
+// A USB HID usage as RmlUi's key, for a text field; KI_UNKNOWN for one it does not use.
+KI rml_key(uint32_t usage) {
+    if (usage >= 4 && usage <= 29)
+        return static_cast<KI>(Rml::Input::KI_A + static_cast<int>(usage - 4));
+    if (usage >= 30 && usage <= 38)
+        return static_cast<KI>(Rml::Input::KI_1 + static_cast<int>(usage - 30));
+    if (usage >= 58 && usage <= 69)
+        return static_cast<KI>(Rml::Input::KI_F1 + static_cast<int>(usage - 58));
+    if (usage >= 89 && usage <= 97)
+        return static_cast<KI>(Rml::Input::KI_NUMPAD1 + static_cast<int>(usage - 89));
+    switch (usage) {
+    case 39: return Rml::Input::KI_0;
+    case 40: return Rml::Input::KI_RETURN;
+    case 41: return Rml::Input::KI_ESCAPE;
+    case 42: return Rml::Input::KI_BACK;
+    case 43: return Rml::Input::KI_TAB;
+    case 44: return Rml::Input::KI_SPACE;
+    case 45: return Rml::Input::KI_OEM_MINUS;
+    case 46: return Rml::Input::KI_OEM_PLUS;
+    case 47: return Rml::Input::KI_OEM_4;
+    case 48: return Rml::Input::KI_OEM_6;
+    case 49: return Rml::Input::KI_OEM_5;
+    case 51: return Rml::Input::KI_OEM_1;
+    case 52: return Rml::Input::KI_OEM_7;
+    case 53: return Rml::Input::KI_OEM_3;
+    case 54: return Rml::Input::KI_OEM_COMMA;
+    case 55: return Rml::Input::KI_OEM_PERIOD;
+    case 56: return Rml::Input::KI_OEM_2;
+    case 73: return Rml::Input::KI_INSERT;
+    case 74: return Rml::Input::KI_HOME;
+    case 75: return Rml::Input::KI_PRIOR;
+    case 76: return Rml::Input::KI_DELETE;
+    case 77: return Rml::Input::KI_END;
+    case 78: return Rml::Input::KI_NEXT;
+    case 79: return Rml::Input::KI_RIGHT;
+    case 80: return Rml::Input::KI_LEFT;
+    case 81: return Rml::Input::KI_DOWN;
+    case 82: return Rml::Input::KI_UP;
+    case 88: return Rml::Input::KI_NUMPADENTER;
+    case 98: return Rml::Input::KI_NUMPAD0;
+    case 99: return Rml::Input::KI_DECIMAL;
+    default: return Rml::Input::KI_UNKNOWN;
+    }
 }
 
-void set_generation(ImTextureData& texture, uint32_t value) {
-    texture.BackendUserData = reinterpret_cast<void*>(static_cast<uintptr_t>(value));
+// The fonts built into the library, by file, family and weight.
+struct Face {
+    const char* file;
+    const char* family;
+    uint16_t weight;
+};
+constexpr Face faces[] = {
+    {"Figtree-Regular.ttf", "Figtree", 400},
+    {"Figtree-Medium.ttf", "Figtree", 500},
+    {"Figtree-SemiBold.ttf", "Figtree", 600},
+    {"Figtree-Bold.ttf", "Figtree", 700},
+    {"JetBrainsMono-Regular.ttf", "JetBrains Mono", 400},
+    {"lucide-sonar.ttf", "lucide", 400},
+};
+
+const char* attribute(Rml::Element* element, const char* name, Rml::String& out) {
+    const Rml::Variant* value = element->GetAttribute(name);
+    if (!value)
+        return nullptr;
+    out = value->Get<Rml::String>();
+    return out.c_str();
+}
+
+bool shown(sl_setting setting) {
+    sl_setting_info info;
+    return setting.id && sl_settings_get_info(setting, &info) == SL_OK && !(info.flags & SL_SETTING_HIDDEN);
+}
+
+// The group of the rail a page's kind is in: Game, the port's, Developer.
+int group_of(int kind) { return kind <= 1 ? 0 : kind <= 3 ? 1 : 2; }
+
+void open_section(Markup& m, const char* id, const char* title) {
+    m.open("div", id, "section");
+    if (title && title[0]) {
+        m.leaf("h2", nullptr, nullptr);
+        m.text(title);
+    }
+    m.open("div", nullptr, "rows");
+}
+
+void close_section(Markup& m) {
+    m.close();
+    m.close();
 }
 
 } // namespace
 
+// ---- The sheet's elements ----
+
+void Overlay::Text::apply(std::string_view markup) {
+    if (!element || (set && last.view() == markup))
+        return;
+    set = last.assign(markup);
+    element->SetInnerRML(Rml::String(markup));
+}
+
 Overlay::~Overlay() {
     want_classes(false);
-    if (context_) {
-        ImGuiContext* previous = ImGui::GetCurrentContext();
-        ImGui::SetCurrentContext(context_);
-        destroy_textures();
-        ImGui::DestroyContext(context_);
-        ImGui::SetCurrentContext(previous == context_ ? nullptr : previous);
-    }
+    if (rml_)
+        Rml::Shutdown(); // destroys the context and its document, releasing their textures through render_
     for (uint32_t i = 0; i < page_count_; ++i)
         mem_delete(pages_[i]);
 }
@@ -187,90 +150,144 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     if ((desc.flags & ~SL_UI_NO_TOGGLE_KEY) || desc.toggle_key >= SL_INPUT_KEY_COUNT)
         return SL_ERROR_INVALID_ARGUMENT;
     toggle_key_ = (desc.flags & SL_UI_NO_TOGGLE_KEY) ? 0 : desc.toggle_key ? desc.toggle_key : SL_UI_DEFAULT_TOGGLE_KEY;
-
-    ImGui::SetAllocatorFunctions(imgui_alloc, imgui_free, nullptr);
-    ImGuiContext* previous = ImGui::GetCurrentContext();
-    context_ = ImGui::CreateContext();
-    ImGui::SetCurrentContext(previous);
-    if (!context_)
+    if (!render_.init())
         return SL_ERROR_OUT_OF_MEMORY;
 
-    {
-        Current current(context_);
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr; // no settings file: nothing reads or writes files
-        io.LogFilename = nullptr;
-        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-        io.BackendFlags |= ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_RendererHasTextures |
-                           ImGuiBackendFlags_RendererHasVtxOffset;
-        io.BackendPlatformName = "sonarlib";
-        io.BackendRendererName = "sonarlib";
-        io.Fonts->TexDesiredFormat = ImTextureFormat_RGBA32;
-        if (!io.Fonts->AddFontDefault())
+    Rml::SetSystemInterface(&system_);
+    Rml::SetFileInterface(&files_);
+    Rml::SetRenderInterface(&render_);
+    if (!Rml::Initialise())
+        return SL_ERROR_OUT_OF_MEMORY;
+    rml_ = true;
+    for (const Face& face : faces) {
+        const EmbeddedFile* file = find_embedded(face.file);
+        if (!file || !Rml::LoadFontFace(Rml::Span<const Rml::byte>(file->data, file->size), face.family,
+                                        Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(face.weight), false))
             return SL_ERROR_OUT_OF_MEMORY;
-        ImGui::StyleColorsDark();
-        // Copies go to the system's clipboard where there is one, and stay in the overlay's own for its pastes.
-        ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-        platform_io.Platform_ClipboardUserData = this;
-        platform_io.Platform_GetClipboardTextFn = get_clipboard;
-        platform_io.Platform_SetClipboardTextFn = set_clipboard;
-        // ImGui's input queues, sized for a burst of events between frames, so routing them does not allocate.
-        context_->InputEventsQueue.reserve(input_queue_capacity);
-        context_->InputEventsTrail.reserve(input_queue_capacity);
     }
+    register_graph();
+
+    context_ = Rml::CreateContext("sonar.overlay", Rml::Vector2i(1280, 720));
+    const EmbeddedFile* rml = find_embedded("overlay.rml");
+    const EmbeddedFile* rcss = find_embedded("overlay.rcss");
+    if (!context_ || !rml || !rcss)
+        return SL_ERROR_OUT_OF_MEMORY;
+    // The stylesheet goes into the markup's head, so nothing is read from a file.
+    Rml::String markup(reinterpret_cast<const char*>(rml->data), rml->size);
+    const size_t head = markup.find("</head>");
+    if (head == Rml::String::npos)
+        return SL_ERROR_OUT_OF_MEMORY;
+    markup.insert(head, "<style>" + Rml::String(reinterpret_cast<const char*>(rcss->data), rcss->size) + "</style>");
+    document_ = context_->LoadDocumentFromMemory(markup, "overlay.rml");
+    if (!document_)
+        return SL_ERROR_OUT_OF_MEMORY;
+    document_->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+
+    auto by_id = [&](const char* id) { return document_->GetElementById(id); };
+    body_element_ = by_id("page-body");
+    rail_element_ = by_id("rail-pages");
+    popup_element_ = by_id("popup");
+    sheet_element_ = by_id("sheet");
+    page_element_ = by_id("page");
+    details_element_ = by_id("details");
+    undo_element_ = by_id("undo");
+    reset_element_ = by_id("reset");
+    title_.element = by_id("page-title");
+    lede_.element = by_id("page-lede");
+    details_.element = details_element_;
+    status_.element = by_id("status");
+    hints_.element = by_id("hints");
+    if (!body_element_ || !rail_element_ || !popup_element_ || !sheet_element_ || !page_element_ || !details_element_ ||
+        !undo_element_ || !reset_element_ || !title_.element || !lede_.element || !status_.element || !hints_.element)
+        return SL_ERROR_OUT_OF_MEMORY;
+
+    // The brand, the version and the footer's buttons, which do not change.
+    const char* app = runtime_app_name();
+    char text[160];
+    if (Rml::Element* mark = by_id("brand-mark")) {
+        const char first = app[0] >= 'a' && app[0] <= 'z' ? static_cast<char>(app[0] - 'a' + 'A') : app[0];
+        std::snprintf(text, sizeof text, "%c", first ? first : 'S');
+        if (first == '<' || first == '&')
+            std::snprintf(text, sizeof text, "S");
+        mark->SetInnerRML(text);
+    }
+    if (Rml::Element* name = by_id("brand-name")) {
+        if (!scratch_.assign("") || !append_escaped(scratch_, app[0] ? app : "sonarlib"))
+            return SL_ERROR_OUT_OF_MEMORY;
+        name->SetInnerRML(Rml::String(scratch_.view()));
+    }
+    if (Rml::Element* version = by_id("version")) {
+        std::snprintf(text, sizeof text, "sonarlib %d.%d.%d", SL_API_VERSION_MAJOR, SL_API_VERSION_MINOR,
+                      SL_API_VERSION_PATCH);
+        version->SetInnerRML(text);
+    }
+    std::snprintf(text, sizeof text, "<span class=\"icon\">%s</span>Undo changes", icon::undo);
+    undo_element_->SetInnerRML(text);
+    std::snprintf(text, sizeof text, "<span class=\"icon\">%s</span>Reset page", icon::reset);
+    reset_element_->SetInnerRML(text);
 
     Page* page = nullptr;
-    sl_result result = add(Kind::settings, "Settings", &page);
+    sl_result result = SL_OK;
+    for (uint32_t i = 0; result == SL_OK && i < layout_page_count(); ++i) {
+        result = add(Kind::layout, layout_pages()[i].title, &page);
+        if (result == SL_OK)
+            page->layout = i;
+    }
+    if (result == SL_OK)
+        result = add(Kind::other, "Other", &page);
+    if (result == SL_OK)
+        result = add(Kind::saves, "Saves", &page);
     if (result == SL_OK)
         result = add(Kind::stats, "Statistics", &page);
     if (result == SL_OK)
         result = add(Kind::classes, "Classes", &page);
-    if (result == SL_OK)
-        result = add(Kind::saves, "Saves", &page);
     return result;
 }
 
-// ---- Input ----
+// ---- Showing ----
 
 void Overlay::set_visible(bool visible) {
     if (visible == visible_)
         return;
-    visible_ = visible;
-    want_mouse_ = false;
     if (!visible) {
+        // Leave nothing half done: a field's text as it was, the list closed, no drag.
+        if (editing())
+            end_edit(false);
+        close_popup();
+        drag_row_[0] = '\0';
+        visible_ = false;
+        want_mouse_ = false;
         want_classes(false);
         return;
     }
-    // ImGui saw nothing while hidden: forget what it held, then tell it what is held now.
-    Current current(context_);
-    ImGuiIO& io = ImGui::GetIO();
-    context_->InputEventsQueue.resize(0); // io.ClearEventsQueue(), keeping the queue's memory
-    io.ClearInputKeys();
-    io.ClearInputMouse();
-    for (uint32_t usage = 224; usage <= 231; ++usage)
-        if (modifiers_ & (1u << (usage - 224)))
-            io.AddKeyEvent(hid_key(usage), true);
-    feed_modifiers();
-    if (mouse_known_)
-        io.AddMousePosEvent(mouse_x_, mouse_y_);
+    visible_ = true;
+    want_mouse_ = false;
+    stick_held_ = 0;
+    snapshot_.take();
+    mouse_moved_ = mouse_known_; // RmlUi learns where the pointer is at the next frame
+    update_want_mouse();
 }
 
-void Overlay::feed_modifiers() {
-    ImGuiIO& io = ImGui::GetIO();
-    io.AddKeyEvent(ImGuiMod_Ctrl, (modifiers_ & ctrl_bits) != 0);
-    io.AddKeyEvent(ImGuiMod_Shift, (modifiers_ & shift_bits) != 0);
-    io.AddKeyEvent(ImGuiMod_Alt, (modifiers_ & alt_bits) != 0);
-    io.AddKeyEvent(ImGuiMod_Super, (modifiers_ & super_bits) != 0);
+// ---- Input ----
+
+uint32_t Overlay::wants_input() const {
+    if (!visible_)
+        return 0;
+    return SL_UI_WANTS_KEYBOARD | SL_UI_WANTS_GAMEPAD | (want_mouse_ ? SL_UI_WANTS_MOUSE : 0u);
 }
 
-// While hidden nothing is queued in ImGui, since no frame would drain it; only the toggle key, the modifiers and
-// the pointer are followed.
+int Overlay::modifiers() const {
+    return ((modifiers_ & ctrl_bits) ? Rml::Input::KM_CTRL : 0) |
+           ((modifiers_ & shift_bits) ? Rml::Input::KM_SHIFT : 0) | ((modifiers_ & alt_bits) ? Rml::Input::KM_ALT : 0) |
+           ((modifiers_ & super_bits) ? Rml::Input::KM_META : 0);
+}
+
+// While hidden RmlUi is not called; only the toggle key, the modifiers and the pointer are followed.
 int Overlay::handle_event(const sl_ui_event& event) {
     const bool down = event.down != 0;
     switch (event.type) {
     case SL_UI_EVENT_KEY: {
-        const bool modifier = event.code >= 224 && event.code <= 231;
-        if (modifier) {
+        if (event.code >= 224 && event.code <= 231) {
             const uint32_t bit = 1u << (event.code - 224);
             modifiers_ = down ? modifiers_ | bit : modifiers_ & ~bit;
         }
@@ -280,19 +297,13 @@ int Overlay::handle_event(const sl_ui_event& event) {
         }
         if (!visible_)
             return 0;
-        Current current(context_);
-        if (modifier)
-            feed_modifiers();
-        const ImGuiKey key = hid_key(event.code);
-        if (key != ImGuiKey_None)
-            ImGui::GetIO().AddKeyEvent(key, down);
-        return down ? 1 : 0;
+        return key(event.code, down);
     }
     case SL_UI_EVENT_TEXT: {
         if (!visible_ || !event.text)
             return 0;
-        Current current(context_);
-        ImGui::GetIO().AddInputCharactersUTF8(event.text);
+        if (editing() && context_)
+            context_->ProcessTextInput(Rml::String(event.text));
         return 1;
     }
     case SL_UI_EVENT_MOUSE_MOVE: {
@@ -301,79 +312,509 @@ int Overlay::handle_event(const sl_ui_event& event) {
         mouse_known_ = true;
         if (!visible_)
             return 0;
-        Current current(context_);
-        ImGui::GetIO().AddMousePosEvent(event.x, event.y);
+        mouse_moved_ = true;
+        device_ = Device::keyboard;
+        if (drag_row_[0])
+            flush_mouse(); // the slider follows the pointer between frames
+        update_want_mouse();
         return want_mouse_ ? 1 : 0;
     }
     case SL_UI_EVENT_MOUSE_BUTTON: {
-        if (!visible_ || event.code >= ImGuiMouseButton_COUNT)
+        if (!visible_ || !context_ || event.code > 2)
             return 0;
-        Current current(context_);
-        ImGui::GetIO().AddMouseButtonEvent(static_cast<int>(event.code), down);
-        return down && want_mouse_ ? 1 : 0;
+        const bool wanted = want_mouse_;
+        device_ = Device::keyboard;
+        if (down) {
+            if (event.code == 0)
+                click();
+            else {
+                flush_mouse();
+                context_->ProcessMouseButtonDown(static_cast<int>(event.code), modifiers());
+            }
+        } else {
+            flush_mouse();
+            context_->ProcessMouseButtonUp(static_cast<int>(event.code), modifiers());
+            if (event.code == 0)
+                drag_row_[0] = '\0';
+        }
+        update_want_mouse();
+        return down && wanted ? 1 : 0;
     }
     case SL_UI_EVENT_MOUSE_WHEEL: {
-        if (!visible_)
+        if (!visible_ || !context_)
             return 0;
-        Current current(context_);
-        ImGui::GetIO().AddMouseWheelEvent(event.x, event.y);
+        flush_mouse();
+        if (popup_row_[0])
+            close_popup(); // the list stays under its select only while nothing scrolls
+        context_->ProcessMouseWheel(Rml::Vector2f(-event.x, -event.y), modifiers());
         return want_mouse_ ? 1 : 0;
     }
     case SL_UI_EVENT_GAMEPAD_BUTTON: {
         if (!visible_)
             return 0;
-        Current current(context_);
-        const ImGuiKey key = gamepad_key(event.code);
-        if (key != ImGuiKey_None)
-            ImGui::GetIO().AddKeyEvent(key, down);
-        return down ? 1 : 0;
+        if (!down)
+            return 0;
+        device_ = Device::gamepad;
+        if (editing()) {
+            if (event.code == SL_INPUT_GAMEPAD_EAST || event.code == SL_INPUT_GAMEPAD_SOUTH)
+                end_edit(event.code == SL_INPUT_GAMEPAD_SOUTH);
+            return 1;
+        }
+        switch (event.code) {
+        case SL_INPUT_GAMEPAD_DPAD_UP: nav(Nav::up); break;
+        case SL_INPUT_GAMEPAD_DPAD_DOWN: nav(Nav::down); break;
+        case SL_INPUT_GAMEPAD_DPAD_LEFT: nav(Nav::left); break;
+        case SL_INPUT_GAMEPAD_DPAD_RIGHT: nav(Nav::right); break;
+        case SL_INPUT_GAMEPAD_SOUTH: nav(Nav::accept); break;
+        case SL_INPUT_GAMEPAD_EAST: nav(Nav::back); break;
+        case SL_INPUT_GAMEPAD_LEFT_SHOULDER: nav(Nav::prev_page); break;
+        case SL_INPUT_GAMEPAD_RIGHT_SHOULDER: nav(Nav::next_page); break;
+        case SL_INPUT_GAMEPAD_NORTH: nav(Nav::undo); break;
+        default: break;
+        }
+        return 1;
     }
     case SL_UI_EVENT_GAMEPAD_AXIS: {
         if (!visible_)
             return 0;
-        Current current(context_);
-        ImGuiIO& io = ImGui::GetIO();
-        switch (event.code) {
-        case SL_INPUT_GAMEPAD_LEFT_X:
-            feed_axis(io, ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, event.x);
-            break;
-        case SL_INPUT_GAMEPAD_LEFT_Y:
-            feed_axis(io, ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown, event.x);
-            break;
-        case SL_INPUT_GAMEPAD_RIGHT_X:
-            feed_axis(io, ImGuiKey_GamepadRStickLeft, ImGuiKey_GamepadRStickRight, event.x);
-            break;
-        case SL_INPUT_GAMEPAD_RIGHT_Y:
-            feed_axis(io, ImGuiKey_GamepadRStickUp, ImGuiKey_GamepadRStickDown, event.x);
-            break;
-        case SL_INPUT_GAMEPAD_LEFT_TRIGGER:
-        case SL_INPUT_GAMEPAD_RIGHT_TRIGGER: {
-            const float value = clamp(event.x, 0.0f, 1.0f);
-            io.AddKeyAnalogEvent(event.code == SL_INPUT_GAMEPAD_LEFT_TRIGGER ? ImGuiKey_GamepadL2 : ImGuiKey_GamepadR2,
-                                 value > trigger_dead_zone, value);
-            break;
-        }
-        default: break;
-        }
+        gamepad_axis(event.code, event.x);
         return 1;
     }
     case SL_UI_EVENT_FOCUS: {
         if (!down)
             modifiers_ = 0; // keys released while unfocused send no event
-        if (visible_) {
-            Current current(context_);
-            ImGui::GetIO().AddFocusEvent(down);
-        }
         return 0;
     }
     }
     return 0;
 }
 
-uint32_t Overlay::wants_input() const {
-    if (!visible_)
+void Overlay::gamepad_axis(uint32_t axis, float value) {
+    if (axis != SL_INPUT_GAMEPAD_LEFT_X && axis != SL_INPUT_GAMEPAD_LEFT_Y)
+        return;
+    const bool x = axis == SL_INPUT_GAMEPAD_LEFT_X;
+    const uint8_t negative = x ? 1 : 4, positive = x ? 2 : 8;
+    const Nav to_negative = x ? Nav::left : Nav::up, to_positive = x ? Nav::right : Nav::down;
+    const auto follow = [&](uint8_t bit, float travel, Nav nav_to) {
+        if (!(stick_held_ & bit) && travel > stick_press) {
+            stick_held_ |= bit;
+            device_ = Device::gamepad;
+            if (!editing())
+                nav(nav_to);
+        } else if ((stick_held_ & bit) && travel < stick_release) {
+            stick_held_ &= static_cast<uint8_t>(~bit);
+        }
+    };
+    follow(negative, -value, to_negative);
+    follow(positive, value, to_positive);
+}
+
+int Overlay::key(uint32_t usage, bool down) {
+    device_ = Device::keyboard;
+    if (editing() && context_) {
+        // The field takes every key but Escape, Return, Tab and the toggle key.
+        if (!down) {
+            const KI k = rml_key(usage);
+            if (k != Rml::Input::KI_UNKNOWN)
+                context_->ProcessKeyUp(k, modifiers());
+            return 0;
+        }
+        if (usage == hid_escape) {
+            end_edit(false);
+        } else if (usage == hid_return || usage == hid_keypad_enter) {
+            end_edit(true);
+        } else if (usage == hid_tab) {
+            end_edit(true);
+            move_focus((modifiers_ & shift_bits) ? -1 : 1);
+        } else {
+            const KI k = rml_key(usage);
+            if (k != Rml::Input::KI_UNKNOWN)
+                context_->ProcessKeyDown(k, modifiers());
+        }
+        return 1;
+    }
+    if (!down)
         return 0;
-    return SL_UI_WANTS_KEYBOARD | SL_UI_WANTS_GAMEPAD | (want_mouse_ ? SL_UI_WANTS_MOUSE : 0u);
+    switch (usage) {
+    case hid_up: nav(Nav::up); break;
+    case hid_down: nav(Nav::down); break;
+    case hid_tab: nav((modifiers_ & shift_bits) ? Nav::up : Nav::down); break;
+    case hid_left: nav(Nav::left); break;
+    case hid_right: nav(Nav::right); break;
+    case hid_return:
+    case hid_keypad_enter:
+    case hid_space: nav(Nav::accept); break;
+    case hid_escape: nav(Nav::back); break;
+    case hid_q: nav(Nav::prev_page); break;
+    case hid_e: nav(Nav::next_page); break;
+    default: break;
+    }
+    return 1;
+}
+
+void Overlay::nav(Nav to) {
+    if (popup_row_[0]) {
+        const uint32_t count = setting_choice_count(sl_setting{popup_setting_});
+        switch (to) {
+        case Nav::up:
+            if (popup_focus_ > 0) {
+                --popup_focus_;
+                popup_dirty_ = true;
+            }
+            break;
+        case Nav::down:
+            if (popup_focus_ + 1 < count) {
+                ++popup_focus_;
+                popup_dirty_ = true;
+            }
+            break;
+        case Nav::accept: pick(popup_focus_); break;
+        case Nav::back: close_popup(); break;
+        default: break;
+        }
+        return;
+    }
+    switch (to) {
+    case Nav::up: move_focus(-1); break;
+    case Nav::down: move_focus(1); break;
+    case Nav::left: change_focused(-1); break;
+    case Nav::right: change_focused(1); break;
+    case Nav::accept: accept_focused(); break;
+    case Nav::back:
+        if (!saves_page_.cancel())
+            set_visible(false);
+        break;
+    case Nav::prev_page:
+    case Nav::next_page: {
+        int at = -1;
+        for (uint32_t i = 0; i < shown_count_; ++i)
+            if (shown_[i]->id == current_id_)
+                at = static_cast<int>(i);
+        const int next = at + (to == Nav::next_page ? 1 : -1);
+        if (at >= 0 && next >= 0 && static_cast<uint32_t>(next) < shown_count_)
+            select_request_ = shown_[next]->id;
+        break;
+    }
+    case Nav::undo: snapshot_.undo(); break;
+    }
+}
+
+void Overlay::move_focus(int delta) {
+    const int count = static_cast<int>(body_.stop_count());
+    if (count == 0)
+        return;
+    int at = focus_index_ + delta;
+    at = at < 0 ? 0 : at >= count ? count - 1 : at;
+    focus_index_ = at;
+    std::snprintf(focus_id_, sizeof focus_id_, "%s", body_.stops()[at].id);
+    scroll_focus_ = true;
+}
+
+void Overlay::change_focused(int direction) {
+    if (focus_index_ < 0 || static_cast<uint32_t>(focus_index_) >= body_.stop_count())
+        return;
+    const Stop& stop = body_.stops()[focus_index_];
+    if (stop.kind == StopKind::setting)
+        setting_step(sl_setting{stop.setting}, direction);
+    else if (stop.kind == StopKind::toggle)
+        act(stop.act, stop.value);
+}
+
+void Overlay::accept_focused() {
+    if (focus_index_ < 0 || static_cast<uint32_t>(focus_index_) >= body_.stop_count())
+        return;
+    const Stop stop = body_.stops()[focus_index_]; // a copy: acting may change the stops
+    switch (stop.kind) {
+    case StopKind::setting: {
+        const sl_setting setting{stop.setting};
+        sl_setting_info info;
+        if (sl_settings_get_info(setting, &info) != SL_OK)
+            return;
+        if (info.type == SL_SETTING_BOOL)
+            setting_toggle(setting);
+        else if (setting_is_select(setting))
+            open_popup(stop.id);
+        else if (setting_is_field(setting))
+            focus_field(stop);
+        else if (info.type == SL_SETTING_CHOICE)
+            setting_step(setting, 1);
+        return;
+    }
+    case StopKind::field: focus_field(stop); return;
+    case StopKind::button:
+    case StopKind::toggle: act(stop.act, stop.value); return;
+    }
+}
+
+// What a control or button does, by its action and what it acts on.
+void Overlay::act(const char* what, const char* value) {
+    if (!what || !what[0])
+        return;
+    if (!value)
+        value = "";
+    const auto setting_of = [&](const char* row) -> uint32_t {
+        const int stop = body_.find_stop(row);
+        return stop >= 0 && body_.stops()[stop].kind == StopKind::setting ? body_.stops()[stop].setting : 0;
+    };
+    if (std::strcmp(what, "undo") == 0) {
+        snapshot_.undo();
+    } else if (std::strcmp(what, "reset") == 0) {
+        if (Page* page = find(current_id_))
+            reset_page(*page);
+    } else if (std::strcmp(what, "toggle") == 0) {
+        if (const uint32_t id = setting_of(value))
+            setting_toggle(sl_setting{id});
+    } else if (std::strcmp(what, "choice") == 0) {
+        char row[sizeof Stop::id];
+        const char* colon = std::strrchr(value, ':');
+        if (!colon || static_cast<size_t>(colon - value) >= sizeof row)
+            return;
+        std::memcpy(row, value, static_cast<size_t>(colon - value));
+        row[colon - value] = '\0';
+        if (const uint32_t id = setting_of(row))
+            (void)sl_settings_set_choice(sl_setting{id}, static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10)));
+    } else if (std::strcmp(what, "open") == 0) {
+        open_popup(value);
+    } else if (std::strcmp(what, "slide") == 0) {
+        if (const uint32_t id = setting_of(value)) {
+            std::snprintf(drag_row_, sizeof drag_row_, "%s", value);
+            drag_setting_ = id;
+            drag_to();
+        }
+    } else {
+        (void)page_act(what, value);
+    }
+}
+
+bool Overlay::page_act(const char* what, const char* value) {
+    Page* page = find(current_id_);
+    if (!page)
+        return false;
+    if (page->kind == Kind::classes)
+        return classes_page_.act(what, value, *classes_, system_);
+    if (page->kind == Kind::saves) {
+        const bool was = saves_page_.confirming();
+        const bool done = saves_page_.act(what, value);
+        if (!was && saves_page_.confirming()) {
+            std::snprintf(focus_id_, sizeof focus_id_, "sv-yes"); // the confirmation takes the focus
+            scroll_focus_ = true;
+        }
+        return done;
+    }
+    return false;
+}
+
+void Overlay::flush_mouse() {
+    if (!visible_ || !context_ || !mouse_moved_)
+        return;
+    mouse_moved_ = false;
+    context_->ProcessMouseMove(static_cast<int>(mouse_x_ * scale_), static_cast<int>(mouse_y_ * scale_), modifiers());
+    if (drag_row_[0])
+        drag_to();
+}
+
+void Overlay::drag_to() {
+    char id[sizeof Stop::id + 4];
+    std::snprintf(id, sizeof id, "tr-%s", drag_row_);
+    Rml::Element* track = document_ ? document_->GetElementById(id) : nullptr;
+    if (!track)
+        return;
+    const Rml::Vector2f at = track->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const float width = track->GetBox().GetSize(Rml::BoxArea::Border).x;
+    if (width > 0)
+        setting_slide(sl_setting{drag_setting_}, (mouse_x_ * scale_ - at.x) / width);
+}
+
+void Overlay::update_want_mouse() {
+    const bool over = mouse_known_ && mouse_x_ >= sheet_box_[0] && mouse_y_ >= sheet_box_[1] &&
+                      mouse_x_ < sheet_box_[0] + sheet_box_[2] && mouse_y_ < sheet_box_[1] + sheet_box_[3];
+    want_mouse_ = visible_ && (over || popup_row_[0] || drag_row_[0]);
+}
+
+// The left button down: RmlUi's click, then the overlay's: the stop clicked takes the focus, and the nearest
+// action from the element under the pointer up is done.
+void Overlay::click() {
+    flush_mouse();
+    Rml::String scratch;
+    if (popup_row_[0]) {
+        // The list takes the click: a choice picks it, anywhere else closes it.
+        for (Rml::Element* e = context_->GetHoverElement(); e && e != document_; e = e->GetParentNode()) {
+            if (e == popup_element_)
+                break;
+            if (const char* what = attribute(e, "data-act", scratch); what && std::strcmp(what, "pick") == 0) {
+                const char* v = attribute(e, "data-v", scratch);
+                pick(static_cast<uint32_t>(std::strtoul(v ? v : "0", nullptr, 10)));
+                return;
+            }
+        }
+        close_popup();
+        return;
+    }
+
+    context_->ProcessMouseButtonDown(0, modifiers());
+    Rml::Element* focused = context_->GetFocusElement();
+    if (editing() && edited() != focused)
+        end_edit(true);
+    if (!editing() && focused && focused->GetTagName() == "input" && focused->HasAttribute("data-field"))
+        begin_edit(focused);
+
+    char what[sizeof Stop::act] = {}, value[sizeof Stop::value] = {};
+    int stop = -1;
+    for (Rml::Element* e = context_->GetHoverElement(); e && e != document_; e = e->GetParentNode()) {
+        const Rml::String& id = e->GetId();
+        if (id.compare(0, 4, "nav-") == 0) {
+            select_request_ = static_cast<uint32_t>(std::strtoul(id.c_str() + 4, nullptr, 10));
+            return;
+        }
+        if (!what[0]) {
+            if (const char* a = attribute(e, "data-act", scratch)) {
+                std::snprintf(what, sizeof what, "%s", a);
+                const char* v = attribute(e, "data-v", scratch);
+                std::snprintf(value, sizeof value, "%s", v ? v : "");
+            }
+        }
+        if (stop < 0 && !id.empty())
+            stop = body_.find_stop(id.c_str());
+        if (e == body_element_ || e == sheet_element_)
+            if (stop >= 0 || e == sheet_element_)
+                break;
+    }
+    if (stop >= 0) {
+        focus_index_ = stop;
+        std::snprintf(focus_id_, sizeof focus_id_, "%s", body_.stops()[stop].id);
+    }
+    if (what[0]) {
+        act(what, value);
+    } else if (stop >= 0) {
+        const Stop s = body_.stops()[stop];
+        if (s.kind == StopKind::button || s.kind == StopKind::toggle)
+            act(s.act, s.value);
+        else if (s.kind == StopKind::field && !editing())
+            focus_field(s);
+    }
+}
+
+// ---- Text fields ----
+
+Rml::Element* Overlay::edited() { return editing() && document_ ? document_->GetElementById(editing_) : nullptr; }
+
+void Overlay::begin_edit(Rml::Element* input) {
+    auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(input);
+    const Rml::String& id = input->GetId();
+    if (!control || id.empty() || id.size() >= sizeof editing_)
+        return;
+    std::memcpy(editing_, id.c_str(), id.size() + 1);
+    edit_start_ = control->GetValue();
+}
+
+void Overlay::end_edit(bool commit) {
+    Rml::Element* input = edited();
+    editing_[0] = '\0';
+    auto* control = input ? rmlui_dynamic_cast<Rml::ElementFormControl*>(input) : nullptr;
+    if (!control)
+        return;
+    bool kept = !commit;
+    if (commit) {
+        const Rml::String text = control->GetValue();
+        Rml::String field;
+        const char* name = attribute(input, "data-field", field);
+        if (name && std::strncmp(name, "set:", 4) == 0) {
+            kept =
+                !setting_commit(sl_setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))}, text.c_str());
+        } else if (name) {
+            saves_page_.field(name, text.c_str());
+        }
+    }
+    if (kept)
+        control->SetValue(edit_start_); // Escape, or text that is not a value of the setting
+    if (context_ && context_->GetFocusElement() == input)
+        input->Blur();
+}
+
+void Overlay::focus_field(const Stop& stop) {
+    char id[sizeof Stop::value + 4];
+    if (stop.kind == StopKind::field)
+        std::snprintf(id, sizeof id, "%s", stop.value);
+    else
+        std::snprintf(id, sizeof id, "in-%s", stop.id);
+    Rml::Element* input = document_ ? document_->GetElementById(id) : nullptr;
+    if (input && input->Focus(true))
+        begin_edit(input);
+}
+
+// ---- The select's list ----
+
+void Overlay::open_popup(const char* row) {
+    const int stop = body_.find_stop(row);
+    if (stop < 0 || body_.stops()[stop].kind != StopKind::setting)
+        return;
+    const sl_setting setting{body_.stops()[stop].setting};
+    char id[sizeof Stop::id + 4];
+    std::snprintf(id, sizeof id, "sel-%s", row);
+    Rml::Element* anchor = document_->GetElementById(id);
+    const uint32_t count = setting_choice_count(setting);
+    if (!anchor || count == 0)
+        return;
+    focus_index_ = stop;
+    std::snprintf(focus_id_, sizeof focus_id_, "%s", row);
+    std::snprintf(popup_row_, sizeof popup_row_, "%s", row);
+    popup_setting_ = setting.id;
+    const uint32_t at = sl_settings_get_choice(setting);
+    popup_focus_ = at < count ? at : 0;
+    write_popup();
+
+    // Under its select, or over it when it would leave the window; as wide as the select at least.
+    const Rml::Vector2f offset = anchor->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Vector2f size = anchor->GetBox().GetSize(Rml::BoxArea::Border);
+    const float dp = dp_ > 0 ? dp_ : 1.0f;
+    const float height = (static_cast<float>(count) * 33.0f + 12.0f) * dp;
+    float top = offset.y + size.y + 4.0f * dp;
+    if (top + height > static_cast<float>(height_px_) && offset.y - height - 4.0f * dp >= 0)
+        top = offset.y - height - 4.0f * dp;
+    char px[32];
+    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(offset.x));
+    popup_element_->SetProperty("left", px);
+    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(top));
+    popup_element_->SetProperty("top", px);
+    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(size.x));
+    popup_element_->SetProperty("min-width", px);
+    popup_element_->SetClass("hidden", false);
+    update_want_mouse();
+}
+
+void Overlay::write_popup() {
+    popup_dirty_ = false;
+    const sl_setting setting{popup_setting_};
+    const uint32_t count = setting_choice_count(setting);
+    const uint32_t at = sl_settings_get_choice(setting);
+    Rml::String markup;
+    char label[SL_SETTINGS_MAX_KEY * 2];
+    char head[96];
+    for (uint32_t i = 0; i < count; ++i) {
+        std::snprintf(head, sizeof head, "<div class=\"opt%s%s\" id=\"pick-%u\" data-act=\"pick\" data-v=\"%u\">",
+                      i == at ? " on" : "", i == popup_focus_ ? " focus" : "", i, i);
+        markup += head;
+        choice_label(label, sizeof label, sl_settings_choice_name(setting, i));
+        scratch_.clear();
+        if (append_escaped(scratch_, label))
+            markup.append(scratch_.c_str(), scratch_.size());
+        markup += "</div>";
+    }
+    popup_element_->SetInnerRML(markup);
+}
+
+void Overlay::close_popup() {
+    if (!popup_row_[0])
+        return;
+    popup_row_[0] = '\0';
+    if (popup_element_)
+        popup_element_->SetClass("hidden", true);
+    update_want_mouse();
+}
+
+void Overlay::pick(uint32_t choice) {
+    (void)sl_settings_set_choice(sl_setting{popup_setting_}, choice);
+    close_popup();
 }
 
 // ---- Frames ----
@@ -392,117 +833,471 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     ++frame_;
     sl_result result = SL_OK;
     draw_ = UiDrawData{};
-    if (visible_) {
-        Current current(context_);
+    if (visible_ && context_) {
+        scale_ = desc.framebuffer_scale > 0 ? desc.framebuffer_scale : 1.0f;
+        const float width = static_cast<float>(desc.width), height = static_cast<float>(desc.height);
+        const auto width_px = static_cast<uint32_t>(width * scale_ + 0.5f);
+        const auto height_px = static_cast<uint32_t>(height * scale_ + 0.5f);
+        if (width_px != width_px_ || height_px != height_px_) {
+            width_px_ = width_px;
+            height_px_ = height_px;
+            context_->SetDimensions(Rml::Vector2i(static_cast<int>(width_px), static_cast<int>(height_px)));
+            close_popup(); // its place was the select's in the old size
+        }
+        const float dp = dp_ratio(height, scale_);
+        if (dp != dp_) {
+            dp_ = dp;
+            context_->SetDensityIndependentPixelRatio(dp);
+        }
+        system_.advance(desc.delta_seconds > 0 ? desc.delta_seconds : 1.0 / 60.0);
+        flush_mouse();
+
         building_ = true;
         classes_shown_ = false;
-        build(desc);
+        if (!build())
+            result = SL_ERROR_OUT_OF_MEMORY;
         building_ = false;
         want_classes(visible_ && classes_shown_); // its page did not show: classes are found no more for it
-        update_textures();
-        if (!flatten()) {
+
+        context_->Update();
+        ++updates_;
+        render_.begin_frame(width, height, scale_);
+        context_->Render();
+        if (!render_.end_frame(draw_)) {
             draw_ = UiDrawData{};
             result = SL_ERROR_OUT_OF_MEMORY;
         }
-        want_mouse_ = visible_ && ImGui::GetIO().WantCaptureMouse;
+        const Rml::Vector2f at = sheet_element_->GetAbsoluteOffset(Rml::BoxArea::Border);
+        const Rml::Vector2f size = sheet_element_->GetBox().GetSize(Rml::BoxArea::Border);
+        sheet_box_[0] = at.x / scale_;
+        sheet_box_[1] = at.y / scale_;
+        sheet_box_[2] = size.x / scale_;
+        sheet_box_[3] = size.y / scale_;
+        update_want_mouse();
     }
-    if (renderer_)
-        renderer_->draw(draw_);
+    if (Renderer* renderer = render_.renderer())
+        renderer->draw(draw_);
     return result;
 }
 
-void Overlay::build(const sl_ui_frame_desc& desc) {
-    ImGuiIO& io = ImGui::GetIO();
-    const float scale = desc.framebuffer_scale > 0 ? desc.framebuffer_scale : 1.0f;
-    const float width = static_cast<float>(desc.width), height = static_cast<float>(desc.height);
-    io.DisplaySize = ImVec2(width, height);
-    io.DisplayFramebufferScale = ImVec2(scale, scale);
-    io.DeltaTime = desc.delta_seconds > 0 ? desc.delta_seconds : 1.0f / 60.0f;
-    context_->TestEngineHookItems = sl_imgui_item_hook != nullptr;
+bool Overlay::build() {
+    refresh_settings();
+    order_pages();
+    Page* page = current_page();
+    if (!page)
+        return true;
+    const bool opened = page->drawn_frame != frame_ - 1;
+    page->drawn_frame = frame_;
+    // A field whose element was replaced, or that lost RmlUi's focus some other way, is no longer edited.
+    if (editing() && context_->GetFocusElement() != edited())
+        end_edit(true);
 
-    ImGui::NewFrame();
-    constexpr float margin = 16.0f;
-    ImGui::SetNextWindowPos(ImVec2(margin, margin), ImGuiCond_FirstUseEver);
-    const float window_w = width - 2 * margin < 640.0f ? width - 2 * margin : 640.0f;
-    const float window_h = height - 2 * margin < 520.0f ? height - 2 * margin : 520.0f;
-    ImGui::SetNextWindowSize(ImVec2(window_w > 64.0f ? window_w : 64.0f, window_h > 64.0f ? window_h : 64.0f),
-                             ImGuiCond_FirstUseEver);
-    bool open = true;
-    if (ImGui::Begin("sonarlib###sonar.overlay", &open)) {
-        if (ImGui::BeginTabBar("pages")) {
-            char label[SL_UI_MAX_TITLE + 16];
-            // A selection queued before the first tab applies in this frame's layout. A tab the bar has not seen yet
-            // is not in that layout: its SetSelected flag below selects it from the next frame.
-            if (const Page* selected = select_request_ ? find(select_request_) : nullptr) {
-                std::snprintf(label, sizeof label, "%s###p%u", selected->title, selected->id);
-                ImGui::TabBarQueueFocus(ImGui::GetCurrentTabBar(), label);
-            }
-            for (uint32_t i = 0; i < page_count_; ++i) {
-                Page& page = *pages_[i];
-                // "###p<id>": a tab's id stays its page's whatever the title.
-                std::snprintf(label, sizeof label, "%s###p%u", page.title, page.id);
-                const ImGuiTabItemFlags flags = select_request_ == page.id ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem(label, nullptr, flags)) {
-                    draw_page(page);
-                    ImGui::EndTabItem();
-                }
-            }
-            select_request_ = 0;
-            ImGui::EndTabBar();
-        }
+    bool ok = write_body(*page, opened);
+    ok = write_rail() && ok;
+    ok = write_sheet(*page) && ok;
+    if (popup_row_[0]) {
+        if (body_.find_stop(popup_row_) < 0)
+            close_popup();
+        else if (popup_dirty_)
+            write_popup();
     }
-    ImGui::End();
-    ImGui::Render();
-    if (!open)
-        set_visible(false); // the close button: this frame still shows
+    if (scroll_focus_) {
+        scroll_focus_ = false;
+        if (Rml::Element* focused = focus_id_[0] ? document_->GetElementById(focus_id_) : nullptr)
+            focused->ScrollIntoView(
+                Rml::ScrollIntoViewOptions(Rml::ScrollAlignment::Nearest, Rml::ScrollAlignment::Nearest));
+    }
+    return ok;
 }
 
-void Overlay::draw_page(Page& page) {
-    const bool opened = page.drawn_frame != frame_ - 1;
-    page.drawn_frame = frame_;
+// ---- Pages ----
+
+void Overlay::refresh_settings() {
+    const uint32_t count = sl_settings_count();
+    if (count == settings_seen_)
+        return;
+    settings_seen_ = count;
+    uint32_t keys = 0;
+    for (uint32_t p = 0; p < layout_page_count(); ++p)
+        for (uint32_t s = 0; s < layout_pages()[p].section_count; ++s)
+            keys += layout_pages()[p].sections[s].key_count;
+    if (!layout_settings_.resize(keys)) {
+        layout_settings_.clear();
+        settings_seen_ = UINT32_MAX; // tried again next frame
+    } else {
+        uint32_t at = 0;
+        for (uint32_t p = 0; p < layout_page_count(); ++p)
+            for (uint32_t s = 0; s < layout_pages()[p].section_count; ++s)
+                for (uint32_t k = 0; k < layout_pages()[p].sections[s].key_count; ++k)
+                    layout_settings_[at++] = sl_settings_find(layout_pages()[p].sections[s].keys[k]);
+    }
+    if (!list_other(other_))
+        settings_seen_ = UINT32_MAX;
+}
+
+// The first of a layout page's keys in layout_settings_.
+static uint32_t layout_first(uint32_t page) {
+    uint32_t at = 0;
+    for (uint32_t p = 0; p < page; ++p)
+        for (uint32_t s = 0; s < layout_pages()[p].section_count; ++s)
+            at += layout_pages()[p].sections[s].key_count;
+    return at;
+}
+
+template <typename Fn>
+void Overlay::for_each_setting(Page& page, Fn&& fn) {
     switch (page.kind) {
-    case Kind::settings: settings_page_.draw(widgets_); break;
-    case Kind::stats: stats_page_.draw(*stats_, window_, has_snaps_ ? snap_counts_ : nullptr); break;
+    case Kind::layout: {
+        const LayoutPage& layout = layout_pages()[page.layout];
+        uint32_t at = layout_first(page.layout);
+        for (uint32_t s = 0; s < layout.section_count; ++s)
+            for (uint32_t k = 0; k < layout.sections[s].key_count; ++k, ++at)
+                if (at < layout_settings_.size() && shown(layout_settings_[at]))
+                    fn(layout_settings_[at]);
+        break;
+    }
+    case Kind::other:
+        for (const OtherSetting& other : other_)
+            fn(other.setting);
+        break;
+    case Kind::items: {
+        const uint32_t count = sl_settings_count();
+        for (Item& item : page.items) {
+            if (item.type != SL_UI_ITEM_SETTING)
+                continue;
+            // Settings are never unregistered, so a key found stays found; one not found is looked up again when
+            // another setting registers.
+            if (!item.setting.id && item.looked_up_at != count) {
+                item.setting = sl_settings_find(item.text.c_str());
+                item.looked_up_at = count;
+            }
+            if (shown(item.setting))
+                fn(item.setting);
+        }
+        break;
+    }
+    case Kind::saves:
+    case Kind::stats:
+    case Kind::classes: break;
+    }
+}
+
+bool Overlay::page_shown(Page& page) {
+    if (page.kind == Kind::other)
+        return !other_.empty();
+    if (page.kind != Kind::layout)
+        return true;
+    bool any = false;
+    for_each_setting(page, [&](sl_setting) { any = true; });
+    return any;
+}
+
+uint32_t Overlay::page_changes(Page& page) {
+    uint32_t changed = 0;
+    for_each_setting(page, [&](sl_setting setting) { changed += snapshot_.changed(setting) ? 1 : 0; });
+    return changed;
+}
+
+void Overlay::order_pages() {
+    shown_count_ = 0;
+    for (int kind = 0; kind <= static_cast<int>(Kind::classes); ++kind)
+        for (uint32_t i = 0; i < page_count_; ++i)
+            if (static_cast<int>(pages_[i]->kind) == kind && page_shown(*pages_[i]))
+                shown_[shown_count_++] = pages_[i];
+}
+
+Overlay::Page* Overlay::current_page() {
+    const uint32_t before = current_id_;
+    if (select_request_) {
+        for (uint32_t i = 0; i < shown_count_; ++i)
+            if (shown_[i]->id == select_request_)
+                current_id_ = select_request_;
+        select_request_ = 0;
+    }
+    Page* page = nullptr;
+    for (uint32_t i = 0; i < shown_count_; ++i)
+        if (shown_[i]->id == current_id_)
+            page = shown_[i];
+    if (!page && shown_count_) {
+        page = shown_[0];
+        current_id_ = page->id;
+    }
+    if (current_id_ != before) {
+        // Another page: its first stop, its top, nothing left open.
+        if (editing())
+            end_edit(true);
+        close_popup();
+        drag_row_[0] = '\0';
+        focus_id_[0] = '\0';
+        focus_index_ = 0;
+        page_element_->SetScrollTop(0);
+    }
+    return page;
+}
+
+bool Overlay::write_body(Page& page, bool opened) {
+    body_.begin();
+    char id[sizeof Stop::id];
+    switch (page.kind) {
+    case Kind::layout: {
+        const LayoutPage& layout = layout_pages()[page.layout];
+        uint32_t at = layout_first(page.layout);
+        for (uint32_t s = 0; s < layout.section_count; ++s) {
+            const LayoutSection& section = layout.sections[s];
+            bool open = false;
+            for (uint32_t k = 0; k < section.key_count; ++k, ++at) {
+                const sl_setting setting = at < layout_settings_.size() ? layout_settings_[at] : sl_setting{0};
+                if (!shown(setting))
+                    continue;
+                if (!open) {
+                    std::snprintf(id, sizeof id, "l%u-%u", page.layout, s);
+                    open_section(body_, id, section.title);
+                }
+                std::snprintf(id, sizeof id, "s%u", setting.id);
+                (void)write_setting(body_, setting, id, !open, snapshot_);
+                open = true;
+            }
+            if (open)
+                close_section(body_);
+        }
+        break;
+    }
+    case Kind::other: {
+        bool open = false, first = true;
+        uint32_t section = 0;
+        for (const OtherSetting& other : other_) {
+            if (other.section[0] || !open) {
+                if (open)
+                    close_section(body_);
+                std::snprintf(id, sizeof id, "o%u", section++);
+                open_section(body_, id, other.section);
+                open = true;
+                first = true;
+            }
+            std::snprintf(id, sizeof id, "s%u", other.setting.id);
+            if (write_setting(body_, other.setting, id, first, snapshot_))
+                first = false;
+        }
+        if (open)
+            close_section(body_);
+        break;
+    }
+    case Kind::items: write_items(page); break;
+    case Kind::saves: saves_page_.write(body_, opened); break;
+    case Kind::stats:
+        stats_page_.write(body_, *stats_, window_, has_snaps_ ? snap_counts_ : nullptr, system_.GetElapsedTime(),
+                          opened);
+        break;
     case Kind::classes:
         classes_shown_ = true;
         want_classes(true);
-        classes_page_.draw(*classes_);
-        break;
-    case Kind::saves: saves_page_.draw(opened); break;
-    case Kind::items: {
-        const uint32_t count = sl_settings_count();
-        for (size_t i = 0; i < page.items.size(); ++i) {
-            Item& item = page.items[i];
-            ImGui::PushID(static_cast<int>(i));
-            switch (item.type) {
-            case SL_UI_ITEM_SECTION: ImGui::SeparatorText(item.text.c_str()); break;
-            case SL_UI_ITEM_TEXT: ImGui::TextWrapped("%s", item.text.c_str()); break;
-            case SL_UI_ITEM_SETTING:
-                // Settings are never unregistered, so a key found stays found; one not found is looked up again
-                // when another setting registers.
-                if (!item.setting.id && item.looked_up_at != count) {
-                    item.setting = sl_settings_find(item.text.c_str());
-                    item.looked_up_at = count;
-                }
-                if (item.setting.id)
-                    widgets_.draw(item.setting);
-                else
-                    ImGui::TextDisabled("%s (not registered)", item.text.c_str());
-                break;
-            }
-            ImGui::PopID();
-        }
+        classes_page_.write(body_, *classes_);
         break;
     }
-    case Kind::custom:
-        ImGui::PushID(static_cast<int>(page.id));
-        page.draw(page.user);
-        ImGui::PopID();
-        break;
+    Stop footer = action_stop(StopKind::button, "undo", nullptr);
+    std::snprintf(footer.id, sizeof footer.id, "undo");
+    body_.extra_stop(footer);
+    footer = action_stop(StopKind::button, "reset", nullptr);
+    std::snprintf(footer.id, sizeof footer.id, "reset");
+    body_.extra_stop(footer);
+
+    // The focus: the same stop as before, else the one now in its place.
+    const int count = static_cast<int>(body_.stop_count());
+    int at = focus_id_[0] ? body_.find_stop(focus_id_) : -1;
+    if (at < 0)
+        at = count == 0 ? -1 : focus_index_ < 0 ? 0 : focus_index_ >= count ? count - 1 : focus_index_;
+    focus_index_ = at;
+    if (at >= 0)
+        std::snprintf(focus_id_, sizeof focus_id_, "%s", body_.stops()[at].id);
+    body_.move_focus(at);
+    if (body_page_ != page.id) {
+        body_page_ = page.id;
+        body_.forget();
     }
+    if (!body_.apply(body_element_))
+        return false;
+    if (page.kind == Kind::stats)
+        stats_page_.after(body_element_);
+    return true;
 }
 
-// ---- Classes and the clipboard ----
+void Overlay::write_items(Page& page) {
+    const uint32_t count = sl_settings_count();
+    char id[sizeof Stop::id];
+    bool open = false, first = true;
+    uint32_t section = 0;
+    const auto ensure_open = [&](const char* title) {
+        if (open)
+            close_section(body_);
+        std::snprintf(id, sizeof id, "p%u", section++);
+        open_section(body_, id, title);
+        open = true;
+        first = true;
+    };
+    for (size_t i = 0; i < page.items.size(); ++i) {
+        Item& item = page.items[i];
+        switch (item.type) {
+        case SL_UI_ITEM_SECTION: ensure_open(item.text.c_str()); break;
+        case SL_UI_ITEM_TEXT:
+            if (!open)
+                ensure_open(nullptr);
+            body_.leaf("div", nullptr, first ? "text first" : "text");
+            body_.text(item.text.view());
+            first = false;
+            break;
+        case SL_UI_ITEM_SETTING: {
+            if (!item.setting.id && item.looked_up_at != count) {
+                item.setting = sl_settings_find(item.text.c_str());
+                item.looked_up_at = count;
+            }
+            if (!shown(item.setting))
+                break;
+            if (!open)
+                ensure_open(nullptr);
+            // A key named twice on the page: each row its own id.
+            uint32_t repeat = 0;
+            for (size_t j = 0; j < i; ++j)
+                repeat += page.items[j].type == SL_UI_ITEM_SETTING && page.items[j].setting.id == item.setting.id;
+            if (repeat)
+                std::snprintf(id, sizeof id, "s%u-%u", item.setting.id, repeat);
+            else
+                std::snprintf(id, sizeof id, "s%u", item.setting.id);
+            if (write_setting(body_, item.setting, id, first, snapshot_))
+                first = false;
+            break;
+        }
+        }
+    }
+    if (open)
+        close_section(body_);
+}
+
+bool Overlay::write_rail() {
+    rail_.begin();
+    int group = -1;
+    char id[24];
+    for (uint32_t i = 0; i < shown_count_; ++i) {
+        Page& page = *shown_[i];
+        const int g = group_of(static_cast<int>(page.kind));
+        if (g != group) {
+            group = g;
+            rail_.leaf("div", nullptr, "navlabel");
+            const char* app = runtime_app_name();
+            rail_.text(g == 0                                          ? "Game"
+                       : g == 2                                        ? "Developer"
+                       : (app[0] && std::strcmp(app, "sonarlib") != 0) ? app
+                                                                       : "Port");
+        }
+        const char* glyph = page.kind == Kind::layout  ? layout_pages()[page.layout].icon
+                            : page.kind == Kind::other ? look_other.icon
+                            : page.kind == Kind::items ? look_port.icon
+                            : page.kind == Kind::saves ? look_saves.icon
+                            : page.kind == Kind::stats ? look_stats.icon
+                                                       : look_classes.icon;
+        std::snprintf(id, sizeof id, "nav-%u", page.id);
+        rail_.leaf("div", id, page.id == current_id_ ? "nav current" : "nav");
+        rail_.format("<span class=\"icon\">%s</span><span class=\"title\">", glyph);
+        rail_.text(page.title);
+        rail_.raw("</span>");
+        if (const uint32_t changed = page_changes(page))
+            rail_.format("<span class=\"count\">%u</span>", changed);
+    }
+    return rail_.apply(rail_element_);
+}
+
+bool Overlay::write_sheet(Page& page) {
+    bool ok = true;
+    scratch_.clear();
+    ok = append_escaped(scratch_, page.title) && ok;
+    title_.apply(scratch_.view());
+
+    scratch_.clear();
+    switch (page.kind) {
+    case Kind::layout: ok = scratch_.append(layout_pages()[page.layout].lede) && ok; break;
+    case Kind::other: ok = scratch_.append(look_other.lede) && ok; break;
+    case Kind::items: {
+        const char* app = runtime_app_name();
+        ok = append_escaped(scratch_, app[0] ? app : "The port") && scratch_.append(look_port.lede) && ok;
+        break;
+    }
+    case Kind::saves: ok = scratch_.append(look_saves.lede) && ok; break;
+    case Kind::stats: ok = scratch_.append(look_stats.lede) && ok; break;
+    case Kind::classes: ok = scratch_.append(look_classes.lede) && ok; break;
+    }
+    lede_.apply(scratch_.view());
+
+    // The details: the focused setting's, on the pages that have settings.
+    const bool settings = page.kind == Kind::layout || page.kind == Kind::other || page.kind == Kind::items;
+    if (settings != details_shown_) {
+        details_shown_ = settings;
+        details_element_->SetClass("hidden", !settings);
+    }
+    scratch_.clear();
+    const Stop* focused = focus_index_ >= 0 && static_cast<uint32_t>(focus_index_) < body_.stop_count()
+                              ? &body_.stops()[focus_index_]
+                              : nullptr;
+    if (settings) {
+        if (focused && focused->kind == StopKind::setting)
+            ok = write_details(scratch_, sl_setting{focused->setting}) && ok;
+        else
+            ok = scratch_.append("<div class=\"note\">Choose a setting to see what it does.</div>") && ok;
+        details_.apply(scratch_.view());
+    }
+
+    // The footer.
+    const uint32_t changed = snapshot_.changed_count();
+    char text[160];
+    if (changed == 0)
+        std::snprintf(text, sizeof text, "No changes");
+    else
+        std::snprintf(text, sizeof text, "%u setting%s changed since the overlay opened", changed,
+                      changed == 1 ? "" : "s");
+    status_.apply(text);
+
+    bool has_settings = false;
+    for_each_setting(page, [&](sl_setting) { has_settings = true; });
+    const bool undo_focus = focused && std::strcmp(focused->id, "undo") == 0;
+    const bool reset_focus = focused && std::strcmp(focused->id, "reset") == 0;
+    std::snprintf(text, sizeof text, "btn%s%s", changed ? "" : " off", undo_focus ? " focus" : "");
+    if (undo_class_.view() != text) {
+        ok = undo_class_.assign(text) && ok;
+        undo_element_->SetClassNames(text);
+    }
+    std::snprintf(text, sizeof text, "btn%s%s", has_settings ? "" : " off", reset_focus ? " focus" : "");
+    if (reset_class_.view() != text) {
+        ok = reset_class_.assign(text) && ok;
+        reset_element_->SetClassNames(text);
+    }
+
+    char close[40];
+    if (toggle_key_ >= 58 && toggle_key_ <= 69)
+        std::snprintf(close, sizeof close, "F%u", toggle_key_ - 57);
+    else
+        std::snprintf(close, sizeof close, "Esc");
+    char hints[512];
+    if (device_ == Device::gamepad)
+        std::snprintf(hints, sizeof hints,
+                      "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">Bottom</span> Choose</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">Right</span> Back</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">Top</span> Undo</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">L</span><span class=\"kbd\">R</span> Pages</span>");
+    else
+        std::snprintf(hints, sizeof hints,
+                      "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">&#x2190;&#x2192;</span> Change</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">Q</span><span class=\"kbd\">E</span> Pages</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Close</span>",
+                      close);
+    hints_.apply(hints);
+    return ok;
+}
+
+void Overlay::reset_page(Page& page) {
+    for_each_setting(page, [](sl_setting setting) { (void)sl_settings_reset(setting); });
+}
+
+// ---- Classes ----
 
 void Overlay::want_classes(bool on) {
     if (on != classes_wanted_) {
@@ -516,19 +1311,7 @@ void Overlay::set_classes_source(ClassesSource* source) {
     classes_ = source ? source : &live_classes();
 }
 
-const char* Overlay::get_clipboard(ImGuiContext* context) {
-    Overlay& self = *static_cast<Overlay*>(context->PlatformIO.Platform_ClipboardUserData);
-    (void)platform::clipboard_text(self.clipboard_, sizeof self.clipboard_); // else the overlay's own
-    return self.clipboard_;
-}
-
-void Overlay::set_clipboard(ImGuiContext* context, const char* text) {
-    Overlay& self = *static_cast<Overlay*>(context->PlatformIO.Platform_ClipboardUserData);
-    std::snprintf(self.clipboard_, sizeof self.clipboard_, "%s", text ? text : "");
-    (void)platform::set_clipboard_text(self.clipboard_);
-}
-
-// ---- Pages ----
+// ---- Page management ----
 
 sl_result Overlay::add(Kind kind, const char* title, Page** out) {
     if (!title || !title[0] || std::strlen(title) >= SL_UI_MAX_TITLE)
@@ -582,20 +1365,6 @@ sl_result Overlay::add_page(const sl_ui_page_desc& desc, sl_ui_page* out) {
     return SL_OK;
 }
 
-sl_result Overlay::add_custom_page(const sl_ui_custom_page_desc& desc, sl_ui_page* out) {
-    if (!desc.draw)
-        return SL_ERROR_INVALID_ARGUMENT;
-    Page* page = nullptr;
-    const sl_result result = add(Kind::custom, desc.title, &page);
-    if (result != SL_OK)
-        return result;
-    page->draw = desc.draw;
-    page->user = desc.user;
-    if (out)
-        *out = sl_ui_page{page->id};
-    return SL_OK;
-}
-
 sl_result Overlay::remove_page(sl_ui_page handle) {
     if (building_)
         return SL_ERROR_BUSY;
@@ -603,12 +1372,20 @@ sl_result Overlay::remove_page(sl_ui_page handle) {
         Page* page = pages_[i];
         if (!handle.id || page->id != handle.id)
             continue;
-        if (page->kind != Kind::items && page->kind != Kind::custom)
+        if (page->kind != Kind::items)
             return SL_ERROR_INVALID_ARGUMENT;
         mem_delete(page);
         for (uint32_t j = i + 1; j < page_count_; ++j)
             pages_[j - 1] = pages_[j];
         pages_[--page_count_] = nullptr;
+        // The rail drops it at the next frame; until then nothing points at it.
+        for (uint32_t j = 0; j < shown_count_; ++j)
+            if (shown_[j] == page) {
+                for (uint32_t k = j + 1; k < shown_count_; ++k)
+                    shown_[k - 1] = shown_[k];
+                --shown_count_;
+                break;
+            }
         return SL_OK;
     }
     return SL_ERROR_INVALID_ARGUMENT;
@@ -629,140 +1406,53 @@ sl_result Overlay::select_page(sl_ui_page page) {
     return SL_OK;
 }
 
-// ---- Textures ----
+// ---- What tests read ----
 
-void Overlay::send_texture(ImTextureData& texture, bool whole) {
-    if (!renderer_)
-        return;
-    UiTexture out{};
-    out.id = texture.TexID;
-    out.generation = generation(texture);
-    out.width = static_cast<uint32_t>(texture.Width);
-    out.height = static_cast<uint32_t>(texture.Height);
-    out.rgba8 = texture.Pixels;
-    if (whole) {
-        out.update_w = out.width;
-        out.update_h = out.height;
-    } else {
-        out.x = texture.UpdateRect.x;
-        out.y = texture.UpdateRect.y;
-        out.update_w = texture.UpdateRect.w;
-        out.update_h = texture.UpdateRect.h;
-    }
-    renderer_->texture_update(out);
-}
-
-// ImGui's requests, with or without a renderer: the ids and generations are the overlay's, so a renderer
-// attached later receives the textures as they are.
-void Overlay::update_textures() {
-    for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
-        switch (texture->Status) {
-        case ImTextureStatus_WantCreate:
-            if (texture->TexID != ImTextureID_Invalid && renderer_)
-                renderer_->texture_destroy(texture->TexID);
-            texture->SetTexID(next_texture_id_++);
-            set_generation(*texture, 1);
-            send_texture(*texture, true);
-            texture->SetStatus(ImTextureStatus_OK);
-            break;
-        case ImTextureStatus_WantUpdates:
-            set_generation(*texture, generation(*texture) + 1);
-            send_texture(*texture, false);
-            texture->SetStatus(ImTextureStatus_OK);
-            break;
-        case ImTextureStatus_WantDestroy:
-            if (texture->TexID != ImTextureID_Invalid && renderer_)
-                renderer_->texture_destroy(texture->TexID);
-            texture->SetTexID(ImTextureID_Invalid);
-            set_generation(*texture, 0);
-            texture->SetStatus(ImTextureStatus_Destroyed);
-            break;
-        case ImTextureStatus_OK:
-        case ImTextureStatus_Destroyed: break;
-        }
-    }
-}
-
-void Overlay::destroy_textures() {
-    for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
-        if (texture->TexID == ImTextureID_Invalid)
-            continue;
-        if (renderer_)
-            renderer_->texture_destroy(texture->TexID);
-        texture->SetTexID(ImTextureID_Invalid);
-        set_generation(*texture, 0);
-        texture->SetStatus(ImTextureStatus_Destroyed);
-    }
-}
-
-void Overlay::set_renderer(Renderer* renderer) {
-    if (renderer == renderer_)
-        return;
-    Current current(context_);
-    for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
-        if (texture->TexID == ImTextureID_Invalid)
-            continue;
-        if (renderer_)
-            renderer_->texture_destroy(texture->TexID);
-        if (renderer)
-            renderer->texture_update(
-                UiTexture{texture->TexID, generation(*texture), static_cast<uint32_t>(texture->Width),
-                          static_cast<uint32_t>(texture->Height), texture->Pixels, 0, 0,
-                          static_cast<uint32_t>(texture->Width), static_cast<uint32_t>(texture->Height)});
-    }
-    renderer_ = renderer;
-}
-
-// ---- Draw data ----
-
-bool Overlay::flatten() {
-    vertices_.clear();
-    indices_.clear();
-    commands_.clear();
-    const ImDrawData* data = ImGui::GetDrawData();
-    if (!data || !data->Valid)
-        return true;
-    size_t command_total = 0;
-    for (const ImDrawList* list : data->CmdLists)
-        command_total += static_cast<size_t>(list->CmdBuffer.Size);
-    if (!vertices_.reserve(static_cast<size_t>(data->TotalVtxCount)) ||
-        !indices_.reserve(static_cast<size_t>(data->TotalIdxCount)) || !commands_.reserve(command_total))
+bool Overlay::find_element(const char* id, ElementView& out) {
+    out = ElementView{};
+    Rml::Element* element = document_ && id ? document_->GetElementById(id) : nullptr;
+    if (!element)
         return false;
-    const ImVec2 origin = data->DisplayPos;
-    for (const ImDrawList* list : data->CmdLists) {
-        const uint32_t base_vertex = static_cast<uint32_t>(vertices_.size());
-        const uint32_t base_index = static_cast<uint32_t>(indices_.size());
-        for (const ImDrawVert& v : list->VtxBuffer)
-            (void)vertices_.push_back(UiVertex{v.pos.x, v.pos.y, v.uv.x, v.uv.y, v.col}); // reserved
-        for (const ImDrawIdx index : list->IdxBuffer)
-            (void)indices_.push_back(index); // reserved
-        for (const ImDrawCmd& command : list->CmdBuffer) {
-            if (command.UserCallback || command.ElemCount == 0)
-                continue; // the overlay adds no callbacks
-            UiCommand out{};
-            out.clip[0] = command.ClipRect.x - origin.x;
-            out.clip[1] = command.ClipRect.y - origin.y;
-            out.clip[2] = command.ClipRect.z - origin.x;
-            out.clip[3] = command.ClipRect.w - origin.y;
-            out.texture = command.GetTexID();
-            out.first_index = base_index + command.IdxOffset;
-            out.index_count = command.ElemCount;
-            out.vertex_offset = base_vertex + command.VtxOffset;
-            (void)commands_.push_back(out); // reserved
+    const Rml::Vector2f at = element->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Vector2f size = element->GetBox().GetSize(Rml::BoxArea::Border);
+    out.x = at.x / scale_;
+    out.y = at.y / scale_;
+    out.width = size.x / scale_;
+    out.height = size.y / scale_;
+    Rml::String text;
+    if (auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(element)) {
+        text = control->GetValue();
+    } else {
+        // The markup without its tags, and the entities RmlUi escapes again as their characters.
+        Rml::String inner;
+        element->GetInnerRML(inner);
+        bool tag = false;
+        for (size_t i = 0; i < inner.size(); ++i) {
+            const char c = inner[i];
+            if (c == '<') {
+                tag = true;
+            } else if (c == '>') {
+                tag = false;
+            } else if (!tag && c == '&') {
+                static constexpr struct {
+                    const char* name;
+                    char c;
+                } entities[] = {{"&quot;", '"'}, {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}};
+                char decoded = c;
+                for (const auto& entity : entities)
+                    if (inner.compare(i, std::strlen(entity.name), entity.name) == 0) {
+                        decoded = entity.c;
+                        i += std::strlen(entity.name) - 1;
+                        break;
+                    }
+                text += decoded;
+            } else if (!tag) {
+                text += c;
+            }
         }
     }
-    draw_.vertices = vertices_.data();
-    draw_.vertex_count = static_cast<uint32_t>(vertices_.size());
-    draw_.indices = indices_.data();
-    draw_.index_count = static_cast<uint32_t>(indices_.size());
-    draw_.commands = commands_.data();
-    draw_.command_count = static_cast<uint32_t>(commands_.size());
-    draw_.display_pos[0] = origin.x;
-    draw_.display_pos[1] = origin.y;
-    draw_.display_size[0] = data->DisplaySize.x;
-    draw_.display_size[1] = data->DisplaySize.y;
-    draw_.framebuffer_scale[0] = data->FramebufferScale.x;
-    draw_.framebuffer_scale[1] = data->FramebufferScale.y;
+    std::snprintf(out.text, sizeof out.text, "%s", text.c_str());
+    std::snprintf(out.cls, sizeof out.cls, "%s", element->GetClassNames().c_str());
     return true;
 }
 

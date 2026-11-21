@@ -9,8 +9,6 @@
 
 #include <sonar/base/memory.hpp>
 
-#include <sonar_imgui_hooks.h>
-
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -125,9 +123,25 @@ ui::UiDrawData ui_draw_data() {
     return u ? u->draw_data() : ui::UiDrawData{};
 }
 
-void ui_set_item_hook(UiItemFn fn, void* user) {
-    sl_imgui_item_user = user;
-    sl_imgui_item_hook = fn;
+bool ui_find_element(const char* id, ui::ElementView& out) {
+    Use u;
+    out = ui::ElementView{};
+    return u && u->find_element(id, out);
+}
+
+uint64_t ui_update_count() {
+    Use u;
+    return u ? u->updates() : 0;
+}
+
+const char* ui_clipboard() {
+    Use u;
+    return u ? u->clipboard() : "";
+}
+
+uint32_t ui_file_opens() {
+    Use u;
+    return u ? u->file_opens() : 0;
 }
 
 } // namespace sonar
@@ -213,13 +227,6 @@ sl_result sl_ui_add_page(const sl_ui_page_desc* desc, sl_ui_page* out) {
     if (!u)
         return SL_ERROR_NOT_INITIALIZED;
     return desc ? u->add_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
-}
-
-sl_result sl_ui_add_custom_page(const sl_ui_custom_page_desc* desc, sl_ui_page* out) {
-    Use u;
-    if (!u)
-        return SL_ERROR_NOT_INITIALIZED;
-    return desc ? u->add_custom_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_result sl_ui_remove_page(sl_ui_page page) {

@@ -200,4 +200,7 @@ class FileSystem {
 // The instance the C API uses.
 FileSystem& global_file_system();
 
+// The opens through sl_fs_open since the library loaded, for tests that show something reads no files. Any thread.
+uint64_t open_count();
+
 } // namespace sonar::fs

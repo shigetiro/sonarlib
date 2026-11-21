@@ -1,31 +1,66 @@
-// The overlay through its C API (ui.h) and its internal hooks (ui/ui.hpp), headless: ImGui with no GPU, driven
-// by synthetic input events. Widgets are found by label through ImGui's item hooks and clicked at their
-// rectangles; a page's text is read through ImGui's log.
+// The overlay through its C API (ui.h) and its internal hooks (ui/ui.hpp), headless: RmlUi with no GPU, its draw
+// data taken by a recording renderer, driven by synthetic input events. Elements are found by their ids through
+// ui_find_element, which gives their boxes in viewport units and their text, and clicked at their boxes.
+#include "fs/file_system.hpp"
+#include "ui/layout.hpp"
+#include "ui/rml_render.hpp"
 #include "ui/ui.hpp"
 
+#include <sonar/fs.h>
 #include <sonar/input.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
-#include <sonar/ui_imgui.hpp>
 
+#include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
-#include <imgui_internal.h>
+#include <RmlUi/Core/Vertex.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <new>
 #include <set>
 #include <string>
 #include <vector>
 
 extern "C" int sl_test_ui_c(void);
 
+// ---- operator new, counted while a case asks ----
+
+namespace {
+std::atomic<bool> counting_new{false};
+std::atomic<uint64_t> news{0};
+} // namespace
+
+void* operator new(size_t size) {
+    if (counting_new.load(std::memory_order_relaxed))
+        news.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(size ? size : 1))
+        return p;
+    throw std::bad_alloc();
+}
+void* operator new[](size_t size) { return operator new(size); }
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+    if (counting_new.load(std::memory_order_relaxed))
+        news.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(size ? size : 1);
+}
+void* operator new[](size_t size, const std::nothrow_t& tag) noexcept { return operator new(size, tag); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+
 namespace {
 
-constexpr uint32_t key_f1 = 58, key_f2 = 59, key_a = 4, key_space = 44, key_return = 40, key_down = 81, key_up = 82,
-                   key_right = 79, key_escape = 41;
+constexpr uint32_t key_f1 = 58, key_f2 = 59, key_a = 4, key_e = 8, key_q = 20, key_space = 44, key_return = 40,
+                   key_tab = 43, key_down = 81, key_up = 82, key_right = 79, key_left = 80, key_escape = 41,
+                   key_ctrl = 224, key_shift = 225;
 constexpr uint32_t width = 1280, height = 720;
 
 // Counts every library allocation, so a test can show a frame allocates nothing.
@@ -44,13 +79,13 @@ void counting_free(void*, void* ptr, size_t size, size_t align) {
 
 const sl_allocator counting{counting_alloc, counting_free, nullptr};
 
-struct Item {
-    std::string label; // as submitted, without any "##" suffix
-    float x0, y0, x1, y1;
-};
+using View = sonar::ui::ElementView;
 
-// sl_init with the counting allocator and sl_ui_init for one test case, the widgets each frame submits, and
-// input helpers; sl_shutdown at its end.
+// Text as RmlUi gives it back: its entities as UTF-8.
+const std::string dash = "\xE2\x80\x93";
+
+// sl_init with the counting allocator and sl_ui_init for one test case, the sheet's elements by id, and input
+// helpers; sl_shutdown at its end.
 class Library {
   public:
     explicit Library(const sl_ui_desc* desc = nullptr) {
@@ -62,63 +97,39 @@ class Library {
         init.allocator = &counting;
         REQUIRE_EQ(sl_init(&init), SL_OK);
         REQUIRE_EQ(sl_ui_init(desc), SL_OK);
-        items_.reserve(1024);
-        sonar::ui_set_item_hook(record, this);
     }
-    ~Library() {
-        sonar::ui_set_item_hook(nullptr, nullptr);
-        sl_shutdown();
-    }
+    ~Library() { sl_shutdown(); }
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
 
     void frame(int count = 1, const sl_resolved_frame* resolved = nullptr) {
         for (int i = 0; i < count; ++i) {
-            items_.clear();
-            text_.clear();
             sl_ui_frame_desc desc{};
-            desc.width = width;
-            desc.height = height;
+            desc.width = frame_width;
+            desc.height = frame_height;
+            desc.framebuffer_scale = frame_scale;
             desc.resolved = resolved;
             REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
         }
     }
 
-    // The widget the last frame submitted with this label, or null.
-    const Item* find(const char* label) const {
-        for (const Item& item : items_)
-            if (item.label == label)
-                return &item;
-        return nullptr;
+    // An element of the sheet as of the last frame, or a zero view when there is none.
+    static View find(const char* id) {
+        View view;
+        (void)sonar::ui_find_element(id, view);
+        return view;
     }
-    bool shows(const char* label) const { return find(label) != nullptr; }
-    // Every widget the last frame submitted with this label, in order.
-    std::vector<const Item*> all(const char* label) const {
-        std::vector<const Item*> found;
-        for (const Item& item : items_)
-            if (item.label == label)
-                found.push_back(&item);
-        return found;
+    static bool has(const char* id) {
+        View view;
+        return sonar::ui_find_element(id, view);
     }
-
-    // From the next frame, the text drawn between the tabs labelled from and to: a page's, from its tab to the next
-    // one's. ImGui's log shows every row of a clipped list, so a case reading text keeps its lists short.
-    void read_text(const char* from, const char* to) {
-        text_from_ = from;
-        text_to_ = to;
+    static std::string text(const char* id) { return find(id).text; }
+    static bool has_class(const char* id, const char* cls) {
+        const std::string all = std::string(" ") + find(id).cls + " ";
+        return all.find(std::string(" ") + cls + " ") != std::string::npos;
     }
-    // The last frame's text read, or empty.
-    const std::string& text() const { return text_; }
-    bool shows_text(const char* text) const { return text_.find(text) != std::string::npos; }
-    // text when the last frame's text read holds it, else "(not shown)": CHECK_EQ(library.text_shown(t), t) names it.
-    const char* text_shown(const char* text) const { return shows_text(text) ? text : "(not shown)"; }
-    // Whether a label the last frame submitted contains `text`.
-    bool shows_part(const char* text) const {
-        for (const Item& item : items_)
-            if (item.label.find(text) != std::string::npos)
-                return true;
-        return false;
-    }
+    // A row's id by its setting.
+    static std::string row(sl_setting setting) { return "s" + std::to_string(setting.id); }
 
     int event(sl_ui_event_type type, uint32_t code, bool down, float x = 0, float y = 0) {
         sl_ui_event e{};
@@ -131,52 +142,66 @@ class Library {
     }
     int move(float x, float y) { return event(SL_UI_EVENT_MOUSE_MOVE, 0, false, x, y); }
 
-    // Clicks a widget at a fraction of its width, across three frames: over it, pressed, released.
-    void click(const char* label, float across = 0.5f) {
-        const Item* item = find(label);
-        REQUIRE(item != nullptr);
-        click_at(*item, across);
+    // Scrolls the page by the wheel, as a player would, until the element's middle shows in it. The rail's, the
+    // footer's and the select list's elements are always shown.
+    void reveal(const std::string& id) {
+        if (id.rfind("nav-", 0) == 0 || id.rfind("pick-", 0) == 0 || id == "undo" || id == "reset")
+            return;
+        for (int i = 0; i < 400; ++i) {
+            const View page = find("page"), view = find(id.c_str());
+            const float middle = view.y + view.height * 0.5f;
+            if (view.height <= 0 || (middle > page.y && middle < page.y + page.height))
+                return;
+            move(page.x + page.width * 0.5f, page.y + page.height * 0.5f);
+            event(SL_UI_EVENT_MOUSE_WHEEL, 0, false, 0, middle < page.y ? 1.0f : -1.0f);
+            frame();
+        }
     }
-    // The same for a widget found before, taken by value: a frame forgets the last one's widgets.
-    void click_at(const Item item, float across = 0.5f) {
-        const float x = item.x0 + (item.x1 - item.x0) * across, y = (item.y0 + item.y1) * 0.5f;
+
+    // Clicks an element at a fraction of its width, scrolled into the page first, then draws a frame.
+    void click(const std::string& id, float across = 0.5f) {
+        reveal(id);
+        View view;
+        if (!sonar::ui_find_element(id.c_str(), view) || view.width <= 0)
+            std::fprintf(stderr, "no element to click: %s\n", id.c_str());
+        REQUIRE(view.width > 0);
+        const float x = view.x + view.width * across, y = view.y + view.height * 0.5f;
         move(x, y);
-        frame();
         event(SL_UI_EVENT_MOUSE_BUTTON, 0, true);
-        frame();
         event(SL_UI_EVENT_MOUSE_BUTTON, 0, false);
         frame();
     }
 
-    // Presses and releases a key, a frame each.
+    // Presses and releases a key, then draws a frame.
     void key(uint32_t code) {
         event(SL_UI_EVENT_KEY, code, true);
-        frame();
         event(SL_UI_EVENT_KEY, code, false);
         frame();
     }
-
-  private:
-    static void record(void* user, const char* label, float x0, float y0, float x1, float y1) {
-        auto& self = *static_cast<Library*>(user);
-        const char* hashes = std::strstr(label, "##");
-        self.items_.push_back(Item{
-            hashes ? std::string(label, static_cast<size_t>(hashes - label)) : std::string(label), x0, y0, x1, y1});
-        // The hook runs inside the overlay's frame, its context current.
-        ImGuiContext& g = *ImGui::GetCurrentContext();
-        const std::string& seen = self.items_.back().label;
-        if (self.text_from_ && seen == self.text_from_ && !g.LogEnabled) {
-            ImGui::LogToBuffer();
-        } else if (self.text_to_ && seen == self.text_to_ && g.LogEnabled) {
-            self.text_ = g.LogBuffer.c_str();
-            ImGui::LogFinish();
-        }
+    // Presses a gamepad button, then draws a frame.
+    void pad(uint32_t code) {
+        event(SL_UI_EVENT_GAMEPAD_BUTTON, code, true);
+        event(SL_UI_EVENT_GAMEPAD_BUTTON, code, false);
+        frame();
+    }
+    int type(const char* text) {
+        sl_ui_event e{};
+        e.type = SL_UI_EVENT_TEXT;
+        e.text = text;
+        return sl_ui_handle_event(&e);
+    }
+    // Into the text field with the focus: all its text replaced by `text`, and Return.
+    void replace_text(const char* text) {
+        event(SL_UI_EVENT_KEY, key_ctrl, true);
+        event(SL_UI_EVENT_KEY, key_a, true);
+        event(SL_UI_EVENT_KEY, key_a, false);
+        event(SL_UI_EVENT_KEY, key_ctrl, false);
+        type(text);
+        key(key_return);
     }
 
-    std::vector<Item> items_;
-    const char* text_from_ = nullptr;
-    const char* text_to_ = nullptr;
-    std::string text_;
+    uint32_t frame_width = width, frame_height = height;
+    float frame_scale = 1;
 };
 
 sl_setting add_setting(const sl_setting_desc& desc) {
@@ -208,16 +233,45 @@ sl_setting add_int(const char* key, const char* label, int64_t value, int64_t mi
 }
 
 const char* const modes[] = {"low", "mid", "high"};
+const char* const shapes[] = {"square", "circle", "triangle", "hexagon", "star"};
 
-sl_setting add_choice(const char* key, const char* label) {
+sl_setting add_choice(const char* key, const char* label, const char* const* choices = modes, uint32_t count = 3) {
     sl_setting_desc desc{};
     desc.key = key;
     desc.type = SL_SETTING_CHOICE;
     desc.label = label;
-    desc.choices = modes;
-    desc.choice_count = 3;
+    desc.choices = choices;
+    desc.choice_count = count;
     return add_setting(desc);
 }
+
+sl_setting add_string(const char* key, const char* label, const char* value) {
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_STRING;
+    desc.label = label;
+    desc.default_string = value;
+    return add_setting(desc);
+}
+
+std::string string_of(sl_setting setting) {
+    char text[256] = {};
+    REQUIRE_EQ(sl_settings_get_string(setting, text, sizeof text, nullptr), SL_OK);
+    return text;
+}
+
+// A port page of settings and lines, added and selected.
+sl_ui_page add_items_page(const char* title, const sl_ui_item* items, uint32_t count) {
+    sl_ui_page_desc desc{};
+    desc.title = title;
+    desc.items = items;
+    desc.item_count = count;
+    sl_ui_page page{0};
+    REQUIRE_EQ(sl_ui_add_page(&desc, &page), SL_OK);
+    return page;
+}
+
+std::string nav(sl_ui_page page) { return "nav-" + std::to_string(page.id); }
 
 // A statistics source with fixed data, counting its calls.
 class StubStats final : public sonar::ui::StatsSource {
@@ -288,6 +342,7 @@ class StubClasses final : public sonar::ui::ClassesSource {
         ++summaries;
         frame_rows = 0; // the page asks for the summary first
         frame_end = 0;
+        frame_first = UINT32_MAX;
         if (!ready)
             return false;
         out = sonar::ui::ClassesSummary{};
@@ -305,6 +360,7 @@ class StubClasses final : public sonar::ui::ClassesSource {
     uint32_t rows(uint32_t first, uint32_t count, sonar::render::ClassesRow* out) override {
         frame_rows += count;
         frame_end = std::max(frame_end, first + count);
+        frame_first = std::min(frame_first, first);
         const uint32_t n = first < row_count ? std::min(count, row_count - first) : 0u;
         for (uint32_t i = 0; i < n; ++i) {
             sonar::render::ClassesRow& row = out[i];
@@ -340,7 +396,8 @@ class StubClasses final : public sonar::ui::ClassesSource {
     bool wanted = false;
     int wants = 0, unwants = 0, summaries = 0, sets = 0, reloads = 0;
     uint32_t mask = 0;
-    uint32_t frame_rows = 0, frame_end = 0; // since the last summary(): the rows asked for, and the furthest one's end
+    // Since the last summary(): the rows asked for, the first one's start and the furthest one's end.
+    uint32_t frame_rows = 0, frame_first = UINT32_MAX, frame_end = 0;
 };
 
 // Records what the overlay hands a renderer.
@@ -348,10 +405,14 @@ class RecordingRenderer final : public sonar::ui::Renderer {
   public:
     void texture_update(const sonar::ui::UiTexture& texture) override {
         ++updates;
+        last_update = texture;
         if (texture.id && texture.rgba8 && texture.width && texture.height && texture.update_w && texture.update_h)
             live.insert(texture.id);
     }
-    void texture_destroy(uint64_t id) override { live.erase(id); }
+    void texture_destroy(uint64_t id) override {
+        ++destroys;
+        live.erase(id);
+    }
     void draw(const sonar::ui::UiDrawData& data) override {
         ++draws;
         last_commands = data.command_count;
@@ -367,7 +428,8 @@ class RecordingRenderer final : public sonar::ui::Renderer {
     }
 
     std::set<uint64_t> live;
-    int updates = 0, draws = 0;
+    int updates = 0, destroys = 0, draws = 0;
+    sonar::ui::UiTexture last_update{};
     uint32_t last_commands = 0;
     bool textures_known = false;
 };
@@ -394,7 +456,7 @@ TEST_CASE("the overlay reports its lifecycle errors") {
     CHECK_EQ(sl_ui_wants_input(), 0u);
     CHECK_EQ(sl_ui_is_visible(), 0);
     CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_ERROR_NOT_INITIALIZED);
-    CHECK_EQ(sl_ui_find_page("Settings").id, 0u);
+    CHECK_EQ(sl_ui_find_page("Picture").id, 0u);
     CHECK_EQ(sonar::ui_set_renderer(nullptr), false);
     CHECK_EQ(sonar::ui_draw_data().vertex_count, 0u);
 
@@ -408,14 +470,18 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         CHECK_EQ(sl_ui_handle_event(nullptr), 0);
 
         // sonarlib's pages, which stay.
-        const sl_ui_page settings = sl_ui_find_page("Settings");
-        CHECK(settings.id != 0);
+        const sl_ui_page picture = sl_ui_find_page("Picture");
+        CHECK(picture.id != 0);
+        CHECK(sl_ui_find_page("Display").id != 0);
+        CHECK(sl_ui_find_page("Audio and input").id != 0);
+        CHECK(sl_ui_find_page("Console").id != 0);
+        CHECK(sl_ui_find_page("Other").id != 0);
         CHECK(sl_ui_find_page("Statistics").id != 0);
         CHECK(sl_ui_find_page("Classes").id != 0);
         CHECK(sl_ui_find_page("Saves").id != 0);
         CHECK_EQ(sl_ui_find_page("Nope").id, 0u);
         CHECK_EQ(sl_ui_find_page(nullptr).id, 0u);
-        CHECK_EQ(sl_ui_remove_page(settings), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_ui_remove_page(picture), SL_ERROR_INVALID_ARGUMENT);
         CHECK_EQ(sl_ui_remove_page(sl_ui_page{0}), SL_ERROR_INVALID_ARGUMENT);
         CHECK_EQ(sl_ui_select_page(sl_ui_page{999}), SL_ERROR_INVALID_ARGUMENT);
 
@@ -435,16 +501,13 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         CHECK_EQ(sl_ui_add_page(&bad_item, nullptr), SL_ERROR_INVALID_ARGUMENT);
         bad_item.items = nullptr;
         CHECK_EQ(sl_ui_add_page(&bad_item, nullptr), SL_ERROR_INVALID_ARGUMENT);
-        sl_ui_custom_page_desc no_draw{};
-        no_draw.title = "Custom";
-        CHECK_EQ(sl_ui_add_custom_page(&no_draw, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
-        // Page slots: sonarlib's four and the port's.
+        // Page slots: sonarlib's eight and the port's.
         sl_ui_page added{0};
-        for (int i = 4; i < SL_UI_MAX_PAGES; ++i)
+        for (int i = 8; i < SL_UI_MAX_PAGES; ++i)
             REQUIRE_EQ(sl_ui_add_page(&page, &added), SL_OK);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_ERROR_BUSY);
-        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 5, added.id);
+        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 9, added.id);
         CHECK_EQ(sl_ui_remove_page(added), SL_OK);
         CHECK_EQ(sl_ui_remove_page(added), SL_ERROR_INVALID_ARGUMENT);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_OK);
@@ -485,8 +548,11 @@ TEST_CASE("the toggle key shows and hides the overlay, which then takes input") 
     CHECK_EQ(library.event(SL_UI_EVENT_KEY, key_f1, false), 0); // releases pass to the game
 
     // Shown: keys and gamepad buttons are taken, their releases are not.
-    library.move(width - 8.0f, height - 8.0f); // away from the window
+    library.move(width - 2.0f, height - 2.0f); // away from the sheet
     library.frame(2);
+    const View sheet = Library::find("sheet");
+    REQUIRE(sheet.width > 0);
+    REQUIRE(sheet.x + sheet.width < width - 2.0f);
     CHECK_EQ(sl_ui_wants_input(), SL_UI_WANTS_KEYBOARD | SL_UI_WANTS_GAMEPAD);
     CHECK_EQ(library.event(SL_UI_EVENT_KEY, key_a, true), 1);
     CHECK_EQ(library.event(SL_UI_EVENT_KEY, key_a, false), 0);
@@ -494,17 +560,13 @@ TEST_CASE("the toggle key shows and hides the overlay, which then takes input") 
     CHECK_EQ(library.event(SL_UI_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, false), 0);
     CHECK_EQ(library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.5f), 1);
     CHECK_EQ(library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.0f), 1);
-    sl_ui_event text{};
-    text.type = SL_UI_EVENT_TEXT;
-    text.text = "a";
-    CHECK_EQ(sl_ui_handle_event(&text), 1);
+    CHECK_EQ(library.type("a"), 1);
     CHECK_EQ(library.event(SL_UI_EVENT_FOCUS, 0, true), 0);
-    // The mouse away from the window goes to the game; over it, to the overlay.
+    // The mouse away from the sheet goes to the game; over it, to the overlay.
     CHECK_EQ(library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, true), 0);
     CHECK_EQ(library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, false), 0);
-    // ImGui takes queued events a change per frame, so these few frames drain the queue.
-    library.frame(8);
-    library.move(100, 100);
+    library.frame();
+    CHECK_EQ(library.move(sheet.x + 10, sheet.y + 10), 1);
     library.frame();
     CHECK_EQ(sl_ui_wants_input(), SL_UI_WANTS_KEYBOARD | SL_UI_WANTS_GAMEPAD | SL_UI_WANTS_MOUSE);
     CHECK_EQ(library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, true), 1);
@@ -527,14 +589,10 @@ TEST_CASE("the toggle key shows and hides the overlay, which then takes input") 
     CHECK_EQ(sl_ui_show(), SL_OK);
     CHECK_EQ(sl_ui_is_visible(), 1);
 
-    // The window's close button, at its title bar's right end (the window's first placement: 16, 16, 640 wide),
-    // hides it.
-    library.move(645, 25);
-    library.frame(2);
-    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, true);
+    // Escape closes it, and the hints name the toggle key.
     library.frame();
-    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, false);
-    library.frame();
+    CHECK(Library::text("hints").find("F1 Close") != std::string::npos);
+    library.key(key_escape);
     CHECK_EQ(sl_ui_is_visible(), 0);
 }
 
@@ -546,6 +604,8 @@ TEST_CASE("the toggle key can be another key or none") {
         CHECK_EQ(library.event(SL_UI_EVENT_KEY, key_f1, true), 0);
         CHECK_EQ(library.event(SL_UI_EVENT_KEY, key_f2, true), 1);
         CHECK_EQ(sl_ui_is_visible(), 1);
+        library.frame();
+        CHECK(Library::text("hints").find("F2 Close") != std::string::npos);
     }
     desc.flags = SL_UI_NO_TOGGLE_KEY;
     {
@@ -553,6 +613,9 @@ TEST_CASE("the toggle key can be another key or none") {
         CHECK_EQ(library.event(SL_UI_EVENT_KEY, key_f2, true), 0);
         CHECK_EQ(library.event(SL_UI_EVENT_KEY, SL_UI_DEFAULT_TOGGLE_KEY, true), 0);
         CHECK_EQ(sl_ui_is_visible(), 0);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame();
+        CHECK(Library::text("hints").find("Esc Close") != std::string::npos);
     }
 }
 
@@ -561,111 +624,181 @@ TEST_CASE("a declarative page changes settings by clicks and keys") {
     const sl_setting flag = add_bool("port.flag", "Flag");
     const sl_setting count = add_int("port.count", "Count", 3, 0, 10);
     const sl_setting mode = add_choice("port.mode", "Mode");
+    const sl_setting shape = add_choice("port.shape", "Shape", shapes, 5);
+    const sl_setting seed = add_int("port.seed", "Seed", 500, 0, 1'000'000);
+    const sl_setting name = add_string("port.name", "Name", "link");
     const sl_ui_item items[] = {
         {SL_UI_ITEM_SECTION, "General"},   {SL_UI_ITEM_SETTING, "port.flag"},   {SL_UI_ITEM_SETTING, "port.count"},
-        {SL_UI_ITEM_SETTING, "port.mode"}, {SL_UI_ITEM_TEXT, "Some help text"}, {SL_UI_ITEM_SETTING, "port.later"},
+        {SL_UI_ITEM_SETTING, "port.mode"}, {SL_UI_ITEM_SETTING, "port.shape"},  {SL_UI_ITEM_SETTING, "port.seed"},
+        {SL_UI_ITEM_SETTING, "port.name"}, {SL_UI_ITEM_TEXT, "Some help text"}, {SL_UI_ITEM_SETTING, "port.later"},
     };
-    sl_ui_page_desc desc{};
-    desc.title = "Game";
-    desc.items = items;
-    desc.item_count = 6;
-    sl_ui_page page{0};
-    REQUIRE_EQ(sl_ui_add_page(&desc, &page), SL_OK);
+    const sl_ui_page page = add_items_page("Game", items, 9);
     CHECK_EQ(sl_ui_find_page("Game").id, page.id);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    library.frame(2);
-
-    // Tabs are clicked like any widget.
-    REQUIRE(library.shows("Game"));
-    CHECK(!library.shows("Flag"));
-    library.click("Game");
     library.frame();
-    REQUIRE(library.shows("Flag"));
-    CHECK(library.shows("Count"));
-    CHECK(library.shows("Mode"));
-    CHECK(!library.shows_part("[sim]"));
 
-    // Bool: a click, then Space on the checkbox. A click focuses a widget without showing the keyboard's cursor,
-    // and keys act only once a move shows it: down to the slider and back.
-    library.click("Flag");
+    // The rail's pages are clicked like any element.
+    REQUIRE(Library::has(nav(page).c_str()));
+    CHECK(Library::text(nav(page).c_str()).find("Game") != std::string::npos);
+    library.click(nav(page));
+    CHECK(Library::has_class(nav(page).c_str(), "current"));
+    CHECK_EQ(Library::text("page-title"), "Game");
+    const std::string flag_row = Library::row(flag), count_row = Library::row(count), mode_row = Library::row(mode),
+                      shape_row = Library::row(shape), seed_row = Library::row(seed), name_row = Library::row(name);
+    REQUIRE(Library::has(flag_row.c_str()));
+    CHECK(Library::text(flag_row.c_str()).find("Flag") != std::string::npos);
+    CHECK(Library::text(flag_row.c_str()).find("SIM") == std::string::npos);
+    CHECK(Library::has(("p0")));
+
+    // Bool: a click on its switch, then Return and ← on its row.
+    library.click("sw-" + flag_row);
     CHECK_EQ(sl_settings_get_bool(flag), 1);
-    library.key(key_down);
-    library.key(key_up);
-    library.key(key_space);
+    CHECK(Library::has_class(("sw-" + flag_row).c_str(), "on"));
+    CHECK(Library::has_class(flag_row.c_str(), "focus"));
+    library.key(key_return);
     CHECK_EQ(sl_settings_get_bool(flag), 0);
+    library.key(key_left);
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
 
-    // Int: the slider's ends, then the arrow keys while it is active.
-    library.click("Count", 0.01f);
+    // Int: the slider's track at its ends, a drag along it, then the arrow keys on its row.
+    const std::string track = "tr-" + count_row;
+    library.click(track, 0.0f);
     CHECK_EQ(sl_settings_get_int(count), int64_t{0});
-    library.click("Count", 0.99f);
+    library.click(track, 1.0f);
     CHECK_EQ(sl_settings_get_int(count), int64_t{10});
-    library.click("Count", 0.01f);
-    library.key(key_up);
-    library.key(key_down);
-    library.key(key_space); // activates the slider, for the arrow keys
-    library.key(key_right);
-    library.key(key_right);
-    library.key(key_space); // and lets it go
-    CHECK_EQ(sl_settings_get_int(count), int64_t{2});
-
-    // Choice: open the combo and click a choice; then open it and choose by keys.
-    library.click("Mode");
-    library.frame(); // a new popup sizes itself before it shows
-    REQUIRE(library.shows("high"));
-    library.click("high");
-    CHECK_EQ(sl_settings_get_choice(mode), 2u);
-    library.click("Mode");
-    library.frame(); // a new popup sizes itself before it shows
-    REQUIRE(library.shows("low"));
-    library.key(key_escape);
+    const View bar = Library::find(track.c_str());
+    library.move(bar.x + 1, bar.y + bar.height * 0.5f);
+    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, true);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{0});
+    library.move(bar.x + bar.width * 0.5f, bar.y + bar.height * 0.5f);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{5});
+    library.move(bar.x + bar.width * 0.7f, bar.y - 40); // the drag follows across, off the track
+    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, false);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{7});
+    library.move(bar.x + 1, bar.y + bar.height * 0.5f); // released: no longer dragged
+    CHECK_EQ(sl_settings_get_int(count), int64_t{7});
     library.frame();
-    CHECK(!library.shows("low"));
-    library.click("Mode");
-    library.frame(); // a new popup sizes itself before it shows
-    library.click("low");
-    CHECK_EQ(sl_settings_get_choice(mode), 0u);
-    library.click("Mode");
-    library.frame(); // a new popup sizes itself before it shows
+    CHECK(Library::has_class(count_row.c_str(), "focus"));
+    CHECK_EQ(Library::text(count_row.c_str()).find("7") != std::string::npos, true);
+    library.key(key_right);
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{9});
+    library.key(key_left);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{8});
+
+    // A choice of few: segments, clicked, then stepped by keys and Return.
+    REQUIRE(Library::has(("seg-" + mode_row + "-2").c_str()));
+    CHECK(!Library::has(("sel-" + mode_row).c_str()));
+    CHECK_EQ(Library::text(("seg-" + mode_row + "-2").c_str()), "High");
+    library.click("seg-" + mode_row + "-2");
+    CHECK_EQ(sl_settings_get_choice(mode), 2u);
+    CHECK(Library::has_class(("seg-" + mode_row + "-2").c_str(), "on"));
+    library.key(key_left);
+    CHECK_EQ(sl_settings_get_choice(mode), 1u);
+    library.key(key_return);
+    CHECK_EQ(sl_settings_get_choice(mode), 2u);
+
+    // A choice of many: a select, its list opened by a click and picked from; opened again and closed by Escape;
+    // then opened by Return and picked by keys.
+    const std::string select = "sel-" + shape_row;
+    REQUIRE(Library::has(select.c_str()));
+    CHECK(Library::text(select.c_str()).find("Square") != std::string::npos);
+    library.click(select);
+    REQUIRE(Library::has("pick-3"));
+    CHECK(!Library::has_class("popup", "hidden"));
+    CHECK_EQ(Library::text("pick-3"), "Hexagon");
+    library.click("pick-3");
+    CHECK_EQ(sl_settings_get_choice(shape), 3u);
+    CHECK(Library::has_class("popup", "hidden"));
+    library.click(select);
+    CHECK(!Library::has_class("popup", "hidden"));
+    library.key(key_escape);
+    CHECK(Library::has_class("popup", "hidden"));
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.key(key_return);
+    CHECK(!Library::has_class("popup", "hidden"));
     library.key(key_down);
     library.key(key_return);
-    CHECK_EQ(sl_settings_get_choice(mode), 1u);
+    CHECK_EQ(sl_settings_get_choice(shape), 4u);
+    CHECK(Library::has_class("popup", "hidden"));
+    CHECK(Library::text(select.c_str()).find("Star") != std::string::npos);
 
-    // A key not registered yet shows once it is.
+    // A number field: a click into it and typed; Return on its row and typed; text that is no number restores it;
+    // a value out of range clamped.
+    const std::string seed_in = "in-" + seed_row;
+    REQUIRE(Library::has(seed_in.c_str()));
+    CHECK_EQ(Library::text(seed_in.c_str()), "500");
+    library.click(seed_in);
+    library.replace_text("1234");
+    CHECK_EQ(sl_settings_get_int(seed), int64_t{1234});
+    library.key(key_return); // the row, its field no longer focused: into it again
+    library.replace_text("oops");
+    CHECK_EQ(sl_settings_get_int(seed), int64_t{1234});
+    CHECK_EQ(Library::text(seed_in.c_str()), "1234");
+    library.key(key_return);
+    library.replace_text("5000000");
+    CHECK_EQ(sl_settings_get_int(seed), int64_t{1'000'000});
+    // Escape leaves the field as it was.
+    library.key(key_return);
+    library.type("77");
+    library.key(key_escape);
+    CHECK_EQ(sl_settings_get_int(seed), int64_t{1'000'000});
+    CHECK_EQ(sl_ui_is_visible(), 1);
     library.frame();
-    CHECK(!library.shows("Later"));
+    CHECK_EQ(Library::text(seed_in.c_str()), "1000000");
+
+    // A text field: clicked and typed, then Tab commits and moves on.
+    const std::string name_in = "in-" + name_row;
+    REQUIRE(Library::has(name_in.c_str()));
+    CHECK_EQ(Library::text(name_in.c_str()), "link");
+    library.click(name_in);
+    library.event(SL_UI_EVENT_KEY, key_ctrl, true);
+    library.event(SL_UI_EVENT_KEY, key_a, true);
+    library.event(SL_UI_EVENT_KEY, key_a, false);
+    library.event(SL_UI_EVENT_KEY, key_ctrl, false);
+    library.type("zelda");
+    library.key(key_tab);
+    CHECK_EQ(string_of(name), "zelda");
+
+    // A line of text, and a key not registered yet shows once it is.
+    CHECK(!Library::has("s7"));
     const sl_setting later = add_bool("port.later", "Later");
     library.frame();
-    CHECK(library.shows("Later"));
-    library.click("Later");
+    const std::string later_row = Library::row(later);
+    REQUIRE(Library::has(later_row.c_str()));
+    library.click("sw-" + later_row);
     CHECK_EQ(sl_settings_get_bool(later), 1);
 
     // Removing the page shows another.
     REQUIRE_EQ(sl_ui_remove_page(page), SL_OK);
     library.frame(2);
-    CHECK(!library.shows("Game"));
-    CHECK(!library.shows("Flag"));
+    CHECK(!Library::has(nav(page).c_str()));
+    CHECK(!Library::has(flag_row.c_str()));
 }
 
 TEST_CASE("settings that change the simulation are marked, and their changes wait for a tick") {
     Library library;
     const sl_setting speed = add_int("sonar.test.speed", "Speed", 5, 0, 10, SL_SETTING_APPLY_TICK);
-    add_bool("sonar.test.secret", "Secret", SL_SETTING_HIDDEN);
-    add_bool("sonar.other.plain", "Plain");
-    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Settings")), SL_OK);
+    const sl_setting secret = add_bool("sonar.test.secret", "Secret", SL_SETTING_HIDDEN);
+    const sl_setting plain = add_bool("sonar.other.plain", "Plain");
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Other")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
-    // The Settings page shows sonar.* settings and leaves out hidden ones.
-    CHECK(library.shows("Speed [sim]"));
-    CHECK(library.shows("Plain"));
-    CHECK(!library.shows("Secret"));
-    CHECK(!library.shows("Speed"));
+    // Other shows sonar.* settings off sonarlib's pages and leaves out hidden ones.
+    const std::string speed_row = Library::row(speed);
+    REQUIRE(Library::has(speed_row.c_str()));
+    CHECK(Library::text(speed_row.c_str()).find("SIM") != std::string::npos);
+    CHECK(Library::has(Library::row(plain).c_str()));
+    CHECK(!Library::has(Library::row(secret).c_str()));
 
-    library.click("Speed [sim]", 0.99f);
+    library.click("tr-" + speed_row, 1.0f);
     sl_setting_info info{};
     REQUIRE_EQ(sl_settings_get_info(speed, &info), SL_OK);
     CHECK_EQ(info.target_int, int64_t{10});
     CHECK_EQ(info.pending, 1);
     CHECK_EQ(sl_settings_get_int(speed), int64_t{5}); // until the next tick boundary
+    library.frame();
+    CHECK(Library::text(speed_row.c_str()).find("10 pending") != std::string::npos);
 }
 
 TEST_CASE("the statistics page reads its source") {
@@ -679,11 +812,26 @@ TEST_CASE("the statistics page reads its source") {
     resolved.snap_counts[SL_SNAP_NONE] = 12;
     resolved.snap_counts[SL_SNAP_CUT] = 3;
     library.frame(2, &resolved);
-    CHECK(stats.frame_calls >= 4);
-    CHECK(stats.render_calls >= 4);
-    CHECK(stats.heap_calls >= 4);
-    CHECK(stats.layout_calls >= 4); // the dynamic resolution line, its target set
+    CHECK(stats.frame_calls >= 4); // the graph, every frame
+    CHECK(stats.render_calls >= 1);
+    CHECK(stats.heap_calls >= 1);
+    CHECK(stats.layout_calls >= 1); // the dynamic resolution line, its target set
     CHECK(sonar::ui_draw_data().vertex_count > 0);
+    CHECK(Library::text("st-tiles").find("60.0fps") != std::string::npos);
+    CHECK(Library::text("st-render-tiles").find("42") != std::string::npos);
+    CHECK(Library::text("st-render-lines").find("Dynamic resolution: 150% of 200%") != std::string::npos);
+    CHECK(Library::text("st-snaps-box").find("Camera cut3") != std::string::npos);
+    CHECK(Library::text("st-heaps-box").find("gameaudio") == std::string::npos);
+    CHECK(Library::text("st-heaps-box").find("8.0 MiB") != std::string::npos);
+    CHECK(Library::has("st-graph"));
+
+    // The numbers are a sample, held between samples: a quarter of a second of the overlay's clock.
+    const int sampled = stats.render_calls, records = stats.frame_calls;
+    library.frame(5, &resolved);
+    CHECK_EQ(stats.render_calls, sampled);
+    CHECK_EQ(stats.frame_calls, records + 5);
+    library.frame(15, &resolved);
+    CHECK(stats.render_calls > sampled);
 
     // The live source, with no window, renderer or heaps, draws too.
     REQUIRE(sonar::ui_set_stats_source(nullptr));
@@ -691,80 +839,78 @@ TEST_CASE("the statistics page reads its source") {
     const int calls = stats.frame_calls;
     library.frame();
     CHECK_EQ(stats.frame_calls, calls);
+    CHECK(Library::text("st-frames").find("No window.") != std::string::npos);
 }
 
 namespace {
-
 constexpr uint32_t class_count = sonar::render::class_count;
-
-std::string clipboard_seen;
-
-// A custom page that reads the overlay's clipboard.
-void read_clipboard(void*) {
-    const char* text = ImGui::GetClipboardText();
-    clipboard_seen = text ? text : "(null)";
-}
-
 } // namespace
 
-TEST_CASE("the Classes page lists a frame's draws and counts, its Hide box sets the mask, and Reload loads the rules "
-          "again") {
+TEST_CASE("the Classes page lists a frame's draws and counts, its Hide switch sets the mask, and Reload loads the "
+          "rules") {
     StubClasses classes; // outlives the overlay, which stops wanting classes from it
     classes.ready = false;
     Library library;
     REQUIRE(sonar::ui_set_classes_source(&classes));
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    library.read_text("Classes", "Saves");
     library.frame(2);
     // No frame classed yet: no counts, no table.
-    CHECK(library.shows_text("Classing the next frame."));
-    CHECK(!library.shows("Reload"));
+    CHECK(Library::text("cl-wait").find("Classing the next frame.") != std::string::npos);
+    CHECK(!Library::has("cl-reload"));
     CHECK_EQ(classes.frame_rows, 0u);
 
     classes.ready = true;
-    library.frame(2); // a table's columns settle in its second frame
-    CHECK(library.shows_text("Frame 42: 6 draws"));
-    char line[128];
+    library.frame();
+    CHECK(Library::text("cl-classes").find("Frame 42: 6 draws") != std::string::npos);
     for (uint32_t cls = 0; cls < class_count; ++cls) {
-        std::snprintf(line, sizeof line, "| %s | %u |", sonar::render::class_name(cls), 100 + cls);
-        CHECK_EQ(library.text_shown(line), line);
+        const std::string id = "cl-c" + std::to_string(cls);
+        CHECK_EQ(Library::text(id.c_str()), sonar::render::class_name(cls) + std::to_string(100 + cls));
+        CHECK_EQ(Library::has(("cl-sw" + std::to_string(cls)).c_str()), cls != SL_DRAW_CLASS_UNKNOWN);
     }
-    CHECK(library.shows_text("Classed without a shape: 3; textures with no name: 2"));
-    CHECK(library.shows_text("Rules: 5 loaded, 1 bad lines, loading"));
+    CHECK(Library::text("cl-counts-lines").find("Classed without a shape: 3; textures with no name: 2") !=
+          std::string::npos);
+    CHECK(Library::text("cl-counts-lines").find("Rules: 5 loaded, 1 bad lines, loading") != std::string::npos);
     // Every draw, each its index, view, class, reason, flags, first texture's name with a Copy button, and rule.
     CHECK_EQ(classes.frame_end, 6u);
-    for (const char* row :
-         {"| 0 | 0 | unknown | world | - | - | GAFE01/town.txt:1 |",
-          "| 1 | 1 | world | rule | static|lit | [ Copy ] tex1_8x8_0000000000000001_1 | - |",
-          "| 2 | 0 | character | world | - | [ Copy ] tex1_8x8_0000000000000002_1 | - |",
-          "| 3 | 1 | sky | rule | static|lit | [ Copy ] tex1_8x8_0000000000000003_1 | GAFE01/town.txt:4 |",
-          "| 4 | 0 | water | world | - | - | - |",
-          "| 5 | 1 | effect | rule | static|lit | [ Copy ] tex1_8x8_0000000000000005_1 | - |"})
-        CHECK_EQ(library.text_shown(row), row);
-    CHECK_EQ(library.all("Copy").size(), size_t{4});
-    CHECK(library.shows("Reload"));
+    const char* const rows[] = {
+        "00unknownworld--GAFE01/town.txt:1",
+        "11worldrulestatic|littex1_8x8_0000000000000001_1 Copy-",
+        "20characterworld-tex1_8x8_0000000000000002_1 Copy-",
+        "31skyrulestatic|littex1_8x8_0000000000000003_1 CopyGAFE01/town.txt:4",
+        "40waterworld---",
+        "51effectrulestatic|littex1_8x8_0000000000000005_1 Copy-",
+    };
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(Library::text(("cl-d" + std::to_string(i)).c_str()), rows[i]);
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK_EQ(Library::has(("cl-copy" + std::to_string(i)).c_str()), i % 4 != 0);
+    CHECK(Library::has("cl-reload"));
+    CHECK_EQ(Library::text("cl-range"), "rows 1" + dash + "6 of 6");
 
-    // A Hide box for each class but unknown, world to hud, each setting its class's bit and keeping the others.
-    const std::vector<const Item*> boxes = library.all("");
-    REQUIRE_EQ(boxes.size(), size_t{class_count - 1});
-    const Item hud = *boxes[SL_DRAW_CLASS_HUD - 1], water = *boxes[SL_DRAW_CLASS_WATER - 1];
-    library.click_at(hud);
+    // A Hide switch for each class but unknown, each setting its class's bit and keeping the others.
+    const std::string hud = "cl-c" + std::to_string(SL_DRAW_CLASS_HUD),
+                      water = "cl-c" + std::to_string(SL_DRAW_CLASS_WATER);
+    library.click("cl-sw" + std::to_string(SL_DRAW_CLASS_HUD));
     CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_HUD);
-    library.click_at(water);
+    library.click(water);
     CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_HUD | 1u << SL_DRAW_CLASS_WATER);
-    library.frame();
-    CHECK_EQ(library.text_shown("| water | 104 | [x] |"), "| water | 104 | [x] |");
-    CHECK_EQ(library.text_shown("| hud | 107 | [x] |"), "| hud | 107 | [x] |");
-    CHECK_EQ(library.text_shown("| sky | 103 | [ ] |"), "| sky | 103 | [ ] |");
-    library.click_at(hud);
+    CHECK(Library::has_class(("cl-sw" + std::to_string(SL_DRAW_CLASS_WATER)).c_str(), "on"));
+    CHECK(Library::has_class(("cl-sw" + std::to_string(SL_DRAW_CLASS_HUD)).c_str(), "on"));
+    CHECK(!Library::has_class(("cl-sw" + std::to_string(SL_DRAW_CLASS_SKY)).c_str(), "on"));
+    library.click(hud);
     CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_WATER);
     CHECK_EQ(classes.sets, 3);
+    // And by keys: its row focused by the click, Return and → toggle it.
+    library.key(key_return);
+    CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_WATER | 1u << SL_DRAW_CLASS_HUD);
+    library.key(key_right);
+    CHECK_EQ(classes.mask, 1u << SL_DRAW_CLASS_WATER);
     CHECK_EQ(classes.reloads, 0);
 
-    library.click("Reload");
+    library.click("cl-reload");
     CHECK_EQ(classes.reloads, 1);
-    CHECK_EQ(classes.sets, 3);
+    CHECK_EQ(classes.sets, 5);
 }
 
 TEST_CASE("the Classes page wants classes only while it shows") {
@@ -785,7 +931,7 @@ TEST_CASE("the Classes page wants classes only while it shows") {
         CHECK_EQ(classes.unwants, 0);
 
         // Another page selected: no longer wanted from its first frame.
-        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Settings")), SL_OK);
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Statistics")), SL_OK);
         library.frame();
         CHECK(!classes.wanted);
         CHECK_EQ(classes.unwants, 1);
@@ -841,7 +987,7 @@ TEST_CASE("the Classes page wants classes only while it shows") {
     CHECK(!sonar::render::classes_wanted());
 }
 
-TEST_CASE("the Classes page's table asks its source only for the rows near those shown") {
+TEST_CASE("the Classes page's table asks its source only for the 64 rows shown") {
     StubClasses classes;
     classes.row_count = 5000;
     Library library;
@@ -849,53 +995,59 @@ TEST_CASE("the Classes page's table asks its source only for the rows near those
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
-    // Of 5000 rows, the first, which the clipper measures, and the ten or so shown: no more than a chunk of 64.
-    CHECK(classes.frame_end <= 64u);
-    CHECK(classes.frame_rows <= 64u);
-    const std::vector<const Item*> copies = library.all("Copy");
-    REQUIRE(!copies.empty());
-    CHECK(copies.size() <= 64u);
+    // Of 5000 rows, the first 64.
+    CHECK_EQ(classes.frame_first, 0u);
+    CHECK_EQ(classes.frame_end, 64u);
+    CHECK_EQ(classes.frame_rows, 64u);
+    CHECK(Library::has("cl-d63"));
+    CHECK(!Library::has("cl-d64"));
+    CHECK_EQ(Library::text("cl-range"), "rows 1" + dash + "64 of 5000");
+    CHECK(Library::has_class("cl-prev", "off"));
+    CHECK(!Library::has_class("cl-next", "off"));
 
-    // Scrolled down, the rows asked for are those shown there, as few.
-    const Item copy = *copies.front();
-    library.move((copy.x0 + copy.x1) * 0.5f, (copy.y0 + copy.y1) * 0.5f);
+    // Next: the 64 after them, as few.
+    library.click("cl-next");
     library.frame();
-    library.event(SL_UI_EVENT_MOUSE_WHEEL, 0, false, 0.0f, -40.0f);
-    library.frame(2);
-    CHECK(classes.frame_end > 100u);
-    CHECK(classes.frame_end < 5000u);
-    CHECK(classes.frame_rows <= 64u);
-    CHECK(library.all("Copy").size() <= 64u);
+    CHECK_EQ(classes.frame_first, 64u);
+    CHECK_EQ(classes.frame_end, 128u);
+    CHECK_EQ(classes.frame_rows, 64u);
+    CHECK_EQ(Library::text("cl-range"), "rows 65" + dash + "128 of 5000");
+    CHECK(Library::text("cl-d0").rfind("640", 0) == 0);
+    CHECK(!Library::has_class("cl-prev", "off"));
+    library.click("cl-prev");
+    library.frame();
+    CHECK_EQ(classes.frame_first, 0u);
 }
 
 TEST_CASE("the Classes page's Copy button puts a draw's texture name on the overlay's clipboard") {
     StubClasses classes;
     Library library;
-    sl_ui_custom_page_desc desc{};
-    desc.title = "Clipboard";
-    desc.draw = read_clipboard;
-    sl_ui_page clipboard{0};
-    REQUIRE_EQ(sl_ui_add_custom_page(&desc, &clipboard), SL_OK);
     REQUIRE(sonar::ui_set_classes_source(&classes));
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Classes")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
-    const std::vector<const Item*> copies = library.all("Copy");
-    REQUIRE_EQ(copies.size(), size_t{4}); // draws 1, 2, 3 and 5
-    library.click_at(*copies[2]);
+    library.click("cl-copy3");
 
-    // No platform clipboard without video: the overlay's own holds it for ImGui.
-    clipboard_seen.clear();
-    REQUIRE_EQ(sl_ui_select_page(clipboard), SL_OK);
-    library.frame(2);
+    // No platform clipboard without video: the overlay's own holds it.
     char name[sonar::render::class_text_max];
     StubClasses::name(3, name);
-    CHECK_EQ(clipboard_seen, std::string(name));
-    REQUIRE_EQ(sl_ui_remove_page(clipboard), SL_OK);
+    CHECK_EQ(std::string(sonar::ui_clipboard()), std::string(name));
+    // Return on a row with a name copies it too.
+    library.click("cl-d5", 0.05f);
+    StubClasses::name(5, name);
+    CHECK_EQ(std::string(sonar::ui_clipboard()), std::string(name));
 }
 
 TEST_CASE("the save manager lists and removes saves in a memory store") {
+    sonar::test::TempDir tmp("ui_saves");
     Library library;
+    sl_fs_desc fs{};
+    fs.flags = SL_FS_INIT_NO_USER_MOUNT;
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    const std::string host = tmp.str();
+    const sl_mount_desc mount{"test", host.c_str(), SL_MOUNT_WRITABLE, nullptr, 0};
+    sl_mount mounted{};
+    REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
     sl_save_store_desc store_desc{};
     store_desc.flags = SL_SAVE_STORE_MEMORY;
     sl_save_store store{0};
@@ -916,31 +1068,67 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
-    REQUIRE(library.shows("slot_a"));
-    REQUIRE(library.shows("slot_b"));
-    CHECK(!library.shows("Remove"));
+    REQUIRE_EQ(Library::text("sv-r0").rfind("slot_a", 0), 0u);
+    REQUIRE_EQ(Library::text("sv-r1").rfind("slot_b", 0), 0u);
+    CHECK(Library::text("sv-r0").find("1:02:03") != std::string::npos);
+    CHECK(!Library::has("sv-remove-btn"));
 
     // Cancelled: the save stays.
-    library.click("slot_b");
-    REQUIRE(library.shows("Remove"));
-    library.click("Remove");
-    library.frame();
-    REQUIRE(library.shows("Cancel"));
-    library.click("Cancel");
-    library.frame();
-    CHECK(!library.shows("Cancel"));
-    CHECK(library.shows("slot_b"));
+    library.click("sv-r1");
+    CHECK(Library::has_class("sv-r1", "sel"));
+    CHECK(Library::text("sv-selected").find("Selected save: slot_b") != std::string::npos);
+    library.click("sv-remove-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    CHECK(Library::text("sv-ask").find("Remove save \"slot_b\"") != std::string::npos);
+    CHECK(Library::has_class("sv-yes", "focus"));
+    library.click("sv-no");
+    CHECK(!Library::has("sv-confirm"));
+    CHECK(Library::has("sv-r1"));
+    // And by Escape, which closes the confirmation before the overlay.
+    library.click("sv-remove-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    library.key(key_escape);
+    CHECK(!Library::has("sv-confirm"));
+    CHECK_EQ(sl_ui_is_visible(), 1);
 
-    // Confirmed: the save goes, the other stays.
-    library.click("slot_a");
-    library.click("Remove");
-    library.frame();
-    REQUIRE(library.shows("Confirm"));
-    library.click("Confirm");
-    library.frame();
-    CHECK(!library.shows("slot_a"));
-    CHECK(library.shows("slot_b"));
+    // Exported to a file, then imported from it under another name.
+    CHECK_EQ(Library::text("sv-export-in"), "user:slot_b.slsave");
+    library.click("sv-export-in");
+    library.replace_text("test:out.sav");
+    library.click("sv-export-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    CHECK(!Library::has("sv-warn"));
+    library.key(key_return); // the focus is on the confirmation's Export
+    CHECK(!Library::has("sv-confirm"));
+    CHECK(Library::text("sv-status").find("Exported") != std::string::npos);
+    sl_file_info info{};
+    REQUIRE_EQ(sl_fs_stat("test:out.sav", &info), SL_OK);
+    CHECK(info.size > 0);
+
+    library.click("sv-import-btn");
+    CHECK(!Library::has("sv-confirm")); // nothing named yet
+    CHECK(Library::text("sv-status").find("Name the save") != std::string::npos);
+    library.click("sv-import-name-in");
+    library.replace_text("slot_c");
+    library.click("sv-import-path-in");
+    library.replace_text("test:out.sav");
+    library.click("sv-import-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    CHECK(!Library::has("sv-warn"));
+    library.click("sv-yes");
+    CHECK(Library::text("sv-status").find("Imported") != std::string::npos);
+    CHECK_EQ(Library::text("sv-r2").rfind("slot_c", 0), 0u);
     sl_save save{0};
+    REQUIRE_EQ(sl_save_load(store, "slot_c", &save, nullptr), SL_OK);
+    sl_save_release(save);
+
+    // Confirmed: the save goes, the others stay.
+    library.click("sv-r0");
+    library.click("sv-remove-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    library.click("sv-yes");
+    CHECK(Library::text("sv-status").find("Removed") != std::string::npos);
+    CHECK_EQ(Library::text("sv-r0").rfind("slot_b", 0), 0u);
     CHECK_EQ(sl_save_load(store, "slot_a", &save, nullptr), SL_ERROR_NOT_FOUND);
     REQUIRE_EQ(sl_save_load(store, "slot_b", &save, nullptr), SL_OK);
     sl_save_release(save);
@@ -948,31 +1136,34 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     // Refresh picks up a save written meanwhile.
     sl_save_section section{"game", 1, game, sizeof game};
     sl_save_write_desc write{};
-    write.name = "slot_c";
+    write.name = "slot_d";
     write.sections = &section;
     write.section_count = 1;
     REQUIRE_EQ(sl_save_write(store, &write), SL_OK);
     library.frame();
-    CHECK(!library.shows("slot_c"));
-    library.click("Refresh");
-    library.frame();
-    CHECK(library.shows("slot_c"));
+    CHECK(!Library::has("sv-r2"));
+    library.click("sv-refresh");
+    CHECK_EQ(Library::text("sv-r2").rfind("slot_d", 0), 0u);
 
     REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
     sl_save_store_close(store);
     library.frame();
-    CHECK(!library.shows("slot_b"));
+    CHECK(!Library::has("sv-r0"));
+    CHECK(Library::has("sv-none"));
 }
 
 TEST_CASE("the overlay hands its renderer draw data while shown and nothing while hidden") {
     RecordingRenderer renderer, second; // outlive the overlay, which destroys its textures in them
     Library library;
     REQUIRE(sonar::ui_set_renderer(&renderer));
+    // Attached, it has the white texture; a hidden frame hands it nothing.
+    CHECK_EQ(renderer.live.size(), size_t{1});
+    const int updates = renderer.updates;
     library.frame();
     CHECK_EQ(renderer.draws, 1);
     CHECK_EQ(renderer.last_commands, 0u);
     CHECK_EQ(sonar::ui_draw_data().vertex_count, 0u);
-    CHECK_EQ(renderer.updates, 0);
+    CHECK_EQ(renderer.updates, updates);
 
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
@@ -983,13 +1174,14 @@ TEST_CASE("the overlay hands its renderer draw data while shown and nothing whil
     CHECK_EQ(data.display_size[0], static_cast<float>(width));
     CHECK_EQ(renderer.draws, 3);
     CHECK(renderer.last_commands > 0);
-    CHECK(!renderer.live.empty()); // the font atlas
+    CHECK(renderer.live.size() > 1); // the glyphs' and the white texture
     CHECK(renderer.textures_known);
 
     // A renderer attached later receives the live textures; the one detached loses them.
+    const std::set<uint64_t> textures = renderer.live;
     REQUIRE(sonar::ui_set_renderer(&second));
     CHECK(renderer.live.empty());
-    CHECK_EQ(second.live.size(), size_t{1});
+    CHECK(second.live == textures);
     library.frame();
     CHECK(second.textures_known);
 
@@ -1016,10 +1208,11 @@ TEST_CASE("the default renderer attaches to each overlay that starts, unless the
         CHECK(!sink.live.empty());
 
         // A new default takes over from the old one, textures and all.
+        const std::set<uint64_t> textures = sink.live;
         sonar::ui_set_default_renderer(&next);
         CHECK_EQ(sonar::ui_renderer(), &next);
         CHECK(sink.live.empty());
-        CHECK_EQ(next.live.size(), size_t{1});
+        CHECK(next.live == textures);
 
         // One the port attached stays when the default changes.
         REQUIRE(sonar::ui_set_renderer(&own));
@@ -1038,100 +1231,433 @@ TEST_CASE("the default renderer attaches to each overlay that starts, unless the
     CHECK_EQ(sonar::ui_renderer(), nullptr);
 }
 
-namespace {
+TEST_CASE("sonarlib's settings pages follow the layout") {
+    Library library;
+    // Picture's keys out of the layout's order, one of Display's, an unknown sonar.* key and a hidden one.
+    const sl_setting sharpen = add_bool("sonar.video.sharpen", "Sharpen");
+    const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");
+    const sl_setting scale = add_int("sonar.video.render_scale", "Render scale", 1, 1, 8);
+    const sl_setting msaa = add_choice("sonar.video.msaa", "MSAA");
+    const sl_setting pacing = add_bool("sonar.video.pacing", "Pacing");
+    const sl_setting bar = add_bool("sonar.foo.bar", "Bar");
+    const sl_setting hidden = add_bool("sonar.video.anisotropy", "Anisotropy", SL_SETTING_HIDDEN);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
 
-int custom_draws = 0;
+    // The rail: Picture, Display and Other in the Game group, Audio and input and Console absent.
+    const sl_ui_page picture = sl_ui_find_page("Picture"), display = sl_ui_find_page("Display"),
+                     other = sl_ui_find_page("Other");
+    CHECK(Library::has(nav(picture).c_str()));
+    CHECK(Library::has(nav(display).c_str()));
+    CHECK(Library::has(nav(other).c_str()));
+    CHECK(!Library::has(nav(sl_ui_find_page("Audio and input")).c_str()));
+    CHECK(!Library::has(nav(sl_ui_find_page("Console")).c_str()));
+    CHECK(Library::find(nav(picture).c_str()).y < Library::find(nav(display).c_str()).y);
+    CHECK(Library::find(nav(display).c_str()).y < Library::find(nav(other).c_str()).y);
+    CHECK(Library::find(nav(other).c_str()).y < Library::find(nav(sl_ui_find_page("Saves")).c_str()).y);
 
-void draw_custom(void* user) {
-    ++*static_cast<int*>(user);
-    ImGui::TextUnformatted("Custom text");
-    if (ImGui::Button("Custom button"))
-        ++custom_draws;
+    // Picture opens first: its sections in the layout's order, its rows in their sections in that order.
+    CHECK_EQ(Library::text("page-title"), "Picture");
+    const View quality = Library::find("l0-0"), edges = Library::find("l0-1"), light = Library::find("l0-3");
+    REQUIRE(quality.height > 0);
+    CHECK(Library::text("l0-0").find("Quality") != std::string::npos);
+    CHECK(Library::text("l0-1").find("Edges and scaling") != std::string::npos);
+    CHECK(!Library::has("l0-2")); // Textures: its one key hidden
+    CHECK(Library::text("l0-3").find("Light") != std::string::npos);
+    CHECK(quality.y < edges.y);
+    CHECK(edges.y < light.y);
+    const View scale_row = Library::find(Library::row(scale).c_str()),
+               msaa_row = Library::find(Library::row(msaa).c_str()),
+               sharpen_row = Library::find(Library::row(sharpen).c_str()),
+               bloom_row = Library::find(Library::row(bloom).c_str());
+    CHECK(scale_row.y < msaa_row.y);
+    CHECK(msaa_row.y < sharpen_row.y);
+    CHECK(sharpen_row.y < bloom_row.y);
+    CHECK(Library::has_class(Library::row(msaa).c_str(), "first"));
+    CHECK(!Library::has_class(Library::row(sharpen).c_str(), "first"));
+    CHECK(!Library::has(Library::row(hidden).c_str()));
+    CHECK(!Library::has(Library::row(pacing).c_str()));
+
+    // A setting focused shows its details.
+    library.click(Library::row(bloom), 0.05f);
+    CHECK(Library::text("details").find("sonar.video.bloom") != std::string::npos);
+
+    // Display holds Pacing under Timing.
+    library.click(nav(display));
+    CHECK(Library::has(Library::row(pacing).c_str()));
+    CHECK(Library::text("l1-1").find("Timing") != std::string::npos);
+    CHECK(!Library::has("l1-0"));
+
+    // Other: the unknown key under its second part's name.
+    library.click(nav(other));
+    CHECK(Library::has(Library::row(bar).c_str()));
+    CHECK(Library::text("o0").find("Foo") != std::string::npos);
+    CHECK(!Library::has(Library::row(bloom).c_str()));
 }
 
-} // namespace
-
-TEST_CASE("a custom page draws with ImGui") {
+TEST_CASE("Undo sets every changed setting back, and Reset page sets the page's to their defaults") {
     Library library;
-    int calls = 0;
-    sl_ui_custom_page_desc desc{};
-    desc.title = "Custom";
-    desc.draw = draw_custom;
-    desc.user = &calls;
-    sl_ui_page page{0};
-    REQUIRE_EQ(sl_ui_add_custom_page(&desc, &page), SL_OK);
+    const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");
+    const sl_setting scale = add_int("sonar.video.render_scale", "Render scale", 2, 1, 8);
+    const sl_setting speed = add_int("sonar.test.speed", "Speed", 5, 0, 10, SL_SETTING_APPLY_TICK);
+    REQUIRE_EQ(sl_settings_set_int(scale, 3), SL_OK); // not the default when the overlay opens
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    const sl_ui_page picture = sl_ui_find_page("Picture"), other = sl_ui_find_page("Other");
+    CHECK_EQ(Library::text("status"), "No changes");
+    CHECK(Library::has_class("undo", "off"));
+
+    // Two on Picture, one on Other.
+    library.click("sw-" + Library::row(bloom));
+    library.click(Library::row(scale), 0.05f);
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{4});
+    library.click(nav(other));
+    library.click("tr-" + Library::row(speed), 1.0f);
+    library.frame();
+    CHECK_EQ(Library::text("status"), "3 settings changed since the overlay opened");
+    CHECK(Library::text(nav(picture).c_str()).find("2") != std::string::npos);
+    CHECK(Library::text(nav(other).c_str()).find("1") != std::string::npos);
+    CHECK(Library::has_class(Library::row(speed).c_str(), "dirty"));
+    CHECK(!Library::has_class("undo", "off"));
+
+    // Undo: each as when the overlay opened, the tick setting's change pending back.
+    library.click("undo");
+    CHECK_EQ(sl_settings_get_bool(bloom), 0);
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{3});
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(speed, &info), SL_OK);
+    CHECK_EQ(info.target_int, int64_t{5});
+    library.frame();
+    CHECK_EQ(Library::text("status"), "No changes");
+    CHECK(!Library::has_class(Library::row(speed).c_str(), "dirty"));
+
+    // Changed again, then Reset page on Picture: its settings to their defaults, Other's left.
+    library.click("tr-" + Library::row(speed), 1.0f);
+    library.click(nav(picture));
+    library.click("sw-" + Library::row(bloom));
+    CHECK_EQ(sl_settings_get_bool(bloom), 1);
+    library.click("reset");
+    CHECK_EQ(sl_settings_get_bool(bloom), 0);
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{2});
+    REQUIRE_EQ(sl_settings_get_info(speed, &info), SL_OK);
+    CHECK_EQ(info.target_int, int64_t{10});
+    // Reset is off on a page with no settings.
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Statistics")), SL_OK);
+    library.frame(2);
+    CHECK(Library::has_class("reset", "off"));
+}
+
+TEST_CASE("the overlay is driven by keyboard and gamepad") {
+    Library library;
+    const sl_setting flag = add_bool("port.flag", "Flag");
+    const sl_setting count = add_int("port.count", "Count", 3, 0, 10);
+    const sl_setting shape = add_choice("port.shape", "Shape", shapes, 5);
+    const sl_ui_item items[] = {
+        {SL_UI_ITEM_SETTING, "port.flag"}, {SL_UI_ITEM_SETTING, "port.count"}, {SL_UI_ITEM_SETTING, "port.shape"}};
+    const sl_ui_page page = add_items_page("Game", items, 3);
     REQUIRE_EQ(sl_ui_select_page(page), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    library.frame(2);
-    CHECK_EQ(calls, 2);
-    custom_draws = 0;
-    library.click("Custom button");
-    CHECK_EQ(custom_draws, 1);
-    REQUIRE_EQ(sl_ui_remove_page(page), SL_OK);
+    library.frame();
+    const std::string flag_row = Library::row(flag), count_row = Library::row(count), shape_row = Library::row(shape);
+
+    // Keyboard: the first row focused; ↓, Tab and Shift+Tab move in the page's order; ← → change.
+    CHECK(Library::has_class(flag_row.c_str(), "focus"));
+    CHECK(Library::text("hints").find("Change") != std::string::npos);
+    library.key(key_space);
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
+    library.key(key_down);
+    CHECK(Library::has_class(count_row.c_str(), "focus"));
+    CHECK(!Library::has_class(flag_row.c_str(), "focus"));
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{4});
+    library.key(key_tab);
+    CHECK(Library::has_class(shape_row.c_str(), "focus"));
+    library.event(SL_UI_EVENT_KEY, key_shift, true);
+    library.key(key_tab);
+    library.event(SL_UI_EVENT_KEY, key_shift, false);
+    CHECK(Library::has_class(count_row.c_str(), "focus"));
+    library.key(key_down);
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_choice(shape), 1u);
+    // The footer's buttons come after the page's rows.
+    library.key(key_down);
+    CHECK(Library::has_class("undo", "focus"));
+    library.key(key_down);
+    CHECK(Library::has_class("reset", "focus"));
+    library.key(key_up);
+    library.key(key_up);
+    library.key(key_up);
+    CHECK(Library::has_class(count_row.c_str(), "focus"));
+
+    // Q and E change pages along the rail.
+    library.key(key_e);
+    CHECK_EQ(Library::text("page-title"), "Saves");
+    library.key(key_q);
+    CHECK_EQ(Library::text("page-title"), "Game");
+    library.key(key_q); // the first page: stays
+    CHECK_EQ(Library::text("page-title"), "Game");
+
+    // Escape closes a select's list, then the overlay.
+    library.key(key_down);
+    library.key(key_down);
+    REQUIRE(Library::has_class(shape_row.c_str(), "focus"));
+    library.key(key_return);
+    CHECK(!Library::has_class("popup", "hidden"));
+    library.key(key_escape);
+    CHECK(Library::has_class("popup", "hidden"));
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.key(key_escape);
+    CHECK_EQ(sl_ui_is_visible(), 0);
+
+    // The gamepad likewise, and the hints follow it.
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    const bool flag_before = sl_settings_get_bool(flag) != 0;
+    library.pad(SL_INPUT_GAMEPAD_DPAD_UP);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_UP);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_UP);
+    CHECK(Library::has_class(flag_row.c_str(), "focus"));
+    CHECK(Library::text("hints").find("D-pad Move") != std::string::npos);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK_EQ(sl_settings_get_bool(flag) != 0, !flag_before);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_DOWN);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_RIGHT);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{5});
+    library.pad(SL_INPUT_GAMEPAD_DPAD_LEFT);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_LEFT);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{3});
+    // The left stick steps once per push.
+    library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.9f);
+    library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.95f);
+    library.frame();
+    CHECK_EQ(sl_settings_get_int(count), int64_t{4});
+    library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.1f);
+    library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.9f);
+    library.frame();
+    CHECK_EQ(sl_settings_get_int(count), int64_t{5});
+    library.event(SL_UI_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, false, 0.0f);
+    // North undoes this opening's changes.
+    library.pad(SL_INPUT_GAMEPAD_NORTH);
+    CHECK_EQ(sl_settings_get_bool(flag) != 0, flag_before);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{4});
+    // The shoulders change pages; South opens a select and picks; East closes, then hides.
+    library.pad(SL_INPUT_GAMEPAD_RIGHT_SHOULDER);
+    CHECK_EQ(Library::text("page-title"), "Saves");
+    library.pad(SL_INPUT_GAMEPAD_LEFT_SHOULDER);
+    CHECK_EQ(Library::text("page-title"), "Game");
+    library.pad(SL_INPUT_GAMEPAD_DPAD_DOWN);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_DOWN);
+    REQUIRE(Library::has_class(shape_row.c_str(), "focus"));
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK(!Library::has_class("popup", "hidden"));
+    library.pad(SL_INPUT_GAMEPAD_DPAD_DOWN);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK_EQ(sl_settings_get_choice(shape), 2u);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    library.pad(SL_INPUT_GAMEPAD_EAST);
+    CHECK(Library::has_class("popup", "hidden"));
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.pad(SL_INPUT_GAMEPAD_EAST);
+    CHECK_EQ(sl_ui_is_visible(), 0);
+
+    // Shown again, the hints are still the gamepad's, the last device; a key brings the keyboard's back.
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(Library::text("hints").find("D-pad Move") != std::string::npos);
+    library.key(key_down);
+    CHECK(Library::text("hints").find("Change") != std::string::npos);
+    CHECK(Library::text("hints").find("D-pad") == std::string::npos);
 }
 
-TEST_CASE("a frame allocates nothing once each page has shown") {
-    StubStats stats;
-    StubClasses classes;
-    classes.row_count = 5000;
+TEST_CASE("the render interface flattens RmlUi's draws") {
+    RecordingRenderer renderer;
+    Library library; // the library's allocator and log
+    sonar::ui::RmlRender render;
+    REQUIRE(render.init());
+    render.set_renderer(&renderer);
+
+    // A quad, its colors as RmlUi gives them: premultiplied.
+    const Rml::Vertex quad[] = {
+        {{0, 0}, Rml::ColourbPremultiplied(128, 0, 0, 128), {0, 0}},
+        {{10, 0}, Rml::ColourbPremultiplied(128, 0, 0, 128), {1, 0}},
+        {{10, 10}, Rml::ColourbPremultiplied(128, 0, 0, 128), {1, 1}},
+        {{0, 10}, Rml::ColourbPremultiplied(128, 0, 0, 128), {0, 1}},
+    };
+    const int indices[] = {0, 1, 2, 0, 2, 3};
+    const Rml::CompiledGeometryHandle mesh = render.CompileGeometry({quad, 4}, {indices, 6});
+    REQUIRE(mesh != 0);
+
+    render.begin_frame(200, 100, 2);
+    render.RenderGeometry(mesh, Rml::Vector2f(4, 6), 0);
+    render.EnableScissorRegion(true);
+    render.SetScissorRegion(Rml::Rectanglei::FromPositionSize({20, 30}, {40, 50}));
+    render.RenderGeometry(mesh, Rml::Vector2f(100, 50), 0);
+    render.EnableScissorRegion(false);
+    sonar::ui::UiDrawData data{};
+    render.end_frame(data);
+
+    // Two commands, over one copy each of the vertices, moved by the translation and in viewport units.
+    REQUIRE_EQ(data.command_count, 2u);
+    REQUIRE_EQ(data.vertex_count, 8u);
+    REQUIRE_EQ(data.index_count, 12u);
+    const sonar::ui::UiCommand& a = data.commands[0];
+    const sonar::ui::UiCommand& b = data.commands[1];
+    CHECK_EQ(a.index_count, 6u);
+    CHECK_EQ(b.index_count, 6u);
+    CHECK_EQ(b.vertex_offset, 4u);
+    CHECK_NEAR(data.vertices[a.vertex_offset + 2].x, (10 + 4) / 2.0, 1e-4);
+    CHECK_NEAR(data.vertices[a.vertex_offset + 2].y, (10 + 6) / 2.0, 1e-4);
+    CHECK_NEAR(data.vertices[b.vertex_offset + 0].x, 100 / 2.0, 1e-4);
+    CHECK_NEAR(data.vertices[b.vertex_offset + 0].y, 50 / 2.0, 1e-4);
+    CHECK_EQ(data.vertices[0].color, 0x80000080u);
+    CHECK_NEAR(data.vertices[0].u, 0, 1e-4);
+    CHECK_NEAR(data.vertices[2].v, 1, 1e-4);
+    // The scissor off: the whole viewport; on: its rectangle, in viewport units.
+    CHECK_NEAR(a.clip[0], 0, 1e-4);
+    CHECK_NEAR(a.clip[1], 0, 1e-4);
+    CHECK_NEAR(a.clip[2], 200, 1e-4);
+    CHECK_NEAR(a.clip[3], 100, 1e-4);
+    CHECK_NEAR(b.clip[0], 10, 1e-4);
+    CHECK_NEAR(b.clip[1], 15, 1e-4);
+    CHECK_NEAR(b.clip[2], 30, 1e-4);
+    CHECK_NEAR(b.clip[3], 40, 1e-4);
+    // Untextured: the white texture.
+    CHECK_EQ(a.texture, b.texture);
+    CHECK(renderer.live.count(a.texture));
+
+    // A texture generated, then generated again at its size after its release, then released: an update with
+    // generation 1, the same id with generation 2, then a destroy.
+    std::vector<Rml::byte> pixels(4 * 4 * 4, 255);
+    const int updates = renderer.updates;
+    render.begin_frame(200, 100, 2);
+    const Rml::TextureHandle first = render.GenerateTexture({pixels.data(), pixels.size()}, {4, 4});
+    REQUIRE(first != 0);
+    render.end_frame(data);
+    CHECK_EQ(renderer.updates, updates + 1);
+    const uint64_t id = renderer.last_update.id;
+    CHECK_EQ(renderer.last_update.generation, 1u);
+    CHECK_EQ(renderer.last_update.width, 4u);
+    render.begin_frame(200, 100, 2);
+    render.ReleaseTexture(first);
+    const Rml::TextureHandle second = render.GenerateTexture({pixels.data(), pixels.size()}, {4, 4});
+    REQUIRE(second != 0);
+    render.end_frame(data);
+    CHECK_EQ(renderer.updates, updates + 2);
+    CHECK_EQ(renderer.last_update.id, id);
+    CHECK_EQ(renderer.last_update.generation, 2u);
+    const int destroys = renderer.destroys;
+    render.begin_frame(200, 100, 2);
+    render.ReleaseTexture(second);
+    render.end_frame(data);
+    CHECK_EQ(renderer.destroys, destroys + 1);
+    CHECK(!renderer.live.count(id));
+
+    // A mesh too large to index in 16 bits is not drawn, and each draw of it counted.
+    std::vector<Rml::Vertex> big(65'537, quad[0]);
+    const int big_indices[] = {0, 1, 65'536};
+    const Rml::CompiledGeometryHandle huge = render.CompileGeometry({big.data(), big.size()}, {big_indices, 3});
+    render.begin_frame(200, 100, 2);
+    render.RenderGeometry(huge, Rml::Vector2f(0, 0), 0);
+    render.RenderGeometry(huge, Rml::Vector2f(0, 0), 0);
+    render.end_frame(data);
+    CHECK_EQ(data.command_count, 0u);
+    CHECK_EQ(render.oversized_meshes(), 2u);
+
+    render.ReleaseGeometry(huge);
+    render.ReleaseGeometry(mesh);
+    render.set_renderer(nullptr);
+}
+
+TEST_CASE("the overlay reads no files") {
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.app_name = "ui-test";
+    init.log_level = SL_LOG_WARN;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    RecordingRenderer renderer;
+    const uint64_t opens = sonar::fs::open_count();
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    add_bool("sonar.video.bloom", "Bloom");
+    add_bool("sonar.foo.bar", "Bar");
+    sl_ui_frame_desc frame{};
+    frame.width = width;
+    frame.height = height;
+    for (const char* title : {"Picture", "Other", "Saves", "Statistics", "Classes"}) {
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
+        REQUIRE_EQ(sl_ui_frame(&frame), SL_OK);
+        REQUIRE_EQ(sl_ui_frame(&frame), SL_OK);
+        CHECK_EQ(Library::text("page-title"), title);
+    }
+    // The fonts loaded from the library: text drawn, its glyphs in textures.
+    CHECK(sonar::ui_draw_data().vertex_count > 1000);
+    CHECK(renderer.live.size() > 1);
+    CHECK_EQ(sonar::ui_file_opens(), 0u);
+    sl_ui_shutdown();
+    CHECK_EQ(sonar::fs::open_count(), opens);
+    sl_shutdown();
+}
+
+TEST_CASE("the layout's scale follows the window's height") {
+    CHECK_NEAR(sonar::ui::dp_ratio(720, 1), 0.75, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(1080, 1), 1.0, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(1369, 1), 1.25, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(2160, 1), 2.0, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(720, 2), 1.5, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(1080, 2), 2.0, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(1369, 2), 2.5, 1e-4);
+    CHECK_NEAR(sonar::ui::dp_ratio(2160, 2), 4.0, 1e-4);
+
+    // The sheet as the window grows: its share of the height the same; at a framebuffer scale of 2, its size in
+    // viewport units the same.
+    Library library;
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    const View small = Library::find("sheet");
+    REQUIRE(small.height > 0);
+    library.frame_width = 2560;
+    library.frame_height = 1440;
+    library.frame(2);
+    const View large = Library::find("sheet");
+    CHECK_NEAR(large.height / 1440.0f, small.height / 720.0f, 0.02 * (small.height / 720.0f));
+    library.frame_width = 1280;
+    library.frame_height = 720;
+    library.frame_scale = 2;
+    library.frame(2);
+    const View doubled = Library::find("sheet");
+    CHECK_NEAR(doubled.width, small.width, 0.02 * (small.width));
+    CHECK_NEAR(doubled.height, small.height, 0.02 * (small.height));
+}
+
+TEST_CASE("a hidden frame does nothing") {
     RecordingRenderer renderer;
     Library library;
-    add_bool("sonar.test.flag", "Flag");
-    add_int("sonar.test.count", "Count", 3, 0, 10, SL_SETTING_APPLY_TICK);
-    add_choice("sonar.test.mode", "Mode");
-    sl_save_store_desc store_desc{};
-    store_desc.flags = SL_SAVE_STORE_MEMORY;
-    sl_save_store store{0};
-    REQUIRE_EQ(sl_save_store_open(&store_desc, &store), SL_OK);
-    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
-    const sl_ui_item items[] = {{SL_UI_ITEM_SECTION, "Test"}, {SL_UI_ITEM_SETTING, "sonar.test.flag"}};
-    sl_ui_page_desc page{};
-    page.title = "Port";
-    page.items = items;
-    page.item_count = 2;
-    REQUIRE_EQ(sl_ui_add_page(&page, nullptr), SL_OK);
+    add_bool("sonar.video.bloom", "Bloom");
     REQUIRE(sonar::ui_set_renderer(&renderer));
-
-    // Hidden frames allocate nothing at all.
-    allocations.store(0);
-    library.frame(10);
-    CHECK_EQ(allocations.load(), uint64_t{0});
-
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    const char* const pages[] = {"Settings", "Statistics", "Classes", "Saves", "Port"};
-    sl_resolved_frame resolved{};
-    for (int round = 0; round < 2; ++round) {
-        for (const char* title : pages) {
-            REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
-            library.frame(4, &resolved);
-        }
-    }
-    // The statistics and Classes pages with stubs, then the others.
-    REQUIRE(sonar::ui_set_stats_source(&stats));
-    REQUIRE(sonar::ui_set_classes_source(&classes));
-    for (const char* title : pages) {
-        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
-        library.frame(4, &resolved);
-    }
+    library.frame(3);
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame();
+    const uint64_t updates = sonar::ui_update_count();
 
-    // The pointer walks over each page; the first walk may grow the draw buffers to what hovering adds.
-    const auto walk = [&] {
-        for (const char* title : {"Settings", "Statistics", "Classes", "Port"}) {
-            REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page(title)), SL_OK);
-            for (int i = 0; i < 20; ++i) {
-                library.move(static_cast<float>(width) - 4.0f,
-                             static_cast<float>(height) - 4.0f - static_cast<float>(i));
-                library.frame(1, &resolved);
-            }
-        }
-    };
-    walk();
     allocations.store(0);
-    walk();
+    news.store(0);
+    counting_new.store(true);
+    for (int i = 0; i < 1000; ++i) {
+        sl_ui_frame_desc desc{};
+        desc.width = width;
+        desc.height = height;
+        if (sl_ui_frame(&desc) != SL_OK)
+            break;
+    }
+    counting_new.store(false);
     CHECK_EQ(allocations.load(), uint64_t{0});
-
-    REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
-    sl_save_store_close(store);
+    CHECK_EQ(news.load(), uint64_t{0});
+    CHECK_EQ(sonar::ui_update_count(), updates);
+    CHECK_EQ(renderer.last_commands, 0u);
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

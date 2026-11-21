@@ -1,22 +1,28 @@
-/* The overlay (platform.md, Settings): sonarlib's in-game UI for settings, statistics and saves, built on Dear
-   ImGui, which no C header names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_* symbols.
+/* The overlay (platform.md, Settings): sonarlib's in-game UI for settings, statistics and saves, a sheet laid out
+   by RmlUi, which no header names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_*
+   symbols.
 
    Frames. The port calls sl_ui_frame once per presented frame on the main thread, after sl_render_present and
    before sl_window_present. It builds the overlay's UI and hands the result to the overlay's renderer, a
    presentation layer of its own beside the render module. With the GPU sink, each window's present then draws
    the overlay over the game's letterboxed frame, at the window's own resolution; a window presenting through its
-   software surface shows no overlay. While the overlay is hidden a frame builds nothing.
+   software surface shows no overlay. While the overlay is hidden a frame builds nothing and allocates nothing.
 
-   Pages. The overlay shows one page at a time, chosen by tabs. sonarlib adds three: "Settings" (every visible
-   sonar.* setting, grouped by key prefix), "Statistics" (presented frames, renderer counters, snaps, heaps) and
-   "Saves" (the save store the port names). Ports add their own: a declarative page lists setting keys, with
-   section headers and lines of text, and gets a widget per setting by its type; a C++ page draws itself with
-   ImGui (sonar/ui_imgui.hpp). Settings marked SL_SETTING_HIDDEN are never shown. Settings that change the
-   simulation (SL_SETTING_APPLY_TICK) are marked, and a pending change shows its target value until it applies.
-   Every change goes through the settings API, so it applies when the setting's apply mode says.
+   Pages. The overlay shows one page at a time, chosen from the rail at its left. sonarlib adds eight: "Picture",
+   "Display", "Audio and input" and "Console" (sonarlib's settings in its own layout of sections and order, each
+   page left off the rail while none of its settings is registered), "Other" (every other visible sonar.*
+   setting, by its key's second part), "Saves" (the save store the port names), "Statistics" (presented frames,
+   renderer counters, snaps, heaps) and "Classes" (the scene's draws by class). Ports add their own: a declarative
+   page lists setting keys, with section headers and lines of text, and gets a control per setting by its type.
+   Settings marked SL_SETTING_HIDDEN are never shown. Settings that change the simulation (SL_SETTING_APPLY_TICK)
+   are marked, and a pending change shows its target value until it applies. Every change goes through the
+   settings API, so it applies when the setting's apply mode says, and applies as it is made: Undo sets every
+   setting changed since the overlay opened back, and Reset page sets the page's to their defaults.
 
    Input. While the overlay is shown it takes every keyboard and gamepad event and the mouse events over its
-   windows; hidden, it takes only its toggle key. An event the overlay takes must not reach the game: not sl_input,
+   sheet; hidden, it takes only its toggle key. Keys and the gamepad move between the page's rows and change them
+   (arrows or D-pad, Return or South, Q and E or the shoulders for pages, Escape or East back), the mouse clicks
+   and drags them, and a field takes text. An event the overlay takes must not reach the game: not sl_input,
    its recording or a replay. Releases are the exception: every release reaches the game too, so a key held when
    the overlay opened is let go; and when the overlay starts taking gamepad input, the game gets centered axes.
    On the window system (window.h) this is done for the port: sl_ui_init installs the overlay in sl_window_pump,
@@ -35,7 +41,7 @@
 
 SL_EXTERN_C_BEGIN
 
-/* Most pages at once, sonarlib's three included. */
+/* Most pages at once, sonarlib's eight included. */
 #define SL_UI_MAX_PAGES 32
 /* Most items a declarative page lists. */
 #define SL_UI_MAX_PAGE_ITEMS 256
@@ -93,7 +99,8 @@ typedef struct sl_ui_frame_desc {
 
 /* Builds this presented frame's overlay from the events handled since the last frame and hands it to the
    overlay's renderer. SL_ERROR_INVALID_ARGUMENT for a NULL desc or a zero size, SL_ERROR_NOT_INITIALIZED while
-   stopped. Never allocates once the overlay has shown each page it shows. Main thread. */
+   stopped. Allocates nothing while the overlay is hidden; shown, RmlUi allocates as the page's elements change.
+   Main thread. */
 SL_API sl_result sl_ui_frame(const sl_ui_frame_desc* desc);
 
 /* ---- Input ---- */
@@ -135,7 +142,7 @@ SL_API uint32_t sl_ui_wants_input(void);
 /* ---- Pages ---- */
 
 typedef enum sl_ui_item_type {
-    SL_UI_ITEM_SETTING = 0, /* text: a setting's key; a widget by its type, or a note while it is not registered */
+    SL_UI_ITEM_SETTING = 0, /* text: a setting's key; a control by its type, or nothing while it is not registered */
     SL_UI_ITEM_SECTION = 1, /* text: a section header */
     SL_UI_ITEM_TEXT = 2     /* text: a line of text */
 } sl_ui_item_type;
@@ -146,7 +153,7 @@ typedef struct sl_ui_item {
 } sl_ui_item;
 
 typedef struct sl_ui_page_desc {
-    const char* title; /* required: the tab's name, at most SL_UI_MAX_TITLE - 1 bytes */
+    const char* title; /* required: the page's name on the rail, at most SL_UI_MAX_TITLE - 1 bytes */
     const sl_ui_item* items;
     uint32_t item_count; /* at most SL_UI_MAX_PAGE_ITEMS */
 } sl_ui_page_desc;
@@ -157,8 +164,8 @@ SL_API sl_result sl_ui_add_page(const sl_ui_page_desc* desc, sl_ui_page* out);
 /* Removes a page the port added. SL_ERROR_INVALID_ARGUMENT for sonarlib's pages and invalid handles. Main
    thread. */
 SL_API sl_result sl_ui_remove_page(sl_ui_page page);
-/* The first page with this title, or the zero handle. sonarlib's are "Settings", "Statistics" and "Saves". Main
-   thread. */
+/* The first page with this title, or the zero handle. sonarlib's are "Picture", "Display", "Audio and input",
+   "Console", "Other", "Saves", "Statistics" and "Classes". Main thread. */
 SL_API sl_ui_page sl_ui_find_page(const char* title);
 /* Makes the page the one shown, from the next frame. Main thread. */
 SL_API sl_result sl_ui_select_page(sl_ui_page page);

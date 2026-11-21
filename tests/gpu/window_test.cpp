@@ -2276,11 +2276,9 @@ TEST_CASE("gpu window: the overlay draws over a virtual window") {
     CHECK_PIXEL(hidden, 160, 120, 255, 0, 0, 255);
 
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    for (int i = 0; i < 2; ++i) { // ImGui lays a new window out on its second frame
-        render_red();
-        REQUIRE_EQ(sl_ui_frame(&ui), SL_OK);
-        present(window);
-    }
+    render_red();
+    REQUIRE_EQ(sl_ui_frame(&ui), SL_OK); // shown: the sheet from its first frame
+    present(window);
     const Pixels shown(window, width, height);
     CHECK(!(shown == hidden));
 }

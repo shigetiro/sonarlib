@@ -4,6 +4,7 @@
 
 #include "ui/draw.hpp"
 #include "ui/classes.hpp"
+#include "ui/overlay.hpp"
 #include "ui/stats.hpp"
 
 namespace sonar {
@@ -32,8 +33,19 @@ bool ui_set_classes_source(ui::ClassesSource* source);
 // The draw data of the last sl_ui_frame, valid until the next; empty while stopped.
 ui::UiDrawData ui_draw_data();
 
-// Calls fn for each labelled widget each later frame submits (src/imgui/sonar_imgui_hooks.h); nullptr stops.
-using UiItemFn = void (*)(void* user, const char* label, float min_x, float min_y, float max_x, float max_y);
-void ui_set_item_hook(UiItemFn fn, void* user);
+// ---- What tests read ----
+
+// The sheet's element of that id as of the last frame shown: its border box in viewport units, its text without
+// markup (a text field's value) and its classes. False while stopped or when no element has the id.
+bool ui_find_element(const char* id, ui::ElementView& out);
+
+// How many times the running overlay updated and rendered RmlUi's context; 0 while stopped.
+uint64_t ui_update_count();
+
+// The overlay's own clipboard's text, set by Copy where the system has no clipboard; "" while stopped.
+const char* ui_clipboard();
+
+// The files RmlUi asked the overlay to open, which opens none; 0 while stopped.
+uint32_t ui_file_opens();
 
 } // namespace sonar

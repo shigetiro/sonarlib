@@ -272,5 +272,8 @@ uint64_t runtime_frame_time(uint64_t host_ns);
 uint64_t runtime_next_partition_deadline();
 // True on the library's runtime's tick thread (Runtime::is_tick_thread).
 bool runtime_is_tick_thread();
+// sl_init_desc.app_name as sl_init was given it, cut to 63 bytes, or "sonarlib" for none; "" before sl_init. Main
+// thread, between sl_init and sl_shutdown.
+const char* runtime_app_name();
 
 } // namespace sonar

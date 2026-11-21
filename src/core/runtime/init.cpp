@@ -18,13 +18,18 @@
 #include <sonar/sonar.h>
 
 #include <atomic>
+#include <cstdio>
 
 namespace sonar {
 namespace {
 
 std::atomic<bool> initialized{false};
+char app_name[64] = {}; // sl_init_desc.app_name, for the overlay's rail
 
 } // namespace
+
+const char* runtime_app_name() { return app_name; }
+
 } // namespace sonar
 
 using namespace sonar;
@@ -46,6 +51,7 @@ sl_result sl_init(const sl_init_desc* desc) {
     if (!initialized.compare_exchange_strong(expected, true))
         return SL_ERROR_ALREADY_INITIALIZED;
 
+    std::snprintf(app_name, sizeof app_name, "%s", desc->app_name && desc->app_name[0] ? desc->app_name : "sonarlib");
     sl_mem_set_allocator(desc->allocator);
     sl_log_set_level(nullptr, desc->log_level);
     sonar::log_start(*desc);
@@ -78,6 +84,7 @@ void sl_shutdown(void) {
     sl_fs_shutdown(); // after the game threads that read through it
     (void)render::user_files_set_game_id(nullptr);
     sonar::settings_shutdown();
+    app_name[0] = '\0';
     sonar::dump_shutdown();
     sonar::state_shutdown();
     SL_INFO("sonar", "sonarlib stopped");

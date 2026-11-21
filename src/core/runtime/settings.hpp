@@ -191,6 +191,9 @@ bool settings_replaying();
 // A registered BOOL, INT or CHOICE setting's default, as registered, in *out (the choice's index); false for any
 // other setting. For what reads a level from settings, as sonar.video.preset does. Any thread.
 bool settings_default_int(sl_setting setting, int64_t* out);
+// A registered setting's default as the overlay shows it: "On" or "Off", a number, a choice's name or a string in
+// quotes, cut to fit `capacity`. False for an id that names no registered setting, `out` then "". Any thread.
+bool settings_default_text(sl_setting setting, char* out, size_t capacity);
 // Settings::check_text on the library's store; "not a registered setting" for a key no one registered.
 const char* settings_check_text(std::string_view key, std::string_view text);
 // Calls `fn` with the key and value text (Settings::current_text) of TICK settings, under the settings lock: with

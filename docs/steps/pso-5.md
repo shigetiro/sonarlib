@@ -199,6 +199,59 @@ No new tests: what the step changes is proven by the match and the measure below
     its `s32`, as `TLobby__sub_8034C1D0`, whose object changes as `void`; dropping a `(void *)` between casts, or
     comparing a function pointer to 0 without its cast (`cmplwi` becomes `cmpwi`), can change one; `count * 4` becomes
     `count * sizeof(uaddr)` in an allocation's size without a change, and a host then allocates its pointers' width.
+  - The fourth session's 81 commits on `osp`, 6665632db to d51cbeb64, each built on a RAM disk after the one before
+    it and the last built clean: every object and the DOL the same bytes. First the casts at the calls of the C
+    functions the third session widened; then five workers took their directories again: `ui/window` and `quest`;
+    the rest of `ui` and `npc`; `object` and `player`; `enemy`, `boss`, `item` and `weapon`; and `unk`, `network`,
+    `technique`, `effect`, `audio`, `system`, `camera`, `map` and `render`. Each could now change, in any directory,
+    the signature lines of a function it retyped and the casts at its calls, `s32` to `saddr` and `u32` to `uaddr`
+    only, and a field only where every unit that includes its header compiled the same. Last, the file-scope
+    prototypes of 9 functions, in 27 places, were widened to their definitions' `saddr`.
+  - Project OSP at 8b12018: the pin at d51cbeb64, its gate and `./osp test` passing.
+  - Against the same census, at d51cbeb64:
+    - the casts a host rejects, 2,054 to 1,449: of an integer to a pointer 1,374 to 947, of a pointer to a 32-bit
+      integer in C++ 680 to 502. By directory, `object` 690, `enemy` 230, `player` 168, `effect` 59, `ui` 56, `unk`
+      50, `boss` 41, and under 30 in each of the rest;
+    - the calls by mangled name, 4,092 to 3,436: of members and functions 3,447 to 2,801, and of `TObject.h`'s
+      helpers 64 to 54, where a call through the object built the same; the 564 constructors' and the 17 of `new`
+      and `delete` stay (step 7);
+    - the mangled names used without a definition, 3,074 names in 16,148 uses to 2,904 in 15,024;
+    - `osp_game`'s units that compile, 1,651 to 1,716 of 2,277; none that compiled before fails.
+  - What keeps a call by mangled name as it is, at the end of the fourth session (about, by the workers' lists):
+    - **Step 7's renames**, about 710: constructors, destructors, `new`, `delete`, `test_flag_4c` and `TObject.h`'s
+      helpers; and about 390 calls of a name the source defines under its mangled name, which go with that
+      definition.
+    - **Another number of arguments than the member takes**, about 750: the decompiler's registers carried through a
+      file's prototype. The function's own signature is cleaned first, one at a time.
+    - **No object to call through**, or an integer as the object, about 470. A call such as
+      `((TWindowCtrl *)(saddr)client_id)->f()` would say an address is passed where the game passes an id: three
+      such commits were built the same and not taken.
+    - **A call that would change the object**, about 850: a member's `bool`, `u8` or `s16` return or parameter that
+      the caller widens, a `void` member whose caller reads the result, or a header whose inclusion renumbers the
+      unit's labels; and about 90 calls of a static member with an object.
+  - What keeps a cast as it is, beside the third session's reasons: every cast of a pointer to a 32-bit integer left
+    stores the address in an `s32` or passes it to one, so each goes with the field or parameter that receives it.
+    Among them:
+    - the texture lists `load_gvm_texture_file` fills, kept in `static s32 *` tables sized in the console's bytes
+      and given to `TObjMotion.h`'s `texlist`, which `TObjPlayer_802E6CA8.cpp` clears as `*(u32 *)&texlist`: a
+      layout for step 8;
+    - global data declared `int`, such as `item_nj_chunk_buffer_table`, which `int` to `saddr` would change;
+    - three cursors in `network`'s C (`NetworkThreadRuntime.c`, `PppIpcp.c`, `PppLcp.c`), now `uaddr`, whose
+      addresses reach `read_803FA664` and `read_80400F1C`, which still take `u32 *`: the next session widens them
+      with `ppp_buffer_read`'s parameters.
+    - `TBoss2DeRolLe.cpp`'s member definitions after its `extern "C"` block, which a host's C++ finds outside the
+      class's namespace: 14 errors with one cause.
+  - What the fourth session found about the console's compiler:
+    - a cast from a `char` pointer straight to an integer takes a temporary that renumbers the unit's labels;
+      `(saddr)(void *)p` does not;
+    - sites the same one at a time can change the object together, by scheduling, so each commit is proven whole;
+    - an `saddr` where the original compares unsigned gives `cmpwi` for `cmplwi`: such a value is `uaddr`;
+    - a member function defined inside an `extern "C"` block cannot call the C functions declared in that block;
+      a prototype under its real name inside one takes C linkage, so it goes at file scope outside;
+    - converting some of a file's calls to a name and not others changes the order of its symbols, so a file's calls
+      to one name convert together;
+    - including a large header such as `TLobby.h`, `TItemData.h` or `TObjPlayer.h` can renumber a unit's labels
+      through its anonymous unions; such a call keeps its file's prototype.
 
 ## What it leaves out
 

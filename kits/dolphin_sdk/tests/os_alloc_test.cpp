@@ -1,4 +1,191 @@
-// Filled by Project OSP step 6.
+// The SDK's heaps (os_alloc.c): OSInitAlloc's layout, first fit, 32-byte alignment, coalescing, running out,
+// several heaps, the current heap, bad handles and pointers, and the reset on sl_dolphin_sdk_shutdown.
 #include "sl_test.hpp"
 
-TEST_CASE("placeholder until the heap tests land") { CHECK(true); }
+#include <sonar/dolphin_sdk/sdk.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+
+extern "C" {
+void* OSInitAlloc(void* arenaStart, void* arenaEnd, int maxHeaps);
+int OSCreateHeap(void* start, void* end);
+void OSDestroyHeap(int heap);
+int OSSetCurrentHeap(int heap);
+void* OSAllocFromHeap(int heap, uint32_t size);
+void OSFreeToHeap(int heap, void* ptr);
+extern volatile int __OSCurrHeap;
+}
+
+namespace {
+
+constexpr std::size_t kArenaSize = 64 * 1024;
+alignas(32) unsigned char arena[kArenaSize];
+
+unsigned char* arena_end() { return arena + kArenaSize; }
+
+std::uintptr_t addr(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
+
+// A fresh allocator with one heap over the whole arena after the descriptors; returns that heap.
+int one_heap(int max_heaps = 4) {
+    void* lo = OSInitAlloc(arena, arena_end(), max_heaps);
+    REQUIRE(lo != nullptr);
+    int heap = OSCreateHeap(lo, arena_end());
+    REQUIRE_EQ(heap, 0);
+    return heap;
+}
+
+} // namespace
+
+TEST_CASE("OSInitAlloc keeps 12 bytes per heap and returns the next 32-byte boundary") {
+    CHECK_EQ(addr(OSInitAlloc(arena, arena_end(), 1)), addr(arena) + 32);
+    CHECK_EQ(addr(OSInitAlloc(arena, arena_end(), 4)), addr(arena) + 64);
+    CHECK_EQ(addr(OSInitAlloc(arena, arena_end(), 8)), addr(arena) + 96);
+    CHECK_EQ(__OSCurrHeap, -1);
+    CHECK(OSInitAlloc(arena, arena, 1) == nullptr);
+    CHECK(OSInitAlloc(arena, arena_end(), 0) == nullptr);
+}
+
+TEST_CASE("allocations are 32-byte aligned cells, a 32-byte header before each") {
+    int heap = one_heap();
+    std::uintptr_t lo = addr(arena) + 64;
+    void* a = OSAllocFromHeap(heap, 1);
+    void* b = OSAllocFromHeap(heap, 33);
+    void* c = OSAllocFromHeap(heap, 64);
+    void* d = OSAllocFromHeap(heap, 0);
+    CHECK_EQ(addr(a), lo + 32);
+    CHECK_EQ(addr(b), addr(a) + 64);
+    CHECK_EQ(addr(c), addr(b) + 96);
+    CHECK_EQ(addr(d), addr(c) + 96);
+    for (void* p : {a, b, c, d})
+        CHECK_EQ(addr(p) % 32, 0u);
+}
+
+TEST_CASE("first fit takes the lowest free cell large enough") {
+    int heap = one_heap();
+    void* a = OSAllocFromHeap(heap, 32);
+    void* b = OSAllocFromHeap(heap, 32);
+    void* c = OSAllocFromHeap(heap, 200);
+    void* d = OSAllocFromHeap(heap, 32);
+    OSFreeToHeap(heap, a);
+    OSFreeToHeap(heap, c);
+    // a's cell is 64 bytes, too small for 100; c's 256-byte cell is the first that fits.
+    CHECK_EQ(addr(OSAllocFromHeap(heap, 100)), addr(c));
+    CHECK_EQ(addr(OSAllocFromHeap(heap, 20)), addr(a));
+    (void)b;
+    (void)d;
+}
+
+TEST_CASE("a cell that would leave less than 64 bytes is taken whole") {
+    int heap = one_heap();
+    void* a = OSAllocFromHeap(heap, 200); // a 256-byte cell
+    void* b = OSAllocFromHeap(heap, 32);
+    OSFreeToHeap(heap, a);
+    // 160 needs 192 bytes; the 64 left over is split off and serves the next 32.
+    CHECK_EQ(addr(OSAllocFromHeap(heap, 160)), addr(a));
+    void* rest = OSAllocFromHeap(heap, 32);
+    CHECK_EQ(addr(rest), addr(a) + 192);
+    OSFreeToHeap(heap, a);
+    OSFreeToHeap(heap, rest);
+    // The two joined again; 180 needs 224 bytes, leaving 32 behind: the whole 256 goes, so the next 32 comes after b.
+    void* whole = OSAllocFromHeap(heap, 180);
+    CHECK_EQ(addr(whole), addr(a));
+    CHECK_EQ(addr(OSAllocFromHeap(heap, 32)), addr(b) + 64);
+}
+
+TEST_CASE("freed cells coalesce back to one cell in any order") {
+    const int orders[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    for (const auto& order : orders) {
+        int heap = one_heap();
+        std::uint32_t whole = static_cast<std::uint32_t>(kArenaSize - 64 - 32);
+        void* p[3] = {OSAllocFromHeap(heap, 100), OSAllocFromHeap(heap, 1000), OSAllocFromHeap(heap, 10)};
+        for (void* q : p)
+            REQUIRE(q != nullptr);
+        CHECK(OSAllocFromHeap(heap, whole) == nullptr);
+        for (int i : order)
+            OSFreeToHeap(heap, p[i]);
+        void* all = OSAllocFromHeap(heap, whole);
+        CHECK_EQ(addr(all), addr(arena) + 64 + 32);
+        OSFreeToHeap(heap, all);
+    }
+}
+
+TEST_CASE("running out returns NULL and freeing makes room again") {
+    int heap = one_heap();
+    CHECK(OSAllocFromHeap(heap, kArenaSize) == nullptr);
+    CHECK(OSAllocFromHeap(heap, 0xFFFFFFF0u) == nullptr);
+    void* cells[2048];
+    int n = 0;
+    while (n < 2048 && (cells[n] = OSAllocFromHeap(heap, 96)) != nullptr)
+        n++;
+    // 128-byte cells over 65,472 bytes: 511 of them, the last 64 bytes too small for another.
+    CHECK_EQ(n, 511);
+    CHECK(OSAllocFromHeap(heap, 64) == nullptr);
+    OSFreeToHeap(heap, cells[100]);
+    CHECK_EQ(addr(OSAllocFromHeap(heap, 96)), addr(cells[100]));
+}
+
+TEST_CASE("several heaps keep their own cells") {
+    void* lo = OSInitAlloc(arena, arena_end(), 2);
+    REQUIRE_EQ(addr(lo), addr(arena) + 32);
+    unsigned char* mid = arena + 32 * 1024;
+    int h0 = OSCreateHeap(lo, mid);
+    int h1 = OSCreateHeap(mid + 1, arena_end());
+    CHECK_EQ(h0, 0);
+    CHECK_EQ(h1, 1);
+    CHECK_EQ(OSCreateHeap(mid, arena_end()), -1); // no descriptor left
+    void* a = OSAllocFromHeap(h0, 100);
+    void* b = OSAllocFromHeap(h1, 100);
+    CHECK_EQ(addr(a), addr(lo) + 32);
+    CHECK_EQ(addr(b), addr(mid) + 32 + 32); // mid + 1 rounds up to mid + 32
+    CHECK(OSAllocFromHeap(h0, 32 * 1024) == nullptr);
+    // h1 is 32,736 bytes, 160 of them b's cell.
+    CHECK(OSAllocFromHeap(h1, 32 * 1024 - 192) == nullptr);
+    CHECK(OSAllocFromHeap(h1, 32 * 1024 - 224) != nullptr);
+    OSDestroyHeap(h0);
+    CHECK(OSAllocFromHeap(h0, 32) == nullptr);
+    CHECK_EQ(OSCreateHeap(lo, mid), 0);
+    CHECK_EQ(addr(OSAllocFromHeap(0, 100)), addr(lo) + 32);
+}
+
+TEST_CASE("OSSetCurrentHeap sets __OSCurrHeap and returns the one before") {
+    void* lo = OSInitAlloc(arena, arena_end(), 2);
+    unsigned char* mid = arena + 32 * 1024;
+    int h0 = OSCreateHeap(lo, mid);
+    int h1 = OSCreateHeap(mid, arena_end());
+    CHECK_EQ(OSSetCurrentHeap(h1), -1);
+    CHECK_EQ(__OSCurrHeap, h1);
+    void* p = OSAllocFromHeap(__OSCurrHeap, 10);
+    CHECK(addr(p) > addr(mid));
+    OSFreeToHeap(__OSCurrHeap, p);
+    CHECK_EQ(OSSetCurrentHeap(h0), h1);
+    CHECK_EQ(OSSetCurrentHeap(5), h0); // an invalid handle changes nothing
+    CHECK_EQ(__OSCurrHeap, h0);
+    OSInitAlloc(arena, arena_end(), 2);
+    CHECK_EQ(__OSCurrHeap, -1);
+}
+
+TEST_CASE("bad handles and pointers are refused") {
+    int heap = one_heap();
+    CHECK(OSAllocFromHeap(-1, 32) == nullptr);
+    CHECK(OSAllocFromHeap(3, 32) == nullptr); // a descriptor without a heap
+    CHECK(OSAllocFromHeap(4, 32) == nullptr);
+    void* a = OSAllocFromHeap(heap, 32);
+    OSFreeToHeap(heap, nullptr);
+    OSFreeToHeap(heap, static_cast<unsigned char*>(a) + 4);
+    OSFreeToHeap(heap, arena_end());
+    // None of those touched the heap: the next cell still follows a's.
+    CHECK_EQ(addr(OSAllocFromHeap(heap, 32)), addr(a) + 64);
+    CHECK_EQ(OSCreateHeap(arena, arena + 1024), -1);        // over the descriptors
+    CHECK_EQ(OSCreateHeap(arena + 1024, arena + 1056), -1); // under 64 bytes
+}
+
+TEST_CASE("sl_dolphin_sdk_shutdown forgets the heaps") {
+    int heap = one_heap();
+    OSSetCurrentHeap(heap);
+    sl_dolphin_sdk_shutdown();
+    CHECK_EQ(__OSCurrHeap, -1);
+    CHECK(OSAllocFromHeap(0, 32) == nullptr);
+    CHECK_EQ(OSCreateHeap(arena + 64, arena_end()), -1);
+}

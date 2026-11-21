@@ -1,4 +1,293 @@
-/* The SDK library os_alloc, under its own names (decisions.md D53). Filled by Project OSP step 6. */
+/* The SDK library os_alloc, under its own names (decisions.md D53): the SDK's heaps on the arena range a game gives
+   OSInitAlloc, as the retail SDK keeps them. OSInitAlloc puts the heap descriptors at the start of that range, 12
+   bytes each as on the console, and returns the first 32-byte boundary after them. A heap is one address range in
+   it; its memory is cells, each a 32-byte header followed by its payload, every cell 32-byte aligned and a multiple
+   of 32 bytes long. OSAllocFromHeap takes the first free cell large enough, first fit, and splits off the rest
+   unless that would leave less than 64 bytes; OSFreeToHeap puts a cell back in the address-ordered free list and
+   joins it with the free cells beside it. The descriptors hold their lists as offsets from the descriptor array, so
+   their size does not depend on the host's pointers, and the cells' headers hold host pointers. Where the SDK only
+   asserted (a bad handle, a pointer outside the arena), the glue logs once and does nothing, or returns NULL or -1.
+   Not thread-safe, as on the console: a game calls these with interrupts disabled or from one thread. */
 #include "internal.h"
 
-void sl_dsdk_os_alloc_shutdown(void) {}
+#include <sonar/base/log.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* void* OSInitAlloc(void* arenaStart, void* arenaEnd, int maxHeaps); */
+void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps);
+/* OSHeapHandle OSCreateHeap(void* start, void* end); */
+int OSCreateHeap(void* start, void* end);
+/* void OSDestroyHeap(OSHeapHandle heap); */
+void OSDestroyHeap(int heap);
+/* OSHeapHandle OSSetCurrentHeap(OSHeapHandle heap); */
+int OSSetCurrentHeap(int heap);
+/* void* OSAllocFromHeap(OSHeapHandle heap, u32 size); */
+void* OSAllocFromHeap(int heap, uint32_t size);
+/* void OSFreeToHeap(OSHeapHandle heap, void* ptr); */
+void OSFreeToHeap(int heap, void* ptr);
+
+/* extern volatile OSHeapHandle __OSCurrHeap; the OSAlloc and OSFree macros read it. */
+extern volatile int __OSCurrHeap;
+volatile int __OSCurrHeap = -1;
+
+#define CHANNEL "os_alloc"
+#define ALIGNMENT 32u
+#define HEADER_SIZE 32u
+#define MIN_CELL_SIZE 64u
+/* The largest request whose cell size still fits an s32, as the SDK's cells keep it. */
+#define MAX_REQUEST (0x7FFFFFFFu - HEADER_SIZE - (ALIGNMENT - 1u))
+
+typedef struct cell cell;
+struct cell {
+    cell* prev;
+    cell* next;
+    int32_t size;
+};
+_Static_assert(sizeof(cell) <= HEADER_SIZE, "a cell's header is 32 bytes");
+
+/* The SDK's HeapDesc, its size and field order, the lists as offsets from heap_array, 0 for none. */
+typedef struct heap_desc {
+    int32_t size;
+    uint32_t free;
+    uint32_t allocated;
+} heap_desc;
+_Static_assert(sizeof(heap_desc) == 12, "the SDK's HeapDesc is 12 bytes");
+
+static heap_desc* heap_array;
+static int num_heaps;
+static uintptr_t arena_lo;
+static uintptr_t arena_hi;
+
+enum {
+    LOGGED_NOT_INITIALIZED = 1 << 0,
+    LOGGED_BAD_ARENA = 1 << 1,
+    LOGGED_BAD_RANGE = 1 << 2,
+    LOGGED_NO_DESCRIPTOR = 1 << 3,
+    LOGGED_BAD_HEAP = 1 << 4,
+    LOGGED_BAD_SIZE = 1 << 5,
+    LOGGED_OUT_OF_MEMORY = 1 << 6,
+    LOGGED_BAD_POINTER = 1 << 7,
+};
+static unsigned logged;
+
+static int first_time(unsigned kind) {
+    if (logged & kind)
+        return 0;
+    logged |= kind;
+    return 1;
+}
+
+static uintptr_t align_up(uintptr_t address) { return (address + (ALIGNMENT - 1u)) & ~(uintptr_t)(ALIGNMENT - 1u); }
+
+static uintptr_t align_down(uintptr_t address) { return address & ~(uintptr_t)(ALIGNMENT - 1u); }
+
+static cell* list_get(uint32_t offset) { return offset ? (cell*)((char*)heap_array + offset) : NULL; }
+
+static uint32_t list_put(cell* c) { return c ? (uint32_t)((uintptr_t)c - (uintptr_t)heap_array) : 0u; }
+
+static cell* add_front(cell* list, cell* c) {
+    c->next = list;
+    c->prev = NULL;
+    if (list)
+        list->prev = c;
+    return c;
+}
+
+static cell* extract(cell* list, cell* c) {
+    if (c->next)
+        c->next->prev = c->prev;
+    if (c->prev == NULL)
+        return c->next;
+    c->prev->next = c->next;
+    return list;
+}
+
+/* Inserts c in address order and joins it with the cell after it and the cell before it where they touch. */
+static cell* insert(cell* list, cell* c) {
+    cell* prev = NULL;
+    cell* next = list;
+    while (next && (uintptr_t)next < (uintptr_t)c) {
+        prev = next;
+        next = next->next;
+    }
+    c->next = next;
+    c->prev = prev;
+    if (next) {
+        next->prev = c;
+        if ((uintptr_t)c + (uint32_t)c->size == (uintptr_t)next) {
+            c->size += next->size;
+            next = next->next;
+            c->next = next;
+            if (next)
+                next->prev = c;
+        }
+    }
+    if (prev) {
+        prev->next = c;
+        if ((uintptr_t)prev + (uint32_t)prev->size == (uintptr_t)c) {
+            prev->size += c->size;
+            prev->next = next;
+            if (next)
+                next->prev = prev;
+        }
+        return list;
+    }
+    return c;
+}
+
+static heap_desc* valid_heap(int heap, const char* function) {
+    if (heap_array == NULL) {
+        if (first_time(LOGGED_NOT_INITIALIZED))
+            SL_ERROR(CHANNEL, "%s before OSInitAlloc", function);
+        return NULL;
+    }
+    if (heap < 0 || heap >= num_heaps || heap_array[heap].size < 0) {
+        if (first_time(LOGGED_BAD_HEAP))
+            SL_ERROR(CHANNEL, "%s: invalid heap handle %d", function, heap);
+        return NULL;
+    }
+    return &heap_array[heap];
+}
+
+void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps) {
+    uintptr_t start = (uintptr_t)arena_start;
+    uintptr_t end = (uintptr_t)arena_end;
+    if (max_heaps <= 0 || start == 0 || start >= end || (start & 3u) != 0 || (uint64_t)(end - start) > UINT32_MAX ||
+        (uintptr_t)max_heaps > (end - start) / 24u) {
+        if (first_time(LOGGED_BAD_ARENA))
+            SL_ERROR(CHANNEL, "OSInitAlloc: invalid arena %p to %p for %d heaps", arena_start, arena_end, max_heaps);
+        return NULL;
+    }
+    uintptr_t lo = align_up(start + (uintptr_t)max_heaps * sizeof(heap_desc));
+    uintptr_t hi = align_down(end);
+    if (lo >= hi || hi - lo < MIN_CELL_SIZE) {
+        if (first_time(LOGGED_BAD_ARENA))
+            SL_ERROR(CHANNEL, "OSInitAlloc: arena %p to %p too small", arena_start, arena_end);
+        return NULL;
+    }
+    heap_array = (heap_desc*)arena_start;
+    num_heaps = max_heaps;
+    for (int i = 0; i < num_heaps; i++) {
+        heap_array[i].size = -1;
+        heap_array[i].free = 0;
+        heap_array[i].allocated = 0;
+    }
+    __OSCurrHeap = -1;
+    arena_lo = lo;
+    arena_hi = hi;
+    return (void*)lo;
+}
+
+int OSCreateHeap(void* start, void* end) {
+    if (heap_array == NULL) {
+        if (first_time(LOGGED_NOT_INITIALIZED))
+            SL_ERROR(CHANNEL, "OSCreateHeap before OSInitAlloc");
+        return -1;
+    }
+    uintptr_t lo = align_up((uintptr_t)start);
+    uintptr_t hi = align_down((uintptr_t)end);
+    if ((uintptr_t)start >= (uintptr_t)end || lo >= hi || lo < arena_lo || hi > arena_hi || hi - lo < MIN_CELL_SIZE) {
+        if (first_time(LOGGED_BAD_RANGE))
+            SL_ERROR(CHANNEL, "OSCreateHeap: invalid range %p to %p", start, end);
+        return -1;
+    }
+    for (int heap = 0; heap < num_heaps; heap++) {
+        heap_desc* hd = &heap_array[heap];
+        if (hd->size < 0) {
+            cell* c = (cell*)lo;
+            hd->size = (int32_t)(hi - lo);
+            c->prev = NULL;
+            c->next = NULL;
+            c->size = hd->size;
+            hd->free = list_put(c);
+            hd->allocated = 0;
+            return heap;
+        }
+    }
+    if (first_time(LOGGED_NO_DESCRIPTOR))
+        SL_WARN(CHANNEL, "OSCreateHeap: all %d heap descriptors in use", num_heaps);
+    return -1;
+}
+
+void OSDestroyHeap(int heap) {
+    heap_desc* hd = valid_heap(heap, "OSDestroyHeap");
+    if (hd == NULL)
+        return;
+    hd->size = -1;
+    hd->free = 0;
+    hd->allocated = 0;
+}
+
+int OSSetCurrentHeap(int heap) {
+    if (valid_heap(heap, "OSSetCurrentHeap") == NULL)
+        return __OSCurrHeap;
+    int prev = __OSCurrHeap;
+    __OSCurrHeap = heap;
+    return prev;
+}
+
+void* OSAllocFromHeap(int heap, uint32_t size) {
+    heap_desc* hd = valid_heap(heap, "OSAllocFromHeap");
+    if (hd == NULL)
+        return NULL;
+    if (size > MAX_REQUEST) {
+        if (first_time(LOGGED_BAD_SIZE))
+            SL_ERROR(CHANNEL, "OSAllocFromHeap: invalid size %u", (unsigned)size);
+        return NULL;
+    }
+    int32_t need = (int32_t)((size + HEADER_SIZE + (ALIGNMENT - 1u)) & ~(ALIGNMENT - 1u));
+    cell* free_list = list_get(hd->free);
+    cell* c = free_list;
+    while (c && c->size < need)
+        c = c->next;
+    if (c == NULL) {
+        if (first_time(LOGGED_OUT_OF_MEMORY))
+            SL_WARN(CHANNEL, "OSAllocFromHeap: heap %d has no free cell of %d bytes", heap, (int)need);
+        return NULL;
+    }
+    int32_t leftover = c->size - need;
+    if ((uint32_t)leftover < MIN_CELL_SIZE) {
+        free_list = extract(free_list, c);
+    } else {
+        cell* rest = (cell*)((char*)c + need);
+        c->size = need;
+        rest->size = leftover;
+        rest->prev = c->prev;
+        rest->next = c->next;
+        if (rest->next)
+            rest->next->prev = rest;
+        if (rest->prev)
+            rest->prev->next = rest;
+        else
+            free_list = rest;
+    }
+    hd->free = list_put(free_list);
+    hd->allocated = list_put(add_front(list_get(hd->allocated), c));
+    return (char*)c + HEADER_SIZE;
+}
+
+void OSFreeToHeap(int heap, void* ptr) {
+    heap_desc* hd = valid_heap(heap, "OSFreeToHeap");
+    if (hd == NULL)
+        return;
+    uintptr_t address = (uintptr_t)ptr;
+    if (address < arena_lo + HEADER_SIZE || address >= arena_hi || (address & (ALIGNMENT - 1u)) != 0) {
+        if (first_time(LOGGED_BAD_POINTER))
+            SL_ERROR(CHANNEL, "OSFreeToHeap: invalid pointer %p", ptr);
+        return;
+    }
+    cell* c = (cell*)(address - HEADER_SIZE);
+    hd->allocated = list_put(extract(list_get(hd->allocated), c));
+    hd->free = list_put(insert(list_get(hd->free), c));
+}
+
+void sl_dsdk_os_alloc_shutdown(void) {
+    heap_array = NULL;
+    num_heaps = 0;
+    arena_lo = 0;
+    arena_hi = 0;
+    __OSCurrHeap = -1;
+    logged = 0;
+}

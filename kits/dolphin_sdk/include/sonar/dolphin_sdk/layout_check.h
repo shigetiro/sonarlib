@@ -10,9 +10,9 @@
 #include <stddef.h>
 
 #define SL_DOLPHIN_SDK_SAME_SIZE(game, glue) _Static_assert(sizeof(game) == sizeof(glue), #game "'s size")
-#define SL_DOLPHIN_SDK_SAME_FIELD(game, glue, game_field, glue_field)                                               \
-    _Static_assert(offsetof(game, game_field) == offsetof(glue, glue_field) &&                                      \
-                       sizeof(((game*)0)->game_field) == sizeof(((glue*)0)->glue_field),                            \
+#define SL_DOLPHIN_SDK_SAME_FIELD(game, glue, game_field, glue_field)                                                  \
+    _Static_assert(offsetof(game, game_field) == offsetof(glue, glue_field) &&                                         \
+                       sizeof(((game*)0)->game_field) == sizeof(((glue*)0)->glue_field),                               \
                    #game "." #game_field " is not where the glue has it")
 
 /* ---- OS ---------------------------------------------------------------------------------------------------- */
@@ -93,8 +93,6 @@ _Static_assert(OS_RESET_RESTART == SL_DOLPHIN_OS_RESET_RESTART && OS_RESET_HOTRE
 
 /* ---- end OS ------------------------------------------------------------------------------------------------ */
 
-
-
 /* ---- DVD and CARD ------------------------------------------------------------------------------------------ */
 
 #ifndef SL_DOLPHIN_SDK_CHECK_NO_DVD
@@ -151,8 +149,6 @@ SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetData, offset
 #endif
 
 /* ---- end DVD and CARD -------------------------------------------------------------------------------------- */
-
-
 
 /* ---- devices: VI, PAD, SI, EXI, GBA, AR, AI, DSP ----------------------------------------------------------- */
 

@@ -105,7 +105,9 @@ calls by a `Dolphin_` name would reach nothing. The change:
   `audio/` and MusyX's runtime header);
 - gives the 19 SDK functions their SDK names back: the `#define` lines go, and every call by a `Dolphin_` name in the
   game's code becomes a call by the SDK's name;
-- updates `symbols.txt` to the new names.
+- updates `symbols.txt` to the new names;
+- puts `si.h`, `os/OSSerial.h` and `os/OSAudioSystem.h` inside `extern "C"`, as the SDK's other headers are, so a
+  C++ unit's calls reach the glue's C names.
 
 The bytes don't change, only names: built clean, the DOL is the same bytes and every unit still matches in full in
 objdiff's report. The objects differ only in the renamed symbols' names, which a check of each object's code and
@@ -197,7 +199,9 @@ It exits non-zero if any is missing. GX's functions are left out while a manifes
 
 ### sonarlib's other files
 
-`kits/CMakeLists.txt` adds the kit, and sonarlib's install exports it as the other kits are. `decisions.md` gains D53.
+`kits/CMakeLists.txt` adds the kit, and sonarlib's install exports it as the other kits are. `decisions.md` gains D53,
+and `architecture.md` lists the kit and makes rule 4's exception for it: the glue rests on the SDK's own kits, and no
+kit rests on it.
 
 ## Project OSP
 
@@ -219,8 +223,9 @@ sonarlib, in the `unit` tier:
 - `kit_dolphin_sdk_devices`: SI's probes against `kits/pad`'s channels, EXI and GBA finding nothing, ARQ copies and
   their callbacks, AI's blocks on `audio`'s frame in deterministic mode, the DSP with a fixture microcode and with
   none.
-- `kit_dolphin_sdk_mtx`: each matrix function against the console's results for fixed inputs, bit for bit, recorded
-  from Dolphin's interpreter.
+- `kit_dolphin_sdk_mtx`: each matrix function on fixed inputs against the same arithmetic in double precision, to
+  the last place where the console's order allows, and exactly where its result is exact (identities, translations,
+  scales, a transpose and a copy). Bit for bit against the console is step 17's.
 - `tools_port` gains `sl_port.py sdk` on the fixture port.
 
 Project OSP:

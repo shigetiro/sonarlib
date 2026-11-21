@@ -1,6 +1,6 @@
 # Installs sonarlib as the CMake package sonarlib (architecture.md, Dependencies): find_package(sonarlib) provides
 # sonar::base, sonar::legacy, sonar::core, sonar::fmt_card, sonar::fmt_disc, sonar::fmt_gx, sonar::kit_card,
-# sonar::kit_dolphin_os, sonar::kit_emu64, sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_pad, sonar::kit_vi,
+# sonar::kit_dolphin_os, sonar::kit_dolphin_sdk, sonar::kit_emu64, sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_pad, sonar::kit_vi,
 # sonar::gx_frontend and, with the overlay, sonar::imgui.
 # The libraries are static, so the private ones they link (the platform and GPU backends, the built-in shaders,
 # basis_universal's transcoder) install too, without headers, and the package finds SDL3 the way this build did. SDL
@@ -11,7 +11,7 @@ include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 
 set(_sl_install_targets sonar_base sonar_legacy sonar_platform sonar_gpu sonar_core sonar_fmt_card sonar_fmt_disc
-    sonar_fmt_gx sonar_kit_card sonar_kit_dolphin_os sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_pad
+    sonar_fmt_gx sonar_kit_card sonar_kit_dolphin_os sonar_kit_dolphin_sdk sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_pad
     sonar_kit_vi sonar_gx_frontend sonar_basisu)
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
 set_target_properties(sonar_legacy PROPERTIES EXPORT_NAME legacy)
@@ -23,6 +23,7 @@ set_target_properties(sonar_fmt_disc PROPERTIES EXPORT_NAME fmt_disc)
 set_target_properties(sonar_fmt_gx PROPERTIES EXPORT_NAME fmt_gx)
 set_target_properties(sonar_kit_card PROPERTIES EXPORT_NAME kit_card)
 set_target_properties(sonar_kit_dolphin_os PROPERTIES EXPORT_NAME kit_dolphin_os)
+set_target_properties(sonar_kit_dolphin_sdk PROPERTIES EXPORT_NAME kit_dolphin_sdk)
 set_target_properties(sonar_kit_emu64 PROPERTIES EXPORT_NAME kit_emu64)
 set_target_properties(sonar_kit_jaudio PROPERTIES EXPORT_NAME kit_jaudio)
 set_target_properties(sonar_kit_jsys PROPERTIES EXPORT_NAME kit_jsys)

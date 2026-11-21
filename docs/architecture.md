@@ -10,6 +10,7 @@
  kits/            middleware adapters, shared across games
    dolphin_os · vi · pad · hsd · jsys (j3d, j2d, jpa, jut, jkr, jfw) · jaudio · musyx · ax · emu64 · sead · mldev
    card
+   dolphin_sdk      the Dolphin SDK's functions, on the kits above it (D53)
         │
  gx-frontend      the GX front end: a test reference and a porting aid, in no player's build (D20)
         │
@@ -72,7 +73,7 @@ The build enforces these rules: each module's `target_link_libraries` and includ
 1. `base` depends on the C and C++ standard libraries, the operating system's own interfaces for threads, time and CPU intrinsics, which it wraps so that nothing above it needs them, and xxHash, vendored and private to it. Its headers expose none of them.
 2. `core` depends on `base` and the backends. It never includes `formats/` or `kits/`.
 3. A format module depends on `base`. It may depend on `core` only to build core objects (meshes, textures, materials) through the public API.
-4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other. `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
+4. A kit depends on `core` and on the format modules it declares. Kits do not depend on each other, with one exception: `dolphin_sdk`, the Dolphin SDK's glue, rests on the SDK's own kits (`dolphin_os`, `vi`, `pad`, `card`), and no kit depends on it (D53). `jsys` is one kit with a part per JSystem library (J3D, J2D, JPA, JUT, JKR, JFW) and code they share.
 5. Only ports and sonarlib's tests link `gx-frontend`. Core, formats and kits never depend on it.
 6. Game code includes only `include/sonar/*`, kit headers, and its own game-adapter headers. It never includes backend headers or SDL.
 7. Backends are private. Nothing above `core` names Vulkan, D3D12, Metal, OpenGL or SDL types. The platform backend links only `base` and SDL3 and reports neutral events. It carries them in `input.h`'s plain-data event and device types, the one core header it includes. It calls nothing in core; core makes the input calls. The GPU layer links only `base` and SDL3, and its headers name no backend type: a window reaches it as an opaque native handle.
@@ -100,6 +101,7 @@ The kits built so far:
 - **`emu64`** replaces Animal Crossing's emu64, its F3DEX2 interpreter. It keeps the N64 state emu64 keeps: the combine mode, othermode, geometry mode, colors, fog and lights. It compiles display lists into programs and core models at first use, records each frame's lists as instances of them (D43), gives each draw the native material emu64's GX state draws as, through core's material cache, and keeps its tiles and palettes as native textures through `formats/gx`'s texture cache.
 - **`jsys`** records JSystem's J2D (its port, quads and lines) and `JUTResFont`'s glyphs, in runs on their pages, as core's views and frame meshes in materials of its own, the pages native textures through `formats/gx`'s texture cache, a format module it declares. It records `JFWDisplay`'s clear of the frame as a view at the EFB format's precision.
 - **`jaudio`** renders the DSP microcode JAudio drove on the host, and lays out JAudio1's banks and wave sets and jaudio_NES's audio ROM as the host's structures ([audio.md](audio.md), Kits).
+- **`dolphin_sdk`** defines the Dolphin SDK's functions under their own names for any GameCube port, on `dolphin_os`, `vi`, `pad` and `card` and on core: a port links it in place of glue of its own (D53; built by Project OSP's step 6).
 - **`card`** is the console card library's virtual memory card, each file a GCI in the save store. Its views give the game its files in the host's layout, and its store API reads and changes the cards outside a running game, for `sl-card`.
 
 ## Public API conventions

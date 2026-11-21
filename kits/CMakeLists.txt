@@ -6,3 +6,5 @@ add_subdirectory(jaudio)
 add_subdirectory(jsys)
 add_subdirectory(pad)
 add_subdirectory(vi)
+# Last: it rests on the SDK kits above (architecture.md rule 4).
+add_subdirectory(dolphin_sdk)

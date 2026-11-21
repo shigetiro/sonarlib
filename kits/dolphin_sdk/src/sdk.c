@@ -1,0 +1,60 @@
+/* The kit's set-up (sonar/dolphin_sdk/sdk.h). */
+#include "internal.h"
+
+#include <string.h>
+
+static const sl_dolphin_sdk_desc default_desc = {SL_DSDK_MAIN_MEMORY_DEFAULT, SL_DSDK_ARAM_DEFAULT, "game:", 0};
+static sl_dolphin_sdk_desc kept;
+static int started;
+static sl_dolphin_sdk_dsp dsp;
+static int have_dsp;
+
+const sl_dolphin_sdk_desc* sl_dsdk_desc(void) { return started ? &kept : &default_desc; }
+
+const sl_dolphin_sdk_dsp* sl_dsdk_dsp(void) { return have_dsp ? &dsp : NULL; }
+
+sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc) {
+    if (started)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    sl_dolphin_sdk_desc d = desc ? *desc : default_desc;
+    if (d.main_memory_size == 0)
+        d.main_memory_size = SL_DSDK_MAIN_MEMORY_DEFAULT;
+    if (d.aram_size == 0)
+        d.aram_size = SL_DSDK_ARAM_DEFAULT;
+    if (d.disc == NULL)
+        d.disc = default_desc.disc;
+    if (d.main_memory_size < SL_DSDK_MAIN_MEMORY_DEFAULT || d.main_memory_size > (64u << 20) ||
+        d.aram_size > SL_DSDK_ARAM_DEFAULT || d.tv_format > 5)
+        return SL_ERROR_INVALID_ARGUMENT;
+    kept = d;
+    started = 1;
+    return SL_OK;
+}
+
+void sl_dolphin_sdk_shutdown(void) {
+    sl_dsdk_dsp_shutdown();
+    sl_dsdk_ai_shutdown();
+    sl_dsdk_ar_shutdown();
+    sl_dsdk_gba_shutdown();
+    sl_dsdk_exi_shutdown();
+    sl_dsdk_si_shutdown();
+    sl_dsdk_pad_shutdown();
+    sl_dsdk_vi_shutdown();
+    sl_dsdk_card_shutdown();
+    sl_dsdk_dvd_shutdown();
+    sl_dsdk_os_alloc_shutdown();
+    sl_dsdk_os_shutdown();
+    started = 0;
+    have_dsp = 0;
+}
+
+sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode) {
+    if (microcode) {
+        dsp = *microcode;
+        have_dsp = 1;
+    } else {
+        memset(&dsp, 0, sizeof dsp);
+        have_dsp = 0;
+    }
+    return SL_OK;
+}

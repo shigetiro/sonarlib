@@ -162,6 +162,58 @@ typedef struct sl_dolphin_sdk_card_stat {
 
 /* ---- devices: VI, PAD, SI, EXI, GBA, AR, AI, DSP ----------------------------------------------------------- */
 
+/* GXRenderModeObj, of which VIConfigure reads vi_tv_mode, fb_width and xfb_height. */
+typedef struct sl_dolphin_sdk_gx_render_mode_obj {
+    uint32_t vi_tv_mode; /* VITVMode: the format times 4, plus VI_INTERLACE, VI_NON_INTERLACE or VI_PROGRESSIVE */
+    uint16_t fb_width;
+    uint16_t efb_height;
+    uint16_t xfb_height;
+    uint16_t vi_x_origin;
+    uint16_t vi_y_origin;
+    uint16_t vi_width;
+    uint16_t vi_height;
+    uint32_t xfb_mode; /* VIXFBMode */
+    uint8_t field_rendering;
+    uint8_t aa;
+    uint8_t sample_pattern[12][2];
+    uint8_t vfilter[7];
+} sl_dolphin_sdk_gx_render_mode_obj;
+
+/* ARQRequest. Main memory's addresses are the host's; ARAM's are offsets in it. */
+typedef struct sl_dolphin_sdk_arq_request {
+    struct sl_dolphin_sdk_arq_request* next;
+    uintptr_t owner;
+    uint32_t type;     /* 0: main memory to ARAM; 1: ARAM to main memory */
+    uint32_t priority; /* 0: low; 1: high */
+    uintptr_t source;
+    uintptr_t dest;
+    uint32_t length;
+    void (*callback)(uintptr_t request); /* ARQCallback, given the request's address */
+} sl_dolphin_sdk_arq_request;
+
+/* DSPTaskInfo. */
+typedef struct sl_dolphin_sdk_dsp_task_info {
+    uint32_t state; /* 0: init; 1: running; 2: yielded; 3: done */
+    uint32_t priority;
+    uint32_t flags; /* 1: on the task list */
+    uint16_t* iram_mmem_addr;
+    uint32_t iram_length;
+    uint32_t iram_addr;
+    uint16_t* dram_mmem_addr;
+    uint32_t dram_length;
+    uint32_t dram_addr;
+    uint16_t dsp_init_vector;
+    uint16_t dsp_resume_vector;
+    void (*init_cb)(void* task); /* DSPCallback, given the task */
+    void (*res_cb)(void* task);
+    void (*done_cb)(void* task);
+    void (*req_cb)(void* task);
+    struct sl_dolphin_sdk_dsp_task_info* next;
+    struct sl_dolphin_sdk_dsp_task_info* prev;
+    int64_t t_context;
+    int64_t t_task;
+} sl_dolphin_sdk_dsp_task_info;
+
 /* ---- end devices ------------------------------------------------------------------------------------------- */
 
 /* ---- matrices ---------------------------------------------------------------------------------------------- */

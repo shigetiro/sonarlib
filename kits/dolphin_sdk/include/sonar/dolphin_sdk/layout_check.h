@@ -156,6 +156,56 @@ SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetData, offset
 
 /* ---- devices: VI, PAD, SI, EXI, GBA, AR, AI, DSP ----------------------------------------------------------- */
 
+#include <sonar/pad/pad.h>
+
+#ifndef SL_DOLPHIN_SDK_CHECK_NO_VI
+SL_DOLPHIN_SDK_SAME_SIZE(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, viTVmode, vi_tv_mode);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, fbWidth, fb_width);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, xfbHeight, xfb_height);
+#endif
+
+#ifndef SL_DOLPHIN_SDK_CHECK_NO_PAD
+SL_DOLPHIN_SDK_SAME_SIZE(PADStatus, sl_pad_status);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, button, button);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, stickX, stick_x);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, stickY, stick_y);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, substickX, substick_x);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, substickY, substick_y);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, triggerLeft, trigger_l);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, triggerRight, trigger_r);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, analogA, analog_a);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, analogB, analog_b);
+SL_DOLPHIN_SDK_SAME_FIELD(PADStatus, sl_pad_status, err, err);
+#endif
+
+#ifndef SL_DOLPHIN_SDK_CHECK_NO_AR
+SL_DOLPHIN_SDK_SAME_SIZE(ARQRequest, sl_dolphin_sdk_arq_request);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, next, next);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, owner, owner);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, type, type);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, priority, priority);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, source, source);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, dest, dest);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, length, length);
+SL_DOLPHIN_SDK_SAME_FIELD(ARQRequest, sl_dolphin_sdk_arq_request, callback, callback);
+#endif
+
+#ifndef SL_DOLPHIN_SDK_CHECK_NO_DSP
+SL_DOLPHIN_SDK_SAME_SIZE(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, state, state);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, flags, flags);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, iram_mmem_addr, iram_mmem_addr);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, iram_length, iram_length);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, dram_mmem_addr, dram_mmem_addr);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, dram_length, dram_length);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, init_cb, init_cb);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, res_cb, res_cb);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, done_cb, done_cb);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, req_cb, req_cb);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, next, next);
+SL_DOLPHIN_SDK_SAME_FIELD(DSPTaskInfo, sl_dolphin_sdk_dsp_task_info, prev, prev);
+#endif
 
 /* ---- end devices ------------------------------------------------------------------------------------------- */
 
